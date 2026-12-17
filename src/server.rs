@@ -1,0 +1,439 @@
+//! Starting/stopping llama-server (or using a remote OpenAI-compatible profile)
+//! and watching its state on a background thread (polled every 1.5 s).
+use crate::store::{ModelProfile, models_dir, root};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const PORT: u16 = 8080;
+pub const MODEL_FILE: &str = "Qwen4-35B-A3B-Unbound-NVFP4.basalt";
+pub const MODEL_NAME: &str = "Qwen4 35B Unbound";
+pub const CTX_CHOICES: [(u64, &str, &str); 3] = [
+    (131072, "128K", "fast · DFlash2"),
+    (196608, "192K", "long context"),
+    (262144, "256K", "max context"),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Status {
+    Stopped,
+    Loading,
+    Ready,
+    Stopping,
+    Crashed,
+}
+
+impl Status {
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Stopped => "Stopped",
+            Status::Loading => "Loading…",
+            Status::Ready => "Ready",
+            Status::Stopping => "Stopping…",
+            Status::Crashed => "Crashed",
+        }
+    }
+    pub fn running(self) -> bool {
+        matches!(self, Status::Loading | Status::Ready | Status::Stopping)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Info {
+    pub status: Status,
+    pub n_ctx: u64,
+    pub vram: Option<(u64, u64)>, // MiB used, total
+    pub mtp: bool,
+}
+
+pub struct Server {
+    pub info: Arc<Mutex<Info>>,
+    profile: Arc<Mutex<ModelProfile>>,
+    child: Arc<Mutex<Option<std::process::Child>>>,
+    stopping: Arc<Mutex<Option<Instant>>>,
+}
+
+pub fn log_file() -> PathBuf {
+    root().join("server.log")
+}
+
+pub fn has_basalt() -> bool {
+    root().join("basalt/bin/basalt").is_file()
+}
+
+pub fn discover_basalts() -> Vec<String> {
+    let dir = root().join("models");
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_file() {
+            if let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) {
+                if name.to_lowercase().ends_with(".basalt") {
+                    out.push(name);
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+pub fn detect_gpu_full() -> Option<(String, u64, String)> {
+    let out = Command::new("nvidia-smi")
+        .args(["--query-gpu=name,memory.total,compute_cap", "--format=csv,noheader,nounits"])
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout);
+    let mut parts = s.lines().next()?.split(',');
+    let name = parts.next()?.trim().to_string();
+    let mib = parts.next()?.trim().parse::<u64>().ok()?;
+    let cap = parts.next().map(|c| c.trim().to_string()).unwrap_or_default();
+    Some((name, mib, cap))
+}
+
+/// Scan `~/local-llm/models/gguf/` (and 1-level subdirs) for `.gguf` model files (excluding `mmproj*` and non-first split shards).
+pub fn discover_ggufs() -> Vec<String> {
+    let base = models_dir();
+    let mut out = Vec::new();
+    let mut scan = |dir: &std::path::Path, prefix: &str| {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if !p.is_file() {
+                continue;
+            }
+            let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+            let low = name.to_lowercase();
+            if !low.ends_with(".gguf") || low.contains("mmproj") {
+                continue;
+            }
+            if low.contains("-of-") && !low.contains("-00001-of-") {
+                continue;
+            }
+            out.push(if prefix.is_empty() { name } else { format!("{prefix}/{name}") });
+        }
+    };
+    scan(&base, "");
+    for e in std::fs::read_dir(&base).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(sub) = p.file_name().map(|n| n.to_string_lossy().into_owned()) {
+                scan(&p, &sub);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+pub fn find_pid(port: u16, model_file: &str) -> Option<i32> {
+    let port_str = port.to_string();
+    let model_bytes = model_file.as_bytes();
+    for e in std::fs::read_dir("/proc").ok()?.flatten() {
+        let name = e.file_name();
+        let Some(pid) = name.to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
+        let Ok(cmd) = std::fs::read(e.path().join("cmdline")) else { continue };
+        let parts: Vec<&[u8]> = cmd.split(|&b| b == 0).collect();
+        let is_llama = parts.first().is_some_and(|a| a.ends_with(b"llama-server"));
+        let is_basalt_server = parts.windows(2).any(|w| w[0] == b"-m" && w[1] == b"serve.server");
+        if !is_llama && !is_basalt_server {
+            continue;
+        }
+        let matches_model = !model_bytes.is_empty() && cmd.windows(model_bytes.len()).any(|w| w == model_bytes);
+        let matches_port = parts.windows(2).any(|w| w[0] == b"--port" && w[1] == port_str.as_bytes());
+        if matches_model || matches_port {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+fn http_get(port: u16, path: &str) -> Option<(u16, String)> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_millis(1200)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut r = agent.get(&format!("http://127.0.0.1:{port}{path}")).call().ok()?;
+    let code = r.status().as_u16();
+    let body = r.body_mut().read_to_string().unwrap_or_default();
+    Some((code, body))
+}
+
+fn vram() -> Option<(u64, u64)> {
+    let out = Command::new("nvidia-smi")
+        .args(["--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"])
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout);
+    let mut it = s.lines().next()?.split(',').map(|x| x.trim().parse::<u64>().ok());
+    Some((it.next()??, it.next()??))
+}
+
+impl Server {
+    pub fn new(ctx: egui::Context, profile: ModelProfile, n_ctx: u64) -> Self {
+        let is_remote = profile.is_remote;
+        let init_ctx = if is_remote { profile.default_ctx.max(4096) } else { n_ctx };
+        let s = Server {
+            info: Arc::new(Mutex::new(Info {
+                status: if is_remote { Status::Ready } else { Status::Stopped },
+                n_ctx: init_ctx,
+                vram: None,
+                mtp: !is_remote,
+            })),
+            profile: Arc::new(Mutex::new(profile)),
+            child: Arc::new(Mutex::new(None)),
+            stopping: Arc::new(Mutex::new(None)),
+        };
+        let (info, prof, child, stopping) = (s.info.clone(), s.profile.clone(), s.child.clone(), s.stopping.clone());
+        std::thread::spawn(move || {
+            loop {
+                poll(&info, &prof, &child, &stopping, &ctx);
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+        });
+        s
+    }
+
+    pub fn set_profile(&self, p: ModelProfile) {
+        let is_remote = p.is_remote;
+        let def_ctx = p.default_ctx.max(4096);
+        *self.profile.lock().unwrap() = p;
+        let mut i = self.info.lock().unwrap();
+        if is_remote {
+            i.status = Status::Ready;
+            i.n_ctx = def_ctx;
+            i.mtp = false;
+        }
+    }
+
+    pub fn info(&self) -> Info {
+        self.info.lock().unwrap().clone()
+    }
+
+    pub fn start(&self, ctx_size: u64) -> Result<(), String> {
+        let prof = self.profile.lock().unwrap().clone();
+        if prof.is_remote {
+            let mut i = self.info.lock().unwrap();
+            i.status = Status::Ready;
+            i.n_ctx = prof.default_ctx.max(4096);
+            i.mtp = false;
+            return Ok(());
+        }
+        let log = std::fs::File::create(log_file()).map_err(|e| e.to_string())?;
+        let log2 = log.try_clone().map_err(|e| e.to_string())?;
+        let child = if prof.use_script {
+            Command::new(root().join("start-server.sh"))
+                .env("CTX", ctx_size.to_string())
+                .env("PORT", prof.port.to_string())
+                .stdin(Stdio::null())
+                .stdout(log)
+                .stderr(log2)
+                .process_group(0)
+                .spawn()
+                .map_err(|e| format!("couldn't start the model: {e}"))?
+        } else {
+            let bin_dir = root().join("llama.cpp").join("current");
+            let local_bin = bin_dir.join("llama-server");
+            let server_bin = if local_bin.is_file() { local_bin } else { PathBuf::from("llama-server") };
+            let model_path = if PathBuf::from(&prof.model).is_absolute() {
+                PathBuf::from(&prof.model)
+            } else {
+                models_dir().join(&prof.model)
+            };
+            let mut cmd = Command::new(&server_bin);
+            if bin_dir.is_dir() {
+                let ld = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
+                let new_ld = if ld.is_empty() {
+                    bin_dir.to_string_lossy().into_owned()
+                } else {
+                    format!("{}:{ld}", bin_dir.to_string_lossy())
+                };
+                cmd.env("LD_LIBRARY_PATH", new_ld);
+            }
+            let extra: Vec<&str> = prof.extra_args.split_whitespace().collect();
+            let has_arg = |flag: &str| extra.iter().any(|&a| a == flag);
+            cmd.arg("-m")
+                .arg(&model_path)
+                .args(["-fa", "on", "-np", "1", "-c"])
+                .arg(ctx_size.to_string())
+                .args(["--jinja", "--host", "127.0.0.1", "--port"])
+                .arg(prof.port.to_string());
+            if !has_arg("-ngl") && !has_arg("--n-gpu-layers") && !has_arg("-fit") && !has_arg("--fit") {
+                cmd.args(["-ngl", "99"]);
+            }
+            if !has_arg("-ctk") && !has_arg("--cache-type-k") {
+                cmd.args(["-ctk", "q8_0"]);
+            }
+            if !has_arg("-ctv") && !has_arg("--cache-type-v") {
+                cmd.args(["-ctv", "q4_0"]);
+            }
+            if !prof.mmproj.trim().is_empty() {
+                let mp = if PathBuf::from(&prof.mmproj).is_absolute() {
+                    PathBuf::from(&prof.mmproj)
+                } else {
+                    models_dir().join(&prof.mmproj)
+                };
+                if mp.is_file() {
+                    cmd.arg("--mmproj").arg(mp).arg("--no-mmproj-offload");
+                    if !has_arg("--image-min-tokens") {
+                        cmd.args(["--image-min-tokens", "1024"]);
+                    }
+                }
+            }
+            for arg in extra {
+                cmd.arg(arg);
+            }
+            cmd.stdin(Stdio::null())
+                .stdout(log)
+                .stderr(log2)
+                .process_group(0)
+                .spawn()
+                .map_err(|e| format!("couldn't start llama-server: {e}"))?
+        };
+        *self.child.lock().unwrap() = Some(child);
+        let mut i = self.info.lock().unwrap();
+        i.status = Status::Loading;
+        i.n_ctx = ctx_size;
+        i.mtp = prof.use_script;
+        Ok(())
+    }
+
+    pub fn stop(&self) {
+        let prof = self.profile.lock().unwrap().clone();
+        if prof.is_remote {
+            return;
+        }
+        if let Some(pid) = find_pid(prof.port, &prof.model) {
+            unsafe { libc::kill(pid, libc::SIGINT) };
+            *self.stopping.lock().unwrap() = Some(Instant::now());
+            self.info.lock().unwrap().status = Status::Stopping;
+        }
+    }
+}
+
+fn poll(
+    info: &Mutex<Info>,
+    profile: &Mutex<ModelProfile>,
+    child: &Mutex<Option<std::process::Child>>,
+    stopping: &Mutex<Option<Instant>>,
+    ctx: &egui::Context,
+) {
+    let prof = profile.lock().unwrap().clone();
+    let v = vram();
+    if prof.is_remote {
+        let mut i = info.lock().unwrap();
+        let changed = i.status != Status::Ready || i.vram != v || i.n_ctx != prof.default_ctx.max(4096);
+        i.status = Status::Ready;
+        i.n_ctx = prof.default_ctx.max(4096);
+        i.mtp = false;
+        i.vram = v;
+        drop(i);
+        if changed {
+            ctx.request_repaint();
+        }
+        return;
+    }
+
+    let mut crashed = false;
+    let mut guard = child.lock().unwrap();
+    if let Some(Ok(Some(st))) = guard.as_mut().map(|c| c.try_wait()) {
+        crashed = !st.success() && stopping.lock().unwrap().is_none() && st.code().is_some();
+        *guard = None;
+    }
+    drop(guard);
+    let pid = find_pid(prof.port, &prof.model);
+    let since_stop = *stopping.lock().unwrap();
+    let status = match (pid, since_stop) {
+        (None, _) => {
+            *stopping.lock().unwrap() = None;
+            let prev = info.lock().unwrap().status;
+            if crashed || prev == Status::Crashed {
+                Status::Crashed
+            } else {
+                Status::Stopped
+            }
+        }
+        (Some(pid), Some(t)) => {
+            if t.elapsed() > Duration::from_secs(10) {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+            Status::Stopping
+        }
+        (Some(_), None) => match http_get(prof.port, "/health") {
+            Some((200, ref body)) => {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+                    if v.get("loaded").and_then(|b| b.as_bool()) == Some(false) {
+                        Status::Loading
+                    } else {
+                        Status::Ready
+                    }
+                } else {
+                    Status::Ready
+                }
+            }
+            _ => Status::Loading,
+        },
+    };
+    let mut n_ctx = None;
+    let mut mtp = None;
+    if status == Status::Ready && info.lock().unwrap().status != Status::Ready {
+        if let Some((200, body)) = http_get(prof.port, "/health") {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                if let Some(mc) = v["max_context"].as_u64() {
+                    n_ctx = Some(mc);
+                }
+                if v["service"].as_str() == Some("basalt") {
+                    mtp = Some(true);
+                }
+            }
+        }
+        if n_ctx.is_none() {
+            if let Some((200, body)) = http_get(prof.port, "/props") {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                    n_ctx = v["default_generation_settings"]["n_ctx"].as_u64();
+                }
+            }
+        }
+        if mtp.is_none() {
+            if let Some(pid) = pid {
+                if let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+                    mtp = Some(cmd.windows(9).any(|w| w == b"draft-mtp"));
+                }
+            }
+        }
+    }
+    let mut i = info.lock().unwrap();
+    let changed = i.status != status || i.vram != v;
+    i.status = status;
+    i.vram = v;
+    if let Some(n) = n_ctx {
+        i.n_ctx = n;
+    }
+    if let Some(m) = mtp {
+        i.mtp = m;
+    }
+    drop(i);
+    if changed {
+        ctx.request_repaint();
+    }
+}
+
+pub fn tail_log(max_lines: usize) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(log_file()) else { return String::new() };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = len.saturating_sub(40_000);
+    let _ = f.seek(SeekFrom::Start(start));
+    let mut buf = Vec::new();
+    let _ = f.read_to_end(&mut buf);
+    let mut s = String::from_utf8_lossy(&buf).into_owned();
+    if start > 0 {
+        if let Some(nl) = s.find('\n') {
+            s = s[nl + 1..].to_string();
+        }
+    }
+    let lines: Vec<&str> = s.lines().collect();
+    lines[lines.len().saturating_sub(max_lines)..].join("\n")
+}
