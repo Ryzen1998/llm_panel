@@ -14,18 +14,47 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-const MODEL_NAME: &str = "Qwen4-35B-A3B-Unbound-NVFP4.basalt";
+const MODEL_NAME: &str = server::MODEL_FILE;
 const MODEL_URL: &str = "https://huggingface.co/nokeepai/Qwen4-35B-A3B-Unbound-Basalt/resolve/main/Qwen4-35B-A3B-Unbound-NVFP4.basalt";
-const MODEL_BYTES: u64 = 34_384_265_959;
+const MODEL_BYTES: u64 = server::MODEL_FILE_BYTES;
+
+/// The context size in the saved settings, if there are saved settings.
+fn saved_ctx() -> Option<u64> {
+    if !root().join("panel-state.json").is_file() {
+        return None;
+    }
+    let s = store::Settings::load();
+    (s.load_error.is_none() && s.ctx >= 4096).then_some(s.ctx)
+}
+
+/// Puts setup's profile into `profiles` and returns its index: an existing profile of the same
+/// name keeps everything setup doesn't own (name, port, mmproj, extra args, remote URL and key);
+/// only the local/script/model/context fields are set.
+pub(crate) fn merge_setup_profile(profiles: &mut Vec<ModelProfile>, new: ModelProfile) -> usize {
+    match profiles.iter().position(|p| p.name == new.name) {
+        Some(pos) => {
+            let p = &mut profiles[pos];
+            p.is_remote = false;
+            p.use_script = new.use_script;
+            p.model = new.model;
+            p.default_ctx = new.default_ctx;
+            pos
+        }
+        None => {
+            profiles.push(new);
+            profiles.len() - 1
+        }
+    }
+}
 
 pub fn needs_setup() -> bool {
     !(server::has_basalt() && has_basalt_model() && root().join("start-server.sh").is_file())
 }
 
+/// A complete `.basalt` model is present (the bundled one only at its exact size; downloads
+/// in progress live under `<name>.part`).
 pub fn has_basalt_model() -> bool {
-    let p = root().join("models").join(MODEL_NAME);
-    p.metadata().is_ok_and(|m| m.len() >= MODEL_BYTES)
-        || !server::discover_basalts().is_empty()
+    !server::discover_basalts().is_empty()
 }
 
 pub fn has_opencode() -> bool {
@@ -128,16 +157,17 @@ impl SetupWizard {
         let gpu = server::detect_gpu_full();
         let blackwell_ok = gpu.as_ref().is_some_and(|(n, _, c)| is_blackwell(c, n));
         let ram_gb = total_ram_gb();
-        let ctx_size = match gpu.as_ref().map(|g| g.1) {
+        // a configured machine keeps its context size; a new one gets a default for its VRAM
+        let ctx_size = saved_ctx().unwrap_or(match gpu.as_ref().map(|g| g.1) {
             Some(vram) if vram >= 15_000 => 131072,
             Some(vram) if vram >= 11_000 => 65536,
             _ => 32768,
-        };
+        });
         Self {
             gpu,
             blackwell_ok,
             ram_gb,
-            has_basalt: server::has_basalt(),
+            has_basalt: basalt_complete(),
             has_cublas: has_cublas13(),
             has_model: has_basalt_model(),
             has_opencode: has_opencode(),
@@ -313,6 +343,7 @@ impl SetupWizard {
                         .width(190.0)
                         .selected_text(format!("{} context", store::fmt_k(self.ctx_size)))
                         .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.ctx_size, 32768, "32K context (under 12 GB VRAM)");
                             ui.selectable_value(&mut self.ctx_size, 65536, "64K context (RTX 5070 / 12 GB)");
                             ui.selectable_value(&mut self.ctx_size, 131072, "128K context (RTX 5070 Ti / 16 GB+)");
                             ui.selectable_value(&mut self.ctx_size, 196608, "192K context (long sessions)");
@@ -435,7 +466,182 @@ fn self_install_panel(tx: &Sender<SetupEvent>, ctx: &egui::Context) {
     let _ = Command::new("update-desktop-database").arg(&apps_dir).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
-fn run_setup(
+const CANCELLED: &str = "Setup cancelled (downloads are saved and can be resumed anytime).";
+
+/// Written in `basalt/` while setup extracts and syncs a fresh engine; removed when that finishes.
+const BASALT_INSTALLING: &str = ".llm-panel-installing";
+
+/// Basalt is extracted, its Python env synced, and setup finished that step (marker written).
+/// A working install from before the marker existed (launcher present, its Python runs, no
+/// unfinished install of ours) counts too: the marker is written for it without re-syncing.
+fn basalt_complete() -> bool {
+    let dir = root().join("basalt");
+    if !server::has_basalt() {
+        return false;
+    }
+    if dir.join(server::BASALT_MARKER).is_file() {
+        return true;
+    }
+    if dir.join(BASALT_INSTALLING).exists() {
+        return false;
+    }
+    let python_runs = Command::new(dir.join(".venv/bin/python"))
+        .args(["-c", ""])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    python_runs && std::fs::write(dir.join(server::BASALT_MARKER), b"ok\n").is_ok()
+}
+
+/// Setup changes files in `basalt/` (engine, libraries, config) only while no model server runs.
+fn ensure_model_stopped() -> Result<(), String> {
+    match server::find_pid(server::PORT, MODEL_NAME) {
+        Some(_) => Err("The model server is running — stop the model first (Stop in LLM Panel), then run setup again. \
+             Setup doesn't change the Basalt engine while it is in use."
+            .into()),
+        None => Ok(()),
+    }
+}
+
+/// Last `max` chars of `s`, trimmed.
+fn tail(s: &str, max: usize) -> String {
+    let s = s.trim();
+    let n = s.chars().count();
+    if n <= max { s.to_string() } else { format!("…{}", s.chars().skip(n - max).collect::<String>()) }
+}
+
+/// Runs `cmd` to completion with its output captured (read on threads, so a chatty child can't
+/// block on a full pipe). Every 250 ms it calls `tick` and checks `cancel`; on cancel the child's
+/// whole process group is killed. The child also gets SIGTERM if this process dies, so a closed
+/// window or a Ctrl-C'd `llm-panel setup` doesn't leave a download running.
+/// The error names `what` and includes the tail of the child's stderr (or stdout).
+fn run_cmd(cmd: &mut Command, what: &str, cancel: &AtomicBool, mut tick: impl FnMut()) -> Result<(), String> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    // SAFETY: prctl is async-signal-safe and touches no memory of the parent
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("{what}: couldn't run it ({e})"))?;
+    let pgid = child.id() as i32;
+    let (otx, orx) = channel::<(bool, Vec<u8>)>();
+    let pipes: [(bool, Option<Box<dyn Read + Send>>); 2] = [
+        (false, child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>)),
+        (true, child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>)),
+    ];
+    for (is_err, pipe) in pipes {
+        if let Some(mut r) = pipe {
+            let otx = otx.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = r.read_to_end(&mut buf);
+                let _ = otx.send((is_err, buf));
+            });
+        }
+    }
+    drop(otx);
+    let kill = |child: &mut std::process::Child| {
+        // SAFETY: the child is unreaped, so its pid (= its process group id) can't have been reused
+        unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        let _ = child.wait();
+    };
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            kill(&mut child);
+            return Err(CANCELLED.into());
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                tick();
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Err(e) => {
+                kill(&mut child);
+                return Err(format!("{what}: {e}"));
+            }
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    // don't hang on a pipe kept open by a background grandchild
+    let (mut out, mut err) = (String::new(), String::new());
+    while let Ok((is_err, buf)) = orx.recv_timeout(Duration::from_secs(2)) {
+        let text = String::from_utf8_lossy(&buf).into_owned();
+        if is_err { err = text } else { out = text }
+    }
+    let detail = if err.trim().is_empty() { out } else { err };
+    if detail.trim().is_empty() {
+        Err(format!("{what} failed ({status})"))
+    } else {
+        Err(format!("{what} failed ({status}): {}", tail(&detail, 800)))
+    }
+}
+
+/// `curl` a URL to `dest` (no resume), cancellable.
+fn curl_to(url: &str, dest: &std::path::Path, what: &str, cancel: &AtomicBool) -> Result<(), String> {
+    let r = run_cmd(Command::new("curl").args(["-fL", "-sS", "--retry", "3", "-o"]).arg(dest).arg(url), what, cancel, || {});
+    if r.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    r
+}
+
+/// Download an installer script and run it with `shell` — never `curl | sh`, so a failed or
+/// truncated download can't run half a script.
+fn run_installer(url: &str, shell: &str, name: &str, cancel: &AtomicBool) -> Result<(), String> {
+    let _ = std::fs::create_dir_all(root());
+    let script = root().join(format!(".{name}-install.sh"));
+    curl_to(url, &script, &format!("Downloading the {name} installer"), cancel)?;
+    // run_cmd's PDEATHSIG reaches only its direct child: this wrapper passes it on to the whole
+    // process group (the installer and the curl/tar it starts) when the panel dies
+    let wrapper = r#"trap 'trap - TERM; kill 0' TERM; "$0" "$1" & wait $!"#;
+    let r = run_cmd(Command::new("sh").args(["-c", wrapper, shell]).arg(&script), &format!("The {name} installer"), cancel, || {});
+    let _ = std::fs::remove_file(&script);
+    r
+}
+
+/// Lowercase hex SHA-256 of a file: coreutils `sha256sum`, else `shasum -a 256`, else Python.
+fn sha256_file(p: &std::path::Path) -> Result<String, String> {
+    const PY: &str = "import hashlib, sys\nh = hashlib.sha256()\nwith open(sys.argv[1], 'rb') as f:\n    for b in iter(lambda: f.read(1 << 20), b''):\n        h.update(b)\nprint(h.hexdigest())";
+    let tools: [(&str, &[&str]); 3] = [("sha256sum", &[]), ("shasum", &["-a", "256"]), ("python3", &["-c", PY])];
+    let mut why = String::new();
+    for (bin, args) in tools {
+        match Command::new(bin).args(args).arg(p).stdin(Stdio::null()).output() {
+            Ok(out) => {
+                let s = String::from_utf8_lossy(&out.stdout);
+                match s.split_whitespace().next() {
+                    Some(h) if out.status.success() && h.len() == 64 => return Ok(h.to_lowercase()),
+                    _ => why = format!("{bin} failed: {}", tail(&String::from_utf8_lossy(&out.stderr), 300)),
+                }
+            }
+            Err(e) if why.is_empty() => why = format!("couldn't run {bin}: {e}"),
+            Err(_) => {}
+        }
+    }
+    Err(why)
+}
+
+fn verify_sha256(p: &std::path::Path, expected: &str, what: &str) -> Result<(), String> {
+    let got = sha256_file(p).map_err(|e| {
+        let _ = std::fs::remove_file(p);
+        format!("{what} couldn't be checksummed ({e}); the download was deleted.")
+    })?;
+    if got != expected.trim().to_lowercase() {
+        let _ = std::fs::remove_file(p);
+        return Err(format!("{what} failed its checksum (expected sha256 {expected}, got {got}); the download was deleted — retry setup."));
+    }
+    Ok(())
+}
+
+pub(crate) fn run_setup(
     tx: &Sender<SetupEvent>,
     cancel: &Arc<AtomicBool>,
     ctx: &egui::Context,
@@ -443,13 +649,7 @@ fn run_setup(
     ctx_size: u64,
     ram_gb: u64,
 ) -> Result<(ModelProfile, u64), String> {
-    let check_cancel = || -> Result<(), String> {
-        if cancel.load(Ordering::Relaxed) {
-            Err("Setup cancelled (downloads are saved and can be resumed anytime).".into())
-        } else {
-            Ok(())
-        }
-    };
+    let check_cancel = || -> Result<(), String> { if cancel.load(Ordering::Relaxed) { Err(CANCELLED.into()) } else { Ok(()) } };
 
     // 0. Self-install binary & desktop entry
     self_install_panel(tx, ctx);
@@ -463,28 +663,32 @@ fn run_setup(
         let _ = tx.send(SetupEvent::Progress(0.03, "Downloading uv installer…".into()));
         ctx.request_repaint();
         send_log(tx, ctx, "Installing uv to ~/.local/bin…");
-        let st = Command::new("bash")
-            .args(["-c", "curl -LsSf https://astral.sh/uv/install.sh | sh"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .status()
-            .map_err(|e| format!("Failed to install uv: {e}"))?;
-        if !st.success() {
-            return Err("Failed to install uv (needed for Basalt server environment).".into());
-        }
+        run_installer("https://astral.sh/uv/install.sh", "sh", "uv", cancel)
+            .map_err(|e| format!("Failed to install uv (needed for the Basalt server environment): {e}"))?;
         find_uv().ok_or("uv installed but binary was not found in ~/.local/bin/uv")?
     };
     check_cancel()?;
 
-    // 2. Install Basalt (latest Linux x64) + uv sync
-    if !server::has_basalt() {
+    // 2. Install Basalt (latest Linux x64) + uv sync — or repair an install that never finished
+    ensure_model_stopped()?;
+    if basalt_complete() {
+        send_log(tx, ctx, "Basalt engine already installed.");
+    } else if server::has_basalt() {
+        // an existing engine is only ever re-synced, never reinstalled over
+        let _ = tx.send(SetupEvent::Step("2/5 · Repairing Basalt engine…".into()));
+        ctx.request_repaint();
+        sync_basalt_env(tx, cancel, ctx, &uv_bin).map_err(|e| {
+            if cancel.load(Ordering::Relaxed) {
+                e
+            } else {
+                format!("Repairing the Basalt engine failed: {e}. The installed engine was left as it is — fix the problem and retry setup.")
+            }
+        })?;
+    } else {
         let _ = tx.send(SetupEvent::Step("2/5 · Installing Basalt engine…".into()));
         let _ = tx.send(SetupEvent::Progress(0.06, "Fetching latest Basalt Linux x64 release…".into()));
         ctx.request_repaint();
         install_basalt(tx, cancel, ctx, &uv_bin)?;
-    } else {
-        send_log(tx, ctx, "Basalt engine already installed.");
     }
     check_cancel()?;
 
@@ -503,7 +707,7 @@ fn run_setup(
     let models_dir = root().join("models");
     std::fs::create_dir_all(&models_dir).map_err(|e| format!("Failed to create models dir: {e}"))?;
     let dest = models_dir.join(MODEL_NAME);
-    if dest.metadata().is_ok_and(|m| m.len() >= MODEL_BYTES) {
+    if server::bundled_model_complete(&dest) {
         send_log(tx, ctx, format!("Model already downloaded: {MODEL_NAME}"));
     } else {
         let _ = tx.send(SetupEvent::Step("4/5 · Downloading Qwen4 35B-A3B Unbound (NVFP4)…".into()));
@@ -519,7 +723,10 @@ fn run_setup(
     ctx.request_repaint();
 
     let ple_io = if ram_gb >= 28 { "ram" } else { "direct" };
-    write_basalt_configs(ctx_size, ple_io)?;
+    ensure_model_stopped()?;
+    for kept in write_basalt_configs(ctx_size, ple_io)? {
+        send_log(tx, ctx, format!("Your previous version was saved as {}.", kept.display()));
+    }
     send_log(tx, ctx, format!("Configured Basalt (ctx={ctx_size}, kv=int8, ple-io={ple_io}, vision=dynamic)."));
 
     if install_opencode {
@@ -527,14 +734,8 @@ fn run_setup(
             let _ = tx.send(SetupEvent::Progress(0.96, "Installing OpenCode coding agent…".into()));
             ctx.request_repaint();
             send_log(tx, ctx, "Installing OpenCode…");
-            let st = Command::new("bash")
-                .args(["-c", "curl -fsSL https://opencode.ai/v2/install | bash"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .status();
-            match st {
-                Ok(s) if s.success() => {
+            match run_installer("https://opencode.ai/v2/install", "bash", "opencode", cancel) {
+                Ok(()) => {
                     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
                     let oc = home.join(".opencode/bin/opencode");
                     if oc.is_file() {
@@ -544,19 +745,26 @@ fn run_setup(
                     }
                     send_log(tx, ctx, "OpenCode installed.");
                 }
-                _ => send_log(tx, ctx, "Warning: OpenCode install failed — you can run `curl -fsSL https://opencode.ai/v2/install | bash` later."),
+                Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
+                Err(e) => send_log(
+                    tx,
+                    ctx,
+                    format!("Warning: OpenCode install failed ({e}) — you can run `curl -fsSL https://opencode.ai/v2/install | bash` later."),
+                ),
             }
         } else {
             send_log(tx, ctx, "OpenCode already installed.");
         }
-        merge_opencode_config(
+        match merge_opencode_config(
             &format!("http://127.0.0.1:{}/v1", server::PORT),
             "local",
             "qwen4-unbound",
             "Qwen4 35B-A3B Unbound (NVFP4)",
             ctx_size,
-        );
-        send_log(tx, ctx, "Added Basalt provider to ~/.config/opencode/opencode.json (existing settings preserved).");
+        ) {
+            Ok(()) => send_log(tx, ctx, "Added Basalt provider to ~/.config/opencode/opencode.json (existing settings preserved)."),
+            Err(e) => send_log(tx, ctx, format!("Warning: OpenCode config not updated — {e}")),
+        }
     }
 
     let _ = tx.send(SetupEvent::Progress(1.0, "Setup complete! Ready to chat.".into()));
@@ -577,7 +785,19 @@ fn run_setup(
     Ok((profile, ctx_size))
 }
 
-fn write_basalt_configs(ctx_size: u64, ple_io: &str) -> Result<(), String> {
+/// Writes `basalt/basalt_config.json` and `start-server.sh`. A file whose current contents differ
+/// (e.g. edited by hand) is first copied to `<name>.bak`; those backups are returned.
+fn write_basalt_configs(ctx_size: u64, ple_io: &str) -> Result<Vec<PathBuf>, String> {
+    let mut kept = Vec::new();
+    let mut backup = |p: &std::path::Path, new: &str| {
+        if std::fs::read(p).is_ok_and(|old| old != new.as_bytes()) {
+            let mut b = p.as_os_str().to_os_string();
+            b.push(".bak");
+            if std::fs::copy(p, &b).is_ok() {
+                kept.push(PathBuf::from(b));
+            }
+        }
+    };
     let dest = root();
     let basalt_dir = dest.join("basalt");
     let model_path = dest.join("models").join(MODEL_NAME);
@@ -595,32 +815,45 @@ fn write_basalt_configs(ctx_size: u64, ple_io: &str) -> Result<(), String> {
         }],
         "server": { "port": server::PORT }
     });
-    std::fs::write(
-        basalt_dir.join("basalt_config.json"),
-        serde_json::to_string_pretty(&cfg).unwrap_or_default(),
-    )
-    .map_err(|e| format!("Failed to write basalt_config.json: {e}"))?;
+    let cfg = serde_json::to_string_pretty(&cfg).unwrap_or_default();
+    backup(&basalt_dir.join("basalt_config.json"), &cfg);
+    std::fs::write(basalt_dir.join("basalt_config.json"), cfg).map_err(|e| format!("Failed to write basalt_config.json: {e}"))?;
 
     let script = format!(
         "#!/usr/bin/env bash\nset -euo pipefail\nDIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\nBASALT_DIR=\"$DIR/basalt\"\nexport LD_LIBRARY_PATH=\"$BASALT_DIR/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\"\nCTX=\"${{CTX:-{ctx_size}}}\"\nPORT=\"${{PORT:-8080}}\"\ncd \"$BASALT_DIR\"\nexec ./bin/basalt serve \"$DIR/models/{MODEL_NAME}\" --alias qwen4-unbound --gpu 0 --kv int8 --max-context \"$CTX\" --ple-io {ple_io} --vision dynamic --port \"$PORT\" \"$@\"\n"
     );
     let script_path = dest.join("start-server.sh");
+    backup(&script_path, &script);
     std::fs::write(&script_path, script).map_err(|e| format!("Failed to write start-server.sh: {e}"))?;
     let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755));
-    Ok(())
+    Ok(kept)
 }
 
-pub fn merge_opencode_config(base_url: &str, api_key: &str, model_id: &str, model_name: &str, ctx_size: u64) {
+/// Adds/updates the `basalt` provider in `~/.config/opencode/opencode.json`, keeping everything else.
+/// If the existing file can't be read as a JSON object (e.g. it has comments), it is left untouched
+/// and an error is returned — never replaced with a fresh config.
+pub fn merge_opencode_config(base_url: &str, api_key: &str, model_id: &str, model_name: &str, ctx_size: u64) -> Result<(), String> {
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
     let cfg_dir = home.join(".config/opencode");
     let _ = std::fs::create_dir_all(&cfg_dir);
     let cfg_path = cfg_dir.join("opencode.json");
+    // write through a symlinked config instead of replacing the link
+    let cfg_path = std::fs::canonicalize(&cfg_path).unwrap_or(cfg_path);
 
-    let mut root = std::fs::read_to_string(&cfg_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .filter(|v| v.is_object())
-        .unwrap_or_else(|| serde_json::json!({}));
+    let mut root = match std::fs::read_to_string(&cfg_path) {
+        Ok(s) if s.trim().is_empty() => serde_json::json!({}),
+        Ok(s) => match serde_json::from_str::<serde_json::Value>(&s) {
+            Ok(v) if v.is_object() => v,
+            _ => {
+                return Err(format!(
+                    "{} isn't plain JSON (comments?) — left it untouched; add the Basalt provider there by hand",
+                    cfg_path.display()
+                ));
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => return Err(format!("Couldn't read {}: {e}", cfg_path.display())),
+    };
 
     let obj = root.as_object_mut().unwrap();
     obj.entry("$schema")
@@ -653,9 +886,14 @@ pub fn merge_opencode_config(base_url: &str, api_key: &str, model_id: &str, mode
         }),
     );
 
-    if let Ok(pretty) = serde_json::to_string_pretty(&root) {
-        let _ = std::fs::write(&cfg_path, pretty);
-    }
+    let pretty = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    let tmp = cfg_path.with_extension("json.tmp");
+    std::fs::write(&tmp, pretty)
+        .and_then(|_| std::fs::rename(&tmp, &cfg_path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("Couldn't write {}: {e}", cfg_path.display())
+        })
 }
 
 fn install_basalt(tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &egui::Context, uv_bin: &PathBuf) -> Result<(), String> {
@@ -677,52 +915,50 @@ fn install_basalt(tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &egui:
         .ok_or("No Linux x64 Basalt release tarball found")?;
     let url = pick["browser_download_url"].as_str().ok_or("Missing Basalt download URL")?;
     let name = pick["name"].as_str().unwrap_or("basalt-linux-x64.tar.gz");
+    // GitHub publishes `"digest": "sha256:<hex>"` for release assets (older releases have none)
+    let digest = pick["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).filter(|h| h.len() == 64);
     send_log(tx, ctx, format!("Downloading {name}…"));
 
     let basalt_dir = root().join("basalt");
     let _ = std::fs::create_dir_all(&basalt_dir);
-    let archive = root().join(name);
-    let st = Command::new("curl")
-        .args(["-fL", "-sS", "-o"])
-        .arg(&archive)
-        .arg(url)
-        .status()
-        .map_err(|e| format!("Failed to download Basalt: {e}"))?;
-    if cancel.load(Ordering::Relaxed) {
-        return Err("Cancelled".into());
-    }
-    if !st.success() {
-        return Err("Failed to download Basalt release archive".into());
+    let _ = std::fs::remove_file(basalt_dir.join(server::BASALT_MARKER));
+    std::fs::write(basalt_dir.join(BASALT_INSTALLING), b"").map_err(|e| format!("Couldn't write in {}: {e}", basalt_dir.display()))?;
+    // only a plain file name from the API may become a path
+    let file_name = std::path::Path::new(name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "basalt-linux-x64.tar.gz".into());
+    let archive = root().join(file_name);
+    curl_to(url, &archive, "Basalt download", cancel)?;
+    match digest {
+        Some(h) => {
+            verify_sha256(&archive, h, "The Basalt archive")?;
+            send_log(tx, ctx, "Checksum verified.");
+        }
+        None => send_log(tx, ctx, "The release publishes no checksum for this archive; skipping verification."),
     }
 
     send_log(tx, ctx, "Extracting Basalt…");
-    let st = Command::new("tar")
-        .args(["-xzf"])
-        .arg(&archive)
-        .arg("-C")
-        .arg(&basalt_dir)
-        .args(["--strip-components=1"])
-        .status()
-        .map_err(|e| format!("tar failed: {e}"))?;
+    let r = run_cmd(
+        Command::new("tar").args(["-xzf"]).arg(&archive).arg("-C").arg(&basalt_dir).args(["--strip-components=1"]),
+        "Extracting the Basalt archive",
+        cancel,
+        || {},
+    );
     let _ = std::fs::remove_file(&archive);
-    if !st.success() {
-        return Err("Failed to extract Basalt archive".into());
-    }
+    r?;
+    sync_basalt_env(tx, cancel, ctx, uv_bin)
+}
 
+/// `uv sync --locked` in `basalt/`, then mark the engine install complete.
+fn sync_basalt_env(tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &egui::Context, uv_bin: &PathBuf) -> Result<(), String> {
+    let basalt_dir = root().join("basalt");
     let _ = tx.send(SetupEvent::Progress(0.09, "Syncing Basalt Python environment (uv sync)…".into()));
     ctx.request_repaint();
     send_log(tx, ctx, "Running uv sync --locked…");
-    let st = Command::new(uv_bin)
-        .args(["sync", "--locked", "--directory"])
-        .arg(&basalt_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .status()
-        .map_err(|e| format!("Failed to run uv sync: {e}"))?;
-    if !st.success() {
-        return Err("uv sync failed inside Basalt directory".into());
+    run_cmd(Command::new(uv_bin).args(["sync", "--locked", "--directory"]).arg(&basalt_dir), "uv sync (Basalt Python environment)", cancel, || {})?;
+    if !server::has_basalt() {
+        return Err("Basalt is incomplete after install (bin/basalt or .venv missing)".into());
     }
+    std::fs::write(basalt_dir.join(server::BASALT_MARKER), b"ok\n").map_err(|e| format!("Couldn't write the Basalt install marker: {e}"))?;
+    let _ = std::fs::remove_file(basalt_dir.join(BASALT_INSTALLING));
     send_log(tx, ctx, "Basalt engine installed.");
     Ok(())
 }
@@ -745,45 +981,47 @@ fn install_cublas13(tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &egu
         })
         .ok_or("No Linux x86_64 nvidia-cublas wheel found")?;
     let whl_url = pick["url"].as_str().ok_or("Missing wheel URL")?;
-    let whl_name = pick["filename"].as_str().unwrap_or("nvidia_cublas.whl");
+    let whl_sha = pick["digests"]["sha256"].as_str().filter(|h| h.len() == 64).ok_or("PyPI lists no sha256 for the nvidia-cublas wheel")?;
+    let whl_name = pick["filename"].as_str().and_then(|n| std::path::Path::new(n).file_name()).map(|n| n.to_string_lossy().into_owned());
+    let whl_name = whl_name.unwrap_or_else(|| "nvidia_cublas.whl".into());
     send_log(tx, ctx, format!("Downloading {whl_name}…"));
 
     let lib_dir = root().join("basalt/lib");
     let _ = std::fs::create_dir_all(&lib_dir);
-    let tmp_whl = root().join("basalt").join(whl_name);
-    let st = Command::new("curl")
-        .args(["-fL", "-sS", "-o"])
-        .arg(&tmp_whl)
-        .arg(whl_url)
-        .status()
-        .map_err(|e| format!("Failed to download nvidia-cublas wheel: {e}"))?;
-    if cancel.load(Ordering::Relaxed) {
-        let _ = std::fs::remove_file(&tmp_whl);
-        return Err("Cancelled".into());
-    }
-    if !st.success() {
-        let _ = std::fs::remove_file(&tmp_whl);
-        return Err("Failed to download CUDA 13 cuBLAS wheel".into());
-    }
+    let tmp_whl = root().join("basalt").join(&whl_name);
+    curl_to(whl_url, &tmp_whl, "cuBLAS wheel download", cancel)?;
+    verify_sha256(&tmp_whl, whl_sha, "The cuBLAS wheel")?;
+    send_log(tx, ctx, "Checksum verified.");
 
     send_log(tx, ctx, "Extracting libcublas.so.13 & libcublasLt.so.13…");
     let py = root().join("basalt/.venv/bin/python");
     let python_bin = if py.is_file() { py } else { PathBuf::from("python3") };
-    let extract_code = "import sys, zipfile, os, shutil\nwhl, out = sys.argv[1], sys.argv[2]\nwith zipfile.ZipFile(whl) as z:\n    for n in z.namelist():\n        b = os.path.basename(n)\n        if b in ('libcublas.so.13', 'libcublasLt.so.13', 'libnvblas.so.13'):\n            with z.open(n) as src, open(os.path.join(out, b), 'wb') as dst:\n                shutil.copyfileobj(src, dst)\n";
-    let st = Command::new(python_bin)
-        .args(["-c", extract_code])
-        .arg(&tmp_whl)
-        .arg(&lib_dir)
-        .status()
-        .map_err(|e| format!("Failed to extract cuBLAS wheel: {e}"))?;
+    // each library is written to a temp name and renamed, so an interrupted extract never
+    // leaves a truncated library under the name `has_cublas13()` looks for
+    let extract_code = "import sys, zipfile, os, shutil\nwhl, out = sys.argv[1], sys.argv[2]\nwith zipfile.ZipFile(whl) as z:\n    for n in z.namelist():\n        b = os.path.basename(n)\n        if b in ('libcublas.so.13', 'libcublasLt.so.13', 'libnvblas.so.13'):\n            dst = os.path.join(out, b)\n            with z.open(n) as src, open(dst + '.part', 'wb') as f:\n                shutil.copyfileobj(src, f)\n            os.replace(dst + '.part', dst)\n";
+    let r = run_cmd(Command::new(python_bin).args(["-c", extract_code]).arg(&tmp_whl).arg(&lib_dir), "Extracting the cuBLAS wheel", cancel, || {});
     let _ = std::fs::remove_file(&tmp_whl);
-    if !st.success() || !lib_dir.join("libcublasLt.so.13").is_file() {
+    r?;
+    if !lib_dir.join("libcublasLt.so.13").is_file() {
         return Err("Failed to extract libcublasLt.so.13 from nvidia-cublas wheel".into());
     }
     send_log(tx, ctx, "CUDA 13 cuBLAS libraries installed into ~/local-llm/basalt/lib.");
     Ok(())
 }
 
+/// Size of the file at `url` from a HEAD request's `Content-Length` (redirects followed), if the
+/// server answers with one.
+fn remote_size(url: &str) -> Option<u64> {
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).build().into();
+    let r = agent.head(url).header("User-Agent", "llm-panel").call().ok()?;
+    r.headers().get("content-length")?.to_str().ok()?.trim().parse::<u64>().ok().filter(|n| *n > 0)
+}
+
+/// Resumable download of the model into `<dest>.part`, renamed to `dest` once it has the size the
+/// server reports for it (`MODEL_BYTES` if it doesn't say). `<dest>.part.size` records the size a
+/// `.part` was started for, so a partial of an older upstream file is never resumed with bytes of a
+/// newer one. An existing `dest` of an unexpected size is left alone: where it came from is unknown.
+/// A `<dest>.lock` flock keeps two setups from writing the same file.
 fn download_model(
     url: &str,
     dest: &PathBuf,
@@ -791,47 +1029,212 @@ fn download_model(
     cancel: &Arc<AtomicBool>,
     ctx: &egui::Context,
 ) -> Result<(), String> {
-    let mut child = Command::new("curl")
-        .args(["-fL", "-C", "-", "-sS", "-o"])
-        .arg(dest)
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to start curl: {e}"))?;
-
-    let t0 = Instant::now();
-    let start_bytes = dest.metadata().map(|m| m.len()).unwrap_or(0);
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Download cancelled (progress is saved and resumable).".into());
+    use std::os::fd::AsRawFd;
+    let with_suffix = |sfx: &str| {
+        let mut s = dest.as_os_str().to_os_string();
+        s.push(sfx);
+        PathBuf::from(s)
+    };
+    let part = with_suffix(".part");
+    let part_record = with_suffix(".part.size");
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(with_suffix(".lock"))
+        .map_err(|e| format!("Couldn't create the download lock file: {e}"))?;
+    // SAFETY: flock on a file descriptor we own; released when `lock` is dropped
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err("The model is already being downloaded by another LLM Panel window or `llm-panel setup` — let that finish, or close it and retry.".into());
+    }
+    let size = |p: &PathBuf| p.metadata().map(|m| m.len()).ok();
+    let part_started_for = std::fs::read_to_string(&part_record).ok().and_then(|s| s.trim().parse::<u64>().ok());
+    // if the server doesn't say, the size a partial download was started for, else the built-in size
+    let expected = remote_size(url).or(part_started_for).unwrap_or(MODEL_BYTES);
+    // remembered so the finished file is recognised as complete (see `server::bundled_model_complete`)
+    let record_size = || -> Result<(), String> {
+        let record = server::model_size_record();
+        if expected == MODEL_BYTES {
+            let _ = std::fs::remove_file(&record);
+            Ok(())
+        } else {
+            std::fs::write(&record, format!("{expected}\n")).map_err(|e| format!("Couldn't write {}: {e}", record.display()))
         }
-        match child.try_wait() {
-            Ok(Some(st)) => {
-                if st.success() {
-                    return Ok(());
-                }
-                return Err(format!("Model download failed (curl exited with {st})"));
-            }
-            Ok(None) => {
-                let cur = dest.metadata().map(|m| m.len()).unwrap_or(0);
-                let frac = (cur as f64 / MODEL_BYTES as f64).clamp(0.0, 0.99) as f32;
+    };
+    match size(dest) {
+        Some(_) if server::bundled_model_complete(dest) => return Ok(()),
+        Some(n) if n == expected => return record_size(),
+        Some(n) => {
+            return Err(format!(
+                "{} already exists but is {n} bytes, not the {expected} bytes of the model. It may be an unfinished download \
+                 from an older LLM Panel — delete or move it away, then retry setup.",
+                dest.display()
+            ));
+        }
+        None => {}
+    }
+    // `.part` files from versions without the record were started for MODEL_BYTES
+    let part_for = part_started_for.unwrap_or(MODEL_BYTES);
+    if size(&part).is_some_and(|n| part_for != expected || n > expected) {
+        send_log(tx, ctx, "Discarding a partial download that doesn't match the current model file…");
+        let _ = std::fs::remove_file(&part);
+    }
+    std::fs::write(&part_record, format!("{expected}\n")).map_err(|e| format!("Couldn't write {}: {e}", part_record.display()))?;
+
+    if size(&part) != Some(expected) {
+        let t0 = Instant::now();
+        let start_bytes = size(&part).unwrap_or(0);
+        run_cmd(
+            Command::new("curl").args(["-fL", "-C", "-", "--retry", "3", "-sS", "-o"]).arg(&part).arg(url),
+            "Model download",
+            cancel,
+            || {
+                let cur = size(&part).unwrap_or(0);
+                let frac = (cur as f64 / expected as f64).clamp(0.0, 0.99) as f32;
                 let elapsed = t0.elapsed().as_secs_f64().max(0.5);
                 let mbps = (cur.saturating_sub(start_bytes) as f64 / (1024.0 * 1024.0)) / elapsed;
                 let detail = format!(
                     "{:.2} / {:.2} GiB  ({:.1} MB/s)",
                     cur as f64 / (1024.0 * 1024.0 * 1024.0),
-                    MODEL_BYTES as f64 / (1024.0 * 1024.0 * 1024.0),
+                    expected as f64 / (1024.0 * 1024.0 * 1024.0),
                     mbps
                 );
                 let _ = tx.send(SetupEvent::Progress(0.14 + frac * 0.78, detail));
                 ctx.request_repaint();
-                std::thread::sleep(Duration::from_millis(400));
-            }
-            Err(e) => return Err(format!("curl error: {e}")),
+            },
+        )
+        .map_err(|e| if e == CANCELLED { "Download cancelled (progress is saved and resumable).".to_string() } else { e })?;
+    }
+    match size(&part).unwrap_or(0) {
+        n if n == expected => {}
+        n if n > expected => {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("The downloaded model is larger than expected ({n} of {expected} bytes) and was deleted — retry setup."));
         }
+        n => return Err(format!("The model download stopped early ({n} of {expected} bytes) — retry setup to resume it.")),
+    }
+    record_size()?;
+    std::fs::rename(&part, dest).map_err(|e| format!("Couldn't move the finished download into place: {e}"))?;
+    let _ = std::fs::remove_file(&part_record);
+    drop(lock);
+    let _ = std::fs::remove_file(with_suffix(".lock"));
+    Ok(())
+}
+
+/// `llm-panel setup`: the same install as the GUI wizard, with progress printed to the terminal.
+pub fn run_cli(args: &[String]) -> Result<(), String> {
+    // the GUI and the daemon keep settings in memory and would overwrite what setup saves
+    let _lock = crate::daemon::take_lock().ok_or(
+        "LLM Panel is running (the window or the daemon) — close the window or run `llm-panel stop` first, then run setup again",
+    )?;
+    let wiz = SetupWizard::new();
+    let mut ctx_size = wiz.ctx_size;
+    let mut install_opencode = true;
+    let mut force = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--no-opencode" => install_opencode = false,
+            "--force" => force = true,
+            "--ctx" => {
+                ctx_size = it.next().and_then(|v| v.parse::<u64>().ok()).filter(|v| *v >= 4096).ok_or("--ctx needs a token count, e.g. --ctx 131072")?;
+            }
+            other => return Err(format!("unknown option {other} (use --ctx N, --no-opencode, --force)")),
+        }
+    }
+    match &wiz.gpu {
+        Some((name, mib, cap)) => println!("GPU      {name} ({:.1} GB VRAM, compute {cap})", *mib as f64 / 1024.0),
+        None => println!("GPU      none detected"),
+    }
+    println!("RAM      {} GB", wiz.ram_gb);
+    println!("Context  {ctx_size} tokens");
+    let mark = |ok: bool| if ok { "installed" } else { "will install" };
+    println!("Basalt   {}", mark(wiz.has_basalt));
+    println!("cuBLAS   {}", mark(wiz.has_cublas));
+    println!("Model    {}", if wiz.has_model { "downloaded" } else { "will download (~32 GiB, resumable)" });
+    println!("OpenCode {}", if !install_opencode { "skipped" } else { mark(wiz.has_opencode) });
+    if !wiz.blackwell_ok && !force {
+        return Err("Basalt needs an NVIDIA RTX 50-series (Blackwell) GPU. Use --force to install anyway.".into());
+    }
+    println!();
+    let (tx, rx) = channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let ctx = egui::Context::default();
+    let ram_gb = wiz.ram_gb;
+    std::thread::spawn(move || {
+        let res = run_setup(&tx, &cancel, &ctx, install_opencode, ctx_size, ram_gb);
+        let _ = tx.send(SetupEvent::Done(res));
+    });
+    use std::io::Write;
+    let mut on_progress_line = false;
+    let mut last = String::new();
+    for ev in rx {
+        match ev {
+            SetupEvent::Progress(p, detail) => {
+                let line = format!("  {:>3.0}%  {detail}", p * 100.0);
+                if line != last {
+                    print!("\r{line}\x1b[K");
+                    let _ = std::io::stdout().flush();
+                    on_progress_line = true;
+                    last = line;
+                }
+            }
+            SetupEvent::Step(s) | SetupEvent::Log(s) => {
+                if std::mem::take(&mut on_progress_line) {
+                    println!();
+                }
+                println!("{s}");
+            }
+            SetupEvent::Done(res) => {
+                if on_progress_line {
+                    println!();
+                }
+                let (profile, ctx_size) = res?;
+                // make it the active profile, the way the GUI wizard does when it finishes
+                let mut s = store::Settings::load();
+                if let Some(e) = &s.load_error {
+                    eprintln!("Warning: {e}");
+                }
+                s.active_profile = merge_setup_profile(&mut s.profiles, profile);
+                s.ctx = ctx_size;
+                s.save()?;
+                println!("Setup complete. Start chatting with: llm-panel tui");
+                return Ok(());
+            }
+        }
+    }
+    Err("setup stopped unexpectedly".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_keeps_user_fields_of_its_profile() {
+        let mine = ModelProfile {
+            name: "Qwen4 35B Unbound".into(),
+            port: 8099,
+            extra_args: "--foo".into(),
+            model: "old.basalt".into(),
+            default_ctx: 196608,
+            ..Default::default()
+        };
+        let other = ModelProfile { name: "Other".into(), ..Default::default() };
+        let mut ps = vec![other, mine];
+        let new = ModelProfile {
+            name: "Qwen4 35B Unbound".into(),
+            model: MODEL_NAME.into(),
+            use_script: true,
+            port: server::PORT,
+            default_ctx: 131072,
+            ..Default::default()
+        };
+        assert_eq!(merge_setup_profile(&mut ps, new.clone()), 1);
+        assert_eq!((ps[1].port, ps[1].extra_args.as_str()), (8099, "--foo"));
+        assert_eq!((ps[1].model.as_str(), ps[1].default_ctx, ps[1].use_script), (MODEL_NAME, 131072, true));
+        let mut ps = vec![ModelProfile { name: "Other".into(), ..Default::default() }];
+        assert_eq!(merge_setup_profile(&mut ps, new), 1);
+        assert_eq!(ps.len(), 2);
     }
 }

@@ -18,6 +18,18 @@ pub fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
+/// Case-folds one char for search: per-char lowercase, with Greek final sigma 'ς' folded to 'σ'.
+/// `str::to_lowercase` picks σ/ς by position in the word, so text and query lowered separately
+/// could differ; folding both through this makes them agree.
+pub fn fold_char(c: char) -> impl Iterator<Item = char> {
+    c.to_lowercase().map(|l| if l == 'ς' { 'σ' } else { l })
+}
+
+/// [`fold_char`] over a whole string.
+pub fn fold_lower(s: &str) -> String {
+    s.chars().flat_map(fold_char).collect()
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -179,6 +191,11 @@ pub struct Settings {
     pub folders: Vec<String>,
     pub collapsed_folders: Vec<String>,
     pub recent: Vec<String>,
+    /// Set by [`Settings::load`] when `panel-state.json` exists but couldn't be read or parsed.
+    /// Defaults are in use and the unreadable file was copied aside (path is in the message),
+    /// so the next `save()` can't destroy it. Never serialized.
+    #[serde(skip)]
+    pub load_error: Option<String>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -212,6 +229,7 @@ impl Default for Settings {
             folders: vec![],
             collapsed_folders: vec![],
             recent: vec![],
+            load_error: None,
             extra: Default::default(),
         }
     }
@@ -221,11 +239,34 @@ impl Settings {
     fn path() -> PathBuf {
         root().join("panel-state.json")
     }
+    /// Loads settings, falling back to defaults. A file that exists but can't be read or parsed is
+    /// copied to `panel-state.json.corrupt-<timestamp>` first and `load_error` says so — callers
+    /// should show it to the user.
     pub fn load() -> Self {
-        let mut s: Self = std::fs::read_to_string(Self::path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let path = Self::path();
+        let parsed = match std::fs::read(&path) {
+            Ok(bytes) => Some(
+                std::str::from_utf8(&bytes)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| serde_json::from_str::<Self>(t).map_err(|e| e.to_string())),
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => Some(Err(e.to_string())),
+        };
+        let mut s = match parsed {
+            None => Self::default(),
+            Some(Ok(s)) => s,
+            Some(Err(why)) => {
+                let kept = match Self::backup_corrupt(&path) {
+                    Ok(backup) => format!("a copy was kept at {}", backup.display()),
+                    Err(e) => format!("and it couldn't be backed up ({e})"),
+                };
+                Self {
+                    load_error: Some(format!("Couldn't read {} ({why}); using default settings — {kept}.", path.display())),
+                    ..Self::default()
+                }
+            }
+        };
         if s.profiles.is_empty() {
             s.profiles.push(ModelProfile::default());
         }
@@ -237,14 +278,24 @@ impl Settings {
         }
         s
     }
-    pub fn save(&self) {
-        let _ = std::fs::create_dir_all(root());
-        if let Ok(s) = serde_json::to_string_pretty(self) {
-            let tmp = Self::path().with_extension("json.tmp");
-            if std::fs::write(&tmp, s).is_ok() {
-                let _ = std::fs::rename(tmp, Self::path());
+    /// Copies an unreadable settings file to `panel-state.json.corrupt-<timestamp>`, reusing an
+    /// existing backup with identical contents (settings are loaded more than once at startup).
+    fn backup_corrupt(path: &Path) -> std::io::Result<PathBuf> {
+        let bytes = std::fs::read(path)?;
+        for e in std::fs::read_dir(root())?.flatten() {
+            let is_backup = e.file_name().to_string_lossy().starts_with("panel-state.json.corrupt-");
+            if is_backup && std::fs::read(e.path()).is_ok_and(|b| b == bytes) {
+                return Ok(e.path());
             }
         }
+        let backup = root().join(format!("panel-state.json.corrupt-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+        std::fs::write(&backup, &bytes)?;
+        Ok(backup)
+    }
+    /// Atomically writes `panel-state.json` (temp file + fsync + rename).
+    pub fn save(&self) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(self).map_err(|e| format!("Couldn't save settings: {e}"))?;
+        write_atomic(&Self::path(), json.as_bytes()).map_err(|e| format!("Couldn't save settings: {e}"))
     }
     pub fn profile(&self) -> &ModelProfile {
         &self.profiles[self.active_profile.min(self.profiles.len() - 1)]
@@ -364,41 +415,63 @@ impl Chat {
     pub fn path(&self) -> PathBuf {
         chat_dir().join(format!("{}.json", self.id))
     }
-    pub fn save(&mut self) {
+    /// Saves the chat and bumps `updated` to now. A no-op (`Ok`) for empty or temporary chats.
+    pub fn save(&mut self) -> Result<(), String> {
         if self.messages.is_empty() || self.temporary {
-            return;
+            return Ok(());
         }
         self.updated = now();
-        let _ = std::fs::create_dir_all(chat_dir());
-        if let Ok(s) = serde_json::to_string(self) {
-            let tmp = self.path().with_extension("json.tmp");
-            if std::fs::write(&tmp, s).is_ok() {
-                let _ = std::fs::rename(tmp, self.path());
-            }
+        self.save_keep_time()
+    }
+    /// Saves the chat without touching `updated` (for metadata-only changes such as pin, folder,
+    /// rename or branch switch). A no-op (`Ok`) for empty or temporary chats.
+    pub fn save_keep_time(&self) -> Result<(), String> {
+        if self.messages.is_empty() || self.temporary {
+            return Ok(());
         }
+        let json = serde_json::to_string(self).map_err(|e| format!("Couldn't save chat: {e}"))?;
+        write_atomic(&self.path(), json.as_bytes()).map_err(|e| format!("Couldn't save chat \"{}\": {e}", self.title))
     }
     pub fn delete(&self) {
         let _ = std::fs::remove_file(self.path());
     }
+    /// Whether the title or a message contains `q`, compared case-folded like [`Chat::first_match`].
     pub fn matches(&self, q: &str) -> bool {
-        self.title.to_lowercase().contains(q) || self.messages.iter().any(|m| m.content.to_lowercase().contains(q))
+        let q = fold_lower(q);
+        fold_lower(&self.title).contains(&q) || self.messages.iter().any(|m| fold_lower(&m.content).contains(&q))
     }
     /// Returns `(message_index, snippet)` for the first message matching `q` (lowercase).
     pub fn first_match(&self, q: &str) -> Option<(usize, String)> {
+        let q = fold_lower(q);
+        if q.is_empty() {
+            return None;
+        }
+        let q = q.as_str();
         for (i, m) in self.messages.iter().enumerate() {
-            let low = m.content.to_lowercase();
+            // Lowercase per char, remembering which original char each lowered byte came from,
+            // because lowercasing can change the char count (e.g. 'İ' → "i̇").
+            let mut low = String::with_capacity(m.content.len());
+            let mut src: Vec<usize> = Vec::with_capacity(m.content.len());
+            let mut n_chars = 0;
+            for (ci, ch) in m.content.chars().enumerate() {
+                for lc in fold_char(ch) {
+                    low.push(lc);
+                    src.resize(low.len(), ci);
+                }
+                n_chars = ci + 1;
+            }
             if let Some(byte_pos) = low.find(q) {
-                // Find char index safely
-                let char_pos = low[..byte_pos].chars().count();
+                let char_pos = src[byte_pos];
+                let match_end = src[byte_pos + q.len() - 1] + 1;
                 let chars: Vec<char> = m.content.chars().collect();
                 let start = char_pos.saturating_sub(24);
-                let end = (char_pos + q.chars().count() + 48).min(chars.len());
+                let end = (match_end + 48).min(n_chars);
                 let mut snip: String = chars[start..end].iter().collect();
                 snip = snip.replace('\n', " ");
                 if start > 0 {
                     snip = format!("…{snip}");
                 }
-                if end < chars.len() {
+                if end < n_chars {
                     snip.push('…');
                 }
                 return Some((i, snip));
@@ -476,6 +549,32 @@ impl Chat {
     }
 }
 
+/// Write `bytes` to `path` atomically: a sibling temp file is written and fsynced, then renamed
+/// over `path`, then the directory is fsynced. The temp file is removed on failure.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let dir = path.parent().ok_or("invalid path")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut tmp_name = path.file_name().ok_or("invalid path")?.to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = dir.join(tmp_name);
+    let res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- attachments
 const TEXT_LIMIT: u64 = 2_000_000;
 const IMAGE_MAX_SIDE: u32 = 1280;
@@ -547,5 +646,35 @@ pub fn fmt_k(n: u64) -> String {
         format!("{:.1}K", n as f64 / 1024.0)
     } else {
         n.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chat_with(text: &str) -> Chat {
+        Chat { messages: vec![Message::user(text.into(), vec![])], ..Default::default() }
+    }
+
+    #[test]
+    fn first_match_survives_lowercase_expansion() {
+        let c = chat_with(&("İstanbul ".repeat(30) + "son"));
+        let (i, snip) = c.first_match("son").unwrap();
+        assert_eq!(i, 0);
+        assert!(snip.ends_with("son"), "{snip}");
+        let c = chat_with("İİ\u{212A} k");
+        assert!(c.first_match("k").is_some());
+        assert!(c.first_match("i̇").is_some());
+        assert!(c.first_match("").is_none());
+    }
+
+    #[test]
+    fn greek_final_sigma_matches_and_finds_a_snippet() {
+        let c = chat_with("Η ΟΔΟΣ ΕΙΝΑΙ ΜΑΚΡΙΑ");
+        let q = "ΟΔΟΣ".to_lowercase(); // "οδος", final sigma
+        assert!(c.matches(&q));
+        assert!(c.first_match(&q).is_some_and(|(_, s)| s.contains("ΟΔΟΣ")));
+        assert!(c.first_match("οδοσ").is_some());
     }
 }

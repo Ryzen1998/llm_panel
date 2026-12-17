@@ -1,0 +1,1032 @@
+//! Headless application core used by the daemon: the same chat / model logic as the GUI
+//! (sending, streaming, branching, compaction, auto-start, idle unload) with no UI attached.
+//! Clients drive it with `proto::Cmd` and observe it through `proto::Ev`.
+use crate::api::{self, Event, Sampling, Stream};
+use crate::app::{aider_pids, dsh_pids, estimate_chat_tokens, hermes_in_use, notify_desktop, opencode_pids};
+use crate::proto::{ChatMeta, Cmd, Ev, StateView};
+use crate::server::{self, CTX_CHOICES, Server, Status};
+use crate::store::{self, Attachment, Chat, Compact, Message, Settings};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+struct Live {
+    chat_id: String,
+    stream: Stream,
+    t0: Instant,
+    t_answer: Option<Instant>,
+    usage: Option<(u64, u64)>,
+    speed: Option<f64>,
+}
+
+struct Compacting {
+    chat_id: String,
+    upto: usize,
+    then_reply: bool,
+    /// The client whose command started it (gets the result toasts).
+    client: u64,
+    rx: Receiver<Result<(String, u64), String>>,
+    /// Setting this aborts the summary request (`api::compact` then returns `Err(api::CANCELLED)`).
+    cancel: Arc<AtomicBool>,
+}
+
+/// A `Cmd::Send` that has not reached the chat yet, and the client that sent it
+/// (the one told if it is refused or dropped).
+struct PendingSend {
+    client: u64,
+    chat_id: String,
+    text: String,
+    files: Vec<String>,
+    edit: Option<usize>,
+}
+
+/// Settings a client may change with `Cmd::SetSetting`.
+const SETTABLE: [&str; 15] = [
+    "temperature",
+    "top_p",
+    "min_p",
+    "repeat_penalty",
+    "max_tokens",
+    "seed",
+    "system",
+    "thinking",
+    "show_thinking",
+    "auto_compact",
+    "compact_at",
+    "notify_done",
+    "auto_start",
+    "idle_unload_mins",
+    "auto_title",
+];
+
+/// How long a queued send tolerates a Stopped/Crashed status right after launching the model:
+/// the status poll (every 1.5 s) can still report the state from before the launch.
+const START_GRACE: Duration = Duration::from_secs(4);
+
+pub struct Core {
+    s: Settings,
+    chats: Vec<Chat>,
+    server: Server,
+    ctx: egui::Context,
+    ctx_sel: u64,
+    live: Option<Live>,
+    compacting: Option<Compacting>,
+    /// Title being generated, and the client that asked (`None` for an automatic title).
+    title_rx: Option<(Receiver<(String, Result<String, String>)>, Option<u64>)>,
+    last_activity: Instant,
+    /// A send waiting for the model to become ready, and when it was queued.
+    queued: Option<(PendingSend, Instant)>,
+    /// A send whose attachments are being read on a worker thread.
+    loading: Option<(PendingSend, Receiver<Result<Vec<Attachment>, String>>)>,
+    /// The fresh empty chat each client got from `NewChat`.
+    fresh: HashMap<u64, String>,
+    connected: HashSet<u64>,
+    out: Vec<(Option<u64>, Ev)>,
+    last_state: Option<StateView>,
+    list_dirty: bool,
+    pub quit: bool,
+    /// `shutdown` asked the model server to stop: `wait_model_gone` waits for it.
+    stopping_model: bool,
+}
+
+fn strip(m: &mut Message) {
+    for a in &mut m.attachments {
+        a.data.clear();
+    }
+    // clients only need to know how many versions exist, not their contents
+    let n = m.siblings.len();
+    m.siblings = vec![Vec::new(); n];
+}
+
+/// `Server::start` refusing because a server is already on its way up (not a failure for a send).
+fn already_starting(e: &str) -> bool {
+    e == "the model is already starting" || e == "the model server is already running"
+}
+
+impl Core {
+    pub fn new() -> Self {
+        let s = Settings::load();
+        // never drawn: api/server only use it to request repaints, which is a no-op here
+        let ctx = egui::Context::default();
+        let ctx_sel = if CTX_CHOICES.iter().any(|c| c.0 == s.ctx) { s.ctx } else { 131072 };
+        let server = Server::new(ctx.clone(), s.profile().clone(), ctx_sel);
+        Core {
+            chats: Chat::load_all(),
+            s,
+            server,
+            ctx,
+            ctx_sel,
+            live: None,
+            compacting: None,
+            title_rx: None,
+            last_activity: Instant::now(),
+            queued: None,
+            loading: None,
+            fresh: HashMap::new(),
+            connected: HashSet::new(),
+            out: vec![],
+            last_state: None,
+            list_dirty: false,
+            quit: false,
+            stopping_model: false,
+        }
+    }
+
+    // ------------------------------------------------------------ plumbing
+    pub fn take_out(&mut self) -> Vec<(Option<u64>, Ev)> {
+        std::mem::take(&mut self.out)
+    }
+    /// True while text is streaming or attachments are loading, so the daemon loop should poll quickly.
+    pub fn streaming(&self) -> bool {
+        self.live.is_some() || self.loading.is_some()
+    }
+    fn idx(&self, id: &str) -> Option<usize> {
+        self.chats.iter().position(|c| c.id == id)
+    }
+    /// Something is already headed for the model: a reply, a compaction, or a send in progress.
+    fn busy(&self) -> bool {
+        self.live.is_some() || self.compacting.is_some() || self.queued.is_some() || self.loading.is_some()
+    }
+    /// An answer to one client's command.
+    fn note(&mut self, client: u64, t: impl Into<String>) {
+        self.out.push((Some(client), Ev::Toast { text: t.into(), err: false }));
+    }
+    /// An error answering one client's command; everyone sees it if that client has gone.
+    fn err(&mut self, client: u64, t: impl Into<String>) {
+        let to = self.connected.contains(&client).then_some(client);
+        self.out.push((to, Ev::Toast { text: t.into(), err: true }));
+    }
+    /// Something every client should know about.
+    fn toast(&mut self, t: impl Into<String>) {
+        self.out.push((None, Ev::Toast { text: t.into(), err: false }));
+    }
+    fn toast_err(&mut self, t: impl Into<String>) {
+        self.out.push((None, Ev::Toast { text: t.into(), err: true }));
+    }
+    fn no_chat(&mut self, client: u64, id: &str) {
+        self.out.push((Some(client), Ev::NoChat { id: id.to_string() }));
+    }
+    /// Hand a refused or dropped send back to its client so the text isn't lost.
+    fn reject(&mut self, p: PendingSend, reason: impl Into<String>) {
+        let reason = reason.into();
+        self.forget_orphan(&p.chat_id);
+        if self.connected.contains(&p.client) {
+            let ev = Ev::SendRejected { chat_id: p.chat_id, text: p.text, files: p.files, edit: p.edit, reason };
+            self.out.push((Some(p.client), ev));
+        } else {
+            self.toast_err(reason);
+        }
+    }
+    /// An empty chat kept only because a send was headed for it (`drop_fresh`): once that send is
+    /// gone and no client has it as its new chat, nothing will ever use it.
+    fn forget_orphan(&mut self, chat_id: &str) {
+        let targeted = self.queued.as_ref().is_some_and(|(p, _)| p.chat_id == chat_id)
+            || self.loading.as_ref().is_some_and(|(p, _)| p.chat_id == chat_id)
+            || self.fresh.values().any(|f| f == chat_id);
+        if let Some(ci) = self.idx(chat_id).filter(|&ci| self.chats[ci].messages.is_empty() && !targeted) {
+            self.chats.remove(ci);
+        }
+    }
+    /// Drop the queued send and any send whose attachments are loading.
+    fn drop_pending(&mut self, reason: &str) {
+        if let Some((p, _)) = self.queued.take() {
+            self.reject(p, reason);
+        }
+        if let Some((p, _)) = self.loading.take() {
+            self.reject(p, reason);
+        }
+    }
+    fn chat_ev(&self, ci: usize) -> Ev {
+        let mut c = self.chats[ci].clone();
+        for m in &mut c.messages {
+            strip(m);
+        }
+        Ev::Chat { chat: Box::new(c) }
+    }
+    /// Tell every client that this chat changed.
+    fn changed(&mut self, ci: usize) {
+        let ev = self.chat_ev(ci);
+        self.out.push((None, ev));
+        self.list_dirty = true;
+    }
+    fn save_chat(&mut self, ci: usize) {
+        if let Err(e) = self.chats[ci].save() {
+            self.toast_err(e);
+        }
+    }
+    /// Save without bumping the chat's place in the list.
+    fn save_keep_time(&mut self, ci: usize) {
+        if let Err(e) = self.chats[ci].save_keep_time() {
+            self.toast_err(e);
+        }
+    }
+    fn save_settings(&mut self) {
+        if let Err(e) = self.s.save() {
+            self.toast_err(e);
+        }
+    }
+    fn resort(&mut self) {
+        self.chats.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.updated.total_cmp(&a.updated)));
+    }
+    fn n_ctx(&self) -> u64 {
+        self.server.info().n_ctx.max(1)
+    }
+    fn cancel_compact(&mut self) {
+        if let Some(c) = self.compacting.take() {
+            c.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn state(&self) -> StateView {
+        let info = self.server.info();
+        let mut settings = serde_json::to_value(&self.s).unwrap_or(Value::Null);
+        if let Some(o) = settings.as_object_mut() {
+            o.remove("profiles");
+        }
+        StateView {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            status: info.status,
+            n_ctx: info.n_ctx,
+            ctx_sel: self.ctx_sel,
+            vram: info.vram,
+            mtp: info.mtp,
+            profile: self.s.profile().name.clone(),
+            profiles: self.s.profiles.iter().map(|p| p.name.clone()).collect(),
+            active_profile: self.s.active_profile,
+            is_remote: self.s.profile().is_remote,
+            live_chat: self.live.as_ref().map(|l| l.chat_id.clone()),
+            compacting: self.compacting.as_ref().map(|c| c.chat_id.clone()),
+            queued: self.queued.is_some() || self.loading.is_some(),
+            settings,
+            clients: self.connected.len(),
+        }
+    }
+
+    fn chats_ev(&self) -> Ev {
+        Ev::Chats {
+            chats: self
+                .chats
+                .iter()
+                .filter(|c| !c.messages.is_empty())
+                .map(|c| ChatMeta { id: c.id.clone(), title: c.title.clone(), pinned: c.pinned, folder: c.folder.clone(), updated: c.updated })
+                .collect(),
+            folders: self.s.folders.clone(),
+        }
+    }
+
+    /// A client attached: give it the whole picture.
+    pub fn hello(&mut self, client: u64) {
+        self.connected.insert(client);
+        let st = self.state();
+        self.out.push((Some(client), Ev::State(st)));
+        let chats = self.chats_ev();
+        self.out.push((Some(client), chats));
+        if let Some(e) = self.s.load_error.clone() {
+            self.out.push((Some(client), Ev::Toast { text: e, err: true }));
+        }
+    }
+
+    /// A client detached.
+    pub fn gone(&mut self, client: u64) {
+        self.connected.remove(&client);
+        self.drop_fresh(client, None);
+    }
+
+    /// Forget the empty chat `NewChat` gave this client, unless it is `keep` or has been used.
+    fn drop_fresh(&mut self, client: u64, keep: Option<&str>) {
+        let Some(id) = self.fresh.get(&client).cloned() else { return };
+        if keep == Some(id.as_str()) {
+            return;
+        }
+        self.fresh.remove(&client);
+        let targeted = self.queued.as_ref().is_some_and(|(p, _)| p.chat_id == id) || self.loading.as_ref().is_some_and(|(p, _)| p.chat_id == id);
+        if let Some(ci) = self.idx(&id) {
+            if self.chats[ci].messages.is_empty() && !targeted {
+                self.chats.remove(ci);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ commands
+    pub fn handle(&mut self, client: u64, cmd: Cmd) {
+        // every command naming a chat that is gone gets `NoChat`, to that client only
+        let named = match &cmd {
+            Cmd::OpenChat { id } => Some(id),
+            Cmd::Retry { chat_id, .. }
+            | Cmd::SwitchBranch { chat_id, .. }
+            | Cmd::Compact { chat_id }
+            | Cmd::Rename { chat_id, .. }
+            | Cmd::Delete { chat_id }
+            | Cmd::TogglePin { chat_id }
+            | Cmd::MoveToFolder { chat_id, .. }
+            | Cmd::SetInstructions { chat_id, .. }
+            | Cmd::GenTitle { chat_id }
+            | Cmd::Export { chat_id, .. } => Some(chat_id),
+            // `send` answers with `SendRejected` as well
+            _ => None,
+        };
+        if let Some(id) = named {
+            if self.idx(id).is_none() {
+                let id = id.clone();
+                self.no_chat(client, &id);
+                return;
+            }
+        }
+        match cmd {
+            Cmd::OpenChat { id } => {
+                self.drop_fresh(client, Some(&id));
+                if let Some(ci) = self.idx(&id) {
+                    let ev = self.chat_ev(ci);
+                    self.out.push((Some(client), ev));
+                }
+            }
+            Cmd::NewChat => {
+                let reuse = self.fresh.get(&client).and_then(|id| self.idx(id)).filter(|&ci| self.chats[ci].messages.is_empty());
+                let ci = match reuse {
+                    Some(ci) => ci,
+                    None => {
+                        let c = Chat::default();
+                        self.fresh.insert(client, c.id.clone());
+                        self.chats.insert(0, c);
+                        0
+                    }
+                };
+                self.out.push((Some(client), Ev::Created { id: self.chats[ci].id.clone() }));
+                let ev = self.chat_ev(ci);
+                self.out.push((Some(client), ev));
+            }
+            Cmd::Send { chat_id, text, files, edit } => self.send(PendingSend { client, chat_id, text, files, edit }),
+            Cmd::Stop => {
+                self.drop_pending("Stopped — message not sent");
+                if let Some(l) = &self.live {
+                    l.stream.cancel.store(true, Ordering::Relaxed);
+                }
+                self.cancel_compact();
+            }
+            Cmd::Retry { chat_id, idx } => {
+                if self.busy() {
+                    self.err(client, "Busy — wait for the current reply");
+                } else if self.server.info().status != Status::Ready {
+                    self.err(client, "Start the model first");
+                } else if self.idx(&chat_id).is_some_and(|ci| self.chats[ci].messages.get(idx).is_some_and(|m| m.role == "assistant")) {
+                    self.request_reply_for(chat_id, Some(idx));
+                }
+            }
+            Cmd::SwitchBranch { chat_id, idx, target } => {
+                if self.busy() {
+                    self.err(client, "Busy — wait for the current reply");
+                    return;
+                }
+                if let Some(ci) = self.idx(&chat_id) {
+                    let c = &mut self.chats[ci];
+                    c.switch_branch(idx, target);
+                    c.ctx_tokens = estimate_chat_tokens(&self.s, c);
+                    self.save_keep_time(ci);
+                    self.changed(ci);
+                }
+            }
+            Cmd::Compact { chat_id } => {
+                if self.server.info().status != Status::Ready {
+                    self.err(client, "Start the model first");
+                } else if self.busy() {
+                    self.err(client, "Busy — wait for the current reply");
+                } else {
+                    self.start_compact(&chat_id, false, client);
+                }
+            }
+            Cmd::Rename { chat_id, title } => {
+                let title = title.trim().to_string();
+                if let Some(ci) = self.idx(&chat_id) {
+                    if !title.is_empty() {
+                        self.chats[ci].title = title;
+                        self.save_keep_time(ci);
+                        self.changed(ci);
+                    }
+                }
+            }
+            Cmd::Delete { chat_id } => {
+                if self.idx(&chat_id).is_some() {
+                    if self.live.as_ref().is_some_and(|l| l.chat_id == chat_id) {
+                        if let Some(l) = self.live.take() {
+                            l.stream.cancel.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    if self.compacting.as_ref().is_some_and(|c| c.chat_id == chat_id) {
+                        self.cancel_compact();
+                    }
+                    if self.queued.as_ref().is_some_and(|(p, _)| p.chat_id == chat_id) {
+                        let (p, _) = self.queued.take().unwrap();
+                        self.reject(p, "That chat was deleted — message not sent");
+                    }
+                    if self.loading.as_ref().is_some_and(|(p, _)| p.chat_id == chat_id) {
+                        let (p, _) = self.loading.take().unwrap();
+                        self.reject(p, "That chat was deleted — message not sent");
+                    }
+                    // looked up again: rejecting a send may already have dropped an empty chat
+                    if let Some(ci) = self.idx(&chat_id) {
+                        self.chats[ci].delete();
+                        self.chats.remove(ci);
+                    }
+                    self.list_dirty = true;
+                    self.note(client, "Chat deleted");
+                }
+            }
+            Cmd::TogglePin { chat_id } => {
+                if let Some(ci) = self.idx(&chat_id) {
+                    self.chats[ci].pinned = !self.chats[ci].pinned;
+                    let pinned = self.chats[ci].pinned;
+                    self.save_keep_time(ci);
+                    self.changed(ci);
+                    self.resort();
+                    self.note(client, if pinned { "Chat pinned" } else { "Chat unpinned" });
+                }
+            }
+            Cmd::MoveToFolder { chat_id, folder } => {
+                if let Some(ci) = self.idx(&chat_id) {
+                    if let Some(f) = &folder {
+                        if !self.s.folders.contains(f) {
+                            self.s.folders.push(f.clone());
+                            self.save_settings();
+                        }
+                    }
+                    self.chats[ci].folder = folder.clone();
+                    self.save_keep_time(ci);
+                    self.changed(ci);
+                    self.note(
+                        client,
+                        match folder {
+                            Some(f) => format!("Moved to {f}"),
+                            None => "Removed from folder".into(),
+                        },
+                    );
+                }
+            }
+            Cmd::NewFolder { name } => {
+                let name = name.trim().to_string();
+                if !name.is_empty() && !self.s.folders.contains(&name) {
+                    self.s.folders.push(name);
+                    self.save_settings();
+                    self.list_dirty = true;
+                }
+            }
+            Cmd::DeleteFolder { name } => {
+                self.s.folders.retain(|f| f != &name);
+                self.s.collapsed_folders.retain(|f| f != &name);
+                self.save_settings();
+                for ci in 0..self.chats.len() {
+                    if self.chats[ci].folder.as_deref() == Some(name.as_str()) {
+                        self.chats[ci].folder = None;
+                        self.save_keep_time(ci);
+                    }
+                }
+                self.list_dirty = true;
+                self.note(client, "Folder deleted — chats moved out");
+            }
+            Cmd::SetInstructions { chat_id, text } => {
+                if let Some(ci) = self.idx(&chat_id) {
+                    self.chats[ci].system = text.trim().to_string();
+                    self.save_keep_time(ci);
+                    self.changed(ci);
+                    self.note(client, "Chat instructions saved");
+                }
+            }
+            Cmd::GenTitle { chat_id } => {
+                if self.server.info().status != Status::Ready {
+                    self.err(client, "Start the model first");
+                } else if let Some(ci) = self.idx(&chat_id) {
+                    let c = &self.chats[ci];
+                    let u = c.messages.iter().find(|m| m.role == "user").map(|m| m.content.clone()).unwrap_or_default();
+                    let a = c.messages.iter().find(|m| m.role == "assistant").map(|m| m.content.clone()).unwrap_or_default();
+                    if !u.is_empty() || !a.is_empty() {
+                        self.note(client, "Generating title…");
+                        let rx = api::generate_title(self.s.profile().clone(), chat_id, u, a, self.ctx.clone());
+                        self.title_rx = Some((rx, Some(client)));
+                    }
+                }
+            }
+            Cmd::Export { chat_id, path, overwrite } => self.export(client, chat_id, path, overwrite),
+            Cmd::StartModel => self.start_model(client),
+            // a remote server isn't ours to stop: leave the reply and any waiting send alone
+            Cmd::StopModel if self.s.profile().is_remote => self.note(client, "This profile uses a remote server — nothing to stop"),
+            Cmd::StopModel => {
+                self.drop_pending("The model was stopped — message not sent");
+                if let Some(l) = &self.live {
+                    l.stream.cancel.store(true, Ordering::Relaxed);
+                }
+                self.cancel_compact();
+                self.server.stop();
+            }
+            Cmd::SetCtx { ctx } => {
+                if self.server.info().status.running() {
+                    self.err(client, "Stop the model before changing the context size");
+                } else if CTX_CHOICES.iter().any(|c| c.0 == ctx) {
+                    self.ctx_sel = ctx;
+                    self.s.ctx = ctx;
+                    self.save_settings();
+                }
+            }
+            Cmd::SelectProfile { idx } => {
+                if self.server.info().status.running() && !self.s.profile().is_remote {
+                    self.err(client, "Stop the model before switching profile");
+                } else if idx < self.s.profiles.len() && idx != self.s.active_profile {
+                    self.s.active_profile = idx;
+                    self.server.set_profile(self.s.profile().clone());
+                    self.save_settings();
+                }
+            }
+            Cmd::SetSetting { key, value } => {
+                if !SETTABLE.contains(&key.as_str()) {
+                    self.err(client, format!("Unknown setting: {key}"));
+                    return;
+                }
+                let mut v = serde_json::to_value(&self.s).unwrap_or(Value::Null);
+                v[key.as_str()] = value;
+                match serde_json::from_value::<Settings>(v) {
+                    Ok(mut s) => {
+                        s.temperature = s.temperature.clamp(0.0, 2.0);
+                        s.top_p = s.top_p.clamp(0.05, 1.0);
+                        s.min_p = s.min_p.clamp(0.0, 1.0);
+                        s.repeat_penalty = s.repeat_penalty.clamp(1.0, 2.0);
+                        s.compact_at = s.compact_at.clamp(50, 95);
+                        // not serialised: carry it over so later clients still hear about it
+                        s.load_error = self.s.load_error.take();
+                        self.s = s;
+                        self.save_settings();
+                    }
+                    Err(e) => self.err(client, format!("Invalid value for {key}: {e}")),
+                }
+            }
+            Cmd::GetLog => self.out.push((Some(client), Ev::Log { text: server::tail_log(400) })),
+            Cmd::Shutdown { stop_model } => self.shutdown(stop_model),
+        }
+    }
+
+    /// Stop everything in flight, save what there is, and tell clients goodbye. Also used when
+    /// the daemon is signalled (SIGTERM / SIGINT / SIGHUP).
+    pub fn shutdown(&mut self, stop_model: bool) {
+        if self.quit {
+            return;
+        }
+        self.drop_pending("The daemon is shutting down — message not sent");
+        self.cancel_compact();
+        if let Some(l) = &self.live {
+            l.stream.cancel.store(true, Ordering::Relaxed);
+        }
+        // take in whatever has streamed so far (this finishes normally if `Done` already arrived)
+        self.pump();
+        if let Some(live) = self.live.take() {
+            if let Some(ci) = self.idx(&live.chat_id) {
+                let chat = &mut self.chats[ci];
+                if let Some(m) = chat.messages.last_mut().filter(|m| m.role == "assistant") {
+                    m.stopped = true;
+                    if !m.reasoning.is_empty() {
+                        let end = live.t_answer.unwrap_or_else(Instant::now);
+                        m.think_secs = Some((end - live.t0).as_secs_f64());
+                    }
+                }
+                chat.ctx_tokens = estimate_chat_tokens(&self.s, chat);
+                self.save_chat(ci);
+                self.changed(ci);
+            }
+        }
+        // whatever the last status said: a model launched a moment ago may not show as running yet
+        // (a no-op when nothing runs, or for a remote profile)
+        if stop_model {
+            self.server.stop();
+            self.stopping_model = !self.s.profile().is_remote;
+        }
+        self.save_settings();
+        self.out.push((None, Ev::Bye));
+        self.quit = true;
+    }
+
+    /// After `shutdown(true)`: give the model server time to exit before the daemon does, so the
+    /// status poll's SIGKILL (10 s after the SIGINT) still happens if it ignores the SIGINT.
+    pub fn wait_model_gone(&self) {
+        let t0 = Instant::now();
+        while self.stopping_model && t0.elapsed() < Duration::from_secs(14) && self.server.info().status.running() {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    fn export(&mut self, client: u64, chat_id: String, path: String, overwrite: bool) {
+        let Some(ci) = self.idx(&chat_id) else { return };
+        let p = Path::new(&path);
+        // the daemon's working directory is wherever it happened to be started from
+        if !p.is_absolute() {
+            self.err(client, format!("Export failed: {path} is not an absolute path"));
+            return;
+        }
+        if !overwrite && p.symlink_metadata().is_ok() {
+            self.out.push((Some(client), Ev::ExportExists { chat_id, path }));
+            return;
+        }
+        let c = &self.chats[ci];
+        let mut md = format!("# {}\n\n", c.title);
+        for m in &c.messages {
+            md.push_str(if m.role == "user" { "## You\n\n" } else { "## Assistant\n\n" });
+            for a in &m.attachments {
+                md.push_str(&format!("*Attached: {}*\n\n", a.name));
+            }
+            md.push_str(&m.content);
+            md.push_str("\n\n");
+        }
+        match std::fs::write(p, md) {
+            Ok(()) => self.note(client, format!("Exported to {path}")),
+            Err(e) => self.err(client, format!("Export failed: {e}")),
+        }
+    }
+
+    fn start_model(&mut self, client: u64) {
+        if self.s.profile().is_remote || self.server.info().status.running() {
+            return;
+        }
+        self.s.ctx = self.ctx_sel;
+        self.save_settings();
+        self.last_activity = Instant::now();
+        match self.server.start(self.ctx_sel) {
+            Ok(()) => {}
+            Err(e) if already_starting(&e) => {}
+            Err(e) => self.err(client, e),
+        }
+    }
+
+    // ------------------------------------------------------------ sending
+    fn edit_ok(&self, ci: usize, edit: Option<usize>) -> bool {
+        edit.is_none_or(|ei| self.chats[ci].messages.get(ei).is_some_and(|m| m.role == "user"))
+    }
+
+    fn send(&mut self, mut p: PendingSend) {
+        if self.queued.is_some() {
+            self.reject(p, "Another message is already waiting for the model — this one wasn't sent");
+            return;
+        }
+        if self.busy() {
+            self.reject(p, "Busy — wait for the current reply");
+            return;
+        }
+        let Some(ci) = self.idx(&p.chat_id) else {
+            let (client, id) = (p.client, p.chat_id.clone());
+            self.reject(p, "That chat no longer exists");
+            self.no_chat(client, &id);
+            return;
+        };
+        p.text = p.text.trim().to_string();
+        if p.text.is_empty() && p.files.is_empty() {
+            return;
+        }
+        if !self.edit_ok(ci, p.edit) {
+            self.reject(p, "The message being edited has changed — edit not sent");
+            return;
+        }
+        let st = self.server.info().status;
+        if st != Status::Ready {
+            if !self.s.profile().is_remote && self.s.auto_start && matches!(st, Status::Stopped | Status::Crashed) {
+                self.s.ctx = self.ctx_sel;
+                self.save_settings();
+                match self.server.start(self.ctx_sel) {
+                    Err(e) if !already_starting(&e) => self.reject(p, e),
+                    _ => {
+                        self.last_activity = Instant::now();
+                        let client = p.client;
+                        self.queued = Some((p, Instant::now()));
+                        self.note(client, "Starting model — will send when ready…");
+                    }
+                }
+            } else if st == Status::Loading && self.s.auto_start {
+                let client = p.client;
+                self.queued = Some((p, Instant::now()));
+                self.note(client, "Model is loading — will send when ready…");
+            } else {
+                self.reject(p, "Start the model first");
+            }
+            return;
+        }
+        if p.files.is_empty() {
+            self.commit(p, vec![]);
+            return;
+        }
+        // reading a big PDF or resizing an image takes a while: not on the loop every client shares
+        let files = p.files.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = files.iter().map(|f| store::attachment_from_path(Path::new(f))).collect::<Result<Vec<_>, _>>();
+            let _ = tx.send(r);
+        });
+        self.loading = Some((p, rx));
+    }
+
+    /// Put the message into the chat (attachments already loaded) and ask for the reply.
+    fn commit(&mut self, p: PendingSend, mut atts: Vec<Attachment>) {
+        let Some(ci) = self.idx(&p.chat_id) else {
+            let (client, id) = (p.client, p.chat_id.clone());
+            self.reject(p, "That chat no longer exists");
+            self.no_chat(client, &id);
+            return;
+        };
+        if !self.edit_ok(ci, p.edit) {
+            self.reject(p, "The message being edited has changed — edit not sent");
+            return;
+        }
+        if self.server.info().status != Status::Ready {
+            self.reject(p, "The model stopped — message not sent");
+            return;
+        }
+        let PendingSend { client, chat_id, text, edit, .. } = p;
+        self.last_activity = Instant::now();
+        let est_add: u64 = text.len() as u64 / 3 + atts.iter().map(|a| a.approx_tokens()).sum::<u64>();
+        {
+            let c = &mut self.chats[ci];
+            match edit {
+                Some(ei) => {
+                    // an edit keeps the original attachments unless new ones were given
+                    if atts.is_empty() {
+                        atts = c.messages[ei].attachments.clone();
+                    }
+                    c.branch_at(ei, Message::user(text, atts));
+                }
+                None => {
+                    if c.messages.is_empty() {
+                        let first = if text.is_empty() { atts[0].name.clone() } else { text.clone() };
+                        let first = first.lines().next().unwrap_or("").to_string();
+                        c.title = if first.chars().count() > 48 {
+                            format!("{}…", first.chars().take(48).collect::<String>().trim_end())
+                        } else {
+                            first
+                        };
+                    }
+                    c.messages.push(Message::user(text, atts));
+                }
+            }
+        }
+        // on disk before anything else can go wrong (shutdown, crash, a hung reply)
+        self.save_chat(ci);
+        let est = self.chats[ci].ctx_tokens + est_add;
+        let limit = self.n_ctx() * self.s.compact_at as u64 / 100;
+        if self.s.auto_compact && est > limit && self.chats[ci].messages.len() > 2 {
+            self.changed(ci);
+            self.start_compact(&chat_id, true, client);
+        } else {
+            self.request_reply_for(chat_id, None);
+        }
+    }
+
+    /// Start streaming an assistant reply. `branch_at_idx` replaces that message with a new version
+    /// (the old one is kept as a sibling) instead of appending.
+    fn request_reply_for(&mut self, chat_id: String, branch_at_idx: Option<usize>) {
+        let Some(ci) = self.idx(&chat_id) else { return };
+        let sampling = Sampling::from_settings(&self.s);
+        let profile = self.s.profile().clone();
+        let blank = Message { role: "assistant".into(), ..Default::default() };
+        match branch_at_idx {
+            Some(i) => self.chats[ci].branch_at(i, blank),
+            None => self.chats[ci].messages.push(blank),
+        }
+        let n = self.chats[ci].messages.len();
+        let start = self.chats[ci].compact.as_ref().map(|c| c.upto).unwrap_or(0).min(n - 1);
+        let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..n - 1]);
+        let stream = api::stream_reply(profile, msgs, sampling, self.ctx.clone());
+        self.live = Some(Live { chat_id, stream, t0: Instant::now(), t_answer: None, usage: None, speed: None });
+        self.changed(ci);
+    }
+
+    fn pump(&mut self) {
+        let Some(live) = self.live.as_mut() else { return };
+        let mut done: Option<Result<(), String>> = None;
+        let mut reasoning = String::new();
+        let mut content = String::new();
+        loop {
+            let ev = match live.stream.rx.try_recv() {
+                Ok(ev) => ev,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                // the stream thread is gone without saying `Done` (it panicked)
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    done.get_or_insert(Err("the reply stream ended unexpectedly".to_string()));
+                    break;
+                }
+            };
+            match ev {
+                Event::Reasoning(r) => reasoning.push_str(&r),
+                Event::Content(c) => {
+                    if live.t_answer.is_none() {
+                        live.t_answer = Some(Instant::now());
+                    }
+                    content.push_str(&c);
+                }
+                Event::Usage { prompt, completion } => live.usage = Some((prompt, completion)),
+                Event::Speed(s) => live.speed = Some(s),
+                Event::Done(r) => done = Some(r),
+            }
+        }
+        let id = live.chat_id.clone();
+        let Some(ci) = self.idx(&id) else {
+            if let Some(l) = self.live.take() {
+                l.stream.cancel.store(true, Ordering::Relaxed);
+            }
+            return;
+        };
+        if !reasoning.is_empty() || !content.is_empty() {
+            if let Some(m) = self.chats[ci].messages.last_mut().filter(|m| m.role == "assistant") {
+                m.reasoning.push_str(&reasoning);
+                m.content.push_str(&content);
+            }
+            self.out.push((None, Ev::Delta { chat_id: id.clone(), reasoning, content }));
+        }
+        let Some(r) = done else { return };
+        self.last_activity = Instant::now();
+        let live = self.live.take().unwrap();
+        let cancelled = live.stream.cancel.load(Ordering::Relaxed);
+        let mut auto_title = None;
+        let mut notify = None;
+        {
+            let chat = &mut self.chats[ci];
+            if let Some(m) = chat.messages.last_mut() {
+                if cancelled {
+                    m.stopped = true;
+                }
+                if let Err(e) = &r {
+                    m.error = Some(e.clone());
+                }
+                if !m.reasoning.is_empty() {
+                    let end = live.t_answer.unwrap_or_else(Instant::now);
+                    m.think_secs = Some((end - live.t0).as_secs_f64());
+                }
+                m.tps = live.speed;
+                if !cancelled && r.is_ok() && !m.content.is_empty() {
+                    notify = Some((chat.title.clone(), m.content.clone()));
+                }
+            }
+            chat.ctx_tokens = match live.usage {
+                Some((p, c)) => p + c,
+                None => estimate_chat_tokens(&self.s, chat),
+            };
+            if self.s.auto_title && !cancelled && r.is_ok() && chat.messages.len() == 2 && !chat.messages[1].content.is_empty() {
+                auto_title = Some((chat.id.clone(), chat.messages[0].content.clone(), chat.messages[1].content.clone()));
+            }
+        }
+        self.save_chat(ci);
+        self.changed(ci);
+        self.resort();
+        if let Some((cid, u, a)) = auto_title {
+            self.title_rx = Some((api::generate_title(self.s.profile().clone(), cid, u, a, self.ctx.clone()), None));
+        }
+        // nobody is attached to see it finish: say so on the desktop, if there is one
+        if self.s.notify_done && self.connected.is_empty() {
+            if let Some((title, reply)) = notify {
+                notify_desktop(&format!("Reply ready — {title}"), &reply);
+            }
+        }
+    }
+
+    fn start_compact(&mut self, chat_id: &str, then_reply: bool, client: u64) {
+        let Some(ci) = self.idx(chat_id) else { return };
+        if self.live.is_some() || self.compacting.is_some() || self.chats[ci].messages.len() < 2 {
+            return;
+        }
+        let chat = &self.chats[ci];
+        let upto = chat.messages.len() - if then_reply { 1 } else { 0 };
+        let start = chat.compact.as_ref().map(|c| c.upto).unwrap_or(0).min(upto);
+        let msgs = api::api_messages(&self.s, chat, &chat.messages[start..upto]);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let rx = api::compact(self.s.profile().clone(), msgs, cancel.clone(), self.ctx.clone());
+        self.compacting = Some(Compacting { chat_id: chat_id.to_string(), upto, then_reply, client, rx, cancel });
+    }
+
+    fn pump_compact(&mut self) {
+        let Some(c) = &self.compacting else { return };
+        let r = match c.rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the request was dropped".to_string()),
+        };
+        let c = self.compacting.take().unwrap();
+        self.last_activity = Instant::now();
+        match r {
+            Ok((summary, toks)) => {
+                if let Some(ci) = self.idx(&c.chat_id) {
+                    let chat = &mut self.chats[ci];
+                    chat.compact = Some(Compact { upto: c.upto, summary });
+                    chat.ctx_tokens = toks + 500;
+                    self.save_chat(ci);
+                    self.changed(ci);
+                }
+                self.note(c.client, "Conversation compacted");
+                if c.then_reply {
+                    self.request_reply_for(c.chat_id, None);
+                }
+            }
+            // stopped on purpose: no toast, and no reply either
+            Err(e) if e == api::CANCELLED => {}
+            Err(e) => {
+                self.err(c.client, format!("Compact failed: {e}"));
+                // the message that triggered it is already in the chat: answer it anyway
+                if c.then_reply {
+                    self.request_reply_for(c.chat_id, None);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ periodic work
+    pub fn tick(&mut self) {
+        self.pump();
+        self.pump_compact();
+
+        if let Some((rx, _)) = &self.title_rx {
+            if let Ok((cid, res)) = rx.try_recv() {
+                let (_, asker) = self.title_rx.take().unwrap();
+                match res {
+                    Ok(title) => {
+                        if let Some(ci) = self.idx(&cid) {
+                            self.chats[ci].title = title;
+                            self.save_keep_time(ci);
+                            self.changed(ci);
+                        }
+                    }
+                    Err(e) => match asker {
+                        Some(client) => self.err(client, format!("Title failed: {e}")),
+                        None => self.toast_err(format!("Title failed: {e}")),
+                    },
+                }
+            }
+        }
+
+        // attachments read: put the message in
+        if let Some((_, rx)) = &self.loading {
+            let r = match rx.try_recv() {
+                Ok(r) => Some(r),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("couldn't read the attachments".to_string())),
+            };
+            if let Some(r) = r {
+                let (p, _) = self.loading.take().unwrap();
+                match r {
+                    Ok(atts) => self.commit(p, atts),
+                    Err(e) => self.reject(p, e),
+                }
+            }
+        }
+
+        // send the queued message once the auto-started model is ready
+        if let Some((_, at)) = &self.queued {
+            let waited = at.elapsed();
+            match self.server.info().status {
+                Status::Ready => {
+                    let (p, _) = self.queued.take().unwrap();
+                    self.send(p);
+                }
+                // Loading lasts as long as the launched process is alive, so Stopped/Crashed means
+                // it died — once the poll has had time to see the launch at all
+                Status::Stopped | Status::Crashed if waited > START_GRACE => {
+                    let (p, _) = self.queued.take().unwrap();
+                    self.reject(p, "The model didn't start — message not sent (see the log)");
+                }
+                _ => {}
+            }
+        }
+
+        // the idle time counts from when the model is ready, however long it took to load
+        let ready = self.server.info().status == Status::Ready;
+        if ready && self.last_state.as_ref().is_some_and(|l| l.status != Status::Ready) {
+            self.last_activity = Instant::now();
+        }
+        // unload the local model after the idle timeout, unless an external agent is using it or it
+        // was started some other way (it may be serving other clients)
+        if self.s.idle_unload_mins > 0
+            && !self.s.profile().is_remote
+            && !self.busy()
+            && ready
+            && self.last_activity.elapsed().as_secs() >= self.s.idle_unload_mins as u64 * 60
+        {
+            let external = !self.server.started_by_panel()
+                || hermes_in_use()
+                || !opencode_pids().is_empty()
+                || !dsh_pids().is_empty()
+                || !aider_pids().is_empty();
+            if external {
+                self.last_activity = Instant::now();
+            } else {
+                self.server.stop();
+                self.last_activity = Instant::now();
+                self.toast(format!("Model unloaded after {} min idle", self.s.idle_unload_mins));
+            }
+        }
+
+        if std::mem::take(&mut self.list_dirty) {
+            let ev = self.chats_ev();
+            self.out.push((None, ev));
+        }
+        let st = self.state();
+        if self.last_state.as_ref() != Some(&st) {
+            if st.status == Status::Crashed && self.last_state.as_ref().is_some_and(|l| l.status != Status::Crashed) {
+                self.toast_err("The model stopped unexpectedly — see the log");
+            }
+            self.last_state = Some(st.clone());
+            self.out.push((None, Ev::State(st)));
+        }
+    }
+}

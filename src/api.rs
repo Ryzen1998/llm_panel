@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 pub enum Event {
     Reasoning(String),
@@ -94,16 +95,102 @@ pub fn api_messages(settings: &Settings, chat: &Chat, msgs: &[Message]) -> Vec<V
     out
 }
 
+/// Resolving the host name, and then connecting (TCP + TLS), to a local or remote endpoint.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Longest wait for the response headers, and longest silence on an open connection after that.
+/// A local model can spend minutes on prompt processing before answering, and a non-streaming
+/// summary only answers once it's fully generated. ureq's per-read limit also caps the header
+/// wait, so both use this one value (a shorter per-read limit would cut the header wait short).
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// Uploading the request (large histories with images to a slow remote).
+const SEND_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// The error text `compact` returns when it was cancelled through its flag.
+pub const CANCELLED: &str = "cancelled";
+
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).build().into()
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_resolve(Some(RESOLVE_TIMEOUT))
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_send_request(Some(SEND_TIMEOUT))
+        .timeout_send_body(Some(SEND_TIMEOUT))
+        .timeout_recv_response(Some(ANSWER_TIMEOUT))
+        .timeout_per_read(Some(ANSWER_TIMEOUT))
+        .build()
+        .into()
 }
 
-fn post(url: &str, api_key: &str, body: &Value) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
-    let mut req = agent().post(url).header("Content-Type", "application/json");
+/// Readable text for a failed request; timeouts say which wait ran out.
+fn error_msg(e: &ureq::Error) -> String {
+    use ureq::Timeout as T;
+    match e {
+        ureq::Error::Timeout(T::Resolve | T::Connect) => {
+            format!("couldn't reach the model: no connection within {} seconds", CONNECT_TIMEOUT.as_secs())
+        }
+        ureq::Error::Timeout(T::SendRequest | T::SendBody | T::PerWrite) => {
+            format!("couldn't send the request to the model within {} minutes", SEND_TIMEOUT.as_secs() / 60)
+        }
+        ureq::Error::Timeout(_) => timeout_msg(),
+        ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut => timeout_msg(),
+        e => e.to_string(),
+    }
+}
+
+fn timeout_msg() -> String {
+    format!("the model didn't answer within {} minutes", ANSWER_TIMEOUT.as_secs() / 60)
+}
+
+/// A failed read of the response body that was a timeout.
+fn is_timeout(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::TimedOut
+        || matches!(e.get_ref().and_then(|x| x.downcast_ref::<ureq::Error>()), Some(ureq::Error::Timeout(_)))
+}
+
+/// A fresh agent that is shut down — closing its connection, which interrupts a blocked
+/// connect handshake, header wait or body read — as soon as `cancel` is set. The watcher
+/// thread ends when the returned guard is dropped.
+struct CancelAgent {
+    agent: ureq::Agent,
+    done: Arc<AtomicBool>,
+}
+
+impl CancelAgent {
+    fn new(cancel: &Arc<AtomicBool>) -> Self {
+        let agent = agent();
+        let done = Arc::new(AtomicBool::new(false));
+        let (a2, c2, d2) = (agent.clone(), cancel.clone(), done.clone());
+        std::thread::spawn(move || {
+            while !d2.load(Ordering::Relaxed) {
+                if c2.load(Ordering::Relaxed) {
+                    a2.shutdown();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        Self { agent, done }
+    }
+}
+
+impl Drop for CancelAgent {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Relaxed);
+    }
+}
+
+fn post(agent: &ureq::Agent, url: &str, api_key: &str, body: &Value) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    let mut req = agent.post(url).header("Content-Type", "application/json");
     if !api_key.trim().is_empty() {
         req = req.header("Authorization", &format!("Bearer {}", api_key.trim()));
     }
     req.send(body.to_string())
+}
+
+/// Text of an OpenAI-style `error` value: `{"message": …}`, a bare string, or the raw JSON.
+fn error_text(e: &Value) -> String {
+    e["message"].as_str().map(String::from).or_else(|| e.as_str().map(String::from)).unwrap_or_else(|| e.to_string())
 }
 
 pub fn stream_reply(profile: ModelProfile, messages: Vec<Value>, sampling: Sampling, repaint: egui::Context) -> Stream {
@@ -139,6 +226,8 @@ pub fn stream_reply(profile: ModelProfile, messages: Vec<Value>, sampling: Sampl
         let body = Value::Object(obj);
         let url = profile.completions_url();
         let r = run_stream(&url, &profile.api_key, body, &tx, &c2, &repaint);
+        // a stop that broke the connection is a normal end, not an error
+        let r = if c2.load(Ordering::Relaxed) { Ok(()) } else { r };
         let _ = tx.send(Event::Done(r));
         repaint.request_repaint();
     });
@@ -150,10 +239,14 @@ fn run_stream(
     api_key: &str,
     body: Value,
     tx: &Sender<Event>,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     repaint: &egui::Context,
 ) -> Result<(), String> {
-    let resp = post(url, api_key, &body).map_err(|e| format!("couldn't reach the model: {e}"))?;
+    let agent = CancelAgent::new(cancel);
+    let resp = post(&agent.agent, url, api_key, &body).map_err(|e| match e {
+        ureq::Error::Timeout(_) => error_msg(&e),
+        e => format!("couldn't reach the model: {e}"),
+    })?;
     let code = resp.status().as_u16();
     let mut reader = BufReader::new(resp.into_body().into_reader());
     if code != 200 {
@@ -174,6 +267,7 @@ fn run_stream(
         match reader.read_line(&mut line) {
             Ok(0) => return Ok(()),
             Ok(_) => {}
+            Err(e) if is_timeout(&e) => return Err(timeout_msg()),
             Err(e) => return Err(format!("connection lost: {e}")),
         }
         if cancel.load(Ordering::Relaxed) {
@@ -185,6 +279,9 @@ fn run_stream(
             return Ok(());
         }
         let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+        if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
+            return Err(format!("the model reported an error: {}", error_text(e).chars().take(300).collect::<String>()));
+        }
         if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
             let _ = tx.send(Event::Usage {
                 prompt: u["prompt_tokens"].as_u64().unwrap_or(0),
@@ -213,7 +310,14 @@ fn run_stream(
 }
 
 /// Non-streaming summary request; returns (summary, completion tokens).
-pub fn compact(profile: ModelProfile, mut messages: Vec<Value>, repaint: egui::Context) -> Receiver<Result<(String, u64), String>> {
+/// Setting `cancel` aborts it at any point (including while waiting for the server) and the
+/// result is then `Err(CANCELLED)`.
+pub fn compact(
+    profile: ModelProfile,
+    mut messages: Vec<Value>,
+    cancel: Arc<AtomicBool>,
+    repaint: egui::Context,
+) -> Receiver<Result<(String, u64), String>> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         messages.push(json!({"role": "user", "content": COMPACT_PROMPT}));
@@ -228,14 +332,18 @@ pub fn compact(profile: ModelProfile, mut messages: Vec<Value>, repaint: egui::C
         }
         let body = Value::Object(obj);
         let url = profile.completions_url();
+        let agent = CancelAgent::new(&cancel);
         let r = (|| {
-            let mut resp = post(&url, &profile.api_key, &body).map_err(|e| e.to_string())?;
+            let mut resp = post(&agent.agent, &url, &profile.api_key, &body).map_err(|e| error_msg(&e))?;
             let code = resp.status().as_u16();
-            let s = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
+            let s = resp.body_mut().read_to_string().map_err(|e| error_msg(&e))?;
             let v: Value = serde_json::from_str(&s)
                 .map_err(|_| format!("HTTP {code}: {}", s.chars().take(300).collect::<String>()))?;
             if code != 200 {
                 return Err(format!("HTTP {code}: {}", v["error"]["message"].as_str().unwrap_or("error")));
+            }
+            if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
+                return Err(format!("the model reported an error: {}", error_text(e).chars().take(300).collect::<String>()));
             }
             let text = v["choices"][0]["message"]["content"].as_str().unwrap_or("").trim().to_string();
             if text.is_empty() {
@@ -244,6 +352,8 @@ pub fn compact(profile: ModelProfile, mut messages: Vec<Value>, repaint: egui::C
             let toks = v["usage"]["completion_tokens"].as_u64().unwrap_or(text.len() as u64 / 3);
             Ok((text, toks))
         })();
+        drop(agent);
+        let r = if cancel.load(Ordering::Relaxed) { Err(CANCELLED.to_string()) } else { r };
         let _ = tx.send(r);
         repaint.request_repaint();
     });
@@ -283,9 +393,9 @@ pub fn generate_title(
         let body = Value::Object(obj);
         let url = profile.completions_url();
         let r = (|| {
-            let mut resp = post(&url, &profile.api_key, &body).map_err(|e| e.to_string())?;
+            let mut resp = post(&agent(), &url, &profile.api_key, &body).map_err(|e| error_msg(&e))?;
             let code = resp.status().as_u16();
-            let s = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
+            let s = resp.body_mut().read_to_string().map_err(|e| error_msg(&e))?;
             let v: Value = serde_json::from_str(&s)
                 .map_err(|_| format!("HTTP {code}: {}", s.chars().take(200).collect::<String>()))?;
             if code != 200 {
@@ -310,4 +420,81 @@ pub fn generate_title(
         repaint.request_repaint();
     });
     rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    fn local_profile(port: u16) -> ModelProfile {
+        ModelProfile { is_remote: true, base_url: format!("http://127.0.0.1:{port}/v1"), ..Default::default() }
+    }
+
+    #[test]
+    fn cancel_interrupts_a_stalled_request() {
+        // accepts, reads the request, never answers
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut held = vec![];
+            for s in l.incoming().flatten() {
+                let mut s2 = s.try_clone().unwrap();
+                let _ = s2.read(&mut [0u8; 4096]);
+                held.push(s);
+            }
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let rx = compact(local_profile(port), vec![], cancel.clone(), egui::Context::default());
+        std::thread::sleep(Duration::from_millis(300));
+        let t = Instant::now();
+        cancel.store(true, Ordering::Relaxed);
+        let r = rx.recv_timeout(Duration::from_secs(3)).expect("compact didn't return after cancel");
+        assert_eq!(r, Err(CANCELLED.to_string()));
+        assert!(t.elapsed() < Duration::from_secs(2));
+
+        let s = stream_reply(local_profile(port), vec![], Sampling::from_settings(&Settings::default()), egui::Context::default());
+        std::thread::sleep(Duration::from_millis(300));
+        s.cancel.store(true, Ordering::Relaxed);
+        let done = loop {
+            match s.rx.recv_timeout(Duration::from_secs(3)).expect("stream didn't end after cancel") {
+                Event::Done(r) => break r,
+                _ => {}
+            }
+        };
+        assert_eq!(done, Ok(()));
+    }
+
+    #[test]
+    fn timeouts_read_as_plain_messages() {
+        use ureq::Timeout as T;
+        assert_eq!(error_msg(&ureq::Error::Timeout(T::PerRead)), "the model didn't answer within 15 minutes");
+        assert_eq!(error_msg(&ureq::Error::Timeout(T::RecvResponse)), "the model didn't answer within 15 minutes");
+        assert!(error_msg(&ureq::Error::Timeout(T::Connect)).starts_with("couldn't reach the model"));
+        let io = std::io::Error::other(ureq::Error::Timeout(T::PerRead));
+        assert!(is_timeout(&io));
+        assert!(!is_timeout(&std::io::Error::other("reset")));
+    }
+
+    #[test]
+    fn in_stream_error_is_reported() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Some(Ok(mut s)) = l.incoming().next() {
+                let _ = s.read(&mut [0u8; 65536]);
+                let body = "data: {\"error\":{\"message\":\"context overflow\"}}\n\n";
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            }
+        });
+        let s = stream_reply(local_profile(port), vec![], Sampling::from_settings(&Settings::default()), egui::Context::default());
+        let done = loop {
+            if let Event::Done(r) = s.rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                break r;
+            }
+        };
+        assert!(done.as_ref().is_err_and(|e| e.contains("context overflow")), "{done:?}");
+    }
 }

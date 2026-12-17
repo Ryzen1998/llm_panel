@@ -1,0 +1,97 @@
+//! Wire protocol between the headless daemon and its clients (the TUI, `llm-panel status/stop`):
+//! one JSON object per line over a Unix socket.
+use crate::server::Status;
+use crate::store::Chat;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Client → daemon.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "t")]
+pub enum Cmd {
+    OpenChat { id: String },
+    NewChat,
+    /// `files` are absolute paths on the daemon's machine. `edit` branches at that message index instead of appending.
+    Send { chat_id: String, text: String, files: Vec<String>, edit: Option<usize> },
+    Stop,
+    Retry { chat_id: String, idx: usize },
+    SwitchBranch { chat_id: String, idx: usize, target: usize },
+    Compact { chat_id: String },
+    Rename { chat_id: String, title: String },
+    Delete { chat_id: String },
+    TogglePin { chat_id: String },
+    MoveToFolder { chat_id: String, folder: Option<String> },
+    NewFolder { name: String },
+    DeleteFolder { name: String },
+    SetInstructions { chat_id: String, text: String },
+    GenTitle { chat_id: String },
+    /// Refused with `Ev::ExportExists` if `path` exists and `overwrite` is false.
+    Export {
+        chat_id: String,
+        path: String,
+        #[serde(default)]
+        overwrite: bool,
+    },
+    StartModel,
+    StopModel,
+    SetCtx { ctx: u64 },
+    SelectProfile { idx: usize },
+    SetSetting { key: String, value: Value },
+    GetLog,
+    Shutdown { stop_model: bool },
+}
+
+/// Daemon → client.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "t")]
+pub enum Ev {
+    State(StateView),
+    Chats { chats: Vec<ChatMeta>, folders: Vec<String> },
+    /// Full copy of one chat (image data and inactive branches stripped).
+    Chat { chat: Box<Chat> },
+    /// Streamed text appended to the last (assistant) message of `chat_id`.
+    Delta { chat_id: String, reasoning: String, content: String },
+    Created { id: String },
+    Toast { text: String, err: bool },
+    Log { text: String },
+    /// Sent only to the client whose `Send` was refused or dropped, so it can put the text back.
+    /// `reason` is shown to the user.
+    SendRejected { chat_id: String, text: String, files: Vec<String>, edit: Option<usize>, reason: String },
+    /// Sent only to the client that asked for a chat that does not exist (any command naming it).
+    NoChat { id: String },
+    /// Sent only to the client whose `Export` named an existing file without `overwrite`.
+    ExportExists { chat_id: String, path: String },
+    Bye,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct StateView {
+    pub version: String,
+    pub status: Status,
+    pub n_ctx: u64,
+    pub ctx_sel: u64,
+    pub vram: Option<(u64, u64)>,
+    pub mtp: bool,
+    pub profile: String,
+    pub profiles: Vec<String>,
+    pub active_profile: usize,
+    pub is_remote: bool,
+    /// Chat currently receiving a reply.
+    pub live_chat: Option<String>,
+    /// Chat currently being compacted.
+    pub compacting: Option<String>,
+    /// A message is waiting for the model to finish loading.
+    pub queued: bool,
+    /// The settings file, minus model profiles (those can hold API keys).
+    pub settings: Value,
+    pub clients: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ChatMeta {
+    pub id: String,
+    pub title: String,
+    pub pinned: bool,
+    pub folder: Option<String>,
+    pub updated: f64,
+}

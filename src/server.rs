@@ -4,19 +4,25 @@ use crate::store::{ModelProfile, models_dir, root};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const PORT: u16 = 8080;
 pub const MODEL_FILE: &str = "Qwen4-35B-A3B-Unbound-NVFP4.basalt";
 pub const MODEL_NAME: &str = "Qwen4 35B Unbound";
-pub const CTX_CHOICES: [(u64, &str, &str); 3] = [
+/// Size of the complete `MODEL_FILE` download when this was written; setup prefers the size the
+/// server reports at download time (see [`bundled_model_complete`]).
+pub const MODEL_FILE_BYTES: u64 = 34_384_265_959;
+pub const CTX_CHOICES: [(u64, &str, &str); 5] = [
+    (32768, "32K", "low VRAM"),
+    (65536, "64K", "12 GB GPUs"),
     (131072, "128K", "fast · DFlash2"),
     (196608, "192K", "long context"),
     (262144, "256K", "max context"),
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Status {
     Stopped,
     Loading,
@@ -53,16 +59,133 @@ pub struct Server {
     profile: Arc<Mutex<ModelProfile>>,
     child: Arc<Mutex<Option<std::process::Child>>>,
     stopping: Arc<Mutex<Option<Instant>>>,
+    /// Cleared when `n_ctx`/`mtp` must be re-read from the running server (profile changed).
+    ctx_known: Arc<AtomicBool>,
+    /// Bumped (under the `info` lock) by `start`/`stop`/`set_profile`, so a poll that began before
+    /// one of them doesn't overwrite the status it set with one computed from an older snapshot.
+    epoch: Arc<AtomicU64>,
+    /// See [`Server::started_by_panel`]; refreshed by every poll.
+    by_panel: Arc<AtomicBool>,
+    /// Descendants (pid, start time) of the server being stopped, remembered while it was alive so
+    /// that an engine process it leaves behind (Basalt's runs in its own process group) can still be
+    /// stopped after the server itself has exited or been killed.
+    stop_kids: Arc<Mutex<Vec<(i32, u64)>>>,
 }
+
+/// How long a stop waits before escalating to SIGKILL.
+const KILL_AFTER: Duration = Duration::from_secs(10);
 
 pub fn log_file() -> PathBuf {
     root().join("server.log")
 }
 
-pub fn has_basalt() -> bool {
-    root().join("basalt/bin/basalt").is_file()
+/// Records which model server LLM Panel launched: one line `"<pid> <start time>\n"`, the start time
+/// being field 22 of `/proc/<pid>/stat` (clock ticks after boot), so a reused pid doesn't match.
+fn launch_record() -> PathBuf {
+    root().join(".llm-panel-server.pid")
 }
 
+/// (parent pid, start time in clock ticks) of a live process, from `/proc/<pid>/stat`.
+fn proc_stat(pid: i32) -> Option<(i32, u64)> {
+    parse_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+fn parse_stat(s: &str) -> Option<(i32, u64)> {
+    // the command name (field 2) is in parentheses and may itself contain spaces or ')'
+    let f: Vec<&str> = s[s.rfind(')')? + 1..].split_whitespace().collect();
+    Some((f.get(1)?.parse().ok()?, f.get(19)?.parse().ok()?))
+}
+
+/// The process `pid` is still the one that had this start time (not exited, pid not reused).
+fn same_process(pid: i32, start: u64) -> bool {
+    proc_stat(pid).is_some_and(|(_, s)| s == start)
+}
+
+/// All live descendants of `pid` as (pid, start time), found by following parent links in `/proc`.
+fn descendants(pid: i32) -> Vec<(i32, u64)> {
+    let all: Vec<(i32, i32, u64)> = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.file_name().to_str()?.parse::<i32>().ok()?;
+            let (pp, st) = proc_stat(p)?;
+            Some((p, pp, st))
+        })
+        .collect();
+    let mut out: Vec<(i32, u64)> = Vec::new();
+    let mut todo = vec![pid];
+    while let Some(parent) = todo.pop() {
+        for &(p, pp, st) in &all {
+            if pp == parent && p != pid && !out.iter().any(|&(o, _)| o == p) {
+                out.push((p, st));
+                todo.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// `pid` is `ancestor` or one of its descendants.
+fn descends_from(pid: i32, ancestor: i32) -> bool {
+    let mut p = pid;
+    for _ in 0..64 {
+        if p == ancestor {
+            return true;
+        }
+        match proc_stat(p) {
+            Some((pp, _)) if pp > 1 => p = pp,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The server process `pid` found now was launched by LLM Panel (it is, or descends from, the
+/// process recorded in [`launch_record`]).
+fn launched_by_panel(pid: i32) -> bool {
+    let Ok(s) = std::fs::read_to_string(launch_record()) else { return false };
+    let mut it = s.split_whitespace().map(|x| x.parse::<u64>().ok());
+    let (Some(Some(rp)), Some(Some(rst))) = (it.next(), it.next()) else { return false };
+    let rp = rp as i32;
+    same_process(rp, rst) && descends_from(pid, rp)
+}
+
+fn send(list: &[(i32, u64)], sig: libc::c_int) {
+    for &(p, st) in list {
+        if p > 1 && same_process(p, st) {
+            unsafe { libc::kill(p, sig) };
+        }
+    }
+}
+
+/// Written into `basalt/` by setup once the engine is extracted and its Python env is synced.
+pub const BASALT_MARKER: &str = ".llm-panel-installed";
+
+/// The Basalt launcher and its Python environment exist. Setup additionally requires
+/// [`BASALT_MARKER`] before it skips (re)installing; this check stays lenient so installs made
+/// before the marker existed aren't sent back through setup.
+pub fn has_basalt() -> bool {
+    let b = root().join("basalt");
+    b.join("bin/basalt").is_file() && b.join(".venv/bin/python").exists()
+}
+
+/// Written by setup next to the bundled model when its verified download has a size other than
+/// [`MODEL_FILE_BYTES`] (the upstream file changed): `<MODEL_FILE>.size`, the byte count as text.
+pub fn model_size_record() -> PathBuf {
+    root().join("models").join(format!("{MODEL_FILE}.size"))
+}
+
+/// The bundled model at `p` is complete: [`MODEL_FILE_BYTES`] long, or as long as the size setup
+/// recorded for its last verified download.
+pub fn bundled_model_complete(p: &std::path::Path) -> bool {
+    let Ok(len) = p.metadata().map(|m| m.len()) else { return false };
+    len == MODEL_FILE_BYTES
+        || std::fs::read_to_string(model_size_record()).ok().and_then(|s| s.trim().parse::<u64>().ok()) == Some(len)
+}
+
+/// `.basalt` models in `~/local-llm/models/`. The bundled model is only listed once it is fully
+/// downloaded (older versions downloaded it in place, so a partial file can sit under its name).
 pub fn discover_basalts() -> Vec<String> {
     let dir = root().join("models");
     let mut out = Vec::new();
@@ -70,6 +193,9 @@ pub fn discover_basalts() -> Vec<String> {
         let p = e.path();
         if p.is_file() {
             if let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) {
+                if name == MODEL_FILE && !bundled_model_complete(&p) {
+                    continue;
+                }
                 if name.to_lowercase().ends_with(".basalt") {
                     out.push(name);
                 }
@@ -185,26 +311,79 @@ impl Server {
             profile: Arc::new(Mutex::new(profile)),
             child: Arc::new(Mutex::new(None)),
             stopping: Arc::new(Mutex::new(None)),
+            ctx_known: Arc::new(AtomicBool::new(false)),
+            epoch: Arc::new(AtomicU64::new(0)),
+            by_panel: Arc::new(AtomicBool::new(false)),
+            stop_kids: Arc::new(Mutex::new(Vec::new())),
         };
-        let (info, prof, child, stopping) = (s.info.clone(), s.profile.clone(), s.child.clone(), s.stopping.clone());
+        if !is_remote {
+            let p = s.profile.lock().unwrap().clone();
+            let ours = find_pid(p.port, &p.model).is_some_and(launched_by_panel);
+            s.by_panel.store(ours, Ordering::Relaxed);
+        }
+        let poller = s.share();
         std::thread::spawn(move || {
             loop {
-                poll(&info, &prof, &child, &stopping, &ctx);
+                poller.poll(&ctx);
                 std::thread::sleep(Duration::from_millis(1500));
             }
         });
         s
     }
 
+    /// Another handle on the same shared state (for the poll thread).
+    fn share(&self) -> Server {
+        Server {
+            info: self.info.clone(),
+            profile: self.profile.clone(),
+            child: self.child.clone(),
+            stopping: self.stopping.clone(),
+            ctx_known: self.ctx_known.clone(),
+            epoch: self.epoch.clone(),
+            by_panel: self.by_panel.clone(),
+            stop_kids: self.stop_kids.clone(),
+        }
+    }
+
+    /// True when the model server that is currently running (or loading) was launched by LLM Panel
+    /// (this process or an earlier run of the GUI/daemon), false if it was started some other way.
+    /// Survives a restart of the panel: start() records the launched server's pid in a file under
+    /// store::root(), and this compares it with the server process found now.
+    pub fn started_by_panel(&self) -> bool {
+        !self.profile.lock().unwrap().is_remote && self.by_panel.load(Ordering::Relaxed)
+    }
+
     pub fn set_profile(&self, p: ModelProfile) {
         let is_remote = p.is_remote;
         let def_ctx = p.default_ctx.max(4096);
-        *self.profile.lock().unwrap() = p;
+        let use_script = p.use_script;
+        let was_remote = std::mem::replace(&mut *self.profile.lock().unwrap(), p).is_remote;
         let mut i = self.info.lock().unwrap();
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        // a local server's real n_ctx / mtp is re-read on the next poll that finds it Ready
+        // (cleared under the `info` lock after the bump, so an older poll can't set it back)
+        self.ctx_known.store(false, Ordering::Relaxed);
         if is_remote {
             i.status = Status::Ready;
             i.n_ctx = def_ctx;
             i.mtp = false;
+        } else {
+            i.mtp = use_script;
+            if was_remote {
+                // "Ready" was the remote endpoint's; the next poll (≤ 1.5 s) finds any local server
+                i.status = Status::Stopped;
+                self.by_panel.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Whether the process launched by `start()` is still running (it may not be visible as a
+    /// server yet: `start-server.sh` → `basalt` → `python -m serve.server`).
+    fn child_alive(&self) -> Option<u32> {
+        let mut g = self.child.lock().unwrap();
+        match g.as_mut().map(|c| c.try_wait()) {
+            Some(Ok(None)) => g.as_ref().map(|c| c.id()),
+            _ => None,
         }
     }
 
@@ -212,14 +391,31 @@ impl Server {
         self.info.lock().unwrap().clone()
     }
 
+    /// Launches the local server (status becomes Loading). Refuses with `Err` while a previously
+    /// launched process is still alive or a server is already running for this profile.
     pub fn start(&self, ctx_size: u64) -> Result<(), String> {
         let prof = self.profile.lock().unwrap().clone();
         if prof.is_remote {
             let mut i = self.info.lock().unwrap();
+            self.epoch.fetch_add(1, Ordering::SeqCst);
             i.status = Status::Ready;
             i.n_ctx = prof.default_ctx.max(4096);
             i.mtp = false;
             return Ok(());
+        }
+        if self.child_alive().is_some() {
+            return Err("the model is already starting".into());
+        }
+        if find_pid(prof.port, &prof.model).is_some() {
+            return Err("the model server is already running".into());
+        }
+        {
+            // engine processes of the last stop still exiting (they hold the VRAM)
+            let mut kids = self.stop_kids.lock().unwrap();
+            kids.retain(|&(p, st)| same_process(p, st));
+            if !kids.is_empty() {
+                return Err("the previous model is still shutting down — try again in a few seconds".into());
+            }
         }
         let log = std::fs::File::create(log_file()).map_err(|e| e.to_string())?;
         let log2 = log.try_clone().map_err(|e| e.to_string())?;
@@ -292,38 +488,94 @@ impl Server {
                 .spawn()
                 .map_err(|e| format!("couldn't start llama-server: {e}"))?
         };
+        let pid = child.id() as i32;
         *self.child.lock().unwrap() = Some(child);
+        *self.stopping.lock().unwrap() = None;
         let mut i = self.info.lock().unwrap();
+        // under the `info` lock: a poll that started earlier sees the new epoch and leaves this
+        // status alone; one that already finished can't delete the record written here
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        // the launched process keeps its pid as the server (`start-server.sh` and `basalt` exec)
+        if let Some((_, st)) = proc_stat(pid) {
+            let _ = std::fs::write(launch_record(), format!("{pid} {st}\n"));
+        }
+        self.by_panel.store(true, Ordering::Relaxed);
         i.status = Status::Loading;
         i.n_ctx = ctx_size;
         i.mtp = prof.use_script;
         Ok(())
     }
 
+    /// Asks the server to exit (SIGINT; SIGKILL after 10 s). While a launched process is still
+    /// starting up and no server is visible yet, its whole process group is signalled instead.
     pub fn stop(&self) {
         let prof = self.profile.lock().unwrap().clone();
         if prof.is_remote {
             return;
         }
-        if let Some(pid) = find_pid(prof.port, &prof.model) {
-            unsafe { libc::kill(pid, libc::SIGINT) };
+        let target = match find_pid(prof.port, &prof.model) {
+            Some(pid) => Some((pid, pid)),
+            // spawned with process_group(0), so its pid is the group id
+            None => self.child_alive().map(|pid| (-(pid as i32), pid as i32)),
+        };
+        if let Some((sig_target, pid)) = target {
+            self.remember_kids(pid);
+            unsafe { libc::kill(sig_target, libc::SIGINT) };
             *self.stopping.lock().unwrap() = Some(Instant::now());
-            self.info.lock().unwrap().status = Status::Stopping;
+            let mut i = self.info.lock().unwrap();
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+            i.status = Status::Stopping;
         }
     }
-}
 
-fn poll(
-    info: &Mutex<Info>,
-    profile: &Mutex<ModelProfile>,
-    child: &Mutex<Option<std::process::Child>>,
-    stopping: &Mutex<Option<Instant>>,
-    ctx: &egui::Context,
-) {
-    let prof = profile.lock().unwrap().clone();
-    let v = vram();
-    if prof.is_remote {
-        let mut i = info.lock().unwrap();
+    /// Adds the current descendants of the server `pid` to the processes a stop must see gone.
+    fn remember_kids(&self, pid: i32) {
+        let mut kids = self.stop_kids.lock().unwrap();
+        for k in descendants(pid) {
+            if !kids.contains(&k) {
+                kids.push(k);
+            }
+        }
+    }
+
+    /// SIGKILLs the server `pid` (and its process group if `group`) plus every descendant seen.
+    fn kill_tree(&self, pid: i32, group: bool) {
+        self.remember_kids(pid);
+        // descendants first: once the server dies they are re-parented and can't be found again
+        send(&self.stop_kids.lock().unwrap(), libc::SIGKILL);
+        unsafe { libc::kill(if group { -pid } else { pid }, libc::SIGKILL) };
+    }
+
+    /// The server has exited during a stop: asks any of its remembered descendants that are still
+    /// running (e.g. the Basalt engine, holding the model in VRAM) to exit too — SIGTERM, then
+    /// SIGKILL once the stop is older than [`KILL_AFTER`]. True while any of them remain.
+    fn stop_leftovers(&self, since_stop: Instant) -> bool {
+        let mut kids = self.stop_kids.lock().unwrap();
+        kids.retain(|&(p, st)| same_process(p, st));
+        if kids.is_empty() {
+            return false;
+        }
+        send(&kids, if since_stop.elapsed() > KILL_AFTER { libc::SIGKILL } else { libc::SIGTERM });
+        true
+    }
+
+    fn poll(&self, ctx: &egui::Context) {
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        let prof = self.profile.lock().unwrap().clone();
+        let v = vram();
+        if prof.is_remote {
+            self.poll_remote(&prof, v, epoch, ctx);
+        } else {
+            self.poll_local(&prof, v, epoch, ctx);
+        }
+    }
+
+    fn poll_remote(&self, prof: &ModelProfile, v: Option<(u64, u64)>, epoch: u64, ctx: &egui::Context) {
+        let mut i = self.info.lock().unwrap();
+        if self.epoch.load(Ordering::SeqCst) != epoch {
+            return; // the profile changed meanwhile; the next poll uses the new one
+        }
+        self.by_panel.store(false, Ordering::Relaxed);
         let changed = i.status != Status::Ready || i.vram != v || i.n_ctx != prof.default_ctx.max(4096);
         i.status = Status::Ready;
         i.n_ctx = prof.default_ctx.max(4096);
@@ -333,90 +585,133 @@ fn poll(
         if changed {
             ctx.request_repaint();
         }
-        return;
     }
 
-    let mut crashed = false;
-    let mut guard = child.lock().unwrap();
-    if let Some(Ok(Some(st))) = guard.as_mut().map(|c| c.try_wait()) {
-        crashed = !st.success() && stopping.lock().unwrap().is_none() && st.code().is_some();
-        *guard = None;
-    }
-    drop(guard);
-    let pid = find_pid(prof.port, &prof.model);
-    let since_stop = *stopping.lock().unwrap();
-    let status = match (pid, since_stop) {
-        (None, _) => {
-            *stopping.lock().unwrap() = None;
-            let prev = info.lock().unwrap().status;
-            if crashed || prev == Status::Crashed {
-                Status::Crashed
-            } else {
-                Status::Stopped
+    fn poll_local(&self, prof: &ModelProfile, v: Option<(u64, u64)>, epoch: u64, ctx: &egui::Context) {
+        let mut crashed = false;
+        let mut child_pid = None;
+        let mut guard = self.child.lock().unwrap();
+        match guard.as_mut().map(|c| c.try_wait()) {
+            // a non-zero exit or death by signal that we didn't ask for is a crash
+            Some(Ok(Some(st))) => {
+                crashed = !st.success() && self.stopping.lock().unwrap().is_none();
+                *guard = None;
             }
+            Some(Ok(None)) => child_pid = guard.as_ref().map(|c| c.id() as i32),
+            Some(Err(_)) => *guard = None,
+            None => {}
         }
-        (Some(pid), Some(t)) => {
-            if t.elapsed() > Duration::from_secs(10) {
-                unsafe { libc::kill(pid, libc::SIGKILL) };
+        drop(guard);
+        let pid = find_pid(prof.port, &prof.model);
+        let since_stop = *self.stopping.lock().unwrap();
+        let status = match (pid, since_stop) {
+            // launched but not a visible server yet (script / launcher still starting up)
+            (None, Some(t)) if child_pid.is_some() => {
+                if let Some(g) = child_pid.filter(|g| *g > 0) {
+                    if t.elapsed() > KILL_AFTER {
+                        // spawned with process_group(0), so its pid is the group id
+                        self.kill_tree(g, true);
+                    } else {
+                        self.remember_kids(g);
+                    }
+                }
+                Status::Stopping
             }
-            Status::Stopping
-        }
-        (Some(_), None) => match http_get(prof.port, "/health") {
-            Some((200, ref body)) => {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
-                    if v.get("loaded").and_then(|b| b.as_bool()) == Some(false) {
-                        Status::Loading
+            (None, None) if child_pid.is_some() => Status::Loading,
+            // the server is gone but processes it started are still running
+            (None, Some(t)) if self.stop_leftovers(t) => Status::Stopping,
+            (None, _) => {
+                *self.stopping.lock().unwrap() = None;
+                let prev = self.info.lock().unwrap().status;
+                if crashed || prev == Status::Crashed {
+                    Status::Crashed
+                } else {
+                    Status::Stopped
+                }
+            }
+            (Some(pid), Some(t)) => {
+                if t.elapsed() > KILL_AFTER {
+                    self.kill_tree(pid, false);
+                } else {
+                    self.remember_kids(pid);
+                }
+                Status::Stopping
+            }
+            (Some(_), None) => match http_get(prof.port, "/health") {
+                Some((200, ref body)) => {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+                        if v.get("loaded").and_then(|b| b.as_bool()) == Some(false) {
+                            Status::Loading
+                        } else {
+                            Status::Ready
+                        }
                     } else {
                         Status::Ready
                     }
-                } else {
-                    Status::Ready
                 }
-            }
-            _ => Status::Loading,
-        },
-    };
-    let mut n_ctx = None;
-    let mut mtp = None;
-    if status == Status::Ready && info.lock().unwrap().status != Status::Ready {
-        if let Some((200, body)) = http_get(prof.port, "/health") {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
-                if let Some(mc) = v["max_context"].as_u64() {
-                    n_ctx = Some(mc);
-                }
-                if v["service"].as_str() == Some("basalt") {
-                    mtp = Some(true);
-                }
-            }
-        }
-        if n_ctx.is_none() {
-            if let Some((200, body)) = http_get(prof.port, "/props") {
+                _ => Status::Loading,
+            },
+        };
+        let mut n_ctx = None;
+        let mut mtp = None;
+        // the server answered the reads below, so n_ctx / mtp need not be read again
+        let mut answered = false;
+        if status == Status::Ready && (self.info.lock().unwrap().status != Status::Ready || !self.ctx_known.load(Ordering::Relaxed)) {
+            if let Some((200, body)) = http_get(prof.port, "/health") {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
-                    n_ctx = v["default_generation_settings"]["n_ctx"].as_u64();
+                    answered = true;
+                    if let Some(mc) = v["max_context"].as_u64() {
+                        n_ctx = Some(mc);
+                    }
+                    if v["service"].as_str() == Some("basalt") {
+                        mtp = Some(true);
+                    }
+                }
+            }
+            if n_ctx.is_none() {
+                answered = false;
+                if let Some((200, body)) = http_get(prof.port, "/props") {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                        answered = true;
+                        n_ctx = v["default_generation_settings"]["n_ctx"].as_u64();
+                    }
+                }
+            }
+            if mtp.is_none() {
+                if let Some(pid) = pid {
+                    if let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+                        mtp = Some(cmd.windows(9).any(|w| w == b"draft-mtp"));
+                    }
                 }
             }
         }
-        if mtp.is_none() {
-            if let Some(pid) = pid {
-                if let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) {
-                    mtp = Some(cmd.windows(9).any(|w| w == b"draft-mtp"));
-                }
+        let ours = child_pid.is_some() || pid.is_some_and(launched_by_panel);
+        let mut i = self.info.lock().unwrap();
+        let mut changed = i.vram != v;
+        i.vram = v;
+        // start()/stop()/set_profile() ran since this poll began: their status stands (it is
+        // newer than the snapshot above); the next poll re-reads everything
+        if self.epoch.load(Ordering::SeqCst) == epoch {
+            changed |= i.status != status;
+            i.status = status;
+            if let Some(n) = n_ctx {
+                i.n_ctx = n;
+            }
+            if let Some(m) = mtp {
+                i.mtp = m;
+            }
+            if answered {
+                self.ctx_known.store(true, Ordering::Relaxed);
+            }
+            self.by_panel.store(ours, Ordering::Relaxed);
+            if matches!(status, Status::Stopped | Status::Crashed) {
+                let _ = std::fs::remove_file(launch_record());
             }
         }
-    }
-    let mut i = info.lock().unwrap();
-    let changed = i.status != status || i.vram != v;
-    i.status = status;
-    i.vram = v;
-    if let Some(n) = n_ctx {
-        i.n_ctx = n;
-    }
-    if let Some(m) = mtp {
-        i.mtp = m;
-    }
-    drop(i);
-    if changed {
-        ctx.request_repaint();
+        drop(i);
+        if changed {
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -436,4 +731,47 @@ pub fn tail_log(max_lines: usize) -> String {
     }
     let lines: Vec<&str> = s.lines().collect();
     lines[lines.len().saturating_sub(max_lines)..].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stat_fields_survive_odd_command_names() {
+        let line = "4242 (a) b (c)) S 77 4242 4242 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 987654 1000 10 18446744073709551615";
+        assert_eq!(parse_stat(line), Some((77, 987654)));
+        assert_eq!(parse_stat("1 (x) S"), None);
+    }
+
+    #[test]
+    fn descendants_are_found_through_the_parent_chain() {
+        // sh → sleep (grandchild of this test process); only processes this test started
+        let mut c = Command::new("sh").args(["-c", "sleep 30 & wait"]).process_group(0).spawn().unwrap();
+        let pid = c.id() as i32;
+        let mut kids = Vec::new();
+        for _ in 0..50 {
+            kids = descendants(pid);
+            if !kids.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(kids.len(), 1, "{kids:?}");
+        let (sleep_pid, st) = kids[0];
+        assert!(same_process(sleep_pid, st));
+        assert!(descends_from(sleep_pid, pid));
+        assert!(!descends_from(pid, sleep_pid));
+        assert!(descendants(std::process::id() as i32).iter().any(|&(p, _)| p == sleep_pid));
+        send(&kids, libc::SIGKILL);
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        let _ = c.wait();
+        for _ in 0..50 {
+            if !same_process(sleep_pid, st) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!same_process(sleep_pid, st));
+    }
 }

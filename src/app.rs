@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const COLUMN: f32 = 760.0;
 const SIDE_W: f32 = 280.0;
@@ -36,6 +36,8 @@ struct Compacting {
     then_reply: bool,
     t0: Instant,
     rx: Receiver<Result<(String, u64), String>>,
+    /// Setting this aborts the summary request (`api::compact` then returns `Err(api::CANCELLED)`).
+    cancel: Arc<AtomicBool>,
 }
 
 struct CompareSide {
@@ -86,6 +88,15 @@ impl CompareState {
     }
     fn busy(&self) -> bool {
         self.sides.iter().any(|s| s.stream.is_some()) || self.queued_right
+    }
+    /// Stop both sides' generations (dropping a `Stream` alone doesn't stop its thread).
+    fn cancel_all(&mut self) {
+        self.queued_right = false;
+        for s in &mut self.sides {
+            if let Some(st) = s.stream.take() {
+                st.cancel.store(true, Ordering::Relaxed);
+            }
+        }
     }
 }
 
@@ -168,11 +179,15 @@ enum Dialog {
     RenameFolder(String, String),
     Instructions(String, String),
     Delete(String),
-    Quit,
+    RemoveHermes,
+    /// Asked on closing the window; holds the dialog that was open, restored on Cancel.
+    Quit(Box<Dialog>),
     Image(u64, String),
     Attachment(String, String),
     Summary(String),
     Setup(Box<SetupWizard>),
+    /// Startup notice that `panel-state.json` couldn't be read; `then_setup` opens the wizard after.
+    LoadError { msg: String, then_setup: bool },
 }
 
 #[derive(Clone)]
@@ -197,6 +212,8 @@ enum Act {
     ApplyPreset(String, String),
     Export(String),
     Retry(usize),
+    /// Ask for a reply to the chat's last message, a user turn left unanswered (e.g. a stopped compaction).
+    ReplyToLast,
     Edit(usize),
     SwitchBranch(usize, usize),
     Copy(String),
@@ -242,7 +259,7 @@ pub struct App {
     compacting: Option<Compacting>,
     title_rx: Option<Receiver<(String, Result<String, String>)>>,
     export_rx: Option<Receiver<Result<String, String>>>,
-    textures: HashMap<u64, TextureHandle>,
+    textures: TexCache,
     toasts: Vec<(String, Instant, bool)>,
     dialog: Dialog,
     ctx_sel: u64,
@@ -274,6 +291,8 @@ pub struct App {
     hermes_task: Option<(String, Receiver<Result<String, String>>)>,
     tailscale_ip: Option<String>,
     test: Option<TestHook>,
+    /// Last save error shown, so a failing disk produces one toast rather than one per save.
+    last_save_err: Option<String>,
 }
 
 struct TestHook {
@@ -284,7 +303,7 @@ struct TestHook {
     t_idle: Option<f64>,
 }
 
-fn estimate_chat_tokens(s: &Settings, chat: &Chat) -> u64 {
+pub(crate) fn estimate_chat_tokens(s: &Settings, chat: &Chat) -> u64 {
     let mut chars: u64 = s.system.trim().len() as u64 + chat.system.trim().len() as u64;
     if let Some(c) = &chat.compact {
         chars += c.summary.len() as u64;
@@ -292,7 +311,11 @@ fn estimate_chat_tokens(s: &Settings, chat: &Chat) -> u64 {
     let start = chat.compact.as_ref().map(|c| c.upto).unwrap_or(0).min(chat.messages.len());
     let mut toks: u64 = chars / 3;
     for m in &chat.messages[start..] {
-        toks += 4 + (m.content.len() as u64 / 3) + (m.reasoning.len() as u64 / 3);
+        // mirrors `api::api_messages`: reasoning is never sent, and empty assistant turns are skipped
+        if m.role == "assistant" && m.content.is_empty() {
+            continue;
+        }
+        toks += 4 + m.content.len() as u64 / 3;
         for a in &m.attachments {
             toks += a.approx_tokens();
         }
@@ -313,12 +336,59 @@ fn day_group(today: chrono::NaiveDate, ts: f64) -> &'static str {
     }
 }
 
-fn load_texture(textures: &mut HashMap<u64, TextureHandle>, ctx: &egui::Context, key: u64, data: &str) -> Option<TextureHandle> {
-    if let Some(t) = textures.get(&key) {
-        return Some(t.clone());
+/// Small least-recently-used cache keyed by `u64`. Entries used in the current frame are never
+/// evicted (the cache grows past `MAX_TEXTURES` instead of thrashing when more images are visible
+/// at once) and the excess is trimmed once they scroll out of view.
+struct Lru<T> {
+    map: HashMap<u64, (T, u64)>,
+    frame: u64,
+    cap: usize,
+}
+
+impl<T> Default for Lru<T> {
+    fn default() -> Self {
+        Self { map: HashMap::new(), frame: 0, cap: MAX_TEXTURES }
     }
-    if textures.len() >= MAX_TEXTURES {
-        textures.clear();
+}
+
+impl<T> Lru<T> {
+    /// Call once per frame; trims entries over capacity that weren't used in the previous frame.
+    fn begin_frame(&mut self) {
+        self.frame += 1;
+        if self.map.len() > self.cap {
+            let frame = self.frame;
+            let mut old: Vec<(u64, u64)> = self.map.iter().filter(|(_, v)| v.1 + 1 < frame).map(|(k, v)| (*k, v.1)).collect();
+            old.sort_by_key(|x| x.1);
+            let excess = self.map.len() - self.cap;
+            for (k, _) in old.into_iter().take(excess) {
+                self.map.remove(&k);
+            }
+        }
+    }
+    fn get(&mut self, key: u64) -> Option<&T> {
+        let frame = self.frame;
+        self.map.get_mut(&key).map(|v| {
+            v.1 = frame;
+            &v.0
+        })
+    }
+    fn insert(&mut self, key: u64, val: T) {
+        while self.map.len() >= self.cap {
+            let Some((&k, &(_, used))) = self.map.iter().min_by_key(|(_, v)| v.1) else { break };
+            if used >= self.frame {
+                break; // everything is on screen right now: grow rather than thrash
+            }
+            self.map.remove(&k);
+        }
+        self.map.insert(key, (val, self.frame));
+    }
+}
+
+type TexCache = Lru<TextureHandle>;
+
+fn load_texture(textures: &mut TexCache, ctx: &egui::Context, key: u64, data: &str) -> Option<TextureHandle> {
+    if let Some(t) = textures.get(key) {
+        return Some(t.clone());
     }
     let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
     let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
@@ -345,30 +415,146 @@ fn hermes_installed() -> bool {
     hermes_bin().is_file()
 }
 
-fn hermes_running() -> bool {
-    !find_pids_matching("hermes").into_iter().filter(|&pid| {
-        std::fs::read(format!("/proc/{pid}/cmdline"))
-            .map(|c| c.windows(9).any(|w| w == b"dashboard") || c.windows(4).any(|w| w == b"9119"))
-            .unwrap_or(false)
-    }).collect::<Vec<_>>().is_empty()
+/// The Hermes dashboard is running (what the panel starts and stops on :9119).
+pub(crate) fn hermes_running() -> bool {
+    !hermes_dashboard_pids().is_empty()
 }
 
-/// Find PIDs of running tools started by LLM Panel (works even when konsole/kgx delegates to an existing terminal server).
-fn find_pids_matching(needle: &str) -> Vec<i32> {
-    let mut pids = Vec::new();
-    let needle_b = needle.as_bytes();
+/// Hermes is using the model: the dashboard, or a `hermes gateway` (started elsewhere, e.g. by
+/// systemd). Only for the idle-unload exemption — never used to decide what to stop.
+pub(crate) fn hermes_in_use() -> bool {
+    !find_user_procs(|comm, argv| is_hermes_dashboard(comm, argv) || is_hermes_gateway(comm, argv)).is_empty()
+}
+
+/// A Hermes process. The installed launcher runs `python3 -I -c '<script>' <args>` and Hermes names
+/// its process `hermes` (so `comm` is `hermes`); other layouts run `hermes …` or `python …/hermes …`.
+fn is_hermes_proc(comm: &[u8], argv: &[&[u8]]) -> bool {
+    comm == b"hermes" || argv.iter().take(2).any(|a| arg_basename(a) == b"hermes")
+}
+
+/// The Hermes dashboard server (`hermes dashboard …`), not the short-lived `hermes dashboard --stop`.
+fn is_hermes_dashboard(comm: &[u8], argv: &[&[u8]]) -> bool {
+    is_hermes_proc(comm, argv) && argv.iter().any(|a| *a == b"dashboard") && !argv.iter().any(|a| *a == b"--stop")
+}
+
+/// The Hermes messaging gateway (`hermes gateway …`).
+fn is_hermes_gateway(comm: &[u8], argv: &[&[u8]]) -> bool {
+    is_hermes_proc(comm, argv) && argv.iter().any(|a| *a == b"gateway")
+}
+
+fn hermes_dashboard_pids() -> Vec<i32> {
+    find_user_procs(is_hermes_dashboard)
+}
+
+/// File-name part of an argv entry (`/usr/bin/foo` → `foo`).
+fn arg_basename(a: &[u8]) -> &[u8] {
+    a.rsplit(|&b| b == b'/').next().unwrap_or(a)
+}
+
+/// Whether `argv` has `flag` immediately followed by exactly `value`.
+fn has_flag_value(argv: &[&[u8]], flag: &str, value: &str) -> bool {
+    argv.windows(2).any(|w| w[0] == flag.as_bytes() && w[1] == value.as_bytes())
+}
+
+/// The process is the tool `name` itself: run directly (`name …`) or as a script by an interpreter
+/// (`python …/name …`, `node …/name …`) — not a terminal emulator whose argv merely contains it
+/// (`konsole … -e …/name …`).
+fn runs_tool(argv: &[&[u8]], name: &str) -> bool {
+    argv.iter().take(2).any(|a| arg_basename(a) == name.as_bytes())
+}
+
+/// `argv` is a DeepSeek Harness launched by the panel (`node …/dsh … --patch <patch>`).
+fn is_panel_dsh(argv: &[&[u8]], patch: &str) -> bool {
+    runs_tool(argv, "dsh") && has_flag_value(argv, "--patch", patch)
+}
+
+/// `argv` is an Aider launched by the panel (`python …/aider … --model-metadata-file <meta>`).
+fn is_panel_aider(argv: &[&[u8]], meta: &str) -> bool {
+    runs_tool(argv, "aider") && has_flag_value(argv, "--model-metadata-file", meta)
+}
+
+/// `argv` is OpenCode's background service (`opencode serve --service`), which stays up without
+/// anyone using the model.
+fn is_opencode_service(argv: &[&[u8]]) -> bool {
+    argv.iter().any(|a| *a == b"serve") && argv.iter().any(|a| *a == b"--service")
+}
+
+/// DeepSeek Harness instances launched by the panel (`dsh … --patch <root>/dsh-patch.yml`).
+pub(crate) fn dsh_pids() -> Vec<i32> {
+    let patch = store::root().join("dsh-patch.yml").to_string_lossy().into_owned();
+    find_user_pids(|argv| is_panel_dsh(argv, &patch))
+}
+
+/// Aider instances launched by the panel (`aider … --model-metadata-file <root>/aider-model.json`).
+pub(crate) fn aider_pids() -> Vec<i32> {
+    let meta = store::root().join("aider-model.json").to_string_lossy().into_owned();
+    find_user_pids(|argv| is_panel_aider(argv, &meta))
+}
+
+/// Interactive OpenCode sessions: the executable (or the script run by an interpreter) is named
+/// `opencode`, excluding its background service (`opencode serve --service`), which runs without a
+/// user and isn't something the panel started.
+pub(crate) fn opencode_pids() -> Vec<i32> {
+    find_user_pids(|argv| runs_tool(argv, "opencode") && !is_opencode_service(argv))
+}
+
+/// PIDs of the current user's processes (other than this one) whose argv satisfies `pred`.
+pub(crate) fn find_user_pids(pred: impl Fn(&[&[u8]]) -> bool) -> Vec<i32> {
+    find_user_procs(|_, argv| pred(argv))
+}
+
+/// PIDs of the current user's processes (other than this one) for which `pred(comm, argv)` holds
+/// (`comm` is the kernel's process name, `/proc/<pid>/comm`, without the trailing newline).
+fn find_user_procs(pred: impl Fn(&[u8], &[&[u8]]) -> bool) -> Vec<i32> {
+    use std::os::unix::fs::MetadataExt;
     let my_pid = std::process::id() as i32;
+    let uid = unsafe { libc::getuid() };
+    let mut pids = Vec::new();
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
-        if pid == my_pid {
+        if pid == my_pid || e.metadata().map(|m| m.uid() != uid).unwrap_or(true) {
             continue;
         }
         let Ok(cmd) = std::fs::read(e.path().join("cmdline")) else { continue };
-        if cmd.windows(needle_b.len()).any(|w| w == needle_b) {
+        let argv: Vec<&[u8]> = cmd.split(|&b| b == 0).filter(|a| !a.is_empty()).collect();
+        if argv.is_empty() {
+            continue;
+        }
+        let comm = std::fs::read(e.path().join("comm")).unwrap_or_default();
+        let comm = comm.strip_suffix(b"\n").unwrap_or(&comm);
+        if pred(comm, &argv) {
             pids.push(pid);
         }
     }
     pids
+}
+
+/// Wait for a spawned child on a short-lived thread so it doesn't linger as a zombie.
+fn reap(mut child: std::process::Child) {
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+}
+
+/// Quote `s` as a YAML double-quoted scalar.
+fn yaml_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' || c == '\u{85}' || c == '\u{2028}' || c == '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Launch a CLI command in whichever terminal emulator is installed (KDE Konsole, GNOME Console/Terminal, kitty, etc.).
@@ -431,16 +617,17 @@ fn launch_in_terminal(
         .map_err(|e| format!("Couldn't open terminal: {e}"))
 }
 
-fn notify_desktop(title: &str, body: &str) {
+pub(crate) fn notify_desktop(title: &str, body: &str) {
     let title = title.to_string();
     let body = body.chars().take(180).collect::<String>();
     std::thread::spawn(move || {
+        // `status()` waits, so the child is reaped on this thread
         let _ = std::process::Command::new("notify-send")
             .args(["-a", "LLM Panel", &title, &body])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn();
+            .status();
     });
 }
 
@@ -455,7 +642,11 @@ impl App {
         let ctx_sel = if CTX_CHOICES.iter().any(|c| c.0 == s.ctx) { s.ctx } else { 131072 };
         let profile = s.profile().clone();
         let seed_buf = s.seed.map(|v| v.to_string()).unwrap_or_default();
-        let dialog = if setup::needs_setup() && std::env::var("LLM_PANEL_SHOT").is_err() {
+        let wants_setup = setup::needs_setup() && std::env::var("LLM_PANEL_SHOT").is_err();
+        let dialog = if let Some(msg) = s.load_error.clone() {
+            // shown first; the wizard (if needed) opens once it's acknowledged
+            Dialog::LoadError { msg, then_setup: wants_setup }
+        } else if wants_setup {
             Dialog::Setup(Box::new(SetupWizard::new()))
         } else {
             Dialog::None
@@ -483,7 +674,7 @@ impl App {
             compacting: None,
             title_rx: None,
             export_rx: None,
-            textures: HashMap::new(),
+            textures: TexCache::default(),
             toasts: vec![],
             dialog,
             ctx_sel,
@@ -512,6 +703,7 @@ impl App {
             spawned_tools: vec![],
             hermes_task: None,
             tailscale_ip: detect_tailscale_ip(),
+            last_save_err: None,
             test: std::env::var("LLM_PANEL_SHOT").ok().map(|shot| TestHook {
                 shot,
                 prompts: std::env::var("LLM_PANEL_PROMPTS")
@@ -544,6 +736,97 @@ impl App {
     fn toast_err(&mut self, t: impl Into<String>) {
         self.toasts.push((t.into(), Instant::now(), true));
     }
+    /// Surface a save result: an error toast the first time a given failure happens (not on every
+    /// retry of the same failing save). Returns whether the save succeeded.
+    fn note_save(&mut self, r: Result<(), String>) -> bool {
+        match r {
+            Ok(()) => {
+                self.last_save_err = None;
+                true
+            }
+            Err(e) => {
+                if self.last_save_err.as_deref() != Some(e.as_str()) {
+                    self.toast_err(e.clone());
+                    self.last_save_err = Some(e);
+                }
+                false
+            }
+        }
+    }
+    /// Like `note_save`, for a save the user explicitly asked for: a failure is always reported, even
+    /// if the same error was shown before.
+    fn note_save_explicit(&mut self, r: Result<(), String>) -> bool {
+        if r.is_err() {
+            self.last_save_err = None;
+        }
+        self.note_save(r)
+    }
+    fn save_settings(&mut self) -> bool {
+        let r = self.s.save();
+        self.note_save(r)
+    }
+    /// `save_settings` for an explicit Save / Done: always reports a failure.
+    fn save_settings_explicit(&mut self) -> bool {
+        let r = self.s.save();
+        self.note_save_explicit(r)
+    }
+    /// Save chat `i` without bumping its `updated` time (metadata-only changes).
+    fn save_chat_keep_time(&mut self, i: usize) -> bool {
+        let r = self.chats[i].save_keep_time();
+        self.note_save(r)
+    }
+    /// Leave compare view, stopping its generations.
+    fn close_compare(&mut self) {
+        if let Some(mut cmp) = self.compare.take() {
+            cmp.cancel_all();
+        }
+    }
+    /// A local model server is loading / running / stopping for the active profile.
+    fn local_running(&self) -> bool {
+        !self.s.profile().is_remote && self.server.info().status.running()
+    }
+    /// Stop the in-flight reply (if any) right away, keeping what arrived as a stopped message, and
+    /// save the chat. Used when the window is closing.
+    fn stop_and_save_live(&mut self) {
+        self.pump();
+        let Some(live) = self.live.take() else { return };
+        live.stream.cancel.store(true, Ordering::Relaxed);
+        let Some(ci) = self.idx(&live.chat_id) else { return };
+        let s = self.s.clone();
+        let chat = &mut self.chats[ci];
+        if let Some(m) = chat.messages.last_mut().filter(|m| m.role == "assistant") {
+            m.stopped = true;
+            m.tps = live.speed;
+            if !m.reasoning.is_empty() {
+                let end = live.t_answer.unwrap_or_else(Instant::now);
+                m.think_secs = Some((end - live.t0).as_secs_f64());
+            }
+        }
+        chat.ctx_tokens = estimate_chat_tokens(&s, chat);
+        let r = chat.save();
+        self.note_save(r);
+    }
+    /// Everything that must happen before the window closes: stop and save a live reply, cancel a
+    /// compaction / compare / setup run, and save settings.
+    fn prepare_exit(&mut self) {
+        self.stop_and_save_live();
+        if let Some(c) = self.compacting.take() {
+            c.cancel.store(true, Ordering::Relaxed);
+        }
+        self.close_compare();
+        let dialog = match &self.dialog {
+            Dialog::Quit(prev) => prev.as_ref(),
+            d => d,
+        };
+        if let Dialog::Setup(wiz) = dialog {
+            wiz.cancel();
+        }
+        // while the "settings couldn't be loaded" notice is unacknowledged, saving would overwrite
+        // the unreadable file (which may not have been backed up)
+        if self.s.load_error.is_none() {
+            self.save_settings();
+        }
+    }
     fn select(&mut self, id: String) {
         if self.cur != id {
             if let Some(i) = self.idx(&self.cur) {
@@ -558,10 +841,10 @@ impl App {
         self.not_at_bottom = false;
         self.focus_input = true;
         self.chat_search_hit = 0;
-        self.compare = None;
+        self.close_compare();
     }
     fn new_chat(&mut self) {
-        self.compare = None;
+        self.close_compare();
         if let Some(c) = self.chats.iter().find(|c| c.messages.is_empty() && !c.temporary) {
             let id = c.id.clone();
             self.select(id);
@@ -573,7 +856,7 @@ impl App {
         self.select(id);
     }
     fn new_temp_chat(&mut self) {
-        self.compare = None;
+        self.close_compare();
         let mut c = Chat::default();
         c.title = "Temporary chat".into();
         c.temporary = true;
@@ -613,13 +896,16 @@ impl App {
         if st != Status::Ready {
             if !self.s.profile().is_remote && self.s.auto_start && matches!(st, Status::Stopped | Status::Crashed) {
                 self.s.ctx = self.ctx_sel;
-                self.s.save();
-                if let Err(e) = self.server.start(self.ctx_sel) {
-                    self.toast_err(e);
-                } else {
-                    self.last_activity = Instant::now();
-                    self.pending_send_after_start = true;
-                    self.toast("Starting model — will send when ready…");
+                self.save_settings();
+                match self.server.start(self.ctx_sel) {
+                    Ok(()) => {
+                        self.last_activity = Instant::now();
+                        self.pending_send_after_start = true;
+                        self.toast("Starting model — will send when ready…");
+                    }
+                    // a server is already up or launching but the status hasn't caught up yet
+                    Err(e) if e.contains("already") => self.toast("The model is already starting — send again once it shows Ready"),
+                    Err(e) => self.toast_err(e),
                 }
             } else if st == Status::Loading && self.s.auto_start {
                 self.pending_send_after_start = true;
@@ -650,6 +936,9 @@ impl App {
                 c.messages.push(Message::user(text, atts));
             }
             c.updated = store::now();
+            // on disk right away, so the prompt survives a crash or close mid-reply
+            let r = c.save();
+            self.note_save(r);
         }
         self.input.clear();
         self.scroll_bottom = true;
@@ -721,7 +1010,10 @@ impl App {
         }
         let id = live.chat_id.clone();
         let Some(ci) = self.idx(&id) else {
-            self.live = None;
+            // the chat is gone (e.g. a temporary chat was left mid-reply): stop the generation too
+            if let Some(l) = self.live.take() {
+                l.stream.cancel.store(true, Ordering::Relaxed);
+            }
             return;
         };
         if let Some(m) = self.chats[ci].messages.last_mut().filter(|m| m.role == "assistant") {
@@ -734,7 +1026,7 @@ impl App {
             let cancelled = live.stream.cancel.load(Ordering::Relaxed);
             let mut auto_title_pair = None;
             let mut notify_info = None;
-            {
+            let save_r = {
                 let chat = &mut self.chats[ci];
                 if let Some(m) = chat.messages.last_mut() {
                     if cancelled {
@@ -764,8 +1056,9 @@ impl App {
                         auto_title_pair = Some((chat.id.clone(), u, a));
                     }
                 }
-                chat.save();
-            }
+                chat.save()
+            };
+            self.note_save(save_r);
             self.resort();
             if let Some((cid, u, a)) = auto_title_pair {
                 self.title_rx = Some(api::generate_title(self.s.profile().clone(), cid, u, a, self.ctx.clone()));
@@ -792,13 +1085,25 @@ impl App {
         let upto = chat.messages.len() - if then_reply { 1 } else { 0 };
         let start = chat.compact.as_ref().map(|c| c.upto).unwrap_or(0).min(upto);
         let msgs = api::api_messages(&self.s, &chat, &chat.messages[start..upto]);
-        let rx = api::compact(self.s.profile().clone(), msgs, self.ctx.clone());
-        self.compacting = Some(Compacting { chat_id: chat.id, upto, then_reply, t0: Instant::now(), rx });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let rx = api::compact(self.s.profile().clone(), msgs, cancel.clone(), self.ctx.clone());
+        self.compacting = Some(Compacting { chat_id: chat.id, upto, then_reply, t0: Instant::now(), rx, cancel });
     }
 
     fn pump_compact(&mut self) {
         let Some(c) = &self.compacting else { return };
-        let Ok(r) = c.rx.try_recv() else { return };
+        if self.idx(&c.chat_id).is_none() {
+            // the chat is gone (e.g. a temporary chat was left mid-compaction): stop the request too
+            if let Some(c) = self.compacting.take() {
+                c.cancel.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        let r = match c.rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the summary request ended unexpectedly".into()),
+        };
         let c = self.compacting.take().unwrap();
         match r {
             Ok((summary, toks)) => {
@@ -806,14 +1111,26 @@ impl App {
                     let chat = &mut self.chats[i];
                     chat.compact = Some(Compact { upto: c.upto, summary });
                     chat.ctx_tokens = toks + 500;
-                    chat.save();
+                    let r = chat.save();
+                    self.note_save(r);
                 }
                 self.toast("Conversation compacted");
                 if c.then_reply {
                     self.request_reply_for(c.chat_id, None);
                 }
             }
-            Err(e) => self.toast_err(format!("Compact failed: {e}")),
+            // stopped by the user: nothing to report, and no reply (the prompt stays saved in the chat)
+            Err(_) if c.cancel.load(Ordering::Relaxed) => {}
+            Err(e) if e == api::CANCELLED => {}
+            Err(e) => {
+                if c.then_reply {
+                    // don't strand the user's message: answer it uncompacted
+                    self.toast_err(format!("Compact failed: {e} — replying without compacting"));
+                    self.request_reply_for(c.chat_id, None);
+                } else {
+                    self.toast_err(format!("Compact failed: {e}"));
+                }
+            }
         }
     }
 
@@ -915,14 +1232,14 @@ impl App {
         if !self.s.profile().is_remote && self.server.info().status.running() {
             items.push(format!("Local model ({})", self.s.profile().name));
         }
-        let dsh_pids = find_pids_matching("dsh-patch.yml");
+        let dsh_pids = dsh_pids();
         if !dsh_pids.is_empty() {
             items.push(format!("DeepSeek Harness ({} running)", dsh_pids.len()));
         }
         if hermes_running() {
             items.push("Hermes Agent (:9119)".into());
         }
-        let aider_pids = find_pids_matching("aider-model.json");
+        let aider_pids = aider_pids();
         if !aider_pids.is_empty() {
             items.push(format!("Aider ({} running)", aider_pids.len()));
         }
@@ -943,13 +1260,13 @@ impl App {
             self.server.stop();
         }
         // Gracefully signal all DeepSeek Harness, Hermes & Aider processes
-        for pid in find_pids_matching("dsh-patch.yml") {
+        for pid in dsh_pids() {
             unsafe { libc::kill(pid, libc::SIGTERM) };
         }
         if hermes_running() {
             self.stop_hermes();
         }
-        for pid in find_pids_matching("aider-model.json") {
+        for pid in aider_pids() {
             unsafe { libc::kill(pid, libc::SIGINT) };
         }
         // Gracefully signal any spawned terminal process groups still alive
@@ -985,27 +1302,27 @@ impl App {
             .process_group(0)
             .spawn();
         match r {
-            Ok(_) => self.toast(format!("Hermes Agent started on {host}:9119")),
+            Ok(child) => {
+                reap(child);
+                self.toast(format!("Hermes Agent started on {host}:9119"))
+            }
             Err(e) => self.toast_err(format!("Couldn't start Hermes: {e}")),
         }
     }
 
     fn stop_hermes(&mut self) {
-        if hermes_installed() {
-            let _ = std::process::Command::new(hermes_bin())
+        if hermes_installed()
+            && let Ok(child) = std::process::Command::new(hermes_bin())
                 .args(["dashboard", "--stop"])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .spawn();
+                .spawn()
+        {
+            reap(child);
         }
-        for pid in find_pids_matching("hermes") {
-            if std::fs::read(format!("/proc/{pid}/cmdline"))
-                .map(|c| c.windows(9).any(|w| w == b"dashboard") || c.windows(4).any(|w| w == b"9119"))
-                .unwrap_or(false)
-            {
-                unsafe { libc::kill(pid, libc::SIGTERM) };
-            }
+        for pid in hermes_dashboard_pids() {
+            unsafe { libc::kill(pid, libc::SIGTERM) };
         }
     }
 
@@ -1021,20 +1338,38 @@ impl App {
         let label = if reinstall { "Reinstalling Hermes Agent…" } else { "Installing Hermes Agent…" }.to_string();
         std::thread::spawn(move || {
             let res = (|| -> Result<String, String> {
+                const URL: &str = "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh";
+                let null = std::process::Stdio::null;
+                let _ = std::fs::create_dir_all(store::root());
+                let script = store::root().join(".hermes-install.sh");
+                // fetch the installer to a file first: a failed download must not run a truncated
+                // script, nor (on reinstall) leave the old install deleted
+                let st = std::process::Command::new("curl")
+                    .args(["-fsSL", "--retry", "2", "-o"])
+                    .arg(&script)
+                    .arg(URL)
+                    .stdin(null())
+                    .stdout(null())
+                    .stderr(null())
+                    .status()
+                    .map_err(|e| format!("Couldn't run curl: {e}"))?;
+                if !st.success() {
+                    let _ = std::fs::remove_file(&script);
+                    return Err(format!("Couldn't download the Hermes installer (curl exited with {st})"));
+                }
                 if reinstall {
                     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
                     let _ = std::fs::remove_dir_all(home.join(".hermes/hermes-agent"));
                 }
                 let st = std::process::Command::new("bash")
-                    .args([
-                        "-c",
-                        "curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- --non-interactive",
-                    ])
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .map_err(|e| format!("Installer failed: {e}"))?;
+                    .arg(&script)
+                    .arg("--non-interactive")
+                    .stdin(null())
+                    .stdout(null())
+                    .stderr(null())
+                    .status();
+                let _ = std::fs::remove_file(&script);
+                let st = st.map_err(|e| format!("Installer failed: {e}"))?;
                 if st.success() {
                     Ok(if reinstall { "Hermes Agent reinstalled".into() } else { "Hermes Agent installed".into() })
                 } else {
@@ -1055,10 +1390,30 @@ impl App {
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-            let _ = std::fs::remove_file(home.join(".local/bin/hermes"));
-            let _ = std::fs::remove_dir_all(home.join(".hermes"));
-            let _ = tx.send(Ok("Hermes Agent removed".into()));
+            // don't delete files out from under a running dashboard: wait (bounded) for it to exit
+            let t0 = Instant::now();
+            let mut resent = false;
+            let res = loop {
+                let pids = hermes_dashboard_pids();
+                if pids.is_empty() {
+                    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+                    let _ = std::fs::remove_file(home.join(".local/bin/hermes"));
+                    let _ = std::fs::remove_dir_all(home.join(".hermes"));
+                    break Ok("Hermes Agent removed".to_string());
+                }
+                let waited = t0.elapsed();
+                if waited > Duration::from_secs(15) {
+                    break Err("The Hermes dashboard didn't stop, so Hermes Agent was not removed — try again".to_string());
+                }
+                if !resent && waited > Duration::from_secs(5) {
+                    resent = true;
+                    for pid in pids {
+                        unsafe { libc::kill(pid, libc::SIGTERM) };
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            };
+            let _ = tx.send(res);
             ctx.request_repaint();
         });
         self.hermes_task = Some(("Removing Hermes Agent…".into(), rx));
@@ -1105,7 +1460,7 @@ impl App {
         if self.hermes_task.is_some() {
             return;
         }
-        for pid in find_pids_matching("dsh-patch.yml") {
+        for pid in dsh_pids() {
             unsafe { libc::kill(pid, libc::SIGTERM) };
         }
         let (tx, rx) = channel();
@@ -1123,7 +1478,7 @@ impl App {
         if !path.is_dir() {
             self.toast_err("That folder no longer exists");
             self.s.recent.retain(|r| r != &dir);
-            self.s.save();
+            self.save_settings();
             return;
         }
         let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
@@ -1144,7 +1499,9 @@ impl App {
             format!("http://127.0.0.1:{}/v1", prof.port)
         };
         let api_key = if prof.api_key.trim().is_empty() { "local" } else { prof.api_key.trim() };
-        setup::merge_opencode_config(&base_url, api_key, &model_id, &prof.name, n);
+        if let Err(e) = setup::merge_opencode_config(&base_url, api_key, &model_id, &prof.name, n) {
+            self.toast_err(e);
+        }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         match launch_in_terminal(&dir, &format!("OpenCode — {name}"), &opencode_bin, &[], "OPENAI_API_KEY", api_key) {
             Ok(child) => self.spawned_tools.push((format!("OpenCode — {name}"), child)),
@@ -1161,7 +1518,7 @@ impl App {
         self.s.recent.retain(|r| r != &dir);
         self.s.recent.insert(0, dir);
         self.s.recent.truncate(8);
-        self.s.save();
+        self.save_settings();
     }
 
     fn open_dsh(&mut self, dir: String) {
@@ -1169,7 +1526,7 @@ impl App {
         if !path.is_dir() {
             self.toast_err("That folder no longer exists");
             self.s.recent.retain(|r| r != &dir);
-            self.s.save();
+            self.save_settings();
             return;
         }
         let dsh_bin = store::root().join("dsh/node_modules/.bin/dsh");
@@ -1188,10 +1545,18 @@ impl App {
         };
         let patch = store::root().join("dsh-patch.yml");
         let yaml = format!(
-            "- id: llm-pi-ai\n  config:\n    providers:\n      llamacpp:\n        displayName: \"LLM Panel ({})\"\n        baseURL: \"{}\"\n        api: \"openai-completions\"\n        apiKeyEnv: \"LLAMACPP_API_KEY\"\n        models:\n          - id: \"{}\"\n            name: \"{}\"\n            contextWindow: {}\n            maxTokens: 16384\n\n- id: agent-default-model\n  config:\n    provider: \"llamacpp\"\n    model: \"{}\"\n",
-            prof.name, base_url, model_id, prof.name, n, model_id
+            "- id: llm-pi-ai\n  config:\n    providers:\n      llamacpp:\n        displayName: {}\n        baseURL: {}\n        api: \"openai-completions\"\n        apiKeyEnv: \"LLAMACPP_API_KEY\"\n        models:\n          - id: {}\n            name: {}\n            contextWindow: {}\n            maxTokens: 16384\n\n- id: agent-default-model\n  config:\n    provider: \"llamacpp\"\n    model: {}\n",
+            yaml_str(&format!("LLM Panel ({})", prof.name)),
+            yaml_str(&base_url),
+            yaml_str(&model_id),
+            yaml_str(&prof.name),
+            n,
+            yaml_str(&model_id)
         );
-        let _ = std::fs::write(&patch, yaml);
+        if let Err(e) = store::write_atomic(&patch, yaml.as_bytes()) {
+            self.toast_err(format!("Couldn't write {}: {e}", patch.display()));
+            return;
+        }
         let patch_str = patch.to_string_lossy().into_owned();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let api_key = if prof.api_key.trim().is_empty() { "local" } else { prof.api_key.trim() };
@@ -1210,7 +1575,7 @@ impl App {
         self.s.recent.retain(|r| r != &dir);
         self.s.recent.insert(0, dir);
         self.s.recent.truncate(8);
-        self.s.save();
+        self.save_settings();
     }
 
     fn open_aider(&mut self, dir: String) {
@@ -1218,7 +1583,7 @@ impl App {
         if !path.is_dir() {
             self.toast_err("That folder no longer exists");
             self.s.recent.retain(|r| r != &dir);
-            self.s.save();
+            self.save_settings();
             return;
         }
         let dir = std::fs::canonicalize(&path).map(|p| p.to_string_lossy().into_owned()).unwrap_or(dir);
@@ -1232,12 +1597,13 @@ impl App {
         };
         let meta = store::root().join("aider-model.json");
         let key_name = format!("openai/{model_id}");
-        let _ = std::fs::write(
-            &meta,
-            serde_json::json!({key_name.clone(): {"max_tokens": n, "max_input_tokens": n, "max_output_tokens": 32768,
-                "input_cost_per_token": 0, "output_cost_per_token": 0, "litellm_provider": "openai", "mode": "chat"}})
-            .to_string(),
-        );
+        let meta_json = serde_json::json!({key_name.clone(): {"max_tokens": n, "max_input_tokens": n, "max_output_tokens": 32768,
+            "input_cost_per_token": 0, "output_cost_per_token": 0, "litellm_provider": "openai", "mode": "chat"}})
+        .to_string();
+        if let Err(e) = store::write_atomic(&meta, meta_json.as_bytes()) {
+            self.toast_err(format!("Couldn't write {}: {e}", meta.display()));
+            return;
+        }
         let meta_str = meta.to_string_lossy().into_owned();
         let aider = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/bin/aider");
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1268,7 +1634,7 @@ impl App {
         self.s.recent.retain(|r| r != &dir);
         self.s.recent.insert(0, dir);
         self.s.recent.truncate(8);
-        self.s.save();
+        self.save_settings();
     }
 
     fn export(&mut self, id: String) {
@@ -1309,22 +1675,19 @@ impl App {
                 Act::PromoteTemp => {
                     let c = self.chat_mut();
                     c.temporary = false;
-                    c.save();
-                    self.resort();
-                    self.toast("Chat saved");
+                    let r = c.save();
+                    if self.note_save_explicit(r) {
+                        self.resort();
+                        self.toast("Chat saved");
+                    } else {
+                        // not on disk: keep it marked temporary rather than pretend it's saved
+                        self.chat_mut().temporary = true;
+                    }
                 }
                 Act::OpenCompare => {
                     self.compare = Some(CompareState::new(self.s.active_profile, self.s.profiles.len(), self.s.temperature));
                 }
-                Act::CloseCompare => {
-                    if let Some(cmp) = self.compare.take() {
-                        for s in cmp.sides {
-                            if let Some(st) = s.stream {
-                                st.cancel.store(true, Ordering::Relaxed);
-                            }
-                        }
-                    }
-                }
+                Act::CloseCompare => self.close_compare(),
                 Act::Select(id) => self.select(id),
                 Act::SelectAndJump(id, msg_idx, query) => {
                     self.select(id);
@@ -1347,13 +1710,11 @@ impl App {
                 Act::DeleteFolder(name) => {
                     self.s.folders.retain(|f| f != &name);
                     self.s.collapsed_folders.retain(|f| f != &name);
-                    self.s.save();
-                    for c in &mut self.chats {
-                        if c.folder.as_deref() == Some(name.as_str()) {
-                            c.folder = None;
-                            let ts = c.updated;
-                            c.save();
-                            c.updated = ts;
+                    self.save_settings();
+                    for i in 0..self.chats.len() {
+                        if self.chats[i].folder.as_deref() == Some(name.as_str()) {
+                            self.chats[i].folder = None;
+                            self.save_chat_keep_time(i);
                         }
                     }
                     self.toast("Folder deleted — chats moved out");
@@ -1364,19 +1725,17 @@ impl App {
                     } else {
                         self.s.collapsed_folders.push(name);
                     }
-                    self.s.save();
+                    self.save_settings();
                 }
                 Act::MoveToFolder(id, folder) => {
                     if let Some(i) = self.idx(&id) {
                         let c = &mut self.chats[i];
                         if c.folder != folder {
                             c.folder = folder.clone();
-                            let ts = c.updated;
-                            c.save();
-                            c.updated = ts;
+                            self.save_chat_keep_time(i);
                             if let Some(ref fname) = folder {
                                 self.s.collapsed_folders.retain(|f| f != fname);
-                                self.s.save();
+                                self.save_settings();
                                 self.toast(format!("Moved to {fname}"));
                             } else {
                                 self.toast("Removed from folder");
@@ -1389,9 +1748,7 @@ impl App {
                         let c = &mut self.chats[i];
                         c.pinned = !c.pinned;
                         let pinned = c.pinned;
-                        let ts = c.updated;
-                        c.save();
-                        c.updated = ts;
+                        self.save_chat_keep_time(i);
                         self.resort();
                         self.toast(if pinned { "Chat pinned" } else { "Chat unpinned" });
                     }
@@ -1405,9 +1762,7 @@ impl App {
                     if let Some(i) = self.idx(&id) {
                         let c = &mut self.chats[i];
                         c.system = prompt;
-                        let ts = c.updated;
-                        c.save();
-                        c.updated = ts;
+                        self.save_chat_keep_time(i);
                         self.toast("Preset applied to this chat");
                     }
                 }
@@ -1417,6 +1772,17 @@ impl App {
                         if self.server.info().status == Status::Ready {
                             let cid = self.cur.clone();
                             self.request_reply_for(cid, Some(i));
+                        } else {
+                            self.toast_err("Start the model first");
+                        }
+                    }
+                }
+                Act::ReplyToLast => {
+                    if !self.busy() && self.chat().messages.last().is_some_and(|m| m.role == "user") {
+                        if self.server.info().status == Status::Ready {
+                            self.last_activity = Instant::now();
+                            let cid = self.cur.clone();
+                            self.request_reply_for(cid, None);
                         } else {
                             self.toast_err("Start the model first");
                         }
@@ -1437,9 +1803,8 @@ impl App {
                         let c = self.chat_mut();
                         c.switch_branch(msg_idx, target);
                         c.ctx_tokens = estimate_chat_tokens(&s, c);
-                        let ts = c.updated;
-                        c.save();
-                        c.updated = ts;
+                        let r = c.save_keep_time();
+                        self.note_save(r);
                     }
                 }
                 Act::Copy(t) => {
@@ -1451,27 +1816,40 @@ impl App {
                     if let Some(l) = &self.live {
                         l.stream.cancel.store(true, Ordering::Relaxed);
                     }
+                    // pump_compact sees the flag (or api::CANCELLED) and ends quietly
+                    if let Some(c) = &self.compacting {
+                        c.cancel.store(true, Ordering::Relaxed);
+                    }
                 }
                 Act::StartModel => {
                     self.s.ctx = self.ctx_sel;
-                    self.s.save();
+                    self.save_settings();
                     self.last_activity = Instant::now();
-                    if let Err(e) = self.server.start(self.ctx_sel) {
-                        self.toast_err(e);
+                    match self.server.start(self.ctx_sel) {
+                        Ok(()) => {}
+                        // double click, or the status hasn't caught up yet: nothing to do
+                        Err(e) if e.contains("already") => {}
+                        Err(e) => self.toast_err(e),
                     }
                 }
                 Act::StopModel => {
                     if let Some(l) = &self.live {
                         l.stream.cancel.store(true, Ordering::Relaxed);
                     }
+                    if let Some(c) = &self.compacting {
+                        c.cancel.store(true, Ordering::Relaxed);
+                    }
+                    self.pending_send_after_start = false;
                     self.server.stop();
                 }
                 Act::SelectProfile(idx) => {
-                    if idx < self.s.profiles.len() && idx != self.s.active_profile {
+                    if self.local_running() {
+                        self.toast_err("Stop the local model before switching profiles");
+                    } else if idx < self.s.profiles.len() && idx != self.s.active_profile {
                         self.s.active_profile = idx;
                         let p = self.s.profile().clone();
                         self.server.set_profile(p);
-                        self.s.save();
+                        self.save_settings();
                     }
                 }
                 Act::Compact => self.start_compact(false),
@@ -1511,7 +1889,7 @@ fn att_chip(
     a: &Attachment,
     removable: Option<usize>,
     sizes: (f32, f32, f32),
-    textures: &mut HashMap<u64, TextureHandle>,
+    textures: &mut TexCache,
     acts: &mut Vec<Act>,
 ) {
     let (_, ui_sz, small) = sizes;
@@ -1998,7 +2376,8 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
 
                 // Line 1: Clean model name (full width, never collides with status)
-                if self.s.profiles.len() > 1 && !st.running() {
+                // switchable unless a local server is up (as in Act::SelectProfile); a remote profile is always "Ready"
+                if self.s.profiles.len() > 1 && (prof.is_remote || !st.running()) {
                     let mut sel = self.s.active_profile;
                     egui::ComboBox::from_id_salt("prof")
                         .width(ui.available_width())
@@ -2129,7 +2508,7 @@ impl App {
             if !self.s.sidebar_open {
                 if Self::icon_btn(ui, icon::RIGHT, "Show sidebar (Ctrl+B)").clicked() {
                     self.s.sidebar_open = true;
-                    self.s.save();
+                    self.save_settings();
                 }
                 ui.add_space(4.0);
             }
@@ -2224,7 +2603,7 @@ impl App {
                     }
                     if ui.button(if self.s.sidebar_open { "Hide sidebar (Ctrl+B)" } else { "Show sidebar (Ctrl+B)" }).clicked() {
                         self.s.sidebar_open = !self.s.sidebar_open;
-                        self.s.save();
+                        self.save_settings();
                     }
                     ui.separator();
                     if ui.add_enabled(has, egui::Button::new(RichText::new(format!("{}  Delete chat", icon::TRASH)).color(theme::ERR))).clicked() {
@@ -2502,7 +2881,7 @@ impl App {
                         ui.set_width(w);
                         ui.spacing_mut().item_spacing.y = 8.0;
                         if m.role == "user" {
-                            Self::user_msg(ui, i, m, sizes, busy, textures, acts);
+                            Self::user_msg(ui, i, m, i == n - 1, sizes, busy, textures, acts);
                         } else {
                             let live = if i == n - 1 { live_here } else { None };
                             Self::assistant_msg(ui, &cur_id, i, m, live, i == n - 1, sizes, busy, md, open_thoughts, acts);
@@ -2548,13 +2927,15 @@ impl App {
         ui.add_space(16.0);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn user_msg(
         ui: &mut Ui,
         i: usize,
         m: &Message,
+        last: bool,
         sizes: (f32, f32, f32),
         busy: bool,
-        textures: &mut HashMap<u64, TextureHandle>,
+        textures: &mut TexCache,
         acts: &mut Vec<Act>,
     ) {
         let (body, _, small) = sizes;
@@ -2583,12 +2964,17 @@ impl App {
         }
         let rect = egui::Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), egui::pos2(ui.min_rect().right(), ui.cursor().top() + 28.0));
         let has_branches = m.siblings.len() > 1;
-        let show = (ui.rect_contains_pointer(rect) && !busy) || has_branches;
+        // the chat ends on this message with no reply (e.g. its compaction was stopped): offer one
+        let unanswered = last && !busy;
+        let show = (ui.rect_contains_pointer(rect) && !busy) || has_branches || unanswered;
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 24.0), Layout::right_to_left(Align::Center), |ui| {
             ui.set_height(24.0);
             ui.spacing_mut().item_spacing.x = 2.0;
             if show {
+                if unanswered && theme::icon_btn(ui, icon::RETRY, 24.0).on_hover_text("Get a reply to this message").clicked() {
+                    acts.push(Act::ReplyToLast);
+                }
                 if !busy {
                     if theme::icon_btn(ui, icon::COPY, 24.0).on_hover_text("Copy").clicked() {
                         acts.push(Act::Copy(m.content.clone()));
@@ -2947,11 +3333,12 @@ impl App {
                                 .on_hover_text("Let the model reason step by step before answering (slower, better for hard problems)");
                             if think.clicked() {
                                 self.s.thinking = !self.s.thinking;
-                                self.s.save();
+                                self.save_settings();
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let live = self.live.is_some();
-                                let enabled = (busy || status == Status::Ready || self.s.auto_start) && self.compacting.is_none();
+                                // the button is Stop while a reply streams or a compaction runs
+                                let live = self.live.is_some() || self.compacting.is_some();
+                                let enabled = live || busy || status == Status::Ready || self.s.auto_start;
                                 let tip = if live {
                                     "Stop (Esc)"
                                 } else if enter_sends {
@@ -2995,6 +3382,8 @@ impl App {
         let mut close = false;
         let mut open_models = false;
         let mut open_setup = false;
+        let mut confirm_hermes_remove = false;
+        let mut back_to_tools = false;
         let mut setup_finished: Option<(ModelProfile, u64)> = None;
 
         match &mut self.dialog {
@@ -3115,9 +3504,9 @@ impl App {
                     });
                 });
                 if open_models {
-                    self.s.save();
+                    self.save_settings();
                 } else if r.should_close() || close {
-                    self.s.save();
+                    self.save_settings_explicit();
                     close = true;
                 }
             }
@@ -3341,7 +3730,7 @@ impl App {
                 } else if do_hermes_reinstall {
                     self.install_hermes(true);
                 } else if do_hermes_remove {
-                    self.remove_hermes();
+                    confirm_hermes_remove = true;
                 } else if do_dsh_install {
                     self.install_dsh_bg();
                 } else if do_dsh_remove {
@@ -3352,6 +3741,11 @@ impl App {
                 if *selected >= self.s.profiles.len() {
                     *selected = 0;
                 }
+                // edits apply live; anything that changes the active profile is pushed to the server below
+                let active_before = (self.s.active_profile, self.s.profile().clone());
+                // a local server is up for the active profile: its settings and the profile choice are locked
+                let locked = !self.s.profile().is_remote && self.server.info().status.running();
+                let mut save = false;
                 let r = modal("models").show(ctx, |ui| {
                     ui.set_width(580.0);
                     heading(ui, "Models & endpoints");
@@ -3386,9 +3780,26 @@ impl App {
                     ui.add_space(8.0);
                     theme::rule(ui);
                     ui.add_space(8.0);
+                    if locked {
+                        ui.add(
+                            Label::new(
+                                RichText::new("The local model is running. Stop it to edit the active profile, switch to another profile or delete it.")
+                                    .size(small)
+                                    .color(theme::WARN),
+                            )
+                            .wrap()
+                            .selectable(false),
+                        );
+                        ui.add_space(4.0);
+                        if plain(ui, "Stop model").clicked() {
+                            self.acts.push(Act::StopModel);
+                        }
+                        ui.add_space(8.0);
+                    }
+                    let is_active = *selected == self.s.active_profile;
                     let ggufs = server::discover_ggufs();
                     let p = &mut self.s.profiles[*selected];
-                    egui::Grid::new("model-prof-grid").num_columns(2).spacing(vec2(16.0, 8.0)).show(ui, |ui| {
+                    ui.add_enabled_ui(!(locked && is_active), |ui| egui::Grid::new("model-prof-grid").num_columns(2).spacing(vec2(16.0, 8.0)).show(ui, |ui| {
                         field_label(ui, "Name");
                         ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(f32::INFINITY));
                         ui.end_row();
@@ -3441,36 +3852,56 @@ impl App {
                             ui.add(egui::DragValue::new(&mut p.port).range(1024..=65535));
                             ui.end_row();
                         }
-                    });
+                    }));
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
                         if self.s.profiles.len() > 1 {
-                            if theme::tinted_btn(ui, "Delete profile", theme::ERR, ui_sz, vec2(110.0, 28.0), true).clicked() {
-                                self.s.profiles.remove(*selected);
+                            let can_delete = !(locked && is_active);
+                            let b = theme::tinted_btn(ui, "Delete profile", theme::ERR, ui_sz, vec2(110.0, 28.0), can_delete);
+                            if b.clicked() && can_delete {
+                                let removed = *selected;
+                                self.s.profiles.remove(removed);
+                                // keep the same profile active (indices above the removed one shift down)
+                                if self.s.active_profile > removed {
+                                    self.s.active_profile -= 1;
+                                } else if self.s.active_profile == removed {
+                                    self.s.active_profile = 0;
+                                }
                                 if *selected >= self.s.profiles.len() {
                                     *selected = self.s.profiles.len() - 1;
-                                }
-                                if self.s.active_profile >= self.s.profiles.len() {
-                                    self.s.active_profile = 0;
                                 }
                             }
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if primary(ui, "Save & Use").clicked() {
+                            let can_use = !locked || is_active;
+                            let b = theme::tinted_btn(ui, "Save & Use", theme::accent(), ui_sz, vec2(76.0, 28.0), can_use);
+                            let b = if can_use { b } else { b.on_hover_text("Stop the local model first") };
+                            if b.clicked() && can_use {
                                 self.s.active_profile = *selected;
-                                let p = self.s.profile().clone();
-                                self.server.set_profile(p);
-                                self.s.save();
+                                save = true;
                                 close = true;
                             }
                             if plain(ui, "Close").clicked() {
-                                self.s.save();
+                                save = true;
                                 close = true;
                             }
                         });
                     });
                 });
-                close |= r.should_close();
+                if r.should_close() {
+                    save = true;
+                    close = true;
+                }
+                if self.s.active_profile >= self.s.profiles.len() {
+                    self.s.active_profile = 0;
+                }
+                let changed = *self.s.profile() != active_before.1;
+                if changed || self.s.active_profile != active_before.0 {
+                    self.server.set_profile(self.s.profile().clone());
+                }
+                if save {
+                    self.save_settings_explicit();
+                }
             }
             Dialog::Log => {
                 let now = ctx.input(|i| i.time);
@@ -3558,9 +3989,7 @@ impl App {
                         } else {
                             c.system = t;
                         }
-                        let ts = c.updated;
-                        c.save();
-                        c.updated = ts.max(c.updated);
+                        self.save_chat_keep_time(i);
                     }
                     close = true;
                 }
@@ -3590,6 +4019,9 @@ impl App {
                             self.live.as_ref().unwrap().stream.cancel.store(true, Ordering::Relaxed);
                             self.live = None;
                         }
+                        if let Some(c) = self.compacting.take_if(|c| c.chat_id == id) {
+                            c.cancel.store(true, Ordering::Relaxed);
+                        }
                         self.chats[i].delete();
                         self.chats.remove(i);
                         if self.cur == id {
@@ -3602,34 +4034,80 @@ impl App {
                     close = true;
                 }
             }
-            Dialog::Quit => {
+            Dialog::RemoveHermes => {
+                let mut remove = false;
+                let r = modal("remove-hermes").show(ctx, |ui| {
+                    ui.set_width(440.0);
+                    heading(ui, "Remove Hermes Agent?");
+                    ui.add(
+                        Label::new(
+                            RichText::new("This deletes ~/.hermes for good — including all profiles, personas, memories, sessions, skills and API keys — and the hermes command.")
+                                .color(theme::MUTED),
+                        )
+                        .wrap()
+                        .selectable(false),
+                    );
+                    ui.add_space(16.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::tinted_btn(ui, "Remove", theme::ERR, ui_sz, vec2(76.0, 28.0), true).clicked() {
+                            remove = true;
+                        }
+                        if plain(ui, "Cancel").clicked() {
+                            back_to_tools = true;
+                        }
+                    });
+                });
+                back_to_tools |= r.should_close();
+                if remove {
+                    self.remove_hermes();
+                    back_to_tools = true;
+                }
+            }
+            Dialog::Quit(_) => {
                 let running = self.running_processes();
+                let generating = self.live.is_some();
                 let mut choice = 0;
                 let r = modal("quit").show(ctx, |ui| {
                     ui.set_width(460.0);
                     heading(ui, "Quit LLM Panel");
-                    ui.label(RichText::new("The following background processes started by LLM Panel are still running:").color(theme::MUTED));
-                    ui.add_space(6.0);
-                    Frame::new()
-                        .fill(theme::BG)
-                        .stroke(Stroke::new(1.0, theme::BORDER))
-                        .corner_radius(theme::R)
-                        .inner_margin(Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            for item in &running {
-                                ui.add(Label::new(RichText::new(format!("•  {item}")).size(ui_sz).color(theme::STRONG)).selectable(false));
-                            }
-                        });
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("Gracefully shut them all down before exiting?").size(small).color(theme::FAINT));
+                    if generating {
+                        ui.add(
+                            Label::new(RichText::new("A reply is still being generated. Quitting stops it and keeps what has arrived so far.").color(theme::MUTED))
+                                .wrap()
+                                .selectable(false),
+                        );
+                        ui.add_space(6.0);
+                    }
+                    if !running.is_empty() {
+                        ui.label(RichText::new("The following background processes started by LLM Panel are still running:").color(theme::MUTED));
+                        ui.add_space(6.0);
+                        Frame::new()
+                            .fill(theme::BG)
+                            .stroke(Stroke::new(1.0, theme::BORDER))
+                            .corner_radius(theme::R)
+                            .inner_margin(Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                for item in &running {
+                                    ui.add(Label::new(RichText::new(format!("•  {item}")).size(ui_sz).color(theme::STRONG)).selectable(false));
+                                }
+                            });
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Gracefully shut them all down before exiting?").size(small).color(theme::FAINT));
+                    }
                     ui.add_space(16.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary(ui, "Stop all & quit").clicked() {
-                            choice = 1;
-                        }
-                        if plain(ui, "Keep running").clicked() {
-                            choice = 2;
+                        if running.is_empty() {
+                            if primary(ui, "Quit").clicked() {
+                                choice = 2;
+                            }
+                        } else {
+                            if primary(ui, "Stop all & quit").clicked() {
+                                choice = 1;
+                            }
+                            if plain(ui, "Keep running").clicked() {
+                                choice = 2;
+                            }
                         }
                         if plain(ui, "Cancel").clicked() {
                             close = true;
@@ -3638,13 +4116,14 @@ impl App {
                 });
                 close |= r.should_close();
                 if choice > 0 {
+                    // save the partial reply / settings first (shutdown would cancel the stream unsaved)
+                    self.prepare_exit();
                     if choice == 1 {
                         let stopped = self.shutdown_all_processes();
                         if !stopped.is_empty() {
                             notify_desktop("LLM Panel closed", &format!("Gracefully stopped: {}", stopped.join(", ")));
                         }
                     }
-                    self.s.save();
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -3728,7 +4207,7 @@ impl App {
                     if !fname.is_empty() {
                         if !self.s.folders.contains(&fname) {
                             self.s.folders.push(fname.clone());
-                            self.s.save();
+                            self.save_settings();
                         }
                         if let Some(cid) = move_id {
                             self.acts.push(Act::MoveToFolder(cid, Some(fname)));
@@ -3771,13 +4250,11 @@ impl App {
                                 *f = target.clone();
                             }
                         }
-                        self.s.save();
-                        for c in &mut self.chats {
-                            if c.folder.as_deref() == Some(old.as_str()) {
-                                c.folder = Some(target.clone());
-                                let ts = c.updated;
-                                c.save();
-                                c.updated = ts;
+                        self.save_settings();
+                        for i in 0..self.chats.len() {
+                            if self.chats[i].folder.as_deref() == Some(old.as_str()) {
+                                self.chats[i].folder = Some(target.clone());
+                                self.save_chat_keep_time(i);
                             }
                         }
                     }
@@ -3805,6 +4282,41 @@ impl App {
                     }
                 }
             }
+            Dialog::LoadError { msg, then_setup } => {
+                let (msg, then_setup) = (msg.clone(), *then_setup);
+                let mut ok = false;
+                let r = modal("load-error").show(ctx, |ui| {
+                    ui.set_width(520.0);
+                    heading(ui, "Settings couldn't be loaded");
+                    ui.add(Label::new(RichText::new(&msg).color(theme::MUTED)).wrap().selectable(true));
+                    ui.add_space(6.0);
+                    let note = if msg.contains("couldn't be backed up") {
+                        "Profiles, presets and other settings are back to their defaults. The old file could not be copied aside and will be overwritten the next time settings are saved — copy it somewhere safe now if you want to keep it."
+                    } else {
+                        "Profiles, presets and other settings are back to their defaults for now. The old file was copied aside (see above), so you can restore it by hand."
+                    };
+                    ui.add(
+                        Label::new(RichText::new(note).size(small).color(theme::FAINT))
+                        .wrap()
+                        .selectable(false),
+                    );
+                    ui.add_space(16.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary(ui, "OK").clicked() {
+                            ok = true;
+                        }
+                    });
+                });
+                if ok || r.should_close() {
+                    // acknowledged: from here on saving over the file is fine (the original was copied aside)
+                    self.s.load_error = None;
+                    if then_setup {
+                        open_setup = true;
+                    } else {
+                        close = true;
+                    }
+                }
+            }
             Dialog::Summary(s) => {
                 let s = s.clone();
                 let r = modal("summary").show(ctx, |ui| {
@@ -3828,9 +4340,9 @@ impl App {
             }
         }
         if let Some((profile, ctx_size)) = setup_finished {
-            if let Some(pos) = self.s.profiles.iter().position(|p| p.name == profile.name) {
-                self.s.profiles[pos] = profile.clone();
-                self.s.active_profile = pos;
+            if self.s.profiles.iter().any(|p| p.name == profile.name) {
+                // keep the user's edits to an existing profile; setup only owns a few of its fields
+                self.s.active_profile = crate::setup::merge_setup_profile(&mut self.s.profiles, profile.clone());
             } else {
                 // Replace default unused script profile on fresh install if start-server.sh doesn't exist
                 if self.s.profiles.len() == 1 && self.s.profiles[0].use_script && !store::root().join("start-server.sh").is_file() {
@@ -3843,16 +4355,24 @@ impl App {
             }
             self.s.ctx = ctx_size;
             self.ctx_sel = ctx_size;
-            self.server.set_profile(profile);
-            self.s.save();
+            self.server.set_profile(self.s.profile().clone());
+            self.save_settings();
             self.dialog = Dialog::None;
             self.toast("Setup complete — ready to chat!");
         } else if open_models {
             self.dialog = Dialog::Models { selected: self.s.active_profile };
         } else if open_setup {
             self.dialog = Dialog::Setup(Box::new(SetupWizard::new()));
+        } else if confirm_hermes_remove {
+            self.dialog = Dialog::RemoveHermes;
+        } else if back_to_tools {
+            self.dialog = Dialog::Tools;
         } else if close {
-            self.dialog = Dialog::None;
+            // cancelling the Quit dialog returns to the dialog it covered
+            self.dialog = match std::mem::replace(&mut self.dialog, Dialog::None) {
+                Dialog::Quit(prev) => *prev,
+                _ => Dialog::None,
+            };
         }
     }
 
@@ -4244,6 +4764,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.textures.begin_frame();
         if self.raise.swap(false, Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -4258,10 +4779,11 @@ impl eframe::App for App {
                 self.win_size_dirty_at = Some(Instant::now());
             }
         }
-        if let Some(t) = self.win_size_dirty_at {
+        // (not while the "settings couldn't be read" notice is still unacknowledged)
+        if let Some(t) = self.win_size_dirty_at.filter(|_| self.s.load_error.is_none()) {
             if t.elapsed().as_secs_f32() > 0.8 {
                 self.win_size_dirty_at = None;
-                self.s.save();
+                self.save_settings();
             }
         }
 
@@ -4286,14 +4808,17 @@ impl eframe::App for App {
                     self.pending_send_after_start = false;
                     self.send();
                 }
+                // the launch is over (status stays Loading while the launched process lives)
                 Status::Stopped | Status::Crashed => {
                     self.pending_send_after_start = false;
+                    self.toast_err("The model stopped before it was ready — your message wasn't sent (it's still in the box)");
                 }
                 _ => {}
             }
         }
-
-        // Auto-unload local model after configured idle timeout (paused while Hermes / DeepSeek Harness / Aider are running)
+        // Auto-unload local model after configured idle timeout (paused while Hermes / OpenCode / DeepSeek Harness / Aider are in use).
+        // Only a server LLM Panel launched (this run or an earlier one) is unloaded: one started
+        // elsewhere may be serving other clients.
         if self.s.idle_unload_mins > 0
             && !self.s.profile().is_remote
             && self.server.info().status == Status::Ready
@@ -4301,11 +4826,13 @@ impl eframe::App for App {
             && !self.compare.as_ref().is_some_and(|c| c.busy())
         {
             if self.last_activity.elapsed().as_secs() >= self.s.idle_unload_mins as u64 * 60 {
-                let external_active = hermes_running()
-                    || !find_pids_matching("opencode").is_empty()
-                    || !find_pids_matching("dsh-patch.yml").is_empty()
-                    || !find_pids_matching("aider-model.json").is_empty();
-                if external_active {
+                // checked here, once per timeout, rather than every frame
+                let keep_loaded = !self.server.started_by_panel()
+                    || hermes_in_use()
+                    || !opencode_pids().is_empty()
+                    || !dsh_pids().is_empty()
+                    || !aider_pids().is_empty();
+                if keep_loaded {
                     self.last_activity = Instant::now();
                 } else {
                     self.server.stop();
@@ -4340,9 +4867,7 @@ impl eframe::App for App {
                         if let Some(i) = self.idx(&cid) {
                             let c = &mut self.chats[i];
                             c.title = title;
-                            let ts = c.updated;
-                            c.save();
-                            c.updated = ts;
+                            self.save_chat_keep_time(i);
                         }
                     }
                     Err(e) => self.toast_err(format!("Title failed: {e}")),
@@ -4408,7 +4933,7 @@ impl eframe::App for App {
                     if self.chat_search_open {
                         self.chat_search_open = false;
                         self.chat_search.clear();
-                    } else if self.live.is_some() {
+                    } else if self.live.is_some() || self.compacting.is_some() {
                         self.acts.push(Act::Stop);
                     }
                 }
@@ -4423,20 +4948,20 @@ impl eframe::App for App {
                         self.chat_search_focus = true;
                     } else if i.key_pressed(Key::B) {
                         self.s.sidebar_open = !self.s.sidebar_open;
-                        self.s.save();
+                        self.save_settings();
                     } else if i.key_pressed(Key::Comma) {
                         self.dialog = Dialog::Settings;
                     } else if i.key_pressed(Key::L) {
                         self.dialog = Dialog::Log;
                     } else if i.key_pressed(Key::Equals) || i.key_pressed(Key::Plus) {
                         self.s.text_size = (self.s.text_size + 0.5).min(19.0);
-                        self.s.save();
+                        self.save_settings();
                     } else if i.key_pressed(Key::Minus) {
                         self.s.text_size = (self.s.text_size - 0.5).max(12.0);
-                        self.s.save();
+                        self.save_settings();
                     } else if i.key_pressed(Key::Num0) {
                         self.s.text_size = 14.5;
-                        self.s.save();
+                        self.save_settings();
                     }
                 } else if i.modifiers.command && i.modifiers.shift {
                     if i.key_pressed(Key::C) {
@@ -4450,13 +4975,17 @@ impl eframe::App for App {
             });
         }
 
-        // close: ask about any running local model or spawned tools (DeepSeek Harness, Aider)
+        // close: ask about any running local model, spawned tools (DeepSeek Harness, Aider) or a reply in progress
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            if !self.running_processes().is_empty() {
+            if self.live.is_some() || !self.running_processes().is_empty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.dialog = Dialog::Quit;
+                // keep the open dialog (a running setup keeps going): Cancel brings it back
+                if !matches!(self.dialog, Dialog::Quit(_)) {
+                    let prev = std::mem::replace(&mut self.dialog, Dialog::None);
+                    self.dialog = Dialog::Quit(Box::new(prev));
+                }
             } else {
-                self.s.save();
+                self.prepare_exit();
             }
         }
 
@@ -4502,5 +5031,121 @@ impl eframe::App for App {
         self.dialogs(&ctx);
         self.toasts(&ctx);
         self.apply(&ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn estimate_ignores_reasoning_and_empty_assistant_turns() {
+        let mut s = Settings::default();
+        s.system.clear();
+        let mut chat = Chat::default();
+        chat.messages.push(Message::user("x".repeat(300), vec![]));
+        let base = estimate_chat_tokens(&s, &chat);
+        assert_eq!(base, 4 + 100);
+        chat.messages.push(Message { role: "assistant".into(), content: "y".repeat(30), reasoning: "z".repeat(9000), ..Default::default() });
+        assert_eq!(estimate_chat_tokens(&s, &chat), base + 4 + 10);
+        chat.messages.push(Message { role: "assistant".into(), reasoning: "z".repeat(9000), ..Default::default() });
+        assert_eq!(estimate_chat_tokens(&s, &chat), base + 4 + 10);
+    }
+
+    #[test]
+    fn yaml_quoting() {
+        assert_eq!(yaml_str("plain"), "\"plain\"");
+        assert_eq!(yaml_str(r#"a "b" \c"#), r#""a \"b\" \\c""#);
+        assert_eq!(yaml_str("l1\nl2\t\u{1}"), "\"l1\\nl2\\t\\u0001\"");
+        assert_eq!(yaml_str("qwen3:32b #x"), "\"qwen3:32b #x\"");
+    }
+
+    #[test]
+    fn argv_matching() {
+        // OpenCode: interactive sessions count, the background service doesn't
+        let oc_tui: Vec<&[u8]> = vec![b"opencode"];
+        let oc_node: Vec<&[u8]> = vec![b"/usr/bin/node", b"/home/u/.local/bin/opencode", b"run"];
+        let oc_svc: Vec<&[u8]> = vec![b"/home/u/.opencode/bin/opencode", b"serve", b"--service"];
+        let oc_pty: Vec<&[u8]> = vec![b"/home/u/.cache/opencode/bin/opencode-pty/0.6/opencode-pty", b"daemon"];
+        assert!(runs_tool(&oc_tui, "opencode") && !is_opencode_service(&oc_tui));
+        assert!(runs_tool(&oc_node, "opencode") && !is_opencode_service(&oc_node));
+        assert!(runs_tool(&oc_svc, "opencode") && is_opencode_service(&oc_svc));
+        assert!(!runs_tool(&oc_pty, "opencode"));
+
+        // DeepSeek Harness: `node …/.bin/dsh web --patch <file>`, not an editor or the terminal that launched it
+        let patch = "/r/dsh-patch.yml";
+        let dsh: Vec<&[u8]> = vec![b"node", b"/r/dsh/node_modules/.bin/dsh", b"web", b"--patch", b"/r/dsh-patch.yml"];
+        let dsh_direct: Vec<&[u8]> = vec![b"/r/dsh/node_modules/.bin/dsh", b"web", b"--patch", b"/r/dsh-patch.yml"];
+        assert!(is_panel_dsh(&dsh, patch) && is_panel_dsh(&dsh_direct, patch));
+        assert!(!is_panel_dsh(&dsh, "/r/dsh-patch.yml.bak"));
+        let vim: Vec<&[u8]> = vec![b"vim", b"/r/dsh-patch.yml"];
+        assert!(!is_panel_dsh(&vim, patch));
+        let konsole: Vec<&[u8]> = vec![
+            b"konsole", b"--workdir", b"/p", b"-p", b"tabtitle=DeepSeek Harness", b"-e",
+            b"/r/dsh/node_modules/.bin/dsh", b"web", b"--patch", b"/r/dsh-patch.yml",
+        ];
+        let kitty: Vec<&[u8]> = vec![b"kitty", b"--directory", b"/p", b"--title", b"t", b"/r/dsh/node_modules/.bin/dsh", b"web", b"--patch", b"/r/dsh-patch.yml"];
+        assert!(!is_panel_dsh(&konsole, patch) && !is_panel_dsh(&kitty, patch));
+
+        // Aider: `~/.local/bin/aider` is a uv script, so the process is `python …/aider …`
+        let meta = "/r/aider-model.json";
+        let aider: Vec<&[u8]> = vec![
+            b"/home/u/.local/share/uv/tools/aider-chat/bin/python", b"/home/u/.local/bin/aider",
+            b"--model", b"openai/local", b"--model-metadata-file", b"/r/aider-model.json",
+        ];
+        let aider_plain: Vec<&[u8]> = vec![b"aider", b"--model-metadata-file", b"/r/aider-model.json"];
+        assert!(is_panel_aider(&aider, meta) && is_panel_aider(&aider_plain, meta));
+        let term: Vec<&[u8]> = vec![b"/usr/bin/konsole", b"-e", b"/home/u/.local/bin/aider", b"--model-metadata-file", b"/r/aider-model.json"];
+        assert!(!is_panel_aider(&term, meta));
+        let other_aider: Vec<&[u8]> = vec![b"aider", b"--model-metadata-file", b"/elsewhere/aider-model.json"];
+        assert!(!is_panel_aider(&other_aider, meta));
+
+        // Hermes: the installed launcher runs `python3 -I -c '<script>' …` and names the process `hermes`
+        let script: &[u8] = b"import os, re, sys\nsys.path.insert(0, '/home/u/.hermes/hermes-agent')\n# dashboard gateway hermes\n";
+        let py: &[u8] = b"/home/u/.hermes/tools/python-3.14/bin/python3";
+        let dash: Vec<&[u8]> = vec![py, b"-I", b"-c", script, b"dashboard", b"--port", b"9119", b"--host", b"127.0.0.1", b"--no-open", b"--skip-build"];
+        let gateway: Vec<&[u8]> = vec![py, b"-I", b"-c", script, b"gateway", b"run"];
+        let stopper: Vec<&[u8]> = vec![py, b"-I", b"-c", script, b"dashboard", b"--stop"];
+        let tui: Vec<&[u8]> = vec![py, b"-I", b"-c", script];
+        assert!(is_hermes_dashboard(b"hermes", &dash));
+        assert!(!is_hermes_dashboard(b"hermes", &gateway) && is_hermes_gateway(b"hermes", &gateway));
+        assert!(!is_hermes_gateway(b"hermes", &dash));
+        assert!(!is_hermes_dashboard(b"hermes", &stopper));
+        assert!(!is_hermes_dashboard(b"hermes", &tui) && !is_hermes_gateway(b"hermes", &tui));
+        // some other python3 whose argv happens to say `dashboard` is not Hermes
+        let other_py: Vec<&[u8]> = vec![py, b"-I", b"-c", b"print(1)", b"dashboard"];
+        assert!(!is_hermes_dashboard(b"python3", &other_py));
+        // other install layouts: `hermes dashboard`, `python …/hermes dashboard` (comm is then the interpreter)
+        let venv: Vec<&[u8]> = vec![b"/home/u/.hermes/venv/bin/python", b"/home/u/.local/bin/hermes", b"dashboard", b"--port", b"9119"];
+        let direct: Vec<&[u8]> = vec![b"hermes", b"dashboard"];
+        assert!(is_hermes_dashboard(b"python", &venv) && is_hermes_dashboard(b"hermes", &direct));
+        let notes: Vec<&[u8]> = vec![b"less", b"hermes-dashboard-notes.txt"];
+        assert!(!is_hermes_dashboard(b"less", &notes));
+    }
+
+    #[test]
+    fn lru_evicts_least_recent_but_never_this_frames() {
+        let mut c: Lru<u32> = Lru { cap: 2, ..Default::default() };
+        c.begin_frame();
+        c.insert(1, 1);
+        c.begin_frame();
+        c.insert(2, 2);
+        c.begin_frame();
+        assert!(c.get(1).is_some()); // 1 is now the most recent
+        c.insert(3, 3); // evicts 2
+        assert!(c.map.contains_key(&1) && c.map.contains_key(&3) && !c.map.contains_key(&2));
+        // more entries in use this frame than capacity: grow instead of thrashing
+        c.begin_frame();
+        c.get(1);
+        c.get(3);
+        c.insert(4, 4);
+        assert_eq!(c.map.len(), 3);
+        // once they're off screen the excess is trimmed, keeping the most recent
+        c.begin_frame();
+        c.get(4);
+        c.begin_frame();
+        c.begin_frame();
+        assert_eq!(c.map.len(), 2);
+        assert!(c.map.contains_key(&4));
     }
 }

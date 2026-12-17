@@ -81,6 +81,15 @@ fn inline(st: &mut Vec<F>, span: Span) {
     }
 }
 
+/// Most quote/list/item containers kept open at once (a list level is two: list + item).
+/// Deeper nesting is flattened into the innermost kept container, so pathological input like
+/// `- - - - …` or `>>>>…` can't recurse the renderer into a stack overflow.
+const MAX_NEST: usize = 24;
+
+fn is_container(f: &F) -> bool {
+    matches!(f, F::Quote(_) | F::List(..) | F::Item(_))
+}
+
 pub fn parse(text: &str) -> Vec<Block> {
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
@@ -89,6 +98,9 @@ pub fn parse(text: &str) -> Vec<Block> {
     opts.insert(Options::ENABLE_MATH);
     let mut st = vec![F::Root(vec![])];
     let mut sty = Style::default();
+    // containers skipped because of MAX_NEST; their End events are swallowed in LIFO order
+    let mut flattened = 0usize;
+    let nest = |st: &[F]| st.iter().filter(|f| is_container(f)).count();
     let span = |t: &str, s: &Style, code: bool| Span {
         text: t.to_string(),
         bold: s.bold > 0,
@@ -100,6 +112,17 @@ pub fn parse(text: &str) -> Vec<Block> {
     };
     for ev in Parser::new_ext(text, opts) {
         match ev {
+            // a list is only kept with room for its items, and an item of a kept list is always kept
+            Event::Start(t @ (Tag::BlockQuote(_) | Tag::List(_) | Tag::Item))
+                if flattened > 0 || (!matches!(t, Tag::Item) && nest(&st) + if matches!(t, Tag::List(_)) { 2 } else { 1 } > MAX_NEST) =>
+            {
+                close_para(&mut st);
+                flattened += 1;
+            }
+            Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_) | TagEnd::Item) if flattened > 0 => {
+                close_para(&mut st);
+                flattened -= 1;
+            }
             Event::Start(tag) => match tag {
                 Tag::Paragraph => {
                     close_para(&mut st);
@@ -278,28 +301,49 @@ fn append_highlighted(job: &mut LayoutJob, text: &str, fmt: TextFormat, query_lo
         job.append(text, 0.0, fmt);
         return;
     }
-    let lower = text.to_lowercase();
-    if lower.len() != text.len() {
-        // Fallback when Unicode case-folding changes byte length
-        job.append(text, 0.0, fmt);
-        return;
-    }
-    let mut pos = 0;
-    while let Some(idx) = lower[pos..].find(query_lower) {
-        let start = pos + idx;
-        let end = start + query_lower.len();
-        if start > pos {
-            job.append(&text[pos..start], 0.0, fmt.clone());
+    for (i, r) in highlight_ranges(text, query_lower).into_iter().enumerate() {
+        let mut f = fmt.clone();
+        if i % 2 == 1 {
+            f.background = theme::mix(theme::SURFACE, theme::WARN, 0.42);
+            f.color = theme::STRONG;
         }
-        let mut hfmt = fmt.clone();
-        hfmt.background = theme::mix(theme::SURFACE, theme::WARN, 0.42);
-        hfmt.color = theme::STRONG;
-        job.append(&text[start..end], 0.0, hfmt);
-        pos = end;
+        if !r.is_empty() {
+            job.append(&text[r], 0.0, f);
+        }
     }
-    if pos < text.len() {
-        job.append(&text[pos..], 0.0, fmt);
+}
+
+/// Splits `text` into alternating plain / match byte ranges (even indices plain, odd matched)
+/// for a case-insensitive search of `query_lower`. Ranges always fall on char boundaries of
+/// `text`, even when lowercasing changes byte lengths.
+fn highlight_ranges(text: &str, query_lower: &str) -> Vec<Range<usize>> {
+    // lowered text, plus for each lowered byte the byte range of the original char it came from
+    let mut lower = String::with_capacity(text.len());
+    let mut src: Vec<(usize, usize)> = Vec::with_capacity(text.len());
+    for (bi, ch) in text.char_indices() {
+        let orig = (bi, bi + ch.len_utf8());
+        for lc in crate::store::fold_char(ch) {
+            lower.push(lc);
+            src.resize(lower.len(), orig);
+        }
     }
+    // folded the same way as the text (`str::to_lowercase` treats a final 'Σ' differently)
+    let query = crate::store::fold_lower(query_lower);
+    let query_lower = query.as_str();
+    let mut out = vec![];
+    let (mut lpos, mut opos) = (0, 0);
+    while let Some(idx) = lower[lpos..].find(query_lower) {
+        let ls = lpos + idx;
+        let le = ls + query_lower.len();
+        let os = src[ls].0.max(opos);
+        let oe = src[le - 1].1.max(os);
+        out.push(opos..os);
+        out.push(os..oe);
+        opos = oe;
+        lpos = le;
+    }
+    out.push(opos..text.len());
+    out
 }
 
 pub struct Md {
@@ -830,4 +874,49 @@ fn pretty_math(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn depth(blocks: &[Block]) -> usize {
+        blocks
+            .iter()
+            .map(|b| match b {
+                Block::Quote(v) => 1 + depth(v),
+                Block::List { items, .. } => 1 + items.iter().map(|i| depth(i)).max().unwrap_or(0),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn nesting_is_capped() {
+        let lists = parse(&"- ".repeat(20_000));
+        assert!(depth(&lists) <= MAX_NEST, "{}", depth(&lists));
+        let quotes = parse(&format!("{}deep", ">".repeat(20_000)));
+        assert!(depth(&quotes) <= MAX_NEST, "{}", depth(&quotes));
+        // shallow nesting is untouched
+        let b = parse("- a\n  - b\n    - c\n\n> q\n>> r");
+        assert_eq!(depth(&b[..1]), 3);
+        assert_eq!(depth(&b[1..]), 2);
+    }
+
+    #[test]
+    fn highlight_ranges_stay_on_char_boundaries() {
+        for (text, q) in [("İİ\u{212A}", "k"), ("İstanbul İzmir", "i"), ("abc ABC", "bc"), ("ẞ straße", "ß"), ("Η ΟΔΟΣ", "οδος")] {
+            let r = highlight_ranges(text, q);
+            assert_eq!(r.first().unwrap().start, 0);
+            assert_eq!(r.last().unwrap().end, text.len());
+            for w in r.windows(2) {
+                assert_eq!(w[0].end, w[1].start);
+            }
+            for x in &r {
+                assert!(text.is_char_boundary(x.start) && text.is_char_boundary(x.end));
+            }
+            assert!(r.len() >= 3, "{text} / {q}: no match");
+        }
+    }
 }
