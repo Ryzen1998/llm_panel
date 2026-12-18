@@ -722,12 +722,14 @@ pub(crate) fn run_setup(
     let _ = tx.send(SetupEvent::Progress(0.94, "Writing Basalt launcher and config…".into()));
     ctx.request_repaint();
 
-    let ple_io = if ram_gb >= 28 { "ram" } else { "direct" };
+    let ple_io = if ram_gb >= 56 { "ram" } else { "direct" };
+    let ram_reserve_mib: u64 = if ram_gb >= 56 { 4096 } else if ram_gb >= 24 { 10240 } else { 4096 };
+    let resident_budget_gib: u64 = if ram_gb >= 56 { 20 } else if ram_gb >= 24 { 8 } else { 6 };
     ensure_model_stopped()?;
-    for kept in write_basalt_configs(ctx_size, ple_io)? {
+    for kept in write_basalt_configs(ctx_size, ple_io, ram_reserve_mib, resident_budget_gib)? {
         send_log(tx, ctx, format!("Your previous version was saved as {}.", kept.display()));
     }
-    send_log(tx, ctx, format!("Configured Basalt (ctx={ctx_size}, kv=int8, ple-io={ple_io}, vision=dynamic)."));
+    send_log(tx, ctx, format!("Configured Basalt (ctx={ctx_size}, kv=int8, ple-io={ple_io}, ram-cap={resident_budget_gib}GiB, vision=dynamic)."));
 
     if install_opencode {
         if !has_opencode() {
@@ -787,7 +789,7 @@ pub(crate) fn run_setup(
 
 /// Writes `basalt/basalt_config.json` and `start-server.sh`. A file whose current contents differ
 /// (e.g. edited by hand) is first copied to `<name>.bak`; those backups are returned.
-fn write_basalt_configs(ctx_size: u64, ple_io: &str) -> Result<Vec<PathBuf>, String> {
+fn write_basalt_configs(ctx_size: u64, ple_io: &str, ram_reserve_mib: u64, resident_budget_gib: u64) -> Result<Vec<PathBuf>, String> {
     let mut kept = Vec::new();
     let mut backup = |p: &std::path::Path, new: &str| {
         if std::fs::read(p).is_ok_and(|old| old != new.as_bytes()) {
@@ -811,6 +813,8 @@ fn write_basalt_configs(ctx_size: u64, ple_io: &str) -> Result<Vec<PathBuf>, Str
             "kv": "int8",
             "max-context": ctx_size,
             "ple-io": ple_io,
+            "ram-reserve-mib": ram_reserve_mib,
+            "resident-budget-gib": resident_budget_gib,
             "vision": "dynamic"
         }],
         "server": { "port": server::PORT }
@@ -820,7 +824,7 @@ fn write_basalt_configs(ctx_size: u64, ple_io: &str) -> Result<Vec<PathBuf>, Str
     std::fs::write(basalt_dir.join("basalt_config.json"), cfg).map_err(|e| format!("Failed to write basalt_config.json: {e}"))?;
 
     let script = format!(
-        "#!/usr/bin/env bash\nset -euo pipefail\nDIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\nBASALT_DIR=\"$DIR/basalt\"\nexport LD_LIBRARY_PATH=\"$BASALT_DIR/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\"\nCTX=\"${{CTX:-{ctx_size}}}\"\nPORT=\"${{PORT:-8080}}\"\ncd \"$BASALT_DIR\"\nexec ./bin/basalt serve \"$DIR/models/{MODEL_NAME}\" --alias qwen4-unbound --gpu 0 --kv int8 --max-context \"$CTX\" --ple-io {ple_io} --vision dynamic --port \"$PORT\" \"$@\"\n"
+        "#!/usr/bin/env bash\nset -euo pipefail\nDIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\nBASALT_DIR=\"$DIR/basalt\"\nexport LD_LIBRARY_PATH=\"$BASALT_DIR/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\"\nCTX=\"${{CTX:-{ctx_size}}}\"\nPORT=\"${{PORT:-8080}}\"\ncd \"$BASALT_DIR\"\nexec ./bin/basalt serve \"$DIR/models/{MODEL_NAME}\" --alias qwen4-unbound --gpu 0 --kv int8 --max-context \"$CTX\" --ple-io {ple_io} --ram-reserve-mib {ram_reserve_mib} --resident-budget-gib {resident_budget_gib} --vision dynamic --port \"$PORT\" \"$@\"\n"
     );
     let script_path = dest.join("start-server.sh");
     backup(&script_path, &script);
