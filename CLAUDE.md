@@ -280,6 +280,9 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-20, sidebar button** (`c6f14c7`): the button that hides the sidebar is at the top left of the sidebar's
+  header (`icon::SIDEBAR`, Phosphor sidebar-simple); with the sidebar hidden, the Chat, Code and Compare top bars show it
+  in the same spot. The header row is 44px, level with the top bar. It's no longer in the Chat "…" menu; Ctrl+B stays.
 - **2026-12-20, Windows port** (merged in `1cf65a2`): the platform layer (`73077f7`), its Windows
   body (`f7cd371`), LLM Panel's jcode for Windows (`b9c8fc2`), Windows-ready product code (`9c6fc4a`), the Windows
   bundle (`a6f668e`), the tests under Wine (`b723423`). Linux behaves as before.
