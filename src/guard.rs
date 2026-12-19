@@ -2,8 +2,9 @@
 //! command as another user (`sudo`), pushing with git, deleting a folder outside the project (or
 //! the project itself), and editing a file outside the project. Command lines are split the way a
 //! shell splits them, which catches the usual forms (`cd x && sudo …`, `bash -c '…'`, `$( … )`,
-//! `xargs rm -rf`), but this is a safety net, not a sandbox. The modes cover only jcode's own file
-//! and command tools: any other tool (an MCP server's, or one this list doesn't know) still asks.
+//! `xargs rm -rf`), but this is a safety net, not a sandbox. The modes cover jcode's own file and
+//! command tools here; MCP tools have a policy of their own in the gate (`jcode::mcp_check`), which
+//! decides them before this list is asked. Any other tool (one this list doesn't know) still asks.
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
@@ -33,7 +34,8 @@ pub fn still_asks(tool: &str, input: &Value, project: Option<&Path>, cwd: Option
         };
         return command_risk(line, project.as_deref(), cwd, 0);
     }
-    // not jcode's own: asks as in Ask mode (MCP tools get a policy of their own later)
+    // not jcode's own: asks as in Ask mode (the gate decides MCP tools before this, so these are
+    // only reached if that ever changes)
     Some(match tool.strip_prefix("mcp__") {
         Some(rest) => format!("it's a tool from an MCP server ({})", rest.split("__").next().unwrap_or(rest)),
         None => "it isn't one of jcode's own file or command tools".to_string(),

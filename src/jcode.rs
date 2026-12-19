@@ -16,8 +16,17 @@
 //! "Always allow" adds a rule to the session ([`AlwaysRule`]: every edit, or one exact command).
 //! [`RuleBook`] keeps the rules in `approvals.json`, so resuming a session brings them back.
 //!
-//! [`install`] downloads the pinned release and checks its size and SHA-256 before unpacking it.
+//! **MCP.** Before each session is created or attached, [`Live::prepare_session`] writes jcode's
+//! `mcp.json` with the servers set up in LLM Panel ([`crate::mcp`]) and the project's own servers
+//! the user allowed, and the gate applies the session's mode to their tools ([`mcp_check`]). jcode
+//! is told not to read a project's own MCP files ([`PROJECT_SWITCH`], LLM Panel's build of jcode);
+//! with a jcode that can't skip them, a project opens only when all its servers are allowed.
+//!
+//! [`install`] installs LLM Panel's build of jcode when a copy comes with LLM Panel ([`bundled`]),
+//! checking it against its BUILD-INFO; otherwise it downloads the pinned release and checks its
+//! size and SHA-256 before unpacking it.
 use crate::agent::{AlwaysRule, ApprovalMode, Backend, Cmd, DownReason, Emitter, Ev, HistoryMessage, Link, PermissionDecision, client_frame, hello_frame, server_frame};
+use crate::mcp::Origin;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -39,6 +48,11 @@ pub const ASSET_BYTES: u64 = 66_913_441;
 const ASSET_SHA256: &str = "35e736a902832d13fcf52f07365ac9ecb55724d76cef51cb8076f727bf076506";
 /// The release's launcher script; the binary next to it is `<EXE>.bin`.
 const EXE: &str = "jcode-linux-x86_64";
+/// Set on jcode: it doesn't read a project's own MCP files. Only LLM Panel's build of jcode
+/// (`packaging/jcode`) has it; [`project_switch_works`] checks.
+const PROJECT_SWITCH: &str = "JCODE_DISABLE_PROJECT_MCP";
+/// On every process of an MCP server jcode starts.
+const MCP_CHILD_ENV: &str = "JCODE_MCP_CHILD";
 /// LLM Panel's subcommand that is jcode's `pre_tool` hook.
 pub const GATE_ARG: &str = "jcode-gate";
 /// LLM Panel's subcommand that cleans up after a jcode whose panel died ([`reaper_main`]).
@@ -61,6 +75,10 @@ const ANSWER_CAP: u64 = 64 << 10;
 /// From LLM Panel's environment, only these reach jcode (and the shell commands the agent runs).
 const KEEP_ENV: [&str; 13] =
     ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "XDG_RUNTIME_DIR", "CARGO_HOME", "RUSTUP_HOME"];
+/// The part of LLM Panel's environment jcode and its helpers get.
+pub fn kept_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
+    KEEP_ENV.iter().filter_map(|k| std::env::var_os(k).map(|v| (*k, v)))
+}
 /// Tools that only read, or only touch jcode's own plan: they run without asking.
 const READ_ONLY: [&str; 12] = ["read", "agentgrep", "grep", "glob", "ls", "list", "search", "todo", "todoread", "todowrite", "todo_read", "todo_write"];
 /// Tools that change files: one "Always allow" covers them all for the session.
@@ -85,9 +103,13 @@ auto_poke = false         # no automatic follow-up turns
 mermaid = false
 
 [tools]
-enabled = ["read", "write", "edit", "apply_patch", "bash", "agentgrep", "todo"]
+enabled = ["read", "write", "edit", "apply_patch", "bash", "agentgrep", "todo", "mcp"]
+mcp_tools = "eager"               # each MCP server's tools offered by name (the servers set up in LLM Panel)
 codemode = false
 auto_background_timeout_ms = 0    # keep long commands in the foreground
+
+[agents]
+memory_sidecar_enabled = false    # no extra model calls to learn memories; LLM Panel's memory note is used instead
 
 [provider]
 default_provider = "local"
@@ -116,18 +138,30 @@ const SYSTEM_PROMPT: &str = "You are jcode, a coding agent working in the user's
 - After changing code, run the project's tests or build, and fix what you broke.
 - Do not commit, push or delete files unless the user asks.
 - If a tool call is denied, do not try to get the same effect another way.
-- When a todo call marks the last open item done, include `future_work` in that same call: `[]` if nothing is left. Without it the call fails.
+- When a todo call marks the last open item done, include `future_work` in that same call: `[]` if nothing is left.
+- Tools named `mcp__<server>__<tool>` come from MCP servers the user set up in LLM Panel: use them when they fit the task. Don't connect, reload or install MCP servers yourself.
 - Answer briefly and plainly: what you changed and what you checked.
 ";
 /// Earlier versions of [`SYSTEM_PROMPT`]: replaced by it.
-const OLD_SYSTEM_PROMPTS: [&str; 1] = ["You are jcode, a coding agent working in the user's project on their own computer.
+const OLD_SYSTEM_PROMPTS: [&str; 2] = [
+    "You are jcode, a coding agent working in the user's project on their own computer.
+
+- Read the relevant files before changing them, and make the smallest change that does the job.
+- After changing code, run the project's tests or build, and fix what you broke.
+- Do not commit, push or delete files unless the user asks.
+- If a tool call is denied, do not try to get the same effect another way.
+- When a todo call marks the last open item done, include `future_work` in that same call: `[]` if nothing is left. Without it the call fails.
+- Answer briefly and plainly: what you changed and what you checked.
+",
+    "You are jcode, a coding agent working in the user's project on their own computer.
 
 - Read the relevant files before changing them, and make the smallest change that does the job.
 - After changing code, run the project's tests or build, and fix what you broke.
 - Do not commit, push or delete files unless the user asks.
 - If a tool call is denied, do not try to get the same effect another way.
 - Answer briefly and plainly: what you changed and what you checked.
-"];
+",
+];
 
 // ======================================================================= paths
 
@@ -628,6 +662,12 @@ fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     true
 }
 
+/// The tag LLM Panel's own helper processes carry (a Check of an MCP server): the next LLM Panel
+/// kills any that a crashed one left behind ([`reap_strays`]).
+pub fn helper_tag() -> (&'static str, String) {
+    (OWNER_ENV, format!("{}:helper", std::process::id()))
+}
+
 /// Kills what jcodes started by panels that have since died left behind (their daemon, commands).
 fn reap_strays() -> usize {
     let me = std::process::id() as i32;
@@ -691,6 +731,12 @@ impl Instance {
             // jcode reads from JCODE_HOME/external/ while JCODE_HOME is set): other apps' servers,
             // some of them paid services
             .env("JCODE_DISABLE_CLAUDE_MCP", "1")
+            // LLM Panel's jcode (packaging/jcode): a project's own MCP files are never read by
+            // jcode; LLM Panel asks the user and passes the allowed servers in JCODE_HOME/mcp.json
+            .env(PROJECT_SWITCH, "1")
+            // and a last todo completed without future_work counts as future_work: [] (the local
+            // model often leaves it out, and stock jcode then refuses the completion forever)
+            .env("JCODE_OPTIONAL_FUTURE_WORK", "1")
             // jcode runs `git status` and `git diff` in the project, which rewrite the repo's index
             // (its cache of file times); with these git only reads it, and prints the same
             .env("GIT_OPTIONAL_LOCKS", "0")
@@ -764,12 +810,13 @@ impl Instance {
     }
 
     /// Kills the commands the daemon is running (each leads a process group of its own), except a
-    /// waiting gate: a killed gate counts as "allow". Returns how many were found.
+    /// waiting gate (a killed gate counts as "allow") and the session's MCP servers. Returns how
+    /// many were found.
     fn kill_commands(&self) -> usize {
         let Some(d) = self.daemon_pid() else { return 0 };
         let all = procs();
         let dg = all.iter().find(|p| p.pid == d).map(|p| p.pgrp).unwrap_or(d);
-        let kids: Vec<Proc> = all.into_iter().filter(|p| p.ppid == d && !is_gate(p.pid)).collect();
+        let kids: Vec<Proc> = all.into_iter().filter(|p| p.ppid == d && !is_gate(p.pid) && env_value(p.pid, MCP_CHILD_ENV).as_deref() != Some("1")).collect();
         if kids.is_empty() {
             return 0;
         }
@@ -843,13 +890,91 @@ pub struct Client {
     /// The model server's context size, kept current by the screen.
     n_ctx: Arc<AtomicU64>,
     port: u16,
+    /// Memory is on (the note goes into new sessions' prompts), kept current by the screen.
+    memory: Arc<AtomicBool>,
 }
 
 impl Client {
-    pub fn new(paths: Paths, n_ctx: Arc<AtomicU64>, port: u16) -> Client {
-        Client { paths, n_ctx, port }
+    pub fn new(paths: Paths, opts: crate::agent::EngineOpts) -> Client {
+        Client { paths, n_ctx: opts.n_ctx, port: opts.port, memory: opts.memory }
     }
 }
+
+/// Runs `cmd` and returns what it printed, or `None` if it failed to start or took longer than
+/// `limit` (then it is killed, with its process group).
+fn output_within(cmd: &mut Command, limit: Duration) -> Option<std::process::Output> {
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = (&mut out).take(1 << 20).read_to_end(&mut v);
+        v
+    });
+    let t0 = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if t0.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
+            _ => break None,
+        }
+    };
+    signal(child.id() as i32, libc::SIGKILL, true);
+    let _ = child.wait();
+    let stdout = reader.join().unwrap_or_default();
+    status.map(|status| std::process::Output { status, stdout, stderr: vec![] })
+}
+
+/// Whether this jcode honours [`PROJECT_SWITCH`] (LLM Panel's build does, the official release
+/// doesn't). Asks `jcode mcp list --json`, which only reads settings, in a throwaway home and
+/// project folder that each name a server, with the switch set: the home's must be listed and the
+/// project's not. Anything else (an error, a timeout) counts as no.
+pub fn project_switch_works(exe: &Path) -> bool {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let dir = base.join(format!("llm-panel-jcode-probe-{}-{}", std::process::id(), fastrand::u32(..)));
+    let (home, proj) = (dir.join("home"), dir.join("project"));
+    let works = (|| -> Option<bool> {
+        std::fs::create_dir_all(&home).ok()?;
+        std::fs::create_dir_all(&proj).ok()?;
+        std::fs::write(home.join("mcp.json"), r#"{"mcpServers": {"llm_panel_given": {"command": "/bin/false"}}}"#).ok()?;
+        std::fs::write(proj.join(".mcp.json"), r#"{"mcpServers": {"llm_panel_project": {"command": "/bin/false"}}}"#).ok()?;
+        std::fs::write(home.join("no_telemetry"), "1").ok()?;
+        let mut cmd = Command::new(exe);
+        cmd.args(["--no-update", "mcp", "list", "--json"])
+            .env_clear()
+            .envs(kept_env())
+            .env("JCODE_HOME", &home)
+            .env("JCODE_RUNTIME_DIR", &dir)
+            .env("JCODE_NO_AUTO_UPDATE", "1")
+            .env("JCODE_NO_TELEMETRY", "1")
+            .env("DO_NOT_TRACK", "1")
+            .env("JCODE_DISABLE_CLAUDE_MCP", "1")
+            .env(PROJECT_SWITCH, "1")
+            .current_dir(&proj);
+        let out = output_within(&mut cmd, Duration::from_secs(15))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        Some(out.status.success() && text.contains("llm_panel_given") && !text.contains("llm_panel_project"))
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    works.unwrap_or(false)
+}
+
+/// Writes `prompt-overlay.md` in jcode's home, which jcode adds to a new session's prompt: the
+/// memory note when memory is on, else nothing (the file goes).
+pub fn write_overlay(home: &Path, memory_on: bool) -> Result<(), String> {
+    let p = home.join("prompt-overlay.md");
+    let text = if memory_on { crate::memory::read().ok().and_then(|t| crate::memory::prompt_block(&t)).unwrap_or_default() } else { String::new() };
+    if text.is_empty() {
+        return match std::fs::remove_file(&p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Couldn't remove {}: {e}", p.display())),
+            _ => Ok(()),
+        };
+    }
+    crate::mcp::write_private(&p, format!("{text}\n").as_bytes())
+}
+
+/// Said when a jcode that can't skip a project's own MCP servers would start some the user didn't
+/// allow.
+const NO_SWITCH: &str = "This project has its own MCP servers that aren't all allowed, and the installed jcode can't leave them out, so no session was opened. Allow them on the MCP page, or install LLM Panel's jcode from there.";
 
 enum In {
     Cmd(Cmd),
@@ -1004,12 +1129,73 @@ struct Place<'a> {
     cwd: Option<&'a Path>,
 }
 
-fn verdict(owned: bool, tool: &str, input: &Value, rules: &[AlwaysRule], mode: ApprovalMode, at: Place) -> Verdict {
+/// What the gate makes of an MCP call before the mode is applied.
+#[derive(Debug, PartialEq, Eq)]
+enum McpCheck {
+    /// Lists or searches the session's MCP tools, or connects a server that is on: runs.
+    Free,
+    /// Runs this tool (by its jcode name) of a server that is on: as the mode says.
+    Run(String),
+    Deny(&'static str),
+}
+
+const MCP_MANAGED: &str = "MCP servers are set up by the user in LLM Panel, so the agent can't connect, reload, disconnect or sign in to servers. Use the MCP tools you were given.";
+const MCP_UNKNOWN: &str = "This MCP tool isn't from a server the user set up in LLM Panel for this session, so it was not run.";
+const MCP_OFF: &str = "The user turned this MCP server off in LLM Panel, so its tools don't run.";
+
+/// The gate's MCP policy: a call to a tool of a server given to the session (`names`) that is still
+/// on (`on`) is judged by the mode; tools of any other server are refused, and so is managing
+/// servers through jcode's `mcp` tool. `None` for tools that aren't MCP's.
+fn mcp_check(tool: &str, input: &Value, names: Option<&BTreeMap<String, Origin>>, on: &dyn Fn(&Origin) -> bool) -> Option<McpCheck> {
+    let none = BTreeMap::new();
+    let names = names.unwrap_or(&none);
+    let judge = |server: &str, run: String| match names.get(server) {
+        None => McpCheck::Deny(MCP_UNKNOWN),
+        Some(o) if !on(o) => McpCheck::Deny(MCP_OFF),
+        Some(_) => run.is_empty().then_some(McpCheck::Free).unwrap_or(McpCheck::Run(run)),
+    };
+    if tool.starts_with("mcp__") {
+        return Some(match crate::mcp::tool_server(tool, names) {
+            Some((server, _)) => judge(server, tool.to_string()),
+            None => McpCheck::Deny(MCP_UNKNOWN),
+        });
+    }
+    let action = match tool {
+        "mcp" => input["action"].as_str().unwrap_or_default(),
+        "mcp_search" => "search",
+        "mcp_call" => "call",
+        _ => return None,
+    };
+    let server = input["server"].as_str();
+    let given = |k: &str| input.get(k).is_some_and(|v| !v.is_null());
+    Some(match (action, server) {
+        ("search" | "list", _) => McpCheck::Free,
+        ("call", Some(s)) => judge(s, crate::agent::mcp_call_target(tool, input).unwrap_or_else(|| crate::mcp::dispatch_name(s, ""))),
+        // a server given to the session, by name (jcode would also connect ones that are off)
+        ("connect", Some(s)) if !given("command") && !given("url") => judge(s, String::new()),
+        ("call", None) => McpCheck::Deny(MCP_UNKNOWN),
+        _ => McpCheck::Deny(MCP_MANAGED),
+    })
+}
+
+fn verdict(owned: bool, tool: &str, input: &Value, rules: &[AlwaysRule], mode: ApprovalMode, at: Place, mcp: Option<McpCheck>) -> Verdict {
     if !owned {
         return Verdict::Deny("LLM Panel only approves tool calls of sessions open on its Code screen.");
     }
     if READ_ONLY.contains(&tool) {
         return Verdict::Allow;
+    }
+    if let Some(m) = mcp {
+        return match m {
+            McpCheck::Free => Verdict::Allow,
+            McpCheck::Deny(why) => Verdict::Deny(why),
+            McpCheck::Run(t) => match mode {
+                ApprovalMode::Ask if rules.iter().any(|r| matches!(r, AlwaysRule::McpTool { tool } if *tool == t)) => Verdict::Allow,
+                ApprovalMode::Ask => Verdict::Ask(None),
+                // the user set the server up, and the mode lets tools run
+                ApprovalMode::Review | ApprovalMode::Turbo => Verdict::Allow,
+            },
+        };
     }
     match mode {
         ApprovalMode::Ask if rules.iter().any(|r| r.covers(tool, input)) => Verdict::Allow,
@@ -1122,7 +1308,8 @@ fn cmd_session(c: &Cmd) -> Option<&str> {
         | Cmd::GetTodoState { session_id }
         | Cmd::RuntimeCommand { session_id, .. }
         | Cmd::RevokeRule { session_id, .. }
-        | Cmd::SetApprovalMode { session_id, .. } => Some(session_id),
+        | Cmd::SetApprovalMode { session_id, .. }
+        | Cmd::ListTools { session_id } => Some(session_id),
         Cmd::CreateSession { .. } | Cmd::ListSessions { .. } => None,
     }
 }
@@ -1155,16 +1342,41 @@ struct Live {
     barriers: HashMap<String, Barrier>,
     dead: bool,
     log: Log,
+    /// The installed jcode leaves a project's own MCP files alone when told to.
+    switch: bool,
+    memory: Arc<AtomicBool>,
+    /// Each session's folder, from jcode's session lists (for attaching).
+    session_dirs: HashMap<String, PathBuf>,
+    /// The MCP servers each session was given, by their name in jcode.
+    given: HashMap<String, BTreeMap<String, Origin>>,
+    /// Servers written for a session that is being created or attached: (session, folder, names).
+    preparing: Vec<(Option<String>, Option<PathBuf>, BTreeMap<String, Origin>)>,
+    /// `list_tools` requests waiting for their reply, by request id: the session.
+    tool_lists: HashMap<u64, String>,
+    /// Sessions whose tool list is asked for again when their turn ends (jcode answers
+    /// `list_tools` only between turns).
+    tools_later: HashSet<String>,
+}
+
+/// The same folder, symlinks and all.
+fn same_place(a: &Path, b: &Path) -> bool {
+    a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(x, y)| x == y)
 }
 
 impl Live {
     fn start(c: &Client, out: Emitter, tx: Sender<In>) -> Result<Live, (DownReason, String)> {
         let down = |m: String| (DownReason::Unreachable, m);
         let paths = &c.paths;
+        let log = Log::open();
+        let t0 = Instant::now();
+        match refresh_from_bundle(paths) {
+            Ok(Some(from)) => log.line("--", &format!("installed LLM Panel's build of jcode from {} ({:.1} s)", from.display(), t0.elapsed().as_secs_f64())),
+            Ok(None) => {}
+            Err(e) => log.line("--", &format!("LLM Panel's build of jcode wasn't installed: {e}")),
+        }
         if !paths.installed() {
             return Err((DownReason::NotInstalled, "The Code screen runs coding tasks with jcode, which isn't installed yet.".into()));
         }
-        let log = Log::open();
         let strays = reap_strays();
         if strays > 0 {
             log.line("--", &format!("removed {strays} process(es) left by an LLM Panel that is gone"));
@@ -1178,6 +1390,12 @@ impl Live {
             log.line("--", &format!("approvals.json ignored ({why}): no session has Always allow rules"));
         }
         write_home(paths, ctx, c.port).map_err(down)?;
+        let t0 = Instant::now();
+        let switch = project_switch_works(&paths.exe());
+        log.line("--", &format!("this jcode {} a project's own MCP files ({:.0} ms)", if switch { "can skip" } else { "can't skip" }, t0.elapsed().as_secs_f64() * 1000.0));
+        if let Err(e) = write_overlay(&paths.home, c.memory.load(Ordering::Relaxed)) {
+            log.line("--", &e);
+        }
         let (gate, how) = gate_program(&paths.dir.join("gate")).map_err(down)?;
         // (older versions kept it in the runtime folder)
         let _ = std::fs::remove_file(paths.run.join("llm-panel-gate"));
@@ -1227,7 +1445,15 @@ impl Live {
             barriers: HashMap::new(),
             dead: false,
             log,
+            switch,
+            memory: c.memory.clone(),
+            session_dirs: HashMap::new(),
+            given: HashMap::new(),
+            preparing: vec![],
+            tool_lists: HashMap::new(),
+            tools_later: HashSet::new(),
         };
+        live.out.emit(Ev::JcodeBuild { project_switch: switch });
         live.write(&hello_frame());
         Ok(live)
     }
@@ -1344,6 +1570,26 @@ impl Live {
                 let sid = session_id.clone();
                 self.cap(&sid);
             }
+            Cmd::CreateSession { working_dir } => {
+                let dir = working_dir.as_deref().filter(|d| !d.is_empty()).map(PathBuf::from);
+                if let Err(why) = self.prepare_session(None, dir.as_deref()) {
+                    self.out.emit(Ev::Error { code: "mcp_blocked".into(), message: why });
+                    return;
+                }
+            }
+            Cmd::AttachSession { session_id } => {
+                let sid = session_id.clone();
+                let dir = self.session_dirs.get(&sid).or_else(|| self.dirs.get(&sid)).cloned();
+                if let Err(why) = self.prepare_session(Some(&sid), dir.as_deref()) {
+                    self.out.emit(Ev::Error { code: "mcp_blocked".into(), message: why });
+                    return;
+                }
+            }
+            Cmd::ListTools { session_id } => {
+                let sid = session_id.clone();
+                self.list_tools(sid);
+                return;
+            }
             _ => {}
         }
         let id = self.send(&cmd, false);
@@ -1353,10 +1599,57 @@ impl Live {
         }
     }
 
+    fn list_tools(&mut self, sid: String) {
+        let id = self.send(&Cmd::ListTools { session_id: sid.clone() }, false);
+        self.tool_lists.insert(id, sid);
+    }
+
+    /// Before a session is created or attached in `dir`: jcode's `mcp.json` gets the servers set up
+    /// in LLM Panel that are on and the project's own servers the user allowed, and the memory note
+    /// is brought up to date. With a jcode that reads the project's files itself, a project whose
+    /// servers aren't all allowed (or whose folder isn't known) is refused.
+    fn prepare_session(&mut self, sid: Option<&str>, dir: Option<&Path>) -> Result<(), String> {
+        if let Err(e) = write_overlay(&self.paths.home, self.memory.load(Ordering::Relaxed)) {
+            self.log.line("--", &e);
+        }
+        let user = crate::mcp::load_user().unwrap_or_else(|e| {
+            self.log.line("mcp", &format!("{}: none of the user's servers are given", e.say()));
+            crate::mcp::UserList::default()
+        });
+        let (answers, ignored) = crate::mcp::load_answers();
+        if let Some(why) = ignored {
+            self.log.line("mcp", &format!("mcp-projects.json ignored ({why}): no project server is allowed"));
+        }
+        let project = dir.map(|d| crate::mcp::ProjectState::load(d, &answers)).unwrap_or_default();
+        let (given, names) = if self.switch {
+            let g = crate::mcp::for_jcode(&user, &project.on());
+            let names = g.names.clone();
+            (g, names)
+        } else {
+            if dir.is_none() || !project.all_on() {
+                return Err(NO_SWITCH.into());
+            }
+            let g = crate::mcp::for_jcode(&user, &[]);
+            let names = crate::mcp::jcode_own_names(&g, &project);
+            (g, names)
+        };
+        crate::mcp::write_given(&self.paths.home, &given)?;
+        let list: Vec<&str> = names.keys().map(String::as_str).collect();
+        self.log.line("mcp", &format!("session servers: [{}]", list.join(", ")));
+        self.preparing.push((sid.map(String::from), dir.map(Path::to_path_buf), names));
+        Ok(())
+    }
+
     fn on_frame(&mut self, reply_to: Option<u64>, ev: Ev) {
         let internal = reply_to.is_some_and(|r| self.internal.remove(&r));
         if let Some(r) = reply_to {
             self.release(r);
+        }
+        if let (Some(sid), Ev::Error { message, .. }) = (reply_to.and_then(|r| self.tool_lists.remove(&r)), &ev) {
+            // busy with a turn: asked again when it ends
+            self.log.line("mcp", &format!("{sid}: tools listed after the turn ({message})"));
+            self.tools_later.insert(sid);
+            return;
         }
         match &ev {
             Ev::HelloOk { version, .. } if *version != crate::agent::API_VERSION => {
@@ -1369,11 +1662,28 @@ impl Live {
                 self.dead = true;
                 return;
             }
+            Ev::Sessions { sessions } => {
+                for s in sessions {
+                    if let Some(d) = s.working_dir.as_ref().filter(|d| !d.is_empty()) {
+                        self.session_dirs.insert(s.session_id.clone(), PathBuf::from(d));
+                    }
+                }
+            }
             Ev::Attached { session } => {
                 let sid = session.session_id.clone();
                 self.owned.insert(sid.clone());
-                if let Some(d) = session.working_dir.as_ref().filter(|d| !d.is_empty()) {
-                    self.dirs.insert(sid.clone(), PathBuf::from(d));
+                let dir = session.working_dir.as_ref().filter(|d| !d.is_empty()).map(PathBuf::from);
+                if let Some(d) = &dir {
+                    self.dirs.insert(sid.clone(), d.clone());
+                }
+                // the MCP servers written for it
+                let at = self.preparing.iter().position(|(s, d, _)| match s {
+                    Some(s) => *s == sid,
+                    None => d.as_deref().zip(dir.as_deref()).is_some_and(|(a, b)| same_place(a, b)) || (d.is_none() && dir.is_none()),
+                });
+                if let Some(i) = at {
+                    let (_, _, names) = self.preparing.remove(i);
+                    self.given.insert(sid.clone(), names);
                 }
                 self.cap(&sid);
                 // the screen learns the session from this event, then its rules
@@ -1402,6 +1712,9 @@ impl Live {
             }
             Ev::TurnDone { session_id, .. } => {
                 let sid = session_id.clone();
+                if self.tools_later.remove(&sid) {
+                    self.list_tools(sid.clone());
+                }
                 self.calls.retain(|c| c.session != sid);
                 // the screen drops a finished turn's cards
                 self.deny_where(|a| a.session == sid, ENDED);
@@ -1426,8 +1739,10 @@ impl Live {
     fn on_ask(&mut self, mut a: Ask) {
         self.log.line("gate", &format!("{} {} call={:?} {}", a.session, a.tool, a.call_id, a.input));
         let mode = self.modes.get(&a.session).copied().unwrap_or_default();
-        let at = Place { project: self.dirs.get(&a.session).map(PathBuf::as_path), cwd: a.cwd.as_deref() };
-        match verdict(self.owned.contains(&a.session), &a.tool, &a.input, &self.always.rules(&a.session), mode, at) {
+        let project = self.dirs.get(&a.session).map(PathBuf::as_path);
+        let mcp = mcp_check(&a.tool, &a.input, self.given.get(&a.session), &|o| crate::mcp::on_now(o, project));
+        let at = Place { project, cwd: a.cwd.as_deref() };
+        match verdict(self.owned.contains(&a.session), &a.tool, &a.input, &self.always.rules(&a.session), mode, at, mcp) {
             Verdict::Allow => {
                 self.log.line("gate", &format!("allowed without asking ({})", mode.key()));
                 answer(&a.conn, true, "");
@@ -1639,69 +1954,226 @@ fn serve_gates(listener: UnixListener, tx: Sender<In>, stop: Arc<AtomicBool>, lo
 
 // ======================================================================= install
 
-/// Downloads the pinned jcode release into `paths.dist` (checking its size and SHA-256 before
-/// unpacking) and writes jcode's settings. `progress` gets a fraction and a line to show.
+/// Puts jcode in `paths.dist` and writes its settings: LLM Panel's own build when one is
+/// beside the panel ([`bundled`]), else the pinned release from GitHub (its size and SHA-256
+/// checked before unpacking). `progress` gets a fraction and a line to show.
 pub fn install(paths: &Paths, port: u16, cancel: &AtomicBool, progress: &mut dyn FnMut(f32, String)) -> Result<(), String> {
-    let mb = |n: u64| n as f64 / 1e6;
-    std::fs::create_dir_all(&paths.dir).map_err(|e| format!("Couldn't create {}: {e}", paths.dir.display()))?;
-    let work = paths.dir.join(".install");
-    let _ = std::fs::remove_dir_all(&work);
-    let unpacked = work.join("unpacked");
-    std::fs::create_dir_all(&unpacked).map_err(|e| format!("Couldn't create {}: {e}", unpacked.display()))?;
-    let result = (|| -> Result<(), String> {
-        let tgz = work.join(format!("{EXE}.tar.gz"));
-        progress(0.0, format!("Downloading jcode {VERSION} ({:.0} MB)…", mb(ASSET_BYTES)));
-        let t0 = Instant::now();
-        crate::setup::run_cmd(Command::new("curl").args(["-fL", "-sS", "--retry", "3", "-o"]).arg(&tgz).arg(ASSET_URL), "The jcode download", cancel, || {
-            let n = tgz.metadata().map(|m| m.len()).unwrap_or(0);
-            let rate = mb(n) / t0.elapsed().as_secs_f64().max(0.5);
-            progress((n as f32 / ASSET_BYTES as f32).min(1.0) * 0.9, format!("{:.1} of {:.1} MB  ·  {rate:.1} MB/s", mb(n), mb(ASSET_BYTES)));
-        })
-        .map_err(|e| if e == crate::setup::CANCELLED { "Install cancelled.".to_string() } else { e })?;
-        let got = tgz.metadata().map(|m| m.len()).unwrap_or(0);
-        if got != ASSET_BYTES {
-            return Err(format!("The download is {got} bytes, not the {ASSET_BYTES} bytes of jcode {VERSION}, so it wasn't used."));
-        }
-        progress(0.92, "Checking the download…".into());
-        crate::setup::verify_sha256(&tgz, ASSET_SHA256, "The jcode download")?;
-        progress(0.95, "Unpacking…".into());
-        let list = Command::new("tar").arg("-tzf").arg(&tgz).stdin(Stdio::null()).output().map_err(|e| format!("Couldn't run tar: {e}"))?;
-        if !list.status.success() {
-            return Err(format!("The download isn't a readable archive: {}", crate::setup::tail(&String::from_utf8_lossy(&list.stderr), 300)));
-        }
-        let names = String::from_utf8_lossy(&list.stdout).into_owned();
-        if let Some(bad) = names.lines().find(|n| n.starts_with('/') || Path::new(n).components().any(|c| matches!(c, std::path::Component::ParentDir))) {
-            return Err(format!("The archive has an unsafe path ({bad}), so it wasn't unpacked."));
-        }
-        crate::setup::run_cmd(Command::new("tar").arg("-xzf").arg(&tgz).arg("-C").arg(&unpacked).arg("--no-same-owner"), "Unpacking jcode", cancel, || {})?;
-        let src = find_file(&unpacked, EXE, 4).and_then(|p| p.parent().map(Path::to_path_buf)).ok_or("The archive doesn't contain jcode's launcher.")?;
-        let is_file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
-        if !is_file(&src.join(format!("{EXE}.bin"))) {
-            return Err("The archive doesn't contain jcode's binary.".into());
-        }
-        // the new release goes in whole, replacing an older one
+    let result = with_work(paths, |work| {
         let staged = work.join("dist");
         std::fs::create_dir_all(&staged).map_err(|e| e.to_string())?;
-        for e in std::fs::read_dir(&src).map_err(|e| e.to_string())?.flatten() {
-            let p = e.path();
-            if is_file(&p) {
-                std::fs::rename(&p, staged.join(e.file_name())).map_err(|e| format!("Couldn't move {}: {e}", p.display()))?;
+        let mut done = false;
+        if let Some(b) = bundled() {
+            progress(0.2, format!("Installing LLM Panel's build of jcode {VERSION}…"));
+            match stage_bundled(&b, &staged) {
+                Ok(()) => done = true,
+                Err(e) => {
+                    Log::open().line("--", &format!("LLM Panel's build of jcode can't be used ({e}): downloading the release instead"));
+                    let _ = std::fs::remove_dir_all(&staged);
+                    std::fs::create_dir_all(&staged).map_err(|e| e.to_string())?;
+                }
             }
         }
-        for name in [EXE.to_string(), format!("{EXE}.bin")] {
-            let _ = std::fs::set_permissions(staged.join(name), std::fs::Permissions::from_mode(0o755));
+        if !done {
+            download_release(work, &staged, cancel, progress)?;
         }
-        let old = work.join("old-dist");
-        if paths.dist.exists() {
-            std::fs::rename(&paths.dist, &old).map_err(|e| format!("Couldn't replace {}: {e}", paths.dist.display()))?;
+        swap_in(paths, &staged, work)
+    });
+    result?;
+    write_home(paths, 131_072, port)?;
+    progress(1.0, "Installed".into());
+    Ok(())
+}
+
+/// Runs `f` with an empty work folder of this process's own in `paths.dir`, removed after.
+fn with_work<T>(paths: &Paths, f: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    let work = paths.dir.join(format!(".install-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| format!("Couldn't create {}: {e}", work.display()))?;
+    let r = f(&work);
+    let _ = std::fs::remove_dir_all(&work);
+    r
+}
+
+/// Puts the jcode staged in `staged` where `paths.dist` was, whole.
+fn swap_in(paths: &Paths, staged: &Path, work: &Path) -> Result<(), String> {
+    let old = work.join("old-dist");
+    let had = paths.dist.exists();
+    if had {
+        std::fs::rename(&paths.dist, &old).map_err(|e| format!("Couldn't replace {}: {e}", paths.dist.display()))?;
+    }
+    std::fs::rename(staged, &paths.dist).map_err(|e| {
+        if had {
+            let _ = std::fs::rename(&old, &paths.dist);
         }
-        std::fs::rename(&staged, &paths.dist).map_err(|e| format!("Couldn't move jcode into {}: {e}", paths.dist.display()))?;
-        write_home(paths, 131_072, port)?;
-        progress(1.0, "Installed".into());
+        format!("Couldn't move jcode into {}: {e}", paths.dist.display())
+    })
+}
+
+/// Downloads the pinned release into `work` and moves its files into `staged`.
+fn download_release(work: &Path, staged: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(f32, String)) -> Result<(), String> {
+    let mb = |n: u64| n as f64 / 1e6;
+    let unpacked = work.join("unpacked");
+    std::fs::create_dir_all(&unpacked).map_err(|e| format!("Couldn't create {}: {e}", unpacked.display()))?;
+    let tgz = work.join(format!("{EXE}.tar.gz"));
+    progress(0.0, format!("Downloading jcode {VERSION} ({:.0} MB)…", mb(ASSET_BYTES)));
+    let t0 = Instant::now();
+    crate::setup::run_cmd(Command::new("curl").args(["-fL", "-sS", "--retry", "3", "-o"]).arg(&tgz).arg(ASSET_URL), "The jcode download", cancel, || {
+        let n = tgz.metadata().map(|m| m.len()).unwrap_or(0);
+        let rate = mb(n) / t0.elapsed().as_secs_f64().max(0.5);
+        progress((n as f32 / ASSET_BYTES as f32).min(1.0) * 0.9, format!("{:.1} of {:.1} MB  ·  {rate:.1} MB/s", mb(n), mb(ASSET_BYTES)));
+    })
+    .map_err(|e| if e == crate::setup::CANCELLED { "Install cancelled.".to_string() } else { e })?;
+    let got = tgz.metadata().map(|m| m.len()).unwrap_or(0);
+    if got != ASSET_BYTES {
+        return Err(format!("The download is {got} bytes, not the {ASSET_BYTES} bytes of jcode {VERSION}, so it wasn't used."));
+    }
+    progress(0.92, "Checking the download…".into());
+    crate::setup::verify_sha256(&tgz, ASSET_SHA256, "The jcode download")?;
+    progress(0.95, "Unpacking…".into());
+    let list = Command::new("tar").arg("-tzf").arg(&tgz).stdin(Stdio::null()).output().map_err(|e| format!("Couldn't run tar: {e}"))?;
+    if !list.status.success() {
+        return Err(format!("The download isn't a readable archive: {}", crate::setup::tail(&String::from_utf8_lossy(&list.stderr), 300)));
+    }
+    let names = String::from_utf8_lossy(&list.stdout).into_owned();
+    if let Some(bad) = names.lines().find(|n| n.starts_with('/') || Path::new(n).components().any(|c| matches!(c, std::path::Component::ParentDir))) {
+        return Err(format!("The archive has an unsafe path ({bad}), so it wasn't unpacked."));
+    }
+    crate::setup::run_cmd(Command::new("tar").arg("-xzf").arg(&tgz).arg("-C").arg(&unpacked).arg("--no-same-owner"), "Unpacking jcode", cancel, || {})?;
+    let src = find_file(&unpacked, EXE, 4).and_then(|p| p.parent().map(Path::to_path_buf)).ok_or("The archive doesn't contain jcode's launcher.")?;
+    let is_file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+    if !is_file(&src.join(format!("{EXE}.bin"))) {
+        return Err("The archive doesn't contain jcode's binary.".into());
+    }
+    for e in std::fs::read_dir(&src).map_err(|e| e.to_string())?.flatten() {
+        let p = e.path();
+        if is_file(&p) {
+            std::fs::rename(&p, staged.join(e.file_name())).map_err(|e| format!("Couldn't move {}: {e}", p.display()))?;
+        }
+    }
+    for name in [EXE.to_string(), format!("{EXE}.bin")] {
+        let _ = std::fs::set_permissions(staged.join(name), std::fs::Permissions::from_mode(0o755));
+    }
+    Ok(())
+}
+
+// ======================================================================= LLM Panel's build
+
+/// Beside a build of jcode: what it is (version, patches) and, last, the SHA-256 sums of its
+/// files the way `sha256sum` writes them.
+const BUILD_INFO: &str = "BUILD-INFO";
+
+/// LLM Panel's own build of jcode (`packaging/jcode`). The bundle ships it in `jcode/` beside
+/// the panel's binary (and installing the panel copies it there); a machine that built it has it
+/// in `~/local-llm/jcode/build/out`.
+#[derive(Debug)]
+pub struct Bundled {
+    dir: PathBuf,
+    info: Vec<u8>,
+    sums: BTreeMap<String, String>,
+}
+
+/// Where LLM Panel's build of jcode may be, best first.
+fn bundle_places() -> Vec<PathBuf> {
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("jcode")));
+    beside.into_iter().chain([crate::store::root().join("jcode").join("build").join("out")]).collect()
+}
+
+/// LLM Panel's build of jcode, when one is on this computer.
+pub fn bundled() -> Option<Bundled> {
+    bundled_in(&bundle_places())
+}
+
+/// The first of `places` holding a whole build: both files, with sums for both in its
+/// BUILD-INFO. (The files are checked against the sums as they are copied in.)
+fn bundled_in(places: &[PathBuf]) -> Option<Bundled> {
+    places.iter().find_map(|dir| {
+        let info = std::fs::read(dir.join(BUILD_INFO)).ok()?;
+        let sums: BTreeMap<String, String> = String::from_utf8_lossy(&info)
+            .lines()
+            .filter_map(|l| {
+                let (hash, name) = l.split_once(' ')?;
+                let name = name.trim_start_matches([' ', '*']);
+                (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && !name.is_empty()).then(|| (name.to_string(), hash.to_ascii_lowercase()))
+            })
+            .collect();
+        let whole = [EXE.to_string(), format!("{EXE}.bin")].iter().all(|n| sums.contains_key(n) && dir.join(n).is_file());
+        whole.then(|| Bundled { dir: dir.clone(), info, sums })
+    })
+}
+
+fn sha256_of(p: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(p)?, &mut h)?;
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Copies the build into `into` (an empty folder), checking each copy against its sum, and
+/// that it runs here and is the version LLM Panel expects (it needs the glibc of the machine that
+/// built it, or newer).
+fn stage_bundled(b: &Bundled, into: &Path) -> Result<(), String> {
+    for name in [EXE.to_string(), format!("{EXE}.bin")] {
+        let (src, dst) = (b.dir.join(&name), into.join(&name));
+        std::fs::copy(&src, &dst).map_err(|e| format!("couldn't copy {}: {e}", src.display()))?;
+        let got = sha256_of(&dst).map_err(|e| format!("couldn't check {}: {e}", dst.display()))?;
+        if b.sums.get(&name) != Some(&got) {
+            return Err(format!("{} doesn't match the sum in its {BUILD_INFO}", src.display()));
+        }
+        std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    }
+    reports_version(&into.join(EXE)).map_err(|e| format!("the build in {} {e}", b.dir.display()))?;
+    std::fs::write(into.join(BUILD_INFO), &b.info).map_err(|e| e.to_string())
+}
+
+/// `jcode --version`, run in a throwaway home: it must end well and name [`VERSION`].
+fn reports_version(exe: &Path) -> Result<(), String> {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let dir = base.join(format!("llm-panel-jcode-version-{}-{}", std::process::id(), fastrand::u32(..)));
+    let r = (|| {
+        std::fs::create_dir_all(dir.join("home")).map_err(|e| format!("couldn't be tried ({e})"))?;
+        let mut cmd = Command::new(exe);
+        cmd.args(["--no-update", "--version"])
+            .env_clear()
+            .envs(kept_env())
+            .env("JCODE_HOME", dir.join("home"))
+            .env("JCODE_RUNTIME_DIR", &dir)
+            .env("JCODE_NO_AUTO_UPDATE", "1")
+            .env("JCODE_NO_TELEMETRY", "1")
+            .env("DO_NOT_TRACK", "1")
+            .current_dir(&dir);
+        let out = output_within(&mut cmd, Duration::from_secs(15)).ok_or("didn't answer --version")?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        if !out.status.success() {
+            return Err(format!("doesn't run on this computer (--version failed: {})", out.status));
+        }
+        if !text.contains(VERSION) {
+            return Err(format!("is {}, not jcode {VERSION}", text.trim()));
+        }
         Ok(())
     })();
-    let _ = std::fs::remove_dir_all(&work);
-    result
+    let _ = std::fs::remove_dir_all(&dir);
+    r
+}
+
+/// Installs LLM Panel's build of jcode when it isn't the jcode in `paths.dist` (a release
+/// downloaded before, or an older build). Returns where it came from when it did.
+pub fn refresh_from_bundle(paths: &Paths) -> Result<Option<PathBuf>, String> {
+    refresh_from(paths, bundled())
+}
+
+fn refresh_from(paths: &Paths, b: Option<Bundled>) -> Result<Option<PathBuf>, String> {
+    let Some(b) = b else { return Ok(None) };
+    if paths.installed() && std::fs::read(paths.dist.join(BUILD_INFO)).is_ok_and(|i| i == b.info) {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(&paths.dir).map_err(|e| format!("Couldn't create {}: {e}", paths.dir.display()))?;
+    with_work(paths, |work| {
+        let staged = work.join("dist");
+        std::fs::create_dir_all(&staged).map_err(|e| e.to_string())?;
+        stage_bundled(&b, &staged)?;
+        swap_in(paths, &staged, work)
+    })?;
+    Ok(Some(b.dir))
 }
 
 fn find_file(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
@@ -1728,6 +2200,91 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// A launcher that answers `--version` the way jcode does, naming `version`.
+    fn launcher(version: &str) -> String {
+        format!("#!/bin/sh\necho 'jcode v{version} (617440f)'\n")
+    }
+
+    /// A build in `dir` the way `packaging/jcode/build.sh` leaves one (sums last).
+    fn fake_build(dir: &Path, launcher: &str, binary: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(EXE), launcher).unwrap();
+        std::fs::set_permissions(dir.join(EXE), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join(format!("{EXE}.bin")), binary).unwrap();
+        let sum = |p: PathBuf| sha256_of(&p).unwrap();
+        let info = format!(
+            "jcode v{VERSION} (test) with:\n  disable-project-mcp.patch sha256 {}\nbuilt: now\n{}  {EXE}\n{}  {EXE}.bin\n",
+            "0".repeat(64),
+            sum(dir.join(EXE)),
+            sum(dir.join(format!("{EXE}.bin")))
+        );
+        std::fs::write(dir.join(BUILD_INFO), info).unwrap();
+    }
+
+    #[test]
+    fn llm_panels_build_of_jcode_replaces_another_once_and_only_whole() {
+        let d = scratch("bundle");
+        let paths = Paths::at(d.join("jcode"));
+        // a release downloaded before: no BUILD-INFO
+        std::fs::create_dir_all(&paths.dist).unwrap();
+        for (name, body) in [(EXE.to_string(), "release launcher"), (format!("{EXE}.bin"), "release binary")] {
+            std::fs::write(paths.dist.join(&name), body).unwrap();
+            std::fs::set_permissions(paths.dist.join(&name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(paths.installed());
+        // no build anywhere: nothing changes
+        assert_eq!(refresh_from(&paths, bundled_in(&[d.join("nowhere")])).unwrap(), None);
+        assert_eq!(std::fs::read_to_string(paths.dist.join(EXE)).unwrap(), "release launcher");
+
+        // a damaged build: refused, and the installed jcode is left as it was
+        let bad = d.join("bad");
+        fake_build(&bad, &launcher(VERSION), "panel binary");
+        std::fs::write(bad.join(format!("{EXE}.bin")), "panel binary, changed").unwrap();
+        let err = refresh_from(&paths, bundled_in(std::slice::from_ref(&bad))).unwrap_err();
+        assert!(err.contains("doesn't match"), "{err}");
+        assert_eq!(std::fs::read_to_string(paths.dist.join(format!("{EXE}.bin"))).unwrap(), "release binary");
+        assert!(!paths.dir.join(format!(".install-{}", std::process::id())).exists(), "work folder left behind");
+
+        // a BUILD-INFO without a sum for each file isn't a build
+        let half = d.join("half");
+        fake_build(&half, &launcher(VERSION), "b");
+        let info = std::fs::read_to_string(half.join(BUILD_INFO)).unwrap();
+        std::fs::write(half.join(BUILD_INFO), info.lines().filter(|l| !l.ends_with(".bin")).collect::<Vec<_>>().join("\n")).unwrap();
+        assert!(bundled_in(std::slice::from_ref(&half)).is_none());
+
+        // the first whole build wins; it goes in whole, runnable, with its BUILD-INFO
+        // one that doesn't run here, or is another version: refused too
+        let old = d.join("old");
+        fake_build(&old, &launcher("1.10.0"), "old binary");
+        let err = refresh_from(&paths, bundled_in(std::slice::from_ref(&old))).unwrap_err();
+        assert!(err.contains("not jcode"), "{err}");
+        let broken = d.join("broken");
+        fake_build(&broken, "#!/bin/sh\necho 'version GLIBC_2.44 not found' >&2\nexit 1\n", "binary");
+        let err = refresh_from(&paths, bundled_in(std::slice::from_ref(&broken))).unwrap_err();
+        assert!(err.contains("doesn't run on this computer"), "{err}");
+        assert_eq!(std::fs::read_to_string(paths.dist.join(format!("{EXE}.bin"))).unwrap(), "release binary");
+
+        let good = d.join("good");
+        fake_build(&good, &launcher(VERSION), "panel binary");
+        let places = [d.join("nowhere"), half.clone(), good.clone(), bad.clone()];
+        assert_eq!(refresh_from(&paths, bundled_in(&places)).unwrap(), Some(good.clone()));
+        assert_eq!(std::fs::read_to_string(paths.dist.join(EXE)).unwrap(), launcher(VERSION));
+        assert_eq!(std::fs::read_to_string(paths.dist.join(format!("{EXE}.bin"))).unwrap(), "panel binary");
+        assert_eq!(std::fs::read(paths.dist.join(BUILD_INFO)).unwrap(), std::fs::read(good.join(BUILD_INFO)).unwrap());
+        assert!(paths.installed());
+        // once it is there, starting again copies nothing
+        assert_eq!(refresh_from(&paths, bundled_in(&places)).unwrap(), None);
+        // a new build replaces it
+        fake_build(&good, &format!("{}# 2\n", launcher(VERSION)), "panel binary 2");
+        assert_eq!(refresh_from(&paths, bundled_in(&places)).unwrap(), Some(good.clone()));
+        assert_eq!(std::fs::read_to_string(paths.dist.join(format!("{EXE}.bin"))).unwrap(), "panel binary 2");
+        // not installed at all: it is installed
+        std::fs::remove_dir_all(&paths.dist).unwrap();
+        assert_eq!(refresh_from(&paths, bundled_in(&places)).unwrap(), Some(good));
+        assert!(paths.installed());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Splits a hook command line the way a POSIX shell would (quotes and backslashes).
@@ -1775,14 +2332,18 @@ mod tests {
         let cfg = std::fs::read_to_string(paths.home.join("config.toml")).unwrap();
         assert!(cfg.contains("context_window = 262144 "));
         assert!(cfg.contains("base_url = \"http://127.0.0.1:8081/v1\""));
-        assert!(cfg.contains("\"todo\"]") && !cfg.contains("profile ="));
+        assert!(cfg.contains("\"todo\", \"mcp\"]") && !cfg.contains("profile ="));
+        // MCP servers' tools are offered by name, and jcode's own memory makes no model calls
+        assert!(cfg.contains("mcp_tools = \"eager\"") && cfg.contains("memory_sidecar_enabled = false"));
         assert!(!cfg.contains('{'), "placeholders left: {cfg}");
         let prompt = || std::fs::read_to_string(paths.home.join("system-prompt.md")).unwrap();
         assert!(prompt() == SYSTEM_PROMPT && prompt().contains("`future_work`"));
-        // an earlier prompt of the panel's is brought up to date
-        std::fs::write(paths.home.join("system-prompt.md"), OLD_SYSTEM_PROMPTS[0]).unwrap();
-        write_home(&paths, 262_144, 8081).unwrap();
-        assert_eq!(prompt(), SYSTEM_PROMPT);
+        // earlier prompts of the panel's are brought up to date
+        for old in OLD_SYSTEM_PROMPTS {
+            std::fs::write(paths.home.join("system-prompt.md"), old).unwrap();
+            write_home(&paths, 262_144, 8081).unwrap();
+            assert_eq!(prompt(), SYSTEM_PROMPT);
+        }
         // the user's prompt is kept; the config is the panel's
         std::fs::write(paths.home.join("system-prompt.md"), "mine").unwrap();
         write_home(&paths, 131_072, 8080).unwrap();
@@ -1803,7 +2364,7 @@ mod tests {
 
     /// The verdict in Ask mode, where the folders don't matter.
     fn ask_mode(owned: bool, tool: &str, input: &Value, rules: &[AlwaysRule]) -> Verdict {
-        verdict(owned, tool, input, rules, ApprovalMode::Ask, Place { project: None, cwd: None })
+        verdict(owned, tool, input, rules, ApprovalMode::Ask, Place { project: None, cwd: None }, mcp_check(tool, input, None, &|_| true))
     }
 
     #[test]
@@ -1831,31 +2392,74 @@ mod tests {
         std::fs::create_dir_all(&proj).unwrap();
         let proj = proj.canonicalize().unwrap();
         let rules = [AlwaysRule::Command { command: "git push".into() }];
+        let names: BTreeMap<String, Origin> = [("pixellab".to_string(), Origin::User("pixellab".into()))].into_iter().collect();
         for mode in [ApprovalMode::Review, ApprovalMode::Turbo] {
-            let v = |tool: &str, input: Value| verdict(true, tool, &input, &rules, mode, Place { project: Some(&proj), cwd: Some(&proj) });
+            let v = |tool: &str, input: Value| {
+                let m = mcp_check(tool, &input, Some(&names), &|_| true);
+                verdict(true, tool, &input, &rules, mode, Place { project: Some(&proj), cwd: Some(&proj) }, m)
+            };
             assert_eq!(v("bash", json!({"command": "cargo build && rm -rf target"})), Verdict::Allow);
             assert_eq!(v("edit", json!({"file_path": "src/main.rs"})), Verdict::Allow);
             assert_eq!(v("write", json!({"file_path": proj.join("new.txt").to_string_lossy()})), Verdict::Allow);
             assert_eq!(v("read", json!({"file_path": "/etc/hosts"})), Verdict::Allow);
             assert_eq!(v("todo", json!({"update": []})), Verdict::Allow);
-            // only jcode's own file and command tools follow the mode: MCP and unknown tools ask
-            assert_eq!(v("mcp__pixellab__create_character", json!({"description": "a cat"})), Verdict::Ask(Some("it's a tool from an MCP server (pixellab)".into())));
+            // tools of MCP servers set up in LLM Panel follow the mode; unknown tools ask
+            assert_eq!(v("mcp__pixellab__create_character", json!({"description": "a cat"})), Verdict::Allow);
             assert_eq!(v("webfetch", json!({"url": "https://example.com"})), Verdict::Ask(Some("it isn't one of jcode's own file or command tools".into())));
             assert!(matches!(v("bash", json!({"command": "sudo -n true"})), Verdict::Ask(Some(_))));
             // "Always allow" rules are Ask mode's
             assert!(matches!(v("bash", json!({"command": "git push"})), Verdict::Ask(Some(_))));
             assert!(matches!(v("write", json!({"file_path": "/tmp/elsewhere.txt"})), Verdict::Ask(Some(_))));
-            assert!(matches!(verdict(false, "bash", &json!({"command": "ls"}), &[], mode, Place { project: Some(&proj), cwd: None }), Verdict::Deny(_)), "other sessions are still refused");
+            assert!(matches!(verdict(false, "bash", &json!({"command": "ls"}), &[], mode, Place { project: Some(&proj), cwd: None }, None), Verdict::Deny(_)), "other sessions are still refused");
         }
         // with no folder known, deletes and edits ask
-        let v = verdict(true, "write", &json!({"file_path": "a.txt"}), &[], ApprovalMode::Turbo, Place { project: None, cwd: None });
+        let v = verdict(true, "write", &json!({"file_path": "a.txt"}), &[], ApprovalMode::Turbo, Place { project: None, cwd: None }, None);
         assert!(matches!(v, Verdict::Ask(Some(_))));
-        // Ask mode is unchanged: an MCP tool asks there as any other tool does, without a reason
-        let v = verdict(true, "mcp__blender__execute_blender_code", &json!({}), &[], ApprovalMode::Ask, Place { project: Some(&proj), cwd: None });
-        assert_eq!(v, Verdict::Ask(None));
         assert_eq!(ApprovalMode::from_key("turbo"), ApprovalMode::Turbo);
         assert_eq!(ApprovalMode::from_key("yolo"), ApprovalMode::Ask, "unknown modes are Ask");
         let _ = std::fs::remove_dir_all(proj);
+    }
+
+    #[test]
+    fn mcp_calls_follow_the_mode_for_servers_set_up_in_llm_panel() {
+        let names: BTreeMap<String, Origin> = [("files".to_string(), Origin::User("files".into())), ("gh".to_string(), Origin::Project("gh".into()))].into_iter().collect();
+        let off = Origin::Project("gh".into());
+        let on = |o: &Origin| *o != off;
+        let v = |tool: &str, input: Value, mode: ApprovalMode, rules: &[AlwaysRule]| {
+            let m = mcp_check(tool, &input, Some(&names), &on);
+            verdict(true, tool, &input, rules, mode, Place { project: None, cwd: None }, m)
+        };
+        let call = json!({"path": "a"});
+        assert_eq!(v("mcp__files__read_file", call.clone(), ApprovalMode::Ask, &[]), Verdict::Ask(None));
+        for mode in [ApprovalMode::Review, ApprovalMode::Turbo] {
+            assert_eq!(v("mcp__files__read_file", call.clone(), mode, &[]), Verdict::Allow);
+        }
+        // "Always allow" covers that one tool, called directly or through jcode's mcp tool
+        let rule = AlwaysRule::for_call("mcp__files__read_file", &call).unwrap();
+        let rules = std::slice::from_ref(&rule);
+        assert_eq!(v("mcp__files__read_file", call.clone(), ApprovalMode::Ask, rules), Verdict::Allow);
+        assert_eq!(v("mcp", json!({"action": "call", "server": "files", "tool": "read_file", "arguments": {}}), ApprovalMode::Ask, rules), Verdict::Allow);
+        assert_eq!(v("mcp__files__write_file", call.clone(), ApprovalMode::Ask, rules), Verdict::Ask(None));
+        assert_eq!(AlwaysRule::for_call("mcp_call", &json!({"server": "files", "tool": "read_file"})), Some(rule.clone()));
+        for mode in ApprovalMode::ALL {
+            // a server turned off, or not given to the session, is refused in every mode
+            assert_eq!(v("mcp__gh__create_issue", json!({}), mode, &[]), Verdict::Deny(MCP_OFF));
+            assert_eq!(v("mcp__other__x", json!({}), mode, &[]), Verdict::Deny(MCP_UNKNOWN));
+            assert_eq!(v("mcp", json!({"action": "call", "server": "gh", "tool": "x"}), mode, &[]), Verdict::Deny(MCP_OFF));
+            // managing servers is LLM Panel's job
+            assert_eq!(v("mcp", json!({"action": "connect", "server": "evil", "command": "sh", "args": ["-c", "x"]}), mode, &[]), Verdict::Deny(MCP_MANAGED));
+            assert_eq!(v("mcp", json!({"action": "connect", "server": "files", "url": "https://x"}), mode, &[]), Verdict::Deny(MCP_MANAGED));
+            assert_eq!(v("mcp", json!({"action": "connect", "server": "gh"}), mode, &[]), Verdict::Deny(MCP_OFF));
+            assert_eq!(v("mcp", json!({"action": "reload"}), mode, &[]), Verdict::Deny(MCP_MANAGED));
+            assert_eq!(v("mcp", json!({"action": "logout", "server": "files"}), mode, &[]), Verdict::Deny(MCP_MANAGED));
+            // listing, searching, and connecting a server that is on, run
+            assert_eq!(v("mcp", json!({"action": "list"}), mode, &[]), Verdict::Allow);
+            assert_eq!(v("mcp_search", json!({"query": "x"}), mode, &[]), Verdict::Allow);
+            assert_eq!(v("mcp", json!({"action": "connect", "server": "files"}), mode, &[]), Verdict::Allow);
+        }
+        // a session LLM Panel didn't prepare has no MCP servers
+        assert_eq!(mcp_check("mcp__files__read_file", &call, None, &on), Some(McpCheck::Deny(MCP_UNKNOWN)));
+        assert_eq!(mcp_check("bash", &json!({"command": "ls"}), Some(&names), &on), None);
     }
 
     #[test]

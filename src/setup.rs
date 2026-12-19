@@ -452,6 +452,18 @@ fn self_install_panel(tx: &Sender<SetupEvent>, ctx: &egui::Context) {
                 }
             }
         }
+        // LLM Panel's build of jcode, when the bundle has it beside the launched binary: it goes
+        // beside the installed one, where the Code screen looks for it
+        if let Some(src) = exe.parent().map(|p| p.join("jcode")).filter(|d| d.join("BUILD-INFO").is_file()) {
+            let dst = bin_dir.join("jcode");
+            let same = std::fs::canonicalize(&src).ok().zip(std::fs::canonicalize(&dst).ok()).is_some_and(|(a, b)| a == b);
+            if !same {
+                match copy_files(&src, &dst) {
+                    Ok(n) => send_log(tx, ctx, format!("Copied LLM Panel's build of jcode ({n} files) to {}", dst.display())),
+                    Err(e) => send_log(tx, ctx, format!("Couldn't copy LLM Panel's build of jcode: {e}")),
+                }
+            }
+        }
     }
     let link = local_bin.join("llm-panel");
     let _ = std::fs::remove_file(&link);
@@ -464,6 +476,27 @@ fn self_install_panel(tx: &Sender<SetupEvent>, ctx: &egui::Context) {
     );
     let _ = std::fs::write(apps_dir.join("llm-panel.desktop"), desktop);
     let _ = Command::new("update-desktop-database").arg(&apps_dir).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// Copies the files directly in `src` into `dst`, each to a new file renamed into place, so a
+/// program running from an older copy keeps running. Returns how many.
+fn copy_files(src: &std::path::Path, dst: &std::path::Path) -> Result<usize, String> {
+    std::fs::create_dir_all(dst).map_err(|e| format!("couldn't create {}: {e}", dst.display()))?;
+    let mut n = 0;
+    for e in std::fs::read_dir(src).map_err(|e| format!("couldn't read {}: {e}", src.display()))?.flatten() {
+        if !e.path().is_file() {
+            continue;
+        }
+        let name = e.file_name();
+        let part = dst.join(format!(".{}.part", name.to_string_lossy()));
+        std::fs::copy(e.path(), &part).map_err(|err| format!("couldn't copy {}: {err}", e.path().display()))?;
+        std::fs::rename(&part, dst.join(&name)).map_err(|err| {
+            let _ = std::fs::remove_file(&part);
+            format!("couldn't put {} in place: {err}", name.to_string_lossy())
+        })?;
+        n += 1;
+    }
+    Ok(n)
 }
 
 pub(crate) const CANCELLED: &str = "Setup cancelled (downloads are saved and can be resumed anytime).";

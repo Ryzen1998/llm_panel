@@ -118,7 +118,8 @@ pub struct TodoItem {
 pub const EDIT_TOOLS: [&str; 5] = ["edit", "write", "apply_patch", "patch", "multiedit"];
 
 /// A standing "Always allow" answer for one session. Never broader than what the user said yes
-/// to: every edit, or one exact command. Kept by the engine, not by jcode.
+/// to: every edit, one exact command, or one tool of one MCP server. Kept by the engine, not by
+/// jcode.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AlwaysRule {
@@ -126,6 +127,16 @@ pub enum AlwaysRule {
     Edits,
     /// This command, character for character.
     Command { command: String },
+    /// One tool of one MCP server, by its jcode name (`mcp__<server>__<tool>`).
+    McpTool { tool: String },
+}
+
+/// The MCP tool a call of jcode's `mcp` tool (action `call`) or `mcp_call` runs, by its jcode
+/// name; `None` for any other call.
+pub fn mcp_call_target(tool: &str, input: &Value) -> Option<String> {
+    let calls = (tool == "mcp" && input["action"].as_str() == Some("call")) || tool == "mcp_call";
+    let (server, name) = (input["server"].as_str()?, input["tool"].as_str()?);
+    calls.then(|| crate::mcp::dispatch_name(server, crate::mcp::call_tool(server, name)))
 }
 
 impl AlwaysRule {
@@ -135,8 +146,10 @@ impl AlwaysRule {
             Some(AlwaysRule::Edits)
         } else if tool == "bash" {
             input["command"].as_str().filter(|c| !c.trim().is_empty()).map(|c| AlwaysRule::Command { command: c.to_string() })
+        } else if tool.starts_with("mcp__") {
+            Some(AlwaysRule::McpTool { tool: tool.to_string() })
         } else {
-            None
+            mcp_call_target(tool, input).map(|tool| AlwaysRule::McpTool { tool })
         }
     }
 
@@ -145,6 +158,7 @@ impl AlwaysRule {
         match self {
             AlwaysRule::Edits => EDIT_TOOLS.contains(&tool),
             AlwaysRule::Command { command } => tool == "bash" && input["command"].as_str() == Some(command.as_str()),
+            AlwaysRule::McpTool { tool: t } => tool == t || mcp_call_target(tool, input).as_deref() == Some(t.as_str()),
         }
     }
 }
@@ -212,6 +226,14 @@ pub fn read_context(data: &Value) -> SessionContext {
     SessionContext { used, unfinished }
 }
 
+/// A tool the model is offered.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolInfo {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
 /// Commands from the screen to the engine: jcode's `ApiRequest`, the part the screen uses.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "req", rename_all = "snake_case")]
@@ -270,6 +292,8 @@ pub enum Cmd {
     /// How much runs without asking, from the session's next tool call on. Not part of jcode's
     /// protocol: the engine's gate applies it. No reply.
     SetApprovalMode { session_id: String, mode: ApprovalMode },
+    /// The tools the session's model is offered. Reply: [`Ev::Tools`].
+    ListTools { session_id: String },
 }
 
 /// Events from the engine to the screen: jcode's `ApiEvent`, the part the screen uses, plus
@@ -289,6 +313,9 @@ pub enum Ev {
     },
     /// The engine can't be used. Not part of jcode's protocol.
     EngineDown { reason: DownReason, message: String },
+    /// Which jcode runs: LLM Panel's build can leave a project's own MCP files alone. Not part of
+    /// jcode's protocol: the jcode client sends it once jcode has started.
+    JcodeBuild { project_switch: bool },
 
     // ---- replies
     Ok,
@@ -462,6 +489,20 @@ pub enum Ev {
     SessionStatus { session_id: String, status: String },
     /// Model request progress, e.g. `waiting for response`.
     ConnectionPhase { session_id: String, phase: String },
+    /// The session's MCP servers have started, or failed to.
+    McpReady {
+        session_id: String,
+        #[serde(default)]
+        tool_count: usize,
+        #[serde(default)]
+        failed_servers: Vec<String>,
+    },
+    /// The tools the session's model is offered (reply to [`Cmd::ListTools`]).
+    Tools {
+        session_id: String,
+        #[serde(default)]
+        tools: Vec<ToolInfo>,
+    },
     /// Anything else jcode sends.
     #[serde(other)]
     Unknown,
@@ -498,7 +539,9 @@ impl Ev {
             | SoftInterruptInjected { session_id, .. }
             | MessageAccepted { session_id }
             | SessionStatus { session_id, .. }
-            | ConnectionPhase { session_id, .. } => session_id,
+            | ConnectionPhase { session_id, .. }
+            | McpReady { session_id, .. }
+            | Tools { session_id, .. } => session_id,
             Attached { session } => &session.session_id,
             _ => return None,
         })
@@ -609,6 +652,8 @@ pub struct EngineOpts {
     /// The server's context size (tokens), kept current by the screen.
     pub n_ctx: Arc<AtomicU64>,
     pub port: u16,
+    /// Memory is on: new sessions get the memory note in their prompt. Kept current by the screen.
+    pub memory: Arc<AtomicBool>,
 }
 
 /// An engine implementation. [`Backend::run`] is called once, on a thread of its own, and should
@@ -690,13 +735,14 @@ pub fn backend(demo_dir: Option<PathBuf>, opts: EngineOpts) -> Box<dyn Backend> 
         return Box::new(Mock::new(demo_dir));
     }
     let paths = crate::jcode::Paths::new();
-    if !paths.installed() {
+    // (LLM Panel's own build of jcode is put in place when the engine starts)
+    if !paths.installed() && crate::jcode::bundled().is_none() {
         return Box::new(Down {
             reason: DownReason::NotInstalled,
             message: "The Code screen runs coding tasks with jcode, an open-source coding agent. It isn't installed yet.".into(),
         });
     }
-    Box::new(crate::jcode::Client::new(paths, opts.n_ctx, opts.port))
+    Box::new(crate::jcode::Client::new(paths, opts))
 }
 
 /// A backend that can't run: reports why, then waits for the screen to let go.
@@ -1163,6 +1209,8 @@ impl Mock {
                 }
                 None => Self::unknown(link, &session_id),
             },
+            // the scripted engine has no MCP servers
+            Cmd::ListTools { session_id } => link.emit(Ev::Tools { session_id, tools: vec![] }),
             Cmd::SendMessage { .. } | Cmd::SoftInterrupt { .. } => unreachable!("handled by run"),
         }
     }
@@ -1179,7 +1227,7 @@ impl Mock {
                 self.decision = Some((request_id, decision));
                 ok(link.emit(Ev::Ok))
             }
-            c @ (Cmd::ListSessions { .. } | Cmd::GetHistory { .. } | Cmd::RuntimeCommand { .. } | Cmd::RevokeRule { .. } | Cmd::SetApprovalMode { .. }) => ok(self.idle_cmd(link, c)),
+            c @ (Cmd::ListSessions { .. } | Cmd::GetHistory { .. } | Cmd::RuntimeCommand { .. } | Cmd::RevokeRule { .. } | Cmd::SetApprovalMode { .. } | Cmd::ListTools { .. }) => ok(self.idle_cmd(link, c)),
             _ => ok(link.emit(Ev::Error { code: "invalid_request".into(), message: "The agent is busy. Try again when this turn ends.".into() })),
         }
     }
@@ -1583,6 +1631,18 @@ fn describe(tool: &str, input: &Value, dir: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_mcp_call_names_the_same_tool_with_or_without_its_prefix() {
+        let short = json!({"action": "call", "server": "my-docs", "tool": "search"});
+        let long = json!({"action": "call", "server": "my-docs", "tool": "mcp__my_docs__search"});
+        assert_eq!(mcp_call_target("mcp", &short).as_deref(), Some("mcp__my_docs__search"));
+        assert_eq!(mcp_call_target("mcp", &long).as_deref(), Some("mcp__my_docs__search"));
+        let rule = AlwaysRule::for_call("mcp", &long).unwrap();
+        assert!(rule.covers("mcp", &short) && rule.covers("mcp__my_docs__search", &json!({})));
+        assert_eq!(crate::mcp::call_tool("my-docs", "mcp__my_docs__"), "mcp__my_docs__");
+        assert_eq!(crate::mcp::call_tool("docs", "mcp__other__search"), "mcp__other__search");
+    }
 
     #[test]
     fn commands_serialize_as_jcode_frames() {
