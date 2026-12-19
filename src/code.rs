@@ -12,7 +12,10 @@ use egui::{
     Sense, Stroke, StrokeKind, Ui, vec2,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use crate::mcp;
+use crate::mcp_page::{self, McpPage, PageOut};
+use crate::terminal::{TermOut, TerminalPanel};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -29,6 +32,7 @@ const MAX_PROJECTS: usize = 12;
 
 /// Icons this screen adds to the shared set (Phosphor, regular weight).
 pub mod ic {
+    pub const OPEN_OUT: &str = "\u{E5DE}"; // arrow-square-out
     pub const CHAT: &str = "\u{E16E}"; // chat-circle-text
     pub const CODE: &str = "\u{E1BC}"; // code
     pub const WRITE: &str = "\u{E236}"; // file-plus
@@ -73,6 +77,8 @@ pub struct Env {
     pub remote: bool,
     /// Think on: the agent reasons before it acts.
     pub think: bool,
+    /// Memory on: new sessions get the memory note in their prompt (the Chat setting).
+    pub memory: bool,
 }
 
 /// Requests from the screen to the app.
@@ -87,6 +93,12 @@ pub enum Out {
     Think(bool),
     /// The approval modes changed (project folder → mode): save them.
     Modes(BTreeMap<String, String>),
+    /// Turn memory on or off (the Chat setting).
+    ToggleMemory,
+    /// Open the memory note.
+    OpenMemory,
+    /// The terminal's Run commands changed (project folder → command): save them.
+    RunCommands(BTreeMap<String, String>),
 }
 
 // ======================================================================= transcript model
@@ -234,10 +246,15 @@ enum Kind {
     Search,
     Todo,
     Web,
+    /// A tool of an MCP server, or jcode's `mcp` tool.
+    Mcp,
     Other,
 }
 
 fn kind_of(name: &str) -> Kind {
+    if name.starts_with("mcp__") {
+        return Kind::Mcp;
+    }
     match name {
         "read" | "read_file" | "view" => Kind::Read,
         "edit" | "multiedit" | "str_replace" | "str_replace_editor" => Kind::Edit,
@@ -247,6 +264,7 @@ fn kind_of(name: &str) -> Kind {
         "agentgrep" | "grep" | "glob" | "ls" | "find" | "search" => Kind::Search,
         "todo" | "todowrite" | "plan" => Kind::Todo,
         "webfetch" | "websearch" | "fetch" => Kind::Web,
+        "mcp" | "mcp_call" | "mcp_search" => Kind::Mcp,
         _ => Kind::Other,
     }
 }
@@ -347,10 +365,24 @@ enum A {
     Accept(Vec<String>),
     /// Put these files back as they were.
     Reject(Vec<String>),
+    /// Reject this file once the user says yes: it changed while they used the terminal.
+    RejectAsk(String),
+    RejectCancel,
     /// Show or hide the diff of this review row.
     ReviewToggle(usize),
     ReviewShowAll(usize),
     ReviewCollapse,
+    /// Open the MCP page.
+    OpenMcp,
+    CloseMcp,
+    /// The answer to the project's own MCP servers: allow them, or not.
+    McpAnswer(bool),
+    ToggleMemory,
+    EditMemory,
+    /// Show or hide the terminal.
+    ToggleTerminal,
+    /// Open the project in the system's terminal app.
+    SystemTerminal,
 }
 
 pub struct CodeScreen {
@@ -435,6 +467,52 @@ pub struct CodeScreen {
     held: Option<Held>,
     /// Open the mode menu (screenshot hook).
     show_mode_menu: bool,
+    /// Open the "…" menu (screenshot hook).
+    show_menu: bool,
+    /// Memory is on (from the app, each frame), shared with the engine.
+    memory_on: Arc<AtomicBool>,
+    /// The installed jcode can leave a project's own MCP files alone (once it has started).
+    jcode_switch: Option<bool>,
+    /// The open session's MCP servers, as jcode reported them.
+    mcp: McpLive,
+    /// The MCP page, when open (in place of the conversation).
+    mcp_page: Option<Box<McpPage>>,
+    /// The open project's own MCP servers that wait for the user's answer.
+    mcp_ask: Option<McpAsk>,
+    /// MCP servers on for the open project: the user's, and the project's own.
+    mcp_on: (usize, usize),
+    /// `~/local-llm/mcp.json` couldn't be read (none of its servers are given).
+    mcp_broken: bool,
+    /// The user's shell in the project folder, under the composer.
+    term: TerminalPanel,
+    term_open: bool,
+    /// The terminal's Run command per project folder.
+    run_cmds: BTreeMap<String, String>,
+}
+
+/// The card that asks about a project's own MCP servers.
+struct McpAsk {
+    dir: String,
+    servers: Vec<mcp::ProjectServer>,
+    /// Some were allowed before and have changed since.
+    changed: bool,
+}
+
+/// What jcode said about each session's MCP servers.
+#[derive(Default)]
+struct McpLive {
+    /// (tools, servers that failed to start), once they have started.
+    ready: HashMap<String, (usize, Vec<String>)>,
+    /// The MCP tools the model is offered.
+    tools: HashMap<String, Vec<agent::ToolInfo>>,
+}
+
+/// Said in the transcript when MCP servers didn't start.
+fn mcp_failed_note(failed: &[String]) -> String {
+    match failed {
+        [one] => format!("The MCP server {one} didn't start, so its tools aren't available in this session. Check it on the MCP page."),
+        _ => format!("The MCP servers {} didn't start, so their tools aren't available in this session. Check them on the MCP page.", failed.join(", ")),
+    }
 }
 
 /// A message waiting for Review mode's snapshot before it goes to the agent.
@@ -461,6 +539,18 @@ struct Review {
     armed: bool,
     /// When the last reviewed turn ended.
     last_end: Option<Instant>,
+    /// Where the transcript of the task in flight begins.
+    turn_from: usize,
+    /// The files the agent named in edit, write and patch calls during the tasks in the list,
+    /// relative to the project.
+    agent_files: BTreeSet<String>,
+    /// The terminal was used during a task in the list (Enter, a paste, Run, or a command
+    /// running when it began or ended): files the agent didn't name may hold the user's changes.
+    term_used: bool,
+    /// The terminal's activity count when the task in flight began.
+    term_mark: Option<u64>,
+    /// The file whose Reject waits for the user's yes.
+    confirm_reject: Option<String>,
     /// Files the user put back, for the agent's next message in this session.
     rejected: Vec<String>,
     collapsed: bool,
@@ -473,6 +563,9 @@ struct Row {
     diff: Option<Diff>,
     open: bool,
     all: bool,
+    /// Changed while the user used the terminal, and not by an edit of the agent's: it may hold
+    /// the user's own changes.
+    yours: bool,
 }
 
 impl Row {
@@ -484,7 +577,7 @@ impl Row {
             (Text(a), Missing) => Some(unified(a, "", true)),
             _ => None,
         };
-        Row { change, diff, open: false, all: false }
+        Row { change, diff, open: false, all: false, yours: false }
     }
 }
 
@@ -600,7 +693,8 @@ fn mode_look(m: ApprovalMode) -> (&'static str, Option<Color32>) {
 }
 
 impl CodeScreen {
-    pub fn new(ctx: egui::Context, projects: Vec<String>, modes: &BTreeMap<String, String>) -> Self {
+    pub fn new(ctx: egui::Context, projects: Vec<String>, modes: &BTreeMap<String, String>, runs: &BTreeMap<String, String>) -> Self {
+        let term = TerminalPanel::new(ctx.clone());
         CodeScreen {
             ctx,
             engine: None,
@@ -658,6 +752,17 @@ impl CodeScreen {
             review: Review::default(),
             held: None,
             show_mode_menu: false,
+            show_menu: false,
+            memory_on: Arc::new(AtomicBool::new(false)),
+            jcode_switch: None,
+            mcp: McpLive::default(),
+            mcp_page: None,
+            mcp_ask: None,
+            mcp_on: (0, 0),
+            mcp_broken: false,
+            term,
+            term_open: false,
+            run_cmds: runs.clone(),
         }
     }
 
@@ -698,12 +803,13 @@ impl CodeScreen {
 
     fn start_engine(&mut self) {
         let demo = std::env::var_os("LLM_PANEL_CODE_DEMO").map(PathBuf::from);
-        let opts = agent::EngineOpts { n_ctx: self.n_ctx.clone(), port: self.port };
+        let opts = agent::EngineOpts { n_ctx: self.n_ctx.clone(), port: self.port, memory: self.memory_on.clone() };
         self.engine = Some(Engine::start(agent::backend(demo, opts), self.ctx.clone()));
     }
 
     fn sync_env(&mut self, env: &Env) {
         self.think = env.think;
+        self.memory_on.store(env.memory, Ordering::Relaxed);
         self.port = env.port;
         if env.n_ctx > 0 {
             self.n_ctx.store(env.n_ctx, Ordering::Relaxed);
@@ -741,6 +847,51 @@ impl CodeScreen {
         }
         self.want_engine = false;
         self.engine = None;
+        self.term.shutdown();
+    }
+
+    /// The terminal panel is open.
+    pub fn terminal_open(&self) -> bool {
+        self.term_open
+    }
+
+    /// The terminal has the keyboard: the app's shortcuts leave keys to it.
+    pub fn terminal_has_focus(&self) -> bool {
+        self.term_open && self.term.has_focus()
+    }
+
+    /// Ctrl+` and the top bar's button: opens the terminal with the keyboard in it, or closes it.
+    pub fn toggle_terminal(&mut self) {
+        self.term_open = !self.term_open;
+        if self.term_open {
+            self.term.focus();
+        } else {
+            self.focus_input = true;
+        }
+    }
+
+    /// The terminal (the app gives it a resizable panel under the composer).
+    pub fn terminal_ui(&mut self, ui: &mut Ui, env: &Env) {
+        for out in self.term.show(ui, env.sizes) {
+            match out {
+                TermOut::Hide => {
+                    self.term_open = false;
+                    self.focus_input = true;
+                }
+                TermOut::SaveRunCommand(cmd) => {
+                    if let Some(p) = self.project.clone() {
+                        if cmd.trim().is_empty() {
+                            self.run_cmds.remove(&p);
+                        } else {
+                            self.run_cmds.insert(p, cmd.trim().to_string());
+                        }
+                        self.out.push(Out::RunCommands(self.run_cmds.clone()));
+                    }
+                }
+                TermOut::Toast(t) => self.out.push(Out::Toast(t)),
+                TermOut::ToastErr(t) => self.out.push(Out::ToastErr(t)),
+            }
+        }
     }
 
     fn start_install(&mut self) {
@@ -809,10 +960,83 @@ impl CodeScreen {
         self.projects.truncate(MAX_PROJECTS);
         self.out.push(Out::Projects(self.projects.clone()));
         self.project = Some(dir.clone());
+        self.term.set_project(Some(&dir));
+        self.term.set_run_command(self.run_cmds.get(&dir).cloned());
         self.review = Review { project: Some(dir), ..Review::default() };
         self.queue_job(Job::Load);
         self.send_cmd(Cmd::ListSessions { limit: Some(200) });
         self.focus_input = true;
+        self.mcp_page = None;
+        self.refresh_mcp();
+    }
+
+    /// Reads the MCP settings again: the counts in the top bar, and the card when the project's own
+    /// servers wait for an answer.
+    fn refresh_mcp(&mut self) {
+        let user = mcp::load_user();
+        self.mcp_broken = user.is_err();
+        let mine = user.as_ref().map(|l| l.on().count()).unwrap_or(0);
+        let Some(dir) = self.project.clone() else {
+            self.mcp_on = (mine, 0);
+            self.mcp_ask = None;
+            return;
+        };
+        let (answers, _) = mcp::load_answers();
+        let state = mcp::ProjectState::load(Path::new(&dir), &answers);
+        self.mcp_on = (mine, state.on().len());
+        let asking: Vec<mcp::ProjectServer> = state.asking().into_iter().cloned().collect();
+        self.mcp_ask = (!asking.is_empty()).then(|| McpAsk { changed: state.rows.iter().any(|(_, st)| *st == mcp::Standing::Changed), dir, servers: asking });
+    }
+
+    /// Saves the answer for the project's servers on the card.
+    fn answer_mcp(&mut self, allow: bool) {
+        let Some(ask) = self.mcp_ask.take() else { return };
+        let (mut answers, _) = mcp::load_answers();
+        for ps in &ask.servers {
+            answers.set(Path::new(&ask.dir), ps, allow);
+        }
+        match mcp::save_answers(&answers) {
+            Ok(()) => {
+                let names: Vec<&str> = ask.servers.iter().map(|p| p.server.name.as_str()).collect();
+                let t = if allow {
+                    format!("Allowed {} for this project. They start with the next session.", names.join(", "))
+                } else {
+                    format!("{} won't start. You can allow {} later on the MCP page.", names.join(", "), if names.len() == 1 { "it" } else { "them" })
+                };
+                self.out.push(Out::Toast(t));
+            }
+            Err(e) => self.out.push(Out::ToastErr(format!("Your answer couldn't be saved: {e}"))),
+        }
+        self.refresh_mcp();
+    }
+
+    /// The MCP page is open (it takes the conversation's place).
+    pub fn page_open(&self) -> bool {
+        self.mcp_page.is_some()
+    }
+
+    fn open_mcp(&mut self) {
+        self.mcp_page = Some(Box::new(McpPage::open(&self.ctx, self.project.as_deref(), self.jcode_switch)));
+    }
+
+    /// The MCP page, in place of the conversation and the composer.
+    pub fn mcp_page_ui(&mut self, ui: &mut Ui, env: &Env) {
+        let Some(page) = self.mcp_page.as_mut() else { return };
+        page.set_switch(self.jcode_switch);
+        let sid = self.session.clone().unwrap_or_default();
+        let none = vec![];
+        let live = mcp_page::Live { session: self.session.is_some(), tools: self.mcp.tools.get(&sid).unwrap_or(&none), ready: self.mcp.ready.get(&sid) };
+        let outs = page.ui(ui, env.sizes, &live);
+        for o in outs {
+            match o {
+                PageOut::Close => {
+                    self.mcp_page = None;
+                    self.refresh_mcp();
+                    self.focus_input = true;
+                }
+                PageOut::Changed => self.refresh_mcp(),
+            }
+        }
     }
 
     fn close_project(&mut self) {
@@ -821,6 +1045,8 @@ impl CodeScreen {
         }
         self.leave_session();
         self.project = None;
+        self.term.set_project(None);
+        self.term.set_run_command(None);
         self.review = Review::default();
     }
 
@@ -864,6 +1090,11 @@ impl CodeScreen {
 
     fn resume(&mut self, id: String) {
         if self.session.as_deref() == Some(id.as_str()) || self.refuse_while_busy() {
+            return;
+        }
+        self.refresh_mcp();
+        if self.mcp_ask.is_some() {
+            self.out.push(Out::Toast("Answer about this project's MCP servers first.".into()));
             return;
         }
         self.leave_session();
@@ -927,7 +1158,7 @@ impl CodeScreen {
     }
 
     fn can_send(&self, env: &Env) -> bool {
-        self.server.is_some() && self.project.is_some() && self.model_ok(env) && !self.compacting && !self.loading()
+        self.server.is_some() && self.project.is_some() && self.model_ok(env) && !self.compacting && !self.loading() && self.mcp_ask.is_none()
     }
 
     /// A transcript is on its way: it replaces the screen's, so what's sent now would vanish.
@@ -1119,7 +1350,20 @@ impl CodeScreen {
                 }
                 A::Mode(m) => self.set_approval_mode(m),
                 A::Accept(files) => self.queue_job(Job::Accept(files)),
-                A::Reject(files) => self.queue_job(Job::Reject(files)),
+                A::Reject(files) => {
+                    self.review.confirm_reject = None;
+                    self.queue_job(Job::Reject(files));
+                }
+                A::RejectAsk(file) => self.review.confirm_reject = Some(file),
+                A::RejectCancel => self.review.confirm_reject = None,
+                A::ToggleTerminal => self.toggle_terminal(),
+                A::SystemTerminal => {
+                    if let Some(dir) = self.project.clone() {
+                        if let Err(e) = crate::terminal::open_system_terminal(Path::new(&dir)) {
+                            self.out.push(Out::ToastErr(e));
+                        }
+                    }
+                }
                 A::ReviewToggle(i) => {
                     if let Some(r) = self.review.rows.get_mut(i) {
                         r.open = !r.open;
@@ -1131,6 +1375,14 @@ impl CodeScreen {
                     }
                 }
                 A::ReviewCollapse => self.review.collapsed = !self.review.collapsed,
+                A::OpenMcp => self.open_mcp(),
+                A::CloseMcp => {
+                    self.mcp_page = None;
+                    self.refresh_mcp();
+                }
+                A::McpAnswer(allow) => self.answer_mcp(allow),
+                A::ToggleMemory => self.out.push(Out::ToggleMemory),
+                A::EditMemory => self.out.push(Out::OpenMemory),
             }
         }
     }
@@ -1205,14 +1457,55 @@ impl CodeScreen {
         }
     }
 
+    /// A reviewed task begins: notes where its transcript starts and the terminal's activity, so
+    /// files changed from the terminal during it can be told apart.
+    fn arm_review(&mut self) {
+        if self.review.armed {
+            return;
+        }
+        self.review.armed = true;
+        if self.review.rows.is_empty() {
+            self.review.agent_files.clear();
+            self.review.term_used = false;
+        }
+        self.review.turn_from = self.items.len();
+        self.review.term_mark = Some(self.term.activity());
+        if self.term.busy() {
+            self.review.term_used = true;
+        }
+    }
+
+    /// A reviewed task ended: the files the agent's edits named, and whether the terminal was used.
+    fn note_review_task(&mut self) {
+        let project = self.review.project.clone().unwrap_or_default();
+        let from = self.review.turn_from.min(self.items.len());
+        let named: Vec<String> = self.items[from..]
+            .iter()
+            .filter_map(|it| match it {
+                Item::Step(s) if !matches!(s.state, StepState::Denied | StepState::Waiting) => Some(files_named(s, &project)),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        self.review.agent_files.extend(named);
+        if self.review.term_mark.take().is_some_and(|m| m != self.term.activity()) || self.term.busy() {
+            self.review.term_used = true;
+        }
+    }
+
     fn job_done(&mut self, job: Job, done: JobDone) {
         // the rows keep their open diffs
         let was: HashMap<String, (bool, bool)> = self.review.rows.iter().map(|r| (r.change.path.clone(), (r.open, r.all))).collect();
         self.review.rows = done.rows;
         // a few files show their diffs straight away
         let few = self.review.rows.len() <= 3;
+        let used = self.review.term_used;
         for r in &mut self.review.rows {
             (r.open, r.all) = was.get(&r.change.path).copied().unwrap_or((few, false));
+            r.yours = used && !self.review.agent_files.contains(&r.change.path);
+        }
+        if self.review.confirm_reject.as_ref().is_some_and(|f| !self.review.rows.iter().any(|r| &r.change.path == f)) {
+            self.review.confirm_reject = None;
         }
         if matches!(job, Job::Finish | Job::Load) && !self.review.rows.is_empty() {
             self.review.collapsed = false;
@@ -1220,7 +1513,7 @@ impl CodeScreen {
         match (job, done.result) {
             (Job::Prepare(Then::Send), Ok(())) => match self.held.take() {
                 Some(h) => {
-                    self.review.armed = true;
+                    self.arm_review();
                     self.phase.clear();
                     self.dispatch(h.content);
                 }
@@ -1244,7 +1537,7 @@ impl CodeScreen {
                     if let Some(sid) = self.session.clone() {
                         self.send_cmd(Cmd::SetApprovalMode { session_id: sid, mode: ApprovalMode::Review });
                     }
-                    self.review.armed = true;
+                    self.arm_review();
                 } else {
                     self.queue_job(Job::Disarm);
                 }
@@ -1304,6 +1597,7 @@ impl CodeScreen {
         if self.review.armed && !self.running {
             self.review.armed = false;
             self.review.last_end = Some(Instant::now());
+            self.note_review_task();
             self.queue_job(Job::Finish);
         }
         self.pump_review();
@@ -1382,6 +1676,24 @@ impl CodeScreen {
                 self.sessions = sessions.clone();
                 return;
             }
+            Ev::JcodeBuild { project_switch } => {
+                self.jcode_switch = Some(*project_switch);
+                return;
+            }
+            // kept for every session: they can come before the session is the open one
+            Ev::McpReady { session_id, tool_count, failed_servers } => {
+                self.mcp.ready.insert(session_id.clone(), (*tool_count, failed_servers.clone()));
+                self.send_cmd(Cmd::ListTools { session_id: session_id.clone() });
+                if self.session.as_deref() == Some(session_id.as_str()) && !failed_servers.is_empty() {
+                    self.note(ic::PLUG, mcp_failed_note(failed_servers), theme::WARN);
+                }
+                return;
+            }
+            Ev::Tools { session_id, tools } => {
+                let mcp: Vec<agent::ToolInfo> = tools.iter().filter(|t| t.name.starts_with("mcp__")).cloned().collect();
+                self.mcp.tools.insert(session_id.clone(), mcp);
+                return;
+            }
             Ev::Attached { session } => {
                 match self.sessions.iter_mut().find(|s| s.session_id == session.session_id) {
                     Some(s) => *s = session.clone(),
@@ -1427,6 +1739,15 @@ impl CodeScreen {
                 if self.session.as_deref() == Some(session_id.as_str()) {
                     self.title = Some(display_title.clone());
                 }
+                return;
+            }
+            Ev::Error { code, message } if code == "mcp_blocked" => {
+                let message = message.clone();
+                self.leave_session();
+                self.queued_send = None;
+                self.running = false;
+                self.refresh_mcp();
+                self.note(ic::PLUG, message, theme::WARN);
                 return;
             }
             Ev::Error { message, .. } => {
@@ -1750,7 +2071,7 @@ impl CodeScreen {
                     self.turn_steps = 0;
                     // reviewed with the last turn's snapshot when it just ended, else a new one
                     if self.mode() == ApprovalMode::Review {
-                        self.review.armed = true;
+                        self.arm_review();
                         if !self.review.last_end.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
                             self.queue_job(Job::Prepare(Then::Nothing));
                         }
@@ -1766,7 +2087,7 @@ impl CodeScreen {
             }
             Ev::ConnectionPhase { phase, .. } => self.phase = phase,
             // handled above
-            Ev::HelloOk { .. } | Ev::EngineDown { .. } | Ev::Error { .. } | Ev::Sessions { .. } | Ev::Attached { .. } | Ev::SessionRenamed { .. } => {}
+            Ev::HelloOk { .. } | Ev::EngineDown { .. } | Ev::Error { .. } | Ev::Sessions { .. } | Ev::Attached { .. } | Ev::SessionRenamed { .. } | Ev::JcodeBuild { .. } | Ev::McpReady { .. } | Ev::Tools { .. } => {}
         }
     }
 
@@ -1941,6 +2262,12 @@ impl CodeScreen {
                     // the review list is up (and no store job runs), or empty
                     "review" => !self.review.rows.is_empty() && self.review_idle() && !self.running,
                     "noreview" => self.review.rows.is_empty() && self.review_idle(),
+                    // the project's MCP card is up; the session's MCP tools are known
+                    "mcpcard" => self.mcp_ask.is_some(),
+                    "mcp" => self.session.as_ref().is_some_and(|s| self.mcp.tools.contains_key(s)),
+                    "checked" | "catalog" => self.mcp_page.as_mut().is_none_or(|p| p.test_step("UNTIL", arg)),
+                    "termbusy" => self.term.busy(),
+                    "termidle" => !self.term.busy(),
                     a => match a.strip_prefix("tools=").and_then(|n| n.parse::<usize>().ok()) {
                         Some(n) => self.items.iter().filter(|it| matches!(it, Item::Step(s) if s.finished())).count() >= n,
                         None => true,
@@ -2038,10 +2365,42 @@ impl CodeScreen {
             "UNDO" => self.undo_rewind(),
             "STOP" => self.cancel(),
             "MODE" => self.set_approval_mode(ApprovalMode::from_key(arg)),
+            // the MCP page and the project's MCP card
+            "MCP" => self.open_mcp(),
+            "MCPCLOSE" => {
+                self.mcp_page = None;
+                self.refresh_mcp();
+            }
+            "MCPALLOW" | "MCPDENY" => self.answer_mcp(cmd == "MCPALLOW"),
+            c if c.starts_with("MCP") => {
+                if self.mcp_page.is_none() {
+                    self.open_mcp();
+                }
+                return self.mcp_page.as_mut().is_none_or(|p| p.test_step(c, arg));
+            }
             "MODEMENU" => self.show_mode_menu = true,
-            // review rows by file (ACCEPT:src/a.py), or all of them
+            "MENU" => self.show_menu = true,
+            // the terminal: TERM shows or hides it, TERMTYPE types (\n is Enter), TERMRUN runs the
+            // saved Run command, TERMASKRUN opens the Run command field
+            "TERM" => self.toggle_terminal(),
+            "TERMTYPE" => self.term.send_text(&arg.replace("\\n", "\n")),
+            "TERMRUN" => return self.term.run(),
+            "TERMASKRUN" => self.term.ask_run_command(),
+            "REJECTASK" => self.review.confirm_reject = Some(arg.to_string()),
+            // review rows by file (ACCEPT:src/a.py), or all of them as the buttons do (Reject all
+            // leaves files that may hold the user's changes from the terminal)
             "ACCEPT" | "REJECT" | "ACCEPTALL" | "REJECTALL" => {
-                let files: Vec<String> = self.review.rows.iter().map(|r| r.change.path.clone()).filter(|p| cmd.ends_with("ALL") || p == arg).collect();
+                let files: Vec<String> = self
+                    .review
+                    .rows
+                    .iter()
+                    .filter(|r| match cmd {
+                        "ACCEPTALL" => true,
+                        "REJECTALL" => r.change.can_reject && !r.yours,
+                        _ => r.change.path == arg,
+                    })
+                    .map(|r| r.change.path.clone())
+                    .collect();
                 if files.is_empty() {
                     return self.review_idle();
                 }
@@ -2065,7 +2424,7 @@ impl CodeScreen {
 
     /// Y / A / N answer an approval; Esc stops. Only while nothing has keyboard focus.
     pub fn keys(&mut self, ctx: &egui::Context) {
-        if self.waiting().is_none() || ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+        if self.waiting().is_none() || ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.terminal_has_focus() {
             return;
         }
         let pressed = ctx.input(|i| {
@@ -2095,6 +2454,43 @@ fn resolve(project: Option<&str>, file: &str) -> PathBuf {
         Some(dir) if p.is_relative() => Path::new(dir).join(p),
         _ => p.to_path_buf(),
     }
+}
+
+/// The files an edit, write or patch call names, relative to the project (as the review list
+/// shows them). Files outside the project are left out.
+fn files_named(s: &Step, project: &str) -> Vec<String> {
+    let named: Vec<&str> = match s.kind() {
+        Kind::Edit | Kind::Write => s.input["file_path"].as_str().or_else(|| s.input["path"].as_str()).into_iter().collect(),
+        Kind::Patch => s.input["patch_text"]
+            .as_str()
+            .or_else(|| s.input["patch"].as_str())
+            .unwrap_or("")
+            .lines()
+            .filter_map(|l| ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: ", "+++ b/", "--- a/"].iter().find_map(|p| l.strip_prefix(p)))
+            .map(str::trim)
+            .collect(),
+        _ => vec![],
+    };
+    named.into_iter().filter_map(|f| project_relative(project, f)).collect()
+}
+
+/// `file` (absolute, or relative to the project) relative to the project, `/`-separated; `None`
+/// when it is outside.
+fn project_relative(project: &str, file: &str) -> Option<String> {
+    let full = resolve(Some(project), file);
+    let rel = full.strip_prefix(project).ok()?;
+    let mut parts: Vec<&str> = vec![];
+    for c in rel.components() {
+        match c {
+            std::path::Component::Normal(x) => parts.push(x.to_str()?),
+            std::path::Component::ParentDir => {
+                parts.pop()?;
+            }
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 fn read_small(path: &Path) -> Option<String> {
@@ -2477,6 +2873,21 @@ fn step_label(s: &Step, project: Option<&str>) -> (&'static str, String, String)
             let verb = if s.name == "websearch" { pick("Searching the web for", "Search the web for", "Searched the web for", "Web search failed:", "Didn't search") } else { pick("Fetching", "Fetch", "Fetched", "Couldn't fetch", "Didn't fetch") };
             (ic::WEB, verb, target)
         }
+        Kind::Mcp => {
+            let action = if s.name == "mcp" { s.input["action"].as_str().unwrap_or_default() } else { s.name.trim_start_matches("mcp_") };
+            let called = crate::mcp::split_tool(&s.name).or_else(|| {
+                let (server, tool) = (s.input["server"].as_str()?, s.input["tool"].as_str()?);
+                (action == "call").then(|| (mcp::call_tool(server, tool).to_string(), server.to_string()))
+            });
+            match called {
+                Some((tool, server)) => (ic::PLUG, pick("Using", "Use", "Used", "Failed:", "Didn't use"), format!("{tool}  ·  {server}")),
+                None if action == "search" || action == "list" => {
+                    let q = str_arg(&["query"]);
+                    (ic::PLUG, pick("Looking up MCP tools", "Look up MCP tools", "Looked up MCP tools", "MCP lookup failed", "Didn't look up MCP tools"), q)
+                }
+                None => (ic::PLUG, format!("MCP {action}"), str_arg(&["server"])),
+            }
+        }
         Kind::Other => {
             let target = s.input.as_object().and_then(|m| m.values().find_map(|v| v.as_str().map(|x| first_line(x, 80)))).unwrap_or_default();
             (ic::TOOL, s.name.clone(), target)
@@ -2791,7 +3202,11 @@ impl CodeScreen {
                 let has_turns = self.items.iter().any(|it| matches!(it, Item::User { .. }));
                 let idle = !self.running && !self.compacting;
                 let sessions = self.project_sessions();
-                egui::Popup::menu(&more).show(|ui| {
+                let mut menu = egui::Popup::menu(&more);
+                if std::mem::take(&mut self.show_menu) {
+                    menu = menu.open_memory(egui::SetOpenCommand::Bool(true));
+                }
+                menu.show(|ui| {
                     ui.set_min_width(220.0);
                     if ui.add_enabled(self.project.is_some(), egui::Button::new(format!("{}  New session  (Ctrl+N)", icon::PLUS))).clicked() {
                         self.acts.push(A::NewSession);
@@ -2828,6 +3243,46 @@ impl CodeScreen {
                         self.acts.push(A::UndoRewind);
                     }
                     ui.separator();
+                    if ui.button(format!("{}  MCP servers…", ic::PLUG)).clicked() {
+                        self.acts.push(A::OpenMcp);
+                    }
+                    // Memory, with its switch (the Chat setting), as wide as the menu's other items
+                    let w = ui.min_rect().width().max(220.0);
+                    let (row, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(row, CornerRadius::same(4), ui.visuals().widgets.hovered.weak_bg_fill);
+                    }
+                    let fg = if resp.hovered() { theme::STRONG } else { ui.visuals().widgets.inactive.fg_stroke.color };
+                    ui.painter().text(egui::pos2(row.left() + 4.0, row.center().y), Align2::LEFT_CENTER, format!("{}  Memory", crate::memory_ui::BRAIN), FontId::proportional(ui_sz), fg);
+                    let track = egui::Rect::from_center_size(egui::pos2(row.right() - 18.0, row.center().y), vec2(28.0, 16.0));
+                    let t = ui.ctx().animate_bool_with_time(resp.id, env.memory, 0.12);
+                    ui.painter().rect_filled(track, CornerRadius::same(8), theme::mix(theme::RAISED, theme::mix(theme::SURFACE, theme::accent(), 0.62), t));
+                    ui.painter().circle_filled(egui::pos2(egui::lerp(track.left() + 8.0..=track.right() - 8.0, t), track.center().y), 5.5, theme::mix(theme::MUTED, theme::STRONG, t));
+                    let resp = resp.on_hover_text(if env.memory {
+                        "Memory is on: new sessions get your memory note in their prompt. Click to turn it off (Chat too)."
+                    } else {
+                        "Memory is off. Click to turn it on (Chat too)."
+                    });
+                    if resp.clicked() {
+                        self.acts.push(A::ToggleMemory);
+                    }
+                    if ui.button(format!("{}  Edit memory…", icon::NOTE)).clicked() {
+                        self.acts.push(A::EditMemory);
+                        ui.close();
+                    }
+                    ui.separator();
+                    let term = if self.term_open { "Hide terminal  (Ctrl+`)" } else { "Terminal  (Ctrl+`)" };
+                    if ui.button(format!("{}  {term}", icon::TERMINAL)).clicked() {
+                        self.acts.push(A::ToggleTerminal);
+                    }
+                    if ui
+                        .add_enabled(self.project.is_some(), egui::Button::new(format!("{}  Open in system terminal", ic::OPEN_OUT)))
+                        .on_hover_text("Open the project folder in your own terminal app")
+                        .clicked()
+                    {
+                        self.acts.push(A::SystemTerminal);
+                    }
+                    ui.separator();
                     if ui.button(format!("{}  Open folder…", ic::FOLDER_PLUS)).clicked() {
                         self.acts.push(A::OpenFolder);
                     }
@@ -2835,6 +3290,8 @@ impl CodeScreen {
                         self.acts.push(A::CloseProject);
                     }
                 });
+                self.term_button(ui, env);
+                self.mcp_button(ui, env);
                 if has_session && !self.rules.is_empty() && self.mode() == ApprovalMode::Ask {
                     self.rules_button(ui, env);
                 }
@@ -2871,6 +3328,67 @@ impl CodeScreen {
         self.apply(env);
     }
 
+    /// The terminal button in the top bar, with a dot while a command runs in the terminal.
+    fn term_button(&mut self, ui: &mut Ui, env: &Env) {
+        let (_, _, small) = env.sizes;
+        ui.add_space(4.0);
+        let btn = theme::flat_btn(ui, icon::TERMINAL, small + 2.0, 28.0, true, self.term_open);
+        let busy = self.term.busy();
+        if busy {
+            ui.painter().circle_filled(btn.rect.right_top() + vec2(-6.0, 6.0), 3.5, theme::OK);
+        }
+        let tip = match (self.term_open, busy) {
+            (true, true) => "Hide the terminal (Ctrl+`). A command is running in it.",
+            (false, true) => "Show the terminal (Ctrl+`). A command is running in it.",
+            (true, false) => "Hide the terminal (Ctrl+`)",
+            (false, false) => "Terminal: your shell in the project folder (Ctrl+`)",
+        };
+        if btn.on_hover_text(tip).clicked() {
+            self.acts.push(A::ToggleTerminal);
+        }
+    }
+
+    /// The plug in the top bar: how many MCP servers are on, with a dot when something needs a look.
+    fn mcp_button(&mut self, ui: &mut Ui, env: &Env) {
+        let (_, _, small) = env.sizes;
+        let (mine, theirs) = self.mcp_on;
+        let total = mine + theirs;
+        let sid = self.session.clone().unwrap_or_default();
+        let ready = self.mcp.ready.get(&sid);
+        let failed: Vec<String> = ready.map(|r| r.1.clone()).unwrap_or_default();
+        let tools = self.mcp.tools.get(&sid).map(Vec::len).unwrap_or(0);
+        let label = if total > 0 { format!("{}  {total}", ic::PLUG) } else { ic::PLUG.to_string() };
+        ui.add_space(4.0);
+        let btn = theme::flat_btn(ui, &label, small + 1.0, 28.0, true, self.mcp_page.is_some());
+        let warn = self.mcp_ask.is_some() || !failed.is_empty() || self.mcp_broken;
+        if warn {
+            ui.painter().circle_filled(btn.rect.right_top() + vec2(-6.0, 6.0), 3.5, theme::WARN);
+        }
+        let mut tip = match total {
+            0 => "MCP servers: none on".to_string(),
+            1 => "MCP servers: 1 on".to_string(),
+            n => format!("MCP servers: {n} on"),
+        };
+        if theirs > 0 {
+            tip.push_str(&format!(" ({theirs} from this project)"));
+        }
+        if self.session.is_some() && ready.is_some() {
+            tip.push_str(&format!("\nThis session: {tools} MCP tools"));
+        }
+        if !failed.is_empty() {
+            tip.push_str(&format!("\nDidn't start: {}", failed.join(", ")));
+        }
+        if self.mcp_ask.is_some() {
+            tip.push_str("\nThis project's own servers wait for your answer");
+        }
+        if self.mcp_broken {
+            tip.push_str("\n~/local-llm/mcp.json can't be read");
+        }
+        if btn.on_hover_text(tip).clicked() {
+            self.acts.push(if self.mcp_page.is_some() { A::CloseMcp } else { A::OpenMcp });
+        }
+    }
+
     /// The shield in the top bar: what this session may do without asking, each with a way to take
     /// it back.
     fn rules_button(&mut self, ui: &mut Ui, env: &Env) {
@@ -2905,6 +3423,10 @@ impl CodeScreen {
                 let (ic_, text, font) = match &rule {
                     AlwaysRule::Edits => (icon::EDIT, "All file edits".to_string(), FontId::proportional(ui_sz)),
                     AlwaysRule::Command { command } => (icon::TERMINAL, first_line(command, 200), FontId::monospace(small)),
+                    AlwaysRule::McpTool { tool } => {
+                        let text = crate::mcp::split_tool(tool).map(|(t, server)| format!("{t}  ·  {server} (MCP)")).unwrap_or_else(|| tool.clone());
+                        (ic::PLUG, text, FontId::proportional(ui_sz))
+                    }
                 };
                 let p = ui.painter();
                 p.text(egui::pos2(row.left() + 13.0, row.center().y), Align2::CENTER_CENTER, ic_, FontId::proportional(15.0), theme::MUTED);
@@ -3291,6 +3813,10 @@ impl CodeScreen {
                     self.review_panel(ui, env);
                     ui.add_space(8.0);
                 }
+                if self.mcp_ask.is_some() && !running {
+                    self.mcp_card(ui, env);
+                    ui.add_space(8.0);
+                }
                 let id = Id::unique("code-composer");
                 let has_focus = ui.ctx().memory(|m| m.has_focus(id));
                 Frame::new()
@@ -3314,6 +3840,8 @@ impl CodeScreen {
                             "Start the model to give the agent a task"
                         } else if running {
                             "Steer the agent: it reads this at its next step"
+                        } else if self.mcp_ask.is_some() {
+                            "Answer about this project's MCP servers first"
                         } else {
                             "Describe a task for the agent"
                         };
@@ -3332,7 +3860,9 @@ impl CodeScreen {
                                 r.surrender_focus();
                                 self.blur_input = false;
                             } else if self.focus_input && ready {
-                                r.request_focus();
+                                if !self.terminal_has_focus() {
+                                    r.request_focus();
+                                }
                                 self.focus_input = false;
                             }
                             if r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift) {
@@ -3454,6 +3984,78 @@ impl CodeScreen {
 
     /// Review mode's list of changed files, above the composer: each with its diff, Accept and
     /// Reject.
+    /// The card that asks about the open project's own MCP servers, above the composer. Nothing is
+    /// sent until it is answered.
+    fn mcp_card(&mut self, ui: &mut Ui, env: &Env) {
+        let (body, ui_sz, small) = env.sizes;
+        let Some(ask) = &self.mcp_ask else { return };
+        let n = ask.servers.len();
+        let (it, they) = if n == 1 { ("it", "it") } else { ("them", "they") };
+        let title = if ask.changed {
+            "This project's MCP servers changed".to_string()
+        } else if n == 1 {
+            "This project has its own MCP server".to_string()
+        } else {
+            format!("This project has {n} MCP servers of its own")
+        };
+        let mut files: Vec<&str> = ask.servers.iter().map(|p| p.file.as_str()).collect();
+        files.dedup();
+        let text = format!(
+            "{} {} {}. A server runs on this computer with your permissions each time a session starts, so allow {it} only if you trust this project. Your answer is remembered, and LLM Panel asks again if {they} change.",
+            files.join(" and "),
+            if files.len() == 1 { "names" } else { "name" },
+            if n == 1 { "one" } else { "them" },
+        );
+        let acts = &mut self.acts;
+        Frame::new()
+            .fill(theme::SURFACE)
+            .stroke(Stroke::new(1.0, theme::mix(theme::BORDER_STRONG, theme::WARN, 0.45)))
+            .corner_radius(CornerRadius::same(theme::R_BOX))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.add(Label::new(RichText::new(ic::PLUG).size(body + 2.0).color(theme::WARN)).selectable(false));
+                    ui.add(Label::new(RichText::new(title).font(theme::semibold(ui_sz + 1.0)).color(theme::STRONG)).selectable(false));
+                });
+                ui.add(Label::new(RichText::new(text).size(small + 0.5).color(theme::MUTED)).wrap().selectable(false));
+                ui.add_space(2.0);
+                for ps in &ask.servers {
+                    Frame::new().fill(theme::CODE).corner_radius(CornerRadius::same(theme::R)).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.add(Label::new(RichText::new(&ps.server.name).font(theme::semibold(ui_sz)).color(theme::TEXT)).selectable(false));
+                            let remote = ps.server.kind().remote();
+                            theme::pill(ui, if remote { "Remote" } else { "Local" }, if remote { theme::LILAC } else { theme::MUTED }, small - 1.0);
+                            let target = ps.server.target();
+                            let g = theme::elided(ui, &target, FontId::monospace(small - 0.5), theme::MUTED, ui.available_width());
+                            let (r, resp) = ui.allocate_exact_size(g.size(), Sense::hover());
+                            ui.painter().galley(r.min, g, theme::MUTED);
+                            resp.on_hover_text(RichText::new(target).font(FontId::monospace(small - 0.5)));
+                        });
+                    });
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if theme::tinted_btn(ui, &format!("Allow {it}"), theme::accent(), ui_sz, vec2(96.0, 30.0), true).clicked() {
+                        acts.push(A::McpAnswer(true));
+                    }
+                    if theme::flat_btn(ui, "Don't allow", ui_sz, 30.0, true, false).on_hover_text(format!("{} won't start; you can allow {it} later on the MCP page", if n == 1 { "It" } else { "They" })).clicked() {
+                        acts.push(A::McpAnswer(false));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::flat_btn(ui, &format!("{}  MCP page", ic::PLUG), small + 0.5, 28.0, true, false).on_hover_text("See them with your other servers").clicked() {
+                            acts.push(A::OpenMcp);
+                        }
+                    });
+                });
+            });
+    }
+
     fn review_panel(&mut self, ui: &mut Ui, env: &Env) {
         let (_, ui_sz, small) = env.sizes;
         let busy = !self.review_idle();
@@ -3463,6 +4065,8 @@ impl CodeScreen {
         let max_h = (ui.ctx().content_rect().height() * 0.4).max(160.0);
         let project = self.project.clone().unwrap_or_default();
         let rows = &self.review.rows;
+        let confirm = self.review.confirm_reject.clone();
+        let yours = rows.iter().filter(|r| r.yours).count();
         let acts = &mut self.acts;
         Frame::new()
             .fill(theme::SURFACE)
@@ -3492,23 +4096,46 @@ impl CodeScreen {
                         if review_btn(ui, icon::CHECK, "Accept all", Some(tint), !busy, small).on_hover_text("Keep every change as it is").clicked() {
                             acts.push(A::Accept(all.clone()));
                         }
-                        let can_reject = rows.iter().any(|r| r.change.can_reject);
-                        if review_btn(ui, ic::UNDO, "Reject all", None, !busy && can_reject, small).on_hover_text("Put every file back as it was before the agent changed it").clicked() {
-                            acts.push(A::Reject(rows.iter().filter(|r| r.change.can_reject).map(|r| r.change.path.clone()).collect()));
+                        // (files that may hold the user's own changes from the terminal are rejected one by one)
+                        let rejectable: Vec<String> = rows.iter().filter(|r| r.change.can_reject && !r.yours).map(|r| r.change.path.clone()).collect();
+                        let tip = match yours {
+                            0 => "Put every file back as it was before the agent changed it".to_string(),
+                            n => format!("Put back the files the agent changed. The {n} changed while you used the terminal stay: reject {} one by one.", if n == 1 { "it" } else { "them" }),
+                        };
+                        let rj = review_btn(ui, ic::UNDO, "Reject all", None, !busy && !rejectable.is_empty(), small);
+                        let rj = if rejectable.is_empty() { rj.on_disabled_hover_text(tip) } else { rj.on_hover_text(tip) };
+                        if rj.clicked() {
+                            acts.push(A::Reject(rejectable));
                         }
                     });
                 });
                 if collapsed {
                     return;
                 }
+                if yours > 0 {
+                    let text = format!(
+                        "{}  {} changed while you used the terminal, so {} may hold your own changes. Reject all leaves {}, and rejecting one asks first.",
+                        icon::TERMINAL,
+                        if yours == 1 { "1 file".to_string() } else { format!("{yours} files") },
+                        if yours == 1 { "it" } else { "they" },
+                        if yours == 1 { "it" } else { "them" }
+                    );
+                    ui.add_space(2.0);
+                    ui.add(Label::new(RichText::new(text).size(small).color(theme::WARN)).wrap().selectable(false));
+                    ui.add_space(4.0);
+                }
                 ui.add_space(4.0);
                 // (the panel grows only as far as asked: say how tall the list wants to be)
                 let line_h = (small * 1.5).round();
-                let want: f32 = rows.iter().map(|r| 34.0 + if r.open { r.diff.as_ref().map_or(24.0, |d| d.lines.len().min(if r.all { usize::MAX } else { 20 }) as f32 * line_h + 44.0) } else { 0.0 }).sum();
+                let asking = |r: &Row| confirm.as_deref() == Some(r.change.path.as_str());
+                let want: f32 = rows
+                    .iter()
+                    .map(|r| 34.0 + if asking(r) { 6.0 * small + 30.0 } else { 0.0 } + if r.open { r.diff.as_ref().map_or(24.0, |d| d.lines.len().min(if r.all { usize::MAX } else { 20 }) as f32 * line_h + 44.0) } else { 0.0 })
+                    .sum();
                 egui::ScrollArea::vertical().max_height(max_h).min_scrolled_height(want.min(max_h)).id_salt("code-review-rows").auto_shrink([false, true]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     for (i, row) in rows.iter().enumerate() {
-                        review_row(ui, i, row, busy, (ui_sz, small), acts);
+                        review_row(ui, i, row, busy, confirm.as_deref() == Some(row.change.path.as_str()), (ui_sz, small), acts);
                     }
                 });
             });
@@ -3537,7 +4164,7 @@ fn review_btn(ui: &mut Ui, glyph: &str, label: &str, tint: Option<Color32>, enab
 
 /// One changed file: what happened to it, its size of change, Accept and Reject, and its diff
 /// when opened.
-fn review_row(ui: &mut Ui, i: usize, row: &Row, busy: bool, sizes: (f32, f32), acts: &mut Vec<A>) {
+fn review_row(ui: &mut Ui, i: usize, row: &Row, busy: bool, confirm: bool, sizes: (f32, f32), acts: &mut Vec<A>) {
     let (ui_sz, small) = sizes;
     let c = &row.change;
     let (glyph, col, tag) = match c.kind {
@@ -3562,13 +4189,14 @@ fn review_row(ui: &mut Ui, i: usize, row: &Row, busy: bool, sizes: (f32, f32), a
     }
     let reject_tip = match c.kind {
         _ if !c.can_reject => "This file was too big to keep a copy of, so it can't be put back",
+        _ if row.yours => "Put this file back as it was before the task. It changed while you used the terminal: you'll be asked first.",
         review::ChangeKind::Added => "Remove this file the agent made",
         _ => "Put this file back as it was before the agent changed it",
     };
-    let rj = btn(ui, ic::UNDO, "Reject", None, !busy && c.can_reject);
+    let rj = btn(ui, ic::UNDO, "Reject", None, !busy && c.can_reject && !confirm);
     let rj = if c.can_reject { rj.on_hover_text(reject_tip) } else { rj.on_disabled_hover_text(reject_tip) };
     if rj.clicked() {
-        acts.push(A::Reject(vec![c.path.clone()]));
+        acts.push(if row.yours { A::RejectAsk(c.path.clone()) } else { A::Reject(vec![c.path.clone()]) });
     }
     // the rest of the row opens the diff
     let left = egui::Rect::from_min_max(rect.min, egui::pos2(x - 4.0, rect.max.y));
@@ -3603,6 +4231,9 @@ fn review_row(ui: &mut Ui, i: usize, row: &Row, busy: bool, sizes: (f32, f32), a
     if !tag.is_empty() {
         put(tag.into(), FontId::proportional(small), theme::mix(theme::FAINT, col, 0.45), 10.0);
     }
+    if row.yours {
+        put(format!("{}  terminal", icon::TERMINAL), FontId::proportional(small), theme::mix(theme::FAINT, theme::WARN, 0.7), 10.0);
+    }
     // the path: its folder quiet, its name bright
     let x0 = rect.left() + 26.0;
     let room = (xr - x0).max(20.0);
@@ -3618,6 +4249,36 @@ fn review_row(ui: &mut Ui, i: usize, row: &Row, busy: bool, sizes: (f32, f32), a
     p.galley(egui::pos2(x0 + dw, y - ng.size().y / 2.0), ng, theme::TEXT);
     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         acts.push(A::ReviewToggle(i));
+    }
+    if confirm {
+        let what = match c.kind {
+            review::ChangeKind::Added => "removes it",
+            _ => "puts back the version from before the task",
+        };
+        Frame::new()
+            .fill(theme::mix(theme::SURFACE, theme::WARN, 0.07))
+            .stroke(Stroke::new(1.0, theme::mix(theme::BORDER, theme::WARN, 0.45)))
+            .corner_radius(CornerRadius::same(theme::R))
+            .inner_margin(Margin { left: 12, right: 8, top: 8, bottom: 8 })
+            .outer_margin(Margin { left: 26, right: 4, top: 0, bottom: 6 })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.add(
+                    Label::new(RichText::new(format!("{}  This file changed while you used the terminal, so it may hold your own changes. Rejecting it {what}, which undoes those too.", icon::WARNING)).size(small).color(theme::WARN))
+                        .wrap()
+                        .selectable(false),
+                );
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if review_btn(ui, ic::UNDO, "Reject anyway", None, !busy, small).clicked() {
+                        acts.push(A::Reject(vec![c.path.clone()]));
+                    }
+                    if review_btn(ui, icon::CLOSE, "Cancel", None, true, small).clicked() {
+                        acts.push(A::RejectCancel);
+                    }
+                });
+            });
     }
     if !row.open {
         return;
@@ -3749,7 +4410,7 @@ fn has_details(s: &Step) -> bool {
         Kind::Run => !s.input.is_null(),
         Kind::Todo => s.todos.as_ref().is_some_and(|t| !t.is_empty()) || !s.output.trim().is_empty() || error_shown,
         Kind::Read | Kind::Search | Kind::Web => !s.output.trim().is_empty() || error_shown,
-        Kind::Other => !s.input.is_null() || !s.output.trim().is_empty() || error_shown,
+        Kind::Mcp | Kind::Other => !s.input.is_null() || !s.output.trim().is_empty() || error_shown,
     }
 }
 
@@ -3904,7 +4565,7 @@ fn step(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: (f32, f32
                     acts.push(A::ShowAll(i));
                 }
             }
-            Kind::Other => {
+            Kind::Mcp | Kind::Other => {
                 let input = serde_json::to_string_pretty(&s.input).unwrap_or_default();
                 let text = if s.output.trim().is_empty() { input } else { format!("{input}\n\n{}", s.output.trim_end()) };
                 if mono_block(ui, id, &text, 12, s.all, false, mono, s.dropped) {
@@ -3967,6 +4628,13 @@ fn approval_card(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: 
         Kind::Write if s.diff.as_ref().is_some_and(|d| d.created) => "Allow creating this file?".to_string(),
         Kind::Write => "Allow overwriting this file?".to_string(),
         Kind::Run => "Allow this command?".to_string(),
+        Kind::Mcp => match crate::mcp::split_tool(&s.name).or_else(|| {
+            let server = s.input["server"].as_str()?;
+            Some((crate::mcp::call_tool(server, s.input["tool"].as_str()?).to_string(), server.to_string()))
+        }) {
+            Some((tool, server)) => format!("Allow {tool} from the {server} MCP server?"),
+            None => "Allow this MCP call?".to_string(),
+        },
         _ => format!("Allow {}?", s.name),
     };
     // only edits (all of them) and one exact command can be allowed for good, and not when the
@@ -3974,6 +4642,7 @@ fn approval_card(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: 
     let always_tip = AlwaysRule::for_call(&s.name, &s.input).filter(|_| s.reason.is_none()).map(|r| match r {
         AlwaysRule::Edits => "Don't ask again for edits in this session",
         AlwaysRule::Command { .. } => "Don't ask again for this exact command in this session",
+        AlwaysRule::McpTool { .. } => "Don't ask again for this MCP tool in this session",
     });
     Frame::new()
         .fill(theme::SURFACE)
@@ -4101,7 +4770,79 @@ mod tests {
     }
 
     fn screen() -> CodeScreen {
-        CodeScreen::new(egui::Context::default(), vec![], &BTreeMap::new())
+        CodeScreen::new(egui::Context::default(), vec![], &BTreeMap::new(), &BTreeMap::new())
+    }
+
+    fn step(name: &str, input: Value, state: StepState) -> Item {
+        let mut s = Step::new(format!("c-{name}"), name.into());
+        s.input = input;
+        s.state = state;
+        Item::Step(Box::new(s))
+    }
+
+    fn changed(path: &str) -> review::Change {
+        review::Change { path: path.into(), kind: review::ChangeKind::Modified, before: review::Content::Text("a\n".into()), after: review::Content::Text("b\n".into()), can_reject: true }
+    }
+
+    #[test]
+    fn files_the_agents_edits_name_are_found_relative_to_the_project() {
+        let p = "/home/u/proj";
+        let rel = |f| project_relative(p, f);
+        assert_eq!(rel("src/a.rs").as_deref(), Some("src/a.rs"));
+        assert_eq!(rel("./src/../src/a.rs").as_deref(), Some("src/a.rs"));
+        assert_eq!(rel("/home/u/proj/b.txt").as_deref(), Some("b.txt"));
+        assert_eq!(rel("/home/u/other/b.txt"), None);
+        assert_eq!(rel("../other/b.txt"), None);
+        assert_eq!(rel("/home/u/proj"), None);
+        let patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-x\n+y\n*** Add File: /home/u/proj/new.txt\n+hi\n*** Delete File: old.txt\n*** Update File: src/c.rs\n*** Move to: src/d.rs\n*** End Patch";
+        let named = |item: Item| match item {
+            Item::Step(s) => files_named(&s, p),
+            _ => unreachable!(),
+        };
+        assert_eq!(named(step("apply_patch", json!({"patch_text": patch}), StepState::Done)), ["src/a.rs", "new.txt", "old.txt", "src/c.rs", "src/d.rs"]);
+        assert!(named(step("write", json!({"file_path": "/etc/passwd", "content": ""}), StepState::Done)).is_empty());
+        assert!(named(step("bash", json!({"command": "touch x"}), StepState::Done)).is_empty());
+    }
+
+    #[test]
+    fn review_marks_files_changed_while_the_terminal_was_used() {
+        let mut c = screen();
+        c.review.project = Some("/home/u/proj".into());
+        let finish = |c: &mut CodeScreen| {
+            let rows = vec![Row::new(changed("src/a.rs")), Row::new(changed("notes.txt")), Row::new(changed("denied.rs"))];
+            c.job_done(Job::Finish, JobDone { result: Ok(()), done: vec![], rows });
+        };
+        let yours = |c: &CodeScreen| c.review.rows.iter().filter(|r| r.yours).map(|r| r.change.path.clone()).collect::<Vec<_>>();
+        let task = |c: &mut CodeScreen, during: &dyn Fn(&mut CodeScreen)| {
+            c.arm_review();
+            during(c);
+            c.review.armed = false;
+            c.note_review_task();
+            finish(c);
+        };
+
+        // a task without the terminal: nothing is marked
+        task(&mut c, &|c| c.items.push(step("edit", json!({"file_path": "src/a.rs", "old_string": "a", "new_string": "b"}), StepState::Done)));
+        assert!(yours(&c).is_empty());
+
+        // Enter in the terminal during the next one: the files the agent's edits didn't name are
+        // marked (a denied edit isn't the agent's change)
+        task(&mut c, &|c| {
+            c.items.push(step("edit", json!({"file_path": "/home/u/proj/denied.rs", "old_string": "a", "new_string": "b"}), StepState::Denied));
+            c.term.send_text("echo mine > notes.txt\n");
+        });
+        assert_eq!(yours(&c), ["notes.txt", "denied.rs"]);
+        // rejecting one of them asks first
+        c.acts.push(A::RejectAsk("notes.txt".into()));
+        c.apply(&test_env());
+        assert_eq!(c.review.confirm_reject.as_deref(), Some("notes.txt"));
+        assert!(c.review.jobs.is_empty(), "nothing is rejected before the yes");
+
+        // typing without Enter isn't use; a list emptied by accepting or rejecting starts afresh
+        c.job_done(Job::List, JobDone { result: Ok(()), done: vec![], rows: vec![] });
+        assert_eq!(c.review.confirm_reject, None);
+        task(&mut c, &|c| c.term.send_text("ls"));
+        assert!(yours(&c).is_empty());
     }
 
     #[test]
@@ -4277,6 +5018,7 @@ mod tests {
             port: 8080,
             remote: false,
             think: false,
+            memory: false,
         };
         c.sync_env(&env);
         c.project = Some("/tmp".into());
@@ -4517,7 +5259,7 @@ mod tests {
         // another project has its own (Ask), and the first keeps Turbo
         c.open_project(b.clone());
         assert_eq!(c.mode(), ApprovalMode::Ask);
-        let c2 = CodeScreen::new(egui::Context::default(), vec![a.clone(), b.clone()], &BTreeMap::from([(a.clone(), "turbo".into()), (b.clone(), "yolo".into())]));
+        let c2 = CodeScreen::new(egui::Context::default(), vec![a.clone(), b.clone()], &BTreeMap::from([(a.clone(), "turbo".into()), (b.clone(), "yolo".into())]), &BTreeMap::new());
         assert_eq!(c2.modes.get(&a), Some(&ApprovalMode::Turbo));
         assert_eq!(c2.modes.get(&b), None, "unknown modes are Ask");
         // Always-allow rules are Ask mode's: the shield shows only there (checked by its condition)
@@ -4720,6 +5462,7 @@ mod tests {
             port: 8080,
             remote: false,
             think: true,
+            memory: false,
         }
     }
 

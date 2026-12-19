@@ -25,11 +25,25 @@ the machine it was written on (28 cores, 12 jobs). The script:
 4. runs jcode's MCP config and todo-review tests, the patches' own tests included;
 5. checks the binary: the right version, and `jcode mcp list` with and without the switch;
 6. leaves the result in `~/local-llm/jcode/build/out/`: `jcode-linux-x86_64` (jcode's launcher
-   script), `jcode-linux-x86_64.bin` and `BUILD-INFO`.
+   script), `jcode-linux-x86_64.bin`, jcode's `LICENSE` and `BUILD-INFO` (what was built, and
+   last the two files' SHA-256 sums the way `sha256sum` writes them).
 
-It never touches `~/local-llm/jcode/dist/`, the jcode LLM Panel runs today. Set
-`JCODE_BUILD_DIR` to build somewhere else. Unlike the official release, which is built for
-glibc 2.17, this build needs the glibc of the machine that built it, or newer.
+The script never touches `~/local-llm/jcode/dist/`. Set `JCODE_BUILD_DIR` to build somewhere
+else. Unlike the official release, which is built for glibc 2.17, this build needs the glibc of
+the machine that built it, or newer.
+
+## How it reaches LLM Panel
+
+`~/local-llm/build-bundle.sh` packs `out/` into the bundle as `llm-panel-rtx50/jcode/`, beside
+the panel's binary, and installing the panel copies it beside `~/local-llm/bin/llm-panel`.
+When the Code screen starts jcode, it looks for this build beside its own binary, then in
+`~/local-llm/jcode/build/out/`. If the build there isn't the one in `~/local-llm/jcode/dist/`
+(compared by `BUILD-INFO`), it copies it in, checking both files against the sums, and only then
+replaces `dist/` (whole, in one rename). A build that fails the check is not used: the jcode
+already installed stays, and the Install button downloads the official release instead. The
+panel also checks at every start whether the jcode it runs can skip a project's own MCP files;
+the official release can't, so with it a session in a project that names MCP servers starts
+only once all of them are allowed.
 
 ## Upgrading jcode
 

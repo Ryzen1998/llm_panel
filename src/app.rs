@@ -4970,8 +4970,8 @@ impl App {
             let ctx = self.ctx.clone();
             let projects = self.s.code_projects.clone();
             let env = self.code_env();
-            let modes = &self.s.code_modes;
-            self.code.get_or_insert_with(|| Box::new(CodeScreen::new(ctx, projects, modes))).ensure_engine(&env);
+            let (modes, runs) = (&self.s.code_modes, &self.s.code_run);
+            self.code.get_or_insert_with(|| Box::new(CodeScreen::new(ctx, projects, modes, runs))).ensure_engine(&env);
         }
         if self.mode != m {
             self.mode = m;
@@ -4992,6 +4992,7 @@ impl App {
             port: p.port,
             remote: p.is_remote,
             think: self.s.code_think,
+            memory: self.s.memory,
         }
     }
 
@@ -5022,6 +5023,10 @@ impl App {
                     self.s.code_projects = v;
                     self.save_settings();
                 }
+                code::Out::RunCommands(m) => {
+                    self.s.code_run = m;
+                    self.save_settings();
+                }
                 code::Out::ShowSidebar => {
                     self.s.sidebar_open = true;
                     self.save_settings();
@@ -5034,6 +5039,8 @@ impl App {
                     self.s.code_modes = m;
                     self.save_settings();
                 }
+                code::Out::ToggleMemory => self.acts.push(Act::ToggleMemory),
+                code::Out::OpenMemory => self.acts.push(Act::OpenMemory),
             }
         }
     }
@@ -5431,11 +5438,22 @@ impl eframe::App for App {
         if matches!(self.dialog, Dialog::None) {
             let code_mode = self.mode == Mode::Code;
             let menu_open = egui::Popup::is_any_open(&ctx);
+            // the terminal has the keyboard: keys are the shell's, but for Ctrl+1/2 and Ctrl+`
+            let shell_keys = code_mode && self.code.as_ref().is_some_and(|c| c.terminal_has_focus());
             ctx.input(|i| {
                 if i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Num1) {
                     self.acts.push(Act::SetMode(Mode::Chat));
                 } else if i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Num2) {
                     self.acts.push(Act::SetMode(Mode::Code));
+                }
+                if code_mode && i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Backtick) {
+                    if let Some(c) = self.code.as_mut() {
+                        c.toggle_terminal();
+                    }
+                    return;
+                }
+                if shell_keys {
+                    return;
                 }
                 if code_mode {
                     // Esc, Ctrl+N and Ctrl+O act on the Code screen; the chat-only shortcuts do nothing
@@ -5544,19 +5562,48 @@ impl eframe::App for App {
                             c.top_bar(ui, &env);
                         }
                     });
-                egui::Panel::bottom("code-composer")
-                    .show_separator_line(false)
-                    .frame(Frame::new().fill(theme::BG).inner_margin(Margin { left: 0, right: 0, top: 4, bottom: 16 }))
-                    .show(ui, |ui| {
+                if self.code.as_ref().is_some_and(|c| c.terminal_open()) {
+                    let max = (full.height() - 260.0).max(140.0);
+                    let shown = egui::Panel::bottom("code-terminal")
+                        .resizable(true)
+                        .show_separator_line(false)
+                        .default_size(self.s.term_height.clamp(140.0, max))
+                        .size_range(140.0..=max)
+                        .frame(Frame::new().fill(theme::BG))
+                        .show(ui, |ui| {
+                            if let Some(c) = self.code.as_mut() {
+                                c.terminal_ui(ui, &env);
+                            }
+                        });
+                    // its height is remembered once a drag ends
+                    let h = shown.response.rect.height().round();
+                    if (h - self.s.term_height).abs() >= 1.0 && !ui.input(|i| i.pointer.any_down()) {
+                        self.s.term_height = h;
+                        self.save_settings();
+                    }
+                }
+                if self.code.as_ref().is_some_and(|c| c.page_open()) {
+                    // the MCP page takes the place of the conversation and the composer
+                    egui::CentralPanel::no_frame().show(ui, |ui| {
                         if let Some(c) = self.code.as_mut() {
-                            c.composer(ui, &env);
+                            c.mcp_page_ui(ui, &env);
                         }
                     });
-                egui::CentralPanel::no_frame().show(ui, |ui| {
-                    if let Some(c) = self.code.as_mut() {
-                        c.conversation(ui, &env, &mut self.md);
-                    }
-                });
+                } else {
+                    egui::Panel::bottom("code-composer")
+                        .show_separator_line(false)
+                        .frame(Frame::new().fill(theme::BG).inner_margin(Margin { left: 0, right: 0, top: 4, bottom: 16 }))
+                        .show(ui, |ui| {
+                            if let Some(c) = self.code.as_mut() {
+                                c.composer(ui, &env);
+                            }
+                        });
+                    egui::CentralPanel::no_frame().show(ui, |ui| {
+                        if let Some(c) = self.code.as_mut() {
+                            c.conversation(ui, &env, &mut self.md);
+                        }
+                    });
+                }
             } else if self.compare.is_some() {
                 self.compare_view(ui);
             } else {

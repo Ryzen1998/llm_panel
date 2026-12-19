@@ -36,6 +36,10 @@ fn is_false(b: &bool) -> bool {
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
+fn default_term_height() -> f32 {
+    280.0
+}
+
 fn default_true() -> bool {
     true
 }
@@ -197,6 +201,12 @@ pub struct Settings {
     pub code_think: bool,
     /// The Code screen's approval mode per project folder (`review` or `turbo`; Ask otherwise).
     pub code_modes: std::collections::BTreeMap<String, String>,
+    /// The Code screen terminal's Run command per project folder.
+    #[serde(default)]
+    pub code_run: std::collections::BTreeMap<String, String>,
+    /// The Code screen terminal's height, in points.
+    #[serde(default = "default_term_height")]
+    pub term_height: f32,
     /// Long-term memory: the note in `~/local-llm/memory.md` goes into every chat (see `memory`).
     #[serde(default = "default_true")]
     pub memory: bool,
@@ -241,6 +251,8 @@ impl Default for Settings {
             code_projects: vec![],
             code_think: true,
             code_modes: Default::default(),
+            code_run: Default::default(),
+            term_height: default_term_height(),
             memory: true,
             load_error: None,
             extra: Default::default(),

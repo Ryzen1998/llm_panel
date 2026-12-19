@@ -94,6 +94,8 @@ fi
 exec "$self_dir/jcode-linux-x86_64.bin" "$@"
 SH
 chmod 755 "$stage/$ARTIFACT" "$stage/$ARTIFACT.bin"
+# jcode's licence (MIT) travels with every copy of the binary
+install -m 644 "$src/LICENSE" "$stage/LICENSE"
 
 # 4. Check the binary: the pinned version, and the switch works. `mcp list` only reads the
 # config: no session, no server started, no network.
