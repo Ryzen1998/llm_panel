@@ -2059,10 +2059,14 @@ impl App {
             .frame(Frame::new().fill(theme::SIDE).inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 12 }))
             .show(ui, |ui| self.model_section(ui, &info));
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            Frame::new().inner_margin(Margin { left: 12, right: 12, top: 4, bottom: 0 }).show(ui, |ui| {
+            Frame::new().inner_margin(Margin { left: 12, right: 12, top: 0, bottom: 0 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-                ui.allocate_ui_with_layout(vec2(ui.available_width(), 50.0), Layout::left_to_right(Align::Center), |ui| {
-                    ui.add_space(6.0);
+                // as tall as the top bar, whose Show sidebar button takes this one's place when it's hidden
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::left_to_right(Align::Center), |ui| {
+                    if Self::icon_btn(ui, icon::SIDEBAR, "Hide sidebar (Ctrl+B)").clicked() {
+                        self.s.sidebar_open = false;
+                        self.save_settings();
+                    }
                     let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
                     Self::mark(ui.painter(), r);
                     ui.add(Label::new(RichText::new("LLM Panel").font(theme::semibold(ui_sz + 1.0)).color(theme::STRONG)).selectable(false));
@@ -2088,6 +2092,7 @@ impl App {
                         }
                     });
                 });
+                ui.add_space(10.0);
                 self.mode_switch(ui, ui_sz);
                 ui.add_space(10.0);
                 if self.mode == Mode::Code {
@@ -2577,7 +2582,7 @@ impl App {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if !self.s.sidebar_open {
-                if Self::icon_btn(ui, icon::RIGHT, "Show sidebar (Ctrl+B)").clicked() {
+                if Self::icon_btn(ui, icon::SIDEBAR, "Show sidebar (Ctrl+B)").clicked() {
                     self.s.sidebar_open = true;
                     self.save_settings();
                 }
@@ -2674,10 +2679,6 @@ impl App {
                     ui.separator();
                     if ui.button(format!("{}  Models & endpoints…", icon::GEAR)).clicked() {
                         self.dialog = Dialog::Models { selected: self.s.active_profile };
-                    }
-                    if ui.button(if self.s.sidebar_open { "Hide sidebar (Ctrl+B)" } else { "Show sidebar (Ctrl+B)" }).clicked() {
-                        self.s.sidebar_open = !self.s.sidebar_open;
-                        self.save_settings();
                     }
                     ui.separator();
                     if ui.add_enabled(has, egui::Button::new(RichText::new(format!("{}  Delete chat", icon::TRASH)).color(theme::ERR))).clicked() {
@@ -4667,12 +4668,20 @@ impl App {
         let mut do_stop = false;
         let mut close_cmp = false;
         let mut copy_text: Option<String> = None;
+        let sidebar_open = self.s.sidebar_open;
+        let mut show_sidebar = false;
 
         egui::Panel::top("cmp-top")
             .exact_size(44.0)
-            .frame(Frame::new().fill(theme::BG).inner_margin(Margin { left: 20, right: 12, top: 0, bottom: 0 }))
+            .frame(Frame::new().fill(theme::BG).inner_margin(Margin { left: if sidebar_open { 20 } else { 12 }, right: 12, top: 0, bottom: 0 }))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
+                    if !sidebar_open {
+                        // 8px after it, so the title starts where Chat's does
+                        let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 8.0);
+                        show_sidebar = Self::icon_btn(ui, icon::SIDEBAR, "Show sidebar (Ctrl+B)").clicked();
+                        ui.spacing_mut().item_spacing.x = gap;
+                    }
                     ui.add(Label::new(RichText::new("Side-by-side compare").font(theme::semibold(ui_sz)).color(theme::STRONG)).selectable(false));
                     if let Some(cmp) = &self.compare {
                         if !cmp.last_prompt.is_empty() {
@@ -4687,6 +4696,10 @@ impl App {
                     });
                 });
             });
+        if show_sidebar {
+            self.s.sidebar_open = true;
+            self.save_settings();
+        }
 
         egui::Panel::bottom("cmp-composer")
             .show_separator_line(false)
@@ -5460,11 +5473,13 @@ impl eframe::App for App {
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let full = ui.max_rect();
             ui.painter().rect_filled(full, 0.0, theme::BG);
+            // with the sidebar hidden, the top bar's Show sidebar button sits where the sidebar's own button was
+            let top_left = if self.s.sidebar_open { 20 } else { 12 };
             if self.mode == Mode::Code && self.code.is_some() {
                 let env = self.code_env();
                 egui::Panel::top("code-top")
                     .exact_size(44.0)
-                    .frame(Frame::new().fill(theme::BG).inner_margin(Margin { left: 20, right: 8, top: 0, bottom: 0 }))
+                    .frame(Frame::new().fill(theme::BG).inner_margin(Margin { left: top_left, right: 8, top: 0, bottom: 0 }))
                     .show(ui, |ui| {
                         if let Some(c) = self.code.as_mut() {
                             c.top_bar(ui, &env);
@@ -5517,7 +5532,7 @@ impl eframe::App for App {
             } else {
                 egui::Panel::top("top")
                     .exact_size(44.0)
-                    .frame(Frame::new().fill(theme::BG).inner_margin(Margin { left: 20, right: 8, top: 0, bottom: 0 }))
+                    .frame(Frame::new().fill(theme::BG).inner_margin(Margin { left: top_left, right: 8, top: 0, bottom: 0 }))
                     .show(ui, |ui| self.top_bar(ui));
                 if self.chat_search_open && !self.chat().messages.is_empty() {
                     egui::Panel::top("chat-search")

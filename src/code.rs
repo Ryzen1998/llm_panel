@@ -3174,7 +3174,7 @@ impl CodeScreen {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if !env.sidebar_open {
-                if theme::icon_btn(ui, icon::RIGHT, 32.0).on_hover_text("Show sidebar (Ctrl+B)").clicked() {
+                if theme::icon_btn(ui, icon::SIDEBAR, 32.0).on_hover_text("Show sidebar (Ctrl+B)").clicked() {
                     self.out.push(Out::ShowSidebar);
                 }
                 ui.add_space(4.0);
