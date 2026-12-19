@@ -2,11 +2,11 @@
 //! Self-installs LLM Panel + desktop entry, installs uv, Basalt (latest Linux x64),
 //! CUDA 13 cuBLAS (no sudo needed), Qwen4-35B-A3B-Unbound-NVFP4.basalt (~34.4 GB),
 //! and OpenCode wired directly to Basalt.
+use crate::platform::{self, Sig};
 use crate::server;
 use crate::store::{self, ModelProfile, root};
 use crate::theme::{self, icon};
 use egui::{Align, CornerRadius, Frame, Label, Layout, Margin, RichText, Stroke, Ui, vec2};
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -48,7 +48,13 @@ pub(crate) fn merge_setup_profile(profiles: &mut Vec<ModelProfile>, new: ModelPr
 }
 
 pub fn needs_setup() -> bool {
-    !(server::has_basalt() && has_basalt_model() && root().join("start-server.sh").is_file())
+    !(server::has_basalt() && has_basalt_model() && start_script().is_file())
+}
+
+/// The script that starts the bundled model by hand: `start-server.sh`, or `start-server.cmd` on
+/// Windows (where LLM Panel itself starts Basalt directly, with the same settings).
+pub fn start_script() -> PathBuf {
+    root().join(if platform::WINDOWS { "start-server.cmd" } else { "start-server.sh" })
 }
 
 /// A complete `.basalt` model is present (the bundled one only at its exact size; downloads
@@ -58,15 +64,21 @@ pub fn has_basalt_model() -> bool {
 }
 
 pub fn has_opencode() -> bool {
+    opencode_bin().is_some()
+}
+
+/// OpenCode's program: where its installer puts it (`~/.opencode/bin`, linked from
+/// `~/.local/bin` on Linux), npm's global folder on Windows, else the PATH.
+pub fn opencode_bin() -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    home.join(".local/bin/opencode").is_file()
-        || home.join(".opencode/bin/opencode").is_file()
-        || Command::new("which")
-            .arg("opencode")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+    let exe = std::env::consts::EXE_SUFFIX;
+    let mut places = vec![home.join(".local/bin/opencode"), home.join(format!(".opencode/bin/opencode{exe}"))];
+    if platform::WINDOWS
+        && let Some(appdata) = std::env::var_os("APPDATA")
+    {
+        places.push(PathBuf::from(appdata).join("npm").join("opencode.cmd"));
+    }
+    places.into_iter().find(|p| p.is_file()).or_else(|| platform::sys::which("opencode"))
 }
 
 pub fn has_dsh() -> bool {
@@ -75,31 +87,31 @@ pub fn has_dsh() -> bool {
 
 fn find_uv() -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    for cand in [home.join(".local/bin/uv"), home.join(".cargo/bin/uv"), PathBuf::from("/usr/bin/uv")] {
+    let exe = std::env::consts::EXE_SUFFIX;
+    for cand in [home.join(format!(".local/bin/uv{exe}")), home.join(format!(".cargo/bin/uv{exe}")), PathBuf::from("/usr/bin/uv")] {
         if cand.is_file() {
             return Some(cand);
         }
     }
-    let out = Command::new("which").arg("uv").output().ok()?;
-    if out.status.success() {
-        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !s.is_empty() {
-            return Some(PathBuf::from(s));
-        }
+    platform::sys::which("uv")
+}
+
+/// The files of CUDA 13's cuBLAS that Basalt loads, and the folder setup puts them in (on
+/// Windows beside `basalt.exe`, where Windows looks for DLLs first).
+fn cublas_files() -> (PathBuf, [&'static str; 2]) {
+    if platform::WINDOWS {
+        (root().join("basalt").join("bin"), ["cublas64_13.dll", "cublasLt64_13.dll"])
+    } else {
+        (root().join("basalt/lib"), ["libcublas.so.13", "libcublasLt.so.13"])
     }
-    None
 }
 
 fn has_cublas13() -> bool {
-    let lib = root().join("basalt/lib");
-    if lib.join("libcublas.so.13").is_file() && lib.join("libcublasLt.so.13").is_file() {
+    let (dir, files) = cublas_files();
+    if files.iter().all(|f| dir.join(f).is_file()) {
         return true;
     }
-    Command::new("ldconfig")
-        .arg("-p")
-        .output()
-        .ok()
-        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("libcublasLt.so.13"))
+    platform::sys::has_system_cublas13()
 }
 
 fn is_blackwell(cap: &str, name: &str) -> bool {
@@ -112,18 +124,7 @@ fn is_blackwell(cap: &str, name: &str) -> bool {
     low.contains("rtx 50") || low.contains("blackwell") || low.contains("gb10") || low.contains("b200")
 }
 
-fn total_ram_gb() -> u64 {
-    std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("MemTotal:"))
-                .and_then(|l| l.split_whitespace().nth(1))
-                .and_then(|n| n.parse::<u64>().ok())
-        })
-        .map(|kb| kb / (1024 * 1024))
-        .unwrap_or(16)
-}
+use platform::sys::total_ram_gb;
 
 pub enum SetupEvent {
     Step(String),
@@ -337,7 +338,8 @@ impl SetupWizard {
         ui.add_space(6.0);
         if !self.running {
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.install_opencode, "Install & configure OpenCode coding agent");
+                let label = if platform::WINDOWS { "Configure OpenCode coding agent" } else { "Install & configure OpenCode coding agent" };
+                ui.checkbox(&mut self.install_opencode, label);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     egui::ComboBox::from_id_salt("setup-ctx")
                         .width(190.0)
@@ -430,17 +432,13 @@ fn self_install_panel(tx: &Sender<SetupEvent>, ctx: &egui::Context) {
     let dest = root();
     let bin_dir = dest.join("bin");
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    let local_bin = home.join(".local/bin");
-    let apps_dir = home.join(".local/share/applications");
     let _ = std::fs::create_dir_all(&bin_dir);
-    let _ = std::fs::create_dir_all(&local_bin);
-    let _ = std::fs::create_dir_all(&apps_dir);
 
-    let target_bin = bin_dir.join("llm-panel");
+    let target_bin = bin_dir.join(format!("llm-panel{}", std::env::consts::EXE_SUFFIX));
     if let Ok(exe) = std::env::current_exe() {
         if exe != target_bin {
             if std::fs::copy(&exe, &target_bin).is_ok() {
-                let _ = std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755));
+                let _ = platform::fs::set_mode(&target_bin, 0o755);
                 send_log(tx, ctx, format!("Installed binary to {}", target_bin.display()));
             }
         }
@@ -456,7 +454,7 @@ fn self_install_panel(tx: &Sender<SetupEvent>, ctx: &egui::Context) {
         // beside the installed one, where the Code screen looks for it
         if let Some(src) = exe.parent().map(|p| p.join("jcode")).filter(|d| d.join("BUILD-INFO").is_file()) {
             let dst = bin_dir.join("jcode");
-            let same = std::fs::canonicalize(&src).ok().zip(std::fs::canonicalize(&dst).ok()).is_some_and(|(a, b)| a == b);
+            let same = platform::fs::canonicalize(&src).ok().zip(platform::fs::canonicalize(&dst).ok()).is_some_and(|(a, b)| a == b);
             if !same {
                 match copy_files(&src, &dst) {
                     Ok(n) => send_log(tx, ctx, format!("Copied LLM Panel's build of jcode ({n} files) to {}", dst.display())),
@@ -465,17 +463,7 @@ fn self_install_panel(tx: &Sender<SetupEvent>, ctx: &egui::Context) {
             }
         }
     }
-    let link = local_bin.join("llm-panel");
-    let _ = std::fs::remove_file(&link);
-    let _ = std::os::unix::fs::symlink(&target_bin, &link);
-
-    let desktop = format!(
-        "[Desktop Entry]\nType=Application\nName=LLM Panel\nGenericName=Local AI Chat (Basalt)\nComment=Chat with local Qwen4 on Basalt, start/stop server, open OpenCode\nExec={}\nIcon={}\nTerminal=false\nCategories=Development;\nStartupWMClass=llm-panel\n",
-        target_bin.display(),
-        dest.join("llm-panel.svg").display()
-    );
-    let _ = std::fs::write(apps_dir.join("llm-panel.desktop"), desktop);
-    let _ = Command::new("update-desktop-database").arg(&apps_dir).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    platform::desktop::install_launcher(&home, &target_bin, &dest.join("llm-panel.svg"));
 }
 
 /// Copies the files directly in `src` into `dst`, each to a new file renamed into place, so a
@@ -518,7 +506,7 @@ fn basalt_complete() -> bool {
     if dir.join(BASALT_INSTALLING).exists() {
         return false;
     }
-    let python_runs = Command::new(dir.join(".venv/bin/python"))
+    let python_runs = platform::command(platform::sys::venv_python(&dir.join(".venv")))
         .args(["-c", ""])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -538,6 +526,12 @@ fn ensure_model_stopped() -> Result<(), String> {
     }
 }
 
+/// A program in Windows' own System32 folder (not whatever the PATH finds first).
+fn system32(name: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32").join(name)
+}
+
 /// Last `max` chars of `s`, trimmed.
 pub(crate) fn tail(s: &str, max: usize) -> String {
     let s = s.trim();
@@ -552,16 +546,8 @@ pub(crate) fn tail(s: &str, max: usize) -> String {
 /// The error names `what` and includes the tail of the child's stderr (or stdout).
 pub(crate) fn run_cmd(cmd: &mut Command, what: &str, cancel: &AtomicBool, mut tick: impl FnMut()) -> Result<(), String> {
     use std::io::Read;
-    use std::os::unix::process::CommandExt;
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-    // SAFETY: prctl is async-signal-safe and touches no memory of the parent
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        });
-    }
-    let mut child = cmd.spawn().map_err(|e| format!("{what}: couldn't run it ({e})"))?;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = platform::proc::spawn_owned(cmd).map_err(|e| format!("{what}: couldn't run it ({e})"))?;
     let pgid = child.id() as i32;
     let (otx, orx) = channel::<(bool, Vec<u8>)>();
     let pipes: [(bool, Option<Box<dyn Read + Send>>); 2] = [
@@ -580,8 +566,8 @@ pub(crate) fn run_cmd(cmd: &mut Command, what: &str, cancel: &AtomicBool, mut ti
     }
     drop(otx);
     let kill = |child: &mut std::process::Child| {
-        // SAFETY: the child is unreaped, so its pid (= its process group id) can't have been reused
-        unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        // the child is unreaped, so its pid (= its process group id) can't have been reused
+        platform::proc::signal_group(pgid, Sig::Kill);
         let _ = child.wait();
     };
     let status = loop {
@@ -620,7 +606,7 @@ pub(crate) fn run_cmd(cmd: &mut Command, what: &str, cancel: &AtomicBool, mut ti
 
 /// `curl` a URL to `dest` (no resume), cancellable.
 fn curl_to(url: &str, dest: &std::path::Path, what: &str, cancel: &AtomicBool) -> Result<(), String> {
-    let r = run_cmd(Command::new("curl").args(["-fL", "-sS", "--retry", "3", "-o"]).arg(dest).arg(url), what, cancel, || {});
+    let r = run_cmd(platform::command("curl").args(["-fL", "-sS", "--retry", "3", "-o"]).arg(dest).arg(url), what, cancel, || {});
     if r.is_err() {
         let _ = std::fs::remove_file(dest);
     }
@@ -628,26 +614,47 @@ fn curl_to(url: &str, dest: &std::path::Path, what: &str, cancel: &AtomicBool) -
 }
 
 /// Download an installer script and run it with `shell` — never `curl | sh`, so a failed or
-/// truncated download can't run half a script.
+/// truncated download can't run half a script. (`powershell`: a Windows installer, run hidden.)
 fn run_installer(url: &str, shell: &str, name: &str, cancel: &AtomicBool) -> Result<(), String> {
     let _ = std::fs::create_dir_all(root());
+    if shell == "powershell" {
+        let script = root().join(format!(".{name}-install.ps1"));
+        curl_to(url, &script, &format!("Downloading the {name} installer"), cancel)?;
+        // (run_cmd puts it in a job that ends with LLM Panel, with whatever it starts)
+        let r = run_cmd(
+            platform::command("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script),
+            &format!("The {name} installer"),
+            cancel,
+            || {},
+        );
+        let _ = std::fs::remove_file(&script);
+        return r;
+    }
     let script = root().join(format!(".{name}-install.sh"));
     curl_to(url, &script, &format!("Downloading the {name} installer"), cancel)?;
     // run_cmd's PDEATHSIG reaches only its direct child: this wrapper passes it on to the whole
     // process group (the installer and the curl/tar it starts) when the panel dies
     let wrapper = r#"trap 'trap - TERM; kill 0' TERM; "$0" "$1" & wait $!"#;
-    let r = run_cmd(Command::new("sh").args(["-c", wrapper, shell]).arg(&script), &format!("The {name} installer"), cancel, || {});
+    let r = run_cmd(platform::command("sh").args(["-c", wrapper, shell]).arg(&script), &format!("The {name} installer"), cancel, || {});
     let _ = std::fs::remove_file(&script);
     r
 }
 
 /// Lowercase hex SHA-256 of a file: coreutils `sha256sum`, else `shasum -a 256`, else Python.
+/// (On Windows, computed here: none of those is there.)
 fn sha256_file(p: &std::path::Path) -> Result<String, String> {
+    if platform::WINDOWS {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        let mut f = std::fs::File::open(p).map_err(|e| format!("couldn't open it: {e}"))?;
+        std::io::copy(&mut f, &mut h).map_err(|e| format!("couldn't read it: {e}"))?;
+        return Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect());
+    }
     const PY: &str = "import hashlib, sys\nh = hashlib.sha256()\nwith open(sys.argv[1], 'rb') as f:\n    for b in iter(lambda: f.read(1 << 20), b''):\n        h.update(b)\nprint(h.hexdigest())";
     let tools: [(&str, &[&str]); 3] = [("sha256sum", &[]), ("shasum", &["-a", "256"]), ("python3", &["-c", PY])];
     let mut why = String::new();
     for (bin, args) in tools {
-        match Command::new(bin).args(args).arg(p).stdin(Stdio::null()).output() {
+        match platform::command(bin).args(args).arg(p).stdin(Stdio::null()).output() {
             Ok(out) => {
                 let s = String::from_utf8_lossy(&out.stdout);
                 match s.split_whitespace().next() {
@@ -696,8 +703,8 @@ pub(crate) fn run_setup(
         let _ = tx.send(SetupEvent::Progress(0.03, "Downloading uv installer…".into()));
         ctx.request_repaint();
         send_log(tx, ctx, "Installing uv to ~/.local/bin…");
-        run_installer("https://astral.sh/uv/install.sh", "sh", "uv", cancel)
-            .map_err(|e| format!("Failed to install uv (needed for the Basalt server environment): {e}"))?;
+        let installer = if platform::WINDOWS { ("https://astral.sh/uv/install.ps1", "powershell") } else { ("https://astral.sh/uv/install.sh", "sh") };
+        run_installer(installer.0, installer.1, "uv", cancel).map_err(|e| format!("Failed to install uv (needed for the Basalt server environment): {e}"))?;
         find_uv().ok_or("uv installed but binary was not found in ~/.local/bin/uv")?
     };
     check_cancel()?;
@@ -765,7 +772,9 @@ pub(crate) fn run_setup(
     send_log(tx, ctx, format!("Configured Basalt (ctx={ctx_size}, kv=int8, ple-io={ple_io}, ram-cap={resident_budget_gib}GiB, vision=dynamic)."));
 
     if install_opencode {
-        if !has_opencode() {
+        if !has_opencode() && platform::WINDOWS {
+            send_log(tx, ctx, "OpenCode isn't installed. To use it, install it from opencode.ai (for example `npm i -g opencode-ai`); it's set up for this model already.");
+        } else if !has_opencode() {
             let _ = tx.send(SetupEvent::Progress(0.96, "Installing OpenCode coding agent…".into()));
             ctx.request_repaint();
             send_log(tx, ctx, "Installing OpenCode…");
@@ -776,7 +785,7 @@ pub(crate) fn run_setup(
                     if oc.is_file() {
                         let link = home.join(".local/bin/opencode");
                         let _ = std::fs::remove_file(&link);
-                        let _ = std::os::unix::fs::symlink(&oc, &link);
+                        let _ = platform::fs::symlink(&oc, &link);
                     }
                     send_log(tx, ctx, "OpenCode installed.");
                 }
@@ -820,8 +829,9 @@ pub(crate) fn run_setup(
     Ok((profile, ctx_size))
 }
 
-/// Writes `basalt/basalt_config.json` and `start-server.sh`. A file whose current contents differ
-/// (e.g. edited by hand) is first copied to `<name>.bak`; those backups are returned.
+/// Writes `basalt/basalt_config.json` and `start-server.sh` (`start-server.cmd` on Windows). A file
+/// whose current contents differ (e.g. edited by hand) is first copied to `<name>.bak`; those
+/// backups are returned.
 fn write_basalt_configs(ctx_size: u64, ple_io: &str, ram_reserve_mib: u64, resident_budget_gib: u64) -> Result<Vec<PathBuf>, String> {
     let mut kept = Vec::new();
     let mut backup = |p: &std::path::Path, new: &str| {
@@ -856,13 +866,24 @@ fn write_basalt_configs(ctx_size: u64, ple_io: &str, ram_reserve_mib: u64, resid
     backup(&basalt_dir.join("basalt_config.json"), &cfg);
     std::fs::write(basalt_dir.join("basalt_config.json"), cfg).map_err(|e| format!("Failed to write basalt_config.json: {e}"))?;
 
+    if platform::WINDOWS {
+        // LLM Panel starts basalt.exe itself, with this config; the script is for starting it by hand
+        let script = format!(
+            "@echo off\r\nrem Starts the local model by hand (LLM Panel starts it the same way): OpenAI API at http://127.0.0.1:%PORT%/v1\r\nrem The settings are in basalt\\basalt_config.json. Context size: set CTX=131072, then run this.\r\nsetlocal\r\nset \"DIR=%~dp0\"\r\nif not defined CTX set \"CTX={ctx_size}\"\r\nif not defined PORT set \"PORT={port}\"\r\ncd /d \"%DIR%basalt\"\r\n\"%DIR%basalt\\bin\\basalt.exe\" serve --config \"%DIR%basalt\\basalt_config.json\" --max-context %CTX% --port %PORT% %*\r\n",
+            port = server::PORT
+        );
+        let script_path = start_script();
+        backup(&script_path, &script);
+        std::fs::write(&script_path, script).map_err(|e| format!("Failed to write start-server.cmd: {e}"))?;
+        return Ok(kept);
+    }
     let script = format!(
         "#!/usr/bin/env bash\nset -euo pipefail\nDIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\nBASALT_DIR=\"$DIR/basalt\"\nexport LD_LIBRARY_PATH=\"$BASALT_DIR/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\"\nCTX=\"${{CTX:-{ctx_size}}}\"\nPORT=\"${{PORT:-8080}}\"\ncd \"$BASALT_DIR\"\nexec ./bin/basalt serve \"$DIR/models/{MODEL_NAME}\" --alias qwen4-unbound --gpu 0 --kv int8 --max-context \"$CTX\" --ple-io {ple_io} --ram-reserve-mib {ram_reserve_mib} --resident-budget-gib {resident_budget_gib} --vision dynamic --port \"$PORT\" \"$@\"\n"
     );
     let script_path = dest.join("start-server.sh");
     backup(&script_path, &script);
     std::fs::write(&script_path, script).map_err(|e| format!("Failed to write start-server.sh: {e}"))?;
-    let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755));
+    let _ = platform::fs::set_mode(&script_path, 0o755);
     Ok(kept)
 }
 
@@ -875,7 +896,7 @@ pub fn merge_opencode_config(base_url: &str, api_key: &str, model_id: &str, mode
     let _ = std::fs::create_dir_all(&cfg_dir);
     let cfg_path = cfg_dir.join("opencode.json");
     // write through a symlinked config instead of replacing the link
-    let cfg_path = std::fs::canonicalize(&cfg_path).unwrap_or(cfg_path);
+    let cfg_path = platform::fs::canonicalize(&cfg_path).unwrap_or(cfg_path);
 
     let mut root = match std::fs::read_to_string(&cfg_path) {
         Ok(s) if s.trim().is_empty() => serde_json::json!({}),
@@ -943,15 +964,16 @@ fn install_basalt(tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &egui:
     let body = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     let assets = v["assets"].as_array().ok_or("No Basalt release assets found")?;
+    let (os, ext, fallback) = if platform::WINDOWS { ("windows-x64", ".zip", "basalt-windows-x64.zip") } else { ("linux-x64", ".tar.gz", "basalt-linux-x64.tar.gz") };
     let pick = assets
         .iter()
         .find(|a| {
             let n = a["name"].as_str().unwrap_or("");
-            n.contains("linux-x64") && n.ends_with(".tar.gz")
+            n.contains(os) && n.ends_with(ext)
         })
-        .ok_or("No Linux x64 Basalt release tarball found")?;
+        .ok_or(format!("No {os} Basalt release archive found"))?;
     let url = pick["browser_download_url"].as_str().ok_or("Missing Basalt download URL")?;
-    let name = pick["name"].as_str().unwrap_or("basalt-linux-x64.tar.gz");
+    let name = pick["name"].as_str().unwrap_or(fallback);
     // GitHub publishes `"digest": "sha256:<hex>"` for release assets (older releases have none)
     let digest = pick["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).filter(|h| h.len() == 64);
     send_log(tx, ctx, format!("Downloading {name}…"));
@@ -961,7 +983,7 @@ fn install_basalt(tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &egui:
     let _ = std::fs::remove_file(basalt_dir.join(server::BASALT_MARKER));
     std::fs::write(basalt_dir.join(BASALT_INSTALLING), b"").map_err(|e| format!("Couldn't write in {}: {e}", basalt_dir.display()))?;
     // only a plain file name from the API may become a path
-    let file_name = std::path::Path::new(name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "basalt-linux-x64.tar.gz".into());
+    let file_name = std::path::Path::new(name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| fallback.into());
     let archive = root().join(file_name);
     curl_to(url, &archive, "Basalt download", cancel)?;
     match digest {
@@ -973,12 +995,17 @@ fn install_basalt(tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &egui:
     }
 
     send_log(tx, ctx, "Extracting Basalt…");
-    let r = run_cmd(
-        Command::new("tar").args(["-xzf"]).arg(&archive).arg("-C").arg(&basalt_dir).args(["--strip-components=1"]),
-        "Extracting the Basalt archive",
-        cancel,
-        || {},
-    );
+    let mut tar = if platform::WINDOWS {
+        // Windows' own tar (bsdtar) reads zip files; another tar on the PATH (Git's) may not
+        let mut t = platform::command(system32("tar.exe"));
+        t.args(["-xf"]);
+        t
+    } else {
+        let mut t = platform::command("tar");
+        t.args(["-xzf"]);
+        t
+    };
+    let r = run_cmd(tar.arg(&archive).arg("-C").arg(&basalt_dir).args(["--strip-components=1"]), "Extracting the Basalt archive", cancel, || {});
     let _ = std::fs::remove_file(&archive);
     r?;
     sync_basalt_env(tx, cancel, ctx, uv_bin)
@@ -990,7 +1017,7 @@ fn sync_basalt_env(tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &egui
     let _ = tx.send(SetupEvent::Progress(0.09, "Syncing Basalt Python environment (uv sync)…".into()));
     ctx.request_repaint();
     send_log(tx, ctx, "Running uv sync --locked…");
-    run_cmd(Command::new(uv_bin).args(["sync", "--locked", "--directory"]).arg(&basalt_dir), "uv sync (Basalt Python environment)", cancel, || {})?;
+    run_cmd(platform::command(uv_bin).args(["sync", "--locked", "--directory"]).arg(&basalt_dir), "uv sync (Basalt Python environment)", cancel, || {})?;
     if !server::has_basalt() {
         return Err("Basalt is incomplete after install (bin/basalt or .venv missing)".into());
     }
@@ -1014,35 +1041,39 @@ fn install_cublas13(tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &egu
         .iter()
         .find(|u| {
             let f = u["filename"].as_str().unwrap_or("");
-            f.contains("manylinux") && f.contains("x86_64") && f.ends_with(".whl")
+            let os = if platform::WINDOWS { f.contains("win_amd64") } else { f.contains("manylinux") && f.contains("x86_64") };
+            os && f.ends_with(".whl")
         })
-        .ok_or("No Linux x86_64 nvidia-cublas wheel found")?;
+        .ok_or(if platform::WINDOWS { "No Windows x64 nvidia-cublas wheel found" } else { "No Linux x86_64 nvidia-cublas wheel found" })?;
     let whl_url = pick["url"].as_str().ok_or("Missing wheel URL")?;
     let whl_sha = pick["digests"]["sha256"].as_str().filter(|h| h.len() == 64).ok_or("PyPI lists no sha256 for the nvidia-cublas wheel")?;
     let whl_name = pick["filename"].as_str().and_then(|n| std::path::Path::new(n).file_name()).map(|n| n.to_string_lossy().into_owned());
     let whl_name = whl_name.unwrap_or_else(|| "nvidia_cublas.whl".into());
     send_log(tx, ctx, format!("Downloading {whl_name}…"));
 
-    let lib_dir = root().join("basalt/lib");
+    let (lib_dir, files) = cublas_files();
     let _ = std::fs::create_dir_all(&lib_dir);
     let tmp_whl = root().join("basalt").join(&whl_name);
     curl_to(whl_url, &tmp_whl, "cuBLAS wheel download", cancel)?;
     verify_sha256(&tmp_whl, whl_sha, "The cuBLAS wheel")?;
     send_log(tx, ctx, "Checksum verified.");
 
-    send_log(tx, ctx, "Extracting libcublas.so.13 & libcublasLt.so.13…");
-    let py = root().join("basalt/.venv/bin/python");
+    send_log(tx, ctx, format!("Extracting {} & {}…", files[0], files[1]));
+    let py = platform::sys::venv_python(&root().join("basalt/.venv"));
     let python_bin = if py.is_file() { py } else { PathBuf::from("python3") };
     // each library is written to a temp name and renamed, so an interrupted extract never
     // leaves a truncated library under the name `has_cublas13()` looks for
-    let extract_code = "import sys, zipfile, os, shutil\nwhl, out = sys.argv[1], sys.argv[2]\nwith zipfile.ZipFile(whl) as z:\n    for n in z.namelist():\n        b = os.path.basename(n)\n        if b in ('libcublas.so.13', 'libcublasLt.so.13', 'libnvblas.so.13'):\n            dst = os.path.join(out, b)\n            with z.open(n) as src, open(dst + '.part', 'wb') as f:\n                shutil.copyfileobj(src, f)\n            os.replace(dst + '.part', dst)\n";
-    let r = run_cmd(Command::new(python_bin).args(["-c", extract_code]).arg(&tmp_whl).arg(&lib_dir), "Extracting the cuBLAS wheel", cancel, || {});
+    let wanted = if platform::WINDOWS { "'cublas64_13.dll', 'cublasLt64_13.dll', 'nvblas64_13.dll'" } else { "'libcublas.so.13', 'libcublasLt.so.13', 'libnvblas.so.13'" };
+    let extract_code = format!(
+        "import sys, zipfile, os, shutil\nwhl, out = sys.argv[1], sys.argv[2]\nwith zipfile.ZipFile(whl) as z:\n    for n in z.namelist():\n        b = os.path.basename(n)\n        if b in ({wanted}):\n            dst = os.path.join(out, b)\n            with z.open(n) as src, open(dst + '.part', 'wb') as f:\n                shutil.copyfileobj(src, f)\n            os.replace(dst + '.part', dst)\n"
+    );
+    let r = run_cmd(platform::command(python_bin).args(["-c", &extract_code]).arg(&tmp_whl).arg(&lib_dir), "Extracting the cuBLAS wheel", cancel, || {});
     let _ = std::fs::remove_file(&tmp_whl);
     r?;
-    if !lib_dir.join("libcublasLt.so.13").is_file() {
-        return Err("Failed to extract libcublasLt.so.13 from nvidia-cublas wheel".into());
+    if !lib_dir.join(files[1]).is_file() {
+        return Err(format!("Failed to extract {} from nvidia-cublas wheel", files[1]));
     }
-    send_log(tx, ctx, "CUDA 13 cuBLAS libraries installed into ~/local-llm/basalt/lib.");
+    send_log(tx, ctx, format!("CUDA 13 cuBLAS libraries installed into {}.", lib_dir.display()));
     Ok(())
 }
 
@@ -1066,7 +1097,6 @@ fn download_model(
     cancel: &Arc<AtomicBool>,
     ctx: &egui::Context,
 ) -> Result<(), String> {
-    use std::os::fd::AsRawFd;
     let with_suffix = |sfx: &str| {
         let mut s = dest.as_os_str().to_os_string();
         s.push(sfx);
@@ -1080,8 +1110,8 @@ fn download_model(
         .write(true)
         .open(with_suffix(".lock"))
         .map_err(|e| format!("Couldn't create the download lock file: {e}"))?;
-    // SAFETY: flock on a file descriptor we own; released when `lock` is dropped
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    // released when `lock` is dropped
+    if !matches!(platform::fs::try_lock(&lock, true), Ok(true)) {
         return Err("The model is already being downloaded by another LLM Panel window or `llm-panel setup` — let that finish, or close it and retry.".into());
     }
     let size = |p: &PathBuf| p.metadata().map(|m| m.len()).ok();
@@ -1122,7 +1152,7 @@ fn download_model(
         let t0 = Instant::now();
         let start_bytes = size(&part).unwrap_or(0);
         run_cmd(
-            Command::new("curl").args(["-fL", "-C", "-", "--retry", "3", "-sS", "-o"]).arg(&part).arg(url),
+            platform::command("curl").args(["-fL", "-C", "-", "--retry", "3", "-sS", "-o"]).arg(&part).arg(url),
             "Model download",
             cancel,
             || {

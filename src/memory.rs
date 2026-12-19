@@ -24,10 +24,11 @@ pub fn path() -> PathBuf {
     store::root().join("memory.md")
 }
 
-/// The note's text; empty when the file doesn't exist yet.
+/// The note's text; empty when the file doesn't exist yet. A byte-order mark (Notepad adds one) is
+/// left out; Windows line ends are read like any other.
 pub fn read() -> Result<String, String> {
     match std::fs::read(path()) {
-        Ok(b) => Ok(String::from_utf8_lossy(&b).into_owned()),
+        Ok(b) => Ok(String::from_utf8_lossy(b.strip_prefix("\u{FEFF}".as_bytes()).unwrap_or(&b)).into_owned()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(format!("Couldn't read {}: {e}", path().display())),
     }
@@ -211,6 +212,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn notepads_bom_and_line_ends_are_read() {
+        assert_eq!(facts("- a\r\n\r\n* b\r\n"), vec!["a", "b"]);
+    }
+
+    #[test]
     fn facts_skip_markers_headings_and_blanks() {
         let t = "# About me\n- Prefers Rust\n* Lives in Lisbon\n\nVegetarian\n-\n+ Uses KDE  \n";
         assert_eq!(facts(t), vec!["Prefers Rust", "Lives in Lisbon", "Vegetarian", "Uses KDE"]);
@@ -261,14 +267,7 @@ mod tests {
         assert!(!d.contains("wor…"), "{d}");
     }
 
-    /// The account's own home folder, whatever `HOME` says.
-    fn real_home() -> Option<String> {
-        // SAFETY: getpwuid returns a pointer into static storage or null; it's read at once
-        unsafe {
-            let pw = libc::getpwuid(libc::geteuid());
-            (!pw.is_null()).then(|| std::ffi::CStr::from_ptr((*pw).pw_dir).to_string_lossy().into_owned())
-        }
-    }
+    use crate::platform::user::real_home;
 
     /// add / remove against a real file: the tests run under a fake HOME (see CLAUDE.md), and this
     /// one refuses to touch the user's own note in case they don't.

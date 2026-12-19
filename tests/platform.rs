@@ -1,0 +1,287 @@
+//! LLM Panel's platform layer (`src/platform/`) on its own, without the app: the same file runs on
+//! Linux and, cross-built, on Windows.
+#[allow(dead_code, unused_imports)]
+#[path = "../src/platform/mod.rs"]
+mod platform;
+
+use platform::Sig;
+use std::process::Stdio;
+use std::time::Duration;
+
+/// This test binary, run as one of the child tests below (`<name>`), with `env` set.
+fn child_of_this_test(name: &str, env: &[(&str, &str)]) -> std::process::Command {
+    let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+    c.args(["--exact", name, "--test-threads=1", "--nocapture", "--quiet"]);
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    c
+}
+
+/// Not a test on its own: sleeps for 30 s when run by another test.
+#[test]
+fn sleep_child() {
+    if std::env::var_os("LLM_PANEL_TEST_SLEEP").is_some() {
+        std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+/// Not a test on its own: once a line comes on stdin, starts a sleeping child, prints its pid and
+/// waits for it.
+#[test]
+fn spawner_child() {
+    if std::env::var_os("LLM_PANEL_TEST_SPAWNER").is_none() {
+        return;
+    }
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    let mut kid = child_of_this_test("sleep_child", &[("LLM_PANEL_TEST_SLEEP", "1")]).env_remove("LLM_PANEL_TEST_SPAWNER").stdout(Stdio::null()).spawn().unwrap();
+    println!("pid {}", kid.id());
+    let _ = kid.wait();
+}
+
+/// The daemon's lock: a second holder is refused, and the owner line in the file stays readable
+/// (on Windows the lock covers a byte far past the end of the file).
+#[test]
+fn a_lock_keeps_its_file_readable() {
+    let d = std::env::temp_dir().join(format!("llm-panel-lock-test-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let p = d.join("daemon.lock");
+    std::fs::write(&p, "4242\n").unwrap();
+    let open = || std::fs::OpenOptions::new().read(true).write(true).open(&p).unwrap();
+    let a = open();
+    assert!(platform::fs::try_lock(&a, true).unwrap());
+    let b = open();
+    assert!(!platform::fs::try_lock(&b, true).unwrap(), "already held");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "4242\n", "the owner line stays readable");
+    drop(a);
+    assert!(platform::fs::try_lock(&b, true).unwrap(), "free once its holder closes the file");
+    drop(b);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Always-allow rules and the answers about projects' MCP servers are read only from files no one
+/// else can change: on Windows, the file's ACL decides.
+#[cfg(windows)]
+#[test]
+fn a_file_others_can_write_isnt_private() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    };
+    use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION};
+    let d = std::env::temp_dir().join(format!("llm-panel-acl-test-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let p = d.join("approvals.json");
+    std::fs::write(&p, "{}").unwrap();
+    let private = || platform::fs::private_to_me(&p, &std::fs::symlink_metadata(&p).unwrap());
+    assert!(private(), "a new file in the user's own folders is theirs alone");
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    // gives the file the DACL written in `sddl`, with nothing inherited
+    let set = |sddl: &str| {
+        let (text, path) = (wide(sddl.as_ref()), wide(p.as_os_str()));
+        // SAFETY: NUL-terminated strings; the descriptor is freed after its DACL's last use
+        unsafe {
+            let mut sd = std::ptr::null_mut();
+            assert_ne!(ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()), 0, "{sddl}");
+            let (mut present, mut dacl, mut defaulted) = (0, std::ptr::null_mut::<ACL>(), 0);
+            assert_ne!(GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted), 0);
+            let info = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+            let r = SetNamedSecurityInfoW(path.as_ptr(), SE_FILE_OBJECT, info, std::ptr::null_mut(), std::ptr::null_mut(), dacl, std::ptr::null());
+            LocalFree(sd);
+            assert_eq!(r, 0, "{sddl}");
+        }
+    };
+    // OW: the owner; WD: Everyone; BU, BG: the machine's users, guests; SY, BA: SYSTEM, Administrators.
+    // The last column: Wine can hold it (Wine keeps only what a Unix mode can: read, write and run
+    // for the owner, the group and everyone).
+    for (sddl, mine, wine) in [
+        ("D:P(A;;FA;;;OW)(A;;FR;;;WD)", true, true),
+        ("D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)", true, true),
+        ("D:P(A;;FA;;;OW)(D;;FA;;;BG)", true, true),
+        ("D:P(A;;FA;;;OW)(A;;FA;;;WD)", false, true),
+        ("D:P(A;;FA;;;OW)(A;;FW;;;BU)", false, false),
+        ("D:P(A;;FA;;;OW)(A;;SD;;;WD)", false, false),
+        ("D:P(A;;FA;;;OW)(A;;WD;;;WD)", false, false),
+        ("D:NO_ACCESS_CONTROL", false, false),
+    ] {
+        if !wine && platform::sys::under_wine() {
+            continue;
+        }
+        set(sddl);
+        assert_eq!(private(), mine, "{sddl}");
+    }
+    set("D:P(A;;FA;;;OW)");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Not a test on its own: crashes after `exit_on_signals(2)`.
+#[cfg(windows)]
+#[test]
+fn crash_child() {
+    if std::env::var_os("LLM_PANEL_TEST_CRASH").is_none() {
+        return;
+    }
+    platform::signals::exit_on_signals(2);
+    // an access violation, as a crash would raise it
+    // SAFETY: raises an exception; nothing returns from it here
+    unsafe { windows_sys::Win32::System::Diagnostics::Debug::RaiseException(0xC000_0005, 0, 0, std::ptr::null()) };
+}
+
+/// The gate's last line of defence on Windows: a crash ends it with 2 ("no"), not with a crash
+/// code that jcode would read as "allow".
+#[cfg(windows)]
+#[test]
+fn a_crash_exits_with_the_code_given() {
+    let st = child_of_this_test("crash_child", &[("LLM_PANEL_TEST_CRASH", "1")]).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+    assert_eq!(st.code(), Some(2));
+}
+
+/// A process LLM Panel ends exits with 2: a gate killed while it waits means "no".
+#[cfg(windows)]
+#[test]
+fn processes_the_panel_ends_exit_2() {
+    for sig in [Sig::Term, Sig::Kill] {
+        let mut c = child_of_this_test("sleep_child", &[("LLM_PANEL_TEST_SLEEP", "1")]).stdout(Stdio::null()).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        platform::proc::signal(c.id() as i32, sig);
+        assert_eq!(c.wait().unwrap().code(), Some(2), "{sig:?}");
+    }
+}
+
+/// A job made with `adopt` ends the process and what it started since, when its handle closes (the
+/// Code screen's terminal: the shell and its programs end with LLM Panel).
+#[cfg(windows)]
+#[test]
+fn closing_a_job_ends_what_it_holds() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::Instant;
+    let mut c = child_of_this_test("spawner_child", &[("LLM_PANEL_TEST_SPAWNER", "1")]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let job = platform::proc::adopt(c.id()).expect("the process joins a job");
+    c.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    let mut out = BufReader::new(c.stdout.take().unwrap());
+    let kid: i32 = loop {
+        let mut l = String::new();
+        assert!(out.read_line(&mut l).unwrap() > 0, "no pid printed");
+        if let Some(p) = l.trim().strip_prefix("pid ") {
+            break p.parse().unwrap();
+        }
+    };
+    assert!(platform::proc::running(kid));
+    drop(job);
+    let _ = c.wait();
+    let t0 = Instant::now();
+    while platform::proc::running(kid) {
+        assert!(t0.elapsed() < Duration::from_secs(5), "the grandchild outlived its job");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn runtime_dir_checks() {
+    use platform::fs::{set_mode, usable_runtime_dir};
+    let base = std::env::temp_dir().join(format!("llm-panel-rt-test-{}", std::process::id()));
+    let ok = base.join("ok");
+    std::fs::create_dir_all(&ok).unwrap();
+    set_mode(&ok, 0o700).unwrap();
+    assert!(usable_runtime_dir(&ok));
+    assert!(!usable_runtime_dir(&base.join("missing")));
+    let file = base.join("file");
+    std::fs::write(&file, "").unwrap();
+    assert!(!usable_runtime_dir(&file));
+    let ro = base.join("ro");
+    std::fs::create_dir_all(&ro).unwrap();
+    set_mode(&ro, 0o500).unwrap();
+    assert!(!usable_runtime_dir(&ro));
+    // owned by root, not by an ordinary user
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(!usable_runtime_dir(std::path::Path::new("/")));
+    }
+    let _ = set_mode(&ro, 0o700);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn ignored_signal_is_seen() {
+    use platform::signals::signal_ignored;
+    // SIGUSR2: nothing else in this test binary uses it
+    unsafe { libc::signal(libc::SIGUSR2, libc::SIG_IGN) };
+    assert!(signal_ignored(libc::SIGUSR2));
+    unsafe { libc::signal(libc::SIGUSR2, libc::SIG_DFL) };
+    assert!(!signal_ignored(libc::SIGUSR2));
+}
+
+#[cfg(unix)]
+#[test]
+fn stat_fields_survive_odd_command_names() {
+    use platform::proc::parse_stat;
+    let line = "4242 (a) b (c)) S 77 4242 4242 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 987654 1000 10 18446744073709551615";
+    assert_eq!(parse_stat(line), Some((77, 987654)));
+    assert_eq!(parse_stat("1 (x) S"), None);
+}
+
+/// A shell that starts one grandchild and waits: `sh -c "sleep 30 & wait"`, or the same with cmd
+/// and `ping` on Windows.
+fn shell_with_grandchild() -> std::process::Child {
+    let mut cmd = if platform::WINDOWS {
+        let mut c = platform::command("cmd.exe");
+        c.args(["/D", "/C", "start /B /WAIT ping -n 30 127.0.0.1 >NUL"]);
+        c
+    } else {
+        let mut c = platform::command("sh");
+        c.args(["-c", "sleep 30 & wait"]);
+        c
+    };
+    platform::proc::spawn_group(cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())).unwrap()
+}
+
+#[test]
+fn descendants_are_found_through_the_parent_chain() {
+    use platform::proc::{descendants, descends_from, same_process, signal_all, signal_group};
+    // shell → its child (grandchild of this test process); only processes this test started
+    let mut c = shell_with_grandchild();
+    let pid = c.id() as i32;
+    let mut kids = Vec::new();
+    for _ in 0..100 {
+        kids = descendants(pid);
+        if !kids.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!kids.is_empty(), "no child found");
+    if !platform::WINDOWS {
+        assert_eq!(kids.len(), 1, "{kids:?}");
+    }
+    let (kid, st) = *kids.last().unwrap();
+    assert!(same_process(kid, st));
+    assert!(descends_from(kid, pid));
+    assert!(!descends_from(pid, kid));
+    assert!(descendants(std::process::id() as i32).iter().any(|&(p, _)| p == kid));
+    signal_all(&kids, Sig::Kill);
+    signal_group(pid, Sig::Kill);
+    let _ = c.wait();
+    for _ in 0..100 {
+        if !same_process(kid, st) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!same_process(kid, st));
+}
+
+/// The panel dials jcode's pipes by name on Windows: its names must be jcode's, exactly
+/// (vectors from `crates/jcode-transport/src/windows.rs` in jcode v1.11.5). Checked on both
+/// systems, since the function is plain text work.
+#[test]
+fn pipe_names_match_jcodes() {
+    use std::path::Path;
+    assert_eq!(
+        platform::pipe_name(Path::new(r"C:\Users\jeremy\AppData\Local\jcode\run\jcode-api.sock")),
+        r"\\.\pipe\jcode-api-5e00c01702e8cfe4"
+    );
+    assert_eq!(platform::pipe_name(Path::new(r"C:\a\b\jcode.sock")), r"\\.\pipe\jcode-52dfdb00b2f35a71");
+}

@@ -1641,10 +1641,12 @@ dependencies = [
  "serde_json",
  "sha2",
  "similar",
+ "skrifa",
  "syntect",
  "toml",
  "unicode-width",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

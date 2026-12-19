@@ -21,10 +21,9 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::os::unix::process::CommandExt;
+use crate::platform::{self, Sig};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// The files in a project folder jcode reads MCP servers from, in jcode's order (a later file's
@@ -433,7 +432,8 @@ fn read_capped(path: &Path) -> Result<Option<String>, FileError> {
     if s.len() as u64 > FILE_CAP {
         return Err(err("it's too big to be a settings file".into()));
     }
-    Ok(Some(s))
+    // (Notepad starts files with a byte-order mark)
+    Ok(Some(s.strip_prefix('\u{FEFF}').map(str::to_string).unwrap_or(s)))
 }
 
 fn parse_json(path: &Path, text: &str) -> Result<Value, FileError> {
@@ -455,7 +455,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
     let tmp = path.with_extension(format!("tmp{}", fastrand::u32(..)));
     let res = (|| -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        let mut f = platform::fs::with_mode(std::fs::OpenOptions::new().write(true).create_new(true), 0o600).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         std::fs::rename(&tmp, path)
@@ -703,7 +703,7 @@ pub fn answers_path() -> PathBuf {
 
 /// The key a project's answers are kept under: its real path.
 pub fn project_key(dir: &Path) -> String {
-    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()).to_string_lossy().into_owned()
+    crate::platform::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()).to_string_lossy().into_owned()
 }
 
 impl Answers {
@@ -726,8 +726,7 @@ pub fn load_answers_at(path: &Path) -> (Answers, Option<String>) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Answers { version: 1, ..Answers::default() }),
             Err(e) => return Err(e.to_string()),
         };
-        // SAFETY: getuid can't fail
-        if !m.is_file() || m.uid() != unsafe { libc::getuid() } || m.mode() & 0o022 != 0 {
+        if !m.is_file() || !platform::fs::private_to_me(path, &m) {
             return Err("not a private file of this user".into());
         }
         let text = read_capped(path).map_err(|e| e.message)?.unwrap_or_default();
@@ -862,7 +861,8 @@ pub fn for_jcode(user: &UserList, project: &[&ProjectServer]) -> Given {
         let mut e = Map::new();
         match s.kind() {
             Kind::Stdio => {
-                e.insert("command".into(), json!(s.command));
+                let command = if platform::WINDOWS { windows_command(&s.command, &std::env::var_os("PATH").unwrap_or_default()) } else { s.command.clone() };
+                e.insert("command".into(), json!(command));
                 e.insert("args".into(), json!(s.args));
                 if !s.env.is_empty() {
                     e.insert("env".into(), json!(s.env));
@@ -890,6 +890,28 @@ pub fn for_jcode(user: &UserList, project: &[&ProjectServer]) -> Given {
         add(&ps.server, Origin::Project(ps.server.name.clone()), "_project");
     }
     Given { json: json!({ "mcpServers": servers }), names }
+}
+
+/// The command as jcode can start it on Windows. jcode starts servers with Rust's `Command`, which
+/// finds only `.exe` programs on PATH, while `npx`, `npm` and many others are `.cmd` scripts there:
+/// a bare name that isn't an `.exe` in a PATH folder becomes the `.cmd` (or `.bat`) found first.
+/// Rust then runs it through cmd.exe, quoting the arguments safely. The user's list keeps the name
+/// as written.
+fn windows_command(command: &str, path: &std::ffi::OsStr) -> String {
+    if command.contains(['/', '\\']) || Path::new(command).extension().is_some() {
+        return command.to_string();
+    }
+    for dir in std::env::split_paths(path) {
+        if dir.join(format!("{command}.exe")).is_file() {
+            return command.to_string();
+        }
+        for ext in ["cmd", "bat"] {
+            if dir.join(format!("{command}.{ext}")).is_file() {
+                return format!("{command}.{ext}");
+            }
+        }
+    }
+    command.to_string()
 }
 
 /// The names jcode itself gives a project's servers when it reads the project's files (a jcode
@@ -1516,6 +1538,10 @@ pub fn short_name(entry: &Entry) -> String {
 
 /// The program is on `PATH` (or the path given exists).
 pub fn have_program(p: &str) -> bool {
+    if platform::WINDOWS {
+        // (`npx` is `npx.cmd` there: PATHEXT decides)
+        return if p.contains(['/', '\\']) { Path::new(p).is_file() } else { platform::sys::which(p).is_some() };
+    }
     if p.contains('/') {
         return Path::new(p).is_file();
     }
@@ -1562,7 +1588,7 @@ pub fn check(jcode: &Path, server: &Server, owner: (&str, &str), cancel: &std::s
             return failed(e);
         }
         let _ = std::fs::write(home.join("no_telemetry"), "1");
-        let mut cmd = Command::new(jcode);
+        let mut cmd = platform::command(jcode);
         cmd.args(["--no-update", "mcp", "test", &name])
             .env_clear()
             .envs(crate::jcode::kept_env())
@@ -1577,9 +1603,8 @@ pub fn check(jcode: &Path, server: &Server, owner: (&str, &str), cancel: &std::s
             .current_dir(&empty)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0);
-        let mut child = match cmd.spawn() {
+            .stderr(Stdio::piped());
+        let mut child = match platform::proc::spawn_group(&mut cmd) {
             Ok(c) => c,
             Err(e) => return failed(format!("jcode couldn't start: {e}")),
         };
@@ -1609,14 +1634,9 @@ pub fn check(jcode: &Path, server: &Server, owner: (&str, &str), cancel: &std::s
             }
         };
         // whatever it started goes with it
-        // SAFETY: plain signals to the group this check made
-        unsafe {
-            libc::kill(-pgid, libc::SIGTERM);
-        }
+        platform::proc::signal_group(pgid, Sig::Term);
         std::thread::sleep(Duration::from_millis(100));
-        unsafe {
-            libc::kill(-pgid, libc::SIGKILL);
-        }
+        platform::proc::signal_group(pgid, Sig::Kill);
         let _ = child.wait();
         let (stdout, stderr) = (t_out.join().unwrap_or_default(), t_err.join().unwrap_or_default());
         match status {
@@ -1685,6 +1705,18 @@ mod tests {
     #[test]
     fn entries_are_read_like_jcode_reads_them() {
         let s = Server::from_json("a", &json!({"command": "npx", "args": ["-y", "pkg"], "env": {"K": "v"}, "shared": true})).unwrap();
+        // on Windows, `npx` is started as the `npx.cmd` found first on PATH; an `.exe` stays bare
+        let d = std::env::temp_dir().join(format!("lpj-mcp-pathext-{}", std::process::id()));
+        let (a, b) = (d.join("a"), d.join("b"));
+        for (dir, f) in [(&a, "node.exe"), (&a, "npx.cmd"), (&b, "npx.exe"), (&b, "uvx.bat"), (&b, "tool.cmd")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let path = std::env::join_paths([&a, &b]).unwrap();
+        let wc = |c: &str| windows_command(c, &path);
+        assert_eq!((wc("npx"), wc("node"), wc("uvx"), wc("tool")), ("npx.cmd".into(), "node".into(), "uvx.bat".into(), "tool.cmd".into()));
+        assert_eq!((wc("missing"), wc("npx.cmd"), wc(r"C:\x\npx"), wc("./npx")), ("missing".into(), "npx.cmd".into(), r"C:\x\npx".into(), "./npx".into()));
+        let _ = std::fs::remove_dir_all(&d);
         assert_eq!((s.kind(), s.command.as_str(), s.args.len(), s.env["K"].as_str()), (Kind::Stdio, "npx", 2, "v"));
         assert_eq!(s.extra.get("shared"), Some(&json!(true)));
         assert_eq!(Server::from_json("b", &json!({"url": "https://x/mcp"})).unwrap().kind(), Kind::Http);
@@ -1749,7 +1781,11 @@ mod tests {
         assert_eq!(l.on().count(), 1);
         l.put(None, Server::stdio("c", "y", &["--z"]));
         save_user_at(&p, &l).unwrap();
-        assert_eq!(std::fs::metadata(&p).unwrap().mode() & 0o777, 0o600);
+        let m = std::fs::metadata(&p).unwrap();
+        assert!(platform::fs::private_to_me(&p, &m));
+        if !platform::WINDOWS {
+            assert_eq!(platform::fs::mode(&m) & 0o777, 0o600);
+        }
         let again = load_user_at(&p).unwrap();
         assert_eq!(again.servers.len(), 3);
         assert_eq!(again.get("b").unwrap().extra.get("custom"), Some(&json!(1)));
@@ -1822,10 +1858,13 @@ mod tests {
         let a = st.rows.iter().find(|(p, _)| p.server.name == "a").unwrap();
         assert_eq!(a.1, Standing::Changed);
         assert_eq!(st.rows.iter().find(|(p, _)| p.server.name == "b").unwrap().1, Standing::Off);
-        // a file others can write is ignored: everything asks again
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o666)).unwrap();
-        let (ans, why) = load_answers_at(&path);
-        assert!(why.is_some() && ans.projects.is_empty());
+        // a file others can write is ignored: everything asks again (Windows: others get write
+        // access through the ACL, not a mode; `private_to_me` is checked in tests/platform.rs)
+        if !platform::WINDOWS {
+            platform::fs::set_mode(&path, 0o666).unwrap();
+            let (ans, why) = load_answers_at(&path);
+            assert!(why.is_some() && ans.projects.is_empty());
+        }
     }
 
     #[test]

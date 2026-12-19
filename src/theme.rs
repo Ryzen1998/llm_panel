@@ -194,30 +194,7 @@ pub fn rule(ui: &mut Ui) {
 }
 
 // ---------------------------------------------------------------- colour emoji
-/// The desktop's colour emoji font, mapped (not read) into memory so only the pages of the emoji
-/// actually shown cost RAM. It is ~10 MB, so it is used from the system instead of being bundled.
-fn system_color_emoji() -> Option<&'static [u8]> {
-    use std::os::fd::AsRawFd;
-    let asked = std::process::Command::new("fc-match")
-        .args(["-f", "%{file}", "emoji"])
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|p| p.to_lowercase().contains("emoji"));
-    let known = ["/usr/share/fonts/noto/NotoColorEmoji.ttf", "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf", "/usr/share/fonts/google-noto-color-emoji-fonts/NotoColorEmoji.ttf"];
-    let path = asked.into_iter().chain(known.iter().map(|s| s.to_string())).find(|p| std::path::Path::new(p).is_file())?;
-    let file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len() as usize;
-    if len == 0 {
-        return None;
-    }
-    // SAFETY: a private read-only mapping of a regular file, kept for the life of the process.
-    let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0) };
-    if ptr == libc::MAP_FAILED {
-        return None;
-    }
-    Some(unsafe { std::slice::from_raw_parts(ptr as *const u8, len) })
-}
+use crate::platform::desktop::color_emoji_font as system_color_emoji;
 
 // ---------------------------------------------------------------- install
 pub fn install(ctx: &egui::Context, text_size: f32) {

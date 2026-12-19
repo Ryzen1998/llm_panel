@@ -1,3 +1,7 @@
+// Windows: a windowed program (no console window behind the GUI); `platform::sys` gives the
+// subcommands a console
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod agent;
 mod api;
 mod app;
@@ -8,6 +12,7 @@ mod guard;
 mod jcode;
 mod mcp;
 mod mcp_page;
+mod platform;
 mod terminal;
 mod md;
 mod memory;
@@ -22,7 +27,7 @@ mod theme;
 mod tui;
 
 use std::io::{Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use platform::ipc::{Listener, Stream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -46,7 +51,16 @@ llm-panel setup            first-time install in the terminal  (--ctx N, --no-op
 /// Subcommands that never open a window. `None` means: carry on and start the GUI.
 fn cli(args: &[String]) -> Option<Result<(), String>> {
     let rest = args.get(1..).unwrap_or(&[]);
-    Some(match args.first()?.as_str() {
+    let first = args.first()?.as_str();
+    // Windows starts LLM Panel without a console: the terminal UI gets a console window of its
+    // own; other subcommands print to the terminal they were run from (the daemon to its log: a
+    // console would end it when that window closes)
+    match first {
+        "tui" => platform::sys::open_console(),
+        "daemon" => {}
+        _ => platform::sys::attach_console(),
+    }
+    Some(match first {
         "tui" => tui::run(),
         "daemon" => daemon::run(),
         "status" => daemon::cli_status(),
@@ -74,6 +88,10 @@ fn main() -> eframe::Result {
     if args.first().map(String::as_str) == Some(jcode::REAPER_ARG) {
         jcode::reaper_main(args.get(1).map(String::as_str).unwrap_or(""));
     }
+    // the platform's own hidden helpers (Windows: the one that sends a Ctrl+C to a console)
+    platform::run_helper_if_asked(&args);
+    // the data folder is `$HOME/local-llm` (on Windows `HOME` becomes `%USERPROFILE%` if unset)
+    platform::user::init_home();
     if let Some(res) = cli(&args) {
         if let Err(e) = res {
             eprintln!("llm-panel: {e}");
@@ -84,7 +102,9 @@ fn main() -> eframe::Result {
 
     // single instance: a second launch just raises the running window
     let sock = socket_path();
-    if let Ok(mut s) = UnixStream::connect(&sock) {
+    if let Ok(mut s) = Stream::connect(&sock) {
+        // (Windows lets only the program the user just started bring a window to the front)
+        platform::desktop::allow_raise();
         let _ = s.write_all(b"raise");
         return Ok(());
     }
@@ -98,14 +118,14 @@ fn main() -> eframe::Result {
             Err(e) => {
                 let msg = daemon::window_lock_message(e);
                 eprintln!("llm-panel: {msg}");
-                let _ = std::process::Command::new("notify-send").args(["-a", "LLM Panel", "LLM Panel didn't open", &msg]).spawn();
+                platform::desktop::alert("LLM Panel didn't open", &msg);
                 return Ok(());
             }
         }
     };
     let _ = std::fs::remove_file(&sock);
     let raise = Arc::new(AtomicBool::new(false));
-    let listener = UnixListener::bind(&sock).ok();
+    let listener = Listener::bind(&sock).ok();
 
     let saved_size = store::Settings::load().win_size.unwrap_or([1280.0, 840.0]);
     let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).ok().map(|i| {

@@ -527,8 +527,21 @@ mod tests {
         r.read_exact(&mut vec![0; len]).unwrap();
     }
 
+    /// Cancelling shuts the connection's socket down, which wakes a read blocked on it; Wine's
+    /// sockets don't wake (Windows' are checked on a real PC).
+    fn shutdown_wakes_reads() -> bool {
+        if crate::platform::sys::under_wine() {
+            eprintln!("left out under Wine: a socket's shutdown doesn't wake a read blocked on it there");
+            return false;
+        }
+        true
+    }
+
     #[test]
     fn cancel_interrupts_a_stalled_request() {
+        if !shutdown_wakes_reads() {
+            return;
+        }
         // accepts, reads the request, never answers
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
@@ -657,6 +670,9 @@ mod tests {
 
     #[test]
     fn stopping_a_reply_mid_stream_is_not_an_error() {
+        if !shutdown_wakes_reads() {
+            return;
+        }
         // sends half a reply, then holds the connection open
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();

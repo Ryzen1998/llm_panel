@@ -1,6 +1,7 @@
 use crate::api::{self, Event, Sampling, Stream};
 use crate::code::{self, CodeScreen};
 use crate::md::Md;
+use crate::platform::{self, Sig};
 use crate::memory_ui::{self, MemoryDo, MemoryView, Remember, RememberDo};
 use crate::{memory, search};
 use crate::server::{self, CTX_CHOICES, Server, Status};
@@ -460,7 +461,7 @@ fn load_texture(textures: &mut TexCache, ctx: &egui::Context, key: u64, data: &s
 }
 
 fn detect_tailscale_ip() -> Option<String> {
-    let out = std::process::Command::new("tailscale").args(["ip", "-4"]).output().ok()?;
+    let out = platform::command("tailscale").args(["ip", "-4"]).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -564,31 +565,7 @@ pub(crate) fn find_user_pids(pred: impl Fn(&[&[u8]]) -> bool) -> Vec<i32> {
     find_user_procs(|_, argv| pred(argv))
 }
 
-/// PIDs of the current user's processes (other than this one) for which `pred(comm, argv)` holds
-/// (`comm` is the kernel's process name, `/proc/<pid>/comm`, without the trailing newline).
-fn find_user_procs(pred: impl Fn(&[u8], &[&[u8]]) -> bool) -> Vec<i32> {
-    use std::os::unix::fs::MetadataExt;
-    let my_pid = std::process::id() as i32;
-    let uid = unsafe { libc::getuid() };
-    let mut pids = Vec::new();
-    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
-        if pid == my_pid || e.metadata().map(|m| m.uid() != uid).unwrap_or(true) {
-            continue;
-        }
-        let Ok(cmd) = std::fs::read(e.path().join("cmdline")) else { continue };
-        let argv: Vec<&[u8]> = cmd.split(|&b| b == 0).filter(|a| !a.is_empty()).collect();
-        if argv.is_empty() {
-            continue;
-        }
-        let comm = std::fs::read(e.path().join("comm")).unwrap_or_default();
-        let comm = comm.strip_suffix(b"\n").unwrap_or(&comm);
-        if pred(comm, &argv) {
-            pids.push(pid);
-        }
-    }
-    pids
-}
+use platform::proc::find_user_procs;
 
 /// Wait for a spawned child on a short-lived thread so it doesn't linger as a zombie.
 fn reap(mut child: std::process::Child) {
@@ -618,78 +595,10 @@ fn yaml_str(s: &str) -> String {
     out
 }
 
-/// Launch a CLI command in whichever terminal emulator is installed (KDE Konsole, GNOME Console/Terminal, kitty, etc.).
-fn launch_in_terminal(
-    dir: &str,
-    title: &str,
-    program: &std::path::Path,
-    args: &[&str],
-    env_key: &str,
-    env_val: &str,
-) -> Result<std::process::Child, String> {
-    use std::os::unix::process::CommandExt;
-    let has = |bin: &str| {
-        std::process::Command::new("which")
-            .arg(bin)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    let mut cmd = if has("konsole") {
-        let mut c = std::process::Command::new("konsole");
-        c.args(["--workdir", dir, "-p", &format!("tabtitle={title}"), "-e"]).arg(program).args(args);
-        c
-    } else if has("kgx") {
-        let mut c = std::process::Command::new("kgx");
-        c.args(["--working-directory", dir, "--title", title, "-e"]).arg(program).args(args);
-        c
-    } else if has("gnome-terminal") {
-        let mut c = std::process::Command::new("gnome-terminal");
-        c.args(["--working-directory", dir, "--title", title, "--"]).arg(program).args(args);
-        c
-    } else if has("kitty") {
-        let mut c = std::process::Command::new("kitty");
-        c.args(["--directory", dir, "--title", title]).arg(program).args(args);
-        c
-    } else if has("alacritty") {
-        let mut c = std::process::Command::new("alacritty");
-        c.args(["--working-directory", dir, "--title", title, "-e"]).arg(program).args(args);
-        c
-    } else if has("ghostty") {
-        let mut c = std::process::Command::new("ghostty");
-        c.args([&format!("--working-directory={dir}"), "-e"]).arg(program).args(args);
-        c
-    } else if has("wezterm") {
-        let mut c = std::process::Command::new("wezterm");
-        c.args(["start", "--cwd", dir, "--"]).arg(program).args(args);
-        c
-    } else {
-        let mut c = std::process::Command::new("xterm");
-        c.current_dir(dir).args(["-T", title, "-e"]).arg(program).args(args);
-        c
-    };
-    cmd.env(env_key, env_val)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map_err(|e| format!("Couldn't open terminal: {e}"))
-}
+use platform::desktop::launch_in_terminal;
 
 pub(crate) fn notify_desktop(title: &str, body: &str) {
-    let title = title.to_string();
-    let body = body.chars().take(180).collect::<String>();
-    std::thread::spawn(move || {
-        // `status()` waits, so the child is reaped on this thread
-        let _ = std::process::Command::new("notify-send")
-            .args(["-a", "LLM Panel", &title, &body])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    });
+    platform::desktop::notify(title, body);
 }
 
 impl App {
@@ -1386,18 +1295,18 @@ impl App {
         }
         // Gracefully signal all DeepSeek Harness, Hermes & Aider processes
         for pid in dsh_pids() {
-            unsafe { libc::kill(pid, libc::SIGTERM) };
+            platform::proc::signal(pid, Sig::Term);
         }
         if hermes_running() {
             self.stop_hermes();
         }
         for pid in aider_pids() {
-            unsafe { libc::kill(pid, libc::SIGINT) };
+            platform::proc::signal(pid, Sig::Int);
         }
         // Gracefully signal any spawned terminal process groups still alive
         for (_, child) in self.spawned_tools.drain(..) {
             let pid = child.id() as i32;
-            unsafe { libc::kill(-pid, libc::SIGTERM) };
+            platform::proc::signal_group(pid, Sig::Term);
         }
         stopped
     }
@@ -1418,14 +1327,13 @@ impl App {
         };
         let Ok(log2) = log.try_clone() else { return };
         let host = self.tailscale_ip.clone().unwrap_or_else(|| "127.0.0.1".into());
-        use std::os::unix::process::CommandExt;
-        let r = std::process::Command::new(hermes_bin())
-            .args(["dashboard", "--port", "9119", "--host", &host, "--no-open", "--skip-build"])
-            .stdin(std::process::Stdio::null())
-            .stdout(log)
-            .stderr(log2)
-            .process_group(0)
-            .spawn();
+        let r = platform::proc::spawn_group(
+            platform::command(hermes_bin())
+                .args(["dashboard", "--port", "9119", "--host", &host, "--no-open", "--skip-build"])
+                .stdin(std::process::Stdio::null())
+                .stdout(log)
+                .stderr(log2),
+        );
         match r {
             Ok(child) => {
                 reap(child);
@@ -1437,7 +1345,7 @@ impl App {
 
     fn stop_hermes(&mut self) {
         if hermes_installed()
-            && let Ok(child) = std::process::Command::new(hermes_bin())
+            && let Ok(child) = platform::command(hermes_bin())
                 .args(["dashboard", "--stop"])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -1447,7 +1355,7 @@ impl App {
             reap(child);
         }
         for pid in hermes_dashboard_pids() {
-            unsafe { libc::kill(pid, libc::SIGTERM) };
+            platform::proc::signal(pid, Sig::Term);
         }
     }
 
@@ -1469,7 +1377,7 @@ impl App {
                 let script = store::root().join(".hermes-install.sh");
                 // fetch the installer to a file first: a failed download must not run a truncated
                 // script, nor (on reinstall) leave the old install deleted
-                let st = std::process::Command::new("curl")
+                let st = platform::command("curl")
                     .args(["-fsSL", "--retry", "2", "-o"])
                     .arg(&script)
                     .arg(URL)
@@ -1486,7 +1394,7 @@ impl App {
                     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
                     let _ = std::fs::remove_dir_all(home.join(".hermes/hermes-agent"));
                 }
-                let st = std::process::Command::new("bash")
+                let st = platform::command("bash")
                     .arg(&script)
                     .arg("--non-interactive")
                     .stdin(null())
@@ -1533,7 +1441,7 @@ impl App {
                 if !resent && waited > Duration::from_secs(5) {
                     resent = true;
                     for pid in pids {
-                        unsafe { libc::kill(pid, libc::SIGTERM) };
+                        platform::proc::signal(pid, Sig::Term);
                     }
                 }
                 std::thread::sleep(Duration::from_millis(250));
@@ -1565,7 +1473,7 @@ impl App {
         std::thread::spawn(move || {
             let dsh_dir = store::root().join("dsh");
             let _ = std::fs::create_dir_all(&dsh_dir);
-            let res = std::process::Command::new("npm")
+            let res = platform::command("npm")
                 .args(["install", "--prefix"])
                 .arg(&dsh_dir)
                 .arg("@deepseek-ai/dsh")
@@ -1586,7 +1494,7 @@ impl App {
             return;
         }
         for pid in dsh_pids() {
-            unsafe { libc::kill(pid, libc::SIGTERM) };
+            platform::proc::signal(pid, Sig::Term);
         }
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
@@ -1606,15 +1514,8 @@ impl App {
             self.save_settings();
             return;
         }
-        let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-        let opencode_bin = if home.join(".local/bin/opencode").is_file() {
-            home.join(".local/bin/opencode")
-        } else if home.join(".opencode/bin/opencode").is_file() {
-            home.join(".opencode/bin/opencode")
-        } else {
-            PathBuf::from("opencode")
-        };
-        let dir = std::fs::canonicalize(&path).map(|p| p.to_string_lossy().into_owned()).unwrap_or(dir);
+        let opencode_bin = setup::opencode_bin().unwrap_or_else(|| PathBuf::from("opencode"));
+        let dir = platform::fs::canonicalize(&path).map(|p| p.to_string_lossy().into_owned()).unwrap_or(dir);
         let n = self.n_ctx();
         let prof = self.s.profile().clone();
         let model_id = prof.api_model_id().to_string();
@@ -1659,7 +1560,7 @@ impl App {
             self.toast_err("DeepSeek Harness not installed at ~/local-llm/dsh");
             return;
         }
-        let dir = std::fs::canonicalize(&path).map(|p| p.to_string_lossy().into_owned()).unwrap_or(dir);
+        let dir = platform::fs::canonicalize(&path).map(|p| p.to_string_lossy().into_owned()).unwrap_or(dir);
         let n = self.n_ctx();
         let prof = self.s.profile().clone();
         let model_id = prof.api_model_id().to_string();
@@ -1711,7 +1612,7 @@ impl App {
             self.save_settings();
             return;
         }
-        let dir = std::fs::canonicalize(&path).map(|p| p.to_string_lossy().into_owned()).unwrap_or(dir);
+        let dir = platform::fs::canonicalize(&path).map(|p| p.to_string_lossy().into_owned()).unwrap_or(dir);
         let n = self.n_ctx();
         let prof = self.s.profile().clone();
         let model_id = prof.api_model_id().to_string();
@@ -2641,7 +2542,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 2.0;
             let size = vec2(((ui.available_width() - 4.0) / 3.0).floor(), 32.0);
             let tools_btn = theme::flat_btn_sized(ui, &format!("{}  Tools", icon::TERMINAL), small, size, true, false)
-                .on_hover_text("Hermes Agent, OpenCode, DeepSeek Harness & Aider");
+                .on_hover_text(if platform::WINDOWS { "OpenCode & Aider" } else { "Hermes Agent, OpenCode, DeepSeek Harness & Aider" });
             if tools_btn.clicked() {
                 self.tailscale_ip = detect_tailscale_ip();
                 self.dialog = Dialog::Tools;
@@ -3728,9 +3629,11 @@ impl App {
                 let mut do_hermes_remove = false;
                 let mut do_dsh_install = false;
                 let mut do_dsh_remove = false;
-                let h_inst = hermes_installed();
+                // (Hermes Agent and DeepSeek Harness install with bash and npm scripts: not on Windows)
+                let linux_only = !platform::WINDOWS;
+                let h_inst = linux_only && hermes_installed();
                 let h_run = h_inst && hermes_running();
-                let dsh_inst = setup::has_dsh();
+                let dsh_inst = linux_only && setup::has_dsh();
                 let task_busy = self.hermes_task.is_some();
                 let task_label = self.hermes_task.as_ref().map(|(l, _)| l.clone());
                 let host = self.tailscale_ip.clone().unwrap_or_else(|| "127.0.0.1".into());
@@ -3766,73 +3669,75 @@ impl App {
                     }
 
                     // Card 1: Hermes Agent (iOS Hermex Server)
-                    Frame::new()
-                        .fill(theme::BG)
-                        .stroke(Stroke::new(1.0, theme::BORDER))
-                        .corner_radius(theme::R_BOX)
-                        .inner_margin(Margin::same(14))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                let (dot_col, st_txt) = if h_run {
-                                    (theme::OK, "Running · :9119")
-                                } else if h_inst {
-                                    (theme::FAINT, "Stopped")
-                                } else {
-                                    (theme::FAINT, "Not installed")
-                                };
-                                let (r, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
-                                ui.painter().circle_filled(r.center(), 3.5, dot_col);
-                                ui.add(Label::new(RichText::new("Hermes Agent").font(theme::semibold(ui_sz)).color(theme::STRONG)).selectable(false));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.add(Label::new(RichText::new(st_txt).size(small).color(dot_col)).selectable(false));
-                                });
-                            });
-                            ui.add(
-                                Label::new(RichText::new("Mobile agent server for Hermex (iOS) with personas, memory & tools.").size(small).color(theme::MUTED))
-                                    .wrap()
-                                    .selectable(false),
-                            );
-                            if h_inst {
-                                ui.add_space(6.0);
+                    if linux_only {
+                        Frame::new()
+                            .fill(theme::BG)
+                            .stroke(Stroke::new(1.0, theme::BORDER))
+                            .corner_radius(theme::R_BOX)
+                            .inner_margin(Margin::same(14))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    ui.add(Label::new(RichText::new(format!("Hermex URL:  {url}")).monospace().size(small).color(theme::TEXT)).selectable(true));
-                                    if theme::flat_btn(ui, &format!("{}  Copy", icon::COPY), small, 22.0, true, false).clicked() {
-                                        self.acts.push(Act::Copy(url.clone()));
-                                    }
-                                });
-                            }
-                            ui.add_space(10.0);
-                            ui.horizontal(|ui| {
-                                if h_inst {
-                                    if h_run {
-                                        if ui.add_enabled(!task_busy, egui::Button::new(format!("{}  Stop", icon::SQUARE)).min_size(vec2(84.0, 28.0))).clicked() {
-                                            do_hermes_stop = true;
-                                        }
-                                    } else if theme::tinted_btn(ui, &format!("{}  Start", icon::PLAY), theme::accent(), ui_sz, vec2(84.0, 28.0), !task_busy).clicked() {
-                                        do_hermes_start = true;
-                                    }
-                                    if ui.add_enabled(!task_busy, egui::Button::new(format!("{}  Terminal", icon::TERMINAL)).min_size(vec2(96.0, 28.0)))
-                                        .on_hover_text("Open Hermes CLI/TUI to manage personas, profiles & dashboard password")
-                                        .clicked()
-                                    {
-                                        do_hermes_tui = true;
-                                    }
+                                    let (dot_col, st_txt) = if h_run {
+                                        (theme::OK, "Running · :9119")
+                                    } else if h_inst {
+                                        (theme::FAINT, "Stopped")
+                                    } else {
+                                        (theme::FAINT, "Not installed")
+                                    };
+                                    let (r, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
+                                    ui.painter().circle_filled(r.center(), 3.5, dot_col);
+                                    ui.add(Label::new(RichText::new("Hermes Agent").font(theme::semibold(ui_sz)).color(theme::STRONG)).selectable(false));
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if theme::flat_btn(ui, &format!("{}  Remove", icon::TRASH), small, 26.0, !task_busy, false).clicked() {
-                                            do_hermes_remove = true;
-                                        }
-                                        if theme::flat_btn(ui, &format!("{}  Reinstall", icon::RETRY), small, 26.0, !task_busy, false).clicked() {
-                                            do_hermes_reinstall = true;
+                                        ui.add(Label::new(RichText::new(st_txt).size(small).color(dot_col)).selectable(false));
+                                    });
+                                });
+                                ui.add(
+                                    Label::new(RichText::new("Mobile agent server for Hermex (iOS) with personas, memory & tools.").size(small).color(theme::MUTED))
+                                        .wrap()
+                                        .selectable(false),
+                                );
+                                if h_inst {
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add(Label::new(RichText::new(format!("Hermex URL:  {url}")).monospace().size(small).color(theme::TEXT)).selectable(true));
+                                        if theme::flat_btn(ui, &format!("{}  Copy", icon::COPY), small, 22.0, true, false).clicked() {
+                                            self.acts.push(Act::Copy(url.clone()));
                                         }
                                     });
-                                } else if theme::tinted_btn(ui, &format!("{}  Install Hermes Agent", icon::PLUS), theme::accent(), ui_sz, vec2(170.0, 28.0), !task_busy).clicked() {
-                                    do_hermes_install = true;
                                 }
+                                ui.add_space(10.0);
+                                ui.horizontal(|ui| {
+                                    if h_inst {
+                                        if h_run {
+                                            if ui.add_enabled(!task_busy, egui::Button::new(format!("{}  Stop", icon::SQUARE)).min_size(vec2(84.0, 28.0))).clicked() {
+                                                do_hermes_stop = true;
+                                            }
+                                        } else if theme::tinted_btn(ui, &format!("{}  Start", icon::PLAY), theme::accent(), ui_sz, vec2(84.0, 28.0), !task_busy).clicked() {
+                                            do_hermes_start = true;
+                                        }
+                                        if ui.add_enabled(!task_busy, egui::Button::new(format!("{}  Terminal", icon::TERMINAL)).min_size(vec2(96.0, 28.0)))
+                                            .on_hover_text("Open Hermes CLI/TUI to manage personas, profiles & dashboard password")
+                                            .clicked()
+                                        {
+                                            do_hermes_tui = true;
+                                        }
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if theme::flat_btn(ui, &format!("{}  Remove", icon::TRASH), small, 26.0, !task_busy, false).clicked() {
+                                                do_hermes_remove = true;
+                                            }
+                                            if theme::flat_btn(ui, &format!("{}  Reinstall", icon::RETRY), small, 26.0, !task_busy, false).clicked() {
+                                                do_hermes_reinstall = true;
+                                            }
+                                        });
+                                    } else if theme::tinted_btn(ui, &format!("{}  Install Hermes Agent", icon::PLUS), theme::accent(), ui_sz, vec2(170.0, 28.0), !task_busy).clicked() {
+                                        do_hermes_install = true;
+                                    }
+                                });
                             });
-                        });
 
-                    ui.add_space(10.0);
+                        ui.add_space(10.0);
+                    }
 
                     // Card 2: Coding Agents (DeepSeek Harness & Aider)
                     Frame::new()
@@ -3872,36 +3777,38 @@ impl App {
                             ui.add_space(6.0);
 
                             // DeepSeek Harness row
-                            ui.horizontal(|ui| {
-                                ui.add(Label::new(RichText::new("DeepSeek Harness").size(ui_sz).color(theme::TEXT)).selectable(false));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if dsh_inst {
-                                        if theme::flat_btn(ui, icon::TRASH, small, 26.0, !task_busy, false).on_hover_text("Remove DeepSeek Harness").clicked() {
-                                            do_dsh_remove = true;
-                                        }
-                                        if !recent.is_empty() {
-                                            let rec_btn = theme::flat_btn(ui, &format!("Recent {}", icon::DOWN), small, 26.0, true, false);
-                                            egui::Popup::menu(&rec_btn).show(|ui| {
-                                                for d in &recent {
-                                                    if ui.button(d.replacen(&home, "~", 1)).clicked() {
-                                                        self.acts.push(Act::Dsh(d.clone()));
-                                                        close = true;
+                            if linux_only {
+                                ui.horizontal(|ui| {
+                                    ui.add(Label::new(RichText::new("DeepSeek Harness").size(ui_sz).color(theme::TEXT)).selectable(false));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if dsh_inst {
+                                            if theme::flat_btn(ui, icon::TRASH, small, 26.0, !task_busy, false).on_hover_text("Remove DeepSeek Harness").clicked() {
+                                                do_dsh_remove = true;
+                                            }
+                                            if !recent.is_empty() {
+                                                let rec_btn = theme::flat_btn(ui, &format!("Recent {}", icon::DOWN), small, 26.0, true, false);
+                                                egui::Popup::menu(&rec_btn).show(|ui| {
+                                                    for d in &recent {
+                                                        if ui.button(d.replacen(&home, "~", 1)).clicked() {
+                                                            self.acts.push(Act::Dsh(d.clone()));
+                                                            close = true;
+                                                        }
                                                     }
-                                                }
-                                            });
+                                                });
+                                            }
+                                            if ui.button(format!("{}  Open folder…", icon::FOLDER)).clicked() {
+                                                self.acts.push(Act::PickDsh);
+                                                close = true;
+                                            }
+                                        } else if theme::flat_btn(ui, &format!("{}  Install", icon::PLUS), small, 26.0, !task_busy, false).clicked() {
+                                            do_dsh_install = true;
                                         }
-                                        if ui.button(format!("{}  Open folder…", icon::FOLDER)).clicked() {
-                                            self.acts.push(Act::PickDsh);
-                                            close = true;
-                                        }
-                                    } else if theme::flat_btn(ui, &format!("{}  Install", icon::PLUS), small, 26.0, !task_busy, false).clicked() {
-                                        do_dsh_install = true;
-                                    }
+                                    });
                                 });
-                            });
-                            ui.add_space(6.0);
-                            theme::rule(ui);
-                            ui.add_space(6.0);
+                                ui.add_space(6.0);
+                                theme::rule(ui);
+                                ui.add_space(6.0);
+                            }
 
                             // Aider row
                             ui.horizontal(|ui| {
@@ -4033,7 +3940,8 @@ impl App {
                             ui.end_row();
                         } else {
                             field_label(ui, "Launch via");
-                            ui.checkbox(&mut p.use_script, "Use ~/local-llm/start-server.sh");
+                            let label = if platform::WINDOWS { "Use LLM Panel's Basalt (basalt_config.json)" } else { "Use ~/local-llm/start-server.sh" };
+                            ui.checkbox(&mut p.use_script, label);
                             ui.end_row();
                             field_label(ui, "GGUF file");
                             ui.horizontal(|ui| {
@@ -4606,7 +4514,7 @@ impl App {
                 self.s.active_profile = crate::setup::merge_setup_profile(&mut self.s.profiles, profile.clone());
             } else {
                 // Replace default unused script profile on fresh install if start-server.sh doesn't exist
-                if self.s.profiles.len() == 1 && self.s.profiles[0].use_script && !store::root().join("start-server.sh").is_file() {
+                if self.s.profiles.len() == 1 && self.s.profiles[0].use_script && !setup::start_script().is_file() {
                     self.s.profiles[0] = profile.clone();
                     self.s.active_profile = 0;
                 } else {

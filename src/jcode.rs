@@ -30,10 +30,8 @@ use crate::mcp::Origin;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::os::unix::process::CommandExt;
+use crate::platform::ipc::{Listener, Stream};
+use crate::platform::{self, Sig};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -48,6 +46,16 @@ pub const ASSET_BYTES: u64 = 66_913_441;
 const ASSET_SHA256: &str = "35e736a902832d13fcf52f07365ac9ecb55724d76cef51cb8076f727bf076506";
 /// The release's launcher script; the binary next to it is `<EXE>.bin`.
 const EXE: &str = "jcode-linux-x86_64";
+/// LLM Panel's build of jcode for Windows: the program, and the bridge to its API. jcode's
+/// `api-bridge` subcommand is Unix-only, so on Windows the panel starts jcode's daemon and the
+/// bridge itself ([`Instance::launch`]).
+const WIN_EXE: &str = "jcode.exe";
+const WIN_BRIDGE: &str = "jcode-harness-api-bridge.exe";
+/// The SHA-256 of the two files of LLM Panel's build of jcode, comma-separated in the order of
+/// [`dist_files`], when the bundle's build of LLM Panel was given them (`packaging/windows`): the
+/// files beside it are checked against these before they are installed, as well as against
+/// their BUILD-INFO.
+const BUILD_SUMS: Option<&str> = option_env!("LLM_PANEL_JCODE_SHA256");
 /// Set on jcode: it doesn't read a project's own MCP files. Only LLM Panel's build of jcode
 /// (`packaging/jcode`) has it; [`project_switch_works`] checks.
 const PROJECT_SWITCH: &str = "JCODE_DISABLE_PROJECT_MCP";
@@ -57,8 +65,9 @@ const MCP_CHILD_ENV: &str = "JCODE_MCP_CHILD";
 pub const GATE_ARG: &str = "jcode-gate";
 /// LLM Panel's subcommand that cleans up after a jcode whose panel died ([`reaper_main`]).
 pub const REAPER_ARG: &str = "jcode-reaper";
-/// Test only: makes the gate self-test check `/bin/true` (which always allows), so jcode must
-/// refuse to start. It can only stop jcode from starting.
+/// Test only: makes the gate self-test check a program that always allows (`/bin/true`;
+/// `cmd /d /c exit 0` on Windows), so jcode must refuse to start. It can only stop jcode from
+/// starting.
 const BROKEN_GATE_ENV: &str = "LLM_PANEL_TEST_BROKEN_GATE";
 /// The approval socket the gate asks.
 const APPROVAL_ENV: &str = "LLM_PANEL_APPROVAL_SOCK";
@@ -75,9 +84,40 @@ const ANSWER_CAP: u64 = 64 << 10;
 /// From LLM Panel's environment, only these reach jcode (and the shell commands the agent runs).
 const KEEP_ENV: [&str; 13] =
     ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "XDG_RUNTIME_DIR", "CARGO_HOME", "RUSTUP_HOME"];
+/// The same on Windows, where programs need more of it to run at all (an empty environment
+/// breaks the C runtime's temp files, Winsock and many tools).
+const KEEP_ENV_WINDOWS: [&str; 26] = [
+    "HOME",
+    "PATH",
+    "PATHEXT",
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "ComSpec",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "USERNAME",
+    "USERDOMAIN",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ProgramData",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "CommonProgramFiles",
+    "PROCESSOR_ARCHITECTURE",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+];
 /// The part of LLM Panel's environment jcode and its helpers get.
 pub fn kept_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
-    KEEP_ENV.iter().filter_map(|k| std::env::var_os(k).map(|v| (*k, v)))
+    let keep: &'static [&'static str] = if platform::WINDOWS { &KEEP_ENV_WINDOWS } else { &KEEP_ENV };
+    keep.iter().filter_map(|k| std::env::var_os(k).map(|v| (*k, v)))
 }
 /// Tools that only read, or only touch jcode's own plan: they run without asking.
 const READ_ONLY: [&str; 12] = ["read", "agentgrep", "grep", "glob", "ls", "list", "search", "todo", "todoread", "todowrite", "todo_read", "todo_write"];
@@ -173,8 +213,12 @@ pub struct Paths {
     pub dist: PathBuf,
     /// `JCODE_HOME`: settings, sessions, logs.
     pub home: PathBuf,
-    /// `JCODE_RUNTIME_DIR`: sockets.
+    /// The runtime folder: the gate's self-test socket.
     pub run: PathBuf,
+    /// `JCODE_RUNTIME_DIR`: jcode's sockets and the approval socket. The runtime folder on Linux;
+    /// on Windows a folder in it with a name no one can guess, made at each start: a socket path
+    /// names a pipe there, and jcode joins a pipe whose name another program took first.
+    pub socks: PathBuf,
 }
 
 impl Paths {
@@ -184,44 +228,56 @@ impl Paths {
 
     pub fn at(dir: PathBuf) -> Paths {
         let run = short_run_dir(dir.join("run"));
-        Paths { dist: dir.join("dist"), home: dir.join("home"), run, dir }
+        let socks = if platform::WINDOWS { run.join(format!("s-{:016x}", fastrand::u64(..))) } else { run.clone() };
+        Paths { dist: dir.join("dist"), home: dir.join("home"), run, socks, dir }
     }
 
     pub fn exe(&self) -> PathBuf {
-        self.dist.join(EXE)
+        let [exe, _] = dist_files();
+        self.dist.join(exe)
+    }
+
+    /// The bridge to jcode's API (Windows only: on Linux jcode runs it itself).
+    fn bridge(&self) -> PathBuf {
+        self.dist.join(WIN_BRIDGE)
     }
 
     pub fn installed(&self) -> bool {
-        let x = |p: PathBuf| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-        x(self.exe()) && x(self.dist.join(format!("{EXE}.bin")))
+        let x = |p: PathBuf| p.metadata().is_ok_and(|m| m.is_file() && platform::fs::is_executable(&m));
+        dist_files().into_iter().all(|f| x(self.dist.join(f)))
     }
 
     fn api_sock(&self) -> PathBuf {
-        self.run.join("jcode-api.sock")
+        self.socks.join("jcode-api.sock")
     }
     fn daemon_sock(&self) -> PathBuf {
-        self.run.join("jcode.sock")
+        self.socks.join("jcode.sock")
     }
     fn approval_sock(&self) -> PathBuf {
-        self.run.join("approval.sock")
+        self.socks.join("approval.sock")
     }
+}
+
+/// The two files of an installed jcode in `dist/`, the program first: the release's launcher
+/// and its binary on Linux, [`WIN_EXE`] and [`WIN_BRIDGE`] on Windows.
+fn dist_files() -> [String; 2] {
+    if platform::WINDOWS { [WIN_EXE.into(), WIN_BRIDGE.into()] } else { [EXE.into(), format!("{EXE}.bin")] }
 }
 
 /// Unix socket paths must fit in 108 bytes: with a long home folder the sockets go to the
 /// runtime folder instead.
 fn short_run_dir(preferred: PathBuf) -> PathBuf {
-    if preferred.join("jcode-debug.sock").as_os_str().len() <= 100 {
+    if platform::ipc::path_fits(&preferred.join("jcode-debug.sock")) {
         return preferred;
     }
-    // SAFETY: getuid can't fail
-    let uid = unsafe { libc::getuid() };
+    let uid = platform::user::id();
     let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join(format!("llm-panel-jcode-{uid}"))
 }
 
 fn private_dir(p: &Path) -> Result<(), String> {
     std::fs::create_dir_all(p).map_err(|e| format!("Couldn't create {}: {e}", p.display()))?;
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("Couldn't secure {}: {e}", p.display()))
+    platform::fs::set_mode(p, 0o700).map_err(|e| format!("Couldn't secure {}: {e}", p.display()))
 }
 
 /// Writes jcode's settings for a server on `port` with a `ctx`-token context, the system prompt if
@@ -229,6 +285,7 @@ fn private_dir(p: &Path) -> Result<(), String> {
 pub fn write_home(paths: &Paths, ctx: u64, port: u16) -> Result<(), String> {
     private_dir(&paths.home)?;
     private_dir(&paths.run)?;
+    private_dir(&paths.socks)?;
     let config = CONFIG_TOML.replace("{PORT}", &port.to_string()).replace("{CTX}", &ctx.to_string());
     let path = paths.home.join("config.toml");
     let tmp = paths.home.join("config.toml.tmp");
@@ -253,17 +310,8 @@ pub fn write_home(paths: &Paths, ctx: u64, port: u16) -> Result<(), String> {
 /// waits. Exit 0 = allow; exit 2 = block, with the reason on stderr for the model. Prints nothing
 /// on stdout (jcode would read JSON there as a changed input). Never returns.
 pub fn gate_main() -> ! {
-    extern "C" fn on_signal(_: libc::c_int) {
-        // SAFETY: _exit is async-signal-safe
-        unsafe { libc::_exit(2) }
-    }
     // a gate killed by a signal would count as "allow": the catchable ones become a "no"
-    // SAFETY: the handler only calls _exit
-    unsafe {
-        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT, libc::SIGUSR1, libc::SIGUSR2] {
-            libc::signal(sig, on_signal as *const () as libc::sighandler_t);
-        }
-    }
+    platform::signals::exit_on_signals(2);
     std::panic::set_hook(Box::new(|info| {
         let _ = writeln!(std::io::stderr(), "The approval check failed ({info}), so this tool call was not run.");
         std::process::exit(2);
@@ -300,7 +348,7 @@ fn ask_panel() -> Result<(), String> {
         "call_id": var("JCODE_HOOK_TOOL_CALL_ID"),
         "input": input,
     });
-    let mut s = UnixStream::connect(&sock).map_err(|e| closed(format!("LLM Panel isn't answering: {e}")))?;
+    let mut s = Stream::connect(&sock).map_err(|e| closed(format!("LLM Panel isn't answering: {e}")))?;
     s.write_all(format!("{ask}\n").as_bytes()).map_err(|e| closed(format!("couldn't ask LLM Panel: {e}")))?;
     let mut answer = String::new();
     BufReader::new(s.take(ANSWER_CAP)).read_line(&mut answer).map_err(|e| closed(format!("no answer from LLM Panel: {e}")))?;
@@ -317,7 +365,7 @@ fn ask_panel() -> Result<(), String> {
 pub fn self_test(program: &Path, args: &[&str], env: &[(&str, &str)], dir: &Path) -> Result<(), String> {
     let sock = dir.join("gate-test.sock");
     let run = |what: &str| -> Result<i32, String> {
-        let mut child = Command::new(program)
+        let mut child = platform::command(program)
             .args(args)
             .env_clear()
             .envs(env.iter().copied())
@@ -349,7 +397,7 @@ pub fn self_test(program: &Path, args: &[&str], env: &[(&str, &str)], dir: &Path
     // a listener that answers `reply` (or hangs up when None), for one gate run
     let with_panel = |reply: Option<&'static str>, what: &str| -> Result<(i32, String), String> {
         let _ = std::fs::remove_file(&sock);
-        let l = UnixListener::bind(&sock).map_err(|e| format!("couldn't open the test socket: {e}"))?;
+        let l = Listener::bind(&sock).map_err(|e| format!("couldn't open the test socket: {e}"))?;
         let t = std::thread::spawn(move || {
             let Ok((c, _)) = l.accept() else { return String::new() };
             let mut line = String::new();
@@ -361,7 +409,7 @@ pub fn self_test(program: &Path, args: &[&str], env: &[(&str, &str)], dir: &Path
         });
         let code = run(what);
         // wakes the listener if the gate never connected
-        let _ = UnixStream::connect(&sock);
+        let _ = Stream::connect(&sock);
         let asked = t.join().unwrap_or_default();
         let _ = std::fs::remove_file(&sock);
         Ok((code?, asked))
@@ -414,32 +462,7 @@ impl GateHow {
     }
 }
 
-/// What the file system says about a file: same device, inode, size and times means nobody has
-/// written to it (any write moves its change time, which can't be set back).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    dev: u64,
-    ino: u64,
-    size: u64,
-    mtime: (i64, i64),
-    ctime: (i64, i64),
-}
-
-impl Stamp {
-    fn of(m: &std::fs::Metadata) -> Stamp {
-        Stamp { dev: m.dev(), ino: m.ino(), size: m.size(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()) }
-    }
-
-    fn line(&self) -> String {
-        format!("{} {} {} {} {} {} {}", self.dev, self.ino, self.size, self.mtime.0, self.mtime.1, self.ctime.0, self.ctime.1)
-    }
-
-    fn parse(line: &str) -> Option<Stamp> {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        let [dev, ino, size, ms, mn, cs, cn] = f[..] else { return None };
-        Some(Stamp { dev: dev.parse().ok()?, ino: ino.parse().ok()?, size: size.parse().ok()?, mtime: (ms.parse().ok()?, mn.parse().ok()?), ctime: (cs.parse().ok()?, cn.parse().ok()?) })
-    }
-}
+use platform::fs::Stamp;
 
 /// The program jcode runs as the hook: this very executable, in `dir`, so replacing or deleting
 /// LLM Panel's binary while jcode runs can't make the hook disappear (a hook that can't start
@@ -449,21 +472,21 @@ impl Stamp {
 fn gate_program(dir: &Path) -> Result<(PathBuf, GateHow), String> {
     let fail = |e: std::io::Error| format!("Couldn't set up the approval gate: {e}");
     private_dir(dir)?;
-    let dst = dir.join("llm-panel-gate");
+    let dst = dir.join(format!("llm-panel-gate{}", std::env::consts::EXE_SUFFIX));
     if dst.to_str().is_none() {
         return Err(format!("The approval gate's path isn't valid text: {}", dst.display()));
     }
     let stamp_file = dir.join("llm-panel-gate.stamp");
     // the binary this process runs, even after it was replaced or deleted on disk
-    let me = std::fs::metadata("/proc/self/exe").map_err(fail)?;
+    let me = Stamp::at(&platform::fs::self_exe(), true).map_err(fail)?;
     if let Ok(g) = std::fs::symlink_metadata(&dst) {
-        if g.is_file() && (g.dev(), g.ino()) == (me.dev(), me.ino()) {
+        let gs = Stamp::at(&dst, false).ok();
+        if g.is_file() && gs.is_some_and(|gs| gs.same_file(&me)) {
             return Ok((dst, GateHow::Same));
         }
-        // SAFETY: getuid can't fail
-        let ours = g.is_file() && g.uid() == unsafe { libc::getuid() } && g.mode() & 0o7077 == 0 && g.mode() & 0o100 != 0;
+        let ours = g.is_file() && platform::fs::private_executable(&dst, &g);
         let stamps: Vec<Option<Stamp>> = std::fs::read_to_string(&stamp_file).unwrap_or_default().lines().map(Stamp::parse).collect();
-        if ours && stamps == [Some(Stamp::of(&me)), Some(Stamp::of(&g))] {
+        if ours && gs.is_some() && stamps == [Some(me), gs] {
             return Ok((dst, GateHow::Kept));
         }
     }
@@ -471,47 +494,32 @@ fn gate_program(dir: &Path) -> Result<(PathBuf, GateHow), String> {
     // made next to it, then moved into place in one step
     let tmp = dir.join(format!(".llm-panel-gate.{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
-    let how = if link_self(&tmp, &me) {
+    let how = if platform::fs::link_self(&tmp, &me) {
         GateHow::Linked
     } else if clone_self(&tmp) {
         GateHow::Cloned
     } else {
-        std::fs::copy("/proc/self/exe", &tmp).map_err(fail)?;
+        std::fs::copy(platform::fs::self_exe(), &tmp).map_err(fail)?;
         GateHow::Copied
     };
     if how != GateHow::Linked {
         // (a hard link is LLM Panel's own file: its permissions stay)
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).map_err(fail)?;
+        platform::fs::set_mode(&tmp, 0o700).map_err(fail)?;
     }
     std::fs::rename(&tmp, &dst).map_err(fail)?;
     if how != GateHow::Linked {
-        let g = std::fs::symlink_metadata(&dst).map_err(fail)?;
-        std::fs::write(&stamp_file, format!("{}\n{}\n", Stamp::of(&me).line(), Stamp::of(&g).line())).map_err(fail)?;
+        let g = Stamp::at(&dst, false).map_err(fail)?;
+        std::fs::write(&stamp_file, format!("{}\n{}\n", me.line(), g.line())).map_err(fail)?;
     }
     Ok((dst, how))
-}
-
-/// A hard link at `dst` to the binary this process runs (`me`): through `/proc/self/exe`, which
-/// names that very file even if its path now holds another one.
-fn link_self(dst: &Path, me: &std::fs::Metadata) -> bool {
-    let Ok(to) = std::ffi::CString::new(dst.as_os_str().as_bytes()) else { return false };
-    // SAFETY: two valid C strings
-    if unsafe { libc::linkat(libc::AT_FDCWD, c"/proc/self/exe".as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::AT_SYMLINK_FOLLOW) } == 0 {
-        return true;
-    }
-    // where links through /proc are refused: the path, if it still names the same file
-    let same = |p: &PathBuf| std::fs::metadata(p).is_ok_and(|m| (m.dev(), m.ino()) == (me.dev(), me.ino()));
-    std::env::current_exe().ok().filter(same).is_some_and(|exe| std::fs::hard_link(exe, dst).is_ok())
 }
 
 /// A copy at `dst` of the binary this process runs that shares its data on disk (a reflink, on
 /// btrfs or XFS), so nothing is copied. False where the file system can't.
 fn clone_self(dst: &Path) -> bool {
-    use std::os::fd::AsRawFd;
-    let Ok(src) = std::fs::File::open("/proc/self/exe") else { return false };
-    let Ok(out) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(dst) else { return false };
-    // SAFETY: FICLONE between two open files
-    let ok = unsafe { libc::ioctl(out.as_raw_fd(), libc::FICLONE, src.as_raw_fd()) } == 0;
+    let Ok(src) = std::fs::File::open(platform::fs::self_exe()) else { return false };
+    let Ok(out) = platform::fs::with_mode(std::fs::OpenOptions::new().write(true).create_new(true), 0o700).open(dst) else { return false };
+    let ok = platform::fs::reflink(&src, &out);
     drop(out);
     if !ok {
         let _ = std::fs::remove_file(dst);
@@ -524,51 +532,13 @@ fn shell_quote(p: &Path) -> String {
     format!("'{}'", p.to_string_lossy().replace('\'', r"'\''"))
 }
 
-static REAPER_TOLD_TO_STOP: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn reaper_on_signal(_: libc::c_int) {
-    REAPER_TOLD_TO_STOP.store(true, Ordering::SeqCst);
-}
-
 /// `llm-panel jcode-reaper <instance>`: started with each jcode, it waits on a pipe that only LLM
 /// Panel writes to. The pipe closes when LLM Panel stops jcode, or dies in any way (even SIGKILL);
 /// then it kills whatever of that jcode is still running: the daemon is the bridge's child, so
 /// nothing else would stop it and the commands it runs. Told to stop (`pkill llm-panel` reaches it
 /// too), it cleans up first. Never returns.
 pub fn reaper_main(owner: &str) -> ! {
-    // SAFETY: plain signal setup at the start of a single-threaded process; the handler only
-    // stores to an atomic.
-    unsafe {
-        // its process group is orphaned when LLM Panel dies, and then the kernel hangs up on it
-        libc::signal(libc::SIGHUP, libc::SIG_IGN);
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = reaper_on_signal as *const () as usize;
-        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGQUIT] {
-            libc::sigaction(sig, &sa, std::ptr::null_mut());
-        }
-    }
-    let mut buf = [0u8; 64];
-    // polled with a timeout, so a signal between the check and the wait isn't missed for long
-    while !REAPER_TOLD_TO_STOP.load(Ordering::SeqCst) {
-        let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid pollfd
-        match unsafe { libc::poll(&mut p, 1, 500) } {
-            0 => continue,
-            n if n < 0 => {
-                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
-                break;
-            }
-            _ => {}
-        }
-        match std::io::stdin().read(&mut buf) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => break,
-        }
-    }
+    platform::signals::wait_for_stdin_eof_or_stop();
     if !owner.is_empty() {
         sweep(owner);
     }
@@ -579,14 +549,14 @@ pub fn reaper_main(owner: &str) -> ! {
 fn sweep(owner: &str) -> usize {
     let tagged = || procs().into_iter().filter(|p| env_value(p.pid, OWNER_ENV).as_deref() == Some(owner)).map(|p| p.pid).collect::<Vec<i32>>();
     let mut most = 0;
-    for sig in [libc::SIGTERM, libc::SIGKILL, libc::SIGKILL] {
+    for sig in [Sig::Term, Sig::Kill, Sig::Kill] {
         let pids = tagged();
         if pids.is_empty() {
             break;
         }
         most = most.max(pids.len());
         for p in pids {
-            signal(p, sig, false);
+            platform::proc::signal(p, sig);
         }
         wait_until(Duration::from_millis(800), || tagged().is_empty());
     }
@@ -595,60 +565,10 @@ fn sweep(owner: &str) -> usize {
 
 // ======================================================================= processes
 
-#[derive(Clone, Copy, Debug)]
-struct Proc {
-    pid: i32,
-    ppid: i32,
-    pgrp: i32,
-}
-
-/// Every process this user can see: pid, parent, process group (zombies left out).
-fn procs() -> Vec<Proc> {
-    let Ok(dir) = std::fs::read_dir("/proc") else { return vec![] };
-    dir.flatten()
-        .filter_map(|e| {
-            let pid: i32 = e.file_name().to_str()?.parse().ok()?;
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-            let mut f = stat.rsplit_once(')')?.1.split_whitespace();
-            if matches!(f.next()?, "Z" | "X") {
-                return None;
-            }
-            Some(Proc { pid, ppid: f.next()?.parse().ok()?, pgrp: f.next()?.parse().ok()? })
-        })
-        .collect()
-}
-
-fn running(pid: i32) -> bool {
-    pid > 0
-        && std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok()
-            .and_then(|s| s.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next().map(|st| !matches!(st, "Z" | "X"))))
-            .unwrap_or(false)
-}
-
-fn env_value(pid: i32, key: &str) -> Option<String> {
-    let data = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
-    let prefix = format!("{key}=");
-    data.split(|b| *b == 0).find_map(|kv| kv.strip_prefix(prefix.as_bytes()).map(|v| String::from_utf8_lossy(v).into_owned()))
-}
+use platform::proc::{Proc, env_value, procs, running};
 
 fn is_gate(pid: i32) -> bool {
-    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| c.split(|b| *b == 0).nth(1) == Some(GATE_ARG.as_bytes()))
-}
-
-/// Sends `sig` to a process (`group` false) or a process group, never to this process or its group.
-fn signal(id: i32, sig: libc::c_int, group: bool) {
-    // SAFETY: plain syscalls on ids checked to be someone else's
-    unsafe {
-        if id <= 1 || id == libc::getpid() || (group && id == libc::getpgrp()) {
-            return;
-        }
-        if group {
-            libc::killpg(id, sig);
-        } else {
-            libc::kill(id, sig);
-        }
-    }
+    platform::proc::cmdline(pid).is_some_and(|c| c.split(|b| *b == 0).nth(1) == Some(GATE_ARG.as_bytes()))
 }
 
 fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -676,20 +596,92 @@ fn reap_strays() -> usize {
         let Some(owner) = env_value(p.pid, OWNER_ENV) else { continue };
         let panel: i32 = owner.split(':').next().and_then(|s| s.parse().ok()).unwrap_or(0);
         if panel != me && !running(panel) {
-            signal(p.pid, libc::SIGKILL, false);
+            platform::proc::signal(p.pid, Sig::Kill);
             n += 1;
         }
     }
     n
 }
 
-/// One running jcode: the bridge this panel spawned, and the daemon the bridge spawned.
+/// The environment jcode's daemon gets (on Linux through the bridge, which starts it): only
+/// [`kept_env`] of LLM Panel's own, then jcode's settings, the approval hook and the owner tag. It
+/// is the whole environment (the commands are started with it after `env_clear`), so nothing that
+/// turns hooks off (`JCODE_HOOKS_DISABLED`) can come in from LLM Panel's.
+fn jcode_env(paths: &Paths, hook: &str, owner: &str) -> Vec<(&'static str, std::ffi::OsString)> {
+    let mut env: Vec<(&'static str, std::ffi::OsString)> = kept_env().collect();
+    let mut set = |k: &'static str, v: &dyn AsRef<std::ffi::OsStr>| env.push((k, v.as_ref().to_os_string()));
+    set("JCODE_HOME", &paths.home);
+    set("JCODE_RUNTIME_DIR", &paths.socks);
+    set("JCODE_API_SOCKET", &paths.api_sock());
+    set("JCODE_SOCKET", &paths.daemon_sock());
+    set("JCODE_NO_AUTO_UPDATE", &"1");
+    set("JCODE_NO_TELEMETRY", &"1");
+    set("DO_NOT_TRACK", &"1");
+    // no MCP servers from Claude Code's settings (.claude.json and .claude/mcp.json, which
+    // jcode reads from JCODE_HOME/external/ while JCODE_HOME is set): other apps' servers,
+    // some of them paid services
+    set("JCODE_DISABLE_CLAUDE_MCP", &"1");
+    // LLM Panel's jcode (packaging/jcode): a project's own MCP files are never read by
+    // jcode; LLM Panel asks the user and passes the allowed servers in JCODE_HOME/mcp.json
+    set(PROJECT_SWITCH, &"1");
+    // and a last todo completed without future_work counts as future_work: [] (the local
+    // model often leaves it out, and stock jcode then refuses the completion forever)
+    set("JCODE_OPTIONAL_FUTURE_WORK", &"1");
+    // jcode runs `git status` and `git diff` in the project, which rewrite the repo's index
+    // (its cache of file times); with these git only reads it, and prints the same
+    set("GIT_OPTIONAL_LOCKS", &"0");
+    set("GIT_CONFIG_COUNT", &"1");
+    set("GIT_CONFIG_KEY_0", &"diff.autoRefreshIndex");
+    set("GIT_CONFIG_VALUE_0", &"false");
+    set("JCODE_HOOK_PRE_TOOL", &hook);
+    set("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS", &HOOK_TIMEOUT_MS);
+    set(APPROVAL_ENV, &paths.approval_sock());
+    set(OWNER_ENV, &owner);
+    // The daemon runs in a session of its own, so if LLM Panel and the reaper are both
+    // killed nothing would stop it. As a "temporary server" with this process as its owner
+    // it notices within about 10 seconds and exits (sessions are kept). The idle limit is
+    // jcode's usual 5 minutes without clients.
+    set("JCODE_TEMP_SERVER", &"1");
+    set("JCODE_SERVER_OWNER_PID", &std::process::id().to_string());
+    set("JCODE_TEMP_SERVER_IDLE_SECS", &"300");
+    if platform::WINDOWS {
+        // what `api-bridge` adds when it starts the daemon on Linux
+        set("JCODE_DEFERRED_AUTH_BOOTSTRAP", &"1");
+    }
+    env
+}
+
+/// One running jcode: the bridge this panel spawned, and the daemon (on Linux the bridge's
+/// child, on Windows the panel's).
 struct Instance {
     paths: Paths,
     bridge: Option<Child>,
-    /// Cleans up if this panel dies; told to finish by closing its stdin.
+    /// The daemon, on Windows (on Linux the bridge starts it).
+    daemon: Option<Child>,
+    /// Cleans up if this panel dies; told to finish by closing its stdin. (Linux: on Windows the
+    /// job jcode runs in does that.)
     reaper: Option<Child>,
     owner: String,
+}
+
+/// Waits until `sock` takes connections while `child` runs: at most 30 s, or 120 s on Windows,
+/// where jcode allows its own daemon that long (its start can take a minute on a slow PC).
+fn wait_for_socket(child: &mut Child, sock: &Path, log: &Path, what: &str) -> Result<(), String> {
+    let limit = if platform::WINDOWS { 120 } else { 30 };
+    let t0 = Instant::now();
+    loop {
+        if let Ok(Some(st)) = child.try_wait() {
+            let tail = std::fs::read_to_string(log).map(|s| crate::setup::tail(&s, 400)).unwrap_or_default();
+            return Err(format!("{what} exited as it started ({st}). {tail}"));
+        }
+        if Stream::connect(sock).is_ok() {
+            return Ok(());
+        }
+        if t0.elapsed() > Duration::from_secs(limit) {
+            return Err(format!("{what} didn't open its socket within {limit} seconds."));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 impl Instance {
@@ -697,91 +689,74 @@ impl Instance {
     /// reaper).
     fn launch(paths: &Paths, hook: &str, program: &Path) -> Result<Instance, String> {
         for name in ["jcode-api.sock", "jcode.sock", "jcode-debug.sock", "jcode.sock.hash"] {
-            let _ = std::fs::remove_file(paths.run.join(name));
+            let _ = std::fs::remove_file(paths.socks.join(name));
         }
         let owner = format!("{}:{}", std::process::id(), fastrand::u32(..));
-        // first the reaper (in its own group, so a Ctrl+C meant for LLM Panel doesn't reach it)
-        let reaper = Command::new(program)
-            .arg(REAPER_ARG)
-            .arg(&owner)
-            .env_clear()
-            .envs(KEEP_ENV.iter().filter_map(|k| std::env::var_os(k).map(|v| (*k, v))))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()
-            .map_err(|e| format!("Couldn't start jcode's clean-up helper: {e}"))?;
-        let log_path = paths.run.join("bridge.log");
+        let env = jcode_env(paths, hook, &owner);
+        let log_path = paths.socks.join("bridge.log");
         let log = std::fs::File::create(&log_path).map_err(|e| format!("Couldn't create {}: {e}", log_path.display()))?;
         let log2 = log.try_clone().map_err(|e| e.to_string())?;
-        let mut cmd = Command::new(paths.exe());
+        if platform::WINDOWS {
+            // jcode's `api-bridge` is Unix-only: the daemon, then the bridge, each in a job that
+            // Windows ends with LLM Panel however it ends (so no reaper), with a hidden console
+            // of its own that the MCP servers and commands it starts share
+            let mut inst = Instance { paths: paths.clone(), bridge: None, daemon: None, reaper: None, owner };
+            let mut daemon = platform::command(paths.exe());
+            daemon
+                .args(["--no-update", "--socket"])
+                .arg(paths.daemon_sock())
+                .arg("serve")
+                .env_clear()
+                .envs(env.iter().cloned())
+                .current_dir(&paths.home)
+                .stdin(Stdio::null())
+                .stdout(log)
+                .stderr(log2);
+            let d = inst.daemon.insert(platform::proc::spawn_owned(&mut daemon).map_err(|e| format!("jcode couldn't start: {e}"))?);
+            wait_for_socket(d, &paths.daemon_sock(), &log_path, "jcode")?;
+            let blog_path = paths.socks.join("bridge-api.log");
+            let blog = std::fs::File::create(&blog_path).map_err(|e| format!("Couldn't create {}: {e}", blog_path.display()))?;
+            let blog2 = blog.try_clone().map_err(|e| e.to_string())?;
+            let mut bridge = platform::command(paths.bridge());
+            bridge
+                .arg(paths.api_sock())
+                .arg(paths.daemon_sock())
+                .env_clear()
+                .envs(env)
+                .current_dir(&paths.home)
+                .stdin(Stdio::null())
+                .stdout(blog)
+                .stderr(blog2);
+            let b = inst.bridge.insert(platform::proc::spawn_owned(&mut bridge).map_err(|e| format!("jcode's bridge couldn't start: {e}"))?);
+            wait_for_socket(b, &paths.api_sock(), &blog_path, "jcode's bridge")?;
+            return Ok(inst);
+        }
+        // first the reaper (in its own group, so a Ctrl+C meant for LLM Panel doesn't reach it)
+        let reaper = platform::proc::spawn_group(
+            platform::command(program)
+                .arg(REAPER_ARG)
+                .arg(&owner)
+                .env_clear()
+                .envs(kept_env())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .map_err(|e| format!("Couldn't start jcode's clean-up helper: {e}"))?;
+        let mut cmd = platform::command(paths.exe());
         cmd.args(["--no-update", "api-bridge", "--api-socket"])
             .arg(paths.api_sock())
             .env_clear()
-            .envs(KEEP_ENV.iter().filter_map(|k| std::env::var_os(k).map(|v| (*k, v))))
-            .env("JCODE_HOME", &paths.home)
-            .env("JCODE_RUNTIME_DIR", &paths.run)
-            .env("JCODE_API_SOCKET", paths.api_sock())
-            .env("JCODE_SOCKET", paths.daemon_sock())
-            .env("JCODE_NO_AUTO_UPDATE", "1")
-            .env("JCODE_NO_TELEMETRY", "1")
-            .env("DO_NOT_TRACK", "1")
-            // no MCP servers from Claude Code's settings (.claude.json and .claude/mcp.json, which
-            // jcode reads from JCODE_HOME/external/ while JCODE_HOME is set): other apps' servers,
-            // some of them paid services
-            .env("JCODE_DISABLE_CLAUDE_MCP", "1")
-            // LLM Panel's jcode (packaging/jcode): a project's own MCP files are never read by
-            // jcode; LLM Panel asks the user and passes the allowed servers in JCODE_HOME/mcp.json
-            .env(PROJECT_SWITCH, "1")
-            // and a last todo completed without future_work counts as future_work: [] (the local
-            // model often leaves it out, and stock jcode then refuses the completion forever)
-            .env("JCODE_OPTIONAL_FUTURE_WORK", "1")
-            // jcode runs `git status` and `git diff` in the project, which rewrite the repo's index
-            // (its cache of file times); with these git only reads it, and prints the same
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", "diff.autoRefreshIndex")
-            .env("GIT_CONFIG_VALUE_0", "false")
-            .env("JCODE_HOOK_PRE_TOOL", hook)
-            .env("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS", HOOK_TIMEOUT_MS)
-            .env(APPROVAL_ENV, paths.approval_sock())
-            .env(OWNER_ENV, &owner)
-            // The daemon runs in a session of its own, so if LLM Panel and the reaper are both
-            // killed nothing would stop it. As a "temporary server" with this process as its owner
-            // it notices within about 10 seconds and exits (sessions are kept). The idle limit is
-            // jcode's usual 5 minutes without clients.
-            .env("JCODE_TEMP_SERVER", "1")
-            .env("JCODE_SERVER_OWNER_PID", std::process::id().to_string())
-            .env("JCODE_TEMP_SERVER_IDLE_SECS", "300")
+            .envs(env)
             .current_dir(&paths.home)
             .stdin(Stdio::null())
             .stdout(log)
-            .stderr(log2)
-            .process_group(0);
-        // SAFETY: prctl is async-signal-safe and touches no memory of the parent
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                Ok(())
-            });
-        }
-        let mut inst = Instance { paths: paths.clone(), bridge: None, reaper: Some(reaper), owner };
-        inst.bridge = Some(cmd.spawn().map_err(|e| format!("jcode couldn't start: {e}"))?);
-        let t0 = Instant::now();
-        loop {
-            if let Some(Ok(Some(st))) = inst.bridge.as_mut().map(|b| b.try_wait()) {
-                let tail = std::fs::read_to_string(&log_path).map(|s| crate::setup::tail(&s, 400)).unwrap_or_default();
-                return Err(format!("jcode exited as it started ({st}). {tail}"));
-            }
-            if UnixStream::connect(paths.api_sock()).is_ok() {
-                return Ok(inst);
-            }
-            if t0.elapsed() > Duration::from_secs(30) {
-                return Err("jcode didn't open its socket within 30 seconds.".into());
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            .stderr(log2);
+        let mut inst = Instance { paths: paths.clone(), bridge: None, daemon: None, reaper: Some(reaper), owner };
+        // in a process group of its own, sent SIGTERM if LLM Panel dies
+        let b = inst.bridge.insert(platform::proc::spawn_owned(&mut cmd).map_err(|e| format!("jcode couldn't start: {e}"))?);
+        wait_for_socket(b, &paths.api_sock(), &log_path, "jcode")?;
+        Ok(inst)
     }
 
     fn bridge_pid(&self) -> i32 {
@@ -791,6 +766,9 @@ impl Instance {
     /// The daemon's pid: the `servers.json` entry for this instance's socket, if that process is
     /// this instance's, else the bridge's child that serves.
     fn daemon_pid(&self) -> Option<i32> {
+        if let Some(d) = &self.daemon {
+            return Some(d.id() as i32).filter(|p| running(*p));
+        }
         let mine = |pid: i32| env_value(pid, OWNER_ENV).as_deref() == Some(self.owner.as_str());
         let listed = std::fs::read_to_string(self.paths.home.join("servers.json")).ok().and_then(|text| {
             let v: Value = serde_json::from_str(&text).ok()?;
@@ -823,12 +801,12 @@ impl Instance {
         let groups: HashSet<i32> = kids.iter().filter(|p| p.pgrp != dg).map(|p| p.pgrp).collect();
         let loose: Vec<i32> = kids.iter().filter(|p| p.pgrp == dg).map(|p| p.pid).collect();
         let gone = || !procs().iter().any(|p| groups.contains(&p.pgrp) || loose.contains(&p.pid));
-        for sig in [libc::SIGTERM, libc::SIGKILL] {
+        for sig in [Sig::Term, Sig::Kill] {
             for g in &groups {
-                signal(*g, sig, true);
+                platform::proc::signal_group(*g, sig);
             }
             for p in &loose {
-                signal(*p, sig, false);
+                platform::proc::signal(*p, sig);
             }
             if wait_until(Duration::from_millis(600), gone) {
                 break;
@@ -846,23 +824,30 @@ impl Instance {
         self.kill_commands();
         if let Some(d) = self.daemon_pid() {
             let g = procs().iter().find(|p| p.pid == d).map(|p| p.pgrp).unwrap_or(d);
-            for sig in [libc::SIGTERM, libc::SIGKILL] {
-                signal(g, sig, true);
+            for sig in [Sig::Term, Sig::Kill] {
+                platform::proc::signal_group(g, sig);
                 if wait_until(Duration::from_secs(3), || !running(d)) {
                     break;
                 }
             }
         }
-        signal(bridge.id() as i32, libc::SIGTERM, false);
+        platform::proc::signal(bridge.id() as i32, Sig::Term);
         if !wait_until(Duration::from_secs(3), || matches!(bridge.try_wait(), Ok(Some(_)))) {
             let _ = bridge.kill();
         }
         let _ = bridge.wait();
+        if let Some(mut d) = self.daemon.take() {
+            let _ = d.kill();
+            let _ = d.wait();
+        }
         // anything of this instance's still running (a command that left its group, a gate)
         sweep(&self.owner);
         self.finish_reaper();
         for name in ["jcode-api.sock", "jcode.sock", "jcode-debug.sock", "jcode.sock.hash"] {
-            let _ = std::fs::remove_file(self.paths.run.join(name));
+            let _ = std::fs::remove_file(self.paths.socks.join(name));
+        }
+        if self.paths.socks != self.paths.run {
+            let _ = std::fs::remove_dir_all(&self.paths.socks);
         }
     }
 
@@ -903,7 +888,7 @@ impl Client {
 /// Runs `cmd` and returns what it printed, or `None` if it failed to start or took longer than
 /// `limit` (then it is killed, with its process group).
 fn output_within(cmd: &mut Command, limit: Duration) -> Option<std::process::Output> {
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn().ok()?;
+    let mut child = platform::proc::spawn_group(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())).ok()?;
     let mut out = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut v = Vec::new();
@@ -918,7 +903,7 @@ fn output_within(cmd: &mut Command, limit: Duration) -> Option<std::process::Out
             _ => break None,
         }
     };
-    signal(child.id() as i32, libc::SIGKILL, true);
+    platform::proc::signal_group(child.id() as i32, Sig::Kill);
     let _ = child.wait();
     let stdout = reader.join().unwrap_or_default();
     status.map(|status| std::process::Output { status, stdout, stderr: vec![] })
@@ -938,7 +923,7 @@ pub fn project_switch_works(exe: &Path) -> bool {
         std::fs::write(home.join("mcp.json"), r#"{"mcpServers": {"llm_panel_given": {"command": "/bin/false"}}}"#).ok()?;
         std::fs::write(proj.join(".mcp.json"), r#"{"mcpServers": {"llm_panel_project": {"command": "/bin/false"}}}"#).ok()?;
         std::fs::write(home.join("no_telemetry"), "1").ok()?;
-        let mut cmd = Command::new(exe);
+        let mut cmd = platform::command(exe);
         cmd.args(["--no-update", "mcp", "list", "--json"])
             .env_clear()
             .envs(kept_env())
@@ -988,7 +973,7 @@ enum In {
 
 /// A tool call held at the gate: the hook's connection, and what it asked about.
 struct Ask {
-    conn: UnixStream,
+    conn: Stream,
     session: String,
     tool: String,
     call_id: Option<String>,
@@ -1001,7 +986,7 @@ struct Ask {
     reason: Option<String>,
 }
 
-fn answer(conn: &UnixStream, allow: bool, reason: &str) {
+fn answer(conn: &Stream, allow: bool, reason: &str) {
     let msg = if allow { json!({ "decision": "allow" }) } else { json!({ "decision": "deny", "reason": reason }) };
     let _ = conn.set_write_timeout(Some(Duration::from_secs(2)));
     let mut w = conn;
@@ -1056,8 +1041,7 @@ impl RuleBook {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
                 Err(e) => return Err(e.to_string()),
             };
-            // SAFETY: getuid can't fail
-            if !m.is_file() || m.uid() != unsafe { libc::getuid() } || m.mode() & 0o022 != 0 {
+            if !m.is_file() || !platform::fs::private_to_me(&path, &m) {
                 return Err("not a private file of this user".into());
             }
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
@@ -1108,7 +1092,7 @@ impl RuleBook {
         let text = serde_json::to_string_pretty(&RuleFile { version: 1, sessions: self.sessions.clone() }).map_err(|e| e.to_string())?;
         let tmp = self.path.with_extension("json.tmp");
         let _ = std::fs::remove_file(&tmp);
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|e| e.to_string())?;
+        let mut f = platform::fs::with_mode(std::fs::OpenOptions::new().write(true).create_new(true), 0o600).open(&tmp).map_err(|e| e.to_string())?;
         f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
     }
@@ -1319,7 +1303,7 @@ struct Live {
     out: Emitter,
     paths: Paths,
     inst: Instance,
-    sock: UnixStream,
+    sock: Stream,
     next_id: u64,
     /// Requests this client sent on its own: their `ok` / `error` replies aren't the screen's.
     internal: HashSet<u64>,
@@ -1360,7 +1344,7 @@ struct Live {
 
 /// The same folder, symlinks and all.
 fn same_place(a: &Path, b: &Path) -> bool {
-    a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(x, y)| x == y)
+    a == b || platform::fs::canonicalize(a).ok().zip(platform::fs::canonicalize(b).ok()).is_some_and(|(x, y)| x == y)
 }
 
 impl Live {
@@ -1400,16 +1384,16 @@ impl Live {
         // (older versions kept it in the runtime folder)
         let _ = std::fs::remove_file(paths.run.join("llm-panel-gate"));
         let t0 = Instant::now();
-        let tested = if std::env::var_os(BROKEN_GATE_ENV).is_some_and(|v| !v.is_empty()) { PathBuf::from("/bin/true") } else { gate.clone() };
-        if let Err(e) = self_test(&tested, &[GATE_ARG], &[], &paths.run) {
+        let (tested, args) = if std::env::var_os(BROKEN_GATE_ENV).is_some_and(|v| !v.is_empty()) { platform::proc::always_allow() } else { (gate.clone(), vec![GATE_ARG]) };
+        if let Err(e) = self_test(&tested, &args, &[], &paths.run) {
             log.line("--", &format!("gate self-test FAILED ({e}): jcode not started"));
             return Err(down(format!("The approval gate failed its safety check ({e}), so jcode wasn't started.")));
         }
         log.line("--", &format!("gate self-test passed in {:.0} ms: {} ({})", t0.elapsed().as_secs_f64() * 1000.0, gate.display(), how.says()));
         let approval = paths.approval_sock();
         let _ = std::fs::remove_file(&approval);
-        let listener = UnixListener::bind(&approval).map_err(|e| down(format!("Couldn't open the approval socket: {e}")))?;
-        let _ = std::fs::set_permissions(&approval, std::fs::Permissions::from_mode(0o600));
+        let listener = Listener::bind(&approval).map_err(|e| down(format!("Couldn't open the approval socket: {e}")))?;
+        let _ = platform::fs::set_mode(&approval, 0o600);
         let gates_stop = Arc::new(AtomicBool::new(false));
         {
             let (tx, stop, log) = (tx.clone(), gates_stop.clone(), log.clone());
@@ -1417,7 +1401,7 @@ impl Live {
         }
         let hook = format!("{} {GATE_ARG}", shell_quote(&gate));
         let inst = Instance::launch(paths, &hook, &gate).map_err(down)?;
-        let sock = UnixStream::connect(paths.api_sock()).map_err(|e| down(format!("Couldn't connect to jcode: {e}")))?;
+        let sock = Stream::connect(paths.api_sock()).map_err(|e| down(format!("Couldn't connect to jcode: {e}")))?;
         {
             let (r, log) = (sock.try_clone().map_err(|e| down(e.to_string()))?, log.clone());
             let _ = std::thread::Builder::new().name("jcode-read".into()).spawn(move || read_frames(r, tx, log));
@@ -1889,7 +1873,7 @@ impl Live {
             answer(&a.conn, false, CLOSED);
         }
         self.gates_stop.store(true, Ordering::Relaxed);
-        let _ = UnixStream::connect(self.paths.approval_sock());
+        let _ = Stream::connect(self.paths.approval_sock());
         let _ = self.sock.shutdown(std::net::Shutdown::Both);
         self.inst.stop();
         let _ = std::fs::remove_file(self.paths.approval_sock());
@@ -1901,7 +1885,7 @@ fn tilde(p: &Path) -> String {
     crate::code::tilde(&p.to_string_lossy())
 }
 
-fn read_frames(sock: UnixStream, tx: Sender<In>, log: Log) {
+fn read_frames(sock: Stream, tx: Sender<In>, log: Log) {
     for line in BufReader::with_capacity(1 << 16, sock).split(b'\n') {
         let Ok(line) = line else { break };
         let line = String::from_utf8_lossy(&line);
@@ -1924,7 +1908,7 @@ fn read_frames(sock: UnixStream, tx: Sender<In>, log: Log) {
 }
 
 /// Accepts gate connections and hands each request to the client loop.
-fn serve_gates(listener: UnixListener, tx: Sender<In>, stop: Arc<AtomicBool>, log: Log) {
+fn serve_gates(listener: Listener, tx: Sender<In>, stop: Arc<AtomicBool>, log: Log) {
     for conn in listener.incoming() {
         if stop.load(Ordering::Relaxed) {
             return;
@@ -1962,6 +1946,7 @@ pub fn install(paths: &Paths, port: u16, cancel: &AtomicBool, progress: &mut dyn
         let staged = work.join("dist");
         std::fs::create_dir_all(&staged).map_err(|e| e.to_string())?;
         let mut done = false;
+        let mut why = None;
         if let Some(b) = bundled() {
             progress(0.2, format!("Installing LLM Panel's build of jcode {VERSION}…"));
             match stage_bundled(&b, &staged) {
@@ -1970,8 +1955,17 @@ pub fn install(paths: &Paths, port: u16, cancel: &AtomicBool, progress: &mut dyn
                     Log::open().line("--", &format!("LLM Panel's build of jcode can't be used ({e}): downloading the release instead"));
                     let _ = std::fs::remove_dir_all(&staged);
                     std::fs::create_dir_all(&staged).map_err(|e| e.to_string())?;
+                    why = Some(e);
                 }
             }
+        }
+        if !done && platform::WINDOWS {
+            // the official Windows release can't skip a project's MCP files: only LLM Panel's
+            // build, from the Windows zip, is installed there
+            return Err(match why {
+                Some(e) => format!("LLM Panel's build of jcode can't be used: {e}."),
+                None => "LLM Panel's build of jcode wasn't found. It comes in the Windows zip, in the jcode folder beside llm-panel.exe.".into(),
+            });
         }
         if !done {
             download_release(work, &staged, cancel, progress)?;
@@ -2017,7 +2011,7 @@ fn download_release(work: &Path, staged: &Path, cancel: &AtomicBool, progress: &
     let tgz = work.join(format!("{EXE}.tar.gz"));
     progress(0.0, format!("Downloading jcode {VERSION} ({:.0} MB)…", mb(ASSET_BYTES)));
     let t0 = Instant::now();
-    crate::setup::run_cmd(Command::new("curl").args(["-fL", "-sS", "--retry", "3", "-o"]).arg(&tgz).arg(ASSET_URL), "The jcode download", cancel, || {
+    crate::setup::run_cmd(platform::command("curl").args(["-fL", "-sS", "--retry", "3", "-o"]).arg(&tgz).arg(ASSET_URL), "The jcode download", cancel, || {
         let n = tgz.metadata().map(|m| m.len()).unwrap_or(0);
         let rate = mb(n) / t0.elapsed().as_secs_f64().max(0.5);
         progress((n as f32 / ASSET_BYTES as f32).min(1.0) * 0.9, format!("{:.1} of {:.1} MB  ·  {rate:.1} MB/s", mb(n), mb(ASSET_BYTES)));
@@ -2030,7 +2024,7 @@ fn download_release(work: &Path, staged: &Path, cancel: &AtomicBool, progress: &
     progress(0.92, "Checking the download…".into());
     crate::setup::verify_sha256(&tgz, ASSET_SHA256, "The jcode download")?;
     progress(0.95, "Unpacking…".into());
-    let list = Command::new("tar").arg("-tzf").arg(&tgz).stdin(Stdio::null()).output().map_err(|e| format!("Couldn't run tar: {e}"))?;
+    let list = platform::command("tar").arg("-tzf").arg(&tgz).stdin(Stdio::null()).output().map_err(|e| format!("Couldn't run tar: {e}"))?;
     if !list.status.success() {
         return Err(format!("The download isn't a readable archive: {}", crate::setup::tail(&String::from_utf8_lossy(&list.stderr), 300)));
     }
@@ -2038,7 +2032,7 @@ fn download_release(work: &Path, staged: &Path, cancel: &AtomicBool, progress: &
     if let Some(bad) = names.lines().find(|n| n.starts_with('/') || Path::new(n).components().any(|c| matches!(c, std::path::Component::ParentDir))) {
         return Err(format!("The archive has an unsafe path ({bad}), so it wasn't unpacked."));
     }
-    crate::setup::run_cmd(Command::new("tar").arg("-xzf").arg(&tgz).arg("-C").arg(&unpacked).arg("--no-same-owner"), "Unpacking jcode", cancel, || {})?;
+    crate::setup::run_cmd(platform::command("tar").arg("-xzf").arg(&tgz).arg("-C").arg(&unpacked).arg("--no-same-owner"), "Unpacking jcode", cancel, || {})?;
     let src = find_file(&unpacked, EXE, 4).and_then(|p| p.parent().map(Path::to_path_buf)).ok_or("The archive doesn't contain jcode's launcher.")?;
     let is_file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
     if !is_file(&src.join(format!("{EXE}.bin"))) {
@@ -2051,7 +2045,7 @@ fn download_release(work: &Path, staged: &Path, cancel: &AtomicBool, progress: &
         }
     }
     for name in [EXE.to_string(), format!("{EXE}.bin")] {
-        let _ = std::fs::set_permissions(staged.join(name), std::fs::Permissions::from_mode(0o755));
+        let _ = platform::fs::set_mode(&staged.join(name), 0o755);
     }
     Ok(())
 }
@@ -2096,7 +2090,7 @@ fn bundled_in(places: &[PathBuf]) -> Option<Bundled> {
                 (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && !name.is_empty()).then(|| (name.to_string(), hash.to_ascii_lowercase()))
             })
             .collect();
-        let whole = [EXE.to_string(), format!("{EXE}.bin")].iter().all(|n| sums.contains_key(n) && dir.join(n).is_file());
+        let whole = dist_files().iter().all(|n| sums.contains_key(n) && dir.join(n).is_file());
         whole.then(|| Bundled { dir: dir.clone(), info, sums })
     })
 }
@@ -2108,20 +2102,25 @@ fn sha256_of(p: &Path) -> std::io::Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Copies the build into `into` (an empty folder), checking each copy against its sum, and
-/// that it runs here and is the version LLM Panel expects (it needs the glibc of the machine that
-/// built it, or newer).
+/// Copies the build into `into` (an empty folder), checking each copy against its sum (and
+/// against [`BUILD_SUMS`] when this LLM Panel has them), and that it runs here and is the version
+/// LLM Panel expects (on Linux it needs the glibc of the machine that built it, or newer).
 fn stage_bundled(b: &Bundled, into: &Path) -> Result<(), String> {
-    for name in [EXE.to_string(), format!("{EXE}.bin")] {
+    let pinned: Option<Vec<String>> = BUILD_SUMS.map(|s| s.split(',').map(|h| h.trim().to_ascii_lowercase()).collect());
+    for (i, name) in dist_files().into_iter().enumerate() {
         let (src, dst) = (b.dir.join(&name), into.join(&name));
         std::fs::copy(&src, &dst).map_err(|e| format!("couldn't copy {}: {e}", src.display()))?;
         let got = sha256_of(&dst).map_err(|e| format!("couldn't check {}: {e}", dst.display()))?;
         if b.sums.get(&name) != Some(&got) {
             return Err(format!("{} doesn't match the sum in its {BUILD_INFO}", src.display()));
         }
-        std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        if pinned.as_ref().is_some_and(|p| p.get(i) != Some(&got)) {
+            return Err(format!("{} isn't the build of jcode this LLM Panel was made with", src.display()));
+        }
+        platform::fs::set_mode(&dst, 0o755).map_err(|e| e.to_string())?;
     }
-    reports_version(&into.join(EXE)).map_err(|e| format!("the build in {} {e}", b.dir.display()))?;
+    let [exe, _] = dist_files();
+    reports_version(&into.join(exe)).map_err(|e| format!("the build in {} {e}", b.dir.display()))?;
     std::fs::write(into.join(BUILD_INFO), &b.info).map_err(|e| e.to_string())
 }
 
@@ -2131,7 +2130,7 @@ fn reports_version(exe: &Path) -> Result<(), String> {
     let dir = base.join(format!("llm-panel-jcode-version-{}-{}", std::process::id(), fastrand::u32(..)));
     let r = (|| {
         std::fs::create_dir_all(dir.join("home")).map_err(|e| format!("couldn't be tried ({e})"))?;
-        let mut cmd = Command::new(exe);
+        let mut cmd = platform::command(exe);
         cmd.args(["--no-update", "--version"])
             .env_clear()
             .envs(kept_env())
@@ -2203,15 +2202,17 @@ mod tests {
     }
 
     /// A launcher that answers `--version` the way jcode does, naming `version`.
+    #[cfg(unix)]
     fn launcher(version: &str) -> String {
         format!("#!/bin/sh\necho 'jcode v{version} (617440f)'\n")
     }
 
     /// A build in `dir` the way `packaging/jcode/build.sh` leaves one (sums last).
+    #[cfg(unix)]
     fn fake_build(dir: &Path, launcher: &str, binary: &str) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join(EXE), launcher).unwrap();
-        std::fs::set_permissions(dir.join(EXE), std::fs::Permissions::from_mode(0o755)).unwrap();
+        platform::fs::set_mode(&dir.join(EXE), 0o755).unwrap();
         std::fs::write(dir.join(format!("{EXE}.bin")), binary).unwrap();
         let sum = |p: PathBuf| sha256_of(&p).unwrap();
         let info = format!(
@@ -2223,6 +2224,7 @@ mod tests {
         std::fs::write(dir.join(BUILD_INFO), info).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn llm_panels_build_of_jcode_replaces_another_once_and_only_whole() {
         let d = scratch("bundle");
@@ -2231,7 +2233,7 @@ mod tests {
         std::fs::create_dir_all(&paths.dist).unwrap();
         for (name, body) in [(EXE.to_string(), "release launcher"), (format!("{EXE}.bin"), "release binary")] {
             std::fs::write(paths.dist.join(&name), body).unwrap();
-            std::fs::set_permissions(paths.dist.join(&name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            platform::fs::set_mode(&paths.dist.join(&name), 0o755).unwrap();
         }
         assert!(paths.installed());
         // no build anywhere: nothing changes
@@ -2287,41 +2289,97 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Splits a hook command line the way a POSIX shell would (quotes and backslashes).
-    fn shell_split(s: &str) -> Vec<String> {
-        let (mut out, mut cur, mut quote, mut any) = (vec![], String::new(), None::<char>, false);
-        let mut it = s.chars();
-        while let Some(c) = it.next() {
-            match (quote, c) {
-                (Some(q), c) if c == q => quote = None,
-                (Some(_), c) => cur.push(c),
-                (None, '\'' | '"') => {
-                    quote = Some(c);
-                    any = true;
+    /// A copy of jcode's `parse_hook_command` (crates/jcode-terminal-launch/src/lib_hook_commands.rs
+    /// in v1.11.5): POSIX-style words, single and double quotes, `\` escaping the next character
+    /// outside single quotes. `None` where jcode refuses the line (and so runs no hook: "allow").
+    fn shell_split(raw: &str) -> Option<Vec<String>> {
+        let (mut parts, mut current, mut quote, mut escaped, mut started) = (vec![], String::new(), None::<char>, false, false);
+        for ch in raw.chars() {
+            if escaped {
+                current.push(ch);
+                started = true;
+                escaped = false;
+                continue;
+            }
+            if let Some(q) = quote {
+                if ch == q {
+                    quote = None;
+                } else if ch == '\\' && q == '"' {
+                    escaped = true;
+                } else {
+                    current.push(ch);
+                    started = true;
                 }
-                (None, '\\') => cur.extend(it.next()),
-                (None, c) if c.is_whitespace() => {
-                    if any || !cur.is_empty() {
-                        out.push(std::mem::take(&mut cur));
+                continue;
+            }
+            match ch {
+                '\\' => {
+                    escaped = true;
+                    started = true;
+                }
+                '\'' | '"' => {
+                    quote = Some(ch);
+                    started = true;
+                }
+                ch if ch.is_whitespace() => {
+                    if started {
+                        parts.push(std::mem::take(&mut current));
+                        started = false;
                     }
-                    any = false;
                 }
-                (None, c) => cur.push(c),
+                ch => {
+                    current.push(ch);
+                    started = true;
+                }
             }
         }
-        if any || !cur.is_empty() {
-            out.push(cur);
+        if escaped || quote.is_some() {
+            return None;
         }
-        out
+        if started {
+            parts.push(current);
+        }
+        (!parts.is_empty()).then_some(parts)
     }
 
     #[test]
     fn hook_command_survives_odd_paths() {
-        for p in ["/home/a/local-llm/jcode/run/llm-panel-gate", "/home/a b/it's [x]/gate"] {
+        for p in [
+            "/home/a/local-llm/jcode/run/llm-panel-gate",
+            "/home/a b/it's [x]/gate",
+            // Windows: backslashes, spaces, quotes and non-ASCII in the profile folder's name
+            r"C:\Users\Jane Doe\local-llm\jcode\gate\llm-panel-gate.exe",
+            r"C:\Users\O'Brien\local-llm\jcode\gate\llm-panel-gate.exe",
+            r"C:\Users\Zoë Ünal\local-llm\jcode\gate\llm-panel-gate.exe",
+            r#"\\server\share\a "b"\llm-panel-gate.exe"#,
+        ] {
             let cmd = format!("{} {GATE_ARG}", shell_quote(Path::new(p)));
-            assert_eq!(shell_split(&cmd), vec![p.to_string(), GATE_ARG.to_string()]);
+            assert_eq!(shell_split(&cmd), Some(vec![p.to_string(), GATE_ARG.to_string()]), "{cmd}");
             assert!(cmd.starts_with('\''), "must not start like a TOML array: {cmd}");
         }
+    }
+
+    #[test]
+    fn jcodes_environment_keeps_the_gate_on() {
+        let paths = Paths::at(scratch("env"));
+        let hook = format!("{} {GATE_ARG}", shell_quote(Path::new("/x/llm-panel-gate")));
+        let env = jcode_env(&paths, &hook, "1:2");
+        let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string_lossy().into_owned());
+        // the variables that would turn the gate off are never there
+        assert!(get("JCODE_HOOKS_DISABLED").is_none());
+        assert_eq!(get("JCODE_HOOK_PRE_TOOL"), Some(hook));
+        assert_eq!(get("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS").as_deref(), Some(HOOK_TIMEOUT_MS));
+        assert_eq!(get(APPROVAL_ENV), Some(paths.approval_sock().to_string_lossy().into_owned()));
+        // no MCP servers but the ones set up in LLM Panel
+        assert_eq!(get("JCODE_DISABLE_CLAUDE_MCP").as_deref(), Some("1"));
+        assert_eq!(get(PROJECT_SWITCH).as_deref(), Some("1"));
+        let mut keys: Vec<&str> = env.iter().map(|(k, _)| *k).collect();
+        keys.sort_unstable();
+        let n = keys.len();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "a variable is set twice");
+        // nothing from the test's own environment but the kept list (cargo sets CARGO_PKG_*)
+        assert!(env.iter().all(|(k, _)| !k.starts_with("CARGO_PKG")));
     }
 
     #[test]
@@ -2349,7 +2407,9 @@ mod tests {
         write_home(&paths, 131_072, 8080).unwrap();
         assert_eq!(std::fs::read_to_string(paths.home.join("system-prompt.md")).unwrap(), "mine");
         assert!(std::fs::read_to_string(paths.home.join("config.toml")).unwrap().contains("context_window = 131072 "));
-        assert_eq!(std::fs::metadata(&paths.home).unwrap().permissions().mode() & 0o777, 0o700);
+        if !platform::WINDOWS {
+            assert_eq!(platform::fs::mode(&std::fs::metadata(&paths.home).unwrap()) & 0o777, 0o700);
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -2390,7 +2450,7 @@ mod tests {
     fn review_and_turbo_answer_yes_but_for_the_short_list() {
         let proj = std::env::temp_dir().join(format!("lpj-modes-{}", std::process::id()));
         std::fs::create_dir_all(&proj).unwrap();
-        let proj = proj.canonicalize().unwrap();
+        let proj = platform::fs::canonicalize(&proj).unwrap();
         let rules = [AlwaysRule::Command { command: "git push".into() }];
         let names: BTreeMap<String, Origin> = [("pixellab".to_string(), Origin::User("pixellab".into()))].into_iter().collect();
         for mode in [ApprovalMode::Review, ApprovalMode::Turbo] {
@@ -2501,7 +2561,7 @@ mod tests {
     }
 
     fn ask(session: &str, tool: &str, call_id: Option<&str>, input: Value) -> Ask {
-        let (a, _b) = UnixStream::pair().unwrap();
+        let (a, _b) = Stream::pair().unwrap();
         Ask { conn: a, session: session.into(), tool: tool.into(), call_id: call_id.map(String::from), input, cwd: None, step: None, reason: None }
     }
 
@@ -2520,6 +2580,7 @@ mod tests {
         assert_eq!(pick(&mut calls, &ask("s", "edit", None, json!({}))), None, "other sessions' calls aren't taken");
     }
 
+    #[cfg(unix)]
     #[test]
     fn self_test_rejects_gates_that_fail_open() {
         let d = scratch("selftest");
@@ -2528,6 +2589,20 @@ mod tests {
         assert!(self_test(Path::new("/bin/true"), &[], &[], &d).unwrap_err().contains("instead of 2"), "always allows");
         assert!(self_test(Path::new("/bin/false"), &[], &[], &d).is_err(), "exit 1 counts as allow in jcode");
         assert!(self_test(sh, &["-c", "exit 2"], &[], &d).unwrap_err().contains("approvals wouldn't work"), "never allows");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The same on Windows, where `cmd.exe /d /c exit 0` stands in for `/bin/true`.
+    #[cfg(windows)]
+    #[test]
+    fn self_test_rejects_gates_that_fail_open() {
+        let d = scratch("selftest");
+        let (allow, allow_args) = platform::proc::always_allow();
+        let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("cmd.exe");
+        assert!(self_test(Path::new(r"C:\nonexistent\gate.exe"), &[], &[], &d).is_err(), "missing program");
+        assert!(self_test(&allow, &allow_args, &[], &d).unwrap_err().contains("instead of 2"), "always allows");
+        assert!(self_test(&cmd, &["/d", "/c", "exit 1"], &[], &d).is_err(), "exit 1 counts as allow in jcode");
+        assert!(self_test(&cmd, &["/d", "/c", "exit 2"], &[], &d).unwrap_err().contains("approvals wouldn't work"), "never allows");
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -2551,7 +2626,7 @@ mod tests {
 
     #[test]
     fn answers_reach_the_gate() {
-        let (a, b) = UnixStream::pair().unwrap();
+        let (a, b) = Stream::pair().unwrap();
         answer(&a, false, "nope");
         let mut line = String::new();
         BufReader::new(&b).read_line(&mut line).unwrap();
@@ -2573,7 +2648,9 @@ mod tests {
         assert!(book.add("s1", AlwaysRule::Edits) && book.add("s1", cmd.clone()));
         assert!(!book.add("s1", AlwaysRule::Edits), "once");
         book.save().unwrap();
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        if !platform::WINDOWS {
+            assert_eq!(platform::fs::mode(&std::fs::metadata(&path).unwrap()) & 0o777, 0o600);
+        }
         // a restart brings them back, for that session only
         let (mut book, why) = RuleBook::load(path.clone());
         assert!(why.is_none());
@@ -2586,13 +2663,15 @@ mod tests {
         assert_eq!(book.rules("s1"), vec![cmd.clone()]);
         assert!(!book.allows("s1", "edit", &json!({})));
         // a file that can't be trusted counts as no rules
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
-        let (book, why) = RuleBook::load(path.clone());
-        assert!(why.is_some() && book.rules("s1").is_empty(), "writable by others");
+        if !platform::WINDOWS {
+            platform::fs::set_mode(&path, 0o666).unwrap();
+            let (book, why) = RuleBook::load(path.clone());
+            assert!(why.is_some() && book.rules("s1").is_empty(), "writable by others");
+        }
         for bad in ["{", r#"{"version":2,"sessions":{}}"#, r#"{"version":1,"sessions":{"s1":[{"kind":"tool","name":"webfetch"}]}}"#] {
             std::fs::remove_file(&path).unwrap();
             std::fs::write(&path, bad).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            platform::fs::set_mode(&path, 0o600).unwrap();
             let (book, why) = RuleBook::load(path.clone());
             assert!(why.is_some() && book.rules("s1").is_empty(), "{bad}");
         }
@@ -2601,16 +2680,21 @@ mod tests {
 
     #[test]
     fn the_gate_is_linked_or_copied_once() {
-        let exe = std::fs::metadata("/proc/self/exe").unwrap();
+        let me = Stamp::at(&platform::fs::self_exe(), true).unwrap();
+        let exe = std::fs::metadata(platform::fs::self_exe()).unwrap();
         // next to this test binary: the same disk, so a hard link
-        let here = std::env::current_exe().unwrap().parent().unwrap().join(format!("lpj-gate-{}", std::process::id()));
+        // (a new name each run: Windows can't delete a link to a running program, and Wine reuses
+        // process ids)
+        let run = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let here = std::env::current_exe().unwrap().parent().unwrap().join(format!("lpj-gate-{}-{run}", std::process::id()));
         let _ = std::fs::remove_dir_all(&here);
         let (gate, how) = gate_program(&here).unwrap();
         assert_eq!(how, GateHow::Linked);
-        let g = std::fs::metadata(&gate).unwrap();
-        assert_eq!((g.dev(), g.ino()), (exe.dev(), exe.ino()));
+        assert!(Stamp::at(&gate, true).unwrap().same_file(&me));
         assert_eq!(gate_program(&here).unwrap().1, GateHow::Same);
-        assert_eq!(std::fs::metadata(&here).unwrap().permissions().mode() & 0o777, 0o700);
+        if !platform::WINDOWS {
+            assert_eq!(platform::fs::mode(&std::fs::metadata(&here).unwrap()) & 0o777, 0o700);
+        }
         let _ = std::fs::remove_dir_all(&here);
         // elsewhere when the disk differs (or links aren't allowed): a copy, made once
         let d = scratch("gate");
@@ -2621,15 +2705,19 @@ mod tests {
         }
         assert!(matches!(how, GateHow::Cloned | GateHow::Copied), "{how:?}");
         assert_eq!(std::fs::read(&gate).unwrap().len() as u64, exe.len());
-        assert_eq!(std::fs::metadata(&gate).unwrap().permissions().mode() & 0o777, 0o700);
+        if !platform::WINDOWS {
+            assert_eq!(platform::fs::mode(&std::fs::metadata(&gate).unwrap()) & 0o777, 0o700);
+        }
         assert_eq!(gate_program(&d).unwrap().1, GateHow::Kept, "the copy is reused");
         // a changed copy is replaced
         std::fs::OpenOptions::new().append(true).open(&gate).unwrap().write_all(b"x").unwrap();
         assert!(matches!(gate_program(&d).unwrap().1, GateHow::Cloned | GateHow::Copied));
         assert_eq!(std::fs::read(&gate).unwrap().len() as u64, exe.len());
         // so is one others could change
-        std::fs::set_permissions(&gate, std::fs::Permissions::from_mode(0o770)).unwrap();
-        assert!(matches!(gate_program(&d).unwrap().1, GateHow::Cloned | GateHow::Copied));
+        if !platform::WINDOWS {
+            platform::fs::set_mode(&gate, 0o770).unwrap();
+            assert!(matches!(gate_program(&d).unwrap().1, GateHow::Cloned | GateHow::Copied));
+        }
         // and one whose record was tampered with
         std::fs::write(d.join("llm-panel-gate.stamp"), "1 2 3 4 5 6 7\n1 2 3 4 5 6 7\n").unwrap();
         assert!(matches!(gate_program(&d).unwrap().1, GateHow::Cloned | GateHow::Copied));

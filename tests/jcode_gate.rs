@@ -1,7 +1,13 @@
 //! `llm-panel jcode-gate`, jcode's pre_tool hook, run as jcode runs it. jcode lets a tool call run
 //! on exit 0 and blocks it on exit 2; anything else also lets it run, so every failure must be 2.
+//! The same tests run on Linux (Unix sockets, signals) and Windows (named pipes, TerminateProcess),
+//! through LLM Panel's own platform layer.
+#[allow(dead_code, unused_imports)]
+#[path = "../src/platform/mod.rs"]
+mod platform;
+
+use platform::ipc::Listener;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -15,10 +21,12 @@ fn dir(name: &str) -> PathBuf {
     d
 }
 
-/// Runs the gate with `stdin` and a clean environment, as jcode does.
+/// Runs the gate with `stdin` and a clean environment, as jcode does (on Windows also as a process
+/// with no window: jcode adds CREATE_NO_WINDOW, and the gate, a windowed program there, must still
+/// get its pipes).
 fn gate(sock: &Path, stdin: &[u8]) -> Output {
-    let mut child = Command::new(GATE)
-        .arg("jcode-gate")
+    let mut cmd = Command::new(GATE);
+    cmd.arg("jcode-gate")
         .env_clear()
         .env("LLM_PANEL_APPROVAL_SOCK", sock)
         .env("JCODE_HOOK_EVENT", "pre_tool")
@@ -27,9 +35,13 @@ fn gate(sock: &Path, stdin: &[u8]) -> Output {
         .env("JCODE_HOOK_CWD", "/tmp/project")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().unwrap();
     child.stdin.take().unwrap().write_all(stdin).unwrap();
     child.wait_with_output().unwrap()
 }
@@ -37,7 +49,7 @@ fn gate(sock: &Path, stdin: &[u8]) -> Output {
 /// A panel that answers one request with `reply` (hangs up without answering when None) and
 /// hands back what it was asked.
 fn panel(sock: &Path, reply: Option<&'static str>) -> std::thread::JoinHandle<String> {
-    let l = UnixListener::bind(sock).unwrap();
+    let l = Listener::bind(sock).unwrap();
     std::thread::spawn(move || {
         let (c, _) = l.accept().unwrap();
         let mut line = String::new();
@@ -130,11 +142,24 @@ fn empty_input_is_still_asked_about() {
     assert!(asked["input"].is_null());
 }
 
+/// jcode passes the whole call on stdin (only its copy in the environment is cut short).
+#[test]
+fn a_long_tool_input_reaches_the_gate_whole() {
+    let d = dir("long");
+    let sock = d.join("a.sock");
+    let t = panel(&sock, Some("{\"decision\":\"allow\"}\n"));
+    let call = serde_json::json!({ "command": "x".repeat(40 << 10) }).to_string();
+    let out = gate(&sock, call.as_bytes());
+    let asked: serde_json::Value = serde_json::from_str(&t.join().unwrap()).unwrap();
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(asked["input"]["command"].as_str().map(str::len), Some(40 << 10));
+}
+
 #[test]
 fn killing_a_waiting_gate_means_no() {
     let d = dir("killed");
     let sock = d.join("a.sock");
-    let l = UnixListener::bind(&sock).unwrap();
+    let l = Listener::bind(&sock).unwrap();
     let mut child = Command::new(GATE)
         .arg("jcode-gate")
         .env_clear()
@@ -149,8 +174,8 @@ fn killing_a_waiting_gate_means_no() {
     // the gate is now waiting for an answer that never comes
     let (_conn, _) = l.accept().unwrap();
     std::thread::sleep(Duration::from_millis(100));
-    // SAFETY: signalling our own child
-    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    // SIGTERM on Linux; on Windows, ending it the way LLM Panel ends processes
+    platform::proc::signal(child.id() as i32, platform::Sig::Term);
     let t0 = Instant::now();
     let status = child.wait().unwrap();
     assert!(t0.elapsed() < Duration::from_secs(5));
@@ -161,7 +186,9 @@ fn killing_a_waiting_gate_means_no() {
 }
 
 /// `llm-panel jcode-reaper <instance>`: when its stdin closes (LLM Panel stopped or died), it kills
-/// what that jcode instance left running, and nothing else.
+/// what that jcode instance left running, and nothing else. (Linux: on Windows a job object ends
+/// jcode's processes with LLM Panel.)
+#[cfg(unix)]
 #[test]
 fn reaper_cleans_up_only_its_own_instance() {
     let tagged = |tag: &str| Command::new("sleep").arg("60").env("LLM_PANEL_JCODE", tag).spawn().unwrap();
@@ -184,6 +211,7 @@ fn reaper_cleans_up_only_its_own_instance() {
 }
 
 /// Waits up to 5 s for `child` to end.
+#[cfg(unix)]
 fn ends(child: &mut std::process::Child) -> bool {
     let t0 = Instant::now();
     while child.try_wait().unwrap().is_none() {
@@ -195,6 +223,7 @@ fn ends(child: &mut std::process::Child) -> bool {
     true
 }
 
+#[cfg(unix)]
 #[test]
 fn a_reaper_told_to_stop_cleans_up_first() {
     for sig in [libc::SIGTERM, libc::SIGINT] {
@@ -208,6 +237,7 @@ fn a_reaper_told_to_stop_cleans_up_first() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_hangup_doesnt_stop_the_reaper() {
     let mut mine = Command::new("sleep").arg("60").env("LLM_PANEL_JCODE", "4244:1").spawn().unwrap();
