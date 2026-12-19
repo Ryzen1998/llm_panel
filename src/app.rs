@@ -1,6 +1,8 @@
 use crate::api::{self, Event, Sampling, Stream};
 use crate::code::{self, CodeScreen};
 use crate::md::Md;
+use crate::memory_ui::{self, MemoryDo, MemoryView, Remember, RememberDo};
+use crate::{memory, search};
 use crate::server::{self, CTX_CHOICES, Server, Status};
 use crate::setup::{self, SetupWizard};
 use crate::store::{self, Attachment, Chat, Compact, Message, ModelProfile, PromptPreset, Settings, fmt_k};
@@ -189,6 +191,10 @@ enum Dialog {
     Setup(Box<SetupWizard>),
     /// Startup notice that `panel-state.json` couldn't be read; `then_setup` opens the wizard after.
     LoadError { msg: String, then_setup: bool },
+    /// "Remember this" on a message.
+    Remember(Box<Remember>),
+    /// The memory note: see, edit, turn on or off.
+    Memory(Box<MemoryView>),
 }
 
 /// Which screen the main area shows.
@@ -245,6 +251,12 @@ enum Act {
     OpenImage(u64, String),
     OpenAttachment(String, String),
     OpenSummary(String),
+    /// "Remember this" on message `i` of the open chat.
+    Remember(usize),
+    /// Undo a remembered fact: out of memory and off message `i`.
+    Forget(usize, String),
+    OpenMemory,
+    ToggleMemory,
 }
 
 pub struct App {
@@ -305,6 +317,10 @@ pub struct App {
     mode: Mode,
     /// The Code screen, made the first time it's opened.
     code: Option<Box<CodeScreen>>,
+    /// Chat search: the index, made on the first search, and the last results with the query and
+    /// the chats' fingerprint they're for.
+    search_index: search::Index,
+    search_hits: Option<(String, u64, Vec<search::Hit>)>,
 }
 
 struct TestHook {
@@ -321,7 +337,7 @@ pub(crate) fn estimate_chat_tokens(s: &Settings, chat: &Chat) -> u64 {
         chars += c.summary.len() as u64;
     }
     let start = chat.compact.as_ref().map(|c| c.upto).unwrap_or(0).min(chat.messages.len());
-    let mut toks: u64 = chars / 3;
+    let mut toks: u64 = chars / 3 + memory::prompt_tokens(s);
     for m in &chat.messages[start..] {
         // mirrors `api::api_messages`: reasoning is never sent, and empty assistant turns are skipped
         if m.role == "assistant" && m.content.is_empty() {
@@ -333,6 +349,39 @@ pub(crate) fn estimate_chat_tokens(s: &Settings, chat: &Chat) -> u64 {
         }
     }
     toks
+}
+
+/// A chat's date in search results: the time today, else the day (with the year when it isn't this one).
+fn short_date(today: chrono::NaiveDate, ts: f64) -> String {
+    let Some(then) = chrono::DateTime::from_timestamp(ts as i64, 0).map(|d| d.with_timezone(&chrono::Local)) else { return String::new() };
+    let day = then.date_naive();
+    if day == today {
+        then.format("%H:%M").to_string()
+    } else if day.format("%Y").to_string() == today.format("%Y").to_string() {
+        then.format("%b %-d").to_string()
+    } else {
+        then.format("%b %Y").to_string()
+    }
+}
+
+/// A search snippet on at most two lines, the matched words marked as the in-chat finder marks them.
+fn snippet_job(s: &search::Snippet, size: f32, width: f32) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let plain = TextFormat { font_id: FontId::proportional(size), color: theme::MUTED, ..Default::default() };
+    let mark = TextFormat { color: theme::STRONG, background: theme::mix(theme::SURFACE, theme::WARN, 0.42), ..plain.clone() };
+    let mut job = LayoutJob::default();
+    let mut at = 0;
+    for &(a, b) in &s.marks {
+        if a < at || b > s.text.len() || !s.text.is_char_boundary(a) || !s.text.is_char_boundary(b) {
+            continue;
+        }
+        job.append(&s.text[at..a], 0.0, plain.clone());
+        job.append(&s.text[a..b], 0.0, mark.clone());
+        at = b;
+    }
+    job.append(&s.text[at..], 0.0, plain);
+    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 2, break_anywhere: false, overflow_character: Some('…') };
+    job
 }
 
 fn day_group(today: chrono::NaiveDate, ts: f64) -> &'static str {
@@ -718,6 +767,8 @@ impl App {
             last_save_err: None,
             mode: Mode::Chat,
             code: None,
+            search_index: search::Index::default(),
+            search_hits: None,
             test: std::env::var("LLM_PANEL_SHOT").ok().map(|shot| TestHook {
                 shot,
                 prompts: std::env::var("LLM_PANEL_PROMPTS")
@@ -788,6 +839,58 @@ impl App {
     fn save_chat_keep_time(&mut self, i: usize) -> bool {
         let r = self.chats[i].save_keep_time();
         self.note_save(r)
+    }
+    /// "Remember this": the fact goes into the memory note, and onto the message so it shows there
+    /// with Undo. Nothing is saved without the user asking.
+    fn remember(&mut self, chat_id: &str, idx: usize, fact: &str) -> Result<(), String> {
+        match memory::add(fact)? {
+            memory::Added::New(f) => {
+                if let Some(ci) = self.idx(chat_id) {
+                    if let Some(m) = self.chats[ci].messages.get_mut(idx) {
+                        m.remembered.push(f);
+                        self.save_chat_keep_time(ci);
+                    }
+                }
+                self.toast(if self.s.memory { "Remembered" } else { "Remembered. Memory is off, so chats won't see it until you turn it on" });
+            }
+            memory::Added::Already => self.toast("That's already in memory"),
+        }
+        Ok(())
+    }
+    /// Undo of "Remember this" on message `idx` of the open chat.
+    fn forget(&mut self, idx: usize, fact: &str) {
+        match memory::remove(fact) {
+            Ok(found) => {
+                let ci = self.idx(&self.cur).unwrap_or(0);
+                if let Some(m) = self.chats[ci].messages.get_mut(idx) {
+                    m.remembered.retain(|f| f != fact);
+                    self.save_chat_keep_time(ci);
+                }
+                self.toast(if found { "Removed from memory" } else { "That fact had already been changed or removed in memory" });
+            }
+            Err(e) => self.toast_err(e),
+        }
+    }
+    /// Changes when a chat is added, removed, renamed, switched to another branch or gets a new
+    /// message: search results are worked out again then, not every frame.
+    fn chats_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for c in &self.chats {
+            let branches: usize = c.messages.iter().map(|m| m.sibling_idx).sum();
+            (&c.id, &c.title, c.updated.to_bits(), c.messages.len(), c.temporary, branches).hash(&mut h);
+        }
+        h.finish()
+    }
+    /// The model as "Make it one line" sees it: it serves one request at a time.
+    fn model_for_memory(&self) -> memory_ui::Model {
+        if self.busy() {
+            memory_ui::Model::Busy
+        } else if self.server.info().status == Status::Ready {
+            memory_ui::Model::Ready
+        } else {
+            memory_ui::Model::Off
+        }
     }
     /// Leave compare view, stopping its generations.
     fn close_compare(&mut self) {
@@ -984,7 +1087,8 @@ impl App {
         }
         let msg_count = self.chats[ci].messages.len();
         let start = self.chats[ci].compact.as_ref().map(|c| c.upto).unwrap_or(0).min(msg_count - 1);
-        let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..msg_count - 1]);
+        let memory = memory::for_prompt(&self.s);
+        let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..msg_count - 1], memory.as_deref());
         let stream = api::stream_reply(profile, msgs, sampling, self.ctx.clone());
         if thinking && self.s.show_thinking {
             self.open_thoughts.insert((chat_id.clone(), msg_count - 1));
@@ -1101,7 +1205,8 @@ impl App {
         let chat = self.chat().clone();
         let upto = chat.messages.len() - if then_reply { 1 } else { 0 };
         let start = chat.compact.as_ref().map(|c| c.upto).unwrap_or(0).min(upto);
-        let msgs = api::api_messages(&self.s, &chat, &chat.messages[start..upto]);
+        // (the summary is of the conversation: the memory note stays out of it)
+        let msgs = api::api_messages(&self.s, &chat, &chat.messages[start..upto], None);
         let cancel = Arc::new(AtomicBool::new(false));
         let rx = api::compact(self.s.profile().clone(), msgs, cancel.clone(), self.ctx.clone());
         self.compacting = Some(Compacting { chat_id: chat.id, upto, then_reply, t0: Instant::now(), rx, cancel });
@@ -1905,6 +2010,18 @@ impl App {
                 Act::OpenImage(key, data) => self.dialog = Dialog::Image(key, data),
                 Act::OpenAttachment(name, text) => self.dialog = Dialog::Attachment(name, text),
                 Act::OpenSummary(s) => self.dialog = Dialog::Summary(s),
+                Act::Remember(i) => {
+                    if let Some(m) = self.chat().messages.get(i) {
+                        let d = Remember::new(self.cur.clone(), i, &m.content, m.role == "user");
+                        self.dialog = Dialog::Remember(Box::new(d));
+                    }
+                }
+                Act::Forget(i, fact) => self.forget(i, &fact),
+                Act::OpenMemory => self.dialog = Dialog::Memory(Box::new(MemoryView::open())),
+                Act::ToggleMemory => {
+                    self.s.memory = !self.s.memory;
+                    self.save_settings();
+                }
             }
         }
     }
@@ -2226,16 +2343,17 @@ impl App {
         let today = chrono::Local::now().date_naive();
         let pointer_released = ui.input(|i| i.pointer.any_released());
 
-        // Search mode: show matching chats with 1-line match snippet & jump-to-match on click
+        // Search mode: the chats that match, best first (a local text index, see `search.rs`), each
+        // with the line that matched; a click opens the chat at that message
         if !q.is_empty() {
-            let matches: Vec<(usize, Option<(usize, String)>)> = self
-                .chats
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| !c.messages.is_empty() && !c.temporary && c.matches(&q))
-                .map(|(i, c)| (i, c.first_match(&q)))
-                .collect();
-            if matches.is_empty() {
+            let query = self.search.trim().to_string();
+            let fp = self.chats_fingerprint();
+            if self.search_hits.as_ref().is_none_or(|(sq, sfp, _)| *sq != query || *sfp != fp) {
+                let hits = search::find(&mut self.search_index, &self.chats, &query, 60);
+                self.search_hits = Some((query.clone(), fp, hits));
+            }
+            let hits = self.search_hits.as_ref().map(|h| h.2.clone()).unwrap_or_default();
+            if hits.is_empty() {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
@@ -2243,28 +2361,32 @@ impl App {
                 });
                 return;
             }
-            for (i, hit) in matches {
-                if let Some((msg_idx, snip)) = hit {
-                    let c = &self.chats[i];
-                    let id = c.id.clone();
-                    let title_str = c.title.clone();
-                    let selected = id == self.cur;
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
-                    let hovered = ui.rect_contains_pointer(rect);
-                    if selected || hovered {
-                        ui.painter().rect_filled(rect, CornerRadius::same(theme::R), if selected { theme::RAISED } else { theme::SURFACE });
-                    }
-                    let tw = (rect.width() - 16.0).max(20.0);
-                    let col = if selected { theme::STRONG } else { theme::TEXT };
-                    let g1 = theme::elided(ui, &title_str, FontId::proportional(ui_sz), col, tw);
-                    let g2 = theme::elided(ui, &snip, FontId::proportional(small), theme::FAINT, tw);
-                    ui.painter().galley(egui::pos2(rect.left() + 8.0, rect.top() + 5.0), g1, col);
-                    ui.painter().galley(egui::pos2(rect.left() + 8.0, rect.top() + 24.0), g2, theme::FAINT);
-                    if resp.clicked() {
-                        self.acts.push(Act::SelectAndJump(id, msg_idx, self.search.trim().to_string()));
-                    }
-                } else {
-                    self.chat_row(ui, i, ui_sz, 0.0);
+            for h in hits {
+                let c = &self.chats[h.chat];
+                let id = c.id.clone();
+                let selected = id == self.cur;
+                let tw = (ui.available_width() - 16.0).max(20.0);
+                let date = short_date(today, c.updated);
+                let date_g = ui.painter().layout_no_wrap(date, FontId::proportional(small), theme::FAINT);
+                let col = if selected { theme::STRONG } else { theme::TEXT };
+                let title_g = theme::elided(ui, &c.title, FontId::proportional(ui_sz), col, tw - date_g.size().x - 8.0);
+                let snip_g = ui.painter().layout_job(snippet_job(&h.snip, small, tw));
+                let height = 10.0 + title_g.size().y + 3.0 + snip_g.size().y + 8.0;
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+                let hovered = ui.rect_contains_pointer(rect);
+                if selected || hovered {
+                    ui.painter().rect_filled(rect, CornerRadius::same(theme::R), if selected { theme::RAISED } else { theme::SURFACE });
+                }
+                let top = rect.top() + 7.0;
+                ui.painter().galley(egui::pos2(rect.right() - 8.0 - date_g.size().x, top + (title_g.size().y - date_g.size().y) / 2.0), date_g, theme::FAINT);
+                let th = title_g.size().y;
+                ui.painter().galley(egui::pos2(rect.left() + 8.0, top), title_g, col);
+                ui.painter().galley(egui::pos2(rect.left() + 8.0, top + th + 3.0), snip_g, theme::MUTED);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.acts.push(match h.snip.msg {
+                        Some(i) => Act::SelectAndJump(id, i, h.snip.find.clone()),
+                        None => Act::Select(id),
+                    });
                 }
             }
             return;
@@ -2632,6 +2754,9 @@ impl App {
                     if ui.button(format!("{}  Chat instructions…", icon::NOTE)).clicked() {
                         self.acts.push(Act::Instructions(id.clone()));
                     }
+                    if ui.button(format!("{}  Memory…", memory_ui::BRAIN)).clicked() {
+                        self.acts.push(Act::OpenMemory);
+                    }
                     if !self.s.presets.is_empty() {
                         ui.menu_button(format!("{}  Apply preset", icon::NOTE), |ui| {
                             for p in &self.s.presets {
@@ -2908,6 +3033,7 @@ impl App {
         let textures = &mut self.textures;
         let acts = &mut self.acts;
         let open_thoughts = &self.open_thoughts;
+        let memory_on = self.s.memory;
 
         let n = chat.messages.len();
         let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true);
@@ -2933,6 +3059,9 @@ impl App {
                         } else {
                             let live = if i == n - 1 { live_here } else { None };
                             Self::assistant_msg(ui, &cur_id, i, m, live, i == n - 1, sizes, busy, md, open_thoughts, acts);
+                        }
+                        if let Some(f) = memory_ui::remembered(ui, &m.remembered, sizes.2, m.role == "user", memory_on) {
+                            acts.push(Act::Forget(i, f));
                         }
                     });
                 });
@@ -3026,6 +3155,9 @@ impl App {
                 if !busy {
                     if theme::icon_btn(ui, icon::COPY, 24.0).on_hover_text("Copy").clicked() {
                         acts.push(Act::Copy(m.content.clone()));
+                    }
+                    if !m.content.trim().is_empty() && theme::icon_btn(ui, memory_ui::BRAIN, 24.0).on_hover_text("Remember this").clicked() {
+                        acts.push(Act::Remember(i));
                     }
                     if theme::icon_btn(ui, icon::EDIT, 24.0).on_hover_text("Edit and branch").clicked() {
                         acts.push(Act::Edit(i));
@@ -3138,6 +3270,9 @@ impl App {
                 ui.add_space(-5.0);
                 if theme::icon_btn(ui, icon::COPY, 24.0).on_hover_text("Copy").clicked() {
                     acts.push(Act::Copy(m.content.clone()));
+                }
+                if !m.content.trim().is_empty() && theme::icon_btn(ui, memory_ui::BRAIN, 24.0).on_hover_text("Remember this").clicked() {
+                    acts.push(Act::Remember(i));
                 }
                 if !busy && theme::icon_btn(ui, icon::RETRY, 24.0).on_hover_text("Retry (keeps previous version)").clicked() {
                     acts.push(Act::Retry(i));
@@ -3383,6 +3518,19 @@ impl App {
                                 self.s.thinking = !self.s.thinking;
                                 self.save_settings();
                             }
+                            let mem = theme::flat_btn(ui, &format!("{}  Memory", memory_ui::BRAIN), ui_sz, 28.0, true, self.s.memory).on_hover_text(
+                                if self.s.memory {
+                                    "Memory is on: chats see the facts you saved. Click to turn it off, right-click to see or edit them."
+                                } else {
+                                    "Memory is off. Click to turn it on, right-click to see or edit the facts you saved."
+                                },
+                            );
+                            if mem.clicked() {
+                                self.acts.push(Act::ToggleMemory);
+                            }
+                            if mem.secondary_clicked() {
+                                self.acts.push(Act::OpenMemory);
+                            }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 // the button is Stop while a reply streams or a compaction runs
                                 let live = self.live.is_some() || self.compacting.is_some();
@@ -3429,10 +3577,15 @@ impl App {
         let plain = |ui: &mut Ui, t: &str| ui.add(egui::Button::new(t).min_size(vec2(76.0, 28.0)));
         let mut close = false;
         let mut open_models = false;
+        let mut open_memory = false;
         let mut open_setup = false;
         let mut confirm_hermes_remove = false;
         let mut back_to_tools = false;
         let mut setup_finished: Option<(ModelProfile, u64)> = None;
+        let mut remember_save: Option<(String, usize, String)> = None;
+        let mut memory_switch: Option<bool> = None;
+        let mut memory_saved = false;
+        let model_now = self.model_for_memory();
 
         match &mut self.dialog {
             Dialog::None => {}
@@ -3464,6 +3617,14 @@ impl App {
                             ui.end_row();
                             field_label(ui, "Thinking");
                             ui.checkbox(&mut self.s.show_thinking, "Expand the model's reasoning while it thinks");
+                            ui.end_row();
+                            field_label(ui, "Memory");
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.s.memory, "Use the facts you saved in every chat");
+                                if theme::flat_btn(ui, "Edit…", ui_sz, 24.0, true, false).clicked() {
+                                    open_memory = true;
+                                }
+                            });
                             ui.end_row();
                             field_label(ui, "Text size");
                             ui.add(egui::Slider::new(&mut self.s.text_size, 12.0..=19.0).step_by(0.5).suffix(" px"));
@@ -3551,7 +3712,7 @@ impl App {
                         });
                     });
                 });
-                if open_models {
+                if open_models || open_memory {
                     self.save_settings();
                 } else if r.should_close() || close {
                     self.save_settings_explicit();
@@ -4365,6 +4526,40 @@ impl App {
                     }
                 }
             }
+            Dialog::Remember(d) => {
+                d.poll();
+                let mut act = RememberDo::Nothing;
+                let r = modal("remember").show(ctx, |ui| act = d.ui(ui, (size, ui_sz, small), model_now));
+                match act {
+                    RememberDo::Save(fact) => remember_save = Some((d.chat_id.clone(), d.idx, fact)),
+                    RememberDo::Close => close = true,
+                    RememberDo::OneLine => {
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        let rx = api::one_line_fact(self.s.profile().clone(), d.source.clone(), d.from_user, cancel.clone(), ctx.clone());
+                        d.start_writing(rx, cancel);
+                    }
+                    RememberDo::Nothing => close |= r.should_close(),
+                }
+            }
+            Dialog::Memory(v) => {
+                let mut act = MemoryDo::Nothing;
+                let max_h = ctx.content_rect().height() - 330.0;
+                let r = modal("memory").show(ctx, |ui| act = v.ui(ui, (size, ui_sz, small), self.s.memory, max_h));
+                match act {
+                    MemoryDo::Nothing => close |= r.should_close() && v.may_close(),
+                    MemoryDo::Close => close = true,
+                    MemoryDo::Reload => v.reload(),
+                    MemoryDo::Switch(on) => memory_switch = Some(on),
+                    MemoryDo::Save { force } => match memory::read() {
+                        Ok(disk) if disk != v.loaded && !force => v.conflict = true,
+                        Ok(_) => match memory::write(&memory::normalize(&v.text)) {
+                            Ok(()) => memory_saved = true,
+                            Err(e) => v.error = Some(e),
+                        },
+                        Err(e) => v.error = Some(e),
+                    },
+                }
+            }
             Dialog::Summary(s) => {
                 let s = s.clone();
                 let r = modal("summary").show(ctx, |ui| {
@@ -4386,6 +4581,24 @@ impl App {
                 });
                 close |= r.should_close();
             }
+        }
+        if let Some((chat_id, idx, fact)) = remember_save {
+            match self.remember(&chat_id, idx, &fact) {
+                Ok(()) => close = true,
+                Err(e) => {
+                    if let Dialog::Remember(d) = &mut self.dialog {
+                        d.error = Some(e);
+                    }
+                }
+            }
+        }
+        if let Some(on) = memory_switch {
+            self.s.memory = on;
+            self.save_settings();
+        }
+        if memory_saved {
+            self.toast("Memory saved");
+            close = true;
         }
         if let Some((profile, ctx_size)) = setup_finished {
             if self.s.profiles.iter().any(|p| p.name == profile.name) {
@@ -4409,6 +4622,8 @@ impl App {
             self.toast("Setup complete — ready to chat!");
         } else if open_models {
             self.dialog = Dialog::Models { selected: self.s.active_profile };
+        } else if open_memory {
+            self.dialog = Dialog::Memory(Box::new(MemoryView::open()));
         } else if open_setup {
             self.dialog = Dialog::Setup(Box::new(SetupWizard::new()));
         } else if confirm_hermes_remove {
@@ -4875,6 +5090,88 @@ impl App {
         true
     }
 
+    /// Screenshot-hook steps for memory and search (see CLAUDE.md, "Test hooks").
+    fn is_memory_step(p: &str) -> bool {
+        const PREFIXES: [&str; 4] = ["REMEMBER:", "FACT:", "MEMTEXT:", "SEARCH:"];
+        PREFIXES.iter().any(|x| p.starts_with(x))
+            || matches!(p, "ONELINE" | "SAVEFACT" | "UNDO" | "MEMORY" | "MEMSAVE" | "MEMON" | "MEMOFF" | "NEW" | "CLOSE" | "OPENHIT")
+    }
+
+    fn memory_test_step(&mut self, p: &str) {
+        if let Some(n) = p.strip_prefix("REMEMBER:") {
+            // a message index; negative counts from the end
+            let len = self.chat().messages.len() as i64;
+            let n: i64 = n.trim().parse().unwrap_or(-1);
+            let i = if n < 0 { len + n } else { n };
+            if (0..len).contains(&i) {
+                self.acts.push(Act::Remember(i as usize));
+            }
+        } else if let Some(t) = p.strip_prefix("FACT:") {
+            if let Dialog::Remember(d) = &mut self.dialog {
+                d.text = t.to_string();
+            }
+        } else if let Some(t) = p.strip_prefix("MEMTEXT:") {
+            if let Dialog::Memory(v) = &mut self.dialog {
+                v.text = t.replace("\\n", "\n");
+            }
+        } else if let Some(q) = p.strip_prefix("SEARCH:") {
+            self.search = q.to_string();
+        } else {
+            match p {
+                "ONELINE" => {
+                    if let Dialog::Remember(d) = &mut self.dialog {
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        let rx = api::one_line_fact(self.s.profile().clone(), d.source.clone(), d.from_user, cancel.clone(), self.ctx.clone());
+                        d.start_writing(rx, cancel);
+                    }
+                }
+                "SAVEFACT" => {
+                    if let Dialog::Remember(d) = &self.dialog {
+                        let (id, idx, fact) = (d.chat_id.clone(), d.idx, d.text.clone());
+                        self.dialog = Dialog::None;
+                        if let Err(e) = self.remember(&id, idx, &fact) {
+                            self.toast_err(e);
+                        }
+                    }
+                }
+                "UNDO" => {
+                    let last = self.chat().messages.iter().enumerate().rev().find_map(|(i, m)| m.remembered.last().map(|f| (i, f.clone())));
+                    if let Some((i, f)) = last {
+                        self.forget(i, &f);
+                    }
+                }
+                "MEMORY" => self.dialog = Dialog::Memory(Box::new(MemoryView::open())),
+                "MEMSAVE" => {
+                    if let Dialog::Memory(v) = &self.dialog {
+                        let r = memory::write(&memory::normalize(&v.text));
+                        self.dialog = Dialog::None;
+                        match r {
+                            Ok(()) => self.toast("Memory saved"),
+                            Err(e) => self.toast_err(e),
+                        }
+                    }
+                }
+                "MEMON" | "MEMOFF" => {
+                    self.s.memory = p == "MEMON";
+                    self.save_settings();
+                }
+                "NEW" => self.new_chat(),
+                "CLOSE" => self.dialog = Dialog::None,
+                // as a click on the first search result
+                "OPENHIT" => {
+                    if let Some(h) = self.search_hits.as_ref().and_then(|(_, _, hits)| hits.first()) {
+                        let id = self.chats[h.chat].id.clone();
+                        self.acts.push(match h.snip.msg {
+                            Some(i) => Act::SelectAndJump(id, i, h.snip.find.clone()),
+                            None => Act::Select(id),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn test_hook(&mut self, ctx: &egui::Context) {
         let Some(t) = self.test.as_mut() else { return };
         let now = ctx.input(|i| i.time);
@@ -4888,12 +5185,17 @@ impl App {
             }
             return;
         }
-        let idle = self.live.is_none() && self.compacting.is_none() && self.atts_rx.is_none();
-        let ui_only = t.prompts.first().is_some_and(|p| p.starts_with("ATTACH:") || matches!(p.as_str(), "SETTINGS" | "THINK" | "EXPAND" | "LOG"));
+        let writing = matches!(&self.dialog, Dialog::Remember(d) if d.writing());
+        let idle = self.live.is_none() && self.compacting.is_none() && self.atts_rx.is_none() && !writing;
+        let ui_only = t.prompts.first().is_some_and(|p| {
+            p.starts_with("ATTACH:") || matches!(p.as_str(), "SETTINGS" | "THINK" | "EXPAND" | "LOG") || (Self::is_memory_step(p) && p != "ONELINE")
+        });
         if idle && !t.prompts.is_empty() && (ui_only || self.server.info().status == Status::Ready) {
             let p = t.prompts.remove(0);
             t.t_idle = None;
-            if let Some(rest) = p.strip_prefix("ATTACH:") {
+            if Self::is_memory_step(&p) {
+                self.memory_test_step(&p);
+            } else if let Some(rest) = p.strip_prefix("ATTACH:") {
                 let paths: Vec<PathBuf> = rest.split(',').map(PathBuf::from).collect();
                 self.add_paths(paths);
             } else if p == "COMPACT" {
@@ -5304,6 +5606,7 @@ mod tests {
     fn estimate_ignores_reasoning_and_empty_assistant_turns() {
         let mut s = Settings::default();
         s.system.clear();
+        s.memory = false;
         let mut chat = Chat::default();
         chat.messages.push(Message::user("x".repeat(300), vec![]));
         let base = estimate_chat_tokens(&s, &chat);

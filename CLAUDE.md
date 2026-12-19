@@ -17,6 +17,7 @@ project; ignore it here.
 - App data: `~/local-llm/` (`store::root()` is `$HOME/local-llm`):
   - `panel-state.json`: settings;
   - `chats/*.json`: chats;
+  - `memory.md`: the memory note (see "Memory" below);
   - `basalt/`, `models/`: the engine and model;
   - `jcode/`: the coding agent;
   - `start-server.sh`: starts the model server.
@@ -38,11 +39,27 @@ project; ignore it here.
 | `setup.rs` | First-run installer: uv, Basalt, CUDA 13 cuBLAS, the model, OpenCode, the desktop entry. |
 | `core.rs`, `daemon.rs`, `proto.rs` | Headless core, the daemon on a Unix socket, its line-JSON protocol. |
 | `tui.rs` | Terminal client of the daemon. |
+| `memory.rs` | The memory note `~/local-llm/memory.md`: read, write, add, remove, the prompt block and its budget. |
+| `memory_ui.rs` | Chat's memory UI: the Remember this dialog, the memory view, the on/off switch, the Remembered line under a message. |
+| `search.rs` | Chat search: an in-memory inverted index over saved chats (BM25, word starts), snippets with marked words. |
 | `theme.rs` | Palette, type, radii, custom-painted controls. |
 | `code.rs` | The Code screen: state and drawing only. |
 | `agent.rs` | Engine interface (`Backend`, `Cmd` / `Ev`) and a scripted mock engine. |
 | `jcode.rs` | jcode client: install, config, approval gate, reaper, Always-allow rules. |
 | `tests/jcode_gate.rs` | The gate's exit codes and the reaper, run as jcode runs them. |
+
+## Memory (Chat)
+- **The note:** `~/local-llm/memory.md`, plain Markdown, one fact per line as `- fact` (on reading, the marker is
+  optional; blank lines and `#` headings aren't facts). The Code screen reads the same file: keep the path and format.
+- **Switch:** `Settings::memory` (`"memory"` in `panel-state.json`, default on). When on, `memory::for_prompt` puts the
+  note into every chat's system prompt (after the global and chat instructions), capped at `memory::BUDGET_TOKENS`
+  (2,048, counted as bytes/3); the oldest facts are left out first. Compaction requests don't get it.
+- **Only the user saves facts:** Remember this on a message (the dialog starts from the message; "Make it one line" asks
+  the model once, on click) or by editing the note in the memory view. Saved facts are kept on the message
+  (`Message::remembered`) and shown under it with Undo. Nothing calls the model in the background.
+- **Search:** the sidebar box uses `search.rs` (built on the first search, kept in step after); chats that hold the query
+  only inside words come after the ranked ones. No model and no embeddings.
+- **Daemon:** `Cmd::Remember`, `Forget`, `SetMemory`, `Search` (→ `Ev::Found`); the TUI has them in its palette.
 
 ## Code screen
 - **Engine:** jcode **v1.11.5** (MIT, github.com/1jehuang/jcode), pinned by size and SHA-256. The screen's Install button
@@ -87,7 +104,7 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (69 unit tests, plus 11 in `tests/jcode_gate.rs`).
+  (86 unit tests, plus 11 in `tests/jcode_gate.rs`).
 - Never write the real `~/local-llm/panel-state.json` or `~/local-llm/chats/` from tests. Run test instances beside the
   user's with `LLM_PANEL_SOCK` / `LLM_PANEL_DAEMON_SOCK`.
 - Test hooks (env vars):
@@ -97,6 +114,9 @@ project; ignore it here.
   - `LLM_PANEL_JCODE_LOG`: frames and gate decisions.
   - `LLM_PANEL_APPROVAL_SOCK`.
   - `LLM_PANEL_TEST_BROKEN_GATE`: the self-test must refuse to start.
+- Memory and search steps: `REMEMBER:<n>` (message index, negative from the end), `FACT:<text>`, `ONELINE`,
+  `SAVEFACT`, `UNDO`, `MEMORY`, `MEMTEXT:<text>` (`\n` for new lines), `MEMSAVE`, `MEMON`, `MEMOFF`, `NEW`, `CLOSE`,
+  `SEARCH:<query>`, `OPENHIT` (opens the first result).
 - Code screen steps:
   - `CODE`, `CODE:PROJECT:<dir>`, `CODE:NEW`, `CODE:SESSION:<n>`;
   - `CODE:SEND:<text>`, `CODE:STEER:<text>`;

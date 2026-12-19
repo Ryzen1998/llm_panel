@@ -1,6 +1,7 @@
 //! `llm-panel tui`: a terminal client for the daemon. Everything it shows comes from the daemon and
 //! every action is a command sent to it, so quitting (or losing the terminal) only detaches.
 use crate::daemon;
+use crate::memory;
 use crate::md::{self, Block as MdBlock};
 use crate::proto::{ChatMeta, Cmd, Ev, StateView};
 use crate::server::{CTX_CHOICES, Status};
@@ -615,6 +616,14 @@ enum Act {
     Detach,
     ShutdownMenu,
     Shutdown(bool),
+    /// "Remember this" on message `idx`: a prompt to edit the fact, then saved by the daemon.
+    Remember(usize),
+    UndoRemember,
+    ToggleMemory,
+    EditMemory,
+    SearchChats,
+    /// Open a search result.
+    OpenFound(String),
 }
 
 #[derive(Clone, Copy)]
@@ -626,8 +635,9 @@ enum Kind {
     Text,
 }
 
-const SETTINGS: [(&str, &str, Kind); 14] = [
+const SETTINGS: [(&str, &str, Kind); 15] = [
     ("thinking", "Think before answering", Kind::Bool),
+    ("memory", "Use memory (the facts you saved) in every chat", Kind::Bool),
     ("temperature", "Temperature", Kind::F32 { step: 0.05, min: 0.0, max: 1.5 }),
     ("top_p", "Top-p", Kind::F32 { step: 0.05, min: 0.1, max: 1.0 }),
     ("min_p", "Min-p", Kind::F32 { step: 0.01, min: 0.0, max: 0.5 }),
@@ -650,12 +660,16 @@ enum After {
     Instructions,
     Attach,
     Setting(&'static str, Kind),
+    Remember(usize),
+    Memory,
+    Search,
 }
 
 impl After {
-    /// Instructions and the system prompt take several lines; names, paths and numbers take one.
+    /// Instructions, the system prompt and the memory note take several lines; names, paths and
+    /// numbers take one.
     fn multiline(&self) -> bool {
-        matches!(self, After::Instructions | After::Setting(_, Kind::Text))
+        matches!(self, After::Instructions | After::Memory | After::Setting(_, Kind::Text))
     }
 }
 
@@ -1079,6 +1093,17 @@ impl Tui {
                 }
                 self.err("That chat no longer exists");
             }
+            Ev::Found { query, hits } => {
+                if hits.is_empty() {
+                    self.err(format!("No chats match “{query}”"));
+                } else {
+                    let items = hits
+                        .into_iter()
+                        .map(|h| (format!("{}  —  {}", h.title, h.snippet), Act::OpenFound(h.id)))
+                        .collect();
+                    self.pick(&format!("Chats matching “{query}”"), items);
+                }
+            }
             Ev::ExportExists { chat_id, path } => {
                 let name = PathBuf::from(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
                 self.modal = Modal::Confirm { text: format!("“{name}” already exists. Replace it?"), act: Act::ExportOverwrite(chat_id, path) };
@@ -1225,6 +1250,20 @@ impl Tui {
         }
         add("Chat instructions…", Act::Instructions);
         add("Apply a prompt preset…", Act::PresetMenu);
+        if let Some(c) = &self.chat {
+            if let Some(i) = c.messages.iter().rposition(|m| m.role == "user" && !m.content.trim().is_empty()) {
+                add("Remember something from your last message…", Act::Remember(i));
+            }
+            if let Some(i) = c.messages.iter().rposition(|m| m.role == "assistant" && !m.content.trim().is_empty()) {
+                add("Remember something from the last reply…", Act::Remember(i));
+            }
+            if c.messages.iter().any(|m| !m.remembered.is_empty()) {
+                add("Undo the last fact remembered in this chat", Act::UndoRemember);
+            }
+        }
+        add(if self.flag("memory") { "Memory: turn off" } else { "Memory: turn on" }, Act::ToggleMemory);
+        add("Edit memory…", Act::EditMemory);
+        add("Search all chats…", Act::SearchChats);
         if has {
             add("Delete chat", Act::Delete);
         }
@@ -1274,6 +1313,30 @@ impl Tui {
                 self.show_thoughts = !self.show_thoughts;
                 self.lines_dirty = true;
             }
+            Act::Remember(i) => {
+                let text = self.chat.as_ref().and_then(|c| c.messages.get(i)).map(|m| memory::draft_from(&m.content, 280)).unwrap_or_default();
+                self.prompt("Remember this (edit it to one fact, then Enter)", &text, After::Remember(i));
+            }
+            Act::UndoRemember => {
+                let last = self.chat.as_ref().and_then(|c| c.messages.iter().enumerate().rev().find_map(|(i, m)| m.remembered.last().map(|f| (i, f.clone()))));
+                if let (Some(id), Some((idx, fact))) = (cur, last) {
+                    self.cmd(Cmd::Forget { chat_id: id, idx, fact });
+                }
+            }
+            Act::ToggleMemory => {
+                let on = !self.flag("memory");
+                if let Some(st) = self.st.as_mut() {
+                    st.settings["memory"] = json!(on);
+                }
+                self.cmd(Cmd::SetSetting { key: "memory".into(), value: json!(on) });
+                self.say(if on { "Memory on" } else { "Memory off" });
+            }
+            Act::EditMemory => match memory::read() {
+                Ok(t) => self.prompt("Memory — one fact per line (Alt+Enter new line, Enter saves)", t.trim_end(), After::Memory),
+                Err(e) => self.err(e),
+            },
+            Act::SearchChats => self.prompt("Search all chats", "", After::Search),
+            Act::OpenFound(id) => self.open(id),
             Act::Compact => {
                 // the daemon refuses these silently; the hint line shows when compaction really runs
                 if self.busy() {
@@ -1762,6 +1825,17 @@ impl Tui {
                                 self.cmd(Cmd::SetInstructions { chat_id: id, text });
                             }
                         }
+                        After::Remember(idx) => {
+                            if let (Some(id), false) = (cur, text.is_empty()) {
+                                self.cmd(Cmd::Remember { chat_id: id, idx: *idx, fact: text });
+                            }
+                        }
+                        After::Memory => self.cmd(Cmd::SetMemory { text }),
+                        After::Search => {
+                            if !text.is_empty() {
+                                self.cmd(Cmd::Search { query: text });
+                            }
+                        }
                         After::Attach => match self.attach(&text) {
                             _ if text.is_empty() => {}
                             Ok(true) => self.say("File attached"),
@@ -1934,6 +2008,9 @@ impl Tui {
                 out.extend(wrap_segs(&[(format!("⚠ {e}"), fg(ERR))], width, pre.clone(), &pre));
             }
         }
+        for f in &m.remembered {
+            out.extend(wrap_segs(&[(format!("✓ Remembered: {f}"), fg(MUTED))], width, pre.clone(), &pre));
+        }
         out.push(Line::default());
         out
     }
@@ -1960,6 +2037,7 @@ impl Tui {
             let is_live = live && i + 1 == n;
             let mut h = std::collections::hash_map::DefaultHasher::new();
             (m.content.len(), m.reasoning.len(), m.error.is_some(), m.stopped, m.sibling_idx, m.siblings.len(), self.show_thoughts, width, is_live).hash(&mut h);
+            m.remembered.hash(&mut h);
             m.tps.map(|t| t.to_bits()).hash(&mut h);
             m.think_secs.map(|t| t.to_bits()).hash(&mut h);
             let key = h.finish();
