@@ -1164,7 +1164,7 @@ impl Tui {
         if raw.is_empty() {
             return Ok(false);
         }
-        let p = match std::fs::canonicalize(&raw) {
+        let p = match crate::platform::fs::canonicalize(std::path::Path::new(&raw)) {
             Ok(p) if p.is_file() => p,
             _ => return Ok(false),
         };
@@ -1487,8 +1487,7 @@ impl Tui {
     }
 
     fn opencode_job(&mut self) -> Option<Job> {
-        let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-        let bin = [home.join(".local/bin/opencode"), home.join(".opencode/bin/opencode")].into_iter().find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("opencode"));
+        let bin = crate::setup::opencode_bin().unwrap_or_else(|| PathBuf::from("opencode"));
         let (prof, base, model) = self.profile_endpoint();
         let key = if prof.api_key.trim().is_empty() { "local".to_string() } else { prof.api_key.trim().to_string() };
         if let Err(e) = crate::setup::merge_opencode_config(&base, &key, &model, &prof.name, self.n_ctx()) {

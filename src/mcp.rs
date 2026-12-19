@@ -432,7 +432,8 @@ fn read_capped(path: &Path) -> Result<Option<String>, FileError> {
     if s.len() as u64 > FILE_CAP {
         return Err(err("it's too big to be a settings file".into()));
     }
-    Ok(Some(s))
+    // (Notepad starts files with a byte-order mark)
+    Ok(Some(s.strip_prefix('\u{FEFF}').map(str::to_string).unwrap_or(s)))
 }
 
 fn parse_json(path: &Path, text: &str) -> Result<Value, FileError> {
@@ -702,7 +703,7 @@ pub fn answers_path() -> PathBuf {
 
 /// The key a project's answers are kept under: its real path.
 pub fn project_key(dir: &Path) -> String {
-    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()).to_string_lossy().into_owned()
+    crate::platform::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()).to_string_lossy().into_owned()
 }
 
 impl Answers {
@@ -860,7 +861,8 @@ pub fn for_jcode(user: &UserList, project: &[&ProjectServer]) -> Given {
         let mut e = Map::new();
         match s.kind() {
             Kind::Stdio => {
-                e.insert("command".into(), json!(s.command));
+                let command = if platform::WINDOWS { windows_command(&s.command, &std::env::var_os("PATH").unwrap_or_default()) } else { s.command.clone() };
+                e.insert("command".into(), json!(command));
                 e.insert("args".into(), json!(s.args));
                 if !s.env.is_empty() {
                     e.insert("env".into(), json!(s.env));
@@ -888,6 +890,28 @@ pub fn for_jcode(user: &UserList, project: &[&ProjectServer]) -> Given {
         add(&ps.server, Origin::Project(ps.server.name.clone()), "_project");
     }
     Given { json: json!({ "mcpServers": servers }), names }
+}
+
+/// The command as jcode can start it on Windows. jcode starts servers with Rust's `Command`, which
+/// finds only `.exe` programs on PATH, while `npx`, `npm` and many others are `.cmd` scripts there:
+/// a bare name that isn't an `.exe` in a PATH folder becomes the `.cmd` (or `.bat`) found first.
+/// Rust then runs it through cmd.exe, quoting the arguments safely. The user's list keeps the name
+/// as written.
+fn windows_command(command: &str, path: &std::ffi::OsStr) -> String {
+    if command.contains(['/', '\\']) || Path::new(command).extension().is_some() {
+        return command.to_string();
+    }
+    for dir in std::env::split_paths(path) {
+        if dir.join(format!("{command}.exe")).is_file() {
+            return command.to_string();
+        }
+        for ext in ["cmd", "bat"] {
+            if dir.join(format!("{command}.{ext}")).is_file() {
+                return format!("{command}.{ext}");
+            }
+        }
+    }
+    command.to_string()
 }
 
 /// The names jcode itself gives a project's servers when it reads the project's files (a jcode
@@ -1514,6 +1538,10 @@ pub fn short_name(entry: &Entry) -> String {
 
 /// The program is on `PATH` (or the path given exists).
 pub fn have_program(p: &str) -> bool {
+    if platform::WINDOWS {
+        // (`npx` is `npx.cmd` there: PATHEXT decides)
+        return if p.contains(['/', '\\']) { Path::new(p).is_file() } else { platform::sys::which(p).is_some() };
+    }
     if p.contains('/') {
         return Path::new(p).is_file();
     }
@@ -1677,6 +1705,18 @@ mod tests {
     #[test]
     fn entries_are_read_like_jcode_reads_them() {
         let s = Server::from_json("a", &json!({"command": "npx", "args": ["-y", "pkg"], "env": {"K": "v"}, "shared": true})).unwrap();
+        // on Windows, `npx` is started as the `npx.cmd` found first on PATH; an `.exe` stays bare
+        let d = std::env::temp_dir().join(format!("lpj-mcp-pathext-{}", std::process::id()));
+        let (a, b) = (d.join("a"), d.join("b"));
+        for (dir, f) in [(&a, "node.exe"), (&a, "npx.cmd"), (&b, "npx.exe"), (&b, "uvx.bat"), (&b, "tool.cmd")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let path = std::env::join_paths([&a, &b]).unwrap();
+        let wc = |c: &str| windows_command(c, &path);
+        assert_eq!((wc("npx"), wc("node"), wc("uvx"), wc("tool")), ("npx.cmd".into(), "node".into(), "uvx.bat".into(), "tool.cmd".into()));
+        assert_eq!((wc("missing"), wc("npx.cmd"), wc(r"C:\x\npx"), wc("./npx")), ("missing".into(), "npx.cmd".into(), r"C:\x\npx".into(), "./npx".into()));
+        let _ = std::fs::remove_dir_all(&d);
         assert_eq!((s.kind(), s.command.as_str(), s.args.len(), s.env["K"].as_str()), (Kind::Stdio, "npx", 2, "v"));
         assert_eq!(s.extra.get("shared"), Some(&json!(true)));
         assert_eq!(Server::from_json("b", &json!({"url": "https://x/mcp"})).unwrap().kind(), Kind::Http);

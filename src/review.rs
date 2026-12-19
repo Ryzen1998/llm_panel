@@ -115,7 +115,7 @@ impl Store {
     }
 
     pub fn open_in(root: &Path, project: &Path, make: bool) -> Result<Option<Store>, String> {
-        let project = project.canonicalize().map_err(|e| format!("Couldn't open {}: {e}", project.display()))?;
+        let project = crate::platform::fs::canonicalize(project).map_err(|e| format!("Couldn't open {}: {e}", project.display()))?;
         let name: String = project.file_name().map(|n| n.to_string_lossy().chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')).take(40).collect()).unwrap_or_default();
         let dir = root.join(format!("{name}-{:016x}", fnv1a(project.as_os_str().as_encoded_bytes())));
         if !make && !dir.join("state.json").is_file() {

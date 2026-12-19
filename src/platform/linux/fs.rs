@@ -54,6 +54,11 @@ pub fn change_marks(m: &Metadata) -> (u64, (i64, i64), (i64, i64), u64) {
 }
 
 /// A path that opens the executable of this process, even after it was replaced or deleted.
+/// The real, absolute form of `p` (symlinks resolved).
+pub fn canonicalize(p: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(p)
+}
+
 pub fn self_exe() -> PathBuf {
     PathBuf::from("/proc/self/exe")
 }

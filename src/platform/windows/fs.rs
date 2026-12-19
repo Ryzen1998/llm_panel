@@ -163,6 +163,47 @@ pub fn change_marks(m: &Metadata) -> (u64, (i64, i64), (i64, i64), u64) {
 
 /// The executable of this process. (Windows can't delete a running program's file, but it can
 /// rename it, and then this path may name another file: [`Stamp`] tells.)
+/// The real, absolute form of `p` (links resolved), in the usual `C:\\…` or `\\\\server\\share\\…`
+/// form where that names the same file: Windows' own answer starts with `\\\\?\\`, which cmd.exe
+/// can't use as a folder and other programs read as a different path.
+pub fn canonicalize(p: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(p).map(|c| plain_path(&c))
+}
+
+/// `\\?\C:\x` → `C:\x` and `\\?\UNC\s\x` → `\\s\x`, when the short form means the same: under
+/// MAX_PATH, and no part that the usual form would read differently (`.`, `..`, a trailing dot
+/// or space, a device name like `NUL` or `COM1`).
+pub fn plain_path(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    let (prefix, rest) = if let Some(r) = s.strip_prefix(r"\\?\UNC\") {
+        (r"\\", r)
+    } else if let Some(r) = s.strip_prefix(r"\\?\") {
+        let b = r.as_bytes();
+        if !(b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\') {
+            return p.to_path_buf();
+        }
+        ("", r)
+    } else {
+        return p.to_path_buf();
+    };
+    let plain = format!("{prefix}{rest}");
+    // (a drive's root keeps its backslash: `C:\\`)
+    let parts_ok = rest.trim_end_matches('\\').split('\\').skip(if prefix.is_empty() { 1 } else { 0 }).all(|c| {
+        let base = c.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        let device = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            || (base.len() == 4
+                && (base.starts_with("COM") || base.starts_with("LPT"))
+                && base.as_bytes()[3].is_ascii_digit()
+                && base.as_bytes()[3] != b'0');
+        !c.is_empty() && c != "." && c != ".." && !c.ends_with('.') && !c.ends_with(' ') && !device
+    });
+    if parts_ok && plain.encode_utf16().count() < 260 && !s.contains('\u{FFFD}') {
+        PathBuf::from(plain)
+    } else {
+        p.to_path_buf()
+    }
+}
+
 pub fn self_exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
 }
@@ -308,4 +349,25 @@ pub fn map_readonly(path: &str) -> Option<&'static [u8]> {
     };
     mapped.push((path.to_string(), bytes));
     Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_path;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn verbatim_paths_lose_their_prefix_only_when_it_changes_nothing() {
+        let plain = |s: &str| plain_path(Path::new(s));
+        assert_eq!(plain(r"\\?\C:\Users\Zoë\proj"), PathBuf::from(r"C:\Users\Zoë\proj"));
+        assert_eq!(plain(r"\\?\C:\"), PathBuf::from(r"C:\"));
+        assert_eq!(plain(r"\\?\UNC\server\share\x"), PathBuf::from(r"\\server\share\x"));
+        // kept: names the usual form reads differently, devices, other namespaces, long paths
+        for keep in [r"\\?\C:\a\nul", r"\\?\C:\a\com1.txt", r"\\?\C:\a.", r"\\?\C:\a \b", r"\\?\Volume{x}\a", r"\\?\GLOBALROOT\x"] {
+            assert_eq!(plain(keep), PathBuf::from(keep), "{keep}");
+        }
+        let long = format!(r"\\?\C:\{}", "a".repeat(300));
+        assert_eq!(plain(&long), PathBuf::from(&long));
+        assert_eq!(plain(r"C:\already\plain"), PathBuf::from(r"C:\already\plain"));
+    }
 }

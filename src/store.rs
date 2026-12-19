@@ -540,7 +540,9 @@ impl Chat {
 }
 
 /// Write `bytes` to `path` atomically: a sibling temp file is written and fsynced, then renamed
-/// over `path`, then the directory is fsynced. The temp file is removed on failure.
+/// over `path`, then the directory is fsynced. The temp file is removed on failure. On Windows the
+/// rename is retried for up to 3 s: antivirus, an indexer or an open editor can hold the file for
+/// a moment.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let dir = path.parent().ok_or("invalid path")?;
@@ -553,7 +555,15 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, path)
+        let t0 = std::time::Instant::now();
+        loop {
+            match std::fs::rename(&tmp, path) {
+                Err(e) if crate::platform::WINDOWS && e.kind() == std::io::ErrorKind::PermissionDenied && t0.elapsed() < std::time::Duration::from_secs(3) => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                r => return r,
+            }
+        }
     })();
     if let Err(e) = res {
         let _ = std::fs::remove_file(&tmp);

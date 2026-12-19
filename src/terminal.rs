@@ -1406,7 +1406,6 @@ use crate::platform::term as os;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alacritty_terminal::index::Line;
 
     #[test]
     fn keys_become_xterm_sequences() {
@@ -1487,6 +1486,7 @@ mod tests {
     #[cfg(unix)]
     mod shell {
         use super::*;
+        use alacritty_terminal::index::Line;
         use std::time::Instant;
 
         fn test_shell(cols: usize, lines: usize) -> Shell {

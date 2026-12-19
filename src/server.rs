@@ -191,6 +191,26 @@ pub fn discover_ggufs() -> Vec<String> {
     out
 }
 
+/// The bundled model's server: `start-server.sh` on Linux. On Windows, Basalt itself with the
+/// settings setup wrote to `basalt_config.json` (the command line wins over the file), so no
+/// cmd.exe sits between LLM Panel and the server, and a Ctrl+C on its console stops it cleanly.
+fn basalt_command(ctx: u64, port: u16) -> std::process::Command {
+    if platform::WINDOWS {
+        let b = root().join("basalt");
+        let mut c = platform::command(b.join("bin").join("basalt.exe"));
+        c.arg("serve")
+            .arg("--config")
+            .arg(b.join("basalt_config.json"))
+            .args(["--max-context", &ctx.to_string(), "--port", &port.to_string()])
+            .current_dir(&b);
+        c
+    } else {
+        let mut c = platform::command(root().join("start-server.sh"));
+        c.env("CTX", ctx.to_string()).env("PORT", port.to_string());
+        c
+    }
+}
+
 pub fn find_pid(port: u16, model_file: &str) -> Option<i32> {
     let port_str = port.to_string();
     let model_bytes = model_file.as_bytes();
@@ -356,15 +376,8 @@ impl Server {
         let log = std::fs::File::create(log_file()).map_err(|e| e.to_string())?;
         let log2 = log.try_clone().map_err(|e| e.to_string())?;
         let child = if prof.use_script {
-            platform::proc::spawn_group(
-                platform::command(root().join("start-server.sh"))
-                    .env("CTX", ctx_size.to_string())
-                    .env("PORT", prof.port.to_string())
-                    .stdin(Stdio::null())
-                    .stdout(log)
-                    .stderr(log2),
-            )
-            .map_err(|e| format!("couldn't start the model: {e}"))?
+            platform::proc::spawn_group(basalt_command(ctx_size, prof.port).stdin(Stdio::null()).stdout(log).stderr(log2))
+                .map_err(|e| format!("couldn't start the model: {e}"))?
         } else {
             let bin_dir = root().join("llama.cpp").join("current");
             let local_bin = bin_dir.join(format!("llama-server{}", std::env::consts::EXE_SUFFIX));

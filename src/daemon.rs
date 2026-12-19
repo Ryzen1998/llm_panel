@@ -433,7 +433,7 @@ pub fn cli_stop(stop_model: bool) -> Result<(), String> {
 /// `llm-panel install-service`: start the daemon at login (a systemd user unit on Linux).
 pub fn cli_install_service() -> Result<(), String> {
     let exe = std::env::current_exe()
-        .and_then(|p| p.canonicalize())
+        .and_then(|p| platform::fs::canonicalize(&p))
         .map_err(|e| format!("couldn't find my own binary: {e}"))?;
     for line in platform::desktop::install_autostart(&exe, EXIT_LOCKED)? {
         println!("{line}");

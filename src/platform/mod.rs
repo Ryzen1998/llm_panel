@@ -123,5 +123,4 @@ fn file_stem(path: &std::path::Path) -> Option<&str> {
 /// This build is for Windows. For product decisions that differ by system (which jcode build to
 /// install, what setup downloads, features left out on Windows); both branches are compiled
 /// everywhere, so neither rots.
-#[allow(dead_code)] // (its first users come with the Windows product changes)
 pub const WINDOWS: bool = cfg!(windows);
