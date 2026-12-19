@@ -52,9 +52,14 @@ or file contents that still matter (verbatim if short), and open questions. Use 
 
 pub const TITLE_PROMPT: &str = "Generate a concise 3 to 6 word title for this conversation. Output ONLY the title, with no quotes, punctuation at the end, or explanation.";
 
-/// The messages array sent to the model (compaction summary goes into the system prompt).
-pub fn api_messages(settings: &Settings, chat: &Chat, msgs: &[Message]) -> Vec<Value> {
-    let mut system: Vec<String> = [settings.system.trim(), chat.system.trim()]
+pub const FACT_PROMPT: &str = "You turn a chat message into one line for a memory note that an assistant reads at the start \
+of later chats with the same user. Reply with the line only: at most 25 words, plain text, no quotes and no lead-in. When it's \
+about the user, write it in the third person without a name, for example: Prefers Rust for desktop apps.";
+
+/// The messages array sent to the model. The memory block (`memory::for_prompt`) and the compaction
+/// summary go into the system prompt.
+pub fn api_messages(settings: &Settings, chat: &Chat, msgs: &[Message], memory: Option<&str>) -> Vec<Value> {
+    let mut system: Vec<String> = [settings.system.trim(), chat.system.trim(), memory.unwrap_or("").trim()]
         .into_iter()
         .filter(|s| !s.is_empty())
         .map(String::from)
@@ -365,6 +370,75 @@ pub fn compact(
     rx
 }
 
+/// Asks the model to write `text` as one short fact for the memory note (a plain completion, run
+/// only when the user asks for it). Setting `cancel` aborts it; the result is then `Err(CANCELLED)`.
+/// `from_user`: the text is the user's own message (else it's a reply of the model's).
+pub fn one_line_fact(
+    profile: ModelProfile,
+    text: String,
+    from_user: bool,
+    cancel: Arc<AtomicBool>,
+    repaint: egui::Context,
+) -> Receiver<Result<String, String>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let text: String = text.chars().take(6000).collect();
+        let ask = if from_user {
+            format!("My message:\n\n{text}\n\nWrite the one fact about me in it that's worth remembering.")
+        } else {
+            format!("Your earlier reply to me:\n\n{text}\n\nWrite the one thing in it that's most worth remembering in later chats with me.")
+        };
+        let mut obj = Map::new();
+        obj.insert("model".into(), json!(profile.api_model_id()));
+        obj.insert(
+            "messages".into(),
+            json!([
+                {"role": "system", "content": FACT_PROMPT},
+                {"role": "user", "content": ask}
+            ]),
+        );
+        obj.insert("stream".into(), json!(false));
+        obj.insert("temperature".into(), json!(0.2));
+        obj.insert("max_tokens".into(), json!(120));
+        if !profile.is_remote {
+            obj.insert("chat_template_kwargs".into(), json!({"enable_thinking": false}));
+        }
+        let body = Value::Object(obj);
+        let url = profile.completions_url();
+        let agent = CancelAgent::new(&cancel);
+        let r = (|| {
+            let mut resp = post(&agent.agent, &url, &profile.api_key, &body).map_err(|e| error_msg(&e))?;
+            let code = resp.status().as_u16();
+            let s = resp.body_mut().read_to_string().map_err(|e| error_msg(&e))?;
+            let v: Value = serde_json::from_str(&s).map_err(|_| format!("HTTP {code}: {}", s.chars().take(200).collect::<String>()))?;
+            if code != 200 {
+                return Err(format!("HTTP {code}: {}", v["error"]["message"].as_str().unwrap_or("error")));
+            }
+            let raw = v["choices"][0]["message"]["content"].as_str().unwrap_or("");
+            clean_fact(raw).ok_or_else(|| "the model returned nothing".to_string())
+        })();
+        drop(agent);
+        let r = if cancel.load(Ordering::Relaxed) { Err(CANCELLED.to_string()) } else { r };
+        let _ = tx.send(r);
+        repaint.request_repaint();
+    });
+    rx
+}
+
+/// The fact in a model's answer: its first real line, without a list marker, a "Fact:" label or quotes.
+fn clean_fact(raw: &str) -> Option<String> {
+    // a reasoning block some templates leave in the content
+    let raw = match raw.rfind("</think>") {
+        Some(p) => &raw[p + "</think>".len()..],
+        None => raw,
+    };
+    let line = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = line.trim_start_matches(['-', '*', '•']).trim();
+    let line = ["Fact:", "fact:", "FACT:"].iter().find_map(|p| line.strip_prefix(p)).unwrap_or(line).trim();
+    let line = line.trim_matches(|c| matches!(c, '"' | '\'' | '`' | '“' | '”')).trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
 /// Generate a short title from the first exchange.
 pub fn generate_title(
     profile: ModelProfile,
@@ -485,6 +559,27 @@ mod tests {
             }
         };
         assert_eq!(done, Ok(()));
+    }
+
+    #[test]
+    fn memory_goes_into_the_system_prompt() {
+        let mut s = Settings::default();
+        s.system = "Be brief.".into();
+        let chat = Chat { system: "Talk like a pirate.".into(), messages: vec![Message::user("hi".into(), vec![])], ..Default::default() };
+        let m = api_messages(&s, &chat, &chat.messages, Some("Memory: facts\n- Prefers Rust"));
+        assert_eq!(m[0]["role"], "system");
+        assert_eq!(m[0]["content"], "Be brief.\n\nTalk like a pirate.\n\nMemory: facts\n- Prefers Rust");
+        assert_eq!(m[1]["content"], "hi");
+        let m = api_messages(&s, &chat, &chat.messages, None);
+        assert_eq!(m[0]["content"], "Be brief.\n\nTalk like a pirate.");
+    }
+
+    #[test]
+    fn facts_are_cleaned_to_one_line() {
+        assert_eq!(clean_fact("Prefers Rust for GUI apps."), Some("Prefers Rust for GUI apps.".into()));
+        assert_eq!(clean_fact("\n- \"Lives in Lisbon.\"\nMore text"), Some("Lives in Lisbon.".into()));
+        assert_eq!(clean_fact("<think>hmm</think>\n\nFact: Uses KDE Plasma."), Some("Uses KDE Plasma.".into()));
+        assert_eq!(clean_fact("  \n "), None);
     }
 
     #[test]
