@@ -4194,6 +4194,7 @@ impl CodeScreen {
         let ready = self.project.is_some() && self.server.is_some();
         let mode = self.mode();
         let question = self.open_question().map(|(_, k)| k);
+        let has_options = self.open_question().is_some_and(|(i, _)| matches!(&self.items[i], Item::Step(s) if s.ask.as_ref().is_some_and(|a| !a.options.is_empty())));
         ui.horizontal(|ui| {
             ui.add_space(pad);
             ui.vertical(|ui| {
@@ -4227,8 +4228,10 @@ impl CodeScreen {
                             "The agent needs the local model"
                         } else if !self.model_ok(env) {
                             "Start the model to give the agent a task"
-                        } else if question == Some(QuestionKind::Ask) {
+                        } else if question == Some(QuestionKind::Ask) && has_options {
                             "Type your own answer, or pick one above"
+                        } else if question == Some(QuestionKind::Ask) {
+                            "Type your answer"
                         } else if question == Some(QuestionKind::Plan) {
                             "Say what to change in the plan, or build it as it is"
                         } else if running {
@@ -5228,6 +5231,22 @@ fn plain_line(line: &str) -> String {
     l.replace("**", "").replace("__", "").replace('`', "").trim().to_string()
 }
 
+/// What a plan's row shows: its first line that says something, as plain text. Headings ("## Goal")
+/// and short labels ("Plan:") are passed over when a line with content follows.
+fn plan_gist(plan: &str) -> String {
+    let mut label = None;
+    for line in plan.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("```")) {
+        let text = plain_line(line);
+        let short_label = text.ends_with(':') && text.split_whitespace().count() <= 4;
+        if text.is_empty() || line.starts_with('#') || short_label {
+            label = label.or(Some(text).filter(|t| !t.is_empty()));
+            continue;
+        }
+        return text;
+    }
+    label.unwrap_or_default()
+}
+
 /// A question the user answered (or didn't): the question, then the answer under it.
 fn answered_question(ui: &mut Ui, s: &Step, sizes: (f32, f32, f32)) {
     let (_, ui_sz, small) = sizes;
@@ -5264,7 +5283,7 @@ fn answered_plan(ui: &mut Ui, i: usize, s: &Step, md: &mut Md, sizes: (f32, f32,
     let (_, ui_sz, small) = sizes;
     let plan_text = call_args(s)["plan"].as_str().unwrap_or("").trim();
     let result = told(s);
-    let first = plan_text.lines().map(plain_line).find(|l| !l.is_empty()).unwrap_or_default();
+    let first = plan_gist(plan_text);
     let (status, col) = match plan::approved_in(result) {
         Some(m) if snapshot => (format!("Approved · taking a snapshot for {}", mode_text(m).0), theme::FAINT),
         Some(m) => (format!("Approved · built in {} mode", mode_text(m).0), theme::mix(theme::OK, theme::TEXT, 0.25)),
@@ -6100,6 +6119,13 @@ mod tests {
         assert_eq!(plain_line("1. Write it"), "Write it");
         assert_eq!(plain_line("- **src/a.rs**: x"), "src/a.rs: x");
         assert_eq!(plain_line("2.5 is the factor"), "2.5 is the factor");
+        // a heading or a label is passed over for the line under it
+        assert_eq!(plan_gist("## Goal\nAdd an all-or-nothing `try_take_n(n)`.\n\n## Changes"), "Add an all-or-nothing try_take_n(n).");
+        assert_eq!(plan_gist("Here's the plan:\n\n1. **Edit** `a.rs`"), "Edit a.rs");
+        assert_eq!(plan_gist("**Goal:** add `x`"), "Goal: add x");
+        assert_eq!(plan_gist("# Plan\n## Steps"), "Plan");
+        assert_eq!(plan_gist("```\ncode\n```"), "code");
+        assert_eq!(plan_gist(""), "");
     }
 
     #[test]

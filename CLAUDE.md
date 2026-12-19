@@ -277,6 +277,8 @@ project; ignore it here.
 - Screenshots without the user's screen (a test window hidden behind other windows never draws): a private headless
   display, `dbus-run-session -- mutter --headless --no-x11 --virtual-monitor 1500x980 --wayland-display lp-test` with its
   own `XDG_RUNTIME_DIR` and `HOME`; run the test window with the same `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY=lp-test`.
+  Stopping `dbus-run-session` leaves mutter, the session's `dbus-daemon`, `gvfsd` and `gvfsd-fuse` running: stop each
+  by its pid (they're the processes whose `XDG_RUNTIME_DIR` is that folder).
 - Look at a screenshot of every screen you change. Keep screenshots in `design-shots/`, which git ignores. The design
   notes are in `design-shots/README.md` in the main checkout.
 - The model server: check what's running before starting it. Only one instance fits. Stop only what you started. For
@@ -314,7 +316,9 @@ Windows PC).
 ## Recent changes
 - **2026-12-20, Plan mode** (branch `claude/plan-mode`, not merged): a fourth mode, read-only at the gate, with
   LLM Panel's own MCP server for questions and plans (`plan.rs`), the question and plan cards, Build it / Keep planning,
-  Shift+Tab, and `guard/read_only.rs`.
+  Shift+Tab, and `guard/read_only.rs`. Tried on the real model: the agent asked through the card, its answer came back
+  after a 37 s wait, it presented a plan, Build it switched to Turbo and it built and tested; Stop with a question open
+  ended the call and the session went on.
 - **2026-12-20, Windows port** (merged in `1cf65a2`): the platform layer (`73077f7`), its Windows
   body (`f7cd371`), LLM Panel's jcode for Windows (`b9c8fc2`), Windows-ready product code (`9c6fc4a`), the Windows
   bundle (`a6f668e`), the tests under Wine (`b723423`). Linux behaves as before.
