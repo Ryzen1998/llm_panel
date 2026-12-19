@@ -18,6 +18,12 @@ pub fn total_ram_gb() -> u64 {
         .unwrap_or(16)
 }
 
+/// Running under Wine (only Windows builds can be).
+#[cfg(test)]
+pub fn under_wine() -> bool {
+    false
+}
+
 /// Where `name` is on the `PATH`, as `which` finds it.
 pub fn which(name: &str) -> Option<PathBuf> {
     let out = Command::new("which").arg(name).stderr(Stdio::null()).output().ok()?;

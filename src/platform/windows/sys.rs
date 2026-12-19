@@ -23,6 +23,23 @@ pub fn total_ram_gb() -> u64 {
     }
 }
 
+/// Running under Wine, not Windows: tests leave out what Wine does differently (a socket's
+/// shutdown doesn't wake a read blocked on it there).
+#[cfg(test)]
+pub fn under_wine() -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW};
+    let name = super::win::wide("Software\\Wine");
+    let mut key = std::ptr::null_mut();
+    // SAFETY: a NUL-terminated name and an out-pointer; the key is closed at once
+    unsafe {
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, name.as_ptr(), 0, KEY_READ, &mut key) != 0 {
+            return false;
+        }
+        RegCloseKey(key);
+    }
+    true
+}
+
 /// The extensions Windows runs a bare program name with (`PATHEXT`), lower-cased.
 fn exe_extensions() -> Vec<String> {
     let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());

@@ -21,10 +21,12 @@ fn dir(name: &str) -> PathBuf {
     d
 }
 
-/// Runs the gate with `stdin` and a clean environment, as jcode does.
+/// Runs the gate with `stdin` and a clean environment, as jcode does (on Windows also as a process
+/// with no window: jcode adds CREATE_NO_WINDOW, and the gate, a windowed program there, must still
+/// get its pipes).
 fn gate(sock: &Path, stdin: &[u8]) -> Output {
-    let mut child = Command::new(GATE)
-        .arg("jcode-gate")
+    let mut cmd = Command::new(GATE);
+    cmd.arg("jcode-gate")
         .env_clear()
         .env("LLM_PANEL_APPROVAL_SOCK", sock)
         .env("JCODE_HOOK_EVENT", "pre_tool")
@@ -33,9 +35,13 @@ fn gate(sock: &Path, stdin: &[u8]) -> Output {
         .env("JCODE_HOOK_CWD", "/tmp/project")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().unwrap();
     child.stdin.take().unwrap().write_all(stdin).unwrap();
     child.wait_with_output().unwrap()
 }
@@ -134,6 +140,19 @@ fn empty_input_is_still_asked_about() {
     let asked: serde_json::Value = serde_json::from_str(&t.join().unwrap()).unwrap();
     assert_eq!(out.status.code(), Some(0));
     assert!(asked["input"].is_null());
+}
+
+/// jcode passes the whole call on stdin (only its copy in the environment is cut short).
+#[test]
+fn a_long_tool_input_reaches_the_gate_whole() {
+    let d = dir("long");
+    let sock = d.join("a.sock");
+    let t = panel(&sock, Some("{\"decision\":\"allow\"}\n"));
+    let call = serde_json::json!({ "command": "x".repeat(40 << 10) }).to_string();
+    let out = gate(&sock, call.as_bytes());
+    let asked: serde_json::Value = serde_json::from_str(&t.join().unwrap()).unwrap();
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(asked["input"]["command"].as_str().map(str::len), Some(40 << 10));
 }
 
 #[test]

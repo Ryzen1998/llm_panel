@@ -5239,7 +5239,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("lp-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        d.canonicalize().unwrap().to_string_lossy().into_owned()
+        crate::platform::fs::canonicalize(&d).unwrap().to_string_lossy().into_owned()
     }
 
     #[test]

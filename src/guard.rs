@@ -1322,8 +1322,13 @@ mod tests {
         let proj = project();
         let p = proj.to_string_lossy().into_owned();
         let ask = |cmd: &str| still_asks("bash", &json!({ "command": cmd }), Some(&proj), None);
+        // the folder's own case comes back from the file system (Wine keeps the case typed: there
+        // a path in another case can't be told from another folder, and still asks)
+        let folds = crate::platform::fs::canonicalize(Path::new(&p.to_uppercase())).is_ok_and(|u| u == proj);
         assert_eq!(ask(&format!("rd /s /q {p}\\src")), None);
-        assert_eq!(ask(&format!("rd /s /q {}\\SRC", p.to_uppercase())), None);
+        if folds {
+            assert_eq!(ask(&format!("rd /s /q {}\\SRC", p.to_uppercase())), None);
+        }
         assert_eq!(ask(&format!("rd /s /q {p}\\new\\..\\src")), None);
         assert!(ask(&format!("rd /s /q {}", p.to_lowercase())).is_some());
         assert!(ask("rd /s /q C:\\").is_some());
@@ -1335,7 +1340,9 @@ mod tests {
         assert!(ask(&format!("rd /s /q \"{p}.\"")).is_some(), "a trailing dot names the project itself");
         let edit = |f: String| still_asks("write", &json!({ "file_path": f }), Some(&proj), None);
         assert_eq!(edit(format!("{p}\\src\\a.rs")), None);
-        assert_eq!(edit(format!("{}\\src\\b.rs", p.to_lowercase())), None);
+        if folds {
+            assert_eq!(edit(format!("{}\\src\\b.rs", p.to_lowercase())), None);
+        }
         assert_eq!(edit("src\\c.rs".into()), None);
         assert!(edit("C:\\Windows\\win.ini".into()).is_some());
         assert!(edit("..\\x.rs".into()).is_some());

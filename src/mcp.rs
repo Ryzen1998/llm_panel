@@ -1781,7 +1781,11 @@ mod tests {
         assert_eq!(l.on().count(), 1);
         l.put(None, Server::stdio("c", "y", &["--z"]));
         save_user_at(&p, &l).unwrap();
-        assert_eq!(platform::fs::mode(&std::fs::metadata(&p).unwrap()) & 0o777, 0o600);
+        let m = std::fs::metadata(&p).unwrap();
+        assert!(platform::fs::private_to_me(&p, &m));
+        if !platform::WINDOWS {
+            assert_eq!(platform::fs::mode(&m) & 0o777, 0o600);
+        }
         let again = load_user_at(&p).unwrap();
         assert_eq!(again.servers.len(), 3);
         assert_eq!(again.get("b").unwrap().extra.get("custom"), Some(&json!(1)));
@@ -1854,10 +1858,13 @@ mod tests {
         let a = st.rows.iter().find(|(p, _)| p.server.name == "a").unwrap();
         assert_eq!(a.1, Standing::Changed);
         assert_eq!(st.rows.iter().find(|(p, _)| p.server.name == "b").unwrap().1, Standing::Off);
-        // a file others can write is ignored: everything asks again
-        platform::fs::set_mode(&path, 0o666).unwrap();
-        let (ans, why) = load_answers_at(&path);
-        assert!(why.is_some() && ans.projects.is_empty());
+        // a file others can write is ignored: everything asks again (Windows: others get write
+        // access through the ACL, not a mode; `private_to_me` is checked in tests/platform.rs)
+        if !platform::WINDOWS {
+            platform::fs::set_mode(&path, 0o666).unwrap();
+            let (ans, why) = load_answers_at(&path);
+            assert!(why.is_some() && ans.projects.is_empty());
+        }
     }
 
     #[test]

@@ -2407,7 +2407,9 @@ mod tests {
         write_home(&paths, 131_072, 8080).unwrap();
         assert_eq!(std::fs::read_to_string(paths.home.join("system-prompt.md")).unwrap(), "mine");
         assert!(std::fs::read_to_string(paths.home.join("config.toml")).unwrap().contains("context_window = 131072 "));
-        assert_eq!(platform::fs::mode(&std::fs::metadata(&paths.home).unwrap()) & 0o777, 0o700);
+        if !platform::WINDOWS {
+            assert_eq!(platform::fs::mode(&std::fs::metadata(&paths.home).unwrap()) & 0o777, 0o700);
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -2681,7 +2683,10 @@ mod tests {
         let me = Stamp::at(&platform::fs::self_exe(), true).unwrap();
         let exe = std::fs::metadata(platform::fs::self_exe()).unwrap();
         // next to this test binary: the same disk, so a hard link
-        let here = std::env::current_exe().unwrap().parent().unwrap().join(format!("lpj-gate-{}", std::process::id()));
+        // (a new name each run: Windows can't delete a link to a running program, and Wine reuses
+        // process ids)
+        let run = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let here = std::env::current_exe().unwrap().parent().unwrap().join(format!("lpj-gate-{}-{run}", std::process::id()));
         let _ = std::fs::remove_dir_all(&here);
         let (gate, how) = gate_program(&here).unwrap();
         assert_eq!(how, GateHow::Linked);

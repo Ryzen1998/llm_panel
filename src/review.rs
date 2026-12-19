@@ -117,11 +117,16 @@ impl Store {
     pub fn open_in(root: &Path, project: &Path, make: bool) -> Result<Option<Store>, String> {
         let project = crate::platform::fs::canonicalize(project).map_err(|e| format!("Couldn't open {}: {e}", project.display()))?;
         let name: String = project.file_name().map(|n| n.to_string_lossy().chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')).take(40).collect()).unwrap_or_default();
-        let dir = root.join(format!("{name}-{:016x}", fnv1a(project.as_os_str().as_encoded_bytes())));
-        if !make && !dir.join("state.json").is_file() {
+        let leaf = format!("{name}-{:016x}", fnv1a(project.as_os_str().as_encoded_bytes()));
+        if !make && !root.join(&leaf).join("state.json").is_file() {
             return Ok(None);
         }
-        for d in [root, &dir, &dir.join("copies")] {
+        std::fs::create_dir_all(root).map_err(|e| format!("Couldn't create {}: {e}", root.display()))?;
+        // the stores' folder spelled as the walk spells the project's paths (`HOME` may differ in
+        // case or links), so a project that holds it leaves it out
+        let root = crate::platform::fs::canonicalize(root).map_err(|e| format!("Couldn't open {}: {e}", root.display()))?;
+        let dir = root.join(leaf);
+        for d in [&dir, &dir.join("copies")] {
             std::fs::create_dir_all(d).map_err(|e| format!("Couldn't create {}: {e}", d.display()))?;
         }
         let _ = platform::fs::set_mode(&dir, 0o700);
@@ -516,7 +521,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("lpj-review-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        d.canonicalize().unwrap()
+        platform::fs::canonicalize(&d).unwrap()
     }
 
     fn write(root: &Path, rel: &str, text: &str) {
@@ -560,7 +565,8 @@ mod tests {
         s.reject("gone.txt").unwrap();
         assert_eq!(std::fs::read_to_string(proj.join("a.py")).unwrap(), "a = 2\n");
         assert_eq!(std::fs::read_to_string(proj.join("b.py")).unwrap(), "b = 1\n");
-        assert_eq!(platform::fs::mode(&std::fs::metadata(proj.join("b.py")).unwrap()) & 0o777, 0o755, "its mode too");
+        let mode = if platform::WINDOWS { 0o644 } else { 0o755 };
+        assert_eq!(platform::fs::mode(&std::fs::metadata(proj.join("b.py")).unwrap()) & 0o777, mode, "its mode too");
         assert_eq!(std::fs::read_to_string(proj.join("gone.txt")).unwrap(), "bye\n");
         assert!(!proj.join("new").exists(), "the folders the agent made go with its file");
         assert!(s.changes().is_empty());
@@ -633,6 +639,10 @@ mod tests {
 
     #[test]
     fn git_projects_skip_ignored_files_and_keep_git_as_it_was() {
+        if platform::command("git").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
+            eprintln!("left out: git isn't installed");
+            return;
+        }
         let (root, proj) = (tmp("store4"), tmp("proj4"));
         let git = |args: &[&str]| {
             let ok = platform::command("git").arg("-C").arg(&proj).args(args).env("GIT_CONFIG_GLOBAL", if platform::WINDOWS { "NUL" } else { "/dev/null" }).env("GIT_CONFIG_NOSYSTEM", "1").stdout(Stdio::null()).stderr(Stdio::null()).status();
