@@ -17,8 +17,10 @@ project; ignore it here.
 - App data: `~/local-llm/` (`store::root()` is `$HOME/local-llm`):
   - `panel-state.json`: settings;
   - `chats/*.json`: chats;
+  - `memory.md`: the memory note (see "Memory" below);
   - `basalt/`, `models/`: the engine and model;
   - `jcode/`: the coding agent;
+  - `code-review/`: Review mode's snapshots, one folder per project;
   - `start-server.sh`: starts the model server.
 - Model server: Basalt v0.8.0 serving `~/local-llm/models/Qwen4-35B-A3B-Unbound-NVFP4.basalt` as **`qwen4-unbound`** at
   `http://127.0.0.1:8080/v1`.
@@ -38,11 +40,29 @@ project; ignore it here.
 | `setup.rs` | First-run installer: uv, Basalt, CUDA 13 cuBLAS, the model, OpenCode, the desktop entry. |
 | `core.rs`, `daemon.rs`, `proto.rs` | Headless core, the daemon on a Unix socket, its line-JSON protocol. |
 | `tui.rs` | Terminal client of the daemon. |
+| `memory.rs` | The memory note `~/local-llm/memory.md`: read, write, add, remove, the prompt block and its budget. |
+| `memory_ui.rs` | Chat's memory UI: the Remember this dialog, the memory view, the on/off switch, the Remembered line under a message. |
+| `search.rs` | Chat search: an in-memory inverted index over saved chats (BM25, word starts), snippets with marked words. |
 | `theme.rs` | Palette, type, radii, custom-painted controls. |
-| `code.rs` | The Code screen: state and drawing only. |
+| `code.rs` | The Code screen: state and drawing, the review panel, the loop guard. |
 | `agent.rs` | Engine interface (`Backend`, `Cmd` / `Ev`) and a scripted mock engine. |
-| `jcode.rs` | jcode client: install, config, approval gate, reaper, Always-allow rules. |
+| `jcode.rs` | jcode client: install, config, system prompt, approval gate and modes, reaper, Always-allow rules. |
+| `guard.rs` | What still asks in Review and Turbo mode (see "Approval modes"). A safety net, not a sandbox. |
+| `review.rs` | Review mode's snapshot store: the snapshot before a task, the changed files, Accept / Reject, recovery. |
 | `tests/jcode_gate.rs` | The gate's exit codes and the reaper, run as jcode runs them. |
+
+## Memory (Chat)
+- **The note:** `~/local-llm/memory.md`, plain Markdown, one fact per line as `- fact` (on reading, the marker is
+  optional; blank lines and `#` headings aren't facts). The Code screen reads the same file: keep the path and format.
+- **Switch:** `Settings::memory` (`"memory"` in `panel-state.json`, default on). When on, `memory::for_prompt` puts the
+  note into every chat's system prompt (after the global and chat instructions), capped at `memory::BUDGET_TOKENS`
+  (2,048, counted as bytes/3); the oldest facts are left out first. Compaction requests don't get it.
+- **Only the user saves facts:** Remember this on a message (the dialog starts from the message; "Make it one line" asks
+  the model once, on click) or by editing the note in the memory view. Saved facts are kept on the message
+  (`Message::remembered`) and shown under it with Undo. Nothing calls the model in the background.
+- **Search:** the sidebar box uses `search.rs` (built on the first search, kept in step after); chats that hold the query
+  only inside words come after the ranked ones. No model and no embeddings.
+- **Daemon:** `Cmd::Remember`, `Forget`, `SetMemory`, `Search` (→ `Ev::Found`); the TUI has them in its palette.
 
 ## Code screen
 - **Engine:** jcode **v1.11.5** (MIT, github.com/1jehuang/jcode), pinned by size and SHA-256. The screen's Install button
@@ -58,16 +78,34 @@ project; ignore it here.
   - jcode runs the tool on exit 0 and blocks it on exit 2. **Any other outcome counts as allow**, so the gate exits 0
     only on an explicit allow and 2 on everything else.
   - The panel refuses to start jcode if the self-test fails. Never weaken this.
-- **Policy:**
-  - Read-only tools run without asking; bash, edit, write, apply_patch and unknown tools ask.
-  - "Always allow" covers all edits, or one exact command. It's kept per jcode session in
-    `~/local-llm/jcode/approvals.json`, which is ignored if others could write it.
-  - The rules are listed under the shield in the top bar, each removable.
+- **Approval modes:** a chip next to Think picks one per project folder (`Settings::code_modes`; Ask when unset). A
+  change applies from the next tool call. Read-only tools never ask, in any mode.
+  - **Ask** (default): bash, edit, write, apply_patch and unknown tools ask.
+    - "Always allow" covers all edits, or one exact command. It's kept per jcode session in
+      `~/local-llm/jcode/approvals.json`, which is ignored if others could write it.
+    - The rules are listed under the shield in the top bar, each removable. They apply only in Ask.
+  - **Review:** nothing asks; the user reviews the changes when the task ends.
+    - `review.rs` snapshots the project before each task, in `~/local-llm/code-review/<name>-<hash>/`.
+    - When the task ends or stops, a panel lists the changed files with diffs, changes made by commands included.
+      Accept / Reject work per file or for all.
+    - Reject puts the file back byte for byte, or deletes it if the agent created it. Git is never touched.
+    - The next message tells the agent which files were rejected. A review left open by a crash is finished when the
+      project is reopened.
+    - Files over 8 MiB (`COPY_CAP`) can't be rejected. Projects with more than 50,000 files can't use Review.
+  - **Turbo:** nothing asks.
+  - **What asks in every mode:** in Review and Turbo, `guard::still_asks` still asks, with its reason on the card and no
+    Always allow:
+    - `sudo`, `doas`, `pkexec`, `su` and `run0`;
+    - `git push`;
+    - recursive deletes outside the project, of the project itself, or of an unknown target;
+    - edits outside the project;
+    - any tool that isn't jcode's own file or command tool, such as an MCP server's tool or an unknown one. This lasts
+      until MCP gets a policy of its own.
 - **Clean-up:** `llm-panel jcode-reaper` kills the instance's processes when the panel quits or dies. jcode's daemon also
   exits ~2 s after the panel dies, because it runs in temporary-server mode with the panel as its owner.
 - **Features:** project picker, sessions (resume, rewind, undo rewind, compact), steering (Enter), Stop (Esc), the Think
-  chip, plan checklist, diffs with line numbers, context meter, "Not finished" calls on resume, and a clean stop when the
-  model is stopped mid-task.
+  chip, the approval modes, plan checklist, diffs with line numbers, context meter, "Not finished" calls on resume, and a
+  clean stop when the model is stopped mid-task.
 - **jcode quirks:**
   - Replies can arrive out of order. rewind, attach and set_reasoning_effort hold back the session's next commands.
   - `cancel` doesn't kill running commands, so Stop also kills the daemon's non-gate children.
@@ -78,16 +116,33 @@ project; ignore it here.
   - Don't rename sessions: that stops jcode's own naming.
   - Never `set_model` anything but `qwen4-unbound`.
   - Run with `JCODE_NO_TELEMETRY=1 DO_NOT_TRACK=1 JCODE_NO_AUTO_UPDATE=1` and `--no-update`.
+  - Run with `JCODE_DISABLE_CLAUDE_MCP=1`. It keeps out Claude Code's MCP servers, which belong to other apps and can
+    include paid services. While `JCODE_HOME` is set, jcode reads Claude Code's `.claude.json` from
+    `$JCODE_HOME/external/`.
+  - Run with `GIT_OPTIONAL_LOCKS=0` and git's `diff.autoRefreshIndex=false` (through `GIT_CONFIG_*`). Without them,
+    jcode's `git status` and `git diff` rewrite the project's `.git/index`.
+  - The model is offered only the tools in `config.toml`'s `[tools] enabled` list: read, write, edit, apply_patch, bash,
+    agentgrep and todo. MCP tools aren't on the list, so they're never offered. jcode 1.11.5 still starts the MCP
+    servers in a project's `.mcp.json`, `.jcode/mcp.json` and `.claude/mcp.json`, and no setting turns that off.
+  - The `todo` tool refuses to complete the last item without `future_work`, and Qwen can retry that forever:
+    - the system prompt asks for it (`[]` if nothing is left);
+    - the loop guard in `code.rs` stops a turn when the same call fails the same way 3 times in a row (`STUCK_AFTER`;
+      for a command, the command must match too). It leaves one row and one amber line.
+  - `system-prompt.md` in `JCODE_HOME` is written when it's missing or still one of the panel's earlier versions
+    (`OLD_SYSTEM_PROMPTS`); one the user changed is kept. When you change `SYSTEM_PROMPT`, add the old text to
+    `OLD_SYSTEM_PROMPTS`.
 - **Known limits:**
   - After Stop, jcode records the killed command as a success, so it shows "Ran" on resume.
   - A command running when the panel is killed keeps going until it ends.
   - Right after a manual Compact, a resumed session shows the old size until the next reply.
+  - In Turbo, the model sometimes never sends `future_work`. The loop guard then stops the turn after the work is done,
+    with no final answer.
 
 ## Build, test, install
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (69 unit tests, plus 11 in `tests/jcode_gate.rs`).
+  (104 unit tests, plus 11 in `tests/jcode_gate.rs`).
 - Never write the real `~/local-llm/panel-state.json` or `~/local-llm/chats/` from tests. Run test instances beside the
   user's with `LLM_PANEL_SOCK` / `LLM_PANEL_DAEMON_SOCK`.
 - Test hooks (env vars):
@@ -97,11 +152,16 @@ project; ignore it here.
   - `LLM_PANEL_JCODE_LOG`: frames and gate decisions.
   - `LLM_PANEL_APPROVAL_SOCK`.
   - `LLM_PANEL_TEST_BROKEN_GATE`: the self-test must refuse to start.
+- Memory and search steps: `REMEMBER:<n>` (message index, negative from the end), `FACT:<text>`, `ONELINE`,
+  `SAVEFACT`, `UNDO`, `MEMORY`, `MEMTEXT:<text>` (`\n` for new lines), `MEMSAVE`, `MEMON`, `MEMOFF`, `NEW`, `CLOSE`,
+  `SEARCH:<query>`, `OPENHIT` (opens the first result).
 - Code screen steps:
   - `CODE`, `CODE:PROJECT:<dir>`, `CODE:NEW`, `CODE:SESSION:<n>`;
   - `CODE:SEND:<text>`, `CODE:STEER:<text>`;
-  - `CODE:UNTIL:approval|idle|running|ready|installed|cmd|plan|tools=N|rules|norules|model|nomodel`;
+  - `CODE:UNTIL:approval|idle|running|ready|installed|cmd|plan|tools=N|rules|norules|model|nomodel|review|noreview`;
   - `CODE:ALLOW|ALWAYS|DENY`, `CODE:ANSWERALL[:always]`, `CODE:RULES`, `CODE:REVOKE`;
+  - `CODE:MODE:<ask|review|turbo>`, `CODE:MODEMENU`;
+  - `CODE:ACCEPT:<file>`, `CODE:REJECT:<file>`, `CODE:ACCEPTALL`, `CODE:REJECTALL`, `CODE:REVIEWOPEN[:file]`;
   - `CODE:THINK[:on|off]`, `CODE:INSTALL`, `CODE:WAIT:<ms>`;
   - `CODE:COMPACT|REWIND|UNDO|STOP`, `CODE:STOPMODEL|STARTMODEL`;
   - `CODE:OPEN:…`, `CODE:SCROLL:…`.
@@ -122,6 +182,14 @@ Linux x64 only for now: Unix sockets, signals, process groups, `PR_SET_PDEATHSIG
 gates. Basalt and jcode ship Windows builds; a Windows port needs a platform layer.
 
 ## Recent changes
+- **2026-12-19, approval modes** (`d7502f9`, `5157123`; merged in `4997eb3`):
+  - Ask, Review and Turbo, and the list of what asks in every mode;
+  - jcode no longer rewrites `.git/index`;
+  - a message sent while a session resumes is no longer lost;
+  - no Claude Code MCP servers, and MCP tools ask in every mode;
+  - the plan-update loop guard.
+- **2026-12-19, Chat memory** (`2405bd6`; merged in `680ebe7`): the memory note, Remember this, the memory view, and chat
+  search.
 - **2026-12-19, Code screen** (`8f854db`, `532bfe7`): a coding agent on jcode, with the approval gate, an Install button,
   sessions, diffs, steering, Think and a plan checklist.
 - **2026-12-19, Code screen fixes** (`b8dfaf0`):

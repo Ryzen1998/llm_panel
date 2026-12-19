@@ -3,7 +3,8 @@
 //! Clients drive it with `proto::Cmd` and observe it through `proto::Ev`.
 use crate::api::{self, Event, Sampling, Stream};
 use crate::app::{aider_pids, dsh_pids, estimate_chat_tokens, hermes_in_use, notify_desktop, opencode_pids};
-use crate::proto::{ChatMeta, Cmd, Ev, StateView};
+use crate::proto::{ChatMeta, Cmd, Ev, FoundChat, StateView};
+use crate::{memory, search};
 use crate::server::{self, CTX_CHOICES, Server, Status};
 use crate::store::{self, Attachment, Chat, Compact, Message, Settings};
 use serde_json::Value;
@@ -45,7 +46,8 @@ struct PendingSend {
 }
 
 /// Settings a client may change with `Cmd::SetSetting`.
-const SETTABLE: [&str; 15] = [
+const SETTABLE: [&str; 16] = [
+    "memory",
     "temperature",
     "top_p",
     "min_p",
@@ -91,6 +93,8 @@ pub struct Core {
     pub quit: bool,
     /// `shutdown` asked the model server to stop: `wait_model_gone` waits for it.
     stopping_model: bool,
+    /// Chat search, built on the first `Search`.
+    index: search::Index,
 }
 
 fn strip(m: &mut Message) {
@@ -133,6 +137,7 @@ impl Core {
             list_dirty: false,
             quit: false,
             stopping_model: false,
+            index: search::Index::default(),
         }
     }
 
@@ -325,6 +330,8 @@ impl Core {
             | Cmd::MoveToFolder { chat_id, .. }
             | Cmd::SetInstructions { chat_id, .. }
             | Cmd::GenTitle { chat_id }
+            | Cmd::Remember { chat_id, .. }
+            | Cmd::Forget { chat_id, .. }
             | Cmd::Export { chat_id, .. } => Some(chat_id),
             // `send` answers with `SendRejected` as well
             _ => None,
@@ -562,6 +569,57 @@ impl Core {
             }
             Cmd::GetLog => self.out.push((Some(client), Ev::Log { text: server::tail_log(400) })),
             Cmd::Shutdown { stop_model } => self.shutdown(stop_model),
+            Cmd::Remember { chat_id, idx, fact } => self.remember(client, &chat_id, idx, &fact),
+            Cmd::Forget { chat_id, idx, fact } => self.forget(client, &chat_id, idx, &fact),
+            Cmd::SetMemory { text } => match memory::write(&memory::normalize(&text)) {
+                Ok(()) => self.note(client, "Memory saved"),
+                Err(e) => self.err(client, e),
+            },
+            Cmd::Search { query } => {
+                let hits = search::find(&mut self.index, &self.chats, &query, 40)
+                    .into_iter()
+                    .map(|h| {
+                        let c = &self.chats[h.chat];
+                        FoundChat { id: c.id.clone(), title: c.title.clone(), idx: h.snip.msg, snippet: h.snip.text }
+                    })
+                    .collect();
+                self.out.push((Some(client), Ev::Found { query, hits }));
+            }
+        }
+    }
+
+    /// "Remember this": the fact goes into the memory note, and onto the message so it shows there.
+    fn remember(&mut self, client: u64, chat_id: &str, idx: usize, fact: &str) {
+        let Some(ci) = self.idx(chat_id) else { return };
+        match memory::add(fact) {
+            Ok(memory::Added::New(f)) => {
+                if let Some(m) = self.chats[ci].messages.get_mut(idx) {
+                    m.remembered.push(f);
+                    self.save_keep_time(ci);
+                    self.changed(ci);
+                }
+                self.note(client, if self.s.memory { "Remembered" } else { "Remembered. Memory is off, so chats won't see it until you turn it on" });
+            }
+            Ok(memory::Added::Already) => self.note(client, "That's already in memory"),
+            Err(e) => self.err(client, e),
+        }
+    }
+
+    /// Undo of "Remember this".
+    fn forget(&mut self, client: u64, chat_id: &str, idx: usize, fact: &str) {
+        let Some(ci) = self.idx(chat_id) else { return };
+        let r = memory::remove(fact);
+        if r.is_ok() {
+            if let Some(m) = self.chats[ci].messages.get_mut(idx) {
+                m.remembered.retain(|f| f != fact);
+                self.save_keep_time(ci);
+                self.changed(ci);
+            }
+        }
+        match r {
+            Ok(true) => self.note(client, "Removed from memory"),
+            Ok(false) => self.note(client, "That fact had already been changed or removed in memory"),
+            Err(e) => self.err(client, e),
         }
     }
 
@@ -788,7 +846,8 @@ impl Core {
         }
         let n = self.chats[ci].messages.len();
         let start = self.chats[ci].compact.as_ref().map(|c| c.upto).unwrap_or(0).min(n - 1);
-        let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..n - 1]);
+        let memory = memory::for_prompt(&self.s);
+        let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..n - 1], memory.as_deref());
         let stream = api::stream_reply(profile, msgs, sampling, self.ctx.clone());
         self.live = Some(Live { chat_id, stream, t0: Instant::now(), t_answer: None, usage: None, speed: None });
         self.changed(ci);
@@ -890,7 +949,8 @@ impl Core {
         let chat = &self.chats[ci];
         let upto = chat.messages.len() - if then_reply { 1 } else { 0 };
         let start = chat.compact.as_ref().map(|c| c.upto).unwrap_or(0).min(upto);
-        let msgs = api::api_messages(&self.s, chat, &chat.messages[start..upto]);
+        // (the summary is of the conversation: the memory note stays out of it)
+        let msgs = api::api_messages(&self.s, chat, &chat.messages[start..upto], None);
         let cancel = Arc::new(AtomicBool::new(false));
         let rx = api::compact(self.s.profile().clone(), msgs, cancel.clone(), self.ctx.clone());
         self.compacting = Some(Compacting { chat_id: chat_id.to_string(), upto, then_reply, client, rx, cancel });

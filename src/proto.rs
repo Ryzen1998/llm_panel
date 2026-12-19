@@ -39,6 +39,14 @@ pub enum Cmd {
     SetSetting { key: String, value: Value },
     GetLog,
     Shutdown { stop_model: bool },
+    /// Save `fact` to memory: the user's "Remember this" on message `idx` of the chat.
+    Remember { chat_id: String, idx: usize, fact: String },
+    /// Undo a `Remember`: take `fact` out of memory and off message `idx`.
+    Forget { chat_id: String, idx: usize, fact: String },
+    /// Replace the memory note with the user's edited text.
+    SetMemory { text: String },
+    /// Search every saved chat; answered with `Ev::Found` to the client that asked.
+    Search { query: String },
 }
 
 /// Daemon → client.
@@ -61,7 +69,18 @@ pub enum Ev {
     NoChat { id: String },
     /// Sent only to the client whose `Export` named an existing file without `overwrite`.
     ExportExists { chat_id: String, path: String },
+    /// The chats matching a `Search`, best first.
+    Found { query: String, hits: Vec<FoundChat> },
     Bye,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FoundChat {
+    pub id: String,
+    pub title: String,
+    /// The message the snippet comes from (`None`: only the title matched).
+    pub idx: Option<usize>,
+    pub snippet: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

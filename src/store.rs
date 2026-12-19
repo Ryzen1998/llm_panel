@@ -195,6 +195,11 @@ pub struct Settings {
     pub code_projects: Vec<String>,
     /// Think on the Code screen (the agent reasons before it acts).
     pub code_think: bool,
+    /// The Code screen's approval mode per project folder (`review` or `turbo`; Ask otherwise).
+    pub code_modes: std::collections::BTreeMap<String, String>,
+    /// Long-term memory: the note in `~/local-llm/memory.md` goes into every chat (see `memory`).
+    #[serde(default = "default_true")]
+    pub memory: bool,
     /// Set by [`Settings::load`] when `panel-state.json` exists but couldn't be read or parsed.
     /// Defaults are in use and the unreadable file was copied aside (path is in the message),
     /// so the next `save()` can't destroy it. Never serialized.
@@ -235,6 +240,8 @@ impl Default for Settings {
             recent: vec![],
             code_projects: vec![],
             code_think: true,
+            code_modes: Default::default(),
+            memory: true,
             load_error: None,
             extra: Default::default(),
         }
@@ -357,6 +364,9 @@ pub struct Message {
     pub siblings: Vec<Vec<Message>>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub sibling_idx: usize,
+    /// Facts saved to memory from this message with "Remember this" (shown under it, with Undo).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remembered: Vec<String>,
 }
 
 impl Message {
@@ -441,49 +451,11 @@ impl Chat {
     pub fn delete(&self) {
         let _ = std::fs::remove_file(self.path());
     }
-    /// Whether the title or a message contains `q`, compared case-folded like [`Chat::first_match`].
+    /// Whether the title or a message contains `q`, compared case-folded (the search's fallback for
+    /// text inside words: see `search::find`).
     pub fn matches(&self, q: &str) -> bool {
         let q = fold_lower(q);
         fold_lower(&self.title).contains(&q) || self.messages.iter().any(|m| fold_lower(&m.content).contains(&q))
-    }
-    /// Returns `(message_index, snippet)` for the first message matching `q` (lowercase).
-    pub fn first_match(&self, q: &str) -> Option<(usize, String)> {
-        let q = fold_lower(q);
-        if q.is_empty() {
-            return None;
-        }
-        let q = q.as_str();
-        for (i, m) in self.messages.iter().enumerate() {
-            // Lowercase per char, remembering which original char each lowered byte came from,
-            // because lowercasing can change the char count (e.g. 'İ' → "i̇").
-            let mut low = String::with_capacity(m.content.len());
-            let mut src: Vec<usize> = Vec::with_capacity(m.content.len());
-            let mut n_chars = 0;
-            for (ci, ch) in m.content.chars().enumerate() {
-                for lc in fold_char(ch) {
-                    low.push(lc);
-                    src.resize(low.len(), ci);
-                }
-                n_chars = ci + 1;
-            }
-            if let Some(byte_pos) = low.find(q) {
-                let char_pos = src[byte_pos];
-                let match_end = src[byte_pos + q.len() - 1] + 1;
-                let chars: Vec<char> = m.content.chars().collect();
-                let start = char_pos.saturating_sub(24);
-                let end = (match_end + 48).min(n_chars);
-                let mut snip: String = chars[start..end].iter().collect();
-                snip = snip.replace('\n', " ");
-                if start > 0 {
-                    snip = format!("…{snip}");
-                }
-                if end < n_chars {
-                    snip.push('…');
-                }
-                return Some((i, snip));
-            }
-        }
-        None
     }
     /// Non-destructively branch at message index `i`, replacing `messages[i..]` with `replacement`.
     pub fn branch_at(&mut self, i: usize, mut replacement: Message) {
@@ -664,23 +636,10 @@ mod tests {
     }
 
     #[test]
-    fn first_match_survives_lowercase_expansion() {
-        let c = chat_with(&("İstanbul ".repeat(30) + "son"));
-        let (i, snip) = c.first_match("son").unwrap();
-        assert_eq!(i, 0);
-        assert!(snip.ends_with("son"), "{snip}");
-        let c = chat_with("İİ\u{212A} k");
-        assert!(c.first_match("k").is_some());
-        assert!(c.first_match("i̇").is_some());
-        assert!(c.first_match("").is_none());
-    }
-
-    #[test]
-    fn greek_final_sigma_matches_and_finds_a_snippet() {
+    fn greek_final_sigma_matches() {
         let c = chat_with("Η ΟΔΟΣ ΕΙΝΑΙ ΜΑΚΡΙΑ");
         let q = "ΟΔΟΣ".to_lowercase(); // "οδος", final sigma
         assert!(c.matches(&q));
-        assert!(c.first_match(&q).is_some_and(|(_, s)| s.contains("ΟΔΟΣ")));
-        assert!(c.first_match("οδοσ").is_some());
+        assert!(c.matches("οδοσ"));
     }
 }
