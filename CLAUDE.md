@@ -1,6 +1,7 @@
 # LLM Panel: notes for Claude
 
-LLM Panel is a native Rust/egui desktop app (Linux x64) for a local, uncensored model on an NVIDIA RTX 50-series GPU.
+LLM Panel is a native Rust/egui desktop app (Linux x64; Windows 10/11 x64, see "Platform") for a local, uncensored model
+on an NVIDIA RTX 50-series GPU.
 It has:
 - chat;
 - model-server control;
@@ -53,7 +54,9 @@ project; ignore it here.
 | `jcode.rs` | jcode client: install (LLM Panel's build first), config, system prompt, memory overlay, approval gate, modes and MCP policy, reaper, Always-allow rules. |
 | `guard.rs` | What still asks in Review and Turbo mode (see "Approval modes"). A safety net, not a sandbox. |
 | `review.rs` | Review mode's snapshot store: the snapshot before a task, the changed files, Accept / Reject, recovery. |
-| `tests/jcode_gate.rs` | The gate's exit codes and the reaper, run as jcode runs them. |
+| `platform/` | All OS code: `mod.rs` picks `linux/*.rs` or `windows/*.rs` for each area (ipc, proc, fs, signals, user, sys, desktop, term). |
+| `tests/jcode_gate.rs` | The gate's exit codes and the reaper, run as jcode runs them (Linux and Windows). |
+| `tests/platform.rs`, `tests/platform_boundary.rs` | The platform layer on its own; no OS code outside `src/platform/`. |
 
 ## Memory (Chat)
 - **The note:** `~/local-llm/memory.md`, plain Markdown, one fact per line as `- fact` (on reading, the marker is
@@ -81,6 +84,10 @@ project; ignore it here.
     swaps `dist/` whole, by rename. A build that fails stays out and the installed jcode is kept.
   - The Install button installs that build too, and downloads the official release (pinned by size and SHA-256) only
     when there's none.
+  - **Windows:** `packaging/jcode/build-windows.sh` cross-builds the same patched source into
+    `~/local-llm/jcode/build-windows/out/`: `jcode.exe` and `jcode-harness-api-bridge.exe` (static CRT), `LICENSE`,
+    `BUILD-INFO`. jcode's `api-bridge` command is Unix-only, so on Windows the panel starts `jcode.exe serve`, then the
+    bridge. Their sums are compiled into `llm-panel.exe` (`LLM_PANEL_JCODE_SHA256`); Windows never downloads jcode.
   - The official release can't skip a project's MCP files. `project_switch_works` checks at each start
     (`mcp list --json` in a throwaway home, ~100 ms); with such a jcode, a session in a project whose files name MCP
     servers starts only once all of them are allowed.
@@ -153,7 +160,7 @@ project; ignore it here.
     "Open in system terminal" starts the desktop's terminal there. The height is `Settings::term_height`.
   - No approvals: it's the user's terminal. While it has focus, keys go to the shell, except Ctrl+1, Ctrl+2 and Ctrl+`.
   - It ends when the project changes or the panel quits: a hang-up, then SIGKILL after 2 s; the kernel hangs it up if the
-    panel dies. The PTY, spawning and kill code is in `terminal::os`, for the Windows port.
+    panel dies (on Windows: a job object). The PTY, spawning and kill code is in `platform::term`.
 - **Memory:** with Chat's memory switch on, the note (`memory::for_prompt`, 2,048 tokens at most) goes into jcode's
   system prompt through `$JCODE_HOME/prompt-overlay.md`, rewritten at each start. jcode's own memory is off
   (`[features] memory = false`, `memory_sidecar_enabled = false`). The "…" menu has the switch and "Edit memory…".
@@ -198,7 +205,17 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (133 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 11 in `tests/jcode_gate.rs`).
+  (133 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 12 in `tests/jcode_gate.rs`, 8 in
+  `tests/platform.rs` and 2 in `tests/platform_boundary.rs`).
+- Windows cross-build (cargo-xwin, MSVC; Microsoft's CRT and SDK are cached in `~/.cache/cargo-xwin`):
+  `XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 CARGO_BUILD_RUSTC_WRAPPER= CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/ignore:4099" cargo xwin build --release --target x86_64-pc-windows-msvc`
+  (and `cargo xwin check --all-targets`). Expect 0 warnings.
+- Windows tests under Wine: `cargo xwin test --no-run …`, then each test program in a Wine prefix of its own (never
+  `~/.wine`) as `wine cmd /c "set HOME=<scratch folder>&& <program>.exe"`: Wine doesn't pass the Unix `HOME` on, and
+  without it the tests use `\tmp\local-llm`. Under Wine: 126 unit tests, 10 gate, 11 platform, 2 boundary.
+  `platform::sys::under_wine()` leaves out what Wine does differently (paths keep the case they were typed in; a
+  socket's shutdown doesn't wake a blocked read; ACLs a Unix mode can't hold). The window can't open under Wine here (no
+  OpenGL context).
 - Never write the real `~/local-llm/panel-state.json`, `chats/`, `memory.md`, `mcp.json`, `mcp-projects.json` or
   `jcode/home` from tests. Run test instances beside the user's with `LLM_PANEL_SOCK` / `LLM_PANEL_DAEMON_SOCK`.
 - Test hooks (env vars):
@@ -238,17 +255,34 @@ project; ignore it here.
   `.bin`, `BUILD-INFO`, `LICENSE`, sums checked first) into `~/local-llm/llm-panel-cachyos.tar.gz` (Linux x64, glibc 2.44,
   ~70 MB). `LLM_PANEL_BIN` and `LLM_PANEL_BUNDLE_OUT` pick another binary or output: test bundles go to a scratch
   folder, never over the real one. The script before jcode was added is `build-bundle.sh.orig`.
+- Windows bundle: `packaging/windows/build-bundle.sh` cross-builds `llm-panel.exe` with the jcode sums, checks jcode
+  against its `BUILD-INFO` and the exe for Visual C++ runtime imports, and writes
+  `target/windows-bundle/llm-panel-windows-x64.zip` (~60 MB: `llm-panel.exe`, `README.txt`, `jcode\`).
+  `LLM_PANEL_BUNDLE_OUT` picks another output.
 
 ## Design
 A fixed Archcraft "Lilac & Rose" accent, `#e58fbd`, with Inter + JetBrains Mono, Phosphor icons and Noto Emoji (all in
 `assets/`). It doesn't read KDE colours. The user cares a lot about looks: new UI must match.
 
 ## Platform
-Linux x64 only for now: Unix sockets, signals, process groups, `PR_SET_PDEATHSIG`, `/proc` and bash, with no `cfg`
-gates. Basalt and jcode ship Windows builds; a Windows port needs a platform layer. The terminal's OS-specific code is
-already in one place (`terminal::os`).
+Linux x64, and Windows 10/11 x64 on the branch `claude/windows-port` (not merged; compiled and run under Wine only, not
+yet on a Windows PC).
+- All OS code is in `src/platform/`. Linux: Unix sockets, signals, process groups, `PR_SET_PDEATHSIG`, `/proc`. Windows:
+  named pipes with a user-only DACL (named like jcode's, from the path), "kill on close" job objects, Toolhelp
+  snapshots, ACLs, `LockFileEx`, ConPTY through alacritty. Product code decides with `platform::WINDOWS`;
+  `tests/platform_boundary.rs` fails on `libc::`, `windows_sys`, `cfg(unix)`, `Command::new(` and the like outside it.
+- On Windows: data in `%USERPROFILE%\local-llm` (`HOME` is set from the profile when missing); the exe is a windowed
+  program, and CLI subcommands print to the console they were started from (`start /wait llm-panel status`).
+- The gate fails closed on Windows too: a crash exits 2 (`exit_on_signals`) and the panel kills with exit code 2. A
+  kill from elsewhere (Task Manager: code 1) still reads as "allow" to jcode.
+- jcode's command tool runs `cmd.exe /D /S /C` on Windows, so `guard.rs` reads cmd.exe and PowerShell lines there.
+- Hermes and DeepSeek Harness are hidden on Windows; OpenCode is found, not installed; `install-service` is an HKCU Run
+  entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-20, Windows port** (branch `claude/windows-port`, not merged): the platform layer (`73077f7`), its Windows
+  body (`f7cd371`), LLM Panel's jcode for Windows (`b9c8fc2`), Windows-ready product code (`9c6fc4a`), the Windows
+  bundle (`a6f668e`), the tests under Wine (`b723423`). Linux behaves as before.
 - **2026-12-19, Code screen terminal, MCP and memory** (branch `claude/code-terminal-mcp`, not merged):
   - a terminal panel (`terminal.rs`), with the Review rule for files changed from it during a task;
   - MCP servers: the MCP page, the user's list, projects' own servers asked on first open, the gate's MCP policy;
