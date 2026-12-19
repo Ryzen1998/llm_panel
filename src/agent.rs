@@ -8,13 +8,14 @@
 //! read a server frame straight into an `Ev` ([`server_frame`]). Fields jcode sends that the screen
 //! doesn't use are ignored; event kinds it doesn't know become [`Ev::Unknown`].
 //!
-//! An engine is a [`Backend`] running on its own thread. Today there is [`Mock`], a scripted run for
-//! development and screenshots. The jcode client plugs in at [`backend`].
+//! An engine is a [`Backend`] running on its own thread: [`crate::jcode::Client`] runs jcode, and
+//! [`Mock`] is a scripted run for development and screenshots. [`backend`] picks one.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -94,6 +95,24 @@ pub struct HistoryTool {
     pub input: Value,
 }
 
+/// The agent's plan (the part of jcode's `TodoSnapshot` the screen shows).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct TodoSnapshot {
+    #[serde(default)]
+    pub todos: Vec<TodoItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct TodoItem {
+    #[serde(default)]
+    pub content: String,
+    /// `pending`, `in_progress`, `completed` or `cancelled`.
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub id: String,
+}
+
 /// Commands from the screen to the engine: jcode's `ApiRequest`, the part the screen uses.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "req", rename_all = "snake_case")]
@@ -127,10 +146,17 @@ pub enum Cmd {
     PermissionResponse { session_id: String, request_id: String, decision: PermissionDecision },
     /// Summarize the transcript to free context. Reply: [`Ev::Compacted`].
     Compact { session_id: String },
-    /// Cut the transcript back to its first `message_index` messages (1-based).
+    /// Cut the transcript back to its first `message_index` messages, counting only `user` and
+    /// `assistant` rows of the history.
     Rewind { session_id: String, message_index: usize },
     /// Restore what the last `Rewind` removed.
     RewindUndo { session_id: String },
+    /// Think on (`high`) or off (`none`). Mid-session it costs one KV-cache miss.
+    SetReasoningEffort { session_id: String, effort: String },
+    /// Keep the session within this many tokens. Reply: `context_cap_changed`.
+    SetContextCap { session_id: String, max_context_tokens: Option<usize> },
+    /// Reply: [`Ev::TodoState`].
+    GetTodoState { session_id: String },
 }
 
 /// Events from the engine to the screen: jcode's `ApiEvent`, the part the screen uses, plus
@@ -179,6 +205,22 @@ pub enum Ev {
         provider: Option<String>,
         #[serde(default)]
         model: Option<String>,
+        /// e.g. `high`, or `none` with Think off.
+        #[serde(default)]
+        reasoning_effort: Option<String>,
+    },
+    /// The agent's plan, in reply to `get_todo_state` (sent after each `todo` call).
+    TodoState {
+        session_id: String,
+        #[serde(default)]
+        state: TodoSnapshot,
+    },
+    /// The session's context cap changed.
+    ContextCapChanged {
+        session_id: String,
+        #[serde(default)]
+        max_context_tokens: Option<usize>,
+        effective_budget: usize,
     },
 
     // ---- streaming
@@ -242,6 +284,9 @@ pub enum Ev {
         /// Without it the screen picks the newest unfinished call to `tool_name`.
         #[serde(default)]
         call_id: Option<String>,
+        /// The call's complete input, as it will run (ours: what jcode's gate hook was given).
+        #[serde(default)]
+        input: Option<Value>,
     },
     /// Usage of the latest model call (not a running total).
     TokenUsage {
@@ -253,6 +298,9 @@ pub enum Ev {
         /// Full prompt size, when the engine knows it.
         #[serde(default)]
         prompt_tokens: Option<u64>,
+        /// The part of the prompt read from the server's cache.
+        #[serde(default)]
+        cache_read_input: Option<u64>,
         /// The context budget for this session, when the engine knows it.
         #[serde(default)]
         effective_budget: Option<usize>,
@@ -299,6 +347,8 @@ impl Ev {
             | Compacted { session_id, .. }
             | SessionRenamed { session_id, .. }
             | ModelInfo { session_id, .. }
+            | TodoState { session_id, .. }
+            | ContextCapChanged { session_id, .. }
             | TextDelta { session_id, .. }
             | TextDone { session_id, .. }
             | TextReplace { session_id, .. }
@@ -327,7 +377,6 @@ impl Ev {
 // ======================================================================= wire helpers (jcode)
 
 /// The first frame on a connection: version negotiation.
-#[allow(dead_code)] // for the jcode client
 pub fn hello_frame() -> String {
     json!({
         "v": API_VERSION, "id": 0, "req": "hello",
@@ -339,7 +388,6 @@ pub fn hello_frame() -> String {
 }
 
 /// One client frame, `{"v":1,"id":<id>,"req":…}`, without the trailing newline.
-#[allow(dead_code)] // for the jcode client
 pub fn client_frame(id: u64, cmd: &Cmd) -> String {
     let mut v = serde_json::to_value(cmd).unwrap_or(Value::Null);
     if let Value::Object(m) = &mut v {
@@ -350,7 +398,6 @@ pub fn client_frame(id: u64, cmd: &Cmd) -> String {
 }
 
 /// One server frame: the request it replies to (if any) and its event.
-#[allow(dead_code)] // for the jcode client
 pub fn server_frame(line: &str) -> Result<(Option<u64>, Ev), String> {
     let v: Value = serde_json::from_str(line).map_err(|e| format!("bad frame: {e}"))?;
     let reply_to = v.get("reply_to").and_then(Value::as_u64);
@@ -360,12 +407,14 @@ pub fn server_frame(line: &str) -> Result<(Option<u64>, Ev), String> {
 
 // ======================================================================= engine plumbing
 
-/// The screen's handle on a running engine. Dropping it tells the backend to stop.
+/// The screen's handle on a running engine. Dropping it tells the backend to stop, and waits (a
+/// few seconds at most) until it has: jcode's processes must not outlive the app.
 pub struct Engine {
-    tx: Sender<Cmd>,
+    tx: Option<Sender<Cmd>>,
     rx: Receiver<Ev>,
     pub name: &'static str,
     gone: bool,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Engine {
@@ -376,11 +425,14 @@ impl Engine {
         let name = backend.name();
         let link = Link { cmds, out: Emitter { tx: out, repaint } };
         let spawned = std::thread::Builder::new().name(format!("engine-{name}")).spawn(move || backend.run(link));
-        Engine { tx, rx, name, gone: spawned.is_err() }
+        let gone = spawned.is_err();
+        Engine { tx: Some(tx), rx, name, gone, thread: spawned.ok() }
     }
 
     pub fn send(&self, cmd: Cmd) {
-        let _ = self.tx.send(cmd);
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(cmd);
+        }
     }
 
     /// Everything the engine sent since the last call. If the backend thread is gone, ends with
@@ -394,7 +446,7 @@ impl Engine {
                 Err(TryRecvError::Disconnected) => {
                     if !self.gone {
                         self.gone = true;
-                        out.push(Ev::EngineDown { reason: DownReason::Exited, message: "The coding engine stopped.".into() });
+                        out.push(Ev::EngineDown { reason: DownReason::Exited, message: "The coding agent stopped.".into() });
                     }
                     break;
                 }
@@ -402,6 +454,30 @@ impl Engine {
         }
         out
     }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // closing the command channel is the backend's signal to stop
+        self.tx = None;
+        if let Some(t) = self.thread.take() {
+            let t0 = Instant::now();
+            while !t.is_finished() && t0.elapsed() < Duration::from_secs(12) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if t.is_finished() {
+                let _ = t.join();
+            }
+        }
+    }
+}
+
+/// What a backend needs to know about the model server.
+#[derive(Clone)]
+pub struct EngineOpts {
+    /// The server's context size (tokens), kept current by the screen.
+    pub n_ctx: Arc<AtomicU64>,
+    pub port: u16,
 }
 
 /// An engine implementation. [`Backend::run`] is called once, on a thread of its own, and should
@@ -455,7 +531,6 @@ impl Link {
         self.out.emit(ev)
     }
     /// A sender for other threads (e.g. a socket reader).
-    #[allow(dead_code)] // for the jcode client
     pub fn emitter(&self) -> Emitter {
         self.out.clone()
     }
@@ -478,31 +553,19 @@ impl Emitter {
 
 // ======================================================================= choosing an engine
 
-/// jcode as LLM Panel installs it: a launcher that keeps jcode's state in `~/local-llm/jcode`.
-pub fn jcode_launcher() -> Option<PathBuf> {
-    let own = crate::store::root().join("jcode").join("jcode.sh");
-    if own.is_file() {
-        return Some(own);
-    }
-    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join("jcode")).find(|p| p.is_file()))
-}
-
-/// The engine the Code screen runs. `LLM_PANEL_CODE_MOCK` picks the scripted engine.
-pub fn backend(demo_dir: Option<PathBuf>) -> Box<dyn Backend> {
+/// The engine the Code screen runs: jcode, or the scripted engine when `LLM_PANEL_CODE_MOCK` is set.
+pub fn backend(demo_dir: Option<PathBuf>, opts: EngineOpts) -> Box<dyn Backend> {
     if std::env::var("LLM_PANEL_CODE_MOCK").is_ok_and(|v| !v.is_empty()) {
         return Box::new(Mock::new(demo_dir));
     }
-    match jcode_launcher() {
-        None => Box::new(Down {
+    let paths = crate::jcode::Paths::new();
+    if !paths.installed() {
+        return Box::new(Down {
             reason: DownReason::NotInstalled,
-            message: format!("LLM Panel runs coding tasks with jcode. It wasn't found in {}.", crate::code::tilde(&crate::store::root().join("jcode").to_string_lossy())),
-        }),
-        // The jcode client goes here: `Box::new(jcode::Client::new(launcher))`.
-        Some(_launcher) => Box::new(Down {
-            reason: DownReason::Unreachable,
-            message: "jcode is installed, but this build of LLM Panel can't drive it yet.".into(),
-        }),
+            message: "The Code screen runs coding tasks with jcode, an open-source coding agent. It isn't installed yet.".into(),
+        });
     }
+    Box::new(crate::jcode::Client::new(paths, opts.n_ctx, opts.port))
 }
 
 /// A backend that can't run: reports why, then waits for the screen to let go.
@@ -750,6 +813,9 @@ struct MockSession {
     turns: u32,
     /// Size of the conversation as the model sees it.
     prompt: u64,
+    /// `high`, or `none` with Think off.
+    effort: String,
+    todos: Vec<TodoItem>,
 }
 
 /// How a step of the script ended early.
@@ -829,6 +895,8 @@ impl Mock {
                 always: HashSet::new(),
                 turns: 1,
                 prompt: 4_200,
+                effort: "high".into(),
+                todos: vec![],
             });
         }
     }
@@ -860,20 +928,31 @@ impl Mock {
                     status: "idle".into(),
                     updated_at_ms: Some(chrono::Utc::now().timestamp_millis()),
                 };
-                self.sessions.push(MockSession { info: info.clone(), history: vec![], undo: None, always: HashSet::new(), turns: 0, prompt: 2_900 });
+                self.sessions.push(MockSession { info: info.clone(), history: vec![], undo: None, always: HashSet::new(), turns: 0, prompt: 2_900, effort: "high".into(), todos: vec![] });
                 link.emit(Ev::Attached { session: info })
-                    && link.emit(Ev::ModelInfo { session_id: id, provider: Some("basalt".into()), model: Some("qwen4-unbound".into()) })
+                    && link.emit(Ev::ModelInfo { session_id: id, provider: Some("local".into()), model: Some("qwen4-unbound".into()), reasoning_effort: Some("high".into()) })
             }
             Cmd::AttachSession { session_id } => match self.find(&session_id) {
                 Some(i) => {
                     let s = &self.sessions[i];
                     link.emit(Ev::Attached { session: s.info.clone() })
-                        && link.emit(Ev::ModelInfo { session_id: session_id.clone(), provider: Some("basalt".into()), model: Some("qwen4-unbound".into()) })
-                        && link.emit(Ev::TokenUsage { session_id, input: s.prompt, output: 0, prompt_tokens: Some(s.prompt), effective_budget: None })
+                        && link.emit(Ev::ModelInfo { session_id: session_id.clone(), provider: Some("local".into()), model: Some("qwen4-unbound".into()), reasoning_effort: Some(s.effort.clone()) })
+                        && link.emit(usage_ev(session_id, s.prompt, 0))
                 }
                 None => Self::unknown(link, &session_id),
             },
-            Cmd::DetachSession { .. } | Cmd::Cancel { .. } => link.emit(Ev::Ok),
+            Cmd::DetachSession { .. } | Cmd::Cancel { .. } | Cmd::SetContextCap { .. } => link.emit(Ev::Ok),
+            Cmd::SetReasoningEffort { session_id, effort } => match self.find(&session_id) {
+                Some(i) => {
+                    self.sessions[i].effort = effort.clone();
+                    link.emit(Ev::Ok) && link.emit(Ev::ModelInfo { session_id, provider: Some("local".into()), model: Some("qwen4-unbound".into()), reasoning_effort: Some(effort) })
+                }
+                None => Self::unknown(link, &session_id),
+            },
+            Cmd::GetTodoState { session_id } => match self.find(&session_id) {
+                Some(i) => link.emit(Ev::TodoState { session_id, state: TodoSnapshot { todos: self.sessions[i].todos.clone() } }),
+                None => Self::unknown(link, &session_id),
+            },
             Cmd::GetHistory { session_id } => match self.find(&session_id) {
                 Some(i) => link.emit(Ev::History { session_id, messages: self.sessions[i].history.clone() }),
                 None => Self::unknown(link, &session_id),
@@ -884,8 +963,8 @@ impl Mock {
             Cmd::Compact { session_id } => {
                 let Some(i) = self.find(&session_id) else { return Self::unknown(link, &session_id) };
                 let n = self.sessions[i].history.len();
-                if n < 4 {
-                    return link.emit(Ev::Compacted { session_id, message: "Nothing to compact yet".into() });
+                if n <= 10 {
+                    return link.emit(Ev::Error { code: "invalid_request".into(), message: format!("Not enough messages to compact ({n}; needs more than 10).") });
                 }
                 if !link.emit(Ev::SessionStatus { session_id: session_id.clone(), status: "compacting".into() }) {
                     return false;
@@ -895,18 +974,24 @@ impl Mock {
                 s.prompt = 3_100;
                 let p = s.prompt;
                 link.emit(Ev::Compacted { session_id: session_id.clone(), message: format!("Summarized {n} earlier messages") })
-                    && link.emit(Ev::TokenUsage { session_id: session_id.clone(), input: p, output: 0, prompt_tokens: Some(p), effective_budget: None })
+                    && link.emit(usage_ev(session_id.clone(), p, 0))
                     && link.emit(Ev::SessionStatus { session_id, status: "idle".into() })
             }
             Cmd::Rewind { session_id, message_index } => {
                 let Some(i) = self.find(&session_id) else { return Self::unknown(link, &session_id) };
                 let s = &mut self.sessions[i];
-                let keep = message_index.min(s.history.len());
+                // keep the first `message_index` user/assistant rows (and the tool rows among them)
+                let mut seen = 0;
+                let cut = s.history.iter().position(|m| {
+                    let counted = m.role == "user" || m.role == "assistant";
+                    seen += counted as usize;
+                    counted && seen > message_index
+                });
                 s.undo = Some(s.history.clone());
-                s.history.truncate(keep);
+                s.history.truncate(cut.unwrap_or(s.history.len()));
                 s.prompt = 2_900 + s.history.iter().map(|m| m.content.len() as u64 / 3).sum::<u64>();
                 let p = s.prompt;
-                link.emit(Ev::Ok) && link.emit(Ev::TokenUsage { session_id, input: p, output: 0, prompt_tokens: Some(p), effective_budget: None })
+                link.emit(Ev::Ok) && link.emit(usage_ev(session_id, p, 0))
             }
             Cmd::RewindUndo { session_id } => {
                 let Some(i) = self.find(&session_id) else { return Self::unknown(link, &session_id) };
@@ -916,7 +1001,7 @@ impl Mock {
                     s.prompt = 2_900 + s.history.iter().map(|m| m.content.len() as u64 / 3).sum::<u64>();
                 }
                 let p = s.prompt;
-                link.emit(Ev::Ok) && link.emit(Ev::TokenUsage { session_id, input: p, output: 0, prompt_tokens: Some(p), effective_budget: None })
+                link.emit(Ev::Ok) && link.emit(usage_ev(session_id, p, 0))
             }
             Cmd::SendMessage { .. } | Cmd::SoftInterrupt { .. } => unreachable!("handled by run"),
         }
@@ -970,10 +1055,22 @@ impl Mock {
         let s = &mut self.sessions[self.cur];
         s.prompt += grow;
         let p = s.prompt;
-        self.emit(link, Ev::TokenUsage { session_id: self.sid(), input: p, output, prompt_tokens: Some(p), effective_budget: None })
+        self.emit(link, usage_ev(self.sid(), p, output))
+    }
+
+    /// A `todo` call and the plan it leaves, as the jcode client reports it.
+    fn plan(&mut self, link: &Link, items: &[(&str, &str)]) -> Flow {
+        let todos: Vec<TodoItem> = items.iter().enumerate().map(|(i, (c, st))| TodoItem { content: (*c).into(), status: (*st).into(), id: (i + 1).to_string() }).collect();
+        let input = json!({ "todos": todos.iter().map(|t| json!({ "id": t.id, "content": t.content, "status": t.status, "priority": "medium" })).collect::<Vec<_>>() });
+        self.tool(link, "todo", input, false, &[(40, format!("Plan updated ({} items)\n", todos.len()))], None)?;
+        self.sessions[self.cur].todos = todos.clone();
+        self.emit(link, Ev::TodoState { session_id: self.sid(), state: TodoSnapshot { todos } })
     }
 
     fn think(&mut self, link: &Link, text: &str) -> Flow {
+        if self.sessions[self.cur].effort == "none" {
+            return Ok(());
+        }
         let t0 = Instant::now();
         self.emit(link, Ev::ConnectionPhase { session_id: self.sid(), phase: "waiting for response".into() })?;
         self.wait(link, 350)?;
@@ -1013,9 +1110,7 @@ impl Mock {
                 self.wait(link, 45)?;
             }
         }
-        // the complete call, as jcode sends it before running the tool
-        self.emit(link, Ev::ToolCall { session_id: sid.clone(), call_id: call_id.clone(), name: name.into(), input: input.clone() })?;
-        self.wait(link, 60)?;
+        self.wait(link, 40)?;
         if gated && !self.sessions[self.cur].always.contains(name) {
             let request_id = self.id("perm");
             let description = describe(name, &input, &self.dir());
@@ -1025,6 +1120,7 @@ impl Mock {
                 tool_name: name.into(),
                 description,
                 call_id: Some(call_id.clone()),
+                input: Some(input.clone()),
             })?;
             self.status(link, "waiting_for_permission")?;
             let decision = loop {
@@ -1133,6 +1229,7 @@ impl Mock {
         self.think(link, "The user wants an all-or-nothing `try_take_n` on the token bucket, and passing tests. First I should see how `Bucket` refills and what the tests already cover.")?;
         self.usage(link, 3_400, 96)?;
         self.say(link, "I'll look at the bucket and its tests first.")?;
+        self.plan(link, &[("Read the bucket and its tests", "in_progress"), ("Add try_take_n", "pending"), ("Test it", "pending"), ("Run the tests and fix failures", "pending")])?;
         self.read(link, "src/bucket.rs", BUCKET_RS)?;
         self.read(link, "tests/bucket.rs", TESTS_RS)?;
         let grep = "src/bucket.rs:25:    pub fn try_take(&mut self) -> bool {\ntests/bucket.rs:13:    assert!(b.try_take());\ntests/bucket.rs:14:    assert!(b.try_take());\ntests/bucket.rs:15:    assert!(!b.try_take());\ntests/bucket.rs:21:    assert!(b.try_take());\ntests/bucket.rs:23:    assert!(b.try_take());\n";
@@ -1164,6 +1261,7 @@ impl Mock {
             return Ok(());
         }
         self.test_run(link, TEST_RUN_PASS, None)?;
+        self.plan(link, &[("Read the bucket and its tests", "completed"), ("Add try_take_n", "completed"), ("Test it", "completed"), ("Run the tests and fix failures", "completed")])?;
         self.usage(link, 1_610, 420)?;
         self.say(
             link,
@@ -1253,6 +1351,10 @@ impl Backend for Mock {
     }
 }
 
+fn usage_ev(session_id: String, prompt: u64, output: u64) -> Ev {
+    Ev::TokenUsage { session_id, input: prompt, output, prompt_tokens: Some(prompt), cache_read_input: None, effective_budget: None }
+}
+
 fn ok(alive: bool) -> Flow {
     if alive { Ok(()) } else { Err(Stop::Gone) }
 }
@@ -1274,7 +1376,7 @@ fn pieces(text: &str) -> Vec<String> {
 }
 
 /// A session title from its first message.
-fn title_of(msg: &str) -> String {
+pub fn title_of(msg: &str) -> String {
     let line = msg.lines().next().unwrap_or("").trim();
     if line.chars().count() > 48 {
         format!("{}…", line.chars().take(47).collect::<String>().trim_end())
@@ -1329,7 +1431,7 @@ mod tests {
         assert_eq!(r, None);
         assert_eq!(ev, Ev::ToolDone { session_id: "s".into(), call_id: "c".into(), name: "bash".into(), output: "ok".into(), error: None });
         let (_, ev) = server_frame(r#"{"v":1,"ev":"token_usage","session_id":"s","input_tokens":10,"output_tokens":2,"prompt_tokens":12}"#).unwrap();
-        assert_eq!(ev, Ev::TokenUsage { session_id: "s".into(), input: 10, output: 2, prompt_tokens: Some(12), effective_budget: None });
+        assert_eq!(ev, Ev::TokenUsage { session_id: "s".into(), input: 10, output: 2, prompt_tokens: Some(12), cache_read_input: None, effective_budget: None });
         let (r, ev) = server_frame(r#"{"v":1,"reply_to":3,"ev":"attached","session":{"session_id":"s","status":"idle","working_dir":"/p","saved":true}}"#).unwrap();
         assert_eq!(r, Some(3));
         assert!(matches!(ev, Ev::Attached { session } if session.working_dir.as_deref() == Some("/p")));
@@ -1395,6 +1497,62 @@ mod tests {
         next(&mut engine, &|e| matches!(e, Ev::TurnDone { success: Some(false), .. }));
         engine.send(Cmd::GetHistory { session_id: sid });
         let Ev::History { messages, .. } = next(&mut engine, &|e| matches!(e, Ev::History { .. })) else { unreachable!() };
+        assert_eq!(messages.first().map(|m| m.role.as_str()), Some("user"));
+    }
+
+    /// The mock follows jcode's rules where the screen depends on them.
+    #[test]
+    fn mock_follows_jcodes_rules() {
+        let mut engine = Engine::start(Box::new(Mock { speed: 50.0, ..Mock::new(None) }), egui::Context::default());
+        let mut queue = std::collections::VecDeque::new();
+        let mut next = |e: &mut Engine, want: &dyn Fn(&Ev) -> bool| -> Ev {
+            let t = Instant::now();
+            loop {
+                while let Some(ev) = queue.pop_front() {
+                    if want(&ev) {
+                        return ev;
+                    }
+                }
+                queue.extend(e.poll());
+                assert!(t.elapsed() < Duration::from_secs(10), "timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        next(&mut engine, &|e| matches!(e, Ev::HelloOk { .. }));
+        engine.send(Cmd::CreateSession { working_dir: Some("/nonexistent".into()) });
+        let Ev::Attached { session } = next(&mut engine, &|e| matches!(e, Ev::Attached { .. })) else { unreachable!() };
+        let sid = session.session_id;
+        // too short to compact
+        engine.send(Cmd::Compact { session_id: sid.clone() });
+        let Ev::Error { message, .. } = next(&mut engine, &|e| matches!(e, Ev::Error { .. } | Ev::Compacted { .. })) else { panic!("compacted an empty session") };
+        assert!(message.contains("more than 10"));
+        // Think off: no reasoning in the turn
+        engine.send(Cmd::SetReasoningEffort { session_id: sid.clone(), effort: "none".into() });
+        let Ev::ModelInfo { reasoning_effort, .. } = next(&mut engine, &|e| matches!(e, Ev::ModelInfo { .. })) else { unreachable!() };
+        assert_eq!(reasoning_effort.as_deref(), Some("none"));
+        engine.send(Cmd::SendMessage { session_id: sid.clone(), content: "hi".into() });
+        let mut reasoned = false;
+        loop {
+            let ev = next(&mut engine, &|_| true);
+            reasoned |= matches!(ev, Ev::ReasoningDelta { .. });
+            if let Ev::PermissionRequest { request_id, input, .. } = &ev {
+                assert!(input.as_ref().is_some_and(|v| v["file_path"].is_string() || v["command"].is_string()), "the request carries the call's input");
+                engine.send(Cmd::PermissionResponse { session_id: sid.clone(), request_id: request_id.clone(), decision: PermissionDecision::AllowAlways });
+            }
+            if matches!(ev, Ev::TurnDone { .. }) {
+                break;
+            }
+        }
+        assert!(!reasoned);
+        engine.send(Cmd::GetTodoState { session_id: sid.clone() });
+        let Ev::TodoState { state, .. } = next(&mut engine, &|e| matches!(e, Ev::TodoState { .. })) else { unreachable!() };
+        assert!(!state.todos.is_empty() && state.todos.iter().all(|t| t.status == "completed"));
+        // rewind keeps the first N user/assistant rows
+        engine.send(Cmd::Rewind { session_id: sid.clone(), message_index: 2 });
+        engine.send(Cmd::GetHistory { session_id: sid });
+        let Ev::History { messages, .. } = next(&mut engine, &|e| matches!(e, Ev::History { .. })) else { unreachable!() };
+        let counted = messages.iter().filter(|m| m.role == "user" || m.role == "assistant").count();
+        assert_eq!(counted, 2);
         assert_eq!(messages.first().map(|m| m.role.as_str()), Some("user"));
     }
 }

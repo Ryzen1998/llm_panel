@@ -466,7 +466,7 @@ fn self_install_panel(tx: &Sender<SetupEvent>, ctx: &egui::Context) {
     let _ = Command::new("update-desktop-database").arg(&apps_dir).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
-const CANCELLED: &str = "Setup cancelled (downloads are saved and can be resumed anytime).";
+pub(crate) const CANCELLED: &str = "Setup cancelled (downloads are saved and can be resumed anytime).";
 
 /// Written in `basalt/` while setup extracts and syncs a fresh engine; removed when that finishes.
 const BASALT_INSTALLING: &str = ".llm-panel-installing";
@@ -506,7 +506,7 @@ fn ensure_model_stopped() -> Result<(), String> {
 }
 
 /// Last `max` chars of `s`, trimmed.
-fn tail(s: &str, max: usize) -> String {
+pub(crate) fn tail(s: &str, max: usize) -> String {
     let s = s.trim();
     let n = s.chars().count();
     if n <= max { s.to_string() } else { format!("…{}", s.chars().skip(n - max).collect::<String>()) }
@@ -517,7 +517,7 @@ fn tail(s: &str, max: usize) -> String {
 /// whole process group is killed. The child also gets SIGTERM if this process dies, so a closed
 /// window or a Ctrl-C'd `llm-panel setup` doesn't leave a download running.
 /// The error names `what` and includes the tail of the child's stderr (or stdout).
-fn run_cmd(cmd: &mut Command, what: &str, cancel: &AtomicBool, mut tick: impl FnMut()) -> Result<(), String> {
+pub(crate) fn run_cmd(cmd: &mut Command, what: &str, cancel: &AtomicBool, mut tick: impl FnMut()) -> Result<(), String> {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
@@ -629,7 +629,7 @@ fn sha256_file(p: &std::path::Path) -> Result<String, String> {
     Err(why)
 }
 
-fn verify_sha256(p: &std::path::Path, expected: &str, what: &str) -> Result<(), String> {
+pub(crate) fn verify_sha256(p: &std::path::Path, expected: &str, what: &str) -> Result<(), String> {
     let got = sha256_file(p).map_err(|e| {
         let _ = std::fs::remove_file(p);
         format!("{what} couldn't be checksummed ({e}); the download was deleted.")

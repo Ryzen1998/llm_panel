@@ -4,6 +4,7 @@ mod app;
 mod code;
 mod core;
 mod daemon;
+mod jcode;
 mod md;
 mod proto;
 mod server;
@@ -58,6 +59,13 @@ fn cli(args: &[String]) -> Option<Result<(), String>> {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // jcode's approval hook (hidden): checked first, so nothing else runs before it decides
+    if args.first().map(String::as_str) == Some(jcode::GATE_ARG) {
+        jcode::gate_main();
+    }
+    if args.first().map(String::as_str) == Some(jcode::REAPER_ARG) {
+        jcode::reaper_main(args.get(1).map(String::as_str).unwrap_or(""));
+    }
     if let Some(res) = cli(&args) {
         if let Err(e) = res {
             eprintln!("llm-panel: {e}");

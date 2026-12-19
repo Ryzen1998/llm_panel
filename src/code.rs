@@ -1,7 +1,7 @@
 //! The Code screen: pick a project folder, give the coding agent a task, watch each step, and
 //! approve edits and commands. This file only keeps state and draws; the agent loop runs in an
 //! engine (`agent.rs`) that takes [`Cmd`]s and reports back with [`Ev`]s, drained once per frame.
-use crate::agent::{self, Cmd, DownReason, Engine, Ev, HistoryMessage, PermissionDecision, SessionInfo, StopReason};
+use crate::agent::{self, Cmd, DownReason, Engine, Ev, HistoryMessage, PermissionDecision, SessionInfo, StopReason, TodoItem};
 use crate::md::Md;
 use crate::server::Status;
 use crate::store::fmt_k;
@@ -11,8 +11,10 @@ use egui::{
     Sense, Stroke, StrokeKind, Ui, vec2,
 };
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -43,6 +45,10 @@ pub mod ic {
     pub const STEER: &str = "\u{E046}"; // arrow-elbow-down-right
     pub const PLUG: &str = "\u{E946}"; // plug
     pub const BUG: &str = "\u{E5F4}"; // bug
+    pub const THINK: &str = "\u{E2DC}"; // lightbulb
+    pub const TODO_OPEN: &str = "\u{E18A}"; // circle
+    pub const TODO_DROPPED: &str = "\u{E602}"; // circle-dashed
+    pub const DOWNLOAD: &str = "\u{E20C}"; // download-simple
 }
 
 /// What the screen needs from the rest of the app, each frame.
@@ -55,6 +61,12 @@ pub struct Env {
     /// (reading size, interface size, small size)
     pub sizes: (f32, f32, f32),
     pub sidebar_open: bool,
+    /// The local model server's port (the agent talks to it directly).
+    pub port: u16,
+    /// The active model profile is a remote server; the agent only runs on the local model.
+    pub remote: bool,
+    /// Think on: the agent reasons before it acts.
+    pub think: bool,
 }
 
 /// Requests from the screen to the app.
@@ -65,6 +77,8 @@ pub enum Out {
     /// The recent-projects list changed: save it.
     Projects(Vec<String>),
     ShowSidebar,
+    /// The Think toggle changed: save it.
+    Think(bool),
 }
 
 // ======================================================================= transcript model
@@ -129,6 +143,8 @@ struct Step {
     request: Option<String>,
     description: String,
     decision: Option<PermissionDecision>,
+    /// For a plan update: the plan it left.
+    todos: Option<Vec<TodoItem>>,
 }
 
 impl Step {
@@ -150,6 +166,7 @@ impl Step {
             request: None,
             description: String::new(),
             decision: None,
+            todos: None,
         }
     }
 
@@ -221,22 +238,40 @@ enum Item {
     End { secs: f64, ok: bool, steps: usize },
 }
 
-/// What the next `history` reply is for.
+/// What a `history` reply is for (one per `get_history` sent, in order).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hist {
-    Ignore,
     /// Rebuild the transcript from it.
     Rebuild,
     /// Find the last user turn, rewind before it, then rebuild.
     Rewind,
+    /// Only count the messages (Compact needs more than 10).
+    Count,
 }
+
+/// The download of the coding agent, running on its own thread.
+struct Install {
+    rx: Receiver<InstallMsg>,
+    cancel: Arc<AtomicBool>,
+    frac: f32,
+    line: String,
+}
+
+enum InstallMsg {
+    Progress(f32, String),
+    Done(Result<(), String>),
+}
+
+/// jcode refuses to compact a session of this many messages or fewer.
+const COMPACT_MIN: usize = 10;
 
 /// Clicks collected while drawing, applied after.
 enum A {
     Toggle(usize),
     ShowAll(usize),
     ToggleThought(usize),
-    Answer(PermissionDecision),
+    /// The answer to the approval card of this step.
+    Answer(usize, PermissionDecision),
     Prompt(String),
     OpenFolder,
     OpenProject(String),
@@ -250,6 +285,9 @@ enum A {
     Retry,
     Send,
     Stop,
+    Think,
+    Install,
+    CancelInstall,
 }
 
 pub struct CodeScreen {
@@ -276,7 +314,25 @@ pub struct CodeScreen {
     focus_input: bool,
     blur_input: bool,
     scroll_bottom: bool,
-    hist: Hist,
+    hist: VecDeque<Hist>,
+    /// Messages in the session, as of the last history reply.
+    msg_count: usize,
+    /// The Think setting (from the app, each frame).
+    think: bool,
+    /// The reasoning effort a session is known to have: (session, Think on).
+    effort: Option<(String, bool)>,
+    /// The model server's context size, shared with the engine.
+    n_ctx: Arc<AtomicU64>,
+    port: u16,
+    install: Option<Install>,
+    install_error: Option<String>,
+    /// The session's plan as last reported (replies can overtake a history rebuild).
+    todos: Option<Vec<TodoItem>>,
+    /// The screen asked for the engine; it starts once the model's context size is known.
+    want_engine: bool,
+    created: Instant,
+    /// Stop was asked for and the turn hasn't ended yet.
+    stopping: bool,
     /// A message waiting for `create_session` to answer.
     queued_send: Option<String>,
     can_undo_rewind: bool,
@@ -316,7 +372,18 @@ impl CodeScreen {
             focus_input: true,
             blur_input: false,
             scroll_bottom: true,
-            hist: Hist::Ignore,
+            hist: VecDeque::new(),
+            msg_count: 0,
+            think: true,
+            effort: None,
+            n_ctx: Arc::new(AtomicU64::new(0)),
+            port: crate::server::PORT,
+            install: None,
+            install_error: None,
+            todos: None,
+            want_engine: false,
+            created: Instant::now(),
+            stopping: false,
             queued_send: None,
             can_undo_rewind: false,
             folder_rx: None,
@@ -348,11 +415,32 @@ impl CodeScreen {
         }
     }
 
-    /// Starts the engine the first time the screen is shown.
-    pub fn ensure_engine(&mut self) {
-        if self.engine.is_none() {
-            let demo = std::env::var_os("LLM_PANEL_CODE_DEMO").map(PathBuf::from);
-            self.engine = Some(Engine::start(agent::backend(demo), self.ctx.clone()));
+    /// Starts the engine the first time the screen is shown: once the model server is up (so jcode
+    /// gets its real context size), or soon after if it isn't running or loading.
+    pub fn ensure_engine(&mut self, env: &Env) {
+        self.sync_env(env);
+        self.want_engine = true;
+        let settled = env.status == Status::Ready || (env.status != Status::Loading && self.created.elapsed() > Duration::from_secs(2));
+        if self.engine.is_none() && (settled || self.is_mock_wanted()) {
+            self.start_engine();
+        }
+    }
+
+    fn is_mock_wanted(&self) -> bool {
+        std::env::var("LLM_PANEL_CODE_MOCK").is_ok_and(|v| !v.is_empty())
+    }
+
+    fn start_engine(&mut self) {
+        let demo = std::env::var_os("LLM_PANEL_CODE_DEMO").map(PathBuf::from);
+        let opts = agent::EngineOpts { n_ctx: self.n_ctx.clone(), port: self.port };
+        self.engine = Some(Engine::start(agent::backend(demo, opts), self.ctx.clone()));
+    }
+
+    fn sync_env(&mut self, env: &Env) {
+        self.think = env.think;
+        self.port = env.port;
+        if env.n_ctx > 0 {
+            self.n_ctx.store(env.n_ctx, Ordering::Relaxed);
         }
     }
 
@@ -362,7 +450,66 @@ impl CodeScreen {
         self.down = None;
         self.running = false;
         self.session = None;
-        self.ensure_engine();
+        self.effort = None;
+        self.hist.clear();
+        self.start_engine();
+    }
+
+    /// Stops the engine (and with it jcode and anything it runs), refusing any tool call still
+    /// waiting for approval. Called when the app quits.
+    pub fn shutdown(&mut self) {
+        if let Some(i) = self.install.take() {
+            i.cancel.store(true, Ordering::Relaxed);
+        }
+        self.want_engine = false;
+        self.engine = None;
+    }
+
+    fn start_install(&mut self) {
+        if self.install.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (stop, ctx, port) = (cancel.clone(), self.ctx.clone(), self.port);
+        let _ = std::thread::Builder::new().name("jcode-install".into()).spawn(move || {
+            let paths = crate::jcode::Paths::new();
+            let (ptx, pctx) = (tx.clone(), ctx.clone());
+            let r = crate::jcode::install(&paths, port, &stop, &mut |f, line| {
+                let _ = ptx.send(InstallMsg::Progress(f, line));
+                pctx.request_repaint();
+            });
+            let _ = tx.send(InstallMsg::Done(r));
+            ctx.request_repaint();
+        });
+        self.install = Some(Install { rx, cancel, frac: 0.0, line: "Starting the download…".into() });
+        self.install_error = None;
+    }
+
+    fn pump_install(&mut self) {
+        let Some(inst) = self.install.as_mut() else { return };
+        let mut done = None;
+        while let Ok(m) = inst.rx.try_recv() {
+            match m {
+                InstallMsg::Progress(f, line) => {
+                    inst.frac = f;
+                    inst.line = line;
+                }
+                InstallMsg::Done(r) => done = Some(r),
+            }
+        }
+        match done {
+            Some(Ok(())) => {
+                self.install = None;
+                self.out.push(Out::Toast(format!("jcode {} is installed", crate::jcode::VERSION)));
+                self.restart_engine();
+            }
+            Some(Err(e)) => {
+                self.install = None;
+                self.install_error = Some(e);
+            }
+            None => {}
+        }
     }
 
     // ------------------------------------------------------------ projects & sessions
@@ -411,7 +558,10 @@ impl CodeScreen {
         self.ctx_used = None;
         self.queued_send = None;
         self.can_undo_rewind = false;
-        self.hist = Hist::Ignore;
+        self.hist.clear();
+        self.msg_count = 0;
+        self.todos = None;
+        self.stopping = false;
     }
 
     /// A fresh session, created on the first message.
@@ -430,9 +580,25 @@ impl CodeScreen {
         self.leave_session();
         self.title = self.sessions.iter().find(|s| s.session_id == id).and_then(|s| s.title.clone());
         self.session = Some(id.clone());
-        self.hist = Hist::Rebuild;
         self.send_cmd(Cmd::AttachSession { session_id: id.clone() });
-        self.send_cmd(Cmd::GetHistory { session_id: id });
+        self.get_history(&id, Hist::Rebuild);
+        self.send_cmd(Cmd::GetTodoState { session_id: id });
+    }
+
+    fn get_history(&mut self, sid: &str, why: Hist) {
+        self.hist.push_back(why);
+        self.send_cmd(Cmd::GetHistory { session_id: sid.to_string() });
+    }
+
+    /// Before a message: give the session the reasoning effort the Think toggle asks for. A change
+    /// in the middle of a session makes the server reread it once (a KV-cache miss).
+    fn sync_effort(&mut self, sid: &str) {
+        let want = self.think;
+        let known = self.effort.as_ref().filter(|(s, _)| s == sid).map(|(_, on)| *on);
+        if known != Some(want) {
+            self.send_cmd(Cmd::SetReasoningEffort { session_id: sid.to_string(), effort: if want { "high" } else { "none" }.to_string() });
+            self.effort = Some((sid.to_string(), want));
+        }
     }
 
     fn project_sessions(&self) -> Vec<SessionInfo> {
@@ -463,7 +629,7 @@ impl CodeScreen {
     /// `LLM_PANEL_CODE_MOCK=model`.
     fn model_ok(&self, env: &Env) -> bool {
         let needs = !self.is_mock() || std::env::var("LLM_PANEL_CODE_MOCK").as_deref() == Ok("model");
-        !needs || env.status == Status::Ready
+        !needs || (env.status == Status::Ready && !env.remote)
     }
 
     fn can_send(&self, env: &Env) -> bool {
@@ -491,8 +657,11 @@ impl CodeScreen {
         self.turn_steps = 0;
         self.phase.clear();
         self.can_undo_rewind = false;
-        match &self.session {
-            Some(sid) => self.send_cmd(Cmd::SendMessage { session_id: sid.clone(), content: text }),
+        match self.session.clone() {
+            Some(sid) => {
+                self.sync_effort(&sid);
+                self.send_cmd(Cmd::SendMessage { session_id: sid, content: text });
+            }
             None => {
                 self.queued_send = Some(text);
                 self.send_cmd(Cmd::CreateSession { working_dir: self.project.clone() });
@@ -505,7 +674,10 @@ impl CodeScreen {
             return;
         }
         match &self.session {
-            Some(sid) => self.send_cmd(Cmd::Cancel { session_id: sid.clone() }),
+            Some(sid) => {
+                self.stopping = true;
+                self.send_cmd(Cmd::Cancel { session_id: sid.clone() });
+            }
             // still creating the session: drop the message
             None => {
                 self.queued_send = None;
@@ -514,13 +686,12 @@ impl CodeScreen {
         }
     }
 
-    /// The step waiting for a yes/no, if any.
+    /// The oldest step waiting for a yes/no, if any (the one the keys answer).
     fn waiting(&self) -> Option<usize> {
-        self.items.iter().rposition(|it| matches!(it, Item::Step(s) if s.request.is_some()))
+        self.items.iter().position(|it| matches!(it, Item::Step(s) if s.request.is_some()))
     }
 
-    fn answer(&mut self, d: PermissionDecision) {
-        let Some(i) = self.waiting() else { return };
+    fn answer(&mut self, i: usize, d: PermissionDecision) {
         let Some(sid) = self.session.clone() else { return };
         if let Item::Step(s) = &mut self.items[i] {
             let Some(rid) = s.request.take() else { return };
@@ -546,17 +717,15 @@ impl CodeScreen {
     }
 
     fn rewind(&mut self) {
-        if let (Some(sid), false) = (&self.session, self.running) {
-            self.hist = Hist::Rewind;
-            self.send_cmd(Cmd::GetHistory { session_id: sid.clone() });
+        if let (Some(sid), false) = (self.session.clone(), self.running) {
+            self.get_history(&sid, Hist::Rewind);
         }
     }
 
     fn undo_rewind(&mut self) {
-        if let (Some(sid), false) = (&self.session, self.running) {
+        if let (Some(sid), false) = (self.session.clone(), self.running) {
             self.send_cmd(Cmd::RewindUndo { session_id: sid.clone() });
-            self.hist = Hist::Rebuild;
-            self.send_cmd(Cmd::GetHistory { session_id: sid.clone() });
+            self.get_history(&sid, Hist::Rebuild);
             self.can_undo_rewind = false;
         }
     }
@@ -579,7 +748,7 @@ impl CodeScreen {
                         *open = !*open;
                     }
                 }
-                A::Answer(d) => self.answer(d),
+                A::Answer(i, d) => self.answer(i, d),
                 A::Prompt(p) => {
                     self.input = p;
                     self.focus_input = true;
@@ -596,13 +765,31 @@ impl CodeScreen {
                 A::Retry => self.restart_engine(),
                 A::Send => self.send(env),
                 A::Stop => self.cancel(),
+                A::Think => {
+                    self.think = !self.think;
+                    self.out.push(Out::Think(self.think));
+                }
+                A::Install => self.start_install(),
+                A::CancelInstall => {
+                    if let Some(i) = &self.install {
+                        i.cancel.store(true, Ordering::Relaxed);
+                    }
+                }
             }
         }
     }
 
     // ------------------------------------------------------------ events
-    /// Drains the engine and the folder dialog. Call every frame, shown or not.
-    pub fn pump(&mut self) {
+    /// Drains the engine, the install and the folder dialog. Call every frame, shown or not.
+    pub fn pump(&mut self, env: &Env) {
+        self.sync_env(env);
+        if self.want_engine && self.engine.is_none() && self.down.is_none() {
+            self.ensure_engine(env);
+            if self.engine.is_none() {
+                self.ctx.request_repaint_after(Duration::from_millis(250));
+            }
+        }
+        self.pump_install();
         if let Some(rx) = &self.folder_rx {
             if let Ok(d) = rx.try_recv() {
                 self.folder_rx = None;
@@ -668,8 +855,20 @@ impl CodeScreen {
                 }
                 if self.session.is_none() {
                     if let Some(text) = self.queued_send.take() {
-                        self.session = Some(session.session_id.clone());
-                        self.send_cmd(Cmd::SendMessage { session_id: session.session_id.clone(), content: text });
+                        let sid = session.session_id.clone();
+                        self.session = Some(sid.clone());
+                        // a new session starts with Think on (jcode's settings)
+                        self.effort = Some((sid.clone(), true));
+                        self.sync_effort(&sid);
+                        // shown by its task until jcode names it (a name set here would stop jcode's)
+                        if session.title.is_none() {
+                            let title = agent::title_of(&text);
+                            self.title = Some(title.clone());
+                            if let Some(s) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
+                                s.title = Some(title);
+                            }
+                        }
+                        self.send_cmd(Cmd::SendMessage { session_id: sid, content: text });
                     }
                 }
                 if self.session.as_deref() == Some(session.session_id.as_str()) {
@@ -689,6 +888,11 @@ impl CodeScreen {
                 return;
             }
             Ev::Error { message, .. } => {
+                if let Some(why) = compact_refusal(message).filter(|_| self.compacting) {
+                    self.compacting = false;
+                    self.note(icon::COMPACT, why, theme::FAINT);
+                    return;
+                }
                 self.note(icon::WARNING, message.clone(), theme::ERR);
                 if !self.visible {
                     self.out.push(Out::ToastErr(format!("Coding agent: {message}")));
@@ -706,16 +910,29 @@ impl CodeScreen {
         }
         let project = self.project.clone();
         match ev {
-            Ev::History { messages, .. } => match std::mem::replace(&mut self.hist, Hist::Ignore) {
-                Hist::Rebuild => self.rebuild(messages),
-                Hist::Rewind => self.rewind_with(messages),
-                Hist::Ignore => {}
-            },
+            Ev::History { messages, .. } => {
+                self.msg_count = messages.len();
+                match self.hist.pop_front() {
+                    Some(Hist::Rebuild) => self.rebuild(messages),
+                    Some(Hist::Rewind) => self.rewind_with(messages),
+                    Some(Hist::Count) | None => {}
+                }
+            }
+            Ev::TodoState { state, .. } => {
+                self.todos = Some(state.todos);
+                self.show_plan();
+            }
+            Ev::ContextCapChanged { effective_budget, .. } => self.budget = Some(effective_budget as u64),
             Ev::Compacted { message, .. } => {
                 self.compacting = false;
                 self.note(icon::COMPACT, format!("Compacted · {message}"), theme::FAINT);
             }
-            Ev::ModelInfo { model, .. } => self.model = model,
+            Ev::ModelInfo { session_id, model, reasoning_effort, .. } => {
+                self.model = model;
+                if let Some(e) = reasoning_effort {
+                    self.effort = Some((session_id, e != "none"));
+                }
+            }
             Ev::TextDelta { text, message_id, .. } => {
                 match self.items.last_mut() {
                     Some(Item::Text { text: t, id }) if message_id.is_none() || *id == message_id => t.push_str(&text),
@@ -786,13 +1003,22 @@ impl CodeScreen {
                 }
             }
             Ev::ToolDone { call_id, output, error, .. } => {
+                let stopping = self.stopping;
                 if let Some(s) = self.step_mut(&call_id) {
+                    // jcode ends a command it was told to stop as if it had finished
+                    let cut_short = stopping && error.is_none() && s.state == StepState::Running;
                     s.settle_input(project.as_deref());
                     s.push_output(&output);
                     s.request = None;
+                    s.open = s.open && s.state != StepState::Waiting;
                     s.secs = s.t0.map(|t| t.elapsed().as_secs_f64());
+                    // refused while its card was still up (stopped, or LLM Panel said no for it)
+                    if s.state == StepState::Waiting {
+                        s.state = StepState::Denied;
+                    }
                     if s.state != StepState::Denied {
                         s.state = match &error {
+                            None if cut_short => StepState::Stopped,
                             None => StepState::Done,
                             Some(e) if e.eq_ignore_ascii_case("interrupted") => StepState::Stopped,
                             Some(_) => StepState::Failed,
@@ -805,7 +1031,7 @@ impl CodeScreen {
                     s.error = error;
                 }
             }
-            Ev::PermissionRequest { request_id, tool_name, description, call_id, .. } => {
+            Ev::PermissionRequest { request_id, tool_name, description, call_id, input, .. } => {
                 self.close_thinking(None);
                 let found = match &call_id {
                     Some(c) => self.step_mut(c).is_some(),
@@ -828,6 +1054,11 @@ impl CodeScreen {
                     self.step_mut(&target)
                 };
                 if let Some(s) = step {
+                    // the call exactly as it will run (and the file before it changes)
+                    if let Some(v) = input.filter(|v| !v.is_null() && *v != s.input) {
+                        s.input = v;
+                        s.diff = None;
+                    }
                     s.settle_input(project.as_deref());
                     s.state = StepState::Waiting;
                     s.request = Some(request_id);
@@ -879,13 +1110,15 @@ impl CodeScreen {
                     self.items.push(Item::End { secs, ok: success != Some(false), steps: self.turn_steps });
                 }
                 self.running = false;
+                self.stopping = false;
                 self.phase.clear();
                 self.focus_input = true;
-                if let Some(sid) = &self.session {
+                if let Some(sid) = self.session.clone() {
                     let now = chrono::Utc::now().timestamp_millis();
-                    if let Some(s) = self.sessions.iter_mut().find(|s| &s.session_id == sid) {
+                    if let Some(s) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
                         s.updated_at_ms = Some(now);
                     }
+                    self.get_history(&sid, Hist::Count);
                 }
             }
             Ev::SoftInterruptInjected { point, .. } => {
@@ -910,6 +1143,24 @@ impl CodeScreen {
             Ev::ConnectionPhase { phase, .. } => self.phase = phase,
             // handled above
             Ev::HelloOk { .. } | Ev::EngineDown { .. } | Ev::Error { .. } | Ev::Sessions { .. } | Ev::Attached { .. } | Ev::SessionRenamed { .. } => {}
+        }
+    }
+
+    /// The plan shows under its newest update; older ones fold away.
+    fn show_plan(&mut self) {
+        let Some(todos) = self.todos.clone() else { return };
+        let newest = self.items.iter().rposition(|it| matches!(it, Item::Step(s) if s.kind() == Kind::Todo && s.state == StepState::Done));
+        for (i, it) in self.items.iter_mut().enumerate() {
+            if let Item::Step(s) = it {
+                if s.kind() == Kind::Todo {
+                    if Some(i) == newest {
+                        s.open = !todos.is_empty();
+                        s.todos = Some(todos.clone());
+                    } else {
+                        s.open = false;
+                    }
+                }
+            }
         }
     }
 
@@ -939,11 +1190,22 @@ impl CodeScreen {
                     s.settle_input(project.as_deref());
                     s.push_output(&m.content);
                     s.state = StepState::Done;
+                    // what jcode stores for a call its gate refused, or a tool that failed
+                    if let Some(why) = m.content.strip_prefix("Error: Tool call blocked by pre_tool hook:") {
+                        s.state = StepState::Denied;
+                        if why.contains("user denied") {
+                            s.decision = Some(PermissionDecision::Deny);
+                        }
+                    } else if m.content.starts_with("Error: ") && s.kind() != Kind::Run {
+                        s.state = StepState::Failed;
+                        s.error = Some(first_line(m.content.trim_start_matches("Error: "), 200));
+                    }
                     self.items.push(Item::Step(Box::new(s)));
                 }
                 _ => {}
             }
         }
+        self.show_plan();
         self.scroll_bottom = true;
     }
 
@@ -957,9 +1219,10 @@ impl CodeScreen {
         if self.input.trim().is_empty() {
             self.input = messages[last_user].content.clone();
         }
-        self.send_cmd(Cmd::Rewind { session_id: sid.clone(), message_index: last_user });
-        self.hist = Hist::Rebuild;
-        self.send_cmd(Cmd::GetHistory { session_id: sid });
+        // jcode counts only user and assistant messages
+        let keep = messages[..last_user].iter().filter(|m| m.role == "user" || m.role == "assistant").count();
+        self.send_cmd(Cmd::Rewind { session_id: sid.clone(), message_index: keep });
+        self.get_history(&sid, Hist::Rebuild);
         self.can_undo_rewind = true;
         self.focus_input = true;
     }
@@ -979,6 +1242,9 @@ impl CodeScreen {
             "UNTIL" => {
                 return match arg {
                     "approval" => self.waiting().is_some(),
+                    "installed" => self.install.is_none() && self.server.is_some(),
+                    "cmd" => self.items.iter().any(|it| matches!(it, Item::Step(s) if s.kind() == Kind::Run && s.state == StepState::Running)),
+                    "plan" => self.items.iter().any(|it| matches!(it, Item::Step(s) if s.todos.is_some())),
                     "idle" => self.server.is_some() && !self.running && !self.compacting,
                     "running" => self.running,
                     "ready" => self.server.is_some() || self.down.is_some(),
@@ -995,9 +1261,36 @@ impl CodeScreen {
                 }
                 self.test_wait = None;
             }
-            "ALLOW" => self.answer(PermissionDecision::Allow),
-            "ALWAYS" => self.answer(PermissionDecision::AllowAlways),
-            "DENY" => self.answer(PermissionDecision::Deny),
+            // answer the next card; skipped if the turn ends without one
+            "ALLOW" | "ALWAYS" | "DENY" => {
+                let Some(i) = self.waiting() else { return !self.running };
+                let d = match cmd {
+                    "ALLOW" => PermissionDecision::Allow,
+                    "ALWAYS" => PermissionDecision::AllowAlways,
+                    _ => PermissionDecision::Deny,
+                };
+                self.answer(i, d);
+            }
+            // answer every card the same way until the turn ends
+            "ANSWERALL" => {
+                if let Some(i) = self.waiting() {
+                    let d = if arg == "always" { PermissionDecision::AllowAlways } else { PermissionDecision::Allow };
+                    self.answer(i, d);
+                }
+                return !self.running && self.waiting().is_none();
+            }
+            "THINK" => {
+                let on = match arg {
+                    "on" => true,
+                    "off" => false,
+                    _ => !self.think,
+                };
+                if on != self.think {
+                    self.think = on;
+                    self.out.push(Out::Think(on));
+                }
+            }
+            "INSTALL" => self.start_install(),
             "PAUSE" => agent::MOCK_PAUSED.store(true, Ordering::Relaxed),
             "PLAY" => agent::MOCK_PAUSED.store(false, Ordering::Relaxed),
             "OPEN" => {
@@ -1065,8 +1358,8 @@ impl CodeScreen {
                 None
             }
         });
-        if let Some(d) = pressed {
-            self.answer(d);
+        if let (Some(d), Some(i)) = (pressed, self.waiting()) {
+            self.answer(i, d);
         }
     }
 }
@@ -1297,6 +1590,26 @@ fn secs_label(s: f64) -> String {
     if s < 60.0 { format!("{s:.1}s") } else { format!("{}m {:02}s", (s / 60.0) as u64, (s % 60.0) as u64) }
 }
 
+/// How many matches a search found: jcode's agentgrep says so in its header ("matches: 3 in 2
+/// files"); other search tools list one per line.
+fn search_count(output: &str) -> usize {
+    output
+        .lines()
+        .find_map(|l| l.strip_prefix("matches: ").and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse().ok()))
+        .unwrap_or_else(|| output.lines().filter(|l| !l.trim().is_empty()).count())
+}
+
+/// jcode answers a refused Compact with a markdown status report; this keeps only its reason, in
+/// plain words.
+fn compact_refusal(message: &str) -> Option<String> {
+    let reason = message.split("Cannot compact:").nth(1)?.trim_start_matches('*').trim();
+    let reason = reason.lines().next().unwrap_or_default().replace("**", "");
+    if let Some(pct) = reason.strip_prefix("Context usage too low (").and_then(|r| r.split(')').next()) {
+        return Some(format!("Nothing to compact yet: the session uses only {pct} of the context."));
+    }
+    Some(reason.trim().to_string())
+}
+
 fn first_line(s: &str, max: usize) -> String {
     let line = s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
     if line.chars().count() > max { format!("{}…", line.chars().take(max - 1).collect::<String>()) } else { line.to_string() }
@@ -1307,7 +1620,10 @@ fn step_label(s: &Step, project: Option<&str>) -> (&'static str, String, String)
     let st = s.state;
     let pick = |prep: &str, ask: &str, done: &str, fail: &str, denied: &str| -> String {
         match st {
-            StepState::Preparing | StepState::Running | StepState::Stopped => prep,
+            StepState::Preparing | StepState::Running => prep,
+            // stopped while it ran, or before it started
+            StepState::Stopped if s.t0.is_some() => done,
+            StepState::Stopped => denied,
             StepState::Waiting => ask,
             StepState::Done => done,
             StepState::Failed => fail,
@@ -1688,7 +2004,14 @@ impl CodeScreen {
                         });
                     });
                     ui.separator();
-                    if ui.add_enabled(has_session && idle && has_turns, egui::Button::new(format!("{}  Compact", icon::COMPACT))).on_hover_text("Summarize the session so far to free up context").clicked() {
+                    let can_compact = has_session && idle && self.msg_count > COMPACT_MIN;
+                    let compact = ui.add_enabled(can_compact, egui::Button::new(format!("{}  Compact", icon::COMPACT)));
+                    let compact = if can_compact || !has_session {
+                        compact.on_hover_text("Summarize the session so far to free up context")
+                    } else {
+                        compact.on_disabled_hover_text(format!("Available once the session has more than {COMPACT_MIN} messages"))
+                    };
+                    if compact.clicked() {
                         self.acts.push(A::Compact);
                     }
                     if ui.add_enabled(has_session && idle && has_turns, egui::Button::new(format!("{}  Rewind last turn", ic::REWIND))).on_hover_text("Remove your last message and everything after it").clicked() {
@@ -1741,6 +2064,9 @@ impl CodeScreen {
         if self.is_mock() {
             return (format!("{name} · demo engine"), theme::WARN);
         }
+        if env.remote {
+            return ("Local model needed".into(), theme::FAINT);
+        }
         let dot = match env.status {
             Status::Ready => theme::OK,
             Status::Loading | Status::Stopping => theme::WARN,
@@ -1784,25 +2110,66 @@ impl CodeScreen {
     fn down_state(&mut self, ui: &mut Ui, env: &Env, reason: DownReason, msg: &str) {
         let (body, ui_sz, small) = env.sizes;
         let (title, ic_) = match reason {
-            DownReason::NotInstalled => ("The coding engine isn't installed", ic::PLUG),
-            DownReason::Unreachable => ("Couldn't start the coding engine", icon::WARNING),
-            DownReason::Exited => ("The coding engine stopped", icon::WARNING),
+            DownReason::NotInstalled => ("Install the coding agent", ic::PLUG),
+            DownReason::Unreachable => ("Couldn't start the coding agent", icon::WARNING),
+            DownReason::Exited => ("The coding agent stopped", icon::WARNING),
         };
+        let install = self.install.as_ref().map(|i| (i.frac, i.line.clone()));
+        let error = self.install_error.clone();
         let acts = &mut self.acts;
         Self::centered(ui, 560.0, 0.2, |ui| {
             ui.add(Label::new(RichText::new(ic_).size(28.0).color(theme::MUTED)).selectable(false));
             ui.add(Label::new(RichText::new(title).font(theme::semibold(body + 6.0)).color(theme::STRONG)).selectable(false));
-            ui.add(Label::new(RichText::new(msg).size(ui_sz).color(theme::MUTED)).wrap().selectable(true));
-            if reason == DownReason::NotInstalled {
-                ui.add(
-                    Label::new(RichText::new("Install it as ~/local-llm/jcode/jcode.sh, or put jcode on your PATH, then try again.").size(small).color(theme::FAINT))
-                        .wrap()
-                        .selectable(false),
-                );
+            if reason != DownReason::NotInstalled {
+                ui.add(Label::new(RichText::new(msg).size(ui_sz).color(theme::MUTED)).wrap().selectable(true));
+                ui.add_space(8.0);
+                if theme::tinted_btn(ui, &format!("{}  Try again", icon::RETRY), theme::LILAC, ui_sz, vec2(124.0, 34.0), true).clicked() {
+                    acts.push(A::Retry);
+                }
+                return;
             }
+            let mb = crate::jcode::ASSET_BYTES as f64 / 1e6;
+            ui.add(
+                Label::new(
+                    RichText::new(format!(
+                        "The Code screen runs tasks with jcode, an open-source coding agent (MIT licence). LLM Panel downloads jcode {} from GitHub ({mb:.0} MB), checks it against a known checksum, and keeps it in ~/local-llm/jcode.",
+                        crate::jcode::VERSION
+                    ))
+                    .size(ui_sz)
+                    .color(theme::MUTED),
+                )
+                .wrap()
+                .selectable(false),
+            );
             ui.add_space(8.0);
-            if theme::tinted_btn(ui, &format!("{}  Try again", icon::RETRY), theme::LILAC, ui_sz, vec2(124.0, 34.0), true).clicked() {
-                acts.push(A::Retry);
+            match install {
+                Some((frac, line)) => {
+                    let w = ui.available_width();
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 6.0), Sense::hover());
+                    ui.painter().rect_filled(r, 3.0, theme::BORDER_STRONG);
+                    let mut fr = r;
+                    fr.set_width((r.width() * frac.clamp(0.0, 1.0)).max(6.0));
+                    ui.painter().rect_filled(fr, 3.0, theme::accent());
+                    ui.horizontal(|ui| {
+                        ui.add(Label::new(RichText::new(line).size(small).color(theme::MUTED)).selectable(false));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add(egui::Button::new(RichText::new("Cancel").size(small))).clicked() {
+                                acts.push(A::CancelInstall);
+                            }
+                        });
+                    });
+                }
+                None => {
+                    if let Some(e) = &error {
+                        let col = if e.ends_with("cancelled.") { theme::MUTED } else { theme::ERR };
+                        ui.add(Label::new(RichText::new(e).size(small).color(col)).wrap().selectable(true));
+                        ui.add_space(4.0);
+                    }
+                    let label = if error.is_some() { format!("{}  Try again", icon::RETRY) } else { format!("{}  Install jcode", ic::DOWNLOAD) };
+                    if theme::tinted_btn(ui, &label, theme::LILAC, ui_sz, vec2(150.0, 34.0), true).clicked() {
+                        acts.push(A::Install);
+                    }
+                }
             }
         });
     }
@@ -1854,7 +2221,7 @@ impl CodeScreen {
         let (body, ui_sz, small) = env.sizes;
         let dir = self.project.clone().unwrap_or_default();
         let model_ok = self.model_ok(env);
-        let starting = !model_ok && matches!(env.status, Status::Loading);
+        let starting = !model_ok && !env.remote && matches!(env.status, Status::Loading);
         let mock = self.is_mock();
         let acts = &mut self.acts;
         Self::centered(ui, 600.0, 0.16, |ui| {
@@ -1866,10 +2233,16 @@ impl CodeScreen {
                     ui.spacing_mut().item_spacing.x = 7.0;
                     let (r, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
                     ui.painter().circle_filled(r.center(), 3.5, if starting { theme::WARN } else { theme::FAINT });
-                    let t = if starting { "The model is loading…" } else { "The model is stopped. The agent needs it running." };
-                    ui.add(Label::new(RichText::new(t).size(ui_sz).color(theme::MUTED)).selectable(false));
+                    let t = if env.remote {
+                        "The agent runs on the local model. Switch to it in the model menu to start a task."
+                    } else if starting {
+                        "The model is loading…"
+                    } else {
+                        "The model is stopped. The agent needs it running."
+                    };
+                    ui.add(Label::new(RichText::new(t).size(ui_sz).color(theme::MUTED)).wrap().selectable(false));
                 });
-                if !starting {
+                if !starting && !env.remote {
                     ui.add_space(4.0);
                     if theme::tinted_btn(ui, &format!("{}  Start model", icon::PLAY), theme::LILAC, ui_sz, vec2(146.0, 34.0), true).clicked() {
                         acts.push(A::StartModel);
@@ -1924,11 +2297,11 @@ impl CodeScreen {
     pub fn conversation(&mut self, ui: &mut Ui, env: &Env, md: &mut Md) {
         if let Some((reason, msg)) = self.down.clone() {
             self.down_state(ui, env, reason, &msg);
-        } else if self.engine.is_some() && self.server.is_none() {
+        } else if self.server.is_none() && (self.engine.is_some() || self.want_engine) {
             Self::centered(ui, 600.0, 0.3, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED));
-                    ui.label(RichText::new("Starting the coding engine…").size(env.sizes.1).color(theme::MUTED));
+                    ui.label(RichText::new("Starting the coding agent…").size(env.sizes.1).color(theme::MUTED));
                 });
             });
         } else if self.project.is_none() {
@@ -2054,9 +2427,11 @@ impl CodeScreen {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 8.0;
                         let hint = if self.down.is_some() {
-                            "The coding engine isn't available"
+                            if matches!(self.down, Some((DownReason::NotInstalled, _))) { "Install the coding agent to give it tasks" } else { "The coding agent isn't available" }
                         } else if !ready {
-                            if self.project.is_none() { "Open a project folder to start" } else { "Waiting for the coding engine…" }
+                            if self.project.is_none() { "Open a project folder to start" } else { "Waiting for the coding agent…" }
+                        } else if !self.model_ok(env) && env.remote {
+                            "The agent needs the local model"
                         } else if !self.model_ok(env) {
                             "Start the model to give the agent a task"
                         } else if running {
@@ -2091,6 +2466,16 @@ impl CodeScreen {
                         });
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
+                            if think_chip(ui, self.think, small)
+                                .on_hover_text(
+                                    "Think: the agent reasons before it acts. Slower, but more reliable on harder tasks.\n\
+                                     Changing it during a session makes the next reply slower, because the model rereads the session.",
+                                )
+                                .clicked()
+                            {
+                                self.acts.push(A::Think);
+                            }
+                            ui.add_space(4.0);
                             let note = if running {
                                 format!("{}  Enter steers · Esc stops", ic::STEER)
                             } else {
@@ -2116,6 +2501,25 @@ impl CodeScreen {
         });
         self.apply(env);
     }
+}
+
+/// The Think on / off chip of the composer.
+fn think_chip(ui: &mut Ui, on: bool, small: f32) -> egui::Response {
+    let text = format!("{}  Think", ic::THINK);
+    let g = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(small), theme::TEXT);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 18.0, 24.0), Sense::click());
+    let hot = resp.hovered();
+    let acc = theme::accent();
+    let (fill, line, fg) = if on {
+        (theme::mix(theme::SURFACE, acc, if hot { 0.30 } else { 0.20 }), theme::mix(theme::BORDER_STRONG, acc, 0.6), theme::mix(theme::STRONG, acc, 0.35))
+    } else {
+        (if hot { theme::mix(theme::SURFACE, theme::BORDER_STRONG, 0.4) } else { theme::SURFACE }, theme::BORDER_STRONG, if hot { theme::TEXT } else { theme::FAINT })
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(12), fill);
+    p.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, line), StrokeKind::Inside);
+    p.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(small), fg);
+    resp
 }
 
 /// The square send / stop button of the composer (same as the chat's).
@@ -2205,7 +2609,8 @@ fn has_details(s: &Step) -> bool {
     match s.kind() {
         Kind::Edit | Kind::Write | Kind::Patch => s.diff.as_ref().is_some_and(|d| !d.lines.is_empty()) || error_shown,
         Kind::Run => !s.input.is_null(),
-        Kind::Read | Kind::Search | Kind::Web | Kind::Todo => !s.output.trim().is_empty() || error_shown,
+        Kind::Todo => s.todos.as_ref().is_some_and(|t| !t.is_empty()) || !s.output.trim().is_empty() || error_shown,
+        Kind::Read | Kind::Search | Kind::Web => !s.output.trim().is_empty() || error_shown,
         Kind::Other => !s.input.is_null() || !s.output.trim().is_empty() || error_shown,
     }
 }
@@ -2230,6 +2635,7 @@ fn step(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: (f32, f32
         }
         _ => {
             let col = match s.state {
+                StepState::Failed if s.kind() == Kind::Todo => theme::FAINT,
                 StepState::Failed => theme::ERR,
                 StepState::Waiting => theme::WARN,
                 StepState::Denied | StepState::Stopped => theme::FAINT,
@@ -2260,6 +2666,8 @@ fn step(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: (f32, f32
         StepState::Waiting => put_right("Needs approval".into(), FontId::proportional(small), theme::WARN),
         StepState::Denied => put_right(if s.decision == Some(PermissionDecision::Deny) { "Denied".into() } else { "Not run".into() }, FontId::proportional(small), theme::FAINT),
         StepState::Stopped => put_right("Stopped".into(), FontId::proportional(small), theme::FAINT),
+        // the agent's own plan bookkeeping: shown quietly
+        StepState::Failed if s.kind() == Kind::Todo => {}
         StepState::Failed => {
             let e = s.error.as_deref().unwrap_or("failed");
             let short = e.strip_prefix("exit status: ").map(|c| format!("exit {c}")).unwrap_or_else(|| first_line(e, 40));
@@ -2282,8 +2690,14 @@ fn step(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: (f32, f32
                     }
                 }
                 Kind::Search => {
-                    let n = s.output.lines().filter(|l| !l.trim().is_empty()).count();
+                    let n = search_count(&s.output);
                     put_right(if n == 0 { "no matches".into() } else { format!("{n} match{}", if n == 1 { "" } else { "es" }) }, FontId::proportional(small), theme::FAINT);
+                }
+                Kind::Todo => {
+                    if let Some(t) = s.todos.as_ref().filter(|t| !t.is_empty()) {
+                        let done = t.iter().filter(|x| matches!(x.status.as_str(), "completed" | "done")).count();
+                        put_right(format!("{done} of {} done", t.len()), FontId::proportional(small), theme::FAINT);
+                    }
                 }
                 _ => {}
             }
@@ -2304,7 +2718,7 @@ fn step(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: (f32, f32
     }
     // verb and target
     let left = rect.left() + 26.0;
-    let quiet = matches!(s.state, StepState::Denied | StepState::Stopped);
+    let quiet = matches!(s.state, StepState::Denied | StepState::Stopped) || (s.state == StepState::Failed && s.kind() == Kind::Todo);
     let vg = ui.painter().layout_no_wrap(verb, FontId::proportional(ui_sz), if quiet { theme::FAINT } else { theme::MUTED });
     let vw = vg.size().x;
     ui.painter().galley(egui::pos2(left, rect.center().y - vg.size().y / 2.0), vg, theme::MUTED);
@@ -2319,7 +2733,7 @@ fn step(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: (f32, f32
     }
     if waiting {
         ui.add_space(4.0);
-        approval_card(ui, s, project, sizes, acts);
+        approval_card(ui, i, s, project, sizes, acts);
         return;
     }
     if !s.open || !expandable {
@@ -2346,6 +2760,7 @@ fn step(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: (f32, f32
                     acts.push(A::ShowAll(i));
                 }
             }
+            Kind::Todo if s.todos.as_ref().is_some_and(|t| !t.is_empty()) => checklist(ui, s.todos.as_deref().unwrap_or_default(), sizes),
             Kind::Read | Kind::Search | Kind::Web | Kind::Todo => {
                 if !s.output.trim().is_empty() && mono_block(ui, id, s.output.trim_end(), 10, s.all, false, mono, s.dropped) {
                     acts.push(A::ShowAll(i));
@@ -2367,8 +2782,46 @@ fn step(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: (f32, f32
     });
 }
 
+/// The agent's plan: one row per item, with its state.
+fn checklist(ui: &mut Ui, todos: &[TodoItem], sizes: (f32, f32, f32)) {
+    let (_, ui_sz, _) = sizes;
+    ui.spacing_mut().item_spacing.y = 3.0;
+    for t in todos {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (r, _) = ui.allocate_exact_size(vec2(16.0, ui_sz + 4.0), Sense::hover());
+            let c = r.center();
+            let p = ui.painter();
+            let (text_col, strike) = match t.status.as_str() {
+                "completed" | "done" => {
+                    p.text(c, Align2::CENTER_CENTER, ic::OK, FontId::proportional(ui_sz), theme::OK);
+                    (theme::MUTED, false)
+                }
+                "in_progress" | "active" => {
+                    p.circle_stroke(c, 6.0, Stroke::new(1.3, theme::accent()));
+                    p.circle_filled(c, 3.0, theme::accent());
+                    (theme::STRONG, false)
+                }
+                "cancelled" | "canceled" => {
+                    p.text(c, Align2::CENTER_CENTER, ic::TODO_DROPPED, FontId::proportional(ui_sz), theme::FAINT);
+                    (theme::FAINT, true)
+                }
+                _ => {
+                    p.text(c, Align2::CENTER_CENTER, ic::TODO_OPEN, FontId::proportional(ui_sz), theme::FAINT);
+                    (theme::TEXT, false)
+                }
+            };
+            let mut rt = RichText::new(t.content.trim()).size(ui_sz).color(text_col);
+            if strike {
+                rt = rt.strikethrough();
+            }
+            ui.add(Label::new(rt).wrap().selectable(true));
+        });
+    }
+}
+
 /// The inline yes/no card for a permission request.
-fn approval_card(ui: &mut Ui, s: &Step, project: Option<&str>, sizes: (f32, f32, f32), acts: &mut Vec<A>) {
+fn approval_card(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: (f32, f32, f32), acts: &mut Vec<A>) {
     let (_, ui_sz, small) = sizes;
     let kind = s.kind();
     let title = match kind {
@@ -2380,7 +2833,7 @@ fn approval_card(ui: &mut Ui, s: &Step, project: Option<&str>, sizes: (f32, f32,
     };
     let always_tip = match kind {
         Kind::Edit | Kind::Write | Kind::Patch => "Don't ask again for edits in this session",
-        Kind::Run => "Don't ask again for commands in this session",
+        Kind::Run => "Don't ask again for this exact command in this session",
         _ => "Don't ask again for this tool in this session",
     };
     Frame::new()
@@ -2430,13 +2883,13 @@ fn approval_card(ui: &mut Ui, s: &Step, project: Option<&str>, sizes: (f32, f32,
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if choice_btn(ui, "Allow", "Y", true, ui_sz).clicked() {
-                    acts.push(A::Answer(PermissionDecision::Allow));
+                    acts.push(A::Answer(i, PermissionDecision::Allow));
                 }
                 if choice_btn(ui, "Always allow", "A", false, ui_sz).on_hover_text(always_tip).clicked() {
-                    acts.push(A::Answer(PermissionDecision::AllowAlways));
+                    acts.push(A::Answer(i, PermissionDecision::AllowAlways));
                 }
                 if choice_btn(ui, "Deny", "N", false, ui_sz).clicked() {
-                    acts.push(A::Answer(PermissionDecision::Deny));
+                    acts.push(A::Answer(i, PermissionDecision::Deny));
                 }
             });
         });
@@ -2515,12 +2968,12 @@ mod tests {
         c.on_event(Ev::ToolStart { session_id: sid(), call_id: "c1".into(), name: "bash".into() });
         c.on_event(Ev::ToolInputDelta { session_id: sid(), call_id: "c1".into(), delta: "{\"command\":".into() });
         c.on_event(Ev::ToolInputDelta { session_id: sid(), call_id: String::new(), delta: "\"ls\"}".into() });
-        c.on_event(Ev::PermissionRequest { session_id: sid(), request_id: "r".into(), tool_name: "bash".into(), description: "Run ls".into(), call_id: None });
+        c.on_event(Ev::PermissionRequest { session_id: sid(), request_id: "r".into(), tool_name: "bash".into(), description: "Run ls".into(), call_id: None, input: None });
         assert_eq!(c.waiting(), Some(2));
         // events for another session are ignored
         c.on_event(Ev::TextDelta { session_id: "other".into(), text: "x".into(), message_id: None });
         assert_eq!(c.items.len(), 3);
-        c.answer(PermissionDecision::Allow);
+        c.answer(2, PermissionDecision::Allow);
         assert_eq!(c.waiting(), None);
         c.on_event(Ev::ToolExec { session_id: sid(), call_id: "c1".into(), name: "bash".into() });
         c.on_event(Ev::ToolOutputDelta { session_id: sid(), call_id: "c1".into(), delta: "a\n".into() });
@@ -2532,5 +2985,171 @@ mod tests {
         c.on_event(Ev::TurnDone { session_id: sid(), success: Some(true), stop_reason: None });
         assert!(!c.running);
         assert!(matches!(c.items.last(), Some(Item::End { ok: true, steps: 1, .. })));
+    }
+
+    #[test]
+    fn search_counts_come_from_agentgreps_header() {
+        let real = "query: def line_total\nmatches: 1 in 1 files\n\ninvoice.py\n  symbols: 6 total, 1 matched, 5 other\n    - function line_total @ 4-8\n";
+        assert_eq!(search_count(real), 1);
+        assert_eq!(search_count("a.py:3: x\nb.py:9: x\n"), 2);
+        assert_eq!(search_count(""), 0);
+    }
+
+    #[test]
+    fn compact_refusals_are_said_plainly() {
+        let real = "**Context Status:**\n• Messages: 34 (active), 34 (total history)\n• Token usage: ~25k (estimate ~25k) / 262k (9.6%)\n• Has summary: no\n• Compacting: no\n\n⚠ **Cannot compact:** Context usage too low (9.6%) - nothing to compact";
+        assert_eq!(compact_refusal(real).as_deref(), Some("Nothing to compact yet: the session uses only 9.6% of the context."));
+        let few = "⚠ **Cannot compact:** Not enough messages to compact (have 4, need more than 10)";
+        assert_eq!(compact_refusal(few).as_deref(), Some("Not enough messages to compact (have 4, need more than 10)"));
+        assert_eq!(compact_refusal("model not found"), None);
+    }
+
+    /// An engine that only records what the screen sends it.
+    struct Recorder(std::sync::Arc<std::sync::Mutex<Vec<Cmd>>>);
+
+    impl agent::Backend for Recorder {
+        fn name(&self) -> &'static str {
+            "recorder"
+        }
+        fn run(self: Box<Self>, link: agent::Link) {
+            while let Ok(c) = link.recv() {
+                self.0.lock().unwrap().push(c);
+            }
+        }
+    }
+
+    fn recorded() -> (CodeScreen, std::sync::Arc<std::sync::Mutex<Vec<Cmd>>>) {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let mut c = screen();
+        c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), egui::Context::default()));
+        c.server = Some("recorder".into());
+        (c, log)
+    }
+
+    /// The commands recorded so far, once `n` have arrived.
+    fn sent(log: &std::sync::Arc<std::sync::Mutex<Vec<Cmd>>>, n: usize) -> Vec<Cmd> {
+        let t0 = Instant::now();
+        while log.lock().unwrap().len() < n && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        log.lock().unwrap().clone()
+    }
+
+    fn msg(role: &str, content: &str) -> HistoryMessage {
+        HistoryMessage { role: role.into(), content: content.into(), tool: None }
+    }
+
+    #[test]
+    fn the_gate_input_is_what_the_card_shows() {
+        let dir = std::env::temp_dir().join(format!("lp-card-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        let mut c = screen();
+        c.project = Some(dir.to_string_lossy().into_owned());
+        c.session = Some("s".into());
+        c.running = true;
+        c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: "c1".into(), name: "edit".into() });
+        // jcode's own stream may lag or differ: the gate's copy wins
+        let input = serde_json::json!({"file_path": "a.txt", "edits": [{"old_string": "two", "new_string": "2"}], "intent": "Use digits"});
+        c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: "gate-1".into(), tool_name: "edit".into(), description: "Use digits".into(), call_id: Some("c1".into()), input: Some(input) });
+        let Item::Step(s) = &c.items[0] else { panic!() };
+        assert_eq!(s.state, StepState::Waiting);
+        let d = s.diff.as_ref().expect("diff from the gate input");
+        assert!(d.exact && d.added == 1 && d.removed == 1);
+        // refused for it (the task was stopped) while the card was up
+        c.on_event(Ev::ToolDone { session_id: "s".into(), call_id: "c1".into(), name: "edit".into(), output: String::new(), error: Some("Blocked: stopped".into()) });
+        let Item::Step(s) = &c.items[0] else { panic!() };
+        assert_eq!((s.state, s.decision), (StepState::Denied, None));
+        assert_eq!(c.waiting(), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cards_answer_for_their_own_step() {
+        let (mut c, log) = recorded();
+        c.session = Some("s".into());
+        c.running = true;
+        for (id, cmd) in [("c1", "ls"), ("c2", "pwd")] {
+            c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: "bash".into() });
+            let input = serde_json::json!({ "command": cmd });
+            c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: format!("r-{id}"), tool_name: "bash".into(), description: String::new(), call_id: Some(id.into()), input: Some(input) });
+        }
+        assert_eq!(c.waiting(), Some(0), "the keys answer the oldest card");
+        c.answer(1, PermissionDecision::Deny);
+        let got = sent(&log, 1);
+        assert_eq!(got[0], Cmd::PermissionResponse { session_id: "s".into(), request_id: "r-c2".into(), decision: PermissionDecision::Deny });
+        assert_eq!(c.waiting(), Some(0));
+    }
+
+    #[test]
+    fn plan_shows_under_its_newest_update() {
+        let mut c = screen();
+        c.session = Some("s".into());
+        for id in ["t1", "t2"] {
+            c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: "todo".into() });
+            c.on_event(Ev::ToolDone { session_id: "s".into(), call_id: id.into(), name: "todo".into(), output: "ok".into(), error: None });
+        }
+        let todos = vec![
+            TodoItem { content: "Read".into(), status: "completed".into(), id: "1".into() },
+            TodoItem { content: "Fix".into(), status: "in_progress".into(), id: "2".into() },
+        ];
+        c.on_event(Ev::TodoState { session_id: "s".into(), state: agent::TodoSnapshot { todos } });
+        let steps: Vec<&Step> = c.items.iter().filter_map(|it| if let Item::Step(s) = it { Some(s.as_ref()) } else { None }).collect();
+        assert!(steps[0].todos.is_none() && !steps[0].open);
+        assert_eq!(steps[1].todos.as_ref().map(Vec::len), Some(2));
+        assert!(steps[1].open && has_details(steps[1]));
+    }
+
+    #[test]
+    fn rewind_keeps_the_user_and_assistant_rows_before_the_last_message() {
+        let (mut c, log) = recorded();
+        c.session = Some("s".into());
+        c.hist.push_back(Hist::Rewind);
+        let mut tool = msg("tool", "out");
+        tool.tool = Some(agent::HistoryTool { id: "c1".into(), name: "bash".into(), input: serde_json::json!({"command": "ls"}) });
+        let history = vec![msg("user", "first"), tool.clone(), msg("assistant", "done"), msg("user", "second"), tool, msg("assistant", "ok")];
+        c.on_event(Ev::History { session_id: "s".into(), messages: history });
+        let got = sent(&log, 2);
+        assert_eq!(got[0], Cmd::Rewind { session_id: "s".into(), message_index: 2 });
+        assert_eq!(got[1], Cmd::GetHistory { session_id: "s".into() });
+        assert_eq!(c.input, "second", "the removed message goes back to the composer");
+        assert_eq!(c.msg_count, 6);
+    }
+
+    #[test]
+    fn think_is_applied_before_the_next_message() {
+        let (mut c, log) = recorded();
+        let env = Env {
+            status: Status::Ready,
+            n_ctx: 262_144,
+            model_name: "m".into(),
+            model_id: "qwen4-unbound".into(),
+            sizes: (14.0, 13.0, 12.0),
+            sidebar_open: true,
+            port: 8080,
+            remote: false,
+            think: false,
+        };
+        c.sync_env(&env);
+        c.project = Some("/tmp".into());
+        c.input = "go".into();
+        c.send(&env);
+        assert_eq!(sent(&log, 1)[0], Cmd::CreateSession { working_dir: Some("/tmp".into()) });
+        let info = SessionInfo { session_id: "s".into(), title: None, working_dir: Some("/tmp".into()), status: "idle".into(), updated_at_ms: None };
+        c.on_event(Ev::Attached { session: info });
+        let got = sent(&log, 3);
+        assert_eq!(got[1], Cmd::SetReasoningEffort { session_id: "s".into(), effort: "none".into() });
+        assert_eq!(got[2], Cmd::SendMessage { session_id: "s".into(), content: "go".into() });
+        assert_eq!(c.title.as_deref(), Some("go"));
+        // unchanged: nothing more to say; the server's context reaches the engine
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.input = "again".into();
+        c.send(&env);
+        let got = sent(&log, 5);
+        assert_eq!(got[3], Cmd::GetHistory { session_id: "s".into() });
+        assert_eq!(got[4], Cmd::SendMessage { session_id: "s".into(), content: "again".into() });
+        assert_eq!(c.n_ctx.load(Ordering::Relaxed), 262_144);
+        // a remote profile can't run the agent
+        assert!(!c.model_ok(&Env { remote: true, ..env }));
     }
 }

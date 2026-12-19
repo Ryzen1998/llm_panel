@@ -825,7 +825,7 @@ impl App {
     fn prepare_exit(&mut self) {
         self.stop_and_save_live();
         if let Some(c) = self.code.as_mut() {
-            c.cancel();
+            c.shutdown();
         }
         if let Some(c) = self.compacting.take() {
             c.cancel.store(true, Ordering::Relaxed);
@@ -4752,7 +4752,8 @@ impl App {
         if m == Mode::Code {
             let ctx = self.ctx.clone();
             let projects = self.s.code_projects.clone();
-            self.code.get_or_insert_with(|| Box::new(CodeScreen::new(ctx, projects))).ensure_engine();
+            let env = self.code_env();
+            self.code.get_or_insert_with(|| Box::new(CodeScreen::new(ctx, projects))).ensure_engine(&env);
         }
         if self.mode != m {
             self.mode = m;
@@ -4770,14 +4771,21 @@ impl App {
             model_id: p.api_model_id().to_string(),
             sizes: self.sizes(),
             sidebar_open: self.s.sidebar_open,
+            port: p.port,
+            remote: p.is_remote,
+            think: self.s.code_think,
         }
     }
 
     /// Takes in the coding engine's events, shown or not, and what the screen asks of the app.
     fn pump_code(&mut self) {
+        if self.code.is_none() {
+            return;
+        }
+        let env = self.code_env();
         let Some(c) = self.code.as_mut() else { return };
         c.visible = self.mode == Mode::Code;
-        c.pump();
+        c.pump(&env);
         if c.busy() {
             // a coding task counts as activity: the model isn't unloaded under it
             self.last_activity = Instant::now();
@@ -4798,6 +4806,10 @@ impl App {
                 }
                 code::Out::ShowSidebar => {
                     self.s.sidebar_open = true;
+                    self.save_settings();
+                }
+                code::Out::Think(on) => {
+                    self.s.code_think = on;
                     self.save_settings();
                 }
             }
@@ -5269,6 +5281,13 @@ impl eframe::App for App {
         self.code_outs();
         self.toasts(&ctx);
         self.apply(&ctx);
+    }
+
+    /// Every way out of the app ends here: jcode, and the commands it runs, stop with it.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(c) = self.code.as_mut() {
+            c.shutdown();
+        }
     }
 }
 
