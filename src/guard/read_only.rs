@@ -358,11 +358,11 @@ fn cmd_split(line: &str) -> Option<Vec<Vec<String>>> {
     Some(s.out.into_iter().map(|c| c.words).collect())
 }
 
-/// A path on another computer (`\\host\share`, `//host/share`, also after `/f:` or `-Path:`):
-/// opening it connects there and signs in as the user.
+/// A path on another computer (`\\host\share`, `//host/share`, `\??\UNC\host\share`, also in
+/// a list or after `/d:` or `-Path:`): opening it connects there and signs in as the user.
 fn unc(word: &str) -> bool {
     let two_slashes = |p: &str| p.chars().take(2).filter(|c| matches!(c, '/' | '\\')).count() == 2;
-    word.contains("\\\\") || word.split([':', '=']).any(two_slashes)
+    word.contains("\\\\") || word.replace('/', "\\").contains("\\??\\") || word.split([':', '=', ';', ',']).any(two_slashes)
 }
 
 /// `cd`'s folder: `Some(None)` for none (it shows the folder), `None` for what can't be followed:
@@ -406,14 +406,16 @@ fn cmd_read_only(line: &str, cwd: Option<PathBuf>) -> bool {
                 None => false,
                 Some(None) => true,
                 Some(Some(t)) => {
-                    if let Some(ds) = dirs.as_mut() {
-                        let to: Vec<PathBuf> = ds.iter().filter_map(|d| resolve_cmd(t, Some(d.as_path()))).filter(|d| d.is_dir()).collect();
+                    // a folder that can't be worked out leaves the rest unknown
+                    dirs = dirs.take().and_then(|mut ds| {
+                        let to = ds.iter().map(|d| resolve_cmd(t, Some(d.as_path()))).collect::<Option<Vec<_>>>()?;
                         for d in to {
-                            if !ds.contains(&d) {
+                            if d.is_dir() && !ds.contains(&d) {
                                 ds.push(d);
                             }
                         }
-                    }
+                        Some(ds)
+                    });
                     true
                 }
             },
@@ -421,7 +423,7 @@ fn cmd_read_only(line: &str, cwd: Option<PathBuf>) -> bool {
                 !shadowed(name, dirs.as_deref())
                     && match name {
                         "git" => git_reads(args),
-                        "powershell" | "pwsh" => ps_cli_reads(args),
+                        "powershell" | "pwsh" => ps_cli_reads(args, name == "pwsh"),
                         _ => true,
                     }
             }
@@ -443,12 +445,13 @@ fn shadowed(name: &str, dirs: Option<&[PathBuf]>) -> bool {
     dirs.iter().any(|dir| exts.iter().any(|e| dir.join(format!("{name}{e}")).exists()))
 }
 
-/// `powershell [-NoProfile …] [-Command] <script>` whose script only reads.
-fn ps_cli_reads(args: &[String]) -> bool {
+/// `powershell [-NoProfile …] [-Command] <script>` whose script only reads. (`pwsh` needs the
+/// `-Command`: without it, it runs a file.)
+fn ps_cli_reads(args: &[String], pwsh: bool) -> bool {
     let mut i = 0;
     while let Some(a) = args.get(i) {
         let Some(opt) = a.strip_prefix('-').map(str::to_ascii_lowercase) else {
-            return ps_reads(&args[i..].join(" "));
+            return !pwsh && ps_reads(&args[i..].join(" "));
         };
         match opt.as_str() {
             "noprofile" | "nop" | "noninteractive" | "noni" | "nologo" => i += 1,
@@ -463,8 +466,9 @@ fn ps_cli_reads(args: &[String]) -> bool {
 /// arguments: variables, subexpressions, script blocks, types, splatting, the call operator,
 /// redirection, comments.
 fn ps_split(script: &str) -> Option<Vec<Vec<String>>> {
-    // PowerShell also takes typographic quotes as quotes, and closes a '…' with a ’
-    if script.contains(|c| ('\u{2018}'..='\u{201E}').contains(&c)) {
+    // PowerShell also takes typographic quotes as quotes (and closes a '…' with a ’), and dashes
+    // as `-` (`–Wait`)
+    if script.contains(|c| ('\u{2013}'..='\u{201E}').contains(&c)) {
         return None;
     }
     let c: Vec<char> = script.chars().collect();
@@ -522,6 +526,9 @@ fn ps_split(script: &str) -> Option<Vec<Vec<String>>> {
 
 fn ps_reads(script: &str) -> bool {
     let Some(cmds) = ps_split(script) else { return false };
+    if cmds.iter().flatten().any(|w| unc(w)) {
+        return false;
+    }
     let mut any = false;
     for words in cmds {
         let Some((first, args)) = words.split_first() else { continue };
@@ -694,6 +701,8 @@ mod tests {
             "printf -vX y",
             "printf *",
             "tail +1f Cargo.toml",
+            "tail -1f log",
+            "tail -5F log",
             "date 010100002030",
             "date -d",
             "git describe --dirty",
@@ -729,6 +738,9 @@ mod tests {
             "powershell -c \"Get-Content x -Tail 20\"",
             "cd /d sub & dir",
             "cd missing & dir",
+            "dir *.rs,*.toml",
+            "powershell Get-ChildItem",
+            "pwsh -c Get-ChildItem",
         ] {
             assert!(ok(l), "{l:?} should run in Plan mode");
         }
@@ -772,10 +784,19 @@ mod tests {
             "powershell -c \"Get-Content \\\\host\\share\\x\"",
             "powershell -c \"Get-Content -Path://host/x\"",
             "cd \\\\host\\share & dir",
+            "powershell -c \"Get-Content //host/share/x\"",
+            "powershell -c \"Get-Content a,//host/x\"",
+            "powershell -c \"git -C //host/share log\"",
+            "findstr /d:a;//host/share x *.txt",
+            "dir a,//host/share",
+            "type \\??\\UNC\\host\\share\\x",
+            // pwsh runs a file unless told -Command
+            "pwsh Get-Content x",
             // following a file never ends
             "powershell -c \"Get-Content x -Wait\"",
             "powershell -c \"gc x -wa\"",
             "powershell -c \"Get-Content x -Wait:1\"",
+            "powershell -c \"Get-Content x \u{2013}Wait\"",
             // cmd.exe's cd takes the rest of the line; and lists can't be followed
             "cd tools x & git status",
             "cd a;b & dir",

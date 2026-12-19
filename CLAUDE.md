@@ -138,8 +138,9 @@ project; ignore it here.
       that fails leaves cmd.exe where it was). Every other call gets exit 2 and a message saying Plan mode is
       read-only, not to retry, and to call `present_plan`. Always-allow rules don't apply; Plan never shows an
       approval card.
-    - Limits: git trusts the project's own `.git/config`, which can name programs (fsmonitor, textconv, a diff
-      driver), in every mode and in jcode's own `git status` too; a partial clone fetches missing objects when read.
+    - Limits: git trusts the project's own `.git`: its config can name programs (fsmonitor, textconv, a diff
+      driver), and on Windows a `.git` file can point to another computer. That holds in every mode and in jcode's own
+      `git status` too. A partial clone fetches missing objects when read.
     - Each message sent in Plan mode ends with `plan::NOTE` (the agent is planning); the transcript leaves it out.
     - **Questions and plans:** LLM Panel's own MCP server, `llm-panel jcode-mcp` (run from the gate's copy), is in every
       session as `llm_panel` (`shared: false`; `timeout_secs: 86400`, since jcode's default is 30 s). Its tools,
@@ -244,7 +245,7 @@ project; ignore it here.
   (and `cargo xwin check --all-targets`). Expect 0 warnings.
 - Windows tests under Wine: `cargo xwin test --no-run …`, then each test program in a Wine prefix of its own (never
   `~/.wine`) as `wine cmd /c "set HOME=<scratch folder>&& <program>.exe"`: Wine doesn't pass the Unix `HOME` on, and
-  without it the tests use `\tmp\local-llm`. Under Wine: 126 unit tests, 10 gate, 11 platform, 2 boundary.
+  without it the tests use `\tmp\local-llm`. Under Wine: 141 unit tests, 10 gate, 4 plan_mcp, 11 platform, 2 boundary.
   `platform::sys::under_wine()` leaves out what Wine does differently (paths keep the case they were typed in; a
   socket's shutdown doesn't wake a blocked read; ACLs a Unix mode can't hold). The window can't open under Wine here (no
   OpenGL context).
