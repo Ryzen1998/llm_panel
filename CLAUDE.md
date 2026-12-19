@@ -205,14 +205,14 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (133 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 12 in `tests/jcode_gate.rs`, 8 in
+  (134 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 12 in `tests/jcode_gate.rs`, 9 in
   `tests/platform.rs` and 2 in `tests/platform_boundary.rs`).
 - Windows cross-build (cargo-xwin, MSVC; Microsoft's CRT and SDK are cached in `~/.cache/cargo-xwin`):
   `XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 CARGO_BUILD_RUSTC_WRAPPER= CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/ignore:4099" cargo xwin build --release --target x86_64-pc-windows-msvc`
   (and `cargo xwin check --all-targets`). Expect 0 warnings.
 - Windows tests under Wine: `cargo xwin test --no-run …`, then each test program in a Wine prefix of its own (never
   `~/.wine`) as `wine cmd /c "set HOME=<scratch folder>&& <program>.exe"`: Wine doesn't pass the Unix `HOME` on, and
-  without it the tests use `\tmp\local-llm`. Under Wine: 126 unit tests, 10 gate, 11 platform, 2 boundary.
+  without it the tests use `\tmp\local-llm`. Under Wine: 127 unit tests, 10 gate, 12 platform, 2 boundary.
   `platform::sys::under_wine()` leaves out what Wine does differently (paths keep the case they were typed in; a
   socket's shutdown doesn't wake a blocked read; ACLs a Unix mode can't hold). The window can't open under Wine here (no
   OpenGL context).
@@ -280,6 +280,13 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-20, model card** (branch `claude/model-card`): Start / Stop is a small button beside the model's name, so
+  the card has no button row. Start is tinted: "▷ Start", or "Start" or "▷" when the whole name needs the room; Stop is
+  a quiet square. RAM and VRAM share one row under the context menu (`mem_meters`), with totals when they fit, one per
+  row at the largest text sizes. RAM comes from `platform::sys::ram_mib()` (`/proc/meminfo`, `GlobalMemoryStatusEx`)
+  into `server::Info::ram`. With several profiles the name is the profile menu. A remote profile shows the meters only
+  when its endpoint is on this machine (loopback, `on_this_machine`). Short of room, the status drops "Basalt" and the
+  context menu shows just the size before anything is cut.
 - **2026-12-20, sidebar button** (`c6f14c7`): the button that hides the sidebar is at the top left of the sidebar's
   header (`icon::SIDEBAR`, Phosphor sidebar-simple); with the sidebar hidden, the Chat, Code and Compare top bars show it
   in the same spot. The header row is 44px, level with the top bar. It's no longer in the Chat "…" menu; Ctrl+B stays.

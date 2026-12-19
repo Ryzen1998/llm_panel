@@ -214,6 +214,13 @@ fn ignored_signal_is_seen() {
     assert!(!signal_ignored(libc::SIGUSR2));
 }
 
+/// The model card's RAM meter: in use and installed, in MiB.
+#[test]
+fn ram_in_use_is_read() {
+    let (used, total) = platform::sys::ram_mib().expect("the RAM can be read");
+    assert!(total > 0 && used > 0 && used <= total, "{used} of {total} MiB");
+}
+
 #[cfg(unix)]
 #[test]
 fn stat_fields_survive_odd_command_names() {

@@ -51,6 +51,8 @@ pub struct Info {
     pub status: Status,
     pub n_ctx: u64,
     pub vram: Option<(u64, u64)>, // MiB used, total
+    /// This machine's RAM, MiB in use and installed (shown beside the VRAM).
+    pub ram: Option<(u64, u64)>,
     pub mtp: bool,
 }
 
@@ -262,6 +264,7 @@ impl Server {
                 status: if is_remote { Status::Ready } else { Status::Stopped },
                 n_ctx: init_ctx,
                 vram: None,
+                ram: None,
                 mtp: !is_remote,
             })),
             profile: Arc::new(Mutex::new(profile)),
@@ -515,6 +518,18 @@ impl Server {
         let epoch = self.epoch.load(Ordering::SeqCst);
         let prof = self.profile.lock().unwrap().clone();
         let v = vram();
+        let ram = platform::sys::ram_mib();
+        {
+            // repainted only when the card's tenths of a GB change, not for every page the system touches
+            let mut i = self.info.lock().unwrap();
+            let tenths = |r: Option<(u64, u64)>| r.map(|(used, total)| (used * 10 / 1024, total * 10 / 1024));
+            let changed = tenths(i.ram) != tenths(ram);
+            i.ram = ram;
+            drop(i);
+            if changed {
+                ctx.request_repaint();
+            }
+        }
         if prof.is_remote {
             self.poll_remote(&prof, v, epoch, ctx);
         } else {

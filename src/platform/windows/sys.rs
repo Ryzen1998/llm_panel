@@ -23,6 +23,21 @@ pub fn total_ram_gb() -> u64 {
     }
 }
 
+/// RAM in use and installed, in MiB. In use is what programs can't get back: the total less
+/// what's available (the standby list doesn't count), as Task Manager shows it.
+pub fn ram_mib() -> Option<(u64, u64)> {
+    // SAFETY: a zeroed structure with its length set, as the call wants
+    unsafe {
+        let mut m: MEMORYSTATUSEX = std::mem::zeroed();
+        m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        if GlobalMemoryStatusEx(&mut m) == 0 {
+            return None;
+        }
+        let mib = 1024 * 1024;
+        Some((m.ullTotalPhys.saturating_sub(m.ullAvailPhys) / mib, m.ullTotalPhys / mib))
+    }
+}
+
 /// Running under Wine, not Windows: tests leave out what Wine does differently (a socket's
 /// shutdown doesn't wake a read blocked on it there).
 #[cfg(test)]
