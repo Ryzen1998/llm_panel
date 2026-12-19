@@ -161,13 +161,13 @@ base_url = "http://127.0.0.1:{PORT}/v1"
 auth = "none"
 requires_api_key = false
 default_model = "qwen4-unbound"
-supports_reasoning_effort = true    # Think on / off = reasoning effort "high" / "none"
+supports_reasoning_effort = true    # Think's levels: reasoning effort none / low / high / max
 
 [[providers.local.models]]
 id = "qwen4-unbound"
 context_window = {CTX}               # the model server's context size, never more
 input = ["text", "image"]
-reasoning_effort = "high"           # Think on by default
+reasoning_effort = "high"           # Think's default level
 "#;
 
 /// Replaces jcode's built-in prompt (which tells it to commit as it goes). Written if missing, or
@@ -2420,6 +2420,13 @@ mod tests {
         assert_eq!(strip_reasoning(&format!("A *{m}x{m}* B *{m}y{m}*")), "A  B");
         assert_eq!(strip_reasoning("plain *text*"), "plain *text*");
         assert_eq!(strip_reasoning(&format!("Done.*{m}unfinished")), "Done.");
+    }
+
+    #[test]
+    fn new_sessions_start_at_thinks_default_level() {
+        // the Code screen counts on it, and sends a level only when it differs
+        let want = format!("reasoning_effort = \"{}\"", crate::effort::Effort::default().api());
+        assert!(CONFIG_TOML.lines().any(|l| l.starts_with(&want)), "{want}");
     }
 
     /// The verdict in Ask mode, where the folders don't matter.

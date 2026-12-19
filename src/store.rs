@@ -1,4 +1,5 @@
 //! Settings, chats and attachments — backward-compatible with existing JSON files.
+use crate::effort::Effort;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
@@ -172,7 +173,9 @@ pub struct Settings {
     pub max_tokens: u32,
     pub seed: Option<i64>,
     pub system: String,
+    /// Chat's Think switch; `think_effort` is how hard the model thinks while it's on.
     pub thinking: bool,
+    pub think_effort: Effort,
     pub show_thinking: bool,
     pub auto_compact: bool,
     pub compact_at: u32,
@@ -197,8 +200,9 @@ pub struct Settings {
     pub recent: Vec<String>,
     /// Project folders opened on the Code screen, newest first.
     pub code_projects: Vec<String>,
-    /// Think on the Code screen (the agent reasons before it acts).
+    /// Think on the Code screen (the agent reasons before it acts), and how hard while it's on.
     pub code_think: bool,
+    pub code_effort: Effort,
     /// The Code screen's approval mode per project folder (`review` or `turbo`; Ask otherwise).
     pub code_modes: std::collections::BTreeMap<String, String>,
     /// The Code screen terminal's Run command per project folder.
@@ -231,6 +235,7 @@ impl Default for Settings {
             seed: None,
             system: String::new(),
             thinking: false,
+            think_effort: Effort::default(),
             show_thinking: false,
             auto_compact: true,
             compact_at: 85,
@@ -250,6 +255,7 @@ impl Default for Settings {
             recent: vec![],
             code_projects: vec![],
             code_think: true,
+            code_effort: Effort::default(),
             code_modes: Default::default(),
             code_run: Default::default(),
             term_height: default_term_height(),
@@ -663,5 +669,17 @@ mod tests {
         let q = "ΟΔΟΣ".to_lowercase(); // "οδος", final sigma
         assert!(c.matches(&q));
         assert!(c.matches("οδοσ"));
+    }
+
+    #[test]
+    fn settings_from_before_effort_levels_think_at_high() {
+        let s: Settings = serde_json::from_str(r#"{"thinking": true, "code_think": false}"#).unwrap();
+        assert!(s.thinking && !s.code_think);
+        assert_eq!((s.think_effort, s.code_effort), (Effort::High, Effort::High));
+        let s = Settings { think_effort: Effort::Low, code_effort: Effort::Max, ..s };
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!((v["think_effort"].as_str(), v["code_effort"].as_str()), (Some("low"), Some("max")));
+        let back: Settings = serde_json::from_value(v).unwrap();
+        assert_eq!((back.think_effort, back.code_effort), (Effort::Low, Effort::Max));
     }
 }

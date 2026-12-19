@@ -36,6 +36,7 @@ project; ignore it here.
 | `main.rs` | Entry. GUI by default; `tui`, `daemon`, `status`, `stop`, `install-service`, `setup` (`--ctx N`, `--no-opencode`, `--force`), `--help`, `--version`. The hidden `jcode-gate` / `jcode-reaper` are handled first. |
 | `app.rs` | The GUI: sidebar, chat, Compare, settings, model card, the Chat ⇄ Code switch (Ctrl+1 / Ctrl+2), test hooks. |
 | `api.rs` | OpenAI-compatible streaming (SSE), compaction summaries, titles. A reply cut off mid-stream is reported as an error. |
+| `effort.rs` | Thinking effort: the levels, what a request sends for each, the composers' Think pill and its menu. |
 | `md.rs` | Markdown → egui, with code cards. |
 | `store.rs` | Settings, chats, attachments (JSON, backward compatible). |
 | `server.rs` | Finds the model server through `/proc` (`-m serve.server`), starts it detached, stops it with signals, polls its state. |
@@ -70,6 +71,24 @@ project; ignore it here.
 - **Search:** the sidebar box uses `search.rs` (built on the first search, kept in step after); chats that hold the query
   only inside words come after the ranked ones. No model and no embeddings.
 - **Daemon:** `Cmd::Remember`, `Forget`, `SetMemory`, `Search` (→ `Ev::Found`); the TUI has them in its palette.
+
+## Thinking effort (Chat and Code)
+- **Levels:** Off, Low, High (default) and Max, picked from the Think pill in each composer ("Think · High", a menu
+  with a level meter per row). Chat and the Code screen keep their own level.
+- **They're the model's own levels, no budgets:** Qwen4's template knows off, low, high and xhigh (Basalt's
+  `serve/models/qwen4_encoding.py`). Basalt takes `reasoning_effort` `none`, `low`, `high` and `max` (→ xhigh), and reads
+  `medium` as `high`. The level goes into a system line at the top of the prompt ("Reasoning effort is set to low."),
+  so a change rereads the whole conversation once.
+- **Settings:** `thinking` + `think_effort` (Chat), `code_think` + `code_effort` (Code). Off turns the switch off and
+  keeps the level for next time; files from before the levels load at High. `Effort` reads any unknown value as High.
+- **Chat:** requests send `chat_template_kwargs.enable_thinking` and `reasoning_effort` (`api::thinking_fields`), only
+  to the local server. Compare's per-side Think uses Chat's level. The daemon and the TUI use the saved level.
+- **Code:** `Cmd::SetReasoningEffort` with the same values, before the next message, only when the session's level
+  differs (a new session starts at config.toml's `high`). jcode (`supports_reasoning_effort = true`, its DeepSeek-style
+  path) accepts none/low/medium/high/max and puts the value in the request unchanged. No jcode patch.
+- **Checked (2026-12-20), without the model:** a stand-in server that logged each request saw Chat send none/low/high/max
+  (with `enable_thinking` false for Off) and LLM Panel's jcode build pass them on unchanged. Basalt's own request
+  parsing and Qwen4 encoder render four different prompts for them, the same for Chat and Code.
 
 ## Code screen
 - **Engine:** jcode **v1.11.5** (MIT, github.com/1jehuang/jcode). In `~/local-llm/jcode/`, `dist/` holds the binary,
@@ -165,7 +184,7 @@ project; ignore it here.
   system prompt through `$JCODE_HOME/prompt-overlay.md`, rewritten at each start. jcode's own memory is off
   (`[features] memory = false`, `memory_sidecar_enabled = false`). The "…" menu has the switch and "Edit memory…".
 - **Features:** project picker, sessions (resume, rewind, undo rewind, compact), steering (Enter), Stop (Esc), the Think
-  chip, the approval modes, plan checklist, diffs with line numbers, context meter, "Not finished" calls on resume, and a
+  level chip, the approval modes, plan checklist, diffs with line numbers, context meter, "Not finished" calls on resume, and a
   clean stop when the model is stopped mid-task.
 - **jcode quirks:**
   - Replies can arrive out of order. rewind, attach and set_reasoning_effort hold back the session's next commands.
@@ -205,7 +224,7 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (133 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 12 in `tests/jcode_gate.rs`, 8 in
+  (143 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 12 in `tests/jcode_gate.rs`, 8 in
   `tests/platform.rs` and 2 in `tests/platform_boundary.rs`).
 - Windows cross-build (cargo-xwin, MSVC; Microsoft's CRT and SDK are cached in `~/.cache/cargo-xwin`):
   `XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 CARGO_BUILD_RUSTC_WRAPPER= CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/ignore:4099" cargo xwin build --release --target x86_64-pc-windows-msvc`
@@ -229,6 +248,7 @@ project; ignore it here.
 - Memory and search steps: `REMEMBER:<n>` (message index, negative from the end), `FACT:<text>`, `ONELINE`,
   `SAVEFACT`, `UNDO`, `MEMORY`, `MEMTEXT:<text>` (`\n` for new lines), `MEMSAVE`, `MEMON`, `MEMOFF`, `NEW`, `CLOSE`,
   `SEARCH:<query>`, `OPENHIT` (opens the first result).
+- Think steps (no model needed): `THINK` (on / off), `THINK:<off|low|high|max>`, `THINKMENU` (opens the menu).
 - Code screen steps:
   - `CODE`, `CODE:PROJECT:<dir>`, `CODE:NEW`, `CODE:SESSION:<n>`;
   - `CODE:SEND:<text>`, `CODE:STEER:<text>`;
@@ -242,9 +262,11 @@ project; ignore it here.
     `CODE:MCPEDIT:<name|new>`, `CODE:MCPCHECK[:name]`, `CODE:MCPPASTE:<json>`, `CODE:MCPSEARCH:<query>`,
     `CODE:MCPINSTALL:<n>`, `CODE:MCPPROJECT:<name>:<on|off>`;
   - `CODE:MENU` (the "…" menu), `CODE:TERM`, `CODE:TERMTYPE:<text>` (`\n` is Enter), `CODE:TERMRUN`, `CODE:TERMASKRUN`;
-  - `CODE:THINK[:on|off]`, `CODE:INSTALL`, `CODE:WAIT:<ms>`;
+  - `CODE:THINK[:on|off|low|high|max]`, `CODE:THINKMENU`, `CODE:INSTALL`, `CODE:WAIT:<ms>`;
   - `CODE:COMPACT|REWIND|UNDO|STOP`, `CODE:STOPMODEL|STARTMODEL`;
   - `CODE:OPEN:…`, `CODE:SCROLL:…`.
+- A hidden Wayland window gets no frames, so `LLM_PANEL_SHOT` never fires (seen 2026-12-20): run screenshot windows on
+  XWayland (`env -u WAYLAND_DISPLAY DISPLAY=:0`); egui draws the same pixels.
 - Look at a screenshot of every screen you change. Keep screenshots in `design-shots/`, which git ignores. The design
   notes are in `design-shots/README.md` in the main checkout.
 - The model server: check what's running before starting it. Only one instance fits. Stop only what you started. For

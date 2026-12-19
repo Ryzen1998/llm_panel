@@ -1,5 +1,6 @@
 //! OpenAI-compatible calls to llama-server (or any remote OpenAI-compatible endpoint):
 //! streaming replies, compaction summaries, and title generation.
+use crate::effort::Effort;
 use crate::store::{Chat, Message, ModelProfile, Settings};
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader};
@@ -30,6 +31,8 @@ pub struct Sampling {
     pub max_tokens: u32,
     pub seed: Option<i64>,
     pub thinking: bool,
+    /// How hard the model thinks while `thinking` is on.
+    pub effort: Effort,
 }
 
 impl Sampling {
@@ -42,8 +45,17 @@ impl Sampling {
             max_tokens: s.max_tokens,
             seed: s.seed,
             thinking: s.thinking,
+            effort: s.think_effort,
         }
     }
+}
+
+/// A reply's thinking fields for the local server: the template's switch and the level (see `effort`).
+fn thinking_fields(effort: Effort) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("chat_template_kwargs".into(), json!({"enable_thinking": effort.thinks()}));
+    m.insert("reasoning_effort".into(), json!(effort.api()));
+    m
 }
 
 pub const COMPACT_PROMPT: &str = "Summarize our conversation so far as a briefing for yourself, so you can continue it \
@@ -219,8 +231,7 @@ pub fn stream_reply(profile: ModelProfile, messages: Vec<Value>, sampling: Sampl
             if (sampling.repeat_penalty - 1.0).abs() > 0.001 {
                 obj.insert("repeat_penalty".into(), json!(sampling.repeat_penalty));
             }
-            obj.insert("chat_template_kwargs".into(), json!({"enable_thinking": sampling.thinking}));
-            obj.insert("reasoning_effort".into(), json!(if sampling.thinking { "high" } else { "none" }));
+            obj.extend(thinking_fields(Effort::effective(sampling.thinking, sampling.effort)));
         }
         if sampling.max_tokens > 0 {
             obj.insert("max_tokens".into(), json!(sampling.max_tokens));
@@ -572,6 +583,65 @@ mod tests {
             }
         };
         assert_eq!(done, Ok(()));
+    }
+
+    /// The JSON body of one reply request to a local model server, as it reaches the server.
+    fn local_request_body(sampling: Sampling) -> Value {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            if let Some(Ok(mut s)) = l.incoming().next() {
+                let mut r = BufReader::new(&s);
+                let (mut line, mut len) = (String::new(), 0);
+                while r.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                let _ = tx.send(serde_json::from_slice::<Value>(&body).unwrap());
+                let _ = write!(s, "HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: [DONE]\n\n");
+            }
+        });
+        let profile = ModelProfile { is_remote: false, port, ..Default::default() };
+        let s = stream_reply(profile, vec![json!({"role": "user", "content": "hi"})], sampling, egui::Context::default());
+        let body = rx.recv_timeout(Duration::from_secs(5)).expect("no request reached the server");
+        while !matches!(s.rx.recv_timeout(Duration::from_secs(5)), Ok(Event::Done(_)) | Err(_)) {}
+        body
+    }
+
+    #[test]
+    fn each_think_level_reaches_the_server() {
+        // (Think on, level) -> (reasoning_effort, enable_thinking)
+        let cases = [
+            ((false, Effort::Max), ("none", false)),
+            ((true, Effort::Off), ("none", false)),
+            ((true, Effort::Low), ("low", true)),
+            ((true, Effort::High), ("high", true)),
+            ((true, Effort::Max), ("max", true)),
+        ];
+        for ((on, level), (effort, think)) in cases {
+            let sampling = Sampling { thinking: on, effort: level, ..Sampling::from_settings(&Settings::default()) };
+            let body = local_request_body(sampling);
+            assert_eq!(body["reasoning_effort"], effort, "{on} {level:?}");
+            assert_eq!(body["chat_template_kwargs"], json!({"enable_thinking": think}), "{on} {level:?}");
+            // the model's own levels: no thinking budget
+            assert!(body.get("reasoning_budget_tokens").is_none() && body.get("reasoning_budget").is_none());
+        }
+    }
+
+    #[test]
+    fn think_follows_the_settings() {
+        let mut s = Settings::default();
+        assert_eq!((s.thinking, s.think_effort), (false, Effort::High));
+        s.thinking = true;
+        s.think_effort = Effort::Low;
+        let sampling = Sampling::from_settings(&s);
+        assert_eq!(Effort::effective(sampling.thinking, sampling.effort), Effort::Low);
+        assert_eq!(thinking_fields(Effort::Low)["reasoning_effort"], "low");
     }
 
     #[test]
