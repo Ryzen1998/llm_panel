@@ -581,7 +581,7 @@ pub fn attachment_from_path(p: &Path) -> Result<Attachment, String> {
             image_attachment(img, name)
         }
         "pdf" => {
-            let out = std::process::Command::new("pdftotext")
+            let out = crate::platform::command("pdftotext")
                 .args(["-layout"])
                 .arg(p)
                 .arg("-")

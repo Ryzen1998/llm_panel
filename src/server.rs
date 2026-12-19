@@ -1,9 +1,9 @@
 //! Starting/stopping llama-server (or using a remote OpenAI-compatible profile)
 //! and watching its state on a background thread (polled every 1.5 s).
+use crate::platform::{self, Sig};
 use crate::store::{ModelProfile, models_dir, root};
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -85,61 +85,7 @@ fn launch_record() -> PathBuf {
     root().join(".llm-panel-server.pid")
 }
 
-/// (parent pid, start time in clock ticks) of a live process, from `/proc/<pid>/stat`.
-fn proc_stat(pid: i32) -> Option<(i32, u64)> {
-    parse_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
-}
-
-fn parse_stat(s: &str) -> Option<(i32, u64)> {
-    // the command name (field 2) is in parentheses and may itself contain spaces or ')'
-    let f: Vec<&str> = s[s.rfind(')')? + 1..].split_whitespace().collect();
-    Some((f.get(1)?.parse().ok()?, f.get(19)?.parse().ok()?))
-}
-
-/// The process `pid` is still the one that had this start time (not exited, pid not reused).
-fn same_process(pid: i32, start: u64) -> bool {
-    proc_stat(pid).is_some_and(|(_, s)| s == start)
-}
-
-/// All live descendants of `pid` as (pid, start time), found by following parent links in `/proc`.
-fn descendants(pid: i32) -> Vec<(i32, u64)> {
-    let all: Vec<(i32, i32, u64)> = std::fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let p = e.file_name().to_str()?.parse::<i32>().ok()?;
-            let (pp, st) = proc_stat(p)?;
-            Some((p, pp, st))
-        })
-        .collect();
-    let mut out: Vec<(i32, u64)> = Vec::new();
-    let mut todo = vec![pid];
-    while let Some(parent) = todo.pop() {
-        for &(p, pp, st) in &all {
-            if pp == parent && p != pid && !out.iter().any(|&(o, _)| o == p) {
-                out.push((p, st));
-                todo.push(p);
-            }
-        }
-    }
-    out
-}
-
-/// `pid` is `ancestor` or one of its descendants.
-fn descends_from(pid: i32, ancestor: i32) -> bool {
-    let mut p = pid;
-    for _ in 0..64 {
-        if p == ancestor {
-            return true;
-        }
-        match proc_stat(p) {
-            Some((pp, _)) if pp > 1 => p = pp,
-            _ => return false,
-        }
-    }
-    false
-}
+use platform::proc::{descendants, descends_from, same_process};
 
 /// The server process `pid` found now was launched by LLM Panel (it is, or descends from, the
 /// process recorded in [`launch_record`]).
@@ -151,14 +97,6 @@ fn launched_by_panel(pid: i32) -> bool {
     same_process(rp, rst) && descends_from(pid, rp)
 }
 
-fn send(list: &[(i32, u64)], sig: libc::c_int) {
-    for &(p, st) in list {
-        if p > 1 && same_process(p, st) {
-            unsafe { libc::kill(p, sig) };
-        }
-    }
-}
-
 /// Written into `basalt/` by setup once the engine is extracted and its Python env is synced.
 pub const BASALT_MARKER: &str = ".llm-panel-installed";
 
@@ -167,7 +105,7 @@ pub const BASALT_MARKER: &str = ".llm-panel-installed";
 /// before the marker existed aren't sent back through setup.
 pub fn has_basalt() -> bool {
     let b = root().join("basalt");
-    b.join("bin/basalt").is_file() && b.join(".venv/bin/python").exists()
+    b.join("bin").join(format!("basalt{}", std::env::consts::EXE_SUFFIX)).is_file() && platform::sys::venv_python(&b.join(".venv")).exists()
 }
 
 /// Written by setup next to the bundled model when its verified download has a size other than
@@ -207,7 +145,7 @@ pub fn discover_basalts() -> Vec<String> {
 }
 
 pub fn detect_gpu_full() -> Option<(String, u64, String)> {
-    let out = Command::new("nvidia-smi")
+    let out = platform::command("nvidia-smi")
         .args(["--query-gpu=name,memory.total,compute_cap", "--format=csv,noheader,nounits"])
         .output()
         .ok()?;
@@ -256,10 +194,8 @@ pub fn discover_ggufs() -> Vec<String> {
 pub fn find_pid(port: u16, model_file: &str) -> Option<i32> {
     let port_str = port.to_string();
     let model_bytes = model_file.as_bytes();
-    for e in std::fs::read_dir("/proc").ok()?.flatten() {
-        let name = e.file_name();
-        let Some(pid) = name.to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
-        let Ok(cmd) = std::fs::read(e.path().join("cmdline")) else { continue };
+    for pid in platform::proc::pids() {
+        let Some(cmd) = platform::proc::cmdline(pid) else { continue };
         let parts: Vec<&[u8]> = cmd.split(|&b| b == 0).collect();
         let is_llama = parts.first().is_some_and(|a| a.ends_with(b"llama-server"));
         let is_basalt_server = parts.windows(2).any(|w| w[0] == b"-m" && w[1] == b"serve.server");
@@ -288,7 +224,7 @@ fn http_get(port: u16, path: &str) -> Option<(u16, String)> {
 }
 
 fn vram() -> Option<(u64, u64)> {
-    let out = Command::new("nvidia-smi")
+    let out = platform::command("nvidia-smi")
         .args(["--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"])
         .output()
         .ok()?;
@@ -420,25 +356,25 @@ impl Server {
         let log = std::fs::File::create(log_file()).map_err(|e| e.to_string())?;
         let log2 = log.try_clone().map_err(|e| e.to_string())?;
         let child = if prof.use_script {
-            Command::new(root().join("start-server.sh"))
-                .env("CTX", ctx_size.to_string())
-                .env("PORT", prof.port.to_string())
-                .stdin(Stdio::null())
-                .stdout(log)
-                .stderr(log2)
-                .process_group(0)
-                .spawn()
-                .map_err(|e| format!("couldn't start the model: {e}"))?
+            platform::proc::spawn_group(
+                platform::command(root().join("start-server.sh"))
+                    .env("CTX", ctx_size.to_string())
+                    .env("PORT", prof.port.to_string())
+                    .stdin(Stdio::null())
+                    .stdout(log)
+                    .stderr(log2),
+            )
+            .map_err(|e| format!("couldn't start the model: {e}"))?
         } else {
             let bin_dir = root().join("llama.cpp").join("current");
-            let local_bin = bin_dir.join("llama-server");
+            let local_bin = bin_dir.join(format!("llama-server{}", std::env::consts::EXE_SUFFIX));
             let server_bin = if local_bin.is_file() { local_bin } else { PathBuf::from("llama-server") };
             let model_path = if PathBuf::from(&prof.model).is_absolute() {
                 PathBuf::from(&prof.model)
             } else {
                 models_dir().join(&prof.model)
             };
-            let mut cmd = Command::new(&server_bin);
+            let mut cmd = platform::command(&server_bin);
             if bin_dir.is_dir() {
                 let ld = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
                 let new_ld = if ld.is_empty() {
@@ -481,12 +417,7 @@ impl Server {
             for arg in extra {
                 cmd.arg(arg);
             }
-            cmd.stdin(Stdio::null())
-                .stdout(log)
-                .stderr(log2)
-                .process_group(0)
-                .spawn()
-                .map_err(|e| format!("couldn't start llama-server: {e}"))?
+            platform::proc::spawn_group(cmd.stdin(Stdio::null()).stdout(log).stderr(log2)).map_err(|e| format!("couldn't start llama-server: {e}"))?
         };
         let pid = child.id() as i32;
         *self.child.lock().unwrap() = Some(child);
@@ -496,7 +427,7 @@ impl Server {
         // status alone; one that already finished can't delete the record written here
         self.epoch.fetch_add(1, Ordering::SeqCst);
         // the launched process keeps its pid as the server (`start-server.sh` and `basalt` exec)
-        if let Some((_, st)) = proc_stat(pid) {
+        if let Some((_, st)) = platform::proc::stat(pid) {
             let _ = std::fs::write(launch_record(), format!("{pid} {st}\n"));
         }
         self.by_panel.store(true, Ordering::Relaxed);
@@ -514,13 +445,17 @@ impl Server {
             return;
         }
         let target = match find_pid(prof.port, &prof.model) {
-            Some(pid) => Some((pid, pid)),
-            // spawned with process_group(0), so its pid is the group id
-            None => self.child_alive().map(|pid| (-(pid as i32), pid as i32)),
+            Some(pid) => Some((pid, false)),
+            // spawned with spawn_group, so its pid is the group id
+            None => self.child_alive().map(|pid| (pid as i32, true)),
         };
-        if let Some((sig_target, pid)) = target {
+        if let Some((pid, group)) = target {
             self.remember_kids(pid);
-            unsafe { libc::kill(sig_target, libc::SIGINT) };
+            if group {
+                platform::proc::signal_group(pid, Sig::Int);
+            } else {
+                platform::proc::signal(pid, Sig::Int);
+            }
             *self.stopping.lock().unwrap() = Some(Instant::now());
             let mut i = self.info.lock().unwrap();
             self.epoch.fetch_add(1, Ordering::SeqCst);
@@ -542,8 +477,12 @@ impl Server {
     fn kill_tree(&self, pid: i32, group: bool) {
         self.remember_kids(pid);
         // descendants first: once the server dies they are re-parented and can't be found again
-        send(&self.stop_kids.lock().unwrap(), libc::SIGKILL);
-        unsafe { libc::kill(if group { -pid } else { pid }, libc::SIGKILL) };
+        platform::proc::signal_all(&self.stop_kids.lock().unwrap(), Sig::Kill);
+        if group {
+            platform::proc::signal_group(pid, Sig::Kill);
+        } else {
+            platform::proc::signal(pid, Sig::Kill);
+        }
     }
 
     /// The server has exited during a stop: asks any of its remembered descendants that are still
@@ -555,7 +494,7 @@ impl Server {
         if kids.is_empty() {
             return false;
         }
-        send(&kids, if since_stop.elapsed() > KILL_AFTER { libc::SIGKILL } else { libc::SIGTERM });
+        platform::proc::signal_all(&kids, if since_stop.elapsed() > KILL_AFTER { Sig::Kill } else { Sig::Term });
         true
     }
 
@@ -609,7 +548,7 @@ impl Server {
             (None, Some(t)) if child_pid.is_some() => {
                 if let Some(g) = child_pid.filter(|g| *g > 0) {
                     if t.elapsed() > KILL_AFTER {
-                        // spawned with process_group(0), so its pid is the group id
+                        // spawned with spawn_group, so its pid is the group id
                         self.kill_tree(g, true);
                     } else {
                         self.remember_kids(g);
@@ -679,7 +618,7 @@ impl Server {
             }
             if mtp.is_none() {
                 if let Some(pid) = pid {
-                    if let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+                    if let Some(cmd) = platform::proc::cmdline(pid) {
                         mtp = Some(cmd.windows(9).any(|w| w == b"draft-mtp"));
                     }
                 }
@@ -731,47 +670,4 @@ pub fn tail_log(max_lines: usize) -> String {
     }
     let lines: Vec<&str> = s.lines().collect();
     lines[lines.len().saturating_sub(max_lines)..].join("\n")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stat_fields_survive_odd_command_names() {
-        let line = "4242 (a) b (c)) S 77 4242 4242 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 987654 1000 10 18446744073709551615";
-        assert_eq!(parse_stat(line), Some((77, 987654)));
-        assert_eq!(parse_stat("1 (x) S"), None);
-    }
-
-    #[test]
-    fn descendants_are_found_through_the_parent_chain() {
-        // sh → sleep (grandchild of this test process); only processes this test started
-        let mut c = Command::new("sh").args(["-c", "sleep 30 & wait"]).process_group(0).spawn().unwrap();
-        let pid = c.id() as i32;
-        let mut kids = Vec::new();
-        for _ in 0..50 {
-            kids = descendants(pid);
-            if !kids.is_empty() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(kids.len(), 1, "{kids:?}");
-        let (sleep_pid, st) = kids[0];
-        assert!(same_process(sleep_pid, st));
-        assert!(descends_from(sleep_pid, pid));
-        assert!(!descends_from(pid, sleep_pid));
-        assert!(descendants(std::process::id() as i32).iter().any(|&(p, _)| p == sleep_pid));
-        send(&kids, libc::SIGKILL);
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
-        let _ = c.wait();
-        for _ in 0..50 {
-            if !same_process(sleep_pid, st) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(!same_process(sleep_pid, st));
-    }
 }

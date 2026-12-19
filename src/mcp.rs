@@ -21,10 +21,9 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::os::unix::process::CommandExt;
+use crate::platform::{self, Sig};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// The files in a project folder jcode reads MCP servers from, in jcode's order (a later file's
@@ -455,7 +454,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
     let tmp = path.with_extension(format!("tmp{}", fastrand::u32(..)));
     let res = (|| -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        let mut f = platform::fs::with_mode(std::fs::OpenOptions::new().write(true).create_new(true), 0o600).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         std::fs::rename(&tmp, path)
@@ -726,8 +725,7 @@ pub fn load_answers_at(path: &Path) -> (Answers, Option<String>) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Answers { version: 1, ..Answers::default() }),
             Err(e) => return Err(e.to_string()),
         };
-        // SAFETY: getuid can't fail
-        if !m.is_file() || m.uid() != unsafe { libc::getuid() } || m.mode() & 0o022 != 0 {
+        if !m.is_file() || !platform::fs::private_to_me(path, &m) {
             return Err("not a private file of this user".into());
         }
         let text = read_capped(path).map_err(|e| e.message)?.unwrap_or_default();
@@ -1562,7 +1560,7 @@ pub fn check(jcode: &Path, server: &Server, owner: (&str, &str), cancel: &std::s
             return failed(e);
         }
         let _ = std::fs::write(home.join("no_telemetry"), "1");
-        let mut cmd = Command::new(jcode);
+        let mut cmd = platform::command(jcode);
         cmd.args(["--no-update", "mcp", "test", &name])
             .env_clear()
             .envs(crate::jcode::kept_env())
@@ -1577,9 +1575,8 @@ pub fn check(jcode: &Path, server: &Server, owner: (&str, &str), cancel: &std::s
             .current_dir(&empty)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0);
-        let mut child = match cmd.spawn() {
+            .stderr(Stdio::piped());
+        let mut child = match platform::proc::spawn_group(&mut cmd) {
             Ok(c) => c,
             Err(e) => return failed(format!("jcode couldn't start: {e}")),
         };
@@ -1609,14 +1606,9 @@ pub fn check(jcode: &Path, server: &Server, owner: (&str, &str), cancel: &std::s
             }
         };
         // whatever it started goes with it
-        // SAFETY: plain signals to the group this check made
-        unsafe {
-            libc::kill(-pgid, libc::SIGTERM);
-        }
+        platform::proc::signal_group(pgid, Sig::Term);
         std::thread::sleep(Duration::from_millis(100));
-        unsafe {
-            libc::kill(-pgid, libc::SIGKILL);
-        }
+        platform::proc::signal_group(pgid, Sig::Kill);
         let _ = child.wait();
         let (stdout, stderr) = (t_out.join().unwrap_or_default(), t_err.join().unwrap_or_default());
         match status {
@@ -1749,7 +1741,7 @@ mod tests {
         assert_eq!(l.on().count(), 1);
         l.put(None, Server::stdio("c", "y", &["--z"]));
         save_user_at(&p, &l).unwrap();
-        assert_eq!(std::fs::metadata(&p).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(platform::fs::mode(&std::fs::metadata(&p).unwrap()) & 0o777, 0o600);
         let again = load_user_at(&p).unwrap();
         assert_eq!(again.servers.len(), 3);
         assert_eq!(again.get("b").unwrap().extra.get("custom"), Some(&json!(1)));
@@ -1823,7 +1815,7 @@ mod tests {
         assert_eq!(a.1, Standing::Changed);
         assert_eq!(st.rows.iter().find(|(p, _)| p.server.name == "b").unwrap().1, Standing::Off);
         // a file others can write is ignored: everything asks again
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o666)).unwrap();
+        platform::fs::set_mode(&path, 0o666).unwrap();
         let (ans, why) = load_answers_at(&path);
         assert!(why.is_some() && ans.projects.is_empty());
     }

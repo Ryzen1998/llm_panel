@@ -8,10 +8,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use crate::platform;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// Folders never looked into, unless git tracks files in them: version control, build output,
 /// dependencies and caches.
@@ -39,7 +38,8 @@ struct Stat {
 
 impl Stat {
     fn of(m: &std::fs::Metadata) -> Stat {
-        Stat { size: m.len(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()), ino: m.ino() }
+        let (size, mtime, ctime, ino) = platform::fs::change_marks(m);
+        Stat { size, mtime, ctime, ino }
     }
 }
 
@@ -117,14 +117,14 @@ impl Store {
     pub fn open_in(root: &Path, project: &Path, make: bool) -> Result<Option<Store>, String> {
         let project = project.canonicalize().map_err(|e| format!("Couldn't open {}: {e}", project.display()))?;
         let name: String = project.file_name().map(|n| n.to_string_lossy().chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')).take(40).collect()).unwrap_or_default();
-        let dir = root.join(format!("{name}-{:016x}", fnv1a(project.as_os_str().as_bytes())));
+        let dir = root.join(format!("{name}-{:016x}", fnv1a(project.as_os_str().as_encoded_bytes())));
         if !make && !dir.join("state.json").is_file() {
             return Ok(None);
         }
         for d in [root, &dir, &dir.join("copies")] {
             std::fs::create_dir_all(d).map_err(|e| format!("Couldn't create {}: {e}", d.display()))?;
         }
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        let _ = platform::fs::set_mode(&dir, 0o700);
         let key = project.to_string_lossy().into_owned();
         // a store that can't be read (or is another folder's) starts over
         let state = std::fs::read(dir.join("state.json")).ok().and_then(|b| serde_json::from_slice::<State>(&b).ok()).filter(|s| s.project == key).unwrap_or(State { project: key, ..State::default() });
@@ -286,7 +286,7 @@ impl Store {
                 let tmp = parent.join(format!(".{name}.llm-panel-{}", std::process::id()));
                 let _ = std::fs::remove_file(&tmp);
                 let restored = copy_file(&self.dir.join("copies").join(&c), &tmp, mode)
-                    .and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode)).map_err(|e| e.to_string()))
+                    .and_then(|_| platform::fs::set_mode(&tmp, mode).map_err(|e| e.to_string()))
                     .and_then(|_| std::fs::rename(&tmp, &path).map_err(|e| e.to_string()));
                 if let Err(e) = restored {
                     let _ = std::fs::remove_file(&tmp);
@@ -304,7 +304,7 @@ impl Store {
 
     /// Notes a file, and copies it if it's small enough and there's room.
     fn note(&mut self, rel: &str, meta: &std::fs::Metadata, used: u64) -> Result<Base, String> {
-        let mut b = Base { stat: Stat::of(meta), mode: meta.mode() & 0o7777, copy: None };
+        let mut b = Base { stat: Stat::of(meta), mode: platform::fs::mode(meta) & 0o7777, copy: None };
         if meta.len() <= COPY_CAP && used + meta.len() <= COPIES_CAP {
             self.state.next_copy += 1;
             let name = format!("{:016x}", self.state.next_copy);
@@ -345,7 +345,7 @@ impl Store {
         let tmp = self.dir.join("state.json.tmp");
         let _ = std::fs::remove_file(&tmp);
         let text = serde_json::to_vec(&self.state).map_err(|e| e.to_string())?;
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|e| format!("Couldn't save the review: {e}"))?;
+        let mut f = platform::fs::with_mode(std::fs::OpenOptions::new().write(true).create_new(true), 0o600).open(&tmp).map_err(|e| format!("Couldn't save the review: {e}"))?;
         f.write_all(&text).map_err(|e| format!("Couldn't save the review: {e}"))?;
         std::fs::rename(&tmp, &path).map_err(|e| format!("Couldn't save the review: {e}"))
     }
@@ -417,7 +417,7 @@ fn walk_dir(dir: &Path, rel: &str, skip: &Path, files: &mut Vec<String>, dirs: &
 /// doesn't ignore, relative to `project`. `None` if it isn't a git work tree.
 fn git_files(project: &Path) -> Option<(Vec<String>, Vec<String>)> {
     let ls = |extra: &[&str]| -> Option<Vec<String>> {
-        let out = Command::new("git")
+        let out = platform::command("git")
             .arg("-C")
             .arg(project)
             .args(["-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "ls-files", "-z"])
@@ -467,11 +467,9 @@ fn content(path: &Path) -> Content {
 
 /// Copies `src` to a new file `dst` with `mode`: a reflink where the file system has them.
 fn copy_file(src: &Path, dst: &Path, mode: u32) -> Result<(), String> {
-    use std::os::fd::AsRawFd;
     let mut from = std::fs::File::open(src).map_err(|e| e.to_string())?;
-    let mut to = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode | 0o600).open(dst).map_err(|e| e.to_string())?;
-    // SAFETY: FICLONE between two open files
-    let cloned = unsafe { libc::ioctl(to.as_raw_fd(), libc::FICLONE, from.as_raw_fd()) } == 0;
+    let mut to = platform::fs::with_mode(std::fs::OpenOptions::new().write(true).create_new(true), mode | 0o600).open(dst).map_err(|e| e.to_string())?;
+    let cloned = platform::fs::reflink(&from, &to);
     let copied = if cloned { Ok(0) } else { std::io::copy(&mut from, &mut to) };
     if let Err(e) = copied {
         drop(to);
@@ -538,7 +536,7 @@ mod tests {
         write(&proj, "b.py", "b = 1\n");
         write(&proj, "gone.txt", "bye\n");
         write(&proj, "target/debug/x", "build output\n");
-        std::fs::set_permissions(proj.join("b.py"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        platform::fs::set_mode(&proj.join("b.py"), 0o755).unwrap();
         let mut s = Store::open_in(&root, &proj, true).unwrap().unwrap();
         s.prepare().unwrap();
         assert!(s.active());
@@ -562,7 +560,7 @@ mod tests {
         s.reject("gone.txt").unwrap();
         assert_eq!(std::fs::read_to_string(proj.join("a.py")).unwrap(), "a = 2\n");
         assert_eq!(std::fs::read_to_string(proj.join("b.py")).unwrap(), "b = 1\n");
-        assert_eq!(std::fs::metadata(proj.join("b.py")).unwrap().permissions().mode() & 0o777, 0o755, "its mode too");
+        assert_eq!(platform::fs::mode(&std::fs::metadata(proj.join("b.py")).unwrap()) & 0o777, 0o755, "its mode too");
         assert_eq!(std::fs::read_to_string(proj.join("gone.txt")).unwrap(), "bye\n");
         assert!(!proj.join("new").exists(), "the folders the agent made go with its file");
         assert!(s.changes().is_empty());
@@ -637,7 +635,7 @@ mod tests {
     fn git_projects_skip_ignored_files_and_keep_git_as_it_was() {
         let (root, proj) = (tmp("store4"), tmp("proj4"));
         let git = |args: &[&str]| {
-            let ok = Command::new("git").arg("-C").arg(&proj).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").stdout(Stdio::null()).stderr(Stdio::null()).status();
+            let ok = platform::command("git").arg("-C").arg(&proj).args(args).env("GIT_CONFIG_GLOBAL", if platform::WINDOWS { "NUL" } else { "/dev/null" }).env("GIT_CONFIG_NOSYSTEM", "1").stdout(Stdio::null()).stderr(Stdio::null()).status();
             assert!(ok.is_ok_and(|s| s.success()), "git {args:?}");
         };
         git(&["init", "-q"]);

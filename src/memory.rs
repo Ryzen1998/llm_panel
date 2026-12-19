@@ -261,14 +261,7 @@ mod tests {
         assert!(!d.contains("wor…"), "{d}");
     }
 
-    /// The account's own home folder, whatever `HOME` says.
-    fn real_home() -> Option<String> {
-        // SAFETY: getpwuid returns a pointer into static storage or null; it's read at once
-        unsafe {
-            let pw = libc::getpwuid(libc::geteuid());
-            (!pw.is_null()).then(|| std::ffi::CStr::from_ptr((*pw).pw_dir).to_string_lossy().into_owned())
-        }
-    }
+    use crate::platform::user::real_home;
 
     /// add / remove against a real file: the tests run under a fake HOME (see CLAUDE.md), and this
     /// one refuses to touch the user's own note in case they don't.

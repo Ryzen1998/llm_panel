@@ -8,6 +8,7 @@ mod guard;
 mod jcode;
 mod mcp;
 mod mcp_page;
+mod platform;
 mod terminal;
 mod md;
 mod memory;
@@ -22,7 +23,7 @@ mod theme;
 mod tui;
 
 use std::io::{Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use platform::ipc::{Listener, Stream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -84,7 +85,7 @@ fn main() -> eframe::Result {
 
     // single instance: a second launch just raises the running window
     let sock = socket_path();
-    if let Ok(mut s) = UnixStream::connect(&sock) {
+    if let Ok(mut s) = Stream::connect(&sock) {
         let _ = s.write_all(b"raise");
         return Ok(());
     }
@@ -98,14 +99,14 @@ fn main() -> eframe::Result {
             Err(e) => {
                 let msg = daemon::window_lock_message(e);
                 eprintln!("llm-panel: {msg}");
-                let _ = std::process::Command::new("notify-send").args(["-a", "LLM Panel", "LLM Panel didn't open", &msg]).spawn();
+                platform::desktop::alert("LLM Panel didn't open", &msg);
                 return Ok(());
             }
         }
     };
     let _ = std::fs::remove_file(&sock);
     let raise = Arc::new(AtomicBool::new(false));
-    let listener = UnixListener::bind(&sock).ok();
+    let listener = Listener::bind(&sock).ok();
 
     let saved_size = store::Settings::load().win_size.unwrap_or([1280.0, 840.0]);
     let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).ok().map(|i| {

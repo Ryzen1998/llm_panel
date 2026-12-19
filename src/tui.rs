@@ -18,7 +18,7 @@ use ratatui::{DefaultTerminal, Frame};
 use serde_json::{Value, json};
 use std::hash::{Hash, Hasher};
 use std::io::Write;
-use std::os::unix::net::UnixStream;
+use crate::platform::{self, ipc::Stream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -118,13 +118,8 @@ fn decode_path(raw: &str) -> String {
 }
 
 // ---------------------------------------------------------------- terminal
-static TERM_SIGNAL: AtomicBool = AtomicBool::new(false);
 /// An interactive program (OpenCode, Aider) owns the terminal right now.
 static JOB_RUNNING: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn on_term_signal(_: libc::c_int) {
-    TERM_SIGNAL.store(true, Ordering::SeqCst);
-}
 
 /// Raw mode, alternate screen and bracketed paste on. Alternate scroll is turned off: with it the
 /// mouse wheel sends arrow keys, and Up in an empty box edits the last message.
@@ -155,18 +150,11 @@ fn install_guards() {
             term_leave();
             prev(info);
         }));
-        unsafe {
-            let mut sa: libc::sigaction = std::mem::zeroed();
-            sa.sa_sigaction = on_term_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-            sa.sa_flags = libc::SA_RESTART;
-            libc::sigemptyset(&mut sa.sa_mask);
-            libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
-            libc::sigaction(libc::SIGHUP, &sa, std::ptr::null_mut());
-        }
+        platform::signals::catch_terminal_signals();
         // The main loop normally sees the flag within one poll. With the terminal gone (SIGHUP) it can
         // be stuck inside crossterm's reader, which spins on a hung-up tty — so make sure we still exit.
         std::thread::spawn(|| {
-            while !TERM_SIGNAL.load(Ordering::SeqCst) {
+            while !platform::signals::terminal_signalled() {
                 std::thread::sleep(Duration::from_millis(100));
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -794,7 +782,7 @@ struct Job {
 }
 
 struct Tui {
-    stream: UnixStream,
+    stream: Stream,
     rx: Receiver<Option<Ev>>,
     st: Option<StateView>,
     metas: Vec<ChatMeta>,
@@ -858,7 +846,7 @@ pub fn run() -> Result<(), String> {
 }
 
 impl Tui {
-    fn new(stream: UnixStream, rx: Receiver<Option<Ev>>) -> Self {
+    fn new(stream: Stream, rx: Receiver<Option<Ev>>) -> Self {
         let mut t = Tui {
             stream,
             rx,
@@ -2474,7 +2462,7 @@ impl Tui {
             if self.quit {
                 return Ok(());
             }
-            if TERM_SIGNAL.load(Ordering::SeqCst) {
+            if platform::signals::terminal_signalled() {
                 self.exit_msg = Some("Detached (the terminal was closed or the TUI was told to quit) — LLM Panel keeps running.".into());
                 return Ok(());
             }
@@ -2540,28 +2528,14 @@ impl Tui {
     /// Hand the terminal to an interactive program, then take it back. Fails only if the terminal
     /// can't be set up again.
     fn run_job(&mut self, term: &mut DefaultTerminal, job: Job) -> Result<(), String> {
-        use std::os::unix::process::CommandExt;
         term_leave();
         println!("Starting {} — quit it to come back to LLM Panel.", job.label);
-        let mut cmd = std::process::Command::new(&job.program);
+        let mut cmd = platform::command(&job.program);
         cmd.args(&job.args).env(&job.env.0, &job.env.1);
-        // like system(3): Ctrl+C / Ctrl+\ are for the program, so this process ignores them while it
-        // waits; the program itself must get the default handling back (ignored signals are inherited)
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::signal(libc::SIGINT, libc::SIG_DFL);
-                libc::signal(libc::SIGQUIT, libc::SIG_DFL);
-                Ok(())
-            });
-        }
-        let (old_int, old_quit) = unsafe { (libc::signal(libc::SIGINT, libc::SIG_IGN), libc::signal(libc::SIGQUIT, libc::SIG_IGN)) };
+        // like system(3): Ctrl+C / Ctrl+\ are for the program while this process waits
         JOB_RUNNING.store(true, Ordering::SeqCst);
-        let status = cmd.status();
+        let status = platform::signals::run_in_foreground(&mut cmd);
         JOB_RUNNING.store(false, Ordering::SeqCst);
-        unsafe {
-            libc::signal(libc::SIGINT, old_int);
-            libc::signal(libc::SIGQUIT, old_quit);
-        }
         if let Err(e) = term_enter() {
             term_leave();
             return Err(format!("couldn't take the terminal back after {}: {e}", job.label));
