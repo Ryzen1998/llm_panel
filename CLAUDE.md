@@ -76,19 +76,26 @@ project; ignore it here.
 - **Levels:** Off, Low, High (default) and Max, picked from the Think pill in each composer ("Think · High", a menu
   with a level meter per row). Chat and the Code screen keep their own level.
 - **They're the model's own levels, no budgets:** Qwen4's template knows off, low, high and xhigh (Basalt's
-  `serve/models/qwen4_encoding.py`). Basalt takes `reasoning_effort` `none`, `low`, `high` and `max` (→ xhigh), and reads
-  `medium` as `high`. The level goes into a system line at the top of the prompt ("Reasoning effort is set to low."),
-  so a change rereads the whole conversation once.
+  `serve/models/qwen4_encoding.py`). Basalt takes `reasoning_effort` `none`, `low`, `high` and `max` (→ xhigh). The
+  level goes into a system line at the top of the prompt ("Reasoning effort is set to low."), so a change rereads the
+  whole conversation once.
+- **Why there's no Medium:** Qwen4's template doesn't know it, and Basalt maps `medium` to `high`. A Medium made from a
+  thinking budget wouldn't work on the Code screen either: jcode can't send a budget per level (its `extra_body` is
+  fixed when it starts).
 - **Settings:** `thinking` + `think_effort` (Chat), `code_think` + `code_effort` (Code). Off turns the switch off and
   keeps the level for next time; files from before the levels load at High. `Effort` reads any unknown value as High.
 - **Chat:** requests send `chat_template_kwargs.enable_thinking` and `reasoning_effort` (`api::thinking_fields`), only
   to the local server. Compare's per-side Think uses Chat's level. The daemon and the TUI use the saved level.
-- **Code:** `Cmd::SetReasoningEffort` with the same values, before the next message, only when the session's level
-  differs (a new session starts at config.toml's `high`). jcode (`supports_reasoning_effort = true`, its DeepSeek-style
-  path) accepts none/low/medium/high/max and puts the value in the request unchanged. No jcode patch.
-- **Checked (2026-12-20), without the model:** a stand-in server that logged each request saw Chat send none/low/high/max
-  (with `enable_thinking` false for Off) and LLM Panel's jcode build pass them on unchanged. Basalt's own request
-  parsing and Qwen4 encoder render four different prompts for them, the same for Chat and Code.
+- **Code:** `Cmd::SetReasoningEffort` with the same values, before the first message of a session and later only when
+  the level changes. jcode's `create_session` can hand back a session it already has, at another level, so a new
+  session's level is never assumed. jcode (`supports_reasoning_effort = true`, its DeepSeek-style path) accepts
+  none/low/medium/high/max and puts the value in the request unchanged. No jcode patch.
+- **Checked (2026-12-20):** a stand-in server that logged each request saw Chat send none/low/high/max (with
+  `enable_thinking` false for Off) and LLM Panel's jcode build pass them on unchanged. With the model, one short question
+  per level in a fresh chat or session: thinking grew with the level, Chat 0 / 102 / 186 / 346 characters (5 / 57 / 91 /
+  130 tokens out), Code 0 / 101 / 173 / 296 (4 / 66 / 122 / 158). Only Off got the answer wrong. `server.log` prints
+  the same room-based "thinking budget" line for every thinking request and none for Off, so the level shows in `tg=`.
+  `/v1/models` lists `supported_efforts` max, high, low and none (default high).
 
 ## Code screen
 - **Engine:** jcode **v1.11.5** (MIT, github.com/1jehuang/jcode). In `~/local-llm/jcode/`, `dist/` holds the binary,

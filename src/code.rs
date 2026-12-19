@@ -1707,8 +1707,9 @@ impl CodeScreen {
                         fresh = true;
                         // the gate's mode, before the first message
                         self.send_cmd(Cmd::SetApprovalMode { session_id: sid.clone(), mode: self.mode() });
-                        // a new session starts at Think's default level (jcode's config.toml)
-                        self.effort = Some((sid.clone(), Effort::default().api().to_string()));
+                        // the Think level, before the first message: jcode can hand back a session it
+                        // already has (at another level) instead of a new one
+                        self.effort = None;
                         self.sync_effort(&sid);
                         // shown by its task until jcode names it (a name set here would stop jcode's)
                         if session.title.is_none() {
@@ -5053,9 +5054,9 @@ mod tests {
         c.input = "go".into();
         c.send(&env);
         let info = SessionInfo { session_id: "s".into(), title: None, working_dir: Some("/tmp".into()), status: "idle".into(), updated_at_ms: None };
-        c.on_event(Ev::Attached { session: info });
-        // a new session already thinks at High
-        assert!(efforts_before("go").is_empty());
+        c.on_event(Ev::Attached { session: info.clone() });
+        // a new session is told its level before its first message
+        assert_eq!(efforts_before("go"), ["high"]);
         for (level, want) in [(Effort::Low, "low"), (Effort::Max, "max"), (Effort::Off, "none"), (Effort::High, "high")] {
             say(&mut c, level, want);
             assert_eq!(efforts_before(want), [want], "{level:?}");
@@ -5068,6 +5069,16 @@ mod tests {
         c.on_event(Ev::ModelInfo { session_id: "s".into(), provider: None, model: None, reasoning_effort: Some("low".into()) });
         say(&mut c, Effort::High, "resumed");
         assert_eq!(efforts_before("resumed"), ["high"]);
+        // jcode can hand back the session it already has (here at Low) for a new one: the level
+        // still goes before the first message (seen with the real jcode)
+        say(&mut c, Effort::Low, "at low");
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.new_session();
+        c.sync_env(&env);
+        c.input = "new".into();
+        c.send(&env);
+        c.on_event(Ev::Attached { session: info });
+        assert_eq!(efforts_before("new"), ["high"]);
     }
 
     fn tool_msg(id: &str, name: &str, input: Value, content: &str) -> HistoryMessage {

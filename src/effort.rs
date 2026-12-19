@@ -98,10 +98,10 @@ impl Effort {
     /// The menu's line under the name.
     fn line(self) -> &'static str {
         match self {
-            Effort::Off => "Answers right away, no thinking.",
-            Effort::Low => "Thinks briefly. Quick answers.",
-            Effort::High => "Thinks it through. The default.",
-            Effort::Max => "Thinks longest, for hard problems.",
+            Effort::Off => "No thinking. Answers right away.",
+            Effort::Low => "Brief thinking. Quick answers.",
+            Effort::High => "Thinks it through. The usual.",
+            Effort::Max => "Longest thinking. Slowest answers.",
         }
     }
 

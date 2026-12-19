@@ -2424,7 +2424,7 @@ mod tests {
 
     #[test]
     fn new_sessions_start_at_thinks_default_level() {
-        // the Code screen counts on it, and sends a level only when it differs
+        // jcode's own default is Think's default, for any session nobody has told its level yet
         let want = format!("reasoning_effort = \"{}\"", crate::effort::Effort::default().api());
         assert!(CONFIG_TOML.lines().any(|l| l.starts_with(&want)), "{want}");
     }
