@@ -195,6 +195,8 @@ pub struct Settings {
     pub code_projects: Vec<String>,
     /// Think on the Code screen (the agent reasons before it acts).
     pub code_think: bool,
+    /// The Code screen's approval mode per project folder (`review` or `turbo`; Ask otherwise).
+    pub code_modes: std::collections::BTreeMap<String, String>,
     /// Set by [`Settings::load`] when `panel-state.json` exists but couldn't be read or parsed.
     /// Defaults are in use and the unreadable file was copied aside (path is in the message),
     /// so the next `save()` can't destroy it. Never serialized.
@@ -235,6 +237,7 @@ impl Default for Settings {
             recent: vec![],
             code_projects: vec![],
             code_think: true,
+            code_modes: Default::default(),
             load_error: None,
             extra: Default::default(),
         }

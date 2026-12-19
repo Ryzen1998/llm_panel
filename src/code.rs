@@ -1,7 +1,8 @@
 //! The Code screen: pick a project folder, give the coding agent a task, watch each step, and
 //! approve edits and commands. This file only keeps state and draws; the agent loop runs in an
 //! engine (`agent.rs`) that takes [`Cmd`]s and reports back with [`Ev`]s, drained once per frame.
-use crate::agent::{self, AlwaysRule, Cmd, DownReason, Engine, Ev, HistoryMessage, HistoryTool, PermissionDecision, SessionInfo, StopReason, TodoItem};
+use crate::agent::{self, AlwaysRule, ApprovalMode, Cmd, DownReason, Engine, Ev, HistoryMessage, HistoryTool, PermissionDecision, SessionInfo, StopReason, TodoItem};
+use crate::review;
 use crate::md::Md;
 use crate::server::Status;
 use crate::store::fmt_k;
@@ -11,11 +12,11 @@ use egui::{
     Sense, Stroke, StrokeKind, Ui, vec2,
 };
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 const COLUMN: f32 = 760.0;
@@ -50,6 +51,10 @@ pub mod ic {
     pub const TODO_DROPPED: &str = "\u{E602}"; // circle-dashed
     pub const DOWNLOAD: &str = "\u{E20C}"; // download-simple
     pub const ALLOWED: &str = "\u{E40C}"; // shield-check
+    pub const ASK_MODE: &str = "\u{E40A}"; // shield
+    pub const REVIEW: &str = "\u{E220}"; // eye
+    pub const TURBO: &str = "\u{E2DE}"; // lightning
+    pub const DELETED: &str = "\u{E234}"; // file-minus
 }
 
 /// What the screen needs from the rest of the app, each frame.
@@ -80,6 +85,8 @@ pub enum Out {
     ShowSidebar,
     /// The Think toggle changed: save it.
     Think(bool),
+    /// The approval modes changed (project folder → mode): save them.
+    Modes(BTreeMap<String, String>),
 }
 
 // ======================================================================= transcript model
@@ -143,6 +150,8 @@ struct Step {
     /// The permission request waiting on this step.
     request: Option<String>,
     description: String,
+    /// Why the call asks although the mode lets calls run (it can only be allowed once).
+    reason: Option<String>,
     decision: Option<PermissionDecision>,
     /// For a plan update: the plan it left.
     todos: Option<Vec<TodoItem>>,
@@ -168,6 +177,7 @@ impl Step {
             diff: None,
             request: None,
             description: String::new(),
+            reason: None,
             decision: None,
             todos: None,
             unfinished: false,
@@ -283,6 +293,11 @@ struct CtxQuery {
 /// How often, and for how long, the screen looks for the end of a compaction.
 const COMPACT_POLL: Duration = Duration::from_millis(1500);
 const CTX_QUERY_WAIT: Duration = Duration::from_millis(400);
+/// How long a send waits for a transcript on its way (it would wipe what's sent meanwhile).
+const LOAD_WAIT: Duration = Duration::from_secs(5);
+/// A call failing the same way this many times in a row stops the turn: the agent is stuck (jcode's
+/// plan tool can keep a model retrying the same mistake a thousand times).
+const STUCK_AFTER: u32 = 3;
 const CTX_QUERY_TRIES: u32 = 6;
 const COMPACT_WAIT: Duration = Duration::from_secs(120);
 
@@ -327,6 +342,15 @@ enum A {
     CancelInstall,
     /// Ask again before what this rule allows.
     Revoke(AlwaysRule),
+    Mode(ApprovalMode),
+    /// Keep these changed files as they are.
+    Accept(Vec<String>),
+    /// Put these files back as they were.
+    Reject(Vec<String>),
+    /// Show or hide the diff of this review row.
+    ReviewToggle(usize),
+    ReviewShowAll(usize),
+    ReviewCollapse,
 }
 
 pub struct CodeScreen {
@@ -345,6 +369,8 @@ pub struct CodeScreen {
     running: bool,
     turn_t0: Option<Instant>,
     turn_steps: usize,
+    /// The turn's latest failed call, as [`failure_key`] says, and how many times in a row it failed.
+    stuck: Option<(String, u32)>,
     compacting: bool,
     phase: String,
     ctx_used: Option<u64>,
@@ -367,6 +393,8 @@ pub struct CodeScreen {
     blur_input: bool,
     scroll_bottom: bool,
     hist: VecDeque<Hist>,
+    /// When the last transcript (resume, rewind, undo) was asked for.
+    loading: Option<Instant>,
     /// Messages in the session, as of the last history reply.
     msg_count: usize,
     /// The Think setting (from the app, each frame).
@@ -399,10 +427,180 @@ pub struct CodeScreen {
     test_wait: Option<Instant>,
     /// Scroll the transcript so this item is at the top.
     scroll_to_item: Option<usize>,
+    /// Each project's approval mode, by folder (Ask when not set).
+    modes: BTreeMap<String, ApprovalMode>,
+    /// Review mode for the open project: its snapshot and the changes waiting for the user.
+    review: Review,
+    /// A message held back while Review mode takes its snapshot.
+    held: Option<Held>,
+    /// Open the mode menu (screenshot hook).
+    show_mode_menu: bool,
+}
+
+/// A message waiting for Review mode's snapshot before it goes to the agent.
+struct Held {
+    /// What the agent gets (the user's text, and the note about rejected files).
+    content: String,
+    /// What the user typed, put back if the snapshot fails.
+    text: String,
+    rejected: Vec<String>,
+    /// Where its items start in the transcript.
+    at: usize,
+}
+
+/// Review mode, for the open project. The store does its file work on a thread, one job at a
+/// time; the screen keeps the list of changes it last reported.
+#[derive(Default)]
+struct Review {
+    project: Option<String>,
+    store: Arc<Mutex<Option<review::Store>>>,
+    rows: Vec<Row>,
+    jobs: VecDeque<Job>,
+    running: Option<(Job, Receiver<JobDone>)>,
+    /// The turn in flight is reviewed when it ends.
+    armed: bool,
+    /// When the last reviewed turn ended.
+    last_end: Option<Instant>,
+    /// Files the user put back, for the agent's next message in this session.
+    rejected: Vec<String>,
+    collapsed: bool,
+}
+
+/// A changed file in the review list.
+struct Row {
+    change: review::Change,
+    /// `None` for binary files and files too big to show.
+    diff: Option<Diff>,
+    open: bool,
+    all: bool,
+}
+
+impl Row {
+    fn new(change: review::Change) -> Row {
+        use review::Content::{Missing, Text};
+        let diff = match (&change.before, &change.after) {
+            (Text(a), Text(b)) => Some(unified(a, b, true)),
+            (Missing, Text(b)) => Some(Diff { created: true, ..unified("", b, true) }),
+            (Text(a), Missing) => Some(unified(a, "", true)),
+            _ => None,
+        };
+        Row { change, diff, open: false, all: false }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Job {
+    /// The project was opened: list what waits for review, and finish a task the panel didn't
+    /// see end.
+    Load,
+    Prepare(Then),
+    Finish,
+    /// List the changes again (files may have changed since).
+    List,
+    Accept(Vec<String>),
+    Reject(Vec<String>),
+    /// A snapshot no task follows.
+    Disarm,
+}
+
+/// What waits for a snapshot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then {
+    /// The held message.
+    Send,
+    /// Telling the gate (the mode changed to Review during a task; it was this mode before).
+    Mode(ApprovalMode),
+    /// Nothing: a turn started without a message (a late steer).
+    Nothing,
+}
+
+struct JobDone {
+    result: Result<(), String>,
+    /// The files it accepted or rejected.
+    done: Vec<String>,
+    rows: Vec<Row>,
+}
+
+/// Runs a store job (on a worker thread).
+fn run_job(store: &Mutex<Option<review::Store>>, project: &str, job: &Job) -> JobDone {
+    let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
+    if g.is_none() {
+        // only Review mode makes a store
+        let opened = match job {
+            Job::Load | Job::List | Job::Disarm => review::Store::existing(Path::new(project)),
+            _ => review::Store::open(Path::new(project)).map(Some),
+        };
+        match opened {
+            Ok(Some(st)) => *g = Some(st),
+            Ok(None) => return JobDone { result: Ok(()), done: vec![], rows: vec![] },
+            Err(e) => return JobDone { result: Err(e), done: vec![], rows: vec![] },
+        }
+    }
+    let Some(st) = g.as_mut() else { return JobDone { result: Ok(()), done: vec![], rows: vec![] } };
+    let mut done = vec![];
+    let result = match job {
+        Job::Load if st.active() => st.finish(),
+        Job::Load | Job::List => Ok(()),
+        Job::Prepare(_) => st.prepare(),
+        Job::Finish => st.finish(),
+        Job::Disarm => st.disarm(),
+        Job::Accept(files) | Job::Reject(files) => {
+            let mut first = Ok(());
+            for f in files {
+                let r = if matches!(job, Job::Accept(_)) { st.accept(f) } else { st.reject(f) };
+                match r {
+                    Ok(()) => done.push(f.clone()),
+                    Err(e) if first.is_ok() => first = Err(e),
+                    Err(_) => {}
+                }
+            }
+            first
+        }
+    };
+    JobDone { result, done, rows: st.changes().into_iter().map(Row::new).collect() }
+}
+
+/// What the agent is told with its next message about files the user put back.
+const REJECTED_TAG: &str = "\n\n[LLM Panel: the user rejected your changes to ";
+
+fn rejected_note(files: &[String]) -> String {
+    format!("{REJECTED_TAG}{}. Those files are back as they were before you changed them, and files you created are gone.]", files.join(", "))
+}
+
+/// `a`, `a and b`, `a, b and 2 more`.
+fn file_list(files: &[String]) -> String {
+    match files {
+        [] => String::new(),
+        [a] => a.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, c] => format!("{a}, {b} and {c}"),
+        [a, b, rest @ ..] => format!("{a}, {b} and {} more", rest.len()),
+    }
+}
+
+fn told_rejected(files: &[String]) -> String {
+    format!("Told the agent you rejected its changes to {}.", file_list(files))
+}
+
+/// The mode's name and its line in the menu.
+fn mode_text(m: ApprovalMode) -> (&'static str, &'static str) {
+    match m {
+        ApprovalMode::Ask => ("Ask", "Asks before every edit and command."),
+        ApprovalMode::Review => ("Review", "Commands and edits run without asking. Afterwards, accept or reject each changed file. Only changes inside the project can be rejected."),
+        ApprovalMode::Turbo => ("Turbo", "Nothing asks, except sudo, git push, and deleting or editing outside the project."),
+    }
+}
+
+fn mode_look(m: ApprovalMode) -> (&'static str, Option<Color32>) {
+    match m {
+        ApprovalMode::Ask => (ic::ASK_MODE, None),
+        ApprovalMode::Review => (ic::REVIEW, Some(theme::LILAC)),
+        ApprovalMode::Turbo => (ic::TURBO, Some(theme::WARN)),
+    }
 }
 
 impl CodeScreen {
-    pub fn new(ctx: egui::Context, projects: Vec<String>) -> Self {
+    pub fn new(ctx: egui::Context, projects: Vec<String>, modes: &BTreeMap<String, String>) -> Self {
         CodeScreen {
             ctx,
             engine: None,
@@ -418,6 +616,7 @@ impl CodeScreen {
             running: false,
             turn_t0: None,
             turn_steps: 0,
+            stuck: None,
             compacting: false,
             phase: String::new(),
             ctx_used: None,
@@ -434,6 +633,7 @@ impl CodeScreen {
             blur_input: false,
             scroll_bottom: true,
             hist: VecDeque::new(),
+            loading: None,
             msg_count: 0,
             think: true,
             effort: None,
@@ -454,6 +654,10 @@ impl CodeScreen {
             visible: false,
             test_wait: None,
             scroll_to_item: None,
+            modes: modes.iter().map(|(p, m)| (p.clone(), ApprovalMode::from_key(m))).filter(|(_, m)| *m != ApprovalMode::Ask).collect(),
+            review: Review::default(),
+            held: None,
+            show_mode_menu: false,
         }
     }
 
@@ -604,7 +808,9 @@ impl CodeScreen {
         self.projects.insert(0, dir.clone());
         self.projects.truncate(MAX_PROJECTS);
         self.out.push(Out::Projects(self.projects.clone()));
-        self.project = Some(dir);
+        self.project = Some(dir.clone());
+        self.review = Review { project: Some(dir), ..Review::default() };
+        self.queue_job(Job::Load);
         self.send_cmd(Cmd::ListSessions { limit: Some(200) });
         self.focus_input = true;
     }
@@ -615,6 +821,7 @@ impl CodeScreen {
         }
         self.leave_session();
         self.project = None;
+        self.review = Review::default();
     }
 
     /// Stops what runs in the current session and clears the transcript.
@@ -642,6 +849,8 @@ impl CodeScreen {
         self.msg_count = 0;
         self.todos = None;
         self.stopping = false;
+        // the note about rejected files is for the session that made them
+        self.review.rejected.clear();
     }
 
     /// A fresh session, created on the first message.
@@ -668,6 +877,9 @@ impl CodeScreen {
     }
 
     fn get_history(&mut self, sid: &str, why: Hist) {
+        if matches!(why, Hist::Rebuild | Hist::Rewind) {
+            self.loading = Some(Instant::now());
+        }
         self.hist.push_back(why);
         self.send_cmd(Cmd::GetHistory { session_id: sid.to_string() });
     }
@@ -715,13 +927,18 @@ impl CodeScreen {
     }
 
     fn can_send(&self, env: &Env) -> bool {
-        self.server.is_some() && self.project.is_some() && self.model_ok(env) && !self.compacting
+        self.server.is_some() && self.project.is_some() && self.model_ok(env) && !self.compacting && !self.loading()
+    }
+
+    /// A transcript is on its way: it replaces the screen's, so what's sent now would vanish.
+    fn loading(&self) -> bool {
+        self.loading.is_some_and(|t| t.elapsed() < LOAD_WAIT) && self.hist.iter().any(|h| matches!(h, Hist::Rebuild | Hist::Rewind))
     }
 
     pub fn send(&mut self, env: &Env) {
         let text = self.input.trim().to_string();
         // (while the session is still being created there's nothing to steer yet: keep the text)
-        if text.is_empty() || !self.can_send(env) || (self.running && self.session.is_none()) {
+        if text.is_empty() || !self.can_send(env) || (self.running && self.session.is_none()) || self.held.is_some() {
             return;
         }
         self.input.clear();
@@ -733,22 +950,43 @@ impl CodeScreen {
             }
             return;
         }
+        let at = self.items.len();
         self.items.push(Item::User { text: text.clone(), steer: false, queued: false });
+        // the agent hears which of its changes the user put back
+        let rejected = std::mem::take(&mut self.review.rejected);
+        let mut content = text.clone();
+        if !rejected.is_empty() {
+            content.push_str(&rejected_note(&rejected));
+            self.note(ic::UNDO, told_rejected(&rejected), theme::FAINT);
+        }
         // (jcode now closes the unfinished calls; the rows stay as they are)
         self.unfinished.clear();
         self.ctx_query = None;
         self.running = true;
         self.turn_t0 = Some(Instant::now());
         self.turn_steps = 0;
+        self.stuck = None;
         self.phase.clear();
         self.can_undo_rewind = false;
+        if self.mode() == ApprovalMode::Review {
+            // the files as they are now, before the agent starts
+            self.phase = "snapshot".into();
+            self.held = Some(Held { content, text, rejected, at });
+            self.queue_job(Job::Prepare(Then::Send));
+            return;
+        }
+        self.dispatch(content);
+    }
+
+    /// Sends a message that starts a turn.
+    fn dispatch(&mut self, content: String) {
         match self.session.clone() {
             Some(sid) => {
                 self.sync_effort(&sid);
-                self.send_cmd(Cmd::SendMessage { session_id: sid, content: text });
+                self.send_cmd(Cmd::SendMessage { session_id: sid, content });
             }
             None => {
-                self.queued_send = Some(text);
+                self.queued_send = Some(content);
                 self.send_cmd(Cmd::CreateSession { working_dir: self.project.clone() });
             }
         }
@@ -756,6 +994,14 @@ impl CodeScreen {
 
     pub fn cancel(&mut self) {
         if !self.running {
+            return;
+        }
+        // still taking the snapshot: the message never goes
+        if let Some(h) = self.held.take() {
+            self.running = false;
+            self.phase.clear();
+            self.turn_t0 = None;
+            self.review.rejected = h.rejected;
             return;
         }
         match &self.session {
@@ -779,8 +1025,8 @@ impl CodeScreen {
     fn answer(&mut self, i: usize, d: PermissionDecision) {
         let Some(sid) = self.session.clone() else { return };
         if let Item::Step(s) = &mut self.items[i] {
-            // "Always" exists only for edits and commands
-            if d == PermissionDecision::AllowAlways && AlwaysRule::for_call(&s.name, &s.input).is_none() {
+            // "Always" exists only for edits and commands, and not for what asks despite the mode
+            if d == PermissionDecision::AllowAlways && (AlwaysRule::for_call(&s.name, &s.input).is_none() || s.reason.is_some()) {
                 return;
             }
             let Some(rid) = s.request.take() else { return };
@@ -871,7 +1117,160 @@ impl CodeScreen {
                         self.send_cmd(Cmd::RevokeRule { session_id: sid, rule });
                     }
                 }
+                A::Mode(m) => self.set_approval_mode(m),
+                A::Accept(files) => self.queue_job(Job::Accept(files)),
+                A::Reject(files) => self.queue_job(Job::Reject(files)),
+                A::ReviewToggle(i) => {
+                    if let Some(r) = self.review.rows.get_mut(i) {
+                        r.open = !r.open;
+                    }
+                }
+                A::ReviewShowAll(i) => {
+                    if let Some(r) = self.review.rows.get_mut(i) {
+                        r.all = !r.all;
+                    }
+                }
+                A::ReviewCollapse => self.review.collapsed = !self.review.collapsed,
             }
+        }
+    }
+
+    // ------------------------------------------------------------ approval modes and review
+    /// The open project's approval mode.
+    fn mode(&self) -> ApprovalMode {
+        self.project.as_ref().and_then(|p| self.modes.get(p)).copied().unwrap_or_default()
+    }
+
+    fn set_approval_mode(&mut self, m: ApprovalMode) {
+        let Some(project) = self.project.clone() else { return };
+        let was = self.mode();
+        if m == was {
+            return;
+        }
+        if m == ApprovalMode::Ask {
+            self.modes.remove(&project);
+        } else {
+            self.modes.insert(project, m);
+        }
+        self.save_modes();
+        let Some(sid) = self.session.clone() else { return };
+        if m == ApprovalMode::Review && self.running && self.held.is_none() {
+            // the snapshot first: the gate hears of Review once it's taken
+            self.queue_job(Job::Prepare(Then::Mode(was)));
+        } else {
+            self.send_cmd(Cmd::SetApprovalMode { session_id: sid, mode: m });
+        }
+    }
+
+    fn save_modes(&mut self) {
+        let projects = &self.projects;
+        self.modes.retain(|p, _| projects.contains(p));
+        self.out.push(Out::Modes(self.modes.iter().map(|(p, m)| (p.clone(), m.key().to_string())).collect()));
+    }
+
+    fn queue_job(&mut self, job: Job) {
+        if self.review.project.is_some() {
+            self.review.jobs.push_back(job);
+            self.pump_review();
+        }
+    }
+
+    /// Takes in the store job that finished, and starts the next.
+    fn pump_review(&mut self) {
+        loop {
+            if let Some((job, rx)) = &self.review.running {
+                let done = match rx.try_recv() {
+                    Ok(d) => d,
+                    Err(TryRecvError::Empty) => return,
+                    Err(TryRecvError::Disconnected) => JobDone { result: Err("The review store stopped unexpectedly.".into()), done: vec![], rows: vec![] },
+                };
+                let job = job.clone();
+                self.review.running = None;
+                self.job_done(job, done);
+            }
+            let Some(job) = self.review.jobs.pop_front() else { return };
+            let Some(project) = self.review.project.clone() else { return };
+            let (tx, rx) = channel();
+            let (store, ctx, j) = (self.review.store.clone(), self.ctx.clone(), job.clone());
+            let started = std::thread::Builder::new().name("code-review".into()).spawn(move || {
+                let done = run_job(&store, &project, &j);
+                let _ = tx.send(done);
+                ctx.request_repaint();
+            });
+            if started.is_err() {
+                self.job_done(job, JobDone { result: Err("Couldn't start the review store.".into()), done: vec![], rows: vec![] });
+                continue;
+            }
+            self.review.running = Some((job, rx));
+        }
+    }
+
+    fn job_done(&mut self, job: Job, done: JobDone) {
+        // the rows keep their open diffs
+        let was: HashMap<String, (bool, bool)> = self.review.rows.iter().map(|r| (r.change.path.clone(), (r.open, r.all))).collect();
+        self.review.rows = done.rows;
+        // a few files show their diffs straight away
+        let few = self.review.rows.len() <= 3;
+        for r in &mut self.review.rows {
+            (r.open, r.all) = was.get(&r.change.path).copied().unwrap_or((few, false));
+        }
+        if matches!(job, Job::Finish | Job::Load) && !self.review.rows.is_empty() {
+            self.review.collapsed = false;
+        }
+        match (job, done.result) {
+            (Job::Prepare(Then::Send), Ok(())) => match self.held.take() {
+                Some(h) => {
+                    self.review.armed = true;
+                    self.phase.clear();
+                    self.dispatch(h.content);
+                }
+                // stopped while it was taken
+                None => self.queue_job(Job::Disarm),
+            },
+            (Job::Prepare(Then::Send), Err(e)) => {
+                if let Some(h) = self.held.take() {
+                    self.items.truncate(h.at);
+                    self.input = h.text;
+                    self.review.rejected = h.rejected;
+                    self.running = false;
+                    self.phase.clear();
+                    self.turn_t0 = None;
+                    self.focus_input = true;
+                }
+                self.out.push(Out::ToastErr(format!("Review mode couldn't take its snapshot, so nothing was sent. {e}")));
+            }
+            (Job::Prepare(Then::Mode(_)), Ok(())) => {
+                if self.mode() == ApprovalMode::Review {
+                    if let Some(sid) = self.session.clone() {
+                        self.send_cmd(Cmd::SetApprovalMode { session_id: sid, mode: ApprovalMode::Review });
+                    }
+                    self.review.armed = true;
+                } else {
+                    self.queue_job(Job::Disarm);
+                }
+            }
+            (Job::Prepare(Then::Mode(was)), Err(e)) => {
+                if self.mode() == ApprovalMode::Review {
+                    self.set_approval_mode(was);
+                }
+                self.out.push(Out::ToastErr(format!("Review mode couldn't take its snapshot. {e}")));
+            }
+            (Job::Prepare(Then::Nothing), Err(e)) => {
+                self.review.armed = false;
+                self.note(icon::WARNING, format!("Review mode couldn't take its snapshot, so this turn's changes can't be reviewed. {e}"), theme::ERR);
+            }
+            (Job::Reject(_), r) => {
+                for f in done.done {
+                    if !self.review.rejected.contains(&f) {
+                        self.review.rejected.push(f);
+                    }
+                }
+                if let Err(e) = r {
+                    self.out.push(Out::ToastErr(e));
+                }
+            }
+            (_, Err(e)) => self.out.push(Out::ToastErr(e)),
+            _ => {}
         }
     }
 
@@ -902,6 +1301,12 @@ impl CodeScreen {
         for ev in evs {
             self.on_event(ev);
         }
+        if self.review.armed && !self.running {
+            self.review.armed = false;
+            self.review.last_end = Some(Instant::now());
+            self.queue_job(Job::Finish);
+        }
+        self.pump_review();
         if self.running {
             self.ctx.request_repaint_after(Duration::from_millis(250));
         }
@@ -982,10 +1387,14 @@ impl CodeScreen {
                     Some(s) => *s = session.clone(),
                     None => self.sessions.push(session.clone()),
                 }
+                let mut fresh = false;
                 if self.session.is_none() {
                     if let Some(text) = self.queued_send.take() {
                         let sid = session.session_id.clone();
                         self.session = Some(sid.clone());
+                        fresh = true;
+                        // the gate's mode, before the first message
+                        self.send_cmd(Cmd::SetApprovalMode { session_id: sid.clone(), mode: self.mode() });
                         // a new session starts with Think on (jcode's settings)
                         self.effort = Some((sid.clone(), true));
                         self.sync_effort(&sid);
@@ -1003,6 +1412,10 @@ impl CodeScreen {
                 if self.session.as_deref() == Some(session.session_id.as_str()) {
                     if let Some(t) = &session.title {
                         self.title = Some(t.clone());
+                    }
+                    // a resumed session (the gate may know it with another mode)
+                    if !fresh {
+                        self.send_cmd(Cmd::SetApprovalMode { session_id: session.session_id.clone(), mode: self.mode() });
                     }
                 }
                 return;
@@ -1185,6 +1598,7 @@ impl CodeScreen {
             }
             Ev::ToolDone { call_id, output, error, .. } => {
                 let stopping = self.stopping;
+                let mut failed = None;
                 if let Some(s) = self.step_mut(&call_id) {
                     // jcode ends a command it was told to stop as if it had finished
                     let cut_short = stopping && error.is_none() && s.state == StepState::Running;
@@ -1214,13 +1628,18 @@ impl CodeScreen {
                         s.open = false;
                     }
                     s.error = error;
+                    if s.state == StepState::Failed {
+                        failed = Some((failure_key(s), failed_what(s), s.kind() == Kind::Todo));
+                    }
                     if s.kind() == Kind::Todo && s.state == StepState::Done {
                         let dropped = drop_retried_plans(&mut self.items);
                         self.turn_steps = self.turn_steps.saturating_sub(dropped);
                     }
                 }
+                self.count_failure(failed);
             }
-            Ev::PermissionRequest { request_id, tool_name, description, call_id, input, .. } => {
+            Ev::PermissionRequest { request_id, tool_name, description, call_id, input, reason, .. } => {
+                let reason = reason.map(|r| format!("Asks even in {} mode, because {r}.", mode_text(self.mode()).0));
                 self.close_thinking(None);
                 let found = match &call_id {
                     Some(c) => self.step_mut(c).is_some(),
@@ -1252,6 +1671,7 @@ impl CodeScreen {
                     s.state = StepState::Waiting;
                     s.request = Some(request_id);
                     s.description = description;
+                    s.reason = reason;
                     s.open = true;
                 }
                 if self.input.trim().is_empty() {
@@ -1301,8 +1721,13 @@ impl CodeScreen {
                 }
                 self.running = false;
                 self.stopping = false;
+                self.stuck = None;
                 self.phase.clear();
                 self.focus_input = true;
+                // changes still waiting for review may have moved on
+                if !self.review.armed && !self.review.rows.is_empty() {
+                    self.queue_job(Job::List);
+                }
                 if let Some(sid) = self.session.clone() {
                     let now = chrono::Utc::now().timestamp_millis();
                     if let Some(s) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
@@ -1312,6 +1737,8 @@ impl CodeScreen {
                 }
             }
             Ev::SoftInterruptInjected { point, .. } => {
+                // the user had their say: a fresh start for the loop guard
+                self.stuck = None;
                 for it in &mut self.items {
                     if let Item::User { queued, .. } = it {
                         *queued = false;
@@ -1321,6 +1748,13 @@ impl CodeScreen {
                     self.running = true;
                     self.turn_t0 = Some(Instant::now());
                     self.turn_steps = 0;
+                    // reviewed with the last turn's snapshot when it just ended, else a new one
+                    if self.mode() == ApprovalMode::Review {
+                        self.review.armed = true;
+                        if !self.review.last_end.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+                            self.queue_job(Job::Prepare(Then::Nothing));
+                        }
+                    }
                 }
             }
             Ev::SessionStatus { status, .. } => {
@@ -1366,12 +1800,47 @@ impl CodeScreen {
         }
     }
 
+    /// The loop guard: stops the turn when the same call has failed the same way [`STUCK_AFTER`]
+    /// times in a row, leaving one row for it and one line saying why. `failed` is the latest
+    /// call's failure (its [`failure_key`], what to call it, and whether it's a plan update);
+    /// `None` for one that didn't fail.
+    fn count_failure(&mut self, failed: Option<(String, String, bool)>) {
+        let Some((key, what, plan)) = failed else {
+            self.stuck = None;
+            return;
+        };
+        let n = match &self.stuck {
+            Some((k, n)) if *k == key => n + 1,
+            _ => 1,
+        };
+        self.stuck = Some((key.clone(), n));
+        if n < STUCK_AFTER || !self.running || self.stopping || self.session.is_none() {
+            return;
+        }
+        // one row: for the plan, its last failed update this turn (each was a try at the same
+        // update), else the last of the streak
+        let dropped = match plan {
+            true => drop_failed(&mut self.items, |s| s.kind() == Kind::Todo, usize::MAX),
+            false => drop_failed(&mut self.items, |s| failure_key(s) == key, n as usize),
+        };
+        self.turn_steps = self.turn_steps.saturating_sub(dropped);
+        self.note(icon::WARNING, format!("Stopped: {what} failed {n} times in a row with the same error, so the agent was stuck in a loop."), theme::WARN);
+        self.cancel();
+    }
+
     fn rebuild(&mut self, messages: Vec<HistoryMessage>) {
         let project = self.project.clone();
         self.items.clear();
         for m in messages {
             match m.role.as_str() {
-                "user" if !m.content.trim().is_empty() => self.items.push(Item::User { text: m.content, steer: false, queued: false }),
+                "user" if !m.content.trim().is_empty() => match m.content.split_once(REJECTED_TAG) {
+                    Some((text, rest)) => {
+                        let files: Vec<String> = rest.split_once(". Those files").map_or(rest, |(f, _)| f).split(", ").map(String::from).collect();
+                        self.items.push(Item::User { text: text.to_string(), steer: false, queued: false });
+                        self.note(ic::UNDO, told_rejected(&files), theme::FAINT);
+                    }
+                    None => self.items.push(Item::User { text: m.content, steer: false, queued: false }),
+                },
                 "assistant" if !m.content.trim().is_empty() => self.items.push(Item::Text { text: m.content, id: None }),
                 "tool" => {
                     let Some(t) = m.tool else { continue };
@@ -1469,6 +1938,9 @@ impl CodeScreen {
                     "norules" => self.rules.is_empty(),
                     "running" => self.running,
                     "ready" => self.server.is_some() || self.down.is_some(),
+                    // the review list is up (and no store job runs), or empty
+                    "review" => !self.review.rows.is_empty() && self.review_idle() && !self.running,
+                    "noreview" => self.review.rows.is_empty() && self.review_idle(),
                     a => match a.strip_prefix("tools=").and_then(|n| n.parse::<usize>().ok()) {
                         Some(n) => self.items.iter().filter(|it| matches!(it, Item::Step(s) if s.finished())).count() >= n,
                         None => true,
@@ -1565,9 +2037,30 @@ impl CodeScreen {
             "REWIND" => self.rewind(),
             "UNDO" => self.undo_rewind(),
             "STOP" => self.cancel(),
+            "MODE" => self.set_approval_mode(ApprovalMode::from_key(arg)),
+            "MODEMENU" => self.show_mode_menu = true,
+            // review rows by file (ACCEPT:src/a.py), or all of them
+            "ACCEPT" | "REJECT" | "ACCEPTALL" | "REJECTALL" => {
+                let files: Vec<String> = self.review.rows.iter().map(|r| r.change.path.clone()).filter(|p| cmd.ends_with("ALL") || p == arg).collect();
+                if files.is_empty() {
+                    return self.review_idle();
+                }
+                self.acts.push(if cmd.starts_with("ACCEPT") { A::Accept(files) } else { A::Reject(files) });
+                self.apply(env);
+            }
+            "REVIEWOPEN" => {
+                for r in &mut self.review.rows {
+                    r.open = arg.is_empty() || r.change.path == arg;
+                }
+            }
             _ => {}
         }
         true
+    }
+
+    /// No store job is running or waiting.
+    fn review_idle(&self) -> bool {
+        self.review.running.is_none() && self.review.jobs.is_empty()
     }
 
     /// Y / A / N answer an approval; Esc stops. Only while nothing has keyboard focus.
@@ -1888,6 +2381,38 @@ fn drop_retried_plans(items: &mut Vec<Item>) -> usize {
     items.retain(|_| {
         i += 1;
         !drop[i - 1]
+    });
+    n
+}
+
+/// What makes two failed calls the same for the loop guard: the tool and its error, and for a
+/// command the command too (different commands often fail with the same "exited with code 1").
+fn failure_key(s: &Step) -> String {
+    let command = if s.kind() == Kind::Run { s.input["command"].as_str().unwrap_or("") } else { "" };
+    format!("{}\u{0}{}\u{0}{command}", s.name, s.error.as_deref().unwrap_or(""))
+}
+
+/// The failed call, as the loop guard's note names it.
+fn failed_what(s: &Step) -> String {
+    match s.kind() {
+        Kind::Todo => "the plan update".into(),
+        Kind::Run => "the command".into(),
+        Kind::Edit | Kind::Write | Kind::Patch => "the edit".into(),
+        _ => format!("the {} call", s.name),
+    }
+}
+
+/// Of the last `n` calls this turn that failed and are `same`, keeps only the last: the rest were
+/// tries at the same thing. Returns how many went.
+fn drop_failed(items: &mut Vec<Item>, same: impl Fn(&Step) -> bool, n: usize) -> usize {
+    let start = items.iter().rposition(|it| matches!(it, Item::User { .. })).map_or(0, |i| i + 1);
+    let same: Vec<usize> = (start..items.len()).filter(|&i| matches!(&items[i], Item::Step(s) if s.state == StepState::Failed && same(s))).collect();
+    let Some((_, earlier)) = same[same.len().saturating_sub(n)..].split_last() else { return 0 };
+    let n = earlier.len();
+    let mut i = 0;
+    items.retain(|_| {
+        i += 1;
+        !earlier.contains(&(i - 1))
     });
     n
 }
@@ -2310,7 +2835,7 @@ impl CodeScreen {
                         self.acts.push(A::CloseProject);
                     }
                 });
-                if has_session && !self.rules.is_empty() {
+                if has_session && !self.rules.is_empty() && self.mode() == ApprovalMode::Ask {
                     self.rules_button(ui, env);
                 }
                 // context meter, as in the chat top bar (once the session has reported its size)
@@ -2434,10 +2959,12 @@ impl CodeScreen {
         });
     }
 
-    fn keys_hint(ui: &mut Ui, small: f32) {
+    /// `always`: Ask mode, where a card offers "Always allow".
+    fn keys_hint(ui: &mut Ui, small: f32, always: bool) {
+        let answers = if always { (&["Y", "A", "N"][..], "Allow · Always · Deny") } else { (&["Y", "N"][..], "Allow · Deny") };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(14.0, 6.0);
-            for (keys, lbl) in [(&["Enter"][..], "Send"), (&["Shift+Enter"], "New line"), (&["Esc"], "Stop"), (&["Y", "A", "N"], "Allow · Always · Deny")] {
+            for (keys, lbl) in [(&["Enter"][..], "Send"), (&["Shift+Enter"], "New line"), (&["Esc"], "Stop"), answers] {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     for k in keys {
@@ -2556,7 +3083,7 @@ impl CodeScreen {
                 ui.spacing_mut().item_spacing.y = 8.0;
             }
             ui.add_space(20.0);
-            Self::keys_hint(ui, small);
+            Self::keys_hint(ui, small, true);
         });
     }
 
@@ -2566,6 +3093,7 @@ impl CodeScreen {
         let model_ok = self.model_ok(env);
         let starting = !model_ok && !env.remote && matches!(env.status, Status::Loading);
         let mock = self.is_mock();
+        let mode = self.mode();
         let acts = &mut self.acts;
         Self::centered(ui, 600.0, 0.16, |ui| {
             ui.add(Label::new(RichText::new(base_name(&dir)).font(theme::semibold(body + 8.0)).color(theme::STRONG)).selectable(false));
@@ -2592,10 +3120,11 @@ impl CodeScreen {
                     }
                 }
             } else {
-                let t = if mock {
-                    "Demo engine: a scripted run that edits only its own demo project."
-                } else {
-                    "Describe a task. You'll see each step and approve every edit and command."
+                let t = match mode {
+                    _ if mock => "Demo engine: a scripted run that edits only its own demo project.",
+                    ApprovalMode::Ask => "Describe a task. You'll see each step and approve every edit and command.",
+                    ApprovalMode::Review => "Describe a task. Edits and commands run without asking; then you accept or reject each changed file.",
+                    ApprovalMode::Turbo => "Describe a task. Nothing asks, except sudo, git push, and changes outside the project.",
                 };
                 ui.add(Label::new(RichText::new(t).size(ui_sz).color(theme::MUTED)).wrap().selectable(false));
             }
@@ -2632,7 +3161,7 @@ impl CodeScreen {
                 ui.add_space(2.0);
             }
             ui.add_space(16.0);
-            Self::keys_hint(ui, small);
+            Self::keys_hint(ui, small, mode == ApprovalMode::Ask);
         });
     }
 
@@ -2674,6 +3203,7 @@ impl CodeScreen {
             let secs = self.turn_t0.map(|t| t.elapsed().as_secs()).unwrap_or(0);
             let what = match self.phase.as_str() {
                 "connecting" | "sending request" | "waiting for response" => "Waiting for the model",
+                "snapshot" => "Taking a snapshot for review",
                 p if p.starts_with("retrying") => "Retrying the model",
                 _ => "Working",
             };
@@ -2752,10 +3282,15 @@ impl CodeScreen {
         let can = self.can_send(env);
         let running = self.running;
         let ready = self.project.is_some() && self.server.is_some();
+        let mode = self.mode();
         ui.horizontal(|ui| {
             ui.add_space(pad);
             ui.vertical(|ui| {
                 ui.set_width(w);
+                if !self.review.rows.is_empty() && !running {
+                    self.review_panel(ui, env);
+                    ui.add_space(8.0);
+                }
                 let id = Id::unique("code-composer");
                 let has_focus = ui.ctx().memory(|m| m.has_focus(id));
                 Frame::new()
@@ -2818,6 +3353,9 @@ impl CodeScreen {
                             {
                                 self.acts.push(A::Think);
                             }
+                            if ready {
+                                self.mode_chip(ui, mode, env);
+                            }
                             ui.add_space(4.0);
                             let note = if running {
                                 format!("{}  Enter steers · Esc stops", ic::STEER)
@@ -2844,6 +3382,263 @@ impl CodeScreen {
         });
         self.apply(env);
     }
+}
+
+impl CodeScreen {
+    /// The approval mode chip of the composer, and its menu.
+    fn mode_chip(&mut self, ui: &mut Ui, mode: ApprovalMode, env: &Env) {
+        let (_, ui_sz, small) = env.sizes;
+        let (name, line) = mode_text(mode);
+        let (glyph, tint) = mode_look(mode);
+        let label = format!("{glyph}  {name}");
+        let g = ui.painter().layout_no_wrap(label.clone(), FontId::proportional(small), theme::TEXT);
+        let caret = ui.painter().layout_no_wrap(icon::DOWN.to_string(), FontId::proportional(small - 3.0), theme::FAINT);
+        let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + caret.size().x + 24.0, 24.0), Sense::click());
+        let hot = resp.hovered();
+        let (fill, stroke, fg) = match tint {
+            Some(t) => (theme::mix(theme::SURFACE, t, if hot { 0.30 } else { 0.20 }), theme::mix(theme::BORDER_STRONG, t, 0.6), theme::mix(theme::STRONG, t, 0.35)),
+            None => (if hot { theme::mix(theme::SURFACE, theme::BORDER_STRONG, 0.4) } else { theme::SURFACE }, theme::BORDER_STRONG, if hot { theme::TEXT } else { theme::FAINT }),
+        };
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(12), fill);
+        p.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, stroke), StrokeKind::Inside);
+        let y = rect.center().y;
+        p.text(egui::pos2(rect.left() + 9.0, y), Align2::LEFT_CENTER, label, FontId::proportional(small), fg);
+        p.text(egui::pos2(rect.right() - 9.0, y + 1.0), Align2::RIGHT_CENTER, icon::DOWN, FontId::proportional(small - 3.0), if tint.is_some() { fg } else { theme::FAINT });
+        let resp = resp.on_hover_text(format!("{name} mode: {line}"));
+        let mut pop = egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        if std::mem::take(&mut self.show_mode_menu) {
+            pop = pop.open_memory(egui::SetOpenCommand::Bool(true));
+        }
+        pop.show(|ui| {
+            ui.set_width(360.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add(Label::new(RichText::new("Approval mode").font(theme::semibold(ui_sz)).color(theme::STRONG)).selectable(false));
+                    ui.add(Label::new(RichText::new("For this project, from the agent's next step.").size(small).color(theme::FAINT)).selectable(false));
+                });
+            });
+            ui.add_space(6.0);
+            for m in ApprovalMode::ALL {
+                let (name, line) = mode_text(m);
+                let (glyph, tint) = mode_look(m);
+                let on = m == mode;
+                let text_w = ui.available_width() - 64.0;
+                let lg = ui.painter().layout(line.to_string(), FontId::proportional(small), theme::MUTED, text_w);
+                let h = 30.0 + lg.size().y;
+                let (row, r) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+                let col = tint.unwrap_or(theme::MUTED);
+                if r.hovered() || on {
+                    let f = if on { theme::mix(theme::SURFACE, tint.unwrap_or(theme::BORDER_STRONG), if r.hovered() { 0.22 } else { 0.14 }) } else { theme::HOVER };
+                    ui.painter().rect_filled(row, CornerRadius::same(theme::R), f);
+                }
+                let p = ui.painter();
+                p.text(egui::pos2(row.left() + 18.0, row.top() + 17.0), Align2::CENTER_CENTER, glyph, FontId::proportional(16.0), col);
+                p.text(egui::pos2(row.left() + 38.0, row.top() + 17.0), Align2::LEFT_CENTER, name, theme::semibold(ui_sz), theme::STRONG);
+                p.galley(egui::pos2(row.left() + 38.0, row.top() + 27.0), lg, theme::MUTED);
+                if on {
+                    p.text(egui::pos2(row.right() - 16.0, row.top() + 17.0), Align2::CENTER_CENTER, icon::CHECK, FontId::proportional(14.0), theme::mix(theme::STRONG, col, 0.4));
+                }
+                if r.clicked() {
+                    self.acts.push(A::Mode(m));
+                    ui.close();
+                }
+            }
+            ui.add_space(4.0);
+        });
+    }
+
+    /// Review mode's list of changed files, above the composer: each with its diff, Accept and
+    /// Reject.
+    fn review_panel(&mut self, ui: &mut Ui, env: &Env) {
+        let (_, ui_sz, small) = env.sizes;
+        let busy = !self.review_idle();
+        let n = self.review.rows.len();
+        let tint = theme::LILAC;
+        let collapsed = self.review.collapsed;
+        let max_h = (ui.ctx().content_rect().height() * 0.4).max(160.0);
+        let project = self.project.clone().unwrap_or_default();
+        let rows = &self.review.rows;
+        let acts = &mut self.acts;
+        Frame::new()
+            .fill(theme::SURFACE)
+            .stroke(Stroke::new(1.0, theme::mix(theme::BORDER_STRONG, tint, 0.5)))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin { left: 14, right: 10, top: 8, bottom: if collapsed { 8 } else { 6 } })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.horizontal(|ui| {
+                    ui.set_height(32.0);
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.add(Label::new(RichText::new(ic::REVIEW).size(ui_sz + 2.0).color(tint)).selectable(false));
+                    ui.add(Label::new(RichText::new("Review changes").font(theme::semibold(ui_sz)).color(theme::STRONG)).selectable(false));
+                    ui.add(Label::new(RichText::new(format!("{n} file{} changed", if n == 1 { "" } else { "s" })).size(small).color(theme::MUTED)).selectable(false))
+                        .on_hover_text(format!("Since the agent's task began, in {}", tilde(&project)));
+                    if busy {
+                        ui.add(egui::Spinner::new().size(12.0).color(theme::MUTED));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let caret = if collapsed { icon::UP } else { icon::DOWN };
+                        if theme::icon_btn(ui, caret, 28.0).on_hover_text(if collapsed { "Show the files" } else { "Hide the files" }).clicked() {
+                            acts.push(A::ReviewCollapse);
+                        }
+                        let all: Vec<String> = rows.iter().map(|r| r.change.path.clone()).collect();
+                        if review_btn(ui, icon::CHECK, "Accept all", Some(tint), !busy, small).on_hover_text("Keep every change as it is").clicked() {
+                            acts.push(A::Accept(all.clone()));
+                        }
+                        let can_reject = rows.iter().any(|r| r.change.can_reject);
+                        if review_btn(ui, ic::UNDO, "Reject all", None, !busy && can_reject, small).on_hover_text("Put every file back as it was before the agent changed it").clicked() {
+                            acts.push(A::Reject(rows.iter().filter(|r| r.change.can_reject).map(|r| r.change.path.clone()).collect()));
+                        }
+                    });
+                });
+                if collapsed {
+                    return;
+                }
+                ui.add_space(4.0);
+                // (the panel grows only as far as asked: say how tall the list wants to be)
+                let line_h = (small * 1.5).round();
+                let want: f32 = rows.iter().map(|r| 34.0 + if r.open { r.diff.as_ref().map_or(24.0, |d| d.lines.len().min(if r.all { usize::MAX } else { 20 }) as f32 * line_h + 44.0) } else { 0.0 }).sum();
+                egui::ScrollArea::vertical().max_height(max_h).min_scrolled_height(want.min(max_h)).id_salt("code-review-rows").auto_shrink([false, true]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (i, row) in rows.iter().enumerate() {
+                        review_row(ui, i, row, busy, (ui_sz, small), acts);
+                    }
+                });
+            });
+    }
+}
+
+/// A small button of the review list: an icon and a word, tinted when `tint` is set.
+fn review_btn(ui: &mut Ui, glyph: &str, label: &str, tint: Option<Color32>, enabled: bool, size: f32) -> egui::Response {
+    let text = format!("{glyph}  {label}");
+    let font = if tint.is_some() { theme::semibold(size) } else { FontId::proportional(size) };
+    let g = ui.painter().layout_no_wrap(text.clone(), font.clone(), theme::TEXT);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 26.0), if enabled { Sense::click() } else { Sense::hover() });
+    let hot = enabled && resp.hovered();
+    let down = enabled && resp.is_pointer_button_down_on();
+    let (fill, line, fg) = match (enabled, tint) {
+        (false, _) => (theme::RAISED, theme::BORDER_STRONG, theme::FAINT),
+        (true, Some(t)) => (theme::mix(theme::SURFACE, t, if down { 0.14 } else if hot { 0.30 } else { 0.20 }), theme::mix(theme::BORDER_STRONG, t, if hot { 0.8 } else { 0.6 }), theme::STRONG),
+        (true, None) => (if hot { theme::HOVER } else { theme::RAISED }, theme::BORDER_STRONG, if hot { theme::STRONG } else { theme::TEXT }),
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(theme::R), fill);
+    p.rect_stroke(rect, CornerRadius::same(theme::R), Stroke::new(1.0, line), StrokeKind::Inside);
+    p.text(rect.center(), Align2::CENTER_CENTER, text, font, fg);
+    resp
+}
+
+/// One changed file: what happened to it, its size of change, Accept and Reject, and its diff
+/// when opened.
+fn review_row(ui: &mut Ui, i: usize, row: &Row, busy: bool, sizes: (f32, f32), acts: &mut Vec<A>) {
+    let (ui_sz, small) = sizes;
+    let c = &row.change;
+    let (glyph, col, tag) = match c.kind {
+        review::ChangeKind::Added => (ic::WRITE, theme::OK, "new"),
+        review::ChangeKind::Modified => (icon::EDIT, theme::MUTED, ""),
+        review::ChangeKind::Deleted => (ic::DELETED, theme::ERR, "deleted"),
+    };
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
+    // the buttons, from the right
+    let mut x = rect.right();
+    let mut btn = |ui: &mut Ui, glyph: &str, label: &str, tint: Option<Color32>, enabled: bool| -> egui::Response {
+        let probe = ui.painter().layout_no_wrap(format!("{glyph}  {label}"), FontId::proportional(small), theme::TEXT);
+        let bw = probe.size().x + 20.0;
+        x -= bw;
+        let r = egui::Rect::from_min_size(egui::pos2(x, rect.center().y - 13.0), vec2(bw, 26.0));
+        x -= 6.0;
+        ui.put(r, |ui: &mut Ui| review_btn(ui, glyph, label, tint, enabled, small))
+    };
+    if btn(ui, icon::CHECK, "Accept", Some(theme::LILAC), !busy).on_hover_text("Keep this change").clicked() {
+        acts.push(A::Accept(vec![c.path.clone()]));
+    }
+    let reject_tip = match c.kind {
+        _ if !c.can_reject => "This file was too big to keep a copy of, so it can't be put back",
+        review::ChangeKind::Added => "Remove this file the agent made",
+        _ => "Put this file back as it was before the agent changed it",
+    };
+    let rj = btn(ui, ic::UNDO, "Reject", None, !busy && c.can_reject);
+    let rj = if c.can_reject { rj.on_hover_text(reject_tip) } else { rj.on_disabled_hover_text(reject_tip) };
+    if rj.clicked() {
+        acts.push(A::Reject(vec![c.path.clone()]));
+    }
+    // the rest of the row opens the diff
+    let left = egui::Rect::from_min_max(rect.min, egui::pos2(x - 4.0, rect.max.y));
+    let resp = ui.interact(left, Id::unique(("code-review-row", &c.path)), Sense::click());
+    let hot = resp.hovered();
+    if hot {
+        ui.painter().rect_filled(left.expand2(vec2(4.0, 0.0)), CornerRadius::same(theme::R), theme::mix(theme::SURFACE, theme::HOVER, 0.7));
+    }
+    let p = ui.painter().with_clip_rect(left.intersect(ui.clip_rect()));
+    let y = rect.center().y;
+    p.text(egui::pos2(rect.left() + 9.0, y), Align2::CENTER_CENTER, glyph, FontId::proportional(15.0), col);
+    // counts and the caret, from the right of the clickable part
+    let mut xr = left.right() - 8.0;
+    let mut put = |text: String, font: FontId, color: Color32, gap: f32| {
+        let g = p.layout_no_wrap(text, font, color);
+        xr -= g.size().x;
+        p.galley(egui::pos2(xr, y - g.size().y / 2.0), g, color);
+        xr -= gap;
+    };
+    put((if row.open { icon::DOWN } else { icon::RIGHT }).to_string(), FontId::proportional(11.0), if hot { theme::TEXT } else { theme::FAINT }, 12.0);
+    match &row.diff {
+        Some(d) => {
+            if d.added > 0 {
+                put(format!("+{}", d.added), FontId::monospace(small), theme::OK, if d.removed > 0 { 6.0 } else { 12.0 });
+            }
+            if d.removed > 0 {
+                put(format!("−{}", d.removed), FontId::monospace(small), theme::ERR, 12.0);
+            }
+        }
+        None => put(if c.after == review::Content::Binary || c.before == review::Content::Binary { "binary".into() } else { "large".into() }, FontId::proportional(small), theme::FAINT, 12.0),
+    }
+    if !tag.is_empty() {
+        put(tag.into(), FontId::proportional(small), theme::mix(theme::FAINT, col, 0.45), 10.0);
+    }
+    // the path: its folder quiet, its name bright
+    let x0 = rect.left() + 26.0;
+    let room = (xr - x0).max(20.0);
+    let (dir, name) = match c.path.rsplit_once('/') {
+        Some((d, n)) => (format!("{d}/"), n.to_string()),
+        None => (String::new(), c.path.clone()),
+    };
+    let font = FontId::monospace(small + 0.5);
+    let ng = p.layout_no_wrap(name, font.clone(), theme::TEXT);
+    let dg = theme::elided(ui, &dir, font, theme::FAINT, (room - ng.size().x).max(0.0));
+    let dw = if dir.is_empty() { 0.0 } else { dg.size().x };
+    p.galley(egui::pos2(x0, y - dg.size().y / 2.0), dg, theme::FAINT);
+    p.galley(egui::pos2(x0 + dw, y - ng.size().y / 2.0), ng, theme::TEXT);
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        acts.push(A::ReviewToggle(i));
+    }
+    if !row.open {
+        return;
+    }
+    Frame::new().inner_margin(Margin { left: 26, right: 4, top: 2, bottom: 8 }).show(ui, |ui| {
+        match &row.diff {
+            Some(d) if !d.lines.is_empty() => {
+                if diff_block(ui, d, 20, row.all, small) {
+                    acts.push(A::ReviewShowAll(i));
+                }
+            }
+            Some(_) => {
+                ui.add(Label::new(RichText::new("An empty file.").size(small).color(theme::FAINT)).selectable(false));
+            }
+            None => {
+                let why = if c.before == review::Content::TooBig || c.after == review::Content::TooBig { "Too big to show a diff." } else { "A binary file: no diff to show." };
+                ui.add(Label::new(RichText::new(why).size(small).color(theme::FAINT)).selectable(false));
+            }
+        }
+    });
+    let _ = ui_sz;
 }
 
 /// The Think on / off chip of the composer.
@@ -3174,8 +3969,9 @@ fn approval_card(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: 
         Kind::Run => "Allow this command?".to_string(),
         _ => format!("Allow {}?", s.name),
     };
-    // only edits (all of them) and one exact command can be allowed for good
-    let always_tip = AlwaysRule::for_call(&s.name, &s.input).map(|r| match r {
+    // only edits (all of them) and one exact command can be allowed for good, and not when the
+    // call asks despite the mode
+    let always_tip = AlwaysRule::for_call(&s.name, &s.input).filter(|_| s.reason.is_none()).map(|r| match r {
         AlwaysRule::Edits => "Don't ask again for edits in this session",
         AlwaysRule::Command { .. } => "Don't ask again for this exact command in this session",
     });
@@ -3197,6 +3993,13 @@ fn approval_card(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: 
             let repeats = (!path.is_empty() && s.description.contains(&path)) || (!cmd.is_empty() && s.description.contains(cmd));
             if !s.description.trim().is_empty() && !repeats {
                 ui.add(Label::new(RichText::new(s.description.trim()).size(ui_sz).color(theme::TEXT)).wrap().selectable(true));
+            }
+            if let Some(why) = &s.reason {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.add(Label::new(RichText::new(icon::WARNING).size(small + 1.0).color(theme::WARN)).selectable(false));
+                    ui.add(Label::new(RichText::new(why).size(small).color(theme::mix(theme::TEXT, theme::WARN, 0.45))).wrap().selectable(true));
+                });
             }
             match (&s.diff, kind) {
                 (Some(d), _) if !d.lines.is_empty() => {
@@ -3298,7 +4101,7 @@ mod tests {
     }
 
     fn screen() -> CodeScreen {
-        CodeScreen::new(egui::Context::default(), vec![])
+        CodeScreen::new(egui::Context::default(), vec![], &BTreeMap::new())
     }
 
     #[test]
@@ -3313,7 +4116,7 @@ mod tests {
         c.on_event(Ev::ToolStart { session_id: sid(), call_id: "c1".into(), name: "bash".into() });
         c.on_event(Ev::ToolInputDelta { session_id: sid(), call_id: "c1".into(), delta: "{\"command\":".into() });
         c.on_event(Ev::ToolInputDelta { session_id: sid(), call_id: String::new(), delta: "\"ls\"}".into() });
-        c.on_event(Ev::PermissionRequest { session_id: sid(), request_id: "r".into(), tool_name: "bash".into(), description: "Run ls".into(), call_id: None, input: None });
+        c.on_event(Ev::PermissionRequest { session_id: sid(), request_id: "r".into(), tool_name: "bash".into(), description: "Run ls".into(), call_id: None, input: None, reason: None });
         assert_eq!(c.waiting(), Some(2));
         // events for another session are ignored
         c.on_event(Ev::TextDelta { session_id: "other".into(), text: "x".into(), message_id: None });
@@ -3396,7 +4199,7 @@ mod tests {
         c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: "c1".into(), name: "edit".into() });
         // jcode's own stream may lag or differ: the gate's copy wins
         let input = serde_json::json!({"file_path": "a.txt", "edits": [{"old_string": "two", "new_string": "2"}], "intent": "Use digits"});
-        c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: "gate-1".into(), tool_name: "edit".into(), description: "Use digits".into(), call_id: Some("c1".into()), input: Some(input) });
+        c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: "gate-1".into(), tool_name: "edit".into(), description: "Use digits".into(), call_id: Some("c1".into()), input: Some(input), reason: None });
         let Item::Step(s) = &c.items[0] else { panic!() };
         assert_eq!(s.state, StepState::Waiting);
         let d = s.diff.as_ref().expect("diff from the gate input");
@@ -3417,7 +4220,7 @@ mod tests {
         for (id, cmd) in [("c1", "ls"), ("c2", "pwd")] {
             c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: "bash".into() });
             let input = serde_json::json!({ "command": cmd });
-            c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: format!("r-{id}"), tool_name: "bash".into(), description: String::new(), call_id: Some(id.into()), input: Some(input) });
+            c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: format!("r-{id}"), tool_name: "bash".into(), description: String::new(), call_id: Some(id.into()), input: Some(input), reason: None });
         }
         assert_eq!(c.waiting(), Some(0), "the keys answer the oldest card");
         c.answer(1, PermissionDecision::Deny);
@@ -3482,17 +4285,19 @@ mod tests {
         assert_eq!(sent(&log, 1)[0], Cmd::CreateSession { working_dir: Some("/tmp".into()) });
         let info = SessionInfo { session_id: "s".into(), title: None, working_dir: Some("/tmp".into()), status: "idle".into(), updated_at_ms: None };
         c.on_event(Ev::Attached { session: info });
-        let got = sent(&log, 3);
-        assert_eq!(got[1], Cmd::SetReasoningEffort { session_id: "s".into(), effort: "none".into() });
-        assert_eq!(got[2], Cmd::SendMessage { session_id: "s".into(), content: "go".into() });
+        let got = sent(&log, 4);
+        // the gate's approval mode comes first
+        assert_eq!(got[1], Cmd::SetApprovalMode { session_id: "s".into(), mode: ApprovalMode::Ask });
+        assert_eq!(got[2], Cmd::SetReasoningEffort { session_id: "s".into(), effort: "none".into() });
+        assert_eq!(got[3], Cmd::SendMessage { session_id: "s".into(), content: "go".into() });
         assert_eq!(c.title.as_deref(), Some("go"));
         // unchanged: nothing more to say; the server's context reaches the engine
         c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
         c.input = "again".into();
         c.send(&env);
-        let got = sent(&log, 5);
-        assert_eq!(got[3], Cmd::GetHistory { session_id: "s".into() });
-        assert_eq!(got[4], Cmd::SendMessage { session_id: "s".into(), content: "again".into() });
+        let got = sent(&log, 6);
+        assert_eq!(got[4], Cmd::GetHistory { session_id: "s".into() });
+        assert_eq!(got[5], Cmd::SendMessage { session_id: "s".into(), content: "again".into() });
         assert_eq!(c.n_ctx.load(Ordering::Relaxed), 262_144);
         // a remote profile can't run the agent
         assert!(!c.model_ok(&Env { remote: true, ..env }));
@@ -3659,7 +4464,7 @@ mod tests {
         c.session = Some("s".into());
         c.running = true;
         c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: "w1".into(), name: "webfetch".into() });
-        c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: "r1".into(), tool_name: "webfetch".into(), description: String::new(), call_id: Some("w1".into()), input: Some(serde_json::json!({"url": "https://example.com"})) });
+        c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: "r1".into(), tool_name: "webfetch".into(), description: String::new(), call_id: Some("w1".into()), input: Some(serde_json::json!({"url": "https://example.com"})), reason: None });
         c.answer(0, PermissionDecision::AllowAlways);
         assert_eq!(c.waiting(), Some(0), "no rule for other tools: the card stays");
         c.answer(0, PermissionDecision::Allow);
@@ -3676,6 +4481,232 @@ mod tests {
         assert_eq!(c.rules.len(), 2);
         c.leave_session();
         assert!(c.rules.is_empty());
+    }
+
+    /// Runs the screen's store jobs until none is left (at most 10 s).
+    fn settle(c: &mut CodeScreen) {
+        let t0 = Instant::now();
+        while !c.review_idle() && t0.elapsed() < Duration::from_secs(10) {
+            c.pump_review();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(c.review_idle(), "the review store is stuck");
+    }
+
+    fn project_dir(name: &str) -> String {
+        let d = std::env::temp_dir().join(format!("lp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d.canonicalize().unwrap().to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn modes_are_kept_per_project_and_told_to_the_gate() {
+        let (a, b) = (project_dir("mode-a"), project_dir("mode-b"));
+        let (mut c, log) = recorded();
+        c.projects = vec![a.clone(), b.clone()];
+        c.open_project(a.clone());
+        c.session = Some("s".into());
+        c.on_event(Ev::Attached { session: SessionInfo { session_id: "s".into(), title: None, working_dir: Some(a.clone()), status: "idle".into(), updated_at_ms: None } });
+        c.set_approval_mode(ApprovalMode::Turbo);
+        let cmds = sent(&log, 3);
+        assert!(cmds.contains(&Cmd::SetApprovalMode { session_id: "s".into(), mode: ApprovalMode::Ask }), "a resumed session is told its mode: {cmds:?}");
+        assert_eq!(cmds.last(), Some(&Cmd::SetApprovalMode { session_id: "s".into(), mode: ApprovalMode::Turbo }));
+        let saved = c.take_out().into_iter().find_map(|o| if let Out::Modes(m) = o { Some(m) } else { None }).expect("saved");
+        assert_eq!(saved, BTreeMap::from([(a.clone(), "turbo".to_string())]));
+        // another project has its own (Ask), and the first keeps Turbo
+        c.open_project(b.clone());
+        assert_eq!(c.mode(), ApprovalMode::Ask);
+        let c2 = CodeScreen::new(egui::Context::default(), vec![a.clone(), b.clone()], &BTreeMap::from([(a.clone(), "turbo".into()), (b.clone(), "yolo".into())]));
+        assert_eq!(c2.modes.get(&a), Some(&ApprovalMode::Turbo));
+        assert_eq!(c2.modes.get(&b), None, "unknown modes are Ask");
+        // Always-allow rules are Ask mode's: the shield shows only there (checked by its condition)
+        let _ = std::fs::remove_dir_all(a);
+        let _ = std::fs::remove_dir_all(b);
+    }
+
+    #[test]
+    fn a_call_that_asks_despite_the_mode_is_allowed_once_only() {
+        let mut c = screen();
+        c.session = Some("s".into());
+        c.running = true;
+        c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: "c1".into(), name: "bash".into() });
+        let input = serde_json::json!({"command": "sudo -n true"});
+        c.on_event(Ev::PermissionRequest {
+            session_id: "s".into(),
+            request_id: "gate-1".into(),
+            tool_name: "bash".into(),
+            description: String::new(),
+            call_id: Some("c1".into()),
+            input: Some(input),
+            reason: Some("it runs a command as another user (sudo)".into()),
+        });
+        let Item::Step(s) = &c.items[0] else { panic!() };
+        assert_eq!(s.reason.as_deref(), Some("Asks even in Ask mode, because it runs a command as another user (sudo)."));
+        c.answer(0, PermissionDecision::AllowAlways);
+        assert_eq!(c.waiting(), Some(0), "no Always allow for it");
+        c.answer(0, PermissionDecision::Deny);
+        assert_eq!(c.waiting(), None);
+    }
+
+    #[test]
+    fn review_mode_snapshots_before_the_task_and_lists_its_changes() {
+        let dir = project_dir("review");
+        let path = |f: &str| Path::new(&dir).join(f);
+        std::fs::write(path("a.txt"), "one\n").unwrap();
+        std::fs::write(path("b.txt"), "keep me\n").unwrap();
+        let env = test_env();
+        let (mut c, log) = recorded();
+        c.projects = vec![dir.clone()];
+        c.open_project(dir.clone());
+        settle(&mut c);
+        c.set_approval_mode(ApprovalMode::Review);
+        c.input = "change things".into();
+        c.send(&env);
+        assert!(c.running && c.held.is_some(), "the message waits for the snapshot");
+        settle(&mut c);
+        assert!(c.held.is_none() && c.review.armed);
+        // no session yet: it's made, told the mode, then sent the message
+        c.on_event(Ev::Attached { session: SessionInfo { session_id: "s".into(), title: None, working_dir: Some(dir.clone()), status: "idle".into(), updated_at_ms: None } });
+        let cmds = sent(&log, 5);
+        let at = |want: &dyn Fn(&Cmd) -> bool| cmds.iter().position(want).unwrap_or_else(|| panic!("{cmds:?}"));
+        let mode_at = at(&|c| *c == Cmd::SetApprovalMode { session_id: "s".into(), mode: ApprovalMode::Review });
+        let send_at = at(&|c| matches!(c, Cmd::SendMessage { content, .. } if content == "change things"));
+        assert!(mode_at < send_at);
+        // the agent's work
+        std::fs::write(path("a.txt"), "two\n").unwrap();
+        std::fs::remove_file(path("b.txt")).unwrap();
+        std::fs::write(path("c.txt"), "new\n").unwrap();
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env);
+        settle(&mut c);
+        let rows: Vec<(&str, review::ChangeKind)> = c.review.rows.iter().map(|r| (r.change.path.as_str(), r.change.kind)).collect();
+        assert_eq!(rows, vec![("a.txt", review::ChangeKind::Modified), ("b.txt", review::ChangeKind::Deleted), ("c.txt", review::ChangeKind::Added)]);
+        assert_eq!(c.review.rows[0].diff.as_ref().map(|d| (d.added, d.removed)), Some((1, 1)));
+        // accept one, reject the others
+        assert!(c.test_step("ACCEPT:a.txt", &env));
+        settle(&mut c);
+        assert!(c.test_step("REJECTALL", &env));
+        settle(&mut c);
+        assert!(c.review.rows.is_empty());
+        assert_eq!(std::fs::read_to_string(path("a.txt")).unwrap(), "two\n");
+        assert_eq!(std::fs::read_to_string(path("b.txt")).unwrap(), "keep me\n");
+        assert!(!path("c.txt").exists());
+        // the next message tells the agent
+        c.input = "next".into();
+        c.send(&env);
+        settle(&mut c);
+        let cmds = sent(&log, cmds.len() + 1);
+        let Some(Cmd::SendMessage { content, .. }) = cmds.last() else { panic!("{cmds:?}") };
+        assert!(content.starts_with("next") && content.contains("b.txt, c.txt"), "{content}");
+        assert!(matches!(c.items.last(), Some(Item::Note { text, .. }) if text == "Told the agent you rejected its changes to b.txt and c.txt."));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stop_while_the_snapshot_is_taken_sends_nothing() {
+        let dir = project_dir("review-stop");
+        let env = test_env();
+        let (mut c, log) = recorded();
+        c.projects = vec![dir.clone()];
+        c.open_project(dir.clone());
+        c.set_approval_mode(ApprovalMode::Review);
+        c.session = Some("s".into());
+        c.input = "go".into();
+        c.send(&env);
+        c.cancel();
+        assert!(!c.running && c.held.is_none());
+        settle(&mut c);
+        assert!(!c.review.armed);
+        let cmds = sent(&log, 1);
+        assert!(!cmds.iter().any(|c| matches!(c, Cmd::SendMessage { .. })), "{cmds:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_rejected_note_is_shown_as_a_note_on_resume() {
+        let mut c = screen();
+        c.rebuild(vec![msg("user", &format!("fix it{}", rejected_note(&["a.py".into(), "b.py".into()]))), msg("assistant", "ok")]);
+        assert!(matches!(&c.items[0], Item::User { text, .. } if text == "fix it"));
+        assert!(matches!(&c.items[1], Item::Note { text, .. } if text == "Told the agent you rejected its changes to a.py and b.py."));
+    }
+
+    #[test]
+    fn a_call_failing_the_same_way_three_times_in_a_row_stops_the_turn() {
+        let (mut c, log) = recorded();
+        c.session = Some("s".into());
+        c.running = true;
+        c.items.push(Item::User { text: "go".into(), steer: false, queued: false });
+        let call = |c: &mut CodeScreen, id: &str, name: &str, input: Value, error: Option<&str>| {
+            c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: name.into() });
+            c.on_event(Ev::ToolCall { session_id: "s".into(), call_id: id.into(), name: name.into(), input });
+            c.on_event(Ev::ToolDone { session_id: "s".into(), call_id: id.into(), name: name.into(), output: String::new(), error: error.map(String::from) });
+        };
+        let retry = "Error: Retry the completion with future_work: [{\"name\":\"concrete next action\",\"relevance\":\"necessary\"}].";
+        // a slip that the retry fixes stays quiet, as before
+        call(&mut c, "t1", "todo", json!({}), Some(retry));
+        call(&mut c, "t2", "todo", json!({}), None);
+        assert_eq!(steps(&c).len(), 1);
+        // another error, or a call that works, in between: not a loop
+        call(&mut c, "t3", "todo", json!({}), Some(retry));
+        call(&mut c, "t4", "todo", json!({}), Some("Error: unknown todo name \"x\""));
+        call(&mut c, "t5", "todo", json!({}), Some(retry));
+        call(&mut c, "r1", "read", json!({"file_path": "a.py"}), None);
+        call(&mut c, "t6", "todo", json!({}), Some(retry));
+        // nor different commands that fail with the same exit code
+        for (id, cmd) in [("b1", "grep -rn a ."), ("b2", "grep -rn b ."), ("b3", "grep -rn c .")] {
+            call(&mut c, id, "bash", json!({"command": cmd}), Some("Command exited with code 1"));
+        }
+        assert!(!c.stopping);
+        // the same call failing the same way 3 times in a row: stopped, with one row and one line
+        let before = steps(&c).len();
+        for id in ["t7", "t8", "t9"] {
+            call(&mut c, id, "todo", json!({}), Some(retry));
+        }
+        assert!(c.stopping);
+        assert_eq!(sent(&log, 1).last(), Some(&Cmd::Cancel { session_id: "s".into() }));
+        // every failed plan update of the turn shows as one row: the last
+        let failed: Vec<&str> = steps(&c).iter().filter(|s| s.state == StepState::Failed && s.kind() == Kind::Todo).map(|s| s.call_id.as_str()).collect();
+        assert_eq!(failed, ["t9"]);
+        assert_eq!(steps(&c).len(), before - 3, "t3 to t8 went, t9 came");
+        assert!(matches!(c.items.last(), Some(Item::Note { text, .. })
+            if text == "Stopped: the plan update failed 3 times in a row with the same error, so the agent was stuck in a loop."));
+        // the same command failing the same way is stuck too
+        c.stopping = false;
+        c.stuck = None;
+        for id in ["c1", "c2", "c3"] {
+            call(&mut c, id, "bash", json!({"command": "cargo test"}), Some("Command exited with code 101"));
+        }
+        assert!(c.stopping);
+        assert!(matches!(c.items.last(), Some(Item::Note { text, .. }) if text.starts_with("Stopped: the command failed 3 times")));
+        // a command's streak shows as one row; other failed commands stay
+        let ids: Vec<&str> = steps(&c).iter().filter(|s| s.kind() == Kind::Run).map(|s| s.call_id.as_str()).collect();
+        assert_eq!(ids, ["b1", "b2", "b3", "c3"]);
+    }
+
+    #[test]
+    fn a_message_waits_for_the_resumed_transcript() {
+        let (mut c, log) = recorded();
+        let env = test_env();
+        c.sync_env(&env);
+        c.project = Some("/tmp".into());
+        c.session = Some("s".into());
+        c.get_history("s", Hist::Rebuild);
+        // the transcript on its way would wipe the message from the screen: it stays in the box
+        c.input = "go".into();
+        c.send(&env);
+        assert_eq!((c.input.as_str(), c.running), ("go", false));
+        c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("user", "a"), msg("assistant", "b")] });
+        c.send(&env);
+        assert!(c.input.is_empty() && c.running);
+        assert!(matches!(c.items.last(), Some(Item::User { text, .. }) if text == "go"));
+        // (after the Think setting)
+        assert_eq!(sent(&log, 3).last(), Some(&Cmd::SendMessage { session_id: "s".into(), content: "go".into() }));
+        // a transcript that never comes holds nothing for good
+        c.running = false;
+        c.get_history("s", Hist::Rebuild);
+        c.loading = Some(Instant::now() - LOAD_WAIT);
+        assert!(c.can_send(&env));
     }
 
     fn test_env() -> Env {
