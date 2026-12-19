@@ -1,7 +1,7 @@
 //! The Code screen: pick a project folder, give the coding agent a task, watch each step, and
 //! approve edits and commands. This file only keeps state and draws; the agent loop runs in an
 //! engine (`agent.rs`) that takes [`Cmd`]s and reports back with [`Ev`]s, drained once per frame.
-use crate::agent::{self, Cmd, DownReason, Engine, Ev, HistoryMessage, PermissionDecision, SessionInfo, StopReason, TodoItem};
+use crate::agent::{self, AlwaysRule, Cmd, DownReason, Engine, Ev, HistoryMessage, HistoryTool, PermissionDecision, SessionInfo, StopReason, TodoItem};
 use crate::md::Md;
 use crate::server::Status;
 use crate::store::fmt_k;
@@ -49,6 +49,7 @@ pub mod ic {
     pub const TODO_OPEN: &str = "\u{E18A}"; // circle
     pub const TODO_DROPPED: &str = "\u{E602}"; // circle-dashed
     pub const DOWNLOAD: &str = "\u{E20C}"; // download-simple
+    pub const ALLOWED: &str = "\u{E40C}"; // shield-check
 }
 
 /// What the screen needs from the rest of the app, each frame.
@@ -145,6 +146,8 @@ struct Step {
     decision: Option<PermissionDecision>,
     /// For a plan update: the plan it left.
     todos: Option<Vec<TodoItem>>,
+    /// It never got a result: the session was stopped or closed while it ran.
+    unfinished: bool,
 }
 
 impl Step {
@@ -167,6 +170,7 @@ impl Step {
             description: String::new(),
             decision: None,
             todos: None,
+            unfinished: false,
         }
     }
 
@@ -190,6 +194,14 @@ impl Step {
                 self.output.replace_range(cut_from..cut_to, "");
             }
         }
+    }
+
+    /// A call that started and never got a result.
+    fn mark_unfinished(&mut self) {
+        self.state = StepState::Stopped;
+        self.unfinished = true;
+        // (it started: worded as run, not as refused)
+        self.t0.get_or_insert_with(Instant::now);
     }
 
     fn finished(&self) -> bool {
@@ -245,9 +257,34 @@ enum Hist {
     Rebuild,
     /// Find the last user turn, rewind before it, then rebuild.
     Rewind,
-    /// Only count the messages (Compact needs more than 10).
+    /// Only count the messages (Compact needs more than 10), and notice a compaction.
     Count,
+    /// See whether the compaction asked for has finished.
+    Compaction,
 }
+
+/// A compaction jcode accepted and is still doing (it gives no word when it's done: the screen
+/// rereads the history until jcode's note about it changes).
+struct Compaction {
+    /// jcode's compaction note before it started.
+    mark: Option<String>,
+    t0: Instant,
+    next: Instant,
+}
+
+/// The `context` request for a resumed session: jcode refuses it while it's still busy with the
+/// attach, so it's sent a moment later and retried a few times.
+struct CtxQuery {
+    at: Instant,
+    tries: u32,
+    sent: bool,
+}
+
+/// How often, and for how long, the screen looks for the end of a compaction.
+const COMPACT_POLL: Duration = Duration::from_millis(1500);
+const CTX_QUERY_WAIT: Duration = Duration::from_millis(400);
+const CTX_QUERY_TRIES: u32 = 6;
+const COMPACT_WAIT: Duration = Duration::from_secs(120);
 
 /// The download of the coding agent, running on its own thread.
 struct Install {
@@ -288,6 +325,8 @@ enum A {
     Think,
     Install,
     CancelInstall,
+    /// Ask again before what this rule allows.
+    Revoke(AlwaysRule),
 }
 
 pub struct CodeScreen {
@@ -309,7 +348,20 @@ pub struct CodeScreen {
     compacting: bool,
     phase: String,
     ctx_used: Option<u64>,
+    /// The session was compacted since `ctx_used` was measured: its new size is known after the
+    /// next reply.
+    ctx_stale: bool,
     budget: Option<u64>,
+    /// The session's "Always allow" rules.
+    rules: Vec<AlwaysRule>,
+    /// Open the rules list (screenshot hook).
+    show_rules: bool,
+    /// Tool calls of the resumed session that never finished (from jcode's `context`).
+    unfinished: Vec<HistoryTool>,
+    ctx_query: Option<CtxQuery>,
+    compaction: Option<Compaction>,
+    /// jcode's note about the session's last compaction, as of the last history reply.
+    compact_mark: Option<String>,
     input: String,
     focus_input: bool,
     blur_input: bool,
@@ -333,6 +385,8 @@ pub struct CodeScreen {
     created: Instant,
     /// Stop was asked for and the turn hasn't ended yet.
     stopping: bool,
+    /// The model was up at the last frame (a task stops when it goes away).
+    model_up: bool,
     /// A message waiting for `create_session` to answer.
     queued_send: Option<String>,
     can_undo_rewind: bool,
@@ -367,7 +421,14 @@ impl CodeScreen {
             compacting: false,
             phase: String::new(),
             ctx_used: None,
+            ctx_stale: false,
             budget: None,
+            rules: vec![],
+            show_rules: false,
+            unfinished: vec![],
+            ctx_query: None,
+            compaction: None,
+            compact_mark: None,
             input: String::new(),
             focus_input: true,
             blur_input: false,
@@ -384,6 +445,7 @@ impl CodeScreen {
             want_engine: false,
             created: Instant::now(),
             stopping: false,
+            model_up: false,
             queued_send: None,
             can_undo_rewind: false,
             folder_rx: None,
@@ -442,6 +504,18 @@ impl CodeScreen {
         if env.n_ctx > 0 {
             self.n_ctx.store(env.n_ctx, Ordering::Relaxed);
         }
+    }
+
+    /// The model stopped (from the sidebar, or it crashed) while the agent works: stop the task
+    /// instead of leaving jcode retrying against a server that's gone.
+    fn watch_model(&mut self, env: &Env) {
+        let up = self.model_ok(env);
+        if self.model_up && !up && self.running && !self.stopping {
+            self.cancel();
+            self.note(icon::STOP, "The model stopped, so the agent stopped too. Start the model, then send a message to carry on.", theme::FAINT);
+            self.scroll_bottom = true;
+        }
+        self.model_up = up;
     }
 
     fn restart_engine(&mut self) {
@@ -556,6 +630,12 @@ impl CodeScreen {
         self.compacting = false;
         self.title = None;
         self.ctx_used = None;
+        self.ctx_stale = false;
+        self.rules.clear();
+        self.unfinished.clear();
+        self.ctx_query = None;
+        self.compaction = None;
+        self.compact_mark = None;
         self.queued_send = None;
         self.can_undo_rewind = false;
         self.hist.clear();
@@ -583,6 +663,8 @@ impl CodeScreen {
         self.send_cmd(Cmd::AttachSession { session_id: id.clone() });
         self.get_history(&id, Hist::Rebuild);
         self.send_cmd(Cmd::GetTodoState { session_id: id });
+        // its context size and unfinished tool calls (jcode's history has neither)
+        self.ctx_query = Some(CtxQuery { at: Instant::now() + CTX_QUERY_WAIT, tries: 0, sent: false });
     }
 
     fn get_history(&mut self, sid: &str, why: Hist) {
@@ -652,6 +734,9 @@ impl CodeScreen {
             return;
         }
         self.items.push(Item::User { text: text.clone(), steer: false, queued: false });
+        // (jcode now closes the unfinished calls; the rows stay as they are)
+        self.unfinished.clear();
+        self.ctx_query = None;
         self.running = true;
         self.turn_t0 = Some(Instant::now());
         self.turn_steps = 0;
@@ -694,6 +779,10 @@ impl CodeScreen {
     fn answer(&mut self, i: usize, d: PermissionDecision) {
         let Some(sid) = self.session.clone() else { return };
         if let Item::Step(s) = &mut self.items[i] {
+            // "Always" exists only for edits and commands
+            if d == PermissionDecision::AllowAlways && AlwaysRule::for_call(&s.name, &s.input).is_none() {
+                return;
+            }
             let Some(rid) = s.request.take() else { return };
             s.decision = Some(d);
             s.state = if d == PermissionDecision::Deny { StepState::Denied } else { StepState::Running };
@@ -718,12 +807,14 @@ impl CodeScreen {
 
     fn rewind(&mut self) {
         if let (Some(sid), false) = (self.session.clone(), self.running) {
+            self.unfinished.clear();
             self.get_history(&sid, Hist::Rewind);
         }
     }
 
     fn undo_rewind(&mut self) {
         if let (Some(sid), false) = (self.session.clone(), self.running) {
+            self.unfinished.clear();
             self.send_cmd(Cmd::RewindUndo { session_id: sid.clone() });
             self.get_history(&sid, Hist::Rebuild);
             self.can_undo_rewind = false;
@@ -775,6 +866,11 @@ impl CodeScreen {
                         i.cancel.store(true, Ordering::Relaxed);
                     }
                 }
+                A::Revoke(rule) => {
+                    if let Some(sid) = self.session.clone() {
+                        self.send_cmd(Cmd::RevokeRule { session_id: sid, rule });
+                    }
+                }
             }
         }
     }
@@ -783,6 +879,7 @@ impl CodeScreen {
     /// Drains the engine, the install and the folder dialog. Call every frame, shown or not.
     pub fn pump(&mut self, env: &Env) {
         self.sync_env(env);
+        self.watch_model(env);
         if self.want_engine && self.engine.is_none() && self.down.is_none() {
             self.ensure_engine(env);
             if self.engine.is_none() {
@@ -808,6 +905,38 @@ impl CodeScreen {
         if self.running {
             self.ctx.request_repaint_after(Duration::from_millis(250));
         }
+        self.poll_compaction();
+        self.poll_ctx_query();
+    }
+
+    fn poll_ctx_query(&mut self) {
+        let Some(q) = &mut self.ctx_query else { return };
+        if q.sent || self.running {
+            return;
+        }
+        let now = Instant::now();
+        if now < q.at {
+            self.ctx.request_repaint_after(q.at - now);
+            return;
+        }
+        q.sent = true;
+        q.tries += 1;
+        if let Some(sid) = self.session.clone() {
+            self.send_cmd(Cmd::RuntimeCommand { session_id: sid, command: "context".into(), args: vec![] });
+        }
+    }
+
+    /// While a compaction runs: reread the history now and then to see whether it's done.
+    fn poll_compaction(&mut self) {
+        let Some(c) = &mut self.compaction else { return };
+        let now = Instant::now();
+        if now >= c.next && !self.hist.contains(&Hist::Compaction) {
+            c.next = now + COMPACT_POLL;
+            if let Some(sid) = self.session.clone() {
+                self.get_history(&sid, Hist::Compaction);
+            }
+        }
+        self.ctx.request_repaint_after(COMPACT_POLL);
     }
 
     fn mine(&self, ev: &Ev) -> bool {
@@ -888,6 +1017,16 @@ impl CodeScreen {
                 return;
             }
             Ev::Error { message, .. } => {
+                // jcode still busy with the session: ask again a little later (only a nicety)
+                if let Some(q) = self.ctx_query.as_mut().filter(|q| q.sent && message.contains("Retry this runtime command")) {
+                    if q.tries < CTX_QUERY_TRIES {
+                        q.sent = false;
+                        q.at = Instant::now() + CTX_QUERY_WAIT * (q.tries + 1);
+                    } else {
+                        self.ctx_query = None;
+                    }
+                    return;
+                }
                 if let Some(why) = compact_refusal(message).filter(|_| self.compacting) {
                     self.compacting = false;
                     self.note(icon::COMPACT, why, theme::FAINT);
@@ -912,10 +1051,46 @@ impl CodeScreen {
         match ev {
             Ev::History { messages, .. } => {
                 self.msg_count = messages.len();
+                let mark = compaction_mark(&messages);
+                let changed = mark != self.compact_mark;
+                self.compact_mark = mark;
                 match self.hist.pop_front() {
                     Some(Hist::Rebuild) => self.rebuild(messages),
                     Some(Hist::Rewind) => self.rewind_with(messages),
+                    // after a turn: jcode compacts by itself when the context runs full
+                    Some(Hist::Count) if changed && self.compaction.is_none() => {
+                        self.ctx_stale = false;
+                        // it happened during the turn: above the turn's footer
+                        let at = self.items.len() - matches!(self.items.last(), Some(Item::End { .. })) as usize;
+                        let text = "The context was nearly full, so older messages were compacted to make room.".to_string();
+                        self.items.insert(at, Item::Note { icon: icon::COMPACT, text, color: theme::FAINT });
+                    }
+                    Some(Hist::Compaction) => {
+                        let Some(c) = &self.compaction else { return };
+                        if self.compact_mark != c.mark {
+                            self.compaction = None;
+                            self.compacting = false;
+                            self.ctx_stale = self.ctx_used.is_some();
+                            self.note(icon::COMPACT, "Compacted: older messages are now a short summary, so there is more room for the task.", theme::FAINT);
+                        } else if c.t0.elapsed() > COMPACT_WAIT {
+                            self.compaction = None;
+                            self.compacting = false;
+                            self.note(icon::COMPACT, "Compacting is taking long. It finishes in the background; you can carry on.", theme::FAINT);
+                        }
+                    }
                     Some(Hist::Count) | None => {}
+                }
+            }
+            Ev::AlwaysRules { rules, .. } => self.rules = rules,
+            Ev::RuntimeCommandResult { command, data, .. } => {
+                if command == "context" {
+                    self.ctx_query = None;
+                    let c = agent::read_context(&data);
+                    if self.ctx_used.is_none() {
+                        self.ctx_used = c.used;
+                    }
+                    self.unfinished = c.unfinished;
+                    self.add_unfinished();
                 }
             }
             Ev::TodoState { state, .. } => {
@@ -924,8 +1099,14 @@ impl CodeScreen {
             }
             Ev::ContextCapChanged { effective_budget, .. } => self.budget = Some(effective_budget as u64),
             Ev::Compacted { message, .. } => {
-                self.compacting = false;
-                self.note(icon::COMPACT, format!("Compacted · {message}"), theme::FAINT);
+                // accepted, or refused with the reason
+                if let Some(why) = compact_refusal(&message) {
+                    self.compacting = false;
+                    self.note(icon::COMPACT, why, theme::FAINT);
+                } else if self.compacting {
+                    let now = Instant::now();
+                    self.compaction = Some(Compaction { mark: self.compact_mark.clone(), t0: now, next: now + COMPACT_POLL / 2 });
+                }
             }
             Ev::ModelInfo { session_id, model, reasoning_effort, .. } => {
                 self.model = model;
@@ -1008,7 +1189,10 @@ impl CodeScreen {
                     // jcode ends a command it was told to stop as if it had finished
                     let cut_short = stopping && error.is_none() && s.state == StepState::Running;
                     s.settle_input(project.as_deref());
-                    s.push_output(&output);
+                    // (and says it succeeded: not shown for a command that was stopped)
+                    if !(cut_short && output.trim() == NO_OUTPUT) {
+                        s.push_output(&output);
+                    }
                     s.request = None;
                     s.open = s.open && s.state != StepState::Waiting;
                     s.secs = s.t0.map(|t| t.elapsed().as_secs_f64());
@@ -1024,11 +1208,16 @@ impl CodeScreen {
                             Some(_) => StepState::Failed,
                         };
                     }
-                    // a failed command stays open; a passing one folds to its row
-                    if s.kind() == Kind::Run && s.state == StepState::Done {
+                    // a failed command stays open; a passing one, or a stopped one with nothing to
+                    // show, folds to its row
+                    if s.kind() == Kind::Run && (s.state == StepState::Done || (s.state == StepState::Stopped && s.output.trim().is_empty())) {
                         s.open = false;
                     }
                     s.error = error;
+                    if s.kind() == Kind::Todo && s.state == StepState::Done {
+                        let dropped = drop_retried_plans(&mut self.items);
+                        self.turn_steps = self.turn_steps.saturating_sub(dropped);
+                    }
                 }
             }
             Ev::PermissionRequest { request_id, tool_name, description, call_id, input, .. } => {
@@ -1075,6 +1264,7 @@ impl CodeScreen {
             }
             Ev::TokenUsage { input, output, prompt_tokens, effective_budget, .. } => {
                 self.ctx_used = Some(prompt_tokens.unwrap_or(input) + output);
+                self.ctx_stale = false;
                 if let Some(b) = effective_budget {
                     self.budget = Some(b as u64);
                 }
@@ -1136,7 +1326,7 @@ impl CodeScreen {
             Ev::SessionStatus { status, .. } => {
                 if status == "compacting" {
                     self.compacting = true;
-                } else if status == "idle" {
+                } else if status == "idle" && self.compaction.is_none() {
                     self.compacting = false;
                 }
             }
@@ -1196,17 +1386,44 @@ impl CodeScreen {
                         if why.contains("user denied") {
                             s.decision = Some(PermissionDecision::Deny);
                         }
+                    } else if m.content.trim_start_matches("Error: ").starts_with(TOOL_MISSING) {
+                        // the stand-in result jcode gives a call that never finished
+                        s.output.clear();
+                        s.mark_unfinished();
                     } else if m.content.starts_with("Error: ") && s.kind() != Kind::Run {
                         s.state = StepState::Failed;
                         s.error = Some(first_line(m.content.trim_start_matches("Error: "), 200));
                     }
                     self.items.push(Item::Step(Box::new(s)));
                 }
+                "system" => {
+                    if let Some(text) = compaction_note(&m.content) {
+                        self.note(icon::COMPACT, text, theme::FAINT);
+                    }
+                }
                 _ => {}
             }
         }
+        drop_retried_plans(&mut self.items);
+        self.add_unfinished();
         self.show_plan();
         self.scroll_bottom = true;
+    }
+
+    /// Shows the resumed session's tool calls that never finished, after its last message (the
+    /// only place they can be: the next message gives them a result).
+    fn add_unfinished(&mut self) {
+        let project = self.project.clone();
+        for t in self.unfinished.clone() {
+            if self.items.iter().any(|it| matches!(it, Item::Step(s) if s.call_id == t.id)) {
+                continue;
+            }
+            let mut s = Step::new(t.id, t.name);
+            s.input = t.input;
+            s.settle_input(project.as_deref());
+            s.mark_unfinished();
+            self.items.push(Item::Step(Box::new(s)));
+        }
     }
 
     /// Second half of "Rewind last turn": cut before the last user message and reload.
@@ -1246,6 +1463,10 @@ impl CodeScreen {
                     "cmd" => self.items.iter().any(|it| matches!(it, Item::Step(s) if s.kind() == Kind::Run && s.state == StepState::Running)),
                     "plan" => self.items.iter().any(|it| matches!(it, Item::Step(s) if s.todos.is_some())),
                     "idle" => self.server.is_some() && !self.running && !self.compacting,
+                    "rules" => !self.rules.is_empty(),
+                    "model" => env.status == Status::Ready,
+                    "nomodel" => env.status == Status::Stopped,
+                    "norules" => self.rules.is_empty(),
                     "running" => self.running,
                     "ready" => self.server.is_some() || self.down.is_some(),
                     a => match a.strip_prefix("tools=").and_then(|n| n.parse::<usize>().ok()) {
@@ -1332,6 +1553,15 @@ impl CodeScreen {
                 self.scroll_to_item = steps.get(n.min(steps.len().saturating_sub(1))).copied();
             }
             "COMPACT" => self.compact(),
+            // open the session's rules list; REVOKE takes back the first rule (REVOKE:edits, that one)
+            "RULES" => self.show_rules = true,
+            "REVOKE" => {
+                let pick = self.rules.iter().find(|r| arg != "edits" || **r == AlwaysRule::Edits);
+                if let Some(r) = pick.cloned() {
+                    self.acts.push(A::Revoke(r));
+                    self.apply(env);
+                }
+            }
             "REWIND" => self.rewind(),
             "UNDO" => self.undo_rewind(),
             "STOP" => self.cancel(),
@@ -1608,6 +1838,58 @@ fn compact_refusal(message: &str) -> Option<String> {
         return Some(format!("Nothing to compact yet: the session uses only {pct} of the context."));
     }
     Some(reason.trim().to_string())
+}
+
+/// The text jcode gives a tool call that never finished, once the session goes on.
+const TOOL_MISSING: &str = "Tool output missing (session interrupted";
+/// jcode's result for a command that printed nothing (also for one it was told to stop).
+const NO_OUTPUT: &str = "Command completed successfully (no output)";
+
+/// jcode's note at the top of a compacted session's history, which changes with each compaction.
+fn compaction_mark(messages: &[HistoryMessage]) -> Option<String> {
+    messages.iter().find(|m| m.role == "system" && m.content.starts_with("Earlier conversation compacted")).map(|m| m.content.clone())
+}
+
+/// What the transcript says for jcode's compaction note (`None` for its other system rows).
+fn compaction_note(content: &str) -> Option<String> {
+    let rest = content.strip_prefix("Earlier conversation compacted")?;
+    // "- 12 older historical messages hidden. …" / "- 12 historical messages hidden from the UI. …"
+    let hidden = rest
+        .split(" historical messages hidden")
+        .next()
+        .filter(|_| rest.contains(" historical messages hidden"))
+        .and_then(|head| head.split_whitespace().filter_map(|w| w.parse::<usize>().ok()).last());
+    Some(match hidden {
+        Some(n) => format!("Older messages were compacted to make room; {n} of them aren't shown."),
+        None => "Older messages were compacted to make room.".to_string(),
+    })
+}
+
+/// Hides plan updates that failed when a later one in the same turn worked (jcode retries them;
+/// the failure is noise once it's fixed). Returns how many were hidden.
+fn drop_retried_plans(items: &mut Vec<Item>) -> usize {
+    let mut drop = vec![false; items.len()];
+    let mut later_ok = false;
+    for (i, it) in items.iter().enumerate().rev() {
+        match it {
+            Item::User { .. } => later_ok = false,
+            Item::Step(s) if s.kind() == Kind::Todo => {
+                if s.state == StepState::Done {
+                    later_ok = true;
+                } else if s.state == StepState::Failed && later_ok {
+                    drop[i] = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    let n = drop.iter().filter(|d| **d).count();
+    let mut i = 0;
+    items.retain(|_| {
+        i += 1;
+        !drop[i - 1]
+    });
+    n
 }
 
 fn first_line(s: &str, max: usize) -> String {
@@ -2028,14 +2310,23 @@ impl CodeScreen {
                         self.acts.push(A::CloseProject);
                     }
                 });
+                if has_session && !self.rules.is_empty() {
+                    self.rules_button(ui, env);
+                }
                 // context meter, as in the chat top bar (once the session has reported its size)
                 if let Some(used) = self.ctx_used.filter(|_| self.session.is_some()) {
                     let n = self.budget.unwrap_or(env.n_ctx).max(1);
+                    // just compacted: the new size is known after the next reply
+                    let used = if self.ctx_stale { 0 } else { used };
                     let frac = (used as f32 / n as f32).clamp(0.0, 1.0);
                     let col = if frac > 0.95 { theme::ERR } else if frac > 0.85 { theme::WARN } else { theme::MUTED };
                     ui.add_space(8.0);
-                    let tip = format!("Context used by this session: {used} of {n} tokens");
-                    ui.add(Label::new(RichText::new(format!("{} / {}", fmt_k(used), fmt_k(n))).size(small).color(theme::MUTED)).selectable(false)).on_hover_text(&tip);
+                    let (label, tip) = if self.ctx_stale {
+                        (format!("– / {}", fmt_k(n)), "Compacted. The new size shows after the next reply.".to_string())
+                    } else {
+                        (format!("{} / {}", fmt_k(used), fmt_k(n)), format!("Context used by this session: {used} of {n} tokens"))
+                    };
+                    ui.add(Label::new(RichText::new(label).size(small).color(theme::MUTED)).selectable(false)).on_hover_text(&tip);
                     ui.add_space(4.0);
                     let (r, resp) = ui.allocate_exact_size(vec2(56.0, 4.0), Sense::hover());
                     ui.painter().rect_filled(r, 2.0, theme::BORDER_STRONG);
@@ -2053,6 +2344,58 @@ impl CodeScreen {
             });
         });
         self.apply(env);
+    }
+
+    /// The shield in the top bar: what this session may do without asking, each with a way to take
+    /// it back.
+    fn rules_button(&mut self, ui: &mut Ui, env: &Env) {
+        let (_, ui_sz, small) = env.sizes;
+        let n = self.rules.len();
+        ui.add_space(4.0);
+        let btn = theme::flat_btn(ui, &format!("{}  {n}", ic::ALLOWED), small + 1.0, 28.0, true, false).on_hover_text(if n == 1 {
+            "1 rule: allowed without asking in this session".to_string()
+        } else {
+            format!("{n} rules: allowed without asking in this session")
+        });
+        let mut pop = egui::Popup::menu(&btn).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        if std::mem::take(&mut self.show_rules) {
+            pop = pop.open_memory(egui::SetOpenCommand::Bool(true));
+        }
+        let rules = self.rules.clone();
+        pop.show(|ui| {
+            ui.set_width(340.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add(Label::new(RichText::new("Allowed without asking").font(theme::semibold(ui_sz)).color(theme::STRONG)).selectable(false));
+                    ui.add(Label::new(RichText::new("In this session only. Remove a rule to be asked again.").size(small).color(theme::FAINT)).selectable(false));
+                });
+            });
+            ui.add_space(8.0);
+            for rule in rules {
+                let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                let (ic_, text, font) = match &rule {
+                    AlwaysRule::Edits => (icon::EDIT, "All file edits".to_string(), FontId::proportional(ui_sz)),
+                    AlwaysRule::Command { command } => (icon::TERMINAL, first_line(command, 200), FontId::monospace(small)),
+                };
+                let p = ui.painter();
+                p.text(egui::pos2(row.left() + 13.0, row.center().y), Align2::CENTER_CENTER, ic_, FontId::proportional(15.0), theme::MUTED);
+                let x = egui::Rect::from_center_size(egui::pos2(row.right() - 18.0, row.center().y), vec2(28.0, 28.0));
+                let g = theme::elided(ui, &text, font, theme::TEXT, x.left() - row.left() - 36.0);
+                ui.painter().galley(egui::pos2(row.left() + 29.0, row.center().y - g.size().y / 2.0), g, theme::TEXT);
+                if let AlwaysRule::Command { command } = &rule {
+                    resp.on_hover_text(RichText::new(command).font(FontId::monospace(small)));
+                }
+                let r = ui.put(x, |ui: &mut Ui| theme::icon_btn(ui, icon::CLOSE, 28.0)).on_hover_text("Remove: ask again next time");
+                if r.clicked() {
+                    self.acts.push(A::Revoke(rule.clone()));
+                }
+            }
+            ui.add_space(4.0);
+        });
     }
 
     fn model_label(&self, env: &Env) -> (String, Color32) {
@@ -2665,7 +3008,7 @@ fn step(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: (f32, f32
     match s.state {
         StepState::Waiting => put_right("Needs approval".into(), FontId::proportional(small), theme::WARN),
         StepState::Denied => put_right(if s.decision == Some(PermissionDecision::Deny) { "Denied".into() } else { "Not run".into() }, FontId::proportional(small), theme::FAINT),
-        StepState::Stopped => put_right("Stopped".into(), FontId::proportional(small), theme::FAINT),
+        StepState::Stopped => put_right(if s.unfinished { "Not finished" } else { "Stopped" }.into(), FontId::proportional(small), theme::FAINT),
         // the agent's own plan bookkeeping: shown quietly
         StepState::Failed if s.kind() == Kind::Todo => {}
         StepState::Failed => {
@@ -2831,11 +3174,11 @@ fn approval_card(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: 
         Kind::Run => "Allow this command?".to_string(),
         _ => format!("Allow {}?", s.name),
     };
-    let always_tip = match kind {
-        Kind::Edit | Kind::Write | Kind::Patch => "Don't ask again for edits in this session",
-        Kind::Run => "Don't ask again for this exact command in this session",
-        _ => "Don't ask again for this tool in this session",
-    };
+    // only edits (all of them) and one exact command can be allowed for good
+    let always_tip = AlwaysRule::for_call(&s.name, &s.input).map(|r| match r {
+        AlwaysRule::Edits => "Don't ask again for edits in this session",
+        AlwaysRule::Command { .. } => "Don't ask again for this exact command in this session",
+    });
     Frame::new()
         .fill(theme::SURFACE)
         .stroke(Stroke::new(1.0, theme::mix(theme::BORDER_STRONG, theme::WARN, 0.45)))
@@ -2885,8 +3228,10 @@ fn approval_card(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: 
                 if choice_btn(ui, "Allow", "Y", true, ui_sz).clicked() {
                     acts.push(A::Answer(i, PermissionDecision::Allow));
                 }
-                if choice_btn(ui, "Always allow", "A", false, ui_sz).on_hover_text(always_tip).clicked() {
-                    acts.push(A::Answer(i, PermissionDecision::AllowAlways));
+                if let Some(tip) = always_tip {
+                    if choice_btn(ui, "Always allow", "A", false, ui_sz).on_hover_text(tip).clicked() {
+                        acts.push(A::Answer(i, PermissionDecision::AllowAlways));
+                    }
                 }
                 if choice_btn(ui, "Deny", "N", false, ui_sz).clicked() {
                     acts.push(A::Answer(i, PermissionDecision::Deny));
@@ -3151,5 +3496,237 @@ mod tests {
         assert_eq!(c.n_ctx.load(Ordering::Relaxed), 262_144);
         // a remote profile can't run the agent
         assert!(!c.model_ok(&Env { remote: true, ..env }));
+    }
+
+    fn tool_msg(id: &str, name: &str, input: Value, content: &str) -> HistoryMessage {
+        HistoryMessage { role: "tool".into(), content: content.into(), tool: Some(agent::HistoryTool { id: id.into(), name: name.into(), input }) }
+    }
+
+    fn steps(c: &CodeScreen) -> Vec<&Step> {
+        c.items.iter().filter_map(|it| if let Item::Step(s) = it { Some(s.as_ref()) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_resumed_session_shows_its_size_and_unfinished_calls() {
+        let (mut c, log) = recorded();
+        c.sessions = vec![SessionInfo { session_id: "s".into(), title: None, working_dir: None, status: "idle".into(), updated_at_ms: None }];
+        c.resume("s".into());
+        // asked a moment after the attach; asked again while jcode says it's busy
+        for n in [4, 5] {
+            c.ctx_query.as_mut().unwrap().at = Instant::now();
+            c.poll_ctx_query();
+            let got = sent(&log, n);
+            assert_eq!(got.len(), n);
+            assert_eq!(got[n - 1], Cmd::RuntimeCommand { session_id: "s".into(), command: "context".into(), args: vec![] });
+            if n == 4 {
+                c.on_event(Ev::Error { code: "internal".into(), message: "Session is busy. Retry this runtime command after the current turn.".into() });
+                assert!(c.items.is_empty(), "no error line for it");
+            }
+        }
+        // the context reply can come before the history
+        let data = serde_json::json!({ "messages": [
+            { "role": "user", "content": [{ "type": "text", "text": "run it" }] },
+            { "role": "assistant", "content": [
+                { "type": "tool_use", "id": "c1", "name": "bash", "input": { "command": "ls" } },
+                { "type": "tool_use", "id": "c2", "name": "bash", "input": { "command": "sleep 30" } }
+            ], "token_usage": { "input_tokens": 9000, "prompt_tokens": 12000, "output_tokens": 340 } },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "c1", "content": "a.txt" }] }
+        ]});
+        c.on_event(Ev::RuntimeCommandResult { session_id: "s".into(), command: "context".into(), data, message: String::new() });
+        assert_eq!(c.ctx_used, Some(12_340), "the meter shows before the next task");
+        let history = vec![msg("user", "run it"), tool_msg("c1", "bash", serde_json::json!({"command": "ls"}), "a.txt")];
+        c.on_event(Ev::History { session_id: "s".into(), messages: history });
+        let st = steps(&c);
+        assert_eq!(st.len(), 2, "the unfinished call is shown after the rebuild");
+        assert_eq!((st[1].call_id.as_str(), st[1].state, st[1].unfinished), ("c2", StepState::Stopped, true));
+        assert_eq!(step_label(st[1], None).1, "Ran", "it started");
+        // a later rebuild doesn't add it twice
+        c.hist.push_back(Hist::Rebuild);
+        let history = vec![msg("user", "run it"), tool_msg("c1", "bash", serde_json::json!({"command": "ls"}), "a.txt")];
+        c.on_event(Ev::History { session_id: "s".into(), messages: history });
+        assert_eq!(steps(&c).len(), 2);
+        // a usage report from a turn wins over the stored one
+        c.on_event(Ev::TokenUsage { session_id: "s".into(), input: 10, output: 5, prompt_tokens: Some(13_000), cache_read_input: None, effective_budget: None });
+        assert_eq!(c.ctx_used, Some(13_005));
+    }
+
+    #[test]
+    fn jcodes_stand_in_result_shows_as_not_finished() {
+        let mut c = screen();
+        c.session = Some("s".into());
+        c.hist.push_back(Hist::Rebuild);
+        let missing = "Tool output missing (session interrupted before tool execution completed)";
+        let history = vec![msg("user", "go"), tool_msg("c1", "bash", serde_json::json!({"command": "sleep 30"}), missing), msg("user", "again")];
+        c.on_event(Ev::History { session_id: "s".into(), messages: history });
+        let st = steps(&c);
+        assert_eq!((st[0].state, st[0].unfinished, st[0].output.as_str()), (StepState::Stopped, true, ""));
+    }
+
+    #[test]
+    fn a_plan_update_that_worked_hides_the_failed_tries() {
+        let mut c = screen();
+        c.session = Some("s".into());
+        c.running = true;
+        c.items.push(Item::User { text: "go".into(), steer: false, queued: false });
+        let done = |c: &mut CodeScreen, id: &str, error: Option<&str>| {
+            c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: "todo".into() });
+            c.on_event(Ev::ToolDone { session_id: "s".into(), call_id: id.into(), name: "todo".into(), output: String::new(), error: error.map(String::from) });
+        };
+        done(&mut c, "t1", Some("Error: Retry the completion with future_work"));
+        done(&mut c, "t2", Some("Error: added todo needs phase"));
+        assert_eq!(steps(&c).len(), 2, "failures stay while no retry worked");
+        done(&mut c, "t3", None);
+        let st = steps(&c);
+        assert_eq!(st.len(), 1);
+        assert_eq!(st[0].call_id, "t3");
+        assert_eq!(c.turn_steps, 1);
+        // a failure after the last success, or in an earlier turn without a success, stays
+        done(&mut c, "t4", Some("Error: unknown todo name"));
+        assert_eq!(steps(&c).len(), 2);
+        // the same from history
+        c.hist.push_back(Hist::Rebuild);
+        let failed = |id: &str| tool_msg(id, "todo", Value::Null, "Error: Retry the completion with future_work: x");
+        let ok = |id: &str| tool_msg(id, "todo", Value::Null, "Plan updated");
+        let history = vec![msg("user", "a"), failed("a1"), ok("a2"), msg("user", "b"), failed("b1"), msg("assistant", "ok")];
+        c.on_event(Ev::History { session_id: "s".into(), messages: history });
+        let ids: Vec<&str> = steps(&c).iter().map(|s| s.call_id.as_str()).collect();
+        assert_eq!(ids, ["a2", "b1"]);
+    }
+
+    #[test]
+    fn compaction_is_followed_until_jcode_has_done_it() {
+        let (mut c, log) = recorded();
+        c.session = Some("s".into());
+        c.ctx_used = Some(20_583);
+        c.compact();
+        assert!(c.compacting);
+        let accepted = "**Context Status:**\n• Messages: 18 (active)\n\n📦 **Compacting context** (manual) — summarizing older messages in the background to stay within the context window.";
+        c.on_event(Ev::Compacted { session_id: "s".into(), message: accepted.into() });
+        assert!(c.compacting && c.compaction.is_some());
+        assert!(!c.items.iter().any(|it| matches!(it, Item::Note { text, .. } if text.contains("**"))), "no raw markdown");
+        // not done yet: the history has no note about it
+        c.compaction.as_mut().unwrap().next = Instant::now();
+        c.poll_compaction();
+        assert_eq!(sent(&log, 2)[1], Cmd::GetHistory { session_id: "s".into() });
+        c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("user", "a")] });
+        assert!(c.compacting, "still compacting");
+        // done: jcode's note appears
+        c.hist.push_back(Hist::Compaction);
+        let note = "Earlier conversation compacted - showing all 7 compacted historical messages. Redraw may be slower while this view is open. Hidden user prompts: 0.";
+        c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("system", note), msg("user", "a")] });
+        assert!(!c.compacting && c.compaction.is_none());
+        assert!(c.ctx_stale, "the meter waits for the next reply");
+        assert!(matches!(c.items.last(), Some(Item::Note { text, .. }) if text.starts_with("Compacted")));
+        c.on_event(Ev::TokenUsage { session_id: "s".into(), input: 0, output: 9, prompt_tokens: Some(5_942), cache_read_input: None, effective_budget: None });
+        assert!(!c.ctx_stale);
+        // refused: said plainly, nothing left waiting
+        c.compact();
+        c.on_event(Ev::Compacted { session_id: "s".into(), message: "⚠ **Cannot compact:** Context usage too low (9.6%) - nothing to compact".into() });
+        assert!(!c.compacting && c.compaction.is_none());
+    }
+
+    #[test]
+    fn compaction_during_a_task_is_mentioned_once() {
+        let mut c = screen();
+        c.session = Some("s".into());
+        c.hist.push_back(Hist::Count);
+        c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("user", "a")] });
+        assert!(c.items.is_empty());
+        let note = "Earlier conversation compacted - showing all 4 compacted historical messages. Redraw may be slower while this view is open. Hidden user prompts: 0.";
+        for _ in 0..2 {
+            c.hist.push_back(Hist::Count);
+            c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("system", note), msg("user", "a")] });
+        }
+        let notes = c.items.iter().filter(|it| matches!(it, Item::Note { text, .. } if text.contains("compacted"))).count();
+        assert_eq!(notes, 1);
+        // after a turn: above its footer
+        c.items = vec![Item::User { text: "go".into(), steer: false, queued: false }, Item::End { secs: 1.0, ok: true, steps: 1 }];
+        c.hist.push_back(Hist::Count);
+        c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("system", &note.replace('4', "9")), msg("user", "a")] });
+        assert!(matches!(&c.items[1], Item::Note { .. }) && matches!(&c.items[2], Item::End { .. }));
+        // a resumed session says it where jcode's note is
+        c.hist.push_back(Hist::Rebuild);
+        c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("system", note), msg("user", "a"), msg("system", "📝 Todo reminder: asked the agent to start a plan")] });
+        assert!(matches!(&c.items[0], Item::Note { text, .. } if text == "Older messages were compacted to make room."));
+        assert_eq!(c.items.len(), 2, "other system rows aren't shown");
+        assert_eq!(compaction_note("Earlier conversation compacted - 12 older historical messages hidden. Showing 4 compacted messages.").as_deref(), Some("Older messages were compacted to make room; 12 of them aren't shown."));
+        assert_eq!(compaction_note("📝 Todo reminder"), None);
+    }
+
+    #[test]
+    fn always_allow_is_offered_only_for_edits_and_commands() {
+        let (mut c, log) = recorded();
+        c.session = Some("s".into());
+        c.running = true;
+        c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: "w1".into(), name: "webfetch".into() });
+        c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: "r1".into(), tool_name: "webfetch".into(), description: String::new(), call_id: Some("w1".into()), input: Some(serde_json::json!({"url": "https://example.com"})) });
+        c.answer(0, PermissionDecision::AllowAlways);
+        assert_eq!(c.waiting(), Some(0), "no rule for other tools: the card stays");
+        c.answer(0, PermissionDecision::Allow);
+        assert_eq!(sent(&log, 1)[0], Cmd::PermissionResponse { session_id: "s".into(), request_id: "r1".into(), decision: PermissionDecision::Allow });
+        // the session's rules are listed; removing one goes to the engine
+        let rule = AlwaysRule::Command { command: "cargo test".into() };
+        c.on_event(Ev::AlwaysRules { session_id: "s".into(), rules: vec![AlwaysRule::Edits, rule.clone()] });
+        assert_eq!(c.rules.len(), 2);
+        c.acts.push(A::Revoke(rule.clone()));
+        c.apply(&test_env());
+        assert_eq!(sent(&log, 2)[1], Cmd::RevokeRule { session_id: "s".into(), rule });
+        // other sessions' rules aren't shown; leaving the session clears them
+        c.on_event(Ev::AlwaysRules { session_id: "other".into(), rules: vec![] });
+        assert_eq!(c.rules.len(), 2);
+        c.leave_session();
+        assert!(c.rules.is_empty());
+    }
+
+    fn test_env() -> Env {
+        Env {
+            status: Status::Ready,
+            n_ctx: 32_768,
+            model_name: "m".into(),
+            model_id: "qwen4-unbound".into(),
+            sizes: (14.0, 13.0, 12.0),
+            sidebar_open: true,
+            port: 8080,
+            remote: false,
+            think: true,
+        }
+    }
+
+    #[test]
+    fn a_task_stops_when_the_model_does() {
+        let (mut c, log) = recorded();
+        let env = test_env();
+        c.session = Some("s".into());
+        c.watch_model(&env);
+        c.running = true;
+        c.watch_model(&env);
+        assert!(c.items.is_empty(), "nothing while the model is up");
+        let gone = Env { status: Status::Stopping, ..test_env() };
+        c.watch_model(&gone);
+        assert_eq!(sent(&log, 1)[0], Cmd::Cancel { session_id: "s".into() });
+        assert!(matches!(c.items.last(), Some(Item::Note { text, .. }) if text.starts_with("The model stopped")));
+        // once
+        c.watch_model(&Env { status: Status::Stopped, ..test_env() });
+        assert_eq!(c.items.len(), 1);
+    }
+
+    #[test]
+    fn a_stopped_command_doesnt_say_it_succeeded() {
+        let mut c = screen();
+        c.session = Some("s".into());
+        c.running = true;
+        let sid = || "s".to_string();
+        for id in ["c1", "c2"] {
+            c.on_event(Ev::ToolStart { session_id: sid(), call_id: id.into(), name: "bash".into() });
+            c.on_event(Ev::ToolInputDelta { session_id: sid(), call_id: id.into(), delta: r#"{"command":"sleep 9"}"#.into() });
+            c.on_event(Ev::ToolExec { session_id: sid(), call_id: id.into(), name: "bash".into() });
+            if id == "c2" {
+                c.stopping = true;
+            }
+            c.on_event(Ev::ToolDone { session_id: sid(), call_id: id.into(), name: "bash".into(), output: NO_OUTPUT.into(), error: None });
+        }
+        let st = steps(&c);
+        assert_eq!((st[0].state, st[0].output.as_str()), (StepState::Done, NO_OUTPUT), "a command that printed nothing");
+        assert_eq!((st[1].state, st[1].output.as_str(), st[1].open), (StepState::Stopped, "", false), "one that was stopped");
     }
 }
