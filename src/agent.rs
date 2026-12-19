@@ -1,0 +1,1400 @@
+//! The coding agent behind the Code screen.
+//!
+//! The screen talks to an engine through two channels, the same worker-thread pattern as the chat
+//! stream in `api.rs`: it sends [`Cmd`]s with [`Engine::send`] and drains [`Ev`]s with
+//! [`Engine::poll`] once per frame. Both enums mirror jcode's harness API (protocol v1, crate
+//! `jcode-harness-api`): same variant names, field names and serde tags (`req` / `ev`, snake_case).
+//! A jcode client can therefore write a `Cmd` as the body of a client frame ([`client_frame`]) and
+//! read a server frame straight into an `Ev` ([`server_frame`]). Fields jcode sends that the screen
+//! doesn't use are ignored; event kinds it doesn't know become [`Ev::Unknown`].
+//!
+//! An engine is a [`Backend`] running on its own thread. Today there is [`Mock`], a scripted run for
+//! development and screenshots. The jcode client plugs in at [`backend`].
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::time::{Duration, Instant};
+
+/// Protocol major version spoken by the jcode client (`v` in every frame).
+pub const API_VERSION: u32 = 1;
+
+// ======================================================================= protocol types
+
+/// Answer to a [`Ev::PermissionRequest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionDecision {
+    Allow,
+    /// Allow, and stop asking for this tool for the rest of the session.
+    AllowAlways,
+    Deny,
+}
+
+/// Why a turn stopped abnormally (jcode's `TurnStopReason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    Interrupted,
+    Failure,
+    Crash,
+    ProviderGuardrail,
+    LimitReached,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why the engine can't be used. Sent by a backend itself in [`Ev::EngineDown`]; never on jcode's wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownReason {
+    /// The engine isn't on this machine.
+    NotInstalled,
+    /// Installed, but it couldn't be started or reached.
+    Unreachable,
+    /// It was running and went away.
+    Exited,
+}
+
+/// A session as listed by the engine (a subset of jcode's `SessionInfo`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+    #[serde(default)]
+    pub status: String,
+    /// Last change, for newest-first ordering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at_ms: Option<i64>,
+}
+
+/// One row of a stored transcript (jcode's `HistoryMessage`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryMessage {
+    /// `user`, `assistant`, `tool`; other roles (system rows) are skipped by the screen.
+    pub role: String,
+    /// The text; on `tool` rows, the tool's output.
+    #[serde(default)]
+    pub content: String,
+    /// On `tool` rows: the call this output answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<HistoryTool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryTool {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub input: Value,
+}
+
+/// Commands from the screen to the engine: jcode's `ApiRequest`, the part the screen uses.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "req", rename_all = "snake_case")]
+pub enum Cmd {
+    /// Reply: [`Ev::Sessions`].
+    ListSessions {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// Create a session in `working_dir` and attach to it. Reply: [`Ev::Attached`].
+    CreateSession {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        working_dir: Option<String>,
+    },
+    /// Attach to an existing session and subscribe to its events. Reply: [`Ev::Attached`].
+    AttachSession { session_id: String },
+    DetachSession { session_id: String },
+    /// Reply: [`Ev::History`].
+    GetHistory { session_id: String },
+    /// Start a turn with a user message.
+    SendMessage { session_id: String, content: String },
+    /// Stop the turn in flight.
+    Cancel { session_id: String },
+    /// Steer a running turn: the agent reads `content` at its next safe point, without stopping.
+    SoftInterrupt {
+        session_id: String,
+        content: String,
+        #[serde(default)]
+        urgent: bool,
+    },
+    PermissionResponse { session_id: String, request_id: String, decision: PermissionDecision },
+    /// Summarize the transcript to free context. Reply: [`Ev::Compacted`].
+    Compact { session_id: String },
+    /// Cut the transcript back to its first `message_index` messages (1-based).
+    Rewind { session_id: String, message_index: usize },
+    /// Restore what the last `Rewind` removed.
+    RewindUndo { session_id: String },
+}
+
+/// Events from the engine to the screen: jcode's `ApiEvent`, the part the screen uses, plus
+/// [`Ev::EngineDown`], which only a backend itself sends.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "ev", rename_all = "snake_case")]
+pub enum Ev {
+    // ---- connection
+    /// The engine is up and takes commands (jcode: the reply to `hello`).
+    HelloOk {
+        #[serde(default)]
+        version: u32,
+        /// e.g. `jcode/0.55.1`, or `mock/1` for the scripted engine.
+        server: String,
+        #[serde(default)]
+        capabilities: Vec<String>,
+    },
+    /// The engine can't be used. Not part of jcode's protocol.
+    EngineDown { reason: DownReason, message: String },
+
+    // ---- replies
+    Ok,
+    Error {
+        #[serde(default)]
+        code: String,
+        message: String,
+    },
+    Sessions { sessions: Vec<SessionInfo> },
+    Attached { session: SessionInfo },
+    History {
+        session_id: String,
+        #[serde(default)]
+        messages: Vec<HistoryMessage>,
+    },
+    /// Compaction was scheduled or refused; `message` says which.
+    Compacted { session_id: String, message: String },
+    SessionRenamed {
+        session_id: String,
+        #[serde(default)]
+        title: Option<String>,
+        display_title: String,
+    },
+    ModelInfo {
+        session_id: String,
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+    },
+
+    // ---- streaming
+    TextDelta {
+        session_id: String,
+        text: String,
+        #[serde(default)]
+        message_id: Option<String>,
+    },
+    TextDone {
+        session_id: String,
+        #[serde(default)]
+        message_id: Option<String>,
+    },
+    /// Replace the streamed text of a message (empty retracts it).
+    TextReplace {
+        session_id: String,
+        text: String,
+        #[serde(default)]
+        message_id: Option<String>,
+    },
+    ReasoningDelta { session_id: String, text: String },
+    ReasoningDone {
+        session_id: String,
+        #[serde(default)]
+        duration_secs: Option<f64>,
+    },
+    /// A call whose complete input is known (jcode sends this for client-executed tools).
+    ToolCall { session_id: String, call_id: String, name: String, input: Value },
+    /// A tool call began; its input follows as `tool_input_delta`s.
+    ToolStart { session_id: String, call_id: String, name: String },
+    /// A piece of the call's JSON input. An empty `call_id` means the most recently started call.
+    ToolInputDelta {
+        session_id: String,
+        #[serde(default)]
+        call_id: String,
+        delta: String,
+    },
+    /// The tool started running.
+    ToolExec { session_id: String, call_id: String, name: String },
+    /// A piece of the tool's output, in order. The full output is these deltas followed by
+    /// `tool_done.output`.
+    ToolOutputDelta { session_id: String, call_id: String, delta: String },
+    ToolDone {
+        session_id: String,
+        call_id: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        output: String,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// The agent wants to run something that needs the user's yes.
+    PermissionRequest {
+        session_id: String,
+        request_id: String,
+        tool_name: String,
+        description: String,
+        /// The tool call this is about. Not in jcode's event; a client that knows it should set it.
+        /// Without it the screen picks the newest unfinished call to `tool_name`.
+        #[serde(default)]
+        call_id: Option<String>,
+    },
+    /// Usage of the latest model call (not a running total).
+    TokenUsage {
+        session_id: String,
+        #[serde(alias = "input_tokens")]
+        input: u64,
+        #[serde(alias = "output_tokens")]
+        output: u64,
+        /// Full prompt size, when the engine knows it.
+        #[serde(default)]
+        prompt_tokens: Option<u64>,
+        /// The context budget for this session, when the engine knows it.
+        #[serde(default)]
+        effective_budget: Option<usize>,
+    },
+    /// An abnormal stop; precedes `turn_done`.
+    TurnStopped {
+        session_id: String,
+        reason: StopReason,
+        #[serde(default)]
+        message: String,
+    },
+    /// The turn is over and the agent is idle.
+    TurnDone {
+        session_id: String,
+        #[serde(default)]
+        success: Option<bool>,
+        #[serde(default)]
+        stop_reason: Option<StopReason>,
+    },
+    /// Steering messages reached the model.
+    SoftInterruptInjected {
+        session_id: String,
+        #[serde(default)]
+        content: Option<String>,
+        #[serde(default)]
+        point: String,
+    },
+    MessageAccepted { session_id: String },
+    /// e.g. `idle`, `generating`, `tool_running`.
+    SessionStatus { session_id: String, status: String },
+    /// Model request progress, e.g. `waiting for response`.
+    ConnectionPhase { session_id: String, phase: String },
+    /// Anything else jcode sends.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Ev {
+    /// The session a streaming event belongs to.
+    pub fn session(&self) -> Option<&str> {
+        use Ev::*;
+        Some(match self {
+            History { session_id, .. }
+            | Compacted { session_id, .. }
+            | SessionRenamed { session_id, .. }
+            | ModelInfo { session_id, .. }
+            | TextDelta { session_id, .. }
+            | TextDone { session_id, .. }
+            | TextReplace { session_id, .. }
+            | ReasoningDelta { session_id, .. }
+            | ReasoningDone { session_id, .. }
+            | ToolCall { session_id, .. }
+            | ToolStart { session_id, .. }
+            | ToolInputDelta { session_id, .. }
+            | ToolExec { session_id, .. }
+            | ToolOutputDelta { session_id, .. }
+            | ToolDone { session_id, .. }
+            | PermissionRequest { session_id, .. }
+            | TokenUsage { session_id, .. }
+            | TurnStopped { session_id, .. }
+            | TurnDone { session_id, .. }
+            | SoftInterruptInjected { session_id, .. }
+            | MessageAccepted { session_id }
+            | SessionStatus { session_id, .. }
+            | ConnectionPhase { session_id, .. } => session_id,
+            Attached { session } => &session.session_id,
+            _ => return None,
+        })
+    }
+}
+
+// ======================================================================= wire helpers (jcode)
+
+/// The first frame on a connection: version negotiation.
+#[allow(dead_code)] // for the jcode client
+pub fn hello_frame() -> String {
+    json!({
+        "v": API_VERSION, "id": 0, "req": "hello",
+        "min_version": API_VERSION, "max_version": API_VERSION,
+        "client": format!("llm-panel/{}", env!("CARGO_PKG_VERSION")),
+        "supports_tool_output_delta": true,
+    })
+    .to_string()
+}
+
+/// One client frame, `{"v":1,"id":<id>,"req":…}`, without the trailing newline.
+#[allow(dead_code)] // for the jcode client
+pub fn client_frame(id: u64, cmd: &Cmd) -> String {
+    let mut v = serde_json::to_value(cmd).unwrap_or(Value::Null);
+    if let Value::Object(m) = &mut v {
+        m.insert("v".into(), json!(API_VERSION));
+        m.insert("id".into(), json!(id));
+    }
+    v.to_string()
+}
+
+/// One server frame: the request it replies to (if any) and its event.
+#[allow(dead_code)] // for the jcode client
+pub fn server_frame(line: &str) -> Result<(Option<u64>, Ev), String> {
+    let v: Value = serde_json::from_str(line).map_err(|e| format!("bad frame: {e}"))?;
+    let reply_to = v.get("reply_to").and_then(Value::as_u64);
+    let ev = serde_json::from_value(v).map_err(|e| format!("bad event: {e}"))?;
+    Ok((reply_to, ev))
+}
+
+// ======================================================================= engine plumbing
+
+/// The screen's handle on a running engine. Dropping it tells the backend to stop.
+pub struct Engine {
+    tx: Sender<Cmd>,
+    rx: Receiver<Ev>,
+    pub name: &'static str,
+    gone: bool,
+}
+
+impl Engine {
+    /// Runs `backend` on its own thread.
+    pub fn start(backend: Box<dyn Backend>, repaint: egui::Context) -> Engine {
+        let (tx, cmds) = channel();
+        let (out, rx) = channel();
+        let name = backend.name();
+        let link = Link { cmds, out: Emitter { tx: out, repaint } };
+        let spawned = std::thread::Builder::new().name(format!("engine-{name}")).spawn(move || backend.run(link));
+        Engine { tx, rx, name, gone: spawned.is_err() }
+    }
+
+    pub fn send(&self, cmd: Cmd) {
+        let _ = self.tx.send(cmd);
+    }
+
+    /// Everything the engine sent since the last call. If the backend thread is gone, ends with
+    /// one `EngineDown { reason: Exited }`.
+    pub fn poll(&mut self) -> Vec<Ev> {
+        let mut out = vec![];
+        loop {
+            match self.rx.try_recv() {
+                Ok(ev) => out.push(ev),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    if !self.gone {
+                        self.gone = true;
+                        out.push(Ev::EngineDown { reason: DownReason::Exited, message: "The coding engine stopped.".into() });
+                    }
+                    break;
+                }
+            }
+        }
+        out
+    }
+}
+
+/// An engine implementation. [`Backend::run`] is called once, on a thread of its own, and should
+/// return when [`Link`] reports that the screen is gone.
+///
+/// Contract:
+/// - send [`Ev::HelloOk`] once ready, or [`Ev::EngineDown`] if it can't run;
+/// - answer each [`Cmd`] as jcode does (see the reply noted on each command);
+/// - tag streaming events with the session they belong to;
+/// - end every turn with [`Ev::TurnDone`] (after [`Ev::TurnStopped`] if it stopped abnormally).
+pub trait Backend: Send + 'static {
+    /// Short name for thread names and the UI, e.g. `jcode` or `mock`.
+    fn name(&self) -> &'static str;
+    fn run(self: Box<Self>, link: Link);
+}
+
+/// The screen dropped its [`Engine`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gone;
+
+/// A backend's end of the channels.
+pub struct Link {
+    cmds: Receiver<Cmd>,
+    out: Emitter,
+}
+
+impl Link {
+    /// Waits for the next command.
+    pub fn recv(&self) -> Result<Cmd, Gone> {
+        self.cmds.recv().map_err(|_| Gone)
+    }
+    /// Waits at most `wait` for a command; `Ok(None)` if none came.
+    pub fn recv_timeout(&self, wait: Duration) -> Result<Option<Cmd>, Gone> {
+        match self.cmds.recv_timeout(wait) {
+            Ok(c) => Ok(Some(c)),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(Gone),
+        }
+    }
+    /// A command if one is waiting.
+    #[allow(dead_code)] // for the jcode client
+    pub fn try_recv(&self) -> Result<Option<Cmd>, Gone> {
+        match self.cmds.try_recv() {
+            Ok(c) => Ok(Some(c)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(Gone),
+        }
+    }
+    /// Sends an event to the screen and wakes the UI. `false` once the screen is gone.
+    pub fn emit(&self, ev: Ev) -> bool {
+        self.out.emit(ev)
+    }
+    /// A sender for other threads (e.g. a socket reader).
+    #[allow(dead_code)] // for the jcode client
+    pub fn emitter(&self) -> Emitter {
+        self.out.clone()
+    }
+}
+
+/// Sends events to the screen from any thread.
+#[derive(Clone)]
+pub struct Emitter {
+    tx: Sender<Ev>,
+    repaint: egui::Context,
+}
+
+impl Emitter {
+    pub fn emit(&self, ev: Ev) -> bool {
+        let ok = self.tx.send(ev).is_ok();
+        self.repaint.request_repaint();
+        ok
+    }
+}
+
+// ======================================================================= choosing an engine
+
+/// jcode as LLM Panel installs it: a launcher that keeps jcode's state in `~/local-llm/jcode`.
+pub fn jcode_launcher() -> Option<PathBuf> {
+    let own = crate::store::root().join("jcode").join("jcode.sh");
+    if own.is_file() {
+        return Some(own);
+    }
+    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join("jcode")).find(|p| p.is_file()))
+}
+
+/// The engine the Code screen runs. `LLM_PANEL_CODE_MOCK` picks the scripted engine.
+pub fn backend(demo_dir: Option<PathBuf>) -> Box<dyn Backend> {
+    if std::env::var("LLM_PANEL_CODE_MOCK").is_ok_and(|v| !v.is_empty()) {
+        return Box::new(Mock::new(demo_dir));
+    }
+    match jcode_launcher() {
+        None => Box::new(Down {
+            reason: DownReason::NotInstalled,
+            message: format!("LLM Panel runs coding tasks with jcode. It wasn't found in {}.", crate::code::tilde(&crate::store::root().join("jcode").to_string_lossy())),
+        }),
+        // The jcode client goes here: `Box::new(jcode::Client::new(launcher))`.
+        Some(_launcher) => Box::new(Down {
+            reason: DownReason::Unreachable,
+            message: "jcode is installed, but this build of LLM Panel can't drive it yet.".into(),
+        }),
+    }
+}
+
+/// A backend that can't run: reports why, then waits for the screen to let go.
+struct Down {
+    reason: DownReason,
+    message: String,
+}
+
+impl Backend for Down {
+    fn name(&self) -> &'static str {
+        "none"
+    }
+    fn run(self: Box<Self>, link: Link) {
+        link.emit(Ev::EngineDown { reason: self.reason, message: self.message });
+        while link.recv().is_ok() {}
+    }
+}
+
+// ======================================================================= mock engine
+
+/// Holds the mock's clock (commands are still answered). Test hook only.
+pub static MOCK_PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// A file in the demo project the mock "works on" is only ever written if its folder holds this.
+const DEMO_MARKER: &str = ".llm-panel-demo";
+
+const DEMO_FILES: [(&str, &str); 4] = [
+    ("Cargo.toml", "[package]\nname = \"ratelimit\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n"),
+    ("src/lib.rs", "//! A small token-bucket rate limiter.\nmod bucket;\n\npub use bucket::Bucket;\n"),
+    ("src/bucket.rs", BUCKET_RS),
+    ("tests/bucket.rs", TESTS_RS),
+];
+
+const BUCKET_RS: &str = r#"use std::time::Instant;
+
+/// A token bucket: holds up to `capacity` tokens and refills at `rate` tokens per second.
+pub struct Bucket {
+    capacity: f64,
+    tokens: f64,
+    rate: f64,
+    last: Instant,
+}
+
+impl Bucket {
+    pub fn new(capacity: f64, rate: f64) -> Self {
+        Self { capacity, tokens: capacity, rate, last: Instant::now() }
+    }
+
+    fn refill(&mut self) {
+        let now = Instant::now();
+        let elapsed = (now - self.last).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * self.rate).min(self.capacity);
+        self.last = now;
+    }
+
+    /// Takes one token if one is available.
+    pub fn try_take(&mut self) -> bool {
+        self.refill();
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn available(&self) -> f64 {
+        self.tokens
+    }
+}
+"#;
+
+const TESTS_RS: &str = r#"use ratelimit::Bucket;
+use std::{thread, time::Duration};
+
+#[test]
+fn starts_full() {
+    let b = Bucket::new(5.0, 1.0);
+    assert_eq!(b.available(), 5.0);
+}
+
+#[test]
+fn take_until_empty() {
+    let mut b = Bucket::new(2.0, 0.0);
+    assert!(b.try_take());
+    assert!(b.try_take());
+    assert!(!b.try_take());
+}
+
+#[test]
+fn refills_over_time() {
+    let mut b = Bucket::new(1.0, 20.0);
+    assert!(b.try_take());
+    thread::sleep(Duration::from_millis(80));
+    assert!(b.try_take());
+}
+"#;
+
+const EDIT_ADD_OLD: &str = "    pub fn available(&self) -> f64 {\n";
+const EDIT_ADD_NEW: &str = "    /// Takes `n` tokens at once, or none if fewer than `n` are available.
+    pub fn try_take_n(&mut self, n: u32) -> bool {
+        let n = n as f64;
+        if self.tokens < n {
+            return false;
+        }
+        self.refill();
+        self.tokens -= n;
+        true
+    }
+
+    pub fn available(&self) -> f64 {
+";
+
+const EDIT_TESTS_OLD: &str = "    thread::sleep(Duration::from_millis(80));\n    assert!(b.try_take());\n}\n";
+const EDIT_TESTS_NEW: &str = "    thread::sleep(Duration::from_millis(80));
+    assert!(b.try_take());
+}
+
+#[test]
+fn take_n_is_all_or_nothing() {
+    let mut b = Bucket::new(3.0, 0.0);
+    assert!(!b.try_take_n(4));
+    assert_eq!(b.available(), 3.0);
+    assert!(b.try_take_n(3));
+    assert!(!b.try_take());
+}
+
+#[test]
+fn take_n_sees_refilled_tokens() {
+    let mut b = Bucket::new(3.0, 50.0);
+    assert!(b.try_take_n(3));
+    thread::sleep(Duration::from_millis(80));
+    assert!(b.try_take_n(3));
+}
+";
+
+const EDIT_FIX_OLD: &str = "        let n = n as f64;
+        if self.tokens < n {
+            return false;
+        }
+        self.refill();
+        self.tokens -= n;
+";
+const EDIT_FIX_NEW: &str = "        self.refill();
+        let n = n as f64;
+        if self.tokens < n {
+            return false;
+        }
+        self.tokens -= n;
+";
+
+/// Writes the demo crate the mock works on into `dir` (created if missing). Refuses a non-empty
+/// folder that isn't already a demo project.
+pub fn write_demo_project(dir: &Path) -> Result<(), String> {
+    let is_demo = dir.join(DEMO_MARKER).is_file();
+    if dir.exists() && !is_demo && std::fs::read_dir(dir).map(|mut d| d.next().is_some()).unwrap_or(true) {
+        return Err(format!("{} isn't empty and isn't a demo project", dir.display()));
+    }
+    let write = |rel: &str, text: &str| -> Result<(), String> {
+        let p = dir.join(rel);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))
+    };
+    write(DEMO_MARKER, "Demo project written by LLM Panel's scripted coding engine. Safe to delete.\n")?;
+    for (rel, text) in DEMO_FILES {
+        write(rel, text)?;
+    }
+    Ok(())
+}
+
+/// `cat -n`-style numbering, as a read tool returns file text.
+fn numbered(text: &str) -> String {
+    text.lines().enumerate().map(|(i, l)| format!("{:>6}  {l}\n", i + 1)).collect()
+}
+
+const TEST_RUN_FAIL: &str = "   Compiling ratelimit v0.1.0 ({DIR})
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.84s
+     Running unittests src/lib.rs (target/debug/deps/ratelimit-3f2a9c1e5b7d4a60)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/bucket.rs (target/debug/deps/bucket-8c41d0e2a9f3b175)
+
+running 5 tests
+test starts_full ... ok
+test take_until_empty ... ok
+test take_n_is_all_or_nothing ... ok
+test refills_over_time ... ok
+test take_n_sees_refilled_tokens ... FAILED
+
+failures:
+
+---- take_n_sees_refilled_tokens stdout ----
+
+thread 'take_n_sees_refilled_tokens' panicked at tests/bucket.rs:38:5:
+assertion failed: b.try_take_n(3)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    take_n_sees_refilled_tokens
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `--test bucket`
+";
+
+const TEST_RUN_PASS: &str = "   Compiling ratelimit v0.1.0 ({DIR})
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.79s
+     Running unittests src/lib.rs (target/debug/deps/ratelimit-3f2a9c1e5b7d4a60)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/bucket.rs (target/debug/deps/bucket-8c41d0e2a9f3b175)
+
+running 5 tests
+test starts_full ... ok
+test take_until_empty ... ok
+test take_n_is_all_or_nothing ... ok
+test refills_over_time ... ok
+test take_n_sees_refilled_tokens ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+   Doc-tests ratelimit
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+";
+
+struct MockSession {
+    info: SessionInfo,
+    history: Vec<HistoryMessage>,
+    /// What the last rewind removed.
+    undo: Option<Vec<HistoryMessage>>,
+    /// Tools the user allowed for the rest of the session.
+    always: HashSet<String>,
+    turns: u32,
+    /// Size of the conversation as the model sees it.
+    prompt: u64,
+}
+
+/// How a step of the script ended early.
+enum Stop {
+    /// The screen let go of the engine.
+    Gone,
+    /// The user stopped the turn.
+    Cancel,
+}
+
+type Flow<T = ()> = Result<T, Stop>;
+
+/// A scripted engine with jcode's interface: it "adds a feature" to a small Rust crate, asks
+/// before each edit and command, streams a failing test run, fixes the bug and passes. It
+/// honours allow / always allow / deny, cancel and steering, and keeps sessions and history in
+/// memory. It only ever writes files inside a demo project made by [`write_demo_project`].
+pub struct Mock {
+    speed: f64,
+    demo_dir: Option<PathBuf>,
+    sessions: Vec<MockSession>,
+    /// The session of the turn in flight.
+    cur: usize,
+    steers: Vec<String>,
+    decision: Option<(String, PermissionDecision)>,
+    /// The tool call in flight, closed with an error if the turn is cancelled.
+    open_call: Option<(String, String)>,
+    open_text: Option<String>,
+    next_id: u64,
+}
+
+impl Mock {
+    pub fn new(demo_dir: Option<PathBuf>) -> Self {
+        let speed = std::env::var("LLM_PANEL_CODE_SPEED").ok().and_then(|s| s.parse().ok()).filter(|s: &f64| *s > 0.0).unwrap_or(1.0);
+        Mock { speed, demo_dir, sessions: vec![], cur: 0, steers: vec![], decision: None, open_call: None, open_text: None, next_id: 1 }
+    }
+
+    fn id(&mut self, prefix: &str) -> String {
+        self.next_id += 1;
+        format!("{prefix}-{:04x}", self.next_id * 7919 % 65536)
+    }
+
+    fn sid(&self) -> String {
+        self.sessions[self.cur].info.session_id.clone()
+    }
+
+    fn dir(&self) -> String {
+        self.sessions[self.cur].info.working_dir.clone().unwrap_or_default()
+    }
+
+    /// Two earlier sessions in the demo project, so the session list isn't empty.
+    fn seed(&mut self) {
+        let Some(dir) = self.demo_dir.as_ref().map(|d| d.to_string_lossy().into_owned()) else { return };
+        let now = chrono::Utc::now().timestamp_millis();
+        let past = [
+            ("Speed up the refill math", 2, "Can refill() avoid the float division?", "It already avoids one: `elapsed * self.rate` is a multiply. The cost is `Instant::now()`, which is cheap on Linux. Nothing to change."),
+            ("Add serde support behind a feature", 6, "Make Bucket serializable behind a `serde` feature.", "Added an optional `serde` dependency and derived `Serialize` for a snapshot type, since `Instant` can't be serialized."),
+        ];
+        for (i, (title, days, q, a)) in past.into_iter().enumerate() {
+            self.sessions.push(MockSession {
+                info: SessionInfo {
+                    session_id: format!("ses-seed{i}"),
+                    title: Some(title.into()),
+                    working_dir: Some(dir.clone()),
+                    status: "idle".into(),
+                    updated_at_ms: Some(now - days * 86_400_000 - i as i64 * 3_600_000),
+                },
+                history: vec![
+                    HistoryMessage { role: "user".into(), content: q.into(), tool: None },
+                    HistoryMessage {
+                        role: "tool".into(),
+                        content: numbered(BUCKET_RS),
+                        tool: Some(HistoryTool { id: format!("call-seed{i}"), name: "read".into(), input: json!({"file_path": "src/bucket.rs"}) }),
+                    },
+                    HistoryMessage { role: "assistant".into(), content: a.into(), tool: None },
+                ],
+                undo: None,
+                always: HashSet::new(),
+                turns: 1,
+                prompt: 4_200,
+            });
+        }
+    }
+
+    fn list(&self) -> Ev {
+        let mut sessions: Vec<SessionInfo> = self.sessions.iter().map(|s| s.info.clone()).collect();
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at_ms));
+        Ev::Sessions { sessions }
+    }
+
+    fn find(&self, id: &str) -> Option<usize> {
+        self.sessions.iter().position(|s| s.info.session_id == id)
+    }
+
+    fn unknown(link: &Link, id: &str) -> bool {
+        link.emit(Ev::Error { code: "unknown_session".into(), message: format!("no session {id}") })
+    }
+
+    /// A command while no turn runs. `false` once the screen is gone.
+    fn idle_cmd(&mut self, link: &Link, cmd: Cmd) -> bool {
+        match cmd {
+            Cmd::ListSessions { .. } => link.emit(self.list()),
+            Cmd::CreateSession { working_dir } => {
+                let id = self.id("ses");
+                let info = SessionInfo {
+                    session_id: id.clone(),
+                    title: None,
+                    working_dir,
+                    status: "idle".into(),
+                    updated_at_ms: Some(chrono::Utc::now().timestamp_millis()),
+                };
+                self.sessions.push(MockSession { info: info.clone(), history: vec![], undo: None, always: HashSet::new(), turns: 0, prompt: 2_900 });
+                link.emit(Ev::Attached { session: info })
+                    && link.emit(Ev::ModelInfo { session_id: id, provider: Some("basalt".into()), model: Some("qwen4-unbound".into()) })
+            }
+            Cmd::AttachSession { session_id } => match self.find(&session_id) {
+                Some(i) => {
+                    let s = &self.sessions[i];
+                    link.emit(Ev::Attached { session: s.info.clone() })
+                        && link.emit(Ev::ModelInfo { session_id: session_id.clone(), provider: Some("basalt".into()), model: Some("qwen4-unbound".into()) })
+                        && link.emit(Ev::TokenUsage { session_id, input: s.prompt, output: 0, prompt_tokens: Some(s.prompt), effective_budget: None })
+                }
+                None => Self::unknown(link, &session_id),
+            },
+            Cmd::DetachSession { .. } | Cmd::Cancel { .. } => link.emit(Ev::Ok),
+            Cmd::GetHistory { session_id } => match self.find(&session_id) {
+                Some(i) => link.emit(Ev::History { session_id, messages: self.sessions[i].history.clone() }),
+                None => Self::unknown(link, &session_id),
+            },
+            Cmd::PermissionResponse { .. } => {
+                link.emit(Ev::Error { code: "invalid_request".into(), message: "nothing is waiting for permission".into() })
+            }
+            Cmd::Compact { session_id } => {
+                let Some(i) = self.find(&session_id) else { return Self::unknown(link, &session_id) };
+                let n = self.sessions[i].history.len();
+                if n < 4 {
+                    return link.emit(Ev::Compacted { session_id, message: "Nothing to compact yet".into() });
+                }
+                if !link.emit(Ev::SessionStatus { session_id: session_id.clone(), status: "compacting".into() }) {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_secs_f64(1.2 / self.speed));
+                let s = &mut self.sessions[i];
+                s.prompt = 3_100;
+                let p = s.prompt;
+                link.emit(Ev::Compacted { session_id: session_id.clone(), message: format!("Summarized {n} earlier messages") })
+                    && link.emit(Ev::TokenUsage { session_id: session_id.clone(), input: p, output: 0, prompt_tokens: Some(p), effective_budget: None })
+                    && link.emit(Ev::SessionStatus { session_id, status: "idle".into() })
+            }
+            Cmd::Rewind { session_id, message_index } => {
+                let Some(i) = self.find(&session_id) else { return Self::unknown(link, &session_id) };
+                let s = &mut self.sessions[i];
+                let keep = message_index.min(s.history.len());
+                s.undo = Some(s.history.clone());
+                s.history.truncate(keep);
+                s.prompt = 2_900 + s.history.iter().map(|m| m.content.len() as u64 / 3).sum::<u64>();
+                let p = s.prompt;
+                link.emit(Ev::Ok) && link.emit(Ev::TokenUsage { session_id, input: p, output: 0, prompt_tokens: Some(p), effective_budget: None })
+            }
+            Cmd::RewindUndo { session_id } => {
+                let Some(i) = self.find(&session_id) else { return Self::unknown(link, &session_id) };
+                let s = &mut self.sessions[i];
+                if let Some(h) = s.undo.take() {
+                    s.history = h;
+                    s.prompt = 2_900 + s.history.iter().map(|m| m.content.len() as u64 / 3).sum::<u64>();
+                }
+                let p = s.prompt;
+                link.emit(Ev::Ok) && link.emit(Ev::TokenUsage { session_id, input: p, output: 0, prompt_tokens: Some(p), effective_budget: None })
+            }
+            Cmd::SendMessage { .. } | Cmd::SoftInterrupt { .. } => unreachable!("handled by run"),
+        }
+    }
+
+    /// A command while a turn runs.
+    fn busy_cmd(&mut self, link: &Link, cmd: Cmd) -> Flow {
+        match cmd {
+            Cmd::Cancel { .. } => Err(Stop::Cancel),
+            Cmd::SoftInterrupt { content, .. } => {
+                self.steers.push(content);
+                ok(link.emit(Ev::Ok))
+            }
+            Cmd::PermissionResponse { request_id, decision, .. } => {
+                self.decision = Some((request_id, decision));
+                ok(link.emit(Ev::Ok))
+            }
+            c @ (Cmd::ListSessions { .. } | Cmd::GetHistory { .. }) => ok(self.idle_cmd(link, c)),
+            _ => ok(link.emit(Ev::Error { code: "invalid_request".into(), message: "The agent is busy. Try again when this turn ends.".into() })),
+        }
+    }
+
+    /// Lets `ms` of script time pass (scaled by the speed), answering commands meanwhile.
+    fn wait(&mut self, link: &Link, ms: u64) -> Flow {
+        let mut left = Duration::from_secs_f64(ms as f64 / 1000.0 / self.speed);
+        loop {
+            let t = Instant::now();
+            match link.recv_timeout(left.min(Duration::from_millis(40))) {
+                Err(Gone) => return Err(Stop::Gone),
+                Ok(Some(cmd)) => self.busy_cmd(link, cmd)?,
+                Ok(None) => {}
+            }
+            if !MOCK_PAUSED.load(Ordering::Relaxed) {
+                left = left.saturating_sub(t.elapsed());
+            }
+            if left.is_zero() {
+                return Ok(());
+            }
+        }
+    }
+
+    fn emit(&self, link: &Link, ev: Ev) -> Flow {
+        ok(link.emit(ev))
+    }
+
+    fn status(&self, link: &Link, status: &str) -> Flow {
+        self.emit(link, Ev::SessionStatus { session_id: self.sid(), status: status.into() })
+    }
+
+    fn usage(&mut self, link: &Link, grow: u64, output: u64) -> Flow {
+        let s = &mut self.sessions[self.cur];
+        s.prompt += grow;
+        let p = s.prompt;
+        self.emit(link, Ev::TokenUsage { session_id: self.sid(), input: p, output, prompt_tokens: Some(p), effective_budget: None })
+    }
+
+    fn think(&mut self, link: &Link, text: &str) -> Flow {
+        let t0 = Instant::now();
+        self.emit(link, Ev::ConnectionPhase { session_id: self.sid(), phase: "waiting for response".into() })?;
+        self.wait(link, 350)?;
+        self.emit(link, Ev::ConnectionPhase { session_id: self.sid(), phase: "streaming".into() })?;
+        for piece in pieces(text) {
+            self.emit(link, Ev::ReasoningDelta { session_id: self.sid(), text: piece })?;
+            self.wait(link, 22)?;
+        }
+        self.emit(link, Ev::ReasoningDone { session_id: self.sid(), duration_secs: Some(t0.elapsed().as_secs_f64()) })
+    }
+
+    fn say(&mut self, link: &Link, text: &str) -> Flow {
+        let mid = self.id("msg");
+        self.open_text = Some(mid.clone());
+        for piece in pieces(text) {
+            self.emit(link, Ev::TextDelta { session_id: self.sid(), text: piece, message_id: Some(mid.clone()) })?;
+            self.wait(link, 26)?;
+        }
+        self.open_text = None;
+        self.sessions[self.cur].history.push(HistoryMessage { role: "assistant".into(), content: text.into(), tool: None });
+        self.emit(link, Ev::TextDone { session_id: self.sid(), message_id: Some(mid) })
+    }
+
+    /// Runs one tool call. `gated` asks first. `output` is (delay ms, chunk) pieces. Returns
+    /// false if the user denied it.
+    fn tool(&mut self, link: &Link, name: &str, input: Value, gated: bool, output: &[(u64, String)], error: Option<&str>) -> Flow<bool> {
+        let sid = self.sid();
+        let call_id = self.id("call");
+        self.emit(link, Ev::ToolStart { session_id: sid.clone(), call_id: call_id.clone(), name: name.into() })?;
+        self.open_call = Some((call_id.clone(), name.into()));
+        let raw = input.to_string();
+        let mut from = 0;
+        for at in [raw.floor_char_boundary(raw.len() / 3), raw.floor_char_boundary(raw.len() * 2 / 3), raw.len()] {
+            if at > from {
+                self.emit(link, Ev::ToolInputDelta { session_id: sid.clone(), call_id: call_id.clone(), delta: raw[from..at].into() })?;
+                from = at;
+                self.wait(link, 45)?;
+            }
+        }
+        // the complete call, as jcode sends it before running the tool
+        self.emit(link, Ev::ToolCall { session_id: sid.clone(), call_id: call_id.clone(), name: name.into(), input: input.clone() })?;
+        self.wait(link, 60)?;
+        if gated && !self.sessions[self.cur].always.contains(name) {
+            let request_id = self.id("perm");
+            let description = describe(name, &input, &self.dir());
+            self.emit(link, Ev::PermissionRequest {
+                session_id: sid.clone(),
+                request_id: request_id.clone(),
+                tool_name: name.into(),
+                description,
+                call_id: Some(call_id.clone()),
+            })?;
+            self.status(link, "waiting_for_permission")?;
+            let decision = loop {
+                self.wait(link, 40)?;
+                if let Some((r, d)) = self.decision.take() {
+                    if r == request_id {
+                        break d;
+                    }
+                }
+            };
+            self.status(link, "generating")?;
+            match decision {
+                PermissionDecision::Deny => {
+                    self.open_call = None;
+                    let msg = "The user denied this action.";
+                    self.sessions[self.cur].history.push(HistoryMessage {
+                        role: "tool".into(),
+                        content: msg.into(),
+                        tool: Some(HistoryTool { id: call_id.clone(), name: name.into(), input }),
+                    });
+                    self.emit(link, Ev::ToolDone { session_id: sid, call_id, name: name.into(), output: String::new(), error: Some(msg.into()) })?;
+                    return Ok(false);
+                }
+                PermissionDecision::AllowAlways => {
+                    self.sessions[self.cur].always.insert(name.into());
+                }
+                PermissionDecision::Allow => {}
+            }
+        }
+        self.emit(link, Ev::ToolExec { session_id: sid.clone(), call_id: call_id.clone(), name: name.into() })?;
+        self.status(link, "tool_running")?;
+        if name == "edit" {
+            self.apply_edit(&input);
+        }
+        let mut full = String::new();
+        for (delay, chunk) in output {
+            self.wait(link, *delay)?;
+            full.push_str(chunk);
+            self.emit(link, Ev::ToolOutputDelta { session_id: sid.clone(), call_id: call_id.clone(), delta: chunk.clone() })?;
+        }
+        self.open_call = None;
+        self.sessions[self.cur].history.push(HistoryMessage {
+            role: "tool".into(),
+            content: full,
+            tool: Some(HistoryTool { id: call_id.clone(), name: name.into(), input }),
+        });
+        self.emit(link, Ev::ToolDone { session_id: sid, call_id, name: name.into(), output: String::new(), error: error.map(String::from) })?;
+        self.status(link, "generating")?;
+        self.steer_point(link)?;
+        Ok(true)
+    }
+
+    /// Writes an edit to the demo project, and only there.
+    fn apply_edit(&self, input: &Value) {
+        let dir = PathBuf::from(self.dir());
+        if !dir.join(DEMO_MARKER).is_file() {
+            return;
+        }
+        let Some(rel) = input["file_path"].as_str() else { return };
+        let path = dir.join(rel);
+        let Ok(mut text) = std::fs::read_to_string(&path) else { return };
+        for e in input["edits"].as_array().into_iter().flatten() {
+            if let (Some(old), Some(new)) = (e["old_string"].as_str(), e["new_string"].as_str()) {
+                text = text.replacen(old, new, 1);
+            }
+        }
+        let _ = std::fs::write(&path, text);
+    }
+
+    /// Hands queued steering messages to the "model" between steps.
+    fn steer_point(&mut self, link: &Link) -> Flow {
+        if self.steers.is_empty() {
+            return Ok(());
+        }
+        let content = std::mem::take(&mut self.steers).join("\n\n");
+        self.sessions[self.cur].history.push(HistoryMessage { role: "user".into(), content: content.clone(), tool: None });
+        self.emit(link, Ev::SoftInterruptInjected { session_id: self.sid(), content: Some(content.clone()), point: "D".into() })?;
+        self.think(link, "The user added an instruction while I was working. I'll follow it for the rest of this task.")?;
+        let quoted: String = content.chars().take(120).collect();
+        self.say(link, &format!("Noted: “{}”. I'll keep that in mind for the remaining steps.", quoted.trim()))
+    }
+
+    fn read(&mut self, link: &Link, rel: &str, fallback: &str) -> Flow {
+        let text = std::fs::read_to_string(Path::new(&self.dir()).join(rel)).unwrap_or_else(|_| fallback.to_string());
+        let out = numbered(&text);
+        self.tool(link, "read", json!({"file_path": rel}), false, &[(120, out)], None).map(|_| ())
+    }
+
+    fn test_run(&mut self, link: &Link, log: &str, error: Option<&str>) -> Flow<bool> {
+        let log = log.replace("{DIR}", &self.dir());
+        let mut pieces = vec![];
+        for (i, line) in log.lines().enumerate() {
+            let delay = match i {
+                0 => 500,
+                1 => 900,
+                _ if line.starts_with("test ") => 160,
+                _ => 30,
+            };
+            pieces.push((delay, format!("{line}\n")));
+        }
+        self.tool(link, "bash", json!({"command": "cargo test", "intent": "Run the test suite"}), true, &pieces, error)
+    }
+
+    /// The first turn of a session: add `try_take_n`, fail a test, fix it, pass.
+    fn demo_turn(&mut self, link: &Link) -> Flow {
+        self.think(link, "The user wants an all-or-nothing `try_take_n` on the token bucket, and passing tests. First I should see how `Bucket` refills and what the tests already cover.")?;
+        self.usage(link, 3_400, 96)?;
+        self.say(link, "I'll look at the bucket and its tests first.")?;
+        self.read(link, "src/bucket.rs", BUCKET_RS)?;
+        self.read(link, "tests/bucket.rs", TESTS_RS)?;
+        let grep = "src/bucket.rs:25:    pub fn try_take(&mut self) -> bool {\ntests/bucket.rs:13:    assert!(b.try_take());\ntests/bucket.rs:14:    assert!(b.try_take());\ntests/bucket.rs:15:    assert!(!b.try_take());\ntests/bucket.rs:21:    assert!(b.try_take());\ntests/bucket.rs:23:    assert!(b.try_take());\n";
+        self.tool(link, "agentgrep", json!({"query": "try_take", "path": "."}), false, &[(140, grep.into())], None)?;
+        self.usage(link, 2_380, 210)?;
+        self.say(link, "`try_take` refills lazily, then checks the count. I'll add `try_take_n` next to it, so a caller can take several tokens at once: all of them, or none.")?;
+        let edit = json!({"intent": "Add try_take_n: take n tokens at once, or none", "file_path": "src/bucket.rs", "edits": [{"old_string": EDIT_ADD_OLD, "new_string": EDIT_ADD_NEW}]});
+        if !self.tool(link, "edit", edit, true, &[(160, "Applied 1 edit to src/bucket.rs\n".into())], None)? {
+            self.say(link, "Understood, I left `src/bucket.rs` unchanged. Tell me how you'd like `try_take_n` to behave and I'll try again.")?;
+            return Ok(());
+        }
+        self.say(link, "Now two tests: one for the all-or-nothing rule, one for tokens that refill between calls.")?;
+        let edit = json!({"intent": "Test the all-or-nothing rule and tokens that refill between calls", "file_path": "tests/bucket.rs", "edits": [{"old_string": EDIT_TESTS_OLD, "new_string": EDIT_TESTS_NEW}]});
+        if !self.tool(link, "edit", edit, true, &[(160, "Applied 1 edit to tests/bucket.rs\n".into())], None)? {
+            self.say(link, "OK, no new tests. `try_take_n` is in place in `src/bucket.rs`.")?;
+            return Ok(());
+        }
+        self.usage(link, 1_930, 380)?;
+        if !self.test_run(link, TEST_RUN_FAIL, Some("exit status: 101"))? {
+            self.say(link, "I won't run the tests then. The change is in place; run `cargo test` when you're ready.")?;
+            return Ok(());
+        }
+        self.usage(link, 1_240, 150)?;
+        self.think(link, "`take_n_sees_refilled_tokens` fails. `try_take_n` compares `self.tokens` with `n` before it calls `refill`, so tokens that arrived during the sleep aren't counted yet. Refill first, like `try_take` does.")?;
+        self.say(link, "One test fails. `try_take_n` checks the count before refilling, so tokens that arrived since the last call aren't counted. I'll refill first, the same way `try_take` does.")?;
+        let edit = json!({"intent": "Refill before checking the count, like try_take", "file_path": "src/bucket.rs", "edits": [{"old_string": EDIT_FIX_OLD, "new_string": EDIT_FIX_NEW}]});
+        if !self.tool(link, "edit", edit, true, &[(160, "Applied 1 edit to src/bucket.rs\n".into())], None)? {
+            self.say(link, "OK. The fix is to call `self.refill()` before the count check in `try_take_n`; I haven't changed the file.")?;
+            return Ok(());
+        }
+        self.test_run(link, TEST_RUN_PASS, None)?;
+        self.usage(link, 1_610, 420)?;
+        self.say(
+            link,
+            "Done. `Bucket::try_take_n` takes `n` tokens at once, or none if fewer are available.\n\n\
+             - **src/bucket.rs**: new `try_take_n`, which refills before it checks, like `try_take`.\n\
+             - **tests/bucket.rs**: two tests, for the all-or-nothing rule and for refilled tokens.\n\n\
+             `cargo test` passes: 5 tests, 0 failures.",
+        )
+    }
+
+    /// Any later turn: a short look and an answer.
+    fn follow_up(&mut self, link: &Link) -> Flow {
+        self.think(link, "A follow-up. Let me check how the crate exposes the bucket before answering.")?;
+        self.usage(link, 900, 60)?;
+        self.read(link, "src/lib.rs", DEMO_FILES[1].1)?;
+        self.usage(link, 420, 180)?;
+        self.say(link, "`src/lib.rs` re-exports `Bucket`, so everything on it, `try_take_n` included, is already public as `ratelimit::Bucket`. Nothing else needs to change.")
+    }
+
+    /// One turn, from the user's message to `turn_done`.
+    fn turn(&mut self, link: &Link, session_id: &str, content: String) -> Flow {
+        let Some(i) = self.find(session_id) else {
+            return ok(Self::unknown(link, session_id));
+        };
+        self.cur = i;
+        self.decision = None;
+        let s = &mut self.sessions[i];
+        s.history.push(HistoryMessage { role: "user".into(), content: content.clone(), tool: None });
+        s.info.updated_at_ms = Some(chrono::Utc::now().timestamp_millis());
+        let first = s.turns == 0;
+        s.turns += 1;
+        self.emit(link, Ev::MessageAccepted { session_id: session_id.into() })?;
+        if first {
+            let title = title_of(&content);
+            self.sessions[i].info.title = Some(title.clone());
+            self.emit(link, Ev::SessionRenamed { session_id: session_id.into(), title: None, display_title: title })?;
+        }
+        self.status(link, "generating")?;
+        let r = if first { self.demo_turn(link) } else { self.follow_up(link) };
+        let sid = session_id.to_string();
+        match r {
+            Ok(()) => {
+                self.emit(link, Ev::TurnDone { session_id: sid.clone(), success: Some(true), stop_reason: None })?;
+                self.status(link, "idle")
+            }
+            Err(Stop::Cancel) => {
+                if let Some(mid) = self.open_text.take() {
+                    self.emit(link, Ev::TextDone { session_id: sid.clone(), message_id: Some(mid) })?;
+                }
+                if let Some((call_id, name)) = self.open_call.take() {
+                    self.emit(link, Ev::ToolDone { session_id: sid.clone(), call_id, name, output: String::new(), error: Some("Interrupted".into()) })?;
+                }
+                self.steers.clear();
+                self.emit(link, Ev::TurnStopped { session_id: sid.clone(), reason: StopReason::Interrupted, message: "Stopped by the user".into() })?;
+                self.emit(link, Ev::TurnDone { session_id: sid.clone(), success: Some(false), stop_reason: Some(StopReason::Interrupted) })?;
+                self.status(link, "idle")
+            }
+            Err(Stop::Gone) => Err(Stop::Gone),
+        }
+    }
+}
+
+impl Backend for Mock {
+    fn name(&self) -> &'static str {
+        "mock"
+    }
+
+    fn run(mut self: Box<Self>, link: Link) {
+        self.seed();
+        if !link.emit(Ev::HelloOk { version: API_VERSION, server: "mock/1".into(), capabilities: vec![] }) {
+            return;
+        }
+        while let Ok(cmd) = link.recv() {
+            let alive = match cmd {
+                Cmd::SendMessage { session_id, content } => !matches!(self.turn(&link, &session_id, content), Err(Stop::Gone)),
+                // steering an idle session starts a turn with it, as in jcode
+                Cmd::SoftInterrupt { session_id, content, .. } => {
+                    link.emit(Ev::SoftInterruptInjected { session_id: session_id.clone(), content: Some(content.clone()), point: "turn_start".into() })
+                        && !matches!(self.turn(&link, &session_id, content), Err(Stop::Gone))
+                }
+                other => self.idle_cmd(&link, other),
+            };
+            if !alive {
+                return;
+            }
+        }
+    }
+}
+
+fn ok(alive: bool) -> Flow {
+    if alive { Ok(()) } else { Err(Stop::Gone) }
+}
+
+/// Text split into the small pieces a model streams.
+fn pieces(text: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut cur = String::new();
+    for (i, w) in text.split_inclusive(' ').enumerate() {
+        cur.push_str(w);
+        if cur.len() > 10 || (i % 3 == 2 && !cur.is_empty()) {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// A session title from its first message.
+fn title_of(msg: &str) -> String {
+    let line = msg.lines().next().unwrap_or("").trim();
+    if line.chars().count() > 48 {
+        format!("{}…", line.chars().take(47).collect::<String>().trim_end())
+    } else if line.is_empty() {
+        "Untitled session".into()
+    } else {
+        line.to_string()
+    }
+}
+
+/// What a permission request says, as jcode would phrase it.
+/// What a permission request says: the model's stated intent when it gave one.
+fn describe(tool: &str, input: &Value, dir: &str) -> String {
+    if let Some(intent) = input["intent"].as_str().filter(|s| !s.trim().is_empty()) {
+        return intent.to_string();
+    }
+    match tool {
+        "edit" => {
+            let n = input["edits"].as_array().map_or(1, Vec::len);
+            format!("Edit {} ({n} change{})", input["file_path"].as_str().unwrap_or("a file"), if n == 1 { "" } else { "s" })
+        }
+        "write" => format!("Write {}", input["file_path"].as_str().unwrap_or("a file")),
+        "bash" => format!("Run `{}` in {dir}", input["command"].as_str().unwrap_or("")),
+        other => format!("Use the {other} tool"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_serialize_as_jcode_frames() {
+        let f = client_frame(7, &Cmd::SendMessage { session_id: "s1".into(), content: "hi".into() });
+        let v: Value = serde_json::from_str(&f).unwrap();
+        assert_eq!(v, json!({"v": 1, "id": 7, "req": "send_message", "session_id": "s1", "content": "hi"}));
+        let f = client_frame(8, &Cmd::PermissionResponse { session_id: "s".into(), request_id: "r".into(), decision: PermissionDecision::AllowAlways });
+        let v: Value = serde_json::from_str(&f).unwrap();
+        assert_eq!(v["req"], "permission_response");
+        assert_eq!(v["decision"], "allow_always");
+        let v: Value = serde_json::from_str(&client_frame(9, &Cmd::CreateSession { working_dir: None })).unwrap();
+        assert_eq!(v, json!({"v": 1, "id": 9, "req": "create_session"}));
+        let v: Value = serde_json::from_str(&client_frame(10, &Cmd::SoftInterrupt { session_id: "s".into(), content: "x".into(), urgent: false })).unwrap();
+        assert_eq!(v["req"], "soft_interrupt");
+        let v: Value = serde_json::from_str(&hello_frame()).unwrap();
+        assert_eq!((v["req"].as_str(), v["max_version"].as_u64()), (Some("hello"), Some(1)));
+    }
+
+    #[test]
+    fn server_frames_parse_into_events() {
+        let (r, ev) = server_frame(r#"{"v":1,"ev":"tool_done","session_id":"s","call_id":"c","name":"bash","output":"ok","extra":1}"#).unwrap();
+        assert_eq!(r, None);
+        assert_eq!(ev, Ev::ToolDone { session_id: "s".into(), call_id: "c".into(), name: "bash".into(), output: "ok".into(), error: None });
+        let (_, ev) = server_frame(r#"{"v":1,"ev":"token_usage","session_id":"s","input_tokens":10,"output_tokens":2,"prompt_tokens":12}"#).unwrap();
+        assert_eq!(ev, Ev::TokenUsage { session_id: "s".into(), input: 10, output: 2, prompt_tokens: Some(12), effective_budget: None });
+        let (r, ev) = server_frame(r#"{"v":1,"reply_to":3,"ev":"attached","session":{"session_id":"s","status":"idle","working_dir":"/p","saved":true}}"#).unwrap();
+        assert_eq!(r, Some(3));
+        assert!(matches!(ev, Ev::Attached { session } if session.working_dir.as_deref() == Some("/p")));
+        let (_, ev) = server_frame(r#"{"v":1,"ev":"side_panel_state","session_id":"s","snapshot":{}}"#).unwrap();
+        assert_eq!(ev, Ev::Unknown);
+        let (_, ev) = server_frame(r#"{"v":1,"ev":"turn_done","session_id":"s","success":false,"stop_reason":"some_new_reason"}"#).unwrap();
+        assert_eq!(ev, Ev::TurnDone { session_id: "s".into(), success: Some(false), stop_reason: Some(StopReason::Unknown) });
+        let (_, ev) = server_frame(r#"{"v":1,"ev":"permission_request","session_id":"s","request_id":"r","tool_name":"bash","description":"Run ls"}"#).unwrap();
+        assert!(matches!(ev, Ev::PermissionRequest { call_id: None, .. }));
+    }
+
+    #[test]
+    fn demo_project_is_only_written_where_allowed() {
+        let base = std::env::temp_dir().join(format!("llm-panel-demo-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let busy = base.join("busy");
+        std::fs::create_dir_all(&busy).unwrap();
+        std::fs::write(busy.join("keep.txt"), "mine").unwrap();
+        assert!(write_demo_project(&busy).is_err());
+        let demo = base.join("demo");
+        write_demo_project(&demo).unwrap();
+        assert!(demo.join("src/bucket.rs").is_file());
+        write_demo_project(&demo).unwrap(); // rewriting a demo project is fine
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mock_runs_a_turn_and_honours_deny() {
+        let engine = Engine::start(Box::new(Mock { speed: 50.0, ..Mock::new(None) }), egui::Context::default());
+        let mut engine = engine;
+        // events polled but not yet looked at: one poll can bring several
+        let mut queue = std::collections::VecDeque::new();
+        let mut next = |e: &mut Engine, want: &dyn Fn(&Ev) -> bool| -> Ev {
+            let t = Instant::now();
+            loop {
+                while let Some(ev) = queue.pop_front() {
+                    if want(&ev) {
+                        return ev;
+                    }
+                }
+                queue.extend(e.poll());
+                assert!(t.elapsed() < Duration::from_secs(10), "timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        next(&mut engine, &|e| matches!(e, Ev::HelloOk { .. }));
+        engine.send(Cmd::CreateSession { working_dir: Some("/nonexistent".into()) });
+        let Ev::Attached { session } = next(&mut engine, &|e| matches!(e, Ev::Attached { .. })) else { unreachable!() };
+        let sid = session.session_id;
+        engine.send(Cmd::SendMessage { session_id: sid.clone(), content: "add try_take_n".into() });
+        let Ev::PermissionRequest { request_id, tool_name, .. } = next(&mut engine, &|e| matches!(e, Ev::PermissionRequest { .. })) else { unreachable!() };
+        assert_eq!(tool_name, "edit");
+        engine.send(Cmd::PermissionResponse { session_id: sid.clone(), request_id, decision: PermissionDecision::Deny });
+        let done = next(&mut engine, &|e| matches!(e, Ev::ToolDone { .. }));
+        assert!(matches!(done, Ev::ToolDone { error: Some(_), .. }));
+        let end = next(&mut engine, &|e| matches!(e, Ev::TurnDone { .. }));
+        assert_eq!(end, Ev::TurnDone { session_id: sid.clone(), success: Some(true), stop_reason: None });
+        // a cancel mid-turn ends it with turn_stopped + turn_done
+        engine.send(Cmd::SendMessage { session_id: sid.clone(), content: "and?".into() });
+        next(&mut engine, &|e| matches!(e, Ev::ToolStart { .. }));
+        engine.send(Cmd::Cancel { session_id: sid.clone() });
+        next(&mut engine, &|e| matches!(e, Ev::TurnStopped { reason: StopReason::Interrupted, .. }));
+        next(&mut engine, &|e| matches!(e, Ev::TurnDone { success: Some(false), .. }));
+        engine.send(Cmd::GetHistory { session_id: sid });
+        let Ev::History { messages, .. } = next(&mut engine, &|e| matches!(e, Ev::History { .. })) else { unreachable!() };
+        assert_eq!(messages.first().map(|m| m.role.as_str()), Some("user"));
+    }
+}

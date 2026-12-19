@@ -1,4 +1,5 @@
 use crate::api::{self, Event, Sampling, Stream};
+use crate::code::{self, CodeScreen};
 use crate::md::Md;
 use crate::server::{self, CTX_CHOICES, Server, Status};
 use crate::setup::{self, SetupWizard};
@@ -190,8 +191,16 @@ enum Dialog {
     LoadError { msg: String, then_setup: bool },
 }
 
+/// Which screen the main area shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Chat,
+    Code,
+}
+
 #[derive(Clone)]
 enum Act {
+    SetMode(Mode),
     NewChat,
     NewTempChat,
     PromoteTemp,
@@ -293,6 +302,9 @@ pub struct App {
     test: Option<TestHook>,
     /// Last save error shown, so a failing disk produces one toast rather than one per save.
     last_save_err: Option<String>,
+    mode: Mode,
+    /// The Code screen, made the first time it's opened.
+    code: Option<Box<CodeScreen>>,
 }
 
 struct TestHook {
@@ -704,6 +716,8 @@ impl App {
             hermes_task: None,
             tailscale_ip: detect_tailscale_ip(),
             last_save_err: None,
+            mode: Mode::Chat,
+            code: None,
             test: std::env::var("LLM_PANEL_SHOT").ok().map(|shot| TestHook {
                 shot,
                 prompts: std::env::var("LLM_PANEL_PROMPTS")
@@ -810,6 +824,9 @@ impl App {
     /// compaction / compare / setup run, and save settings.
     fn prepare_exit(&mut self) {
         self.stop_and_save_live();
+        if let Some(c) = self.code.as_mut() {
+            c.cancel();
+        }
         if let Some(c) = self.compacting.take() {
             c.cancel.store(true, Ordering::Relaxed);
         }
@@ -1238,6 +1255,9 @@ impl App {
         }
         if hermes_running() {
             items.push("Hermes Agent (:9119)".into());
+        }
+        if self.code.as_ref().is_some_and(|c| c.busy()) {
+            items.push("Coding agent (its task stops when LLM Panel quits)".into());
         }
         let aider_pids = aider_pids();
         if !aider_pids.is_empty() {
@@ -1670,8 +1690,15 @@ impl App {
     fn apply(&mut self, ctx: &egui::Context) {
         for a in std::mem::take(&mut self.acts) {
             match a {
-                Act::NewChat => self.new_chat(),
-                Act::NewTempChat => self.new_temp_chat(),
+                Act::SetMode(m) => self.set_mode(m),
+                Act::NewChat => {
+                    self.mode = Mode::Chat;
+                    self.new_chat()
+                }
+                Act::NewTempChat => {
+                    self.mode = Mode::Chat;
+                    self.new_temp_chat()
+                }
                 Act::PromoteTemp => {
                     let c = self.chat_mut();
                     c.temporary = false;
@@ -2023,14 +2050,35 @@ impl App {
                     ui.add(Label::new(RichText::new("LLM Panel").font(theme::semibold(ui_sz + 1.0)).color(theme::STRONG)).selectable(false));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        if Self::icon_btn(ui, icon::PLUS, "New chat (Ctrl+N)").clicked() {
-                            self.acts.push(Act::NewChat);
-                        }
-                        if Self::icon_btn(ui, icon::FOLDER, "New folder").clicked() {
-                            self.acts.push(Act::NewFolder(None));
+                        match self.code.as_mut().filter(|_| self.mode == Mode::Code) {
+                            Some(c) => {
+                                if Self::icon_btn(ui, icon::PLUS, "New session (Ctrl+N)").clicked() {
+                                    c.new_session();
+                                }
+                                if Self::icon_btn(ui, code::ic::FOLDER_PLUS, "Open folder… (Ctrl+O)").clicked() {
+                                    c.pick_folder();
+                                }
+                            }
+                            None => {
+                                if Self::icon_btn(ui, icon::PLUS, "New chat (Ctrl+N)").clicked() {
+                                    self.acts.push(Act::NewChat);
+                                }
+                                if Self::icon_btn(ui, icon::FOLDER, "New folder").clicked() {
+                                    self.acts.push(Act::NewFolder(None));
+                                }
+                            }
                         }
                     });
                 });
+                self.mode_switch(ui, ui_sz);
+                ui.add_space(10.0);
+                if self.mode == Mode::Code {
+                    let env = self.code_env();
+                    if let Some(c) = self.code.as_mut() {
+                        c.sidebar(ui, &env);
+                    }
+                    return;
+                }
                 Frame::new()
                     .fill(theme::BG)
                     .stroke(Stroke::new(1.0, theme::BORDER))
@@ -4699,10 +4747,130 @@ impl App {
 }
 
 impl App {
+    // ------------------------------------------------------------ code screen
+    fn set_mode(&mut self, m: Mode) {
+        if m == Mode::Code {
+            let ctx = self.ctx.clone();
+            let projects = self.s.code_projects.clone();
+            self.code.get_or_insert_with(|| Box::new(CodeScreen::new(ctx, projects))).ensure_engine();
+        }
+        if self.mode != m {
+            self.mode = m;
+            self.focus_input = true;
+        }
+    }
+
+    fn code_env(&self) -> code::Env {
+        let info = self.server.info();
+        let p = self.s.profile();
+        code::Env {
+            status: info.status,
+            n_ctx: if info.n_ctx > 0 { info.n_ctx } else { self.ctx_sel },
+            model_name: p.name.clone(),
+            model_id: p.api_model_id().to_string(),
+            sizes: self.sizes(),
+            sidebar_open: self.s.sidebar_open,
+        }
+    }
+
+    /// Takes in the coding engine's events, shown or not, and what the screen asks of the app.
+    fn pump_code(&mut self) {
+        let Some(c) = self.code.as_mut() else { return };
+        c.visible = self.mode == Mode::Code;
+        c.pump();
+        if c.busy() {
+            // a coding task counts as activity: the model isn't unloaded under it
+            self.last_activity = Instant::now();
+        }
+        self.code_outs();
+    }
+
+    fn code_outs(&mut self) {
+        let Some(c) = self.code.as_mut() else { return };
+        for out in c.take_out() {
+            match out {
+                code::Out::StartModel => self.acts.push(Act::StartModel),
+                code::Out::Toast(t) => self.toast(t),
+                code::Out::ToastErr(t) => self.toast_err(t),
+                code::Out::Projects(v) => {
+                    self.s.code_projects = v;
+                    self.save_settings();
+                }
+                code::Out::ShowSidebar => {
+                    self.s.sidebar_open = true;
+                    self.save_settings();
+                }
+            }
+        }
+    }
+
+    /// The Chat / Code switch at the top of the sidebar.
+    fn mode_switch(&mut self, ui: &mut Ui, ui_sz: f32) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(theme::R), theme::BG);
+        p.rect_stroke(rect, CornerRadius::same(theme::R), Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
+        let half = rect.width() / 2.0;
+        let r_in = CornerRadius::same(theme::R - 3);
+        for (i, (m, ic, label, key)) in [(Mode::Chat, code::ic::CHAT, "Chat", "Ctrl+1"), (Mode::Code, code::ic::CODE, "Code", "Ctrl+2")].into_iter().enumerate() {
+            let r = egui::Rect::from_min_size(rect.min + vec2(half * i as f32, 0.0), vec2(half, rect.height())).shrink(3.0);
+            let resp = ui.interact(r, Id::unique(("mode-switch", i)), Sense::click()).on_hover_text(key);
+            let on = self.mode == m;
+            if on {
+                p.rect_filled(r, r_in, theme::SURFACE);
+                p.rect_stroke(r, r_in, Stroke::new(1.0, theme::BORDER_STRONG), StrokeKind::Inside);
+            } else if resp.hovered() {
+                p.rect_filled(r, r_in, theme::mix(theme::BG, theme::SURFACE, 0.5));
+            }
+            let col = if on { theme::STRONG } else if resp.hovered() { theme::TEXT } else { theme::MUTED };
+            let font = if on { theme::semibold(ui_sz) } else { FontId::proportional(ui_sz) };
+            let g = p.layout_no_wrap(format!("{ic}  {label}"), font, col);
+            p.galley(r.center() - g.size() / 2.0, g, col);
+            if resp.clicked() {
+                self.acts.push(Act::SetMode(m));
+            }
+        }
+    }
+
+    /// One `CODE…` step of the screenshot hook; false while it waits for something.
+    fn code_test_step(&mut self, p: &str) -> bool {
+        match p {
+            "CODE" => self.set_mode(Mode::Code),
+            "CODE:CHAT" => self.set_mode(Mode::Chat),
+            "CODE:DEMO" => {
+                let dir = std::env::var_os("LLM_PANEL_CODE_DEMO").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("llm-panel-demo"));
+                if let Err(e) = crate::agent::write_demo_project(&dir) {
+                    self.toast_err(e);
+                    return true;
+                }
+                self.set_mode(Mode::Code);
+                if let Some(c) = self.code.as_mut() {
+                    c.open_project(dir.to_string_lossy().into_owned());
+                }
+            }
+            _ => {
+                self.set_mode(Mode::Code);
+                let env = self.code_env();
+                let Some(c) = self.code.as_mut() else { return true };
+                return c.test_step(p.strip_prefix("CODE:").unwrap_or(p), &env);
+            }
+        }
+        true
+    }
+
     fn test_hook(&mut self, ctx: &egui::Context) {
         let Some(t) = self.test.as_mut() else { return };
         let now = ctx.input(|i| i.time);
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        if let Some(p) = t.prompts.first().filter(|p| p.starts_with("CODE")).cloned() {
+            t.t_idle = None;
+            if self.code_test_step(&p) {
+                if let Some(t) = self.test.as_mut() {
+                    t.prompts.remove(0);
+                }
+            }
+            return;
+        }
         let idle = self.live.is_none() && self.compacting.is_none() && self.atts_rx.is_none();
         let ui_only = t.prompts.first().is_some_and(|p| p.starts_with("ATTACH:") || matches!(p.as_str(), "SETTINGS" | "THINK" | "EXPAND" | "LOG"));
         if idle && !t.prompts.is_empty() && (ui_only || self.server.info().status == Status::Ready) {
@@ -4800,6 +4968,7 @@ impl eframe::App for App {
         self.pump();
         self.pump_compact();
         self.pump_compare();
+        self.pump_code();
 
         // Auto-send queued prompt once auto-started local model becomes Ready
         if self.pending_send_after_start {
@@ -4824,6 +4993,7 @@ impl eframe::App for App {
             && self.server.info().status == Status::Ready
             && !self.busy()
             && !self.compare.as_ref().is_some_and(|c| c.busy())
+            && !self.code.as_ref().is_some_and(|c| c.busy())
         {
             if self.last_activity.elapsed().as_secs() >= self.s.idle_unload_mins as u64 * 60 {
                 // checked here, once per timeout, rather than every frame
@@ -4923,12 +5093,46 @@ impl eframe::App for App {
         }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         if !dropped.is_empty() {
-            self.add_paths(dropped);
+            if self.mode == Mode::Code {
+                match (dropped.iter().find(|p| p.is_dir()), self.code.as_mut()) {
+                    (Some(d), Some(c)) => c.open_project(d.to_string_lossy().into_owned()),
+                    _ => self.toast_err("Drop a folder to open it as the project"),
+                }
+            } else {
+                self.add_paths(dropped);
+            }
         }
 
         // Global shortcuts (only when no modal is open)
         if matches!(self.dialog, Dialog::None) {
+            let code_mode = self.mode == Mode::Code;
+            let menu_open = egui::Popup::is_any_open(&ctx);
             ctx.input(|i| {
+                if i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Num1) {
+                    self.acts.push(Act::SetMode(Mode::Chat));
+                } else if i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Num2) {
+                    self.acts.push(Act::SetMode(Mode::Code));
+                }
+                if code_mode {
+                    // Esc, Ctrl+N and Ctrl+O act on the Code screen; the chat-only shortcuts do nothing
+                    let plain_cmd = i.modifiers.command && !i.modifiers.shift;
+                    if let Some(c) = self.code.as_mut() {
+                        // (Esc that closes a menu doesn't also stop the task)
+                        if i.key_pressed(Key::Escape) && !menu_open {
+                            c.cancel();
+                        } else if plain_cmd && i.key_pressed(Key::N) {
+                            c.new_session();
+                        } else if plain_cmd && i.key_pressed(Key::O) {
+                            c.pick_folder();
+                        }
+                    }
+                    let chat_only = i.key_pressed(Key::Escape)
+                        || (plain_cmd && (i.key_pressed(Key::N) || i.key_pressed(Key::F)))
+                        || (i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::C));
+                    if chat_only {
+                        return;
+                    }
+                }
                 if i.key_pressed(Key::Escape) {
                     if self.chat_search_open {
                         self.chat_search_open = false;
@@ -4941,6 +5145,7 @@ impl eframe::App for App {
                     if i.key_pressed(Key::N) {
                         self.acts.push(Act::NewChat);
                     } else if i.key_pressed(Key::K) {
+                        self.mode = Mode::Chat;
                         self.s.sidebar_open = true;
                         self.focus_search = true;
                     } else if i.key_pressed(Key::F) && !self.chat().messages.is_empty() {
@@ -4975,6 +5180,12 @@ impl eframe::App for App {
             });
         }
 
+        if self.mode == Mode::Code && matches!(self.dialog, Dialog::None) {
+            if let Some(c) = self.code.as_mut() {
+                c.keys(&ctx);
+            }
+        }
+
         // close: ask about any running local model, spawned tools (DeepSeek Harness, Aider) or a reply in progress
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             if self.live.is_some() || !self.running_processes().is_empty() {
@@ -4999,7 +5210,30 @@ impl eframe::App for App {
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let full = ui.max_rect();
             ui.painter().rect_filled(full, 0.0, theme::BG);
-            if self.compare.is_some() {
+            if self.mode == Mode::Code && self.code.is_some() {
+                let env = self.code_env();
+                egui::Panel::top("code-top")
+                    .exact_size(44.0)
+                    .frame(Frame::new().fill(theme::BG).inner_margin(Margin { left: 20, right: 8, top: 0, bottom: 0 }))
+                    .show(ui, |ui| {
+                        if let Some(c) = self.code.as_mut() {
+                            c.top_bar(ui, &env);
+                        }
+                    });
+                egui::Panel::bottom("code-composer")
+                    .show_separator_line(false)
+                    .frame(Frame::new().fill(theme::BG).inner_margin(Margin { left: 0, right: 0, top: 4, bottom: 16 }))
+                    .show(ui, |ui| {
+                        if let Some(c) = self.code.as_mut() {
+                            c.composer(ui, &env);
+                        }
+                    });
+                egui::CentralPanel::no_frame().show(ui, |ui| {
+                    if let Some(c) = self.code.as_mut() {
+                        c.conversation(ui, &env, &mut self.md);
+                    }
+                });
+            } else if self.compare.is_some() {
                 self.compare_view(ui);
             } else {
                 egui::Panel::top("top")
@@ -5024,11 +5258,15 @@ impl eframe::App for App {
             let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("drop")));
             p.rect_filled(r, 0.0, Color32::from_black_alpha(160));
             p.rect_stroke(r.shrink(16.0), CornerRadius::same(theme::R_BOX), Stroke::new(1.0, theme::accent()), StrokeKind::Inside);
-            p.text(r.center(), Align2::CENTER_CENTER, format!("{}  Drop files to attach", icon::CLIP), theme::semibold(self.s.text_size + 1.5), theme::STRONG);
+            let label = if self.mode == Mode::Code { format!("{}  Drop a folder to open it", icon::FOLDER) } else { format!("{}  Drop files to attach", icon::CLIP) };
+            p.text(r.center(), Align2::CENTER_CENTER, label, theme::semibold(self.s.text_size + 1.5), theme::STRONG);
         }
-        self.jump_to_bottom_btn(&ctx);
+        if self.mode == Mode::Chat {
+            self.jump_to_bottom_btn(&ctx);
+        }
         self.test_hook(&ctx);
         self.dialogs(&ctx);
+        self.code_outs();
         self.toasts(&ctx);
         self.apply(&ctx);
     }

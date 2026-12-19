@@ -1,5 +1,7 @@
+mod agent;
 mod api;
 mod app;
+mod code;
 mod core;
 mod daemon;
 mod md;

@@ -191,6 +191,8 @@ pub struct Settings {
     pub folders: Vec<String>,
     pub collapsed_folders: Vec<String>,
     pub recent: Vec<String>,
+    /// Project folders opened on the Code screen, newest first.
+    pub code_projects: Vec<String>,
     /// Set by [`Settings::load`] when `panel-state.json` exists but couldn't be read or parsed.
     /// Defaults are in use and the unreadable file was copied aside (path is in the message),
     /// so the next `save()` can't destroy it. Never serialized.
@@ -229,6 +231,7 @@ impl Default for Settings {
             folders: vec![],
             collapsed_folders: vec![],
             recent: vec![],
+            code_projects: vec![],
             load_error: None,
             extra: Default::default(),
         }

@@ -1,0 +1,2536 @@
+//! The Code screen: pick a project folder, give the coding agent a task, watch each step, and
+//! approve edits and commands. This file only keeps state and draws; the agent loop runs in an
+//! engine (`agent.rs`) that takes [`Cmd`]s and reports back with [`Ev`]s, drained once per frame.
+use crate::agent::{self, Cmd, DownReason, Engine, Ev, HistoryMessage, PermissionDecision, SessionInfo, StopReason};
+use crate::md::Md;
+use crate::server::Status;
+use crate::store::fmt_k;
+use crate::theme::{self, icon};
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Key, KeyboardShortcut, Label, Layout, Margin, Modifiers, RichText,
+    Sense, Stroke, StrokeKind, Ui, vec2,
+};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+const COLUMN: f32 = 760.0;
+/// Most of a tool's output kept in memory; the middle of a longer one is dropped.
+const OUTPUT_CAP: usize = 512 * 1024;
+const OUTPUT_HEAD: usize = 64 * 1024;
+/// Files bigger than this aren't read to build a diff.
+const DIFF_FILE_CAP: u64 = 2 * 1024 * 1024;
+const MAX_PROJECTS: usize = 12;
+
+/// Icons this screen adds to the shared set (Phosphor, regular weight).
+pub mod ic {
+    pub const CHAT: &str = "\u{E16E}"; // chat-circle-text
+    pub const CODE: &str = "\u{E1BC}"; // code
+    pub const WRITE: &str = "\u{E236}"; // file-plus
+    pub const PATCH: &str = "\u{E27C}"; // git-diff
+    pub const TODO: &str = "\u{EADC}"; // list-checks
+    pub const WEB: &str = "\u{E288}"; // globe
+    pub const TOOL: &str = "\u{E5D4}"; // wrench
+    pub const OK: &str = "\u{E184}"; // check-circle
+    pub const ASK: &str = "\u{E412}"; // shield-warning
+    pub const DENIED: &str = "\u{E3DE}"; // prohibit
+    pub const REWIND: &str = "\u{E08A}"; // arrow-u-up-left
+    pub const UNDO: &str = "\u{E038}"; // arrow-counter-clockwise
+    pub const HISTORY: &str = "\u{E1A0}"; // clock-counter-clockwise
+    pub const FOLDER_PLUS: &str = "\u{E258}"; // folder-plus
+    pub const STEER: &str = "\u{E046}"; // arrow-elbow-down-right
+    pub const PLUG: &str = "\u{E946}"; // plug
+    pub const BUG: &str = "\u{E5F4}"; // bug
+}
+
+/// What the screen needs from the rest of the app, each frame.
+pub struct Env {
+    pub status: Status,
+    pub n_ctx: u64,
+    /// The active profile's display name and the id it sends to the server.
+    pub model_name: String,
+    pub model_id: String,
+    /// (reading size, interface size, small size)
+    pub sizes: (f32, f32, f32),
+    pub sidebar_open: bool,
+}
+
+/// Requests from the screen to the app.
+pub enum Out {
+    StartModel,
+    Toast(String),
+    ToastErr(String),
+    /// The recent-projects list changed: save it.
+    Projects(Vec<String>),
+    ShowSidebar,
+}
+
+// ======================================================================= transcript model
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StepState {
+    /// The call's input is still streaming in.
+    Preparing,
+    /// Waiting for the user's yes.
+    Waiting,
+    Running,
+    Done,
+    Failed,
+    Denied,
+    /// Cut short by Stop.
+    Stopped,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DKind {
+    Hunk,
+    Ctx,
+    Add,
+    Del,
+}
+
+struct DLine {
+    kind: DKind,
+    old: Option<u32>,
+    new: Option<u32>,
+    text: String,
+}
+
+struct Diff {
+    lines: Vec<DLine>,
+    added: usize,
+    removed: usize,
+    /// The file didn't exist.
+    created: bool,
+    /// Line numbers are the file's (false: diffed from the edit's text alone).
+    exact: bool,
+}
+
+struct Step {
+    call_id: String,
+    name: String,
+    /// Input JSON as it streams in.
+    raw: String,
+    input: Value,
+    state: StepState,
+    output: String,
+    /// Bytes dropped from the middle of a very long output.
+    dropped: usize,
+    error: Option<String>,
+    t0: Option<Instant>,
+    secs: Option<f64>,
+    open: bool,
+    /// Show the whole output or diff instead of a preview.
+    all: bool,
+    diff: Option<Diff>,
+    /// The permission request waiting on this step.
+    request: Option<String>,
+    description: String,
+    decision: Option<PermissionDecision>,
+}
+
+impl Step {
+    fn new(call_id: String, name: String) -> Self {
+        Step {
+            call_id,
+            name,
+            raw: String::new(),
+            input: Value::Null,
+            state: StepState::Preparing,
+            output: String::new(),
+            dropped: 0,
+            error: None,
+            t0: None,
+            secs: None,
+            open: false,
+            all: false,
+            diff: None,
+            request: None,
+            description: String::new(),
+            decision: None,
+        }
+    }
+
+    /// Parses the streamed input once it's complete (and builds the diff for edits).
+    fn settle_input(&mut self, project: Option<&str>) {
+        if self.input.is_null() && !self.raw.trim().is_empty() {
+            self.input = serde_json::from_str(&self.raw).unwrap_or_else(|_| Value::String(self.raw.clone()));
+        }
+        if self.diff.is_none() {
+            self.diff = diff_for(&self.name, &self.input, project);
+        }
+    }
+
+    fn push_output(&mut self, s: &str) {
+        self.output.push_str(&clean_output(s));
+        if self.output.len() > OUTPUT_CAP {
+            let cut_from = self.output.floor_char_boundary(OUTPUT_HEAD);
+            let cut_to = self.output.floor_char_boundary(self.output.len() - (OUTPUT_CAP - OUTPUT_HEAD) / 2);
+            if cut_to > cut_from {
+                self.dropped += cut_to - cut_from;
+                self.output.replace_range(cut_from..cut_to, "");
+            }
+        }
+    }
+
+    fn finished(&self) -> bool {
+        matches!(self.state, StepState::Done | StepState::Failed | StepState::Denied | StepState::Stopped)
+    }
+
+    fn kind(&self) -> Kind {
+        kind_of(&self.name)
+    }
+}
+
+/// How a tool is shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Read,
+    Edit,
+    Write,
+    Patch,
+    Run,
+    Search,
+    Todo,
+    Web,
+    Other,
+}
+
+fn kind_of(name: &str) -> Kind {
+    match name {
+        "read" | "read_file" | "view" => Kind::Read,
+        "edit" | "multiedit" | "str_replace" | "str_replace_editor" => Kind::Edit,
+        "write" | "create" | "write_file" => Kind::Write,
+        "apply_patch" | "patch" => Kind::Patch,
+        "bash" | "shell" | "run" | "exec" => Kind::Run,
+        "agentgrep" | "grep" | "glob" | "ls" | "find" | "search" => Kind::Search,
+        "todo" | "todowrite" | "plan" => Kind::Todo,
+        "webfetch" | "websearch" | "fetch" => Kind::Web,
+        _ => Kind::Other,
+    }
+}
+
+enum Item {
+    User { text: String, steer: bool, queued: bool },
+    Thinking { text: String, secs: Option<f64>, live: bool, t0: Instant, open: bool },
+    Text { text: String, id: Option<String> },
+    Step(Box<Step>),
+    Note { icon: &'static str, text: String, color: Color32 },
+    End { secs: f64, ok: bool, steps: usize },
+}
+
+/// What the next `history` reply is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hist {
+    Ignore,
+    /// Rebuild the transcript from it.
+    Rebuild,
+    /// Find the last user turn, rewind before it, then rebuild.
+    Rewind,
+}
+
+/// Clicks collected while drawing, applied after.
+enum A {
+    Toggle(usize),
+    ShowAll(usize),
+    ToggleThought(usize),
+    Answer(PermissionDecision),
+    Prompt(String),
+    OpenFolder,
+    OpenProject(String),
+    CloseProject,
+    Resume(String),
+    NewSession,
+    Compact,
+    Rewind,
+    UndoRewind,
+    StartModel,
+    Retry,
+    Send,
+    Stop,
+}
+
+pub struct CodeScreen {
+    ctx: egui::Context,
+    engine: Option<Engine>,
+    /// e.g. `jcode/0.55.1` or `mock/1`, once the engine said hello.
+    server: Option<String>,
+    down: Option<(DownReason, String)>,
+    pub projects: Vec<String>,
+    project: Option<String>,
+    sessions: Vec<SessionInfo>,
+    session: Option<String>,
+    title: Option<String>,
+    model: Option<String>,
+    items: Vec<Item>,
+    running: bool,
+    turn_t0: Option<Instant>,
+    turn_steps: usize,
+    compacting: bool,
+    phase: String,
+    ctx_used: Option<u64>,
+    budget: Option<u64>,
+    input: String,
+    focus_input: bool,
+    blur_input: bool,
+    scroll_bottom: bool,
+    hist: Hist,
+    /// A message waiting for `create_session` to answer.
+    queued_send: Option<String>,
+    can_undo_rewind: bool,
+    folder_rx: Option<Receiver<Option<PathBuf>>>,
+    out: Vec<Out>,
+    acts: Vec<A>,
+    /// The screen is on show this frame (set by the app).
+    pub visible: bool,
+    /// When the screenshot hook's `WAIT` step started.
+    test_wait: Option<Instant>,
+    /// Scroll the transcript so this item is at the top.
+    scroll_to_item: Option<usize>,
+}
+
+impl CodeScreen {
+    pub fn new(ctx: egui::Context, projects: Vec<String>) -> Self {
+        CodeScreen {
+            ctx,
+            engine: None,
+            server: None,
+            down: None,
+            projects,
+            project: None,
+            sessions: vec![],
+            session: None,
+            title: None,
+            model: None,
+            items: vec![],
+            running: false,
+            turn_t0: None,
+            turn_steps: 0,
+            compacting: false,
+            phase: String::new(),
+            ctx_used: None,
+            budget: None,
+            input: String::new(),
+            focus_input: true,
+            blur_input: false,
+            scroll_bottom: true,
+            hist: Hist::Ignore,
+            queued_send: None,
+            can_undo_rewind: false,
+            folder_rx: None,
+            out: vec![],
+            acts: vec![],
+            visible: false,
+            test_wait: None,
+            scroll_to_item: None,
+        }
+    }
+
+    pub fn take_out(&mut self) -> Vec<Out> {
+        std::mem::take(&mut self.out)
+    }
+
+    /// A turn is running.
+    pub fn busy(&self) -> bool {
+        self.running
+    }
+
+    /// The scripted demo engine is the one running.
+    fn is_mock(&self) -> bool {
+        self.engine.as_ref().is_some_and(|e| e.name == "mock")
+    }
+
+    fn send_cmd(&self, cmd: Cmd) {
+        if let Some(e) = &self.engine {
+            e.send(cmd);
+        }
+    }
+
+    /// Starts the engine the first time the screen is shown.
+    pub fn ensure_engine(&mut self) {
+        if self.engine.is_none() {
+            let demo = std::env::var_os("LLM_PANEL_CODE_DEMO").map(PathBuf::from);
+            self.engine = Some(Engine::start(agent::backend(demo), self.ctx.clone()));
+        }
+    }
+
+    fn restart_engine(&mut self) {
+        self.engine = None;
+        self.server = None;
+        self.down = None;
+        self.running = false;
+        self.session = None;
+        self.ensure_engine();
+    }
+
+    // ------------------------------------------------------------ projects & sessions
+    /// True (and says so) when a task is running, so the session can't be switched away from.
+    fn refuse_while_busy(&mut self) -> bool {
+        if self.running {
+            self.out.push(Out::Toast("A task is running. Stop it first (Esc).".into()));
+        }
+        self.running
+    }
+
+    pub fn open_project(&mut self, dir: String) {
+        if self.project.as_deref() == Some(dir.as_str()) || self.refuse_while_busy() {
+            return;
+        }
+        self.leave_session();
+        self.projects.retain(|p| p != &dir);
+        self.projects.insert(0, dir.clone());
+        self.projects.truncate(MAX_PROJECTS);
+        self.out.push(Out::Projects(self.projects.clone()));
+        self.project = Some(dir);
+        self.send_cmd(Cmd::ListSessions { limit: Some(200) });
+        self.focus_input = true;
+    }
+
+    fn close_project(&mut self) {
+        if self.refuse_while_busy() {
+            return;
+        }
+        self.leave_session();
+        self.project = None;
+    }
+
+    /// Stops what runs in the current session and clears the transcript.
+    fn leave_session(&mut self) {
+        if let Some(sid) = self.session.take() {
+            if self.running {
+                self.send_cmd(Cmd::Cancel { session_id: sid.clone() });
+            }
+            self.send_cmd(Cmd::DetachSession { session_id: sid });
+        }
+        self.items.clear();
+        self.running = false;
+        self.compacting = false;
+        self.title = None;
+        self.ctx_used = None;
+        self.queued_send = None;
+        self.can_undo_rewind = false;
+        self.hist = Hist::Ignore;
+    }
+
+    /// A fresh session, created on the first message.
+    pub fn new_session(&mut self) {
+        if self.refuse_while_busy() {
+            return;
+        }
+        self.leave_session();
+        self.focus_input = true;
+    }
+
+    fn resume(&mut self, id: String) {
+        if self.session.as_deref() == Some(id.as_str()) || self.refuse_while_busy() {
+            return;
+        }
+        self.leave_session();
+        self.title = self.sessions.iter().find(|s| s.session_id == id).and_then(|s| s.title.clone());
+        self.session = Some(id.clone());
+        self.hist = Hist::Rebuild;
+        self.send_cmd(Cmd::AttachSession { session_id: id.clone() });
+        self.send_cmd(Cmd::GetHistory { session_id: id });
+    }
+
+    fn project_sessions(&self) -> Vec<SessionInfo> {
+        let Some(p) = &self.project else { return vec![] };
+        let mut v: Vec<SessionInfo> = self.sessions.iter().filter(|s| s.working_dir.as_deref().is_some_and(|d| same_dir(d, p))).cloned().collect();
+        v.sort_by_key(|s| std::cmp::Reverse(s.updated_at_ms));
+        v
+    }
+
+    pub fn pick_folder(&mut self) {
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        let start = self
+            .project
+            .as_ref()
+            .and_then(|p| Path::new(p).parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()));
+        std::thread::spawn(move || {
+            let d = rfd::FileDialog::new().set_title("Choose a project folder").set_directory(start).pick_folder();
+            let _ = tx.send(d);
+            ctx.request_repaint();
+        });
+        self.folder_rx = Some(rx);
+    }
+
+    // ------------------------------------------------------------ actions
+    /// The model is up, or not needed: the demo engine runs without it unless
+    /// `LLM_PANEL_CODE_MOCK=model`.
+    fn model_ok(&self, env: &Env) -> bool {
+        let needs = !self.is_mock() || std::env::var("LLM_PANEL_CODE_MOCK").as_deref() == Ok("model");
+        !needs || env.status == Status::Ready
+    }
+
+    fn can_send(&self, env: &Env) -> bool {
+        self.server.is_some() && self.project.is_some() && self.model_ok(env) && !self.compacting
+    }
+
+    pub fn send(&mut self, env: &Env) {
+        let text = self.input.trim().to_string();
+        // (while the session is still being created there's nothing to steer yet: keep the text)
+        if text.is_empty() || !self.can_send(env) || (self.running && self.session.is_none()) {
+            return;
+        }
+        self.input.clear();
+        self.scroll_bottom = true;
+        if self.running {
+            if let Some(sid) = &self.session {
+                self.send_cmd(Cmd::SoftInterrupt { session_id: sid.clone(), content: text.clone(), urgent: false });
+                self.items.push(Item::User { text, steer: true, queued: true });
+            }
+            return;
+        }
+        self.items.push(Item::User { text: text.clone(), steer: false, queued: false });
+        self.running = true;
+        self.turn_t0 = Some(Instant::now());
+        self.turn_steps = 0;
+        self.phase.clear();
+        self.can_undo_rewind = false;
+        match &self.session {
+            Some(sid) => self.send_cmd(Cmd::SendMessage { session_id: sid.clone(), content: text }),
+            None => {
+                self.queued_send = Some(text);
+                self.send_cmd(Cmd::CreateSession { working_dir: self.project.clone() });
+            }
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        if !self.running {
+            return;
+        }
+        match &self.session {
+            Some(sid) => self.send_cmd(Cmd::Cancel { session_id: sid.clone() }),
+            // still creating the session: drop the message
+            None => {
+                self.queued_send = None;
+                self.running = false;
+            }
+        }
+    }
+
+    /// The step waiting for a yes/no, if any.
+    fn waiting(&self) -> Option<usize> {
+        self.items.iter().rposition(|it| matches!(it, Item::Step(s) if s.request.is_some()))
+    }
+
+    fn answer(&mut self, d: PermissionDecision) {
+        let Some(i) = self.waiting() else { return };
+        let Some(sid) = self.session.clone() else { return };
+        if let Item::Step(s) = &mut self.items[i] {
+            let Some(rid) = s.request.take() else { return };
+            s.decision = Some(d);
+            s.state = if d == PermissionDecision::Deny { StepState::Denied } else { StepState::Running };
+            if s.state == StepState::Running {
+                s.t0 = Some(Instant::now());
+                // edits fold back to a one-line row once allowed; command output stays visible
+                s.open = s.kind() == Kind::Run;
+            } else {
+                s.open = false;
+            }
+            self.send_cmd(Cmd::PermissionResponse { session_id: sid, request_id: rid, decision: d });
+        }
+        self.focus_input = true;
+    }
+
+    fn compact(&mut self) {
+        if let (Some(sid), false) = (&self.session, self.running) {
+            self.compacting = true;
+            self.send_cmd(Cmd::Compact { session_id: sid.clone() });
+        }
+    }
+
+    fn rewind(&mut self) {
+        if let (Some(sid), false) = (&self.session, self.running) {
+            self.hist = Hist::Rewind;
+            self.send_cmd(Cmd::GetHistory { session_id: sid.clone() });
+        }
+    }
+
+    fn undo_rewind(&mut self) {
+        if let (Some(sid), false) = (&self.session, self.running) {
+            self.send_cmd(Cmd::RewindUndo { session_id: sid.clone() });
+            self.hist = Hist::Rebuild;
+            self.send_cmd(Cmd::GetHistory { session_id: sid.clone() });
+            self.can_undo_rewind = false;
+        }
+    }
+
+    fn apply(&mut self, env: &Env) {
+        for a in std::mem::take(&mut self.acts) {
+            match a {
+                A::Toggle(i) => {
+                    if let Some(Item::Step(s)) = self.items.get_mut(i) {
+                        s.open = !s.open;
+                    }
+                }
+                A::ShowAll(i) => {
+                    if let Some(Item::Step(s)) = self.items.get_mut(i) {
+                        s.all = !s.all;
+                    }
+                }
+                A::ToggleThought(i) => {
+                    if let Some(Item::Thinking { open, .. }) = self.items.get_mut(i) {
+                        *open = !*open;
+                    }
+                }
+                A::Answer(d) => self.answer(d),
+                A::Prompt(p) => {
+                    self.input = p;
+                    self.focus_input = true;
+                }
+                A::OpenFolder => self.pick_folder(),
+                A::OpenProject(p) => self.open_project(p),
+                A::CloseProject => self.close_project(),
+                A::Resume(id) => self.resume(id),
+                A::NewSession => self.new_session(),
+                A::Compact => self.compact(),
+                A::Rewind => self.rewind(),
+                A::UndoRewind => self.undo_rewind(),
+                A::StartModel => self.out.push(Out::StartModel),
+                A::Retry => self.restart_engine(),
+                A::Send => self.send(env),
+                A::Stop => self.cancel(),
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ events
+    /// Drains the engine and the folder dialog. Call every frame, shown or not.
+    pub fn pump(&mut self) {
+        if let Some(rx) = &self.folder_rx {
+            if let Ok(d) = rx.try_recv() {
+                self.folder_rx = None;
+                if let Some(d) = d {
+                    self.open_project(d.to_string_lossy().into_owned());
+                }
+            }
+        }
+        let evs = match self.engine.as_mut() {
+            Some(e) => e.poll(),
+            None => return,
+        };
+        for ev in evs {
+            self.on_event(ev);
+        }
+        if self.running {
+            self.ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    fn mine(&self, ev: &Ev) -> bool {
+        match ev.session() {
+            Some(s) => self.session.as_deref() == Some(s),
+            None => true,
+        }
+    }
+
+    /// The step for `call_id`; an empty id means the newest one.
+    fn step_mut(&mut self, call_id: &str) -> Option<&mut Step> {
+        self.items.iter_mut().rev().find_map(|it| match it {
+            Item::Step(s) if call_id.is_empty() || s.call_id == call_id => Some(s.as_mut()),
+            _ => None,
+        })
+    }
+
+    fn note(&mut self, icon: &'static str, text: impl Into<String>, color: Color32) {
+        self.items.push(Item::Note { icon, text: text.into(), color });
+    }
+
+    fn on_event(&mut self, ev: Ev) {
+        // replies about sessions are handled whichever session they name
+        match &ev {
+            Ev::HelloOk { server, .. } => {
+                self.server = Some(server.clone());
+                self.down = None;
+                self.send_cmd(Cmd::ListSessions { limit: Some(200) });
+                return;
+            }
+            Ev::EngineDown { reason, message } => {
+                self.down = Some((*reason, message.clone()));
+                self.server = None;
+                self.running = false;
+                return;
+            }
+            Ev::Sessions { sessions } => {
+                self.sessions = sessions.clone();
+                return;
+            }
+            Ev::Attached { session } => {
+                match self.sessions.iter_mut().find(|s| s.session_id == session.session_id) {
+                    Some(s) => *s = session.clone(),
+                    None => self.sessions.push(session.clone()),
+                }
+                if self.session.is_none() {
+                    if let Some(text) = self.queued_send.take() {
+                        self.session = Some(session.session_id.clone());
+                        self.send_cmd(Cmd::SendMessage { session_id: session.session_id.clone(), content: text });
+                    }
+                }
+                if self.session.as_deref() == Some(session.session_id.as_str()) {
+                    if let Some(t) = &session.title {
+                        self.title = Some(t.clone());
+                    }
+                }
+                return;
+            }
+            Ev::SessionRenamed { session_id, display_title, .. } => {
+                if let Some(s) = self.sessions.iter_mut().find(|s| &s.session_id == session_id) {
+                    s.title = Some(display_title.clone());
+                }
+                if self.session.as_deref() == Some(session_id.as_str()) {
+                    self.title = Some(display_title.clone());
+                }
+                return;
+            }
+            Ev::Error { message, .. } => {
+                self.note(icon::WARNING, message.clone(), theme::ERR);
+                if !self.visible {
+                    self.out.push(Out::ToastErr(format!("Coding agent: {message}")));
+                }
+                if self.session.is_none() && self.queued_send.take().is_some() {
+                    self.running = false;
+                }
+                self.compacting = false;
+                return;
+            }
+            _ => {}
+        }
+        if !self.mine(&ev) {
+            return;
+        }
+        let project = self.project.clone();
+        match ev {
+            Ev::History { messages, .. } => match std::mem::replace(&mut self.hist, Hist::Ignore) {
+                Hist::Rebuild => self.rebuild(messages),
+                Hist::Rewind => self.rewind_with(messages),
+                Hist::Ignore => {}
+            },
+            Ev::Compacted { message, .. } => {
+                self.compacting = false;
+                self.note(icon::COMPACT, format!("Compacted · {message}"), theme::FAINT);
+            }
+            Ev::ModelInfo { model, .. } => self.model = model,
+            Ev::TextDelta { text, message_id, .. } => {
+                match self.items.last_mut() {
+                    Some(Item::Text { text: t, id }) if message_id.is_none() || *id == message_id => t.push_str(&text),
+                    _ => self.items.push(Item::Text { text, id: message_id }),
+                }
+                self.close_thinking(None);
+            }
+            Ev::TextReplace { text, message_id, .. } => {
+                let pos = self.items.iter().rposition(|it| matches!(it, Item::Text { id, .. } if message_id.is_none() || *id == message_id));
+                if let Some(i) = pos {
+                    if text.is_empty() {
+                        self.items.remove(i);
+                    } else if let Item::Text { text: t, .. } = &mut self.items[i] {
+                        *t = text;
+                    }
+                }
+            }
+            Ev::TextDone { .. } | Ev::MessageAccepted { .. } | Ev::Ok | Ev::Unknown => {}
+            Ev::ReasoningDelta { text, .. } => match self.items.last_mut() {
+                Some(Item::Thinking { text: t, live: true, .. }) => t.push_str(&text),
+                _ => self.items.push(Item::Thinking { text, secs: None, live: true, t0: Instant::now(), open: false }),
+            },
+            Ev::ReasoningDone { duration_secs, .. } => self.close_thinking(duration_secs),
+            Ev::ToolStart { call_id, name, .. } => {
+                self.close_thinking(None);
+                self.turn_steps += 1;
+                let open = kind_of(&name) == Kind::Run;
+                let mut s = Step::new(call_id, name);
+                s.open = open;
+                self.items.push(Item::Step(Box::new(s)));
+            }
+            Ev::ToolInputDelta { call_id, delta, .. } => {
+                if let Some(s) = self.step_mut(&call_id) {
+                    s.raw.push_str(&delta);
+                    // complete JSON: read the file for the diff now, before the tool changes it
+                    if s.input.is_null() && s.raw.trim_end().ends_with('}') {
+                        if let Ok(v) = serde_json::from_str::<Value>(&s.raw) {
+                            s.input = v;
+                            s.settle_input(project.as_deref());
+                        }
+                    }
+                }
+            }
+            Ev::ToolCall { call_id, name, input, .. } => {
+                if self.step_mut(&call_id).is_none() {
+                    self.turn_steps += 1;
+                    self.items.push(Item::Step(Box::new(Step::new(call_id.clone(), name))));
+                }
+                if let Some(s) = self.step_mut(&call_id) {
+                    if s.input != input {
+                        s.input = input;
+                        s.diff = None;
+                    }
+                    s.settle_input(project.as_deref());
+                }
+            }
+            Ev::ToolExec { call_id, .. } => {
+                if let Some(s) = self.step_mut(&call_id) {
+                    s.settle_input(project.as_deref());
+                    s.request = None;
+                    s.state = StepState::Running;
+                    s.t0.get_or_insert_with(Instant::now);
+                }
+            }
+            Ev::ToolOutputDelta { call_id, delta, .. } => {
+                if let Some(s) = self.step_mut(&call_id) {
+                    s.push_output(&delta);
+                }
+            }
+            Ev::ToolDone { call_id, output, error, .. } => {
+                if let Some(s) = self.step_mut(&call_id) {
+                    s.settle_input(project.as_deref());
+                    s.push_output(&output);
+                    s.request = None;
+                    s.secs = s.t0.map(|t| t.elapsed().as_secs_f64());
+                    if s.state != StepState::Denied {
+                        s.state = match &error {
+                            None => StepState::Done,
+                            Some(e) if e.eq_ignore_ascii_case("interrupted") => StepState::Stopped,
+                            Some(_) => StepState::Failed,
+                        };
+                    }
+                    // a failed command stays open; a passing one folds to its row
+                    if s.kind() == Kind::Run && s.state == StepState::Done {
+                        s.open = false;
+                    }
+                    s.error = error;
+                }
+            }
+            Ev::PermissionRequest { request_id, tool_name, description, call_id, .. } => {
+                self.close_thinking(None);
+                let found = match &call_id {
+                    Some(c) => self.step_mut(c).is_some(),
+                    None => self.items.iter().any(|it| matches!(it, Item::Step(s) if s.name == tool_name && !s.finished())),
+                };
+                if !found {
+                    self.turn_steps += 1;
+                    self.items.push(Item::Step(Box::new(Step::new(call_id.clone().unwrap_or_default(), tool_name.clone()))));
+                }
+                let target = match &call_id {
+                    Some(c) if found => c.clone(),
+                    _ => String::new(),
+                };
+                let step = if target.is_empty() {
+                    self.items.iter_mut().rev().find_map(|it| match it {
+                        Item::Step(s) if s.name == tool_name && !s.finished() => Some(s.as_mut()),
+                        _ => None,
+                    })
+                } else {
+                    self.step_mut(&target)
+                };
+                if let Some(s) = step {
+                    s.settle_input(project.as_deref());
+                    s.state = StepState::Waiting;
+                    s.request = Some(request_id);
+                    s.description = description;
+                    s.open = true;
+                }
+                if self.input.trim().is_empty() {
+                    self.blur_input = true;
+                }
+                self.scroll_bottom = true;
+                if !self.visible {
+                    self.out.push(Out::Toast("The coding agent is waiting for your approval".into()));
+                }
+            }
+            Ev::TokenUsage { input, output, prompt_tokens, effective_budget, .. } => {
+                self.ctx_used = Some(prompt_tokens.unwrap_or(input) + output);
+                if let Some(b) = effective_budget {
+                    self.budget = Some(b as u64);
+                }
+            }
+            Ev::TurnStopped { reason, message, .. } => {
+                // a stop the user asked for shows in the turn's footer; anything else says why
+                let text = match reason {
+                    StopReason::Interrupted => None,
+                    StopReason::LimitReached => Some(format!("Stopped: limit reached. {message}")),
+                    _ if message.trim().is_empty() => Some("The turn stopped unexpectedly".to_string()),
+                    _ => Some(message),
+                };
+                if let Some(text) = text {
+                    self.note(icon::WARNING, text, theme::ERR);
+                }
+            }
+            Ev::TurnDone { success, .. } => {
+                self.close_thinking(None);
+                // anything still waiting or running won't finish now
+                for it in &mut self.items {
+                    if let Item::Step(s) = it {
+                        if !s.finished() {
+                            s.request = None;
+                            s.state = if s.state == StepState::Waiting { StepState::Denied } else { StepState::Stopped };
+                        }
+                    }
+                    if let Item::User { queued, .. } = it {
+                        *queued = false;
+                    }
+                }
+                let secs = self.turn_t0.take().map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+                if self.running {
+                    self.items.push(Item::End { secs, ok: success != Some(false), steps: self.turn_steps });
+                }
+                self.running = false;
+                self.phase.clear();
+                self.focus_input = true;
+                if let Some(sid) = &self.session {
+                    let now = chrono::Utc::now().timestamp_millis();
+                    if let Some(s) = self.sessions.iter_mut().find(|s| &s.session_id == sid) {
+                        s.updated_at_ms = Some(now);
+                    }
+                }
+            }
+            Ev::SoftInterruptInjected { point, .. } => {
+                for it in &mut self.items {
+                    if let Item::User { queued, .. } = it {
+                        *queued = false;
+                    }
+                }
+                if point == "turn_start" && !self.running {
+                    self.running = true;
+                    self.turn_t0 = Some(Instant::now());
+                    self.turn_steps = 0;
+                }
+            }
+            Ev::SessionStatus { status, .. } => {
+                if status == "compacting" {
+                    self.compacting = true;
+                } else if status == "idle" {
+                    self.compacting = false;
+                }
+            }
+            Ev::ConnectionPhase { phase, .. } => self.phase = phase,
+            // handled above
+            Ev::HelloOk { .. } | Ev::EngineDown { .. } | Ev::Error { .. } | Ev::Sessions { .. } | Ev::Attached { .. } | Ev::SessionRenamed { .. } => {}
+        }
+    }
+
+    fn close_thinking(&mut self, secs: Option<f64>) {
+        for it in self.items.iter_mut().rev() {
+            if let Item::Thinking { live, secs: s, t0, .. } = it {
+                if *live {
+                    *live = false;
+                    *s = Some(secs.unwrap_or_else(|| t0.elapsed().as_secs_f64()));
+                }
+                break;
+            }
+        }
+    }
+
+    fn rebuild(&mut self, messages: Vec<HistoryMessage>) {
+        let project = self.project.clone();
+        self.items.clear();
+        for m in messages {
+            match m.role.as_str() {
+                "user" if !m.content.trim().is_empty() => self.items.push(Item::User { text: m.content, steer: false, queued: false }),
+                "assistant" if !m.content.trim().is_empty() => self.items.push(Item::Text { text: m.content, id: None }),
+                "tool" => {
+                    let Some(t) = m.tool else { continue };
+                    let mut s = Step::new(t.id, t.name);
+                    s.input = t.input;
+                    s.settle_input(project.as_deref());
+                    s.push_output(&m.content);
+                    s.state = StepState::Done;
+                    self.items.push(Item::Step(Box::new(s)));
+                }
+                _ => {}
+            }
+        }
+        self.scroll_bottom = true;
+    }
+
+    /// Second half of "Rewind last turn": cut before the last user message and reload.
+    fn rewind_with(&mut self, messages: Vec<HistoryMessage>) {
+        let Some(sid) = self.session.clone() else { return };
+        let Some(last_user) = messages.iter().rposition(|m| m.role == "user") else {
+            self.out.push(Out::Toast("Nothing to rewind".into()));
+            return;
+        };
+        if self.input.trim().is_empty() {
+            self.input = messages[last_user].content.clone();
+        }
+        self.send_cmd(Cmd::Rewind { session_id: sid.clone(), message_index: last_user });
+        self.hist = Hist::Rebuild;
+        self.send_cmd(Cmd::GetHistory { session_id: sid });
+        self.can_undo_rewind = true;
+        self.focus_input = true;
+    }
+
+    /// One step of the screenshot hook (`LLM_PANEL_PROMPTS`, without the `CODE:` prefix); false
+    /// while it's still waiting for something.
+    pub fn test_step(&mut self, step: &str, env: &Env) -> bool {
+        let (cmd, arg) = step.split_once(':').unwrap_or((step, ""));
+        match cmd {
+            "SEND" | "STEER" => {
+                if !self.can_send(env) {
+                    return false;
+                }
+                self.input = arg.to_string();
+                self.send(env);
+            }
+            "UNTIL" => {
+                return match arg {
+                    "approval" => self.waiting().is_some(),
+                    "idle" => self.server.is_some() && !self.running && !self.compacting,
+                    "running" => self.running,
+                    "ready" => self.server.is_some() || self.down.is_some(),
+                    a => match a.strip_prefix("tools=").and_then(|n| n.parse::<usize>().ok()) {
+                        Some(n) => self.items.iter().filter(|it| matches!(it, Item::Step(s) if s.finished())).count() >= n,
+                        None => true,
+                    },
+                };
+            }
+            "WAIT" => {
+                let t0 = *self.test_wait.get_or_insert_with(Instant::now);
+                if t0.elapsed() < Duration::from_millis(arg.parse().unwrap_or(1000)) {
+                    return false;
+                }
+                self.test_wait = None;
+            }
+            "ALLOW" => self.answer(PermissionDecision::Allow),
+            "ALWAYS" => self.answer(PermissionDecision::AllowAlways),
+            "DENY" => self.answer(PermissionDecision::Deny),
+            "PAUSE" => agent::MOCK_PAUSED.store(true, Ordering::Relaxed),
+            "PLAY" => agent::MOCK_PAUSED.store(false, Ordering::Relaxed),
+            "OPEN" => {
+                for (i, it) in self.items.iter_mut().enumerate() {
+                    if let Item::Step(s) = it {
+                        s.open = match arg {
+                            "edits" => s.open || matches!(s.kind(), Kind::Edit | Kind::Write | Kind::Patch),
+                            "all" => true,
+                            "none" => false,
+                            n => s.open || n.parse::<usize>().ok() == Some(i),
+                        };
+                    }
+                }
+            }
+            "PROJECT" => self.open_project(arg.to_string()),
+            "NOPROJECT" => self.close_project(),
+            "NEW" => self.new_session(),
+            "SESSION" => {
+                let list = self.project_sessions();
+                if list.is_empty() {
+                    return false;
+                }
+                let n = arg.parse::<usize>().unwrap_or(0).min(list.len() - 1);
+                self.resume(list[n].session_id.clone());
+            }
+            "SCROLL" => {
+                // to the n-th tool step (0 = first), or to an item kind: "edit"
+                let steps: Vec<usize> = self
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, it)| match it {
+                        Item::Step(s) => arg != "edit" || matches!(s.kind(), Kind::Edit | Kind::Write | Kind::Patch),
+                        _ => false,
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                let n = arg.parse::<usize>().unwrap_or(0);
+                self.scroll_to_item = steps.get(n.min(steps.len().saturating_sub(1))).copied();
+            }
+            "COMPACT" => self.compact(),
+            "REWIND" => self.rewind(),
+            "UNDO" => self.undo_rewind(),
+            "STOP" => self.cancel(),
+            _ => {}
+        }
+        true
+    }
+
+    /// Y / A / N answer an approval; Esc stops. Only while nothing has keyboard focus.
+    pub fn keys(&mut self, ctx: &egui::Context) {
+        if self.waiting().is_none() || ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+            return;
+        }
+        let pressed = ctx.input(|i| {
+            if i.modifiers.any() {
+                None
+            } else if i.key_pressed(Key::Y) {
+                Some(PermissionDecision::Allow)
+            } else if i.key_pressed(Key::A) {
+                Some(PermissionDecision::AllowAlways)
+            } else if i.key_pressed(Key::N) {
+                Some(PermissionDecision::Deny)
+            } else {
+                None
+            }
+        });
+        if let Some(d) = pressed {
+            self.answer(d);
+        }
+    }
+}
+
+// ======================================================================= diffs
+
+fn resolve(project: Option<&str>, file: &str) -> PathBuf {
+    let p = Path::new(file);
+    match project {
+        Some(dir) if p.is_relative() => Path::new(dir).join(p),
+        _ => p.to_path_buf(),
+    }
+}
+
+fn read_small(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > DIFF_FILE_CAP {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+fn edit_ops(input: &Value) -> Vec<(String, String, bool)> {
+    let one = |e: &Value| Some((e["old_string"].as_str()?.to_string(), e["new_string"].as_str()?.to_string(), e["replace_all"].as_bool().unwrap_or(false)));
+    match input["edits"].as_array() {
+        Some(list) => list.iter().filter_map(one).collect(),
+        None => one(input).into_iter().collect(),
+    }
+}
+
+/// The change a tool call makes, if it's an edit: against the file on disk when the edit applies
+/// to it, otherwise from the edit's own text.
+fn diff_for(name: &str, input: &Value, project: Option<&str>) -> Option<Diff> {
+    match kind_of(name) {
+        Kind::Edit => {
+            let ops = edit_ops(input);
+            if ops.is_empty() {
+                return None;
+            }
+            let path = resolve(project, input["file_path"].as_str().or_else(|| input["path"].as_str())?);
+            if let Some(cur) = read_small(&path) {
+                let mut next = cur.clone();
+                let applies = ops.iter().all(|(old, new, all)| {
+                    if old.is_empty() || !next.contains(old.as_str()) {
+                        return false;
+                    }
+                    next = if *all { next.replace(old.as_str(), new) } else { next.replacen(old.as_str(), new, 1) };
+                    true
+                });
+                if applies {
+                    return Some(unified(&cur, &next, true));
+                }
+                // already made (the tool ran before the file was read): undo it to get the old text
+                let mut before = cur.clone();
+                let undone = ops.iter().rev().all(|(old, new, all)| {
+                    if new.is_empty() || !before.contains(new.as_str()) {
+                        return false;
+                    }
+                    before = if *all { before.replace(new.as_str(), old) } else { before.replacen(new.as_str(), old, 1) };
+                    true
+                });
+                if undone {
+                    return Some(unified(&before, &cur, true));
+                }
+            }
+            let mut d = Diff { lines: vec![], added: 0, removed: 0, created: false, exact: false };
+            for (old, new, _) in &ops {
+                let part = unified(old, new, false);
+                d.added += part.added;
+                d.removed += part.removed;
+                d.lines.extend(part.lines);
+            }
+            Some(d)
+        }
+        Kind::Write => {
+            let content = input["content"].as_str()?;
+            let path = resolve(project, input["file_path"].as_str().or_else(|| input["path"].as_str())?);
+            let (cur, created) = match read_small(&path) {
+                Some(c) => (c, false),
+                None => (String::new(), !path.exists()),
+            };
+            let mut d = unified(&cur, content, true);
+            d.created = created;
+            Some(d)
+        }
+        Kind::Patch => {
+            let text = input["patch_text"].as_str().or_else(|| input["patch"].as_str()).or_else(|| input["input"].as_str())?;
+            Some(patch_diff(text))
+        }
+        _ => None,
+    }
+}
+
+/// Unified diff with three lines of context.
+fn unified(old: &str, new: &str, exact: bool) -> Diff {
+    let diff = similar::TextDiff::configure().timeout(Duration::from_millis(150)).diff_lines(old, new);
+    let mut d = Diff { lines: vec![], added: 0, removed: 0, created: false, exact };
+    for group in diff.grouped_ops(3) {
+        let (Some(first), Some(last)) = (group.first(), group.last()) else { continue };
+        let (o0, o1) = (first.old_range().start, last.old_range().end);
+        let (n0, n1) = (first.new_range().start, last.new_range().end);
+        if exact {
+            d.lines.push(DLine { kind: DKind::Hunk, old: None, new: None, text: format!("@@ -{},{} +{},{} @@", o0 + 1, o1 - o0, n0 + 1, n1 - n0) });
+        } else if !d.lines.is_empty() {
+            d.lines.push(DLine { kind: DKind::Hunk, old: None, new: None, text: "⋯".into() });
+        }
+        for op in &group {
+            for ch in diff.iter_changes(op) {
+                let text = ch.value().trim_end_matches(['\n', '\r']).replace('\t', "    ");
+                let (kind, old, new) = match ch.tag() {
+                    similar::ChangeTag::Equal => (DKind::Ctx, ch.old_index(), ch.new_index()),
+                    similar::ChangeTag::Delete => {
+                        d.removed += 1;
+                        (DKind::Del, ch.old_index(), None)
+                    }
+                    similar::ChangeTag::Insert => {
+                        d.added += 1;
+                        (DKind::Add, None, ch.new_index())
+                    }
+                };
+                d.lines.push(DLine { kind, old: old.map(|n| n as u32 + 1), new: new.map(|n| n as u32 + 1), text });
+            }
+        }
+    }
+    d
+}
+
+/// A patch's own lines, coloured by their first character.
+fn patch_diff(text: &str) -> Diff {
+    let mut d = Diff { lines: vec![], added: 0, removed: 0, created: false, exact: false };
+    for line in text.lines() {
+        let (kind, body) = if line.starts_with("***") || line.starts_with("@@") || line.starts_with("diff ") || line.starts_with("+++") || line.starts_with("---") {
+            (DKind::Hunk, line)
+        } else if let Some(r) = line.strip_prefix('+') {
+            d.added += 1;
+            (DKind::Add, r)
+        } else if let Some(r) = line.strip_prefix('-') {
+            d.removed += 1;
+            (DKind::Del, r)
+        } else {
+            (DKind::Ctx, line.strip_prefix(' ').unwrap_or(line))
+        };
+        d.lines.push(DLine { kind, old: None, new: None, text: body.replace('\t', "    ") });
+    }
+    d
+}
+
+// ======================================================================= text helpers
+
+/// Tool output made displayable: no ANSI colour codes, carriage-return progress lines reduced
+/// to their last state, tabs expanded.
+fn clean_output(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => {
+                // CSI: ESC [ params final-byte; anything else: drop ESC and the next char
+                if chars.peek() == Some(&'[') {
+                    chars.next();
+                    for c2 in chars.by_ref() {
+                        if ('@'..='~').contains(&c2) {
+                            break;
+                        }
+                    }
+                } else {
+                    chars.next();
+                }
+            }
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    continue;
+                }
+                // overwrite the current line
+                let start = out.rfind('\n').map(|i| i + 1).unwrap_or(0);
+                out.truncate(start);
+            }
+            '\t' => out.push_str("    "),
+            c if c.is_control() && c != '\n' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn home() -> String {
+    std::env::var("HOME").unwrap_or_default()
+}
+
+/// `/home/me/x` as `~/x`.
+pub fn tilde(p: &str) -> String {
+    let h = home();
+    if !h.is_empty() && (p == h || p.starts_with(&format!("{h}/"))) { format!("~{}", &p[h.len()..]) } else { p.to_string() }
+}
+
+/// A path as shown in a step: relative to the project when inside it.
+fn shown_path(p: &str, project: Option<&str>) -> String {
+    if let Some(dir) = project {
+        if let Some(rest) = p.strip_prefix(dir).and_then(|r| r.strip_prefix('/')) {
+            return rest.to_string();
+        }
+    }
+    tilde(p)
+}
+
+fn same_dir(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
+}
+
+fn base_name(p: &str) -> String {
+    Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string())
+}
+
+/// How long ago, short: `now`, `5m`, `3h`, `2d`, then the date.
+fn ago(ms: Option<i64>) -> String {
+    let Some(ms) = ms else { return String::new() };
+    let secs = (chrono::Utc::now().timestamp_millis() - ms).max(0) / 1000;
+    match secs {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86_400 => format!("{}h", secs / 3600),
+        86_400..604_800 => format!("{}d", secs / 86_400),
+        _ => chrono::DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&chrono::Local).format("%b %-d").to_string()).unwrap_or_default(),
+    }
+}
+
+fn secs_label(s: f64) -> String {
+    if s < 60.0 { format!("{s:.1}s") } else { format!("{}m {:02}s", (s / 60.0) as u64, (s % 60.0) as u64) }
+}
+
+fn first_line(s: &str, max: usize) -> String {
+    let line = s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    if line.chars().count() > max { format!("{}…", line.chars().take(max - 1).collect::<String>()) } else { line.to_string() }
+}
+
+/// The row text of a step: icon, verb, target and trailing details.
+fn step_label(s: &Step, project: Option<&str>) -> (&'static str, String, String) {
+    let st = s.state;
+    let pick = |prep: &str, ask: &str, done: &str, fail: &str, denied: &str| -> String {
+        match st {
+            StepState::Preparing | StepState::Running | StepState::Stopped => prep,
+            StepState::Waiting => ask,
+            StepState::Done => done,
+            StepState::Failed => fail,
+            StepState::Denied => denied,
+        }
+        .to_string()
+    };
+    let path = || {
+        let p = s.input["file_path"].as_str().or_else(|| s.input["path"].as_str()).unwrap_or("");
+        shown_path(p, project)
+    };
+    let str_arg = |keys: &[&str]| keys.iter().find_map(|k| s.input[*k].as_str()).map(|v| first_line(v, 120)).unwrap_or_default();
+    match s.kind() {
+        Kind::Read => (icon::FILE, pick("Reading", "Read", "Read", "Couldn't read", "Didn't read"), path()),
+        Kind::Edit => (icon::EDIT, pick("Editing", "Edit", "Edited", "Edit failed", "Didn't edit"), path()),
+        Kind::Write => {
+            let created = s.diff.as_ref().is_some_and(|d| d.created);
+            let done = if created { "Created" } else { "Wrote" };
+            (ic::WRITE, pick("Writing", if created { "Create" } else { "Write" }, done, "Write failed", "Didn't write"), path())
+        }
+        Kind::Patch => {
+            let files: Vec<String> = s.input["patch_text"]
+                .as_str()
+                .unwrap_or("")
+                .lines()
+                .filter_map(|l| l.strip_prefix("*** Update File: ").or_else(|| l.strip_prefix("*** Add File: ")).or_else(|| l.strip_prefix("+++ b/")))
+                .map(|f| shown_path(f.trim(), project))
+                .collect();
+            let target = match files.len() {
+                0 => String::new(),
+                1 => files[0].clone(),
+                n => format!("{} and {} more", files[0], n - 1),
+            };
+            (ic::PATCH, pick("Patching", "Patch", "Patched", "Patch failed", "Didn't patch"), target)
+        }
+        Kind::Run => (icon::TERMINAL, pick("Running", "Run", "Ran", "Ran", "Didn't run"), str_arg(&["command", "cmd"])),
+        Kind::Search => {
+            let q = str_arg(&["query", "pattern", "glob", "path"]);
+            (icon::SEARCH, pick("Searching for", "Search for", "Searched for", "Search failed:", "Didn't search for"), q)
+        }
+        Kind::Todo => (ic::TODO, pick("Updating the plan", "Update the plan", "Updated the plan", "Plan update failed", "Didn't update the plan"), String::new()),
+        Kind::Web => {
+            let target = str_arg(&["url", "query"]);
+            let verb = if s.name == "websearch" { pick("Searching the web for", "Search the web for", "Searched the web for", "Web search failed:", "Didn't search") } else { pick("Fetching", "Fetch", "Fetched", "Couldn't fetch", "Didn't fetch") };
+            (ic::WEB, verb, target)
+        }
+        Kind::Other => {
+            let target = s.input.as_object().and_then(|m| m.values().find_map(|v| v.as_str().map(|x| first_line(x, 80)))).unwrap_or_default();
+            (ic::TOOL, s.name.clone(), target)
+        }
+    }
+}
+
+// ======================================================================= drawing helpers
+
+fn column(ui: &Ui) -> (f32, f32) {
+    let avail = ui.available_width();
+    let w = (avail - 48.0).min(COLUMN);
+    (w, ((avail - w) / 2.0).max(0.0))
+}
+
+/// A button for the approval card: `label` with its key on the right. `primary` uses the accent.
+fn choice_btn(ui: &mut Ui, label: &str, key: &str, primary: bool, size: f32) -> egui::Response {
+    let font = if primary { theme::semibold(size) } else { FontId::proportional(size) };
+    let g = ui.painter().layout_no_wrap(label.to_string(), font, theme::STRONG);
+    let kg = ui.painter().layout_no_wrap(key.to_string(), FontId::monospace(size - 2.0), theme::FAINT);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + kg.size().x + 34.0, 32.0), Sense::click());
+    let hot = resp.hovered();
+    let down = resp.is_pointer_button_down_on();
+    let tint = theme::LILAC;
+    let (fill, line) = if primary {
+        let f = if down { 0.14 } else if hot { 0.28 } else { 0.18 };
+        let l = if hot { 0.78 } else { 0.58 };
+        (theme::mix(theme::SURFACE, tint, f), theme::mix(theme::BORDER_STRONG, tint, l))
+    } else {
+        (if hot { theme::HOVER } else { theme::RAISED }, theme::BORDER_STRONG)
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(theme::R), fill);
+    p.rect_stroke(rect, CornerRadius::same(theme::R), Stroke::new(1.0, line), StrokeKind::Inside);
+    let y = rect.center().y;
+    p.galley(egui::pos2(rect.left() + 14.0, y - g.size().y / 2.0), g.clone(), theme::STRONG);
+    p.galley(egui::pos2(rect.right() - 12.0 - kg.size().x, y - kg.size().y / 2.0), kg, theme::FAINT);
+    resp
+}
+
+/// A dark monospace block of `lines`, at most `limit` of them unless `all`. `tail` keeps the last
+/// lines instead of the first. Returns true when "show more / fewer" was clicked.
+fn mono_block(ui: &mut Ui, id: Id, text: &str, limit: usize, all: bool, tail: bool, size: f32, dropped: usize) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    let n = lines.len();
+    let mut toggled = false;
+    let shown: &[&str] = if all || n <= limit {
+        &lines
+    } else if tail {
+        &lines[n - limit..]
+    } else {
+        &lines[..limit]
+    };
+    let hidden = n - shown.len();
+    Frame::new()
+        .fill(theme::CODE)
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(CornerRadius::same(theme::R_BOX))
+        .inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let more = |ui: &mut Ui, label: String| -> bool {
+                let r = ui.add(Label::new(RichText::new(label).size(size - 1.0).color(theme::FAINT)).sense(Sense::click()).selectable(false));
+                let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if r.hovered() {
+                    ui.painter().line_segment([r.rect.left_bottom(), r.rect.right_bottom()], Stroke::new(1.0, theme::FAINT));
+                }
+                r.clicked()
+            };
+            if hidden > 0 && tail && more(ui, format!("{} {hidden} earlier line{}", icon::UP, if hidden == 1 { "" } else { "s" })) {
+                toggled = true;
+            }
+            if dropped > 0 && all {
+                ui.label(RichText::new(format!("… {} of output not kept …", fmt_bytes(dropped))).size(size - 1.0).color(theme::FAINT));
+            }
+            let body = if shown.is_empty() { String::new() } else { shown.join("\n") };
+            egui::ScrollArea::horizontal().id_salt(id.with("h")).show(ui, |ui| {
+                let job = egui::text::LayoutJob::simple(body, FontId::monospace(size), theme::TEXT, f32::INFINITY);
+                ui.add(Label::new(job).selectable(true).wrap_mode(egui::TextWrapMode::Extend));
+            });
+            if hidden > 0 && !tail && more(ui, format!("{} {hidden} more line{}", icon::DOWN, if hidden == 1 { "" } else { "s" })) {
+                toggled = true;
+            }
+            if all && n > limit && more(ui, format!("{} Show less", icon::UP)) {
+                toggled = true;
+            }
+        });
+    toggled
+}
+
+fn fmt_bytes(n: usize) -> String {
+    if n >= 1 << 20 { format!("{:.1} MB", n as f64 / (1 << 20) as f64) } else { format!("{} KB", n.div_ceil(1024)) }
+}
+
+/// Red/green unified diff. Returns true when "show more / fewer" was clicked.
+fn diff_block(ui: &mut Ui, d: &Diff, limit: usize, all: bool, size: f32) -> bool {
+    let font = FontId::monospace(size);
+    let line_h = (size * 1.5).round();
+    let n = d.lines.len();
+    let shown = if all { n } else { n.min(limit) };
+    let max_no = d.lines.iter().filter_map(|l| l.old.max(l.new)).max().unwrap_or(0);
+    let digits = max_no.to_string().len().max(2);
+    let char_w = ui.ctx().fonts_mut(|f| f.glyph_width(&font, '0'));
+    let gutter = if d.exact { (digits as f32) * char_w * 2.0 + 20.0 } else { 0.0 };
+    let mut toggled = false;
+    Frame::new().fill(theme::CODE).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(CornerRadius::same(theme::R_BOX)).inner_margin(Margin::symmetric(0, 6)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let w = ui.available_width();
+        for l in &d.lines[..shown] {
+            let (rect, _) = ui.allocate_exact_size(vec2(w, line_h), Sense::hover());
+            let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+            let (bg, sign, fg, sign_col) = match l.kind {
+                DKind::Add => (Some(theme::mix(theme::CODE, theme::OK, 0.13)), "+", theme::mix(theme::TEXT, theme::OK, 0.25), theme::OK),
+                DKind::Del => (Some(theme::mix(theme::CODE, theme::ERR, 0.13)), "−", theme::mix(theme::TEXT, theme::ERR, 0.25), theme::ERR),
+                DKind::Hunk => (Some(theme::mix(theme::CODE, theme::SURFACE, 0.55)), "", theme::FAINT, theme::FAINT),
+                DKind::Ctx => (None, "", theme::MUTED, theme::FAINT),
+            };
+            if let Some(bg) = bg {
+                p.rect_filled(rect, 0.0, bg);
+            }
+            let y = rect.center().y;
+            let mut x = rect.left() + 10.0;
+            if d.exact && l.kind != DKind::Hunk {
+                let num = |v: Option<u32>| v.map(|n| n.to_string()).unwrap_or_default();
+                let col_w = digits as f32 * char_w;
+                p.text(egui::pos2(x + col_w, y), Align2::RIGHT_CENTER, num(l.old), font.clone(), theme::FAINT);
+                p.text(egui::pos2(x + col_w * 2.0 + 8.0, y), Align2::RIGHT_CENTER, num(l.new), font.clone(), theme::FAINT);
+            }
+            x += gutter;
+            if l.kind == DKind::Hunk {
+                p.text(egui::pos2(rect.left() + 10.0, y), Align2::LEFT_CENTER, &l.text, font.clone(), fg);
+                continue;
+            }
+            p.text(egui::pos2(x, y), Align2::LEFT_CENTER, sign, font.clone(), sign_col);
+            p.text(egui::pos2(x + char_w * 2.0, y), Align2::LEFT_CENTER, &l.text, font.clone(), fg);
+        }
+        if n > limit {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                let label = if all { format!("{} Show less", icon::UP) } else { format!("{} {} more line{}", icon::DOWN, n - shown, if n - shown == 1 { "" } else { "s" }) };
+                let r = ui.add(Label::new(RichText::new(label).size(size - 1.0).color(theme::FAINT)).sense(Sense::click()).selectable(false));
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    toggled = true;
+                }
+            });
+            ui.add_space(2.0);
+        }
+    });
+    toggled
+}
+
+/// `+12 −3` in green and red.
+fn counts(ui: &mut Ui, d: &Diff, size: f32) {
+    if d.removed > 0 {
+        ui.add(Label::new(RichText::new(format!("−{}", d.removed)).font(FontId::monospace(size)).color(theme::ERR)).selectable(false));
+    }
+    if d.added > 0 {
+        ui.add(Label::new(RichText::new(format!("+{}", d.added)).font(FontId::monospace(size)).color(theme::OK)).selectable(false));
+    }
+}
+
+// ======================================================================= drawing
+
+impl CodeScreen {
+    // ------------------------------------------------------------ sidebar
+    /// The sidebar below the Chat / Code switch: project picker and this project's sessions.
+    pub fn sidebar(&mut self, ui: &mut Ui, env: &Env) {
+        let (_, ui_sz, small) = env.sizes;
+        // project picker
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
+        let hot = resp.hovered();
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(theme::R), if hot { theme::SURFACE } else { theme::BG });
+        p.rect_stroke(rect, CornerRadius::same(theme::R), Stroke::new(1.0, if hot { theme::BORDER_STRONG } else { theme::BORDER }), StrokeKind::Inside);
+        p.text(rect.left_center() + vec2(18.0, 0.0), Align2::CENTER_CENTER, icon::FOLDER, FontId::proportional(15.0), theme::MUTED);
+        let tw = rect.width() - 34.0 - 30.0;
+        match &self.project {
+            Some(dir) => {
+                let name = theme::elided(ui, &base_name(dir), theme::semibold(ui_sz), theme::STRONG, tw);
+                let path = theme::elided(ui, &tilde(Path::new(dir).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().as_str()), FontId::proportional(small), theme::FAINT, tw);
+                let top = rect.center().y - (name.size().y + path.size().y) / 2.0;
+                ui.painter().galley(egui::pos2(rect.left() + 34.0, top), name, theme::STRONG);
+                ui.painter().galley(egui::pos2(rect.left() + 34.0, top + 18.0), path, theme::FAINT);
+            }
+            None => {
+                ui.painter().text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, "Choose a project", FontId::proportional(ui_sz), theme::MUTED);
+            }
+        }
+        ui.painter().text(rect.right_center() - vec2(16.0, 0.0), Align2::CENTER_CENTER, icon::DOWN, FontId::proportional(11.0), theme::FAINT);
+        let resp = resp.on_hover_text("Switch project");
+        egui::Popup::menu(&resp).show(|ui| {
+            ui.set_min_width(rect.width() - 8.0);
+            for dir in self.projects.clone() {
+                let cur = self.project.as_deref() == Some(dir.as_str());
+                let label = format!("{}  {}", if cur { icon::CHECK } else { "    " }, tilde(&dir));
+                if ui.button(label).clicked() {
+                    self.acts.push(A::OpenProject(dir));
+                }
+            }
+            if !self.projects.is_empty() {
+                ui.separator();
+            }
+            if ui.button(format!("{}  Open folder…", ic::FOLDER_PLUS)).clicked() {
+                self.acts.push(A::OpenFolder);
+            }
+            if self.project.is_some() && ui.button(format!("{}  Close project", icon::CLOSE)).clicked() {
+                self.acts.push(A::CloseProject);
+            }
+        });
+        if resp.clicked() && self.projects.is_empty() {
+            self.acts.push(A::OpenFolder);
+        }
+        ui.add_space(12.0);
+        if self.project.is_none() {
+            self.apply(env);
+            return;
+        }
+        // sessions
+        ui.horizontal(|ui| {
+            ui.set_height(24.0);
+            ui.add_space(8.0);
+            ui.add(Label::new(RichText::new("Sessions").size(small).color(theme::FAINT)).selectable(false));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::icon_btn(ui, icon::PLUS, 24.0).on_hover_text("New session (Ctrl+N)").clicked() {
+                    self.acts.push(A::NewSession);
+                }
+            });
+        });
+        ui.add_space(2.0);
+        let list = self.project_sessions();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let fresh = self.session.is_none();
+            if fresh {
+                self.session_row(ui, None, "New session", "", true, false, ui_sz, small);
+            }
+            for s in &list {
+                let cur = self.session.as_deref() == Some(s.session_id.as_str());
+                let title = s.title.clone().unwrap_or_else(|| "Untitled session".into());
+                let running = cur && self.running;
+                self.session_row(ui, Some(&s.session_id), &title, &ago(s.updated_at_ms), cur, running, ui_sz, small);
+            }
+            if list.is_empty() && !fresh {
+                ui.add_space(4.0);
+            }
+        });
+        self.apply(env);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn session_row(&mut self, ui: &mut Ui, id: Option<&str>, title: &str, when: &str, selected: bool, running: bool, ui_sz: f32, small: f32) {
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+        let hovered = ui.rect_contains_pointer(rect);
+        let p = ui.painter();
+        if selected {
+            p.rect_filled(rect, CornerRadius::same(theme::R), theme::SURFACE);
+            let bar = egui::Rect::from_min_size(rect.min + vec2(0.0, 8.0), vec2(2.5, rect.height() - 16.0));
+            p.rect_filled(bar, CornerRadius::same(2), theme::LILAC);
+        } else if hovered {
+            p.rect_filled(rect, CornerRadius::same(theme::R), theme::mix(theme::SIDE, theme::SURFACE, 0.6));
+        }
+        let right = if running || !when.is_empty() { 40.0 } else { 0.0 };
+        let col = if selected { theme::STRONG } else { theme::TEXT };
+        let g = theme::elided(ui, title, FontId::proportional(ui_sz), col, rect.width() - 20.0 - right);
+        ui.painter().galley(egui::pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, col);
+        if running {
+            ui.painter().circle_filled(rect.right_center() - vec2(14.0, 0.0), 3.0, theme::accent());
+        } else if !when.is_empty() {
+            ui.painter().text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, when, FontId::proportional(small), theme::FAINT);
+        }
+        if resp.clicked() {
+            if let Some(id) = id {
+                self.acts.push(A::Resume(id.to_string()));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ top bar
+    pub fn top_bar(&mut self, ui: &mut Ui, env: &Env) {
+        let (_, ui_sz, small) = env.sizes;
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if !env.sidebar_open {
+                if theme::icon_btn(ui, icon::RIGHT, 32.0).on_hover_text("Show sidebar (Ctrl+B)").clicked() {
+                    self.out.push(Out::ShowSidebar);
+                }
+                ui.add_space(4.0);
+            }
+            let right_w = 330.0;
+            let room = (ui.available_width() - right_w).max(60.0);
+            match self.project.clone() {
+                Some(dir) => {
+                    let name = base_name(&dir);
+                    let parent = Path::new(&dir).parent().map(|d| format!("{}/", tilde(&d.to_string_lossy()))).unwrap_or_default();
+                    let ng = ui.painter().layout_no_wrap(name.clone(), theme::semibold(ui_sz), theme::STRONG);
+                    let pg = theme::elided(ui, &parent, FontId::proportional(ui_sz), theme::FAINT, (room - ng.size().x - 8.0).max(20.0));
+                    let (r, resp) = ui.allocate_exact_size(vec2(pg.size().x + ng.size().x, 24.0), Sense::hover());
+                    ui.painter().galley(egui::pos2(r.left(), r.center().y - pg.size().y / 2.0), pg.clone(), theme::FAINT);
+                    ui.painter().galley(egui::pos2(r.left() + pg.size().x, r.center().y - ng.size().y / 2.0), ng, theme::STRONG);
+                    resp.on_hover_text(&dir);
+                }
+                None => {
+                    ui.add(Label::new(RichText::new("Code").font(theme::semibold(ui_sz)).color(theme::STRONG)).selectable(false));
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let more = theme::icon_btn(ui, icon::MORE, 32.0).on_hover_text("Session");
+                let has_session = self.session.is_some();
+                let has_turns = self.items.iter().any(|it| matches!(it, Item::User { .. }));
+                let idle = !self.running && !self.compacting;
+                let sessions = self.project_sessions();
+                egui::Popup::menu(&more).show(|ui| {
+                    ui.set_min_width(220.0);
+                    if ui.add_enabled(self.project.is_some(), egui::Button::new(format!("{}  New session  (Ctrl+N)", icon::PLUS))).clicked() {
+                        self.acts.push(A::NewSession);
+                    }
+                    ui.add_enabled_ui(!sessions.is_empty(), |ui| {
+                        ui.menu_button(format!("{}  Resume session", ic::HISTORY), |ui| {
+                            ui.set_min_width(260.0);
+                            for s in &sessions {
+                                let cur = self.session.as_deref() == Some(s.session_id.as_str());
+                                let title = s.title.clone().unwrap_or_else(|| "Untitled session".into());
+                                let label = format!("{}  {}   {}", if cur { icon::CHECK } else { "    " }, first_line(&title, 40), ago(s.updated_at_ms));
+                                if ui.button(label).clicked() {
+                                    self.acts.push(A::Resume(s.session_id.clone()));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                    ui.separator();
+                    if ui.add_enabled(has_session && idle && has_turns, egui::Button::new(format!("{}  Compact", icon::COMPACT))).on_hover_text("Summarize the session so far to free up context").clicked() {
+                        self.acts.push(A::Compact);
+                    }
+                    if ui.add_enabled(has_session && idle && has_turns, egui::Button::new(format!("{}  Rewind last turn", ic::REWIND))).on_hover_text("Remove your last message and everything after it").clicked() {
+                        self.acts.push(A::Rewind);
+                    }
+                    if self.can_undo_rewind && ui.add_enabled(idle, egui::Button::new(format!("{}  Undo rewind", ic::UNDO))).clicked() {
+                        self.acts.push(A::UndoRewind);
+                    }
+                    ui.separator();
+                    if ui.button(format!("{}  Open folder…", ic::FOLDER_PLUS)).clicked() {
+                        self.acts.push(A::OpenFolder);
+                    }
+                    if self.project.is_some() && ui.button(format!("{}  Close project", icon::CLOSE)).clicked() {
+                        self.acts.push(A::CloseProject);
+                    }
+                });
+                // context meter, as in the chat top bar (once the session has reported its size)
+                if let Some(used) = self.ctx_used.filter(|_| self.session.is_some()) {
+                    let n = self.budget.unwrap_or(env.n_ctx).max(1);
+                    let frac = (used as f32 / n as f32).clamp(0.0, 1.0);
+                    let col = if frac > 0.95 { theme::ERR } else if frac > 0.85 { theme::WARN } else { theme::MUTED };
+                    ui.add_space(8.0);
+                    let tip = format!("Context used by this session: {used} of {n} tokens");
+                    ui.add(Label::new(RichText::new(format!("{} / {}", fmt_k(used), fmt_k(n))).size(small).color(theme::MUTED)).selectable(false)).on_hover_text(&tip);
+                    ui.add_space(4.0);
+                    let (r, resp) = ui.allocate_exact_size(vec2(56.0, 4.0), Sense::hover());
+                    ui.painter().rect_filled(r, 2.0, theme::BORDER_STRONG);
+                    let mut fr = r;
+                    fr.set_width((r.width() * frac).max(if used > 0 { 3.0 } else { 0.0 }));
+                    ui.painter().rect_filled(fr, 2.0, col);
+                    resp.on_hover_text(tip);
+                }
+                // model
+                ui.add_space(14.0);
+                let (name, dot) = self.model_label(env);
+                ui.add(Label::new(RichText::new(name).size(small).color(theme::MUTED)).selectable(false)).on_hover_text("Model the agent uses");
+                let (r, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 3.0, dot);
+            });
+        });
+        self.apply(env);
+    }
+
+    fn model_label(&self, env: &Env) -> (String, Color32) {
+        let name = match &self.model {
+            Some(m) if *m == env.model_id => env.model_name.clone(),
+            Some(m) => m.clone(),
+            None => env.model_name.clone(),
+        };
+        if self.is_mock() {
+            return (format!("{name} · demo engine"), theme::WARN);
+        }
+        let dot = match env.status {
+            Status::Ready => theme::OK,
+            Status::Loading | Status::Stopping => theme::WARN,
+            Status::Crashed => theme::ERR,
+            Status::Stopped => theme::FAINT,
+        };
+        (name, dot)
+    }
+
+    // ------------------------------------------------------------ empty and error states
+    fn centered(ui: &mut Ui, width: f32, top: f32, add: impl FnOnce(&mut Ui)) {
+        let block = width.min(ui.available_width() - 56.0);
+        let pad = ((ui.available_width() - block) / 2.0).max(0.0);
+        ui.add_space((ui.available_height() * top).max(28.0));
+        ui.horizontal_top(|ui| {
+            ui.add_space(pad);
+            ui.vertical(|ui| {
+                ui.set_width(block);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                add(ui);
+            });
+        });
+    }
+
+    fn keys_hint(ui: &mut Ui, small: f32) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(14.0, 6.0);
+            for (keys, lbl) in [(&["Enter"][..], "Send"), (&["Shift+Enter"], "New line"), (&["Esc"], "Stop"), (&["Y", "A", "N"], "Allow · Always · Deny")] {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for k in keys {
+                        theme::keycap(ui, k, small - 0.5);
+                    }
+                    ui.add_space(2.0);
+                    ui.add(Label::new(RichText::new(lbl).size(small).color(theme::FAINT)).selectable(false));
+                });
+            }
+        });
+    }
+
+    fn down_state(&mut self, ui: &mut Ui, env: &Env, reason: DownReason, msg: &str) {
+        let (body, ui_sz, small) = env.sizes;
+        let (title, ic_) = match reason {
+            DownReason::NotInstalled => ("The coding engine isn't installed", ic::PLUG),
+            DownReason::Unreachable => ("Couldn't start the coding engine", icon::WARNING),
+            DownReason::Exited => ("The coding engine stopped", icon::WARNING),
+        };
+        let acts = &mut self.acts;
+        Self::centered(ui, 560.0, 0.2, |ui| {
+            ui.add(Label::new(RichText::new(ic_).size(28.0).color(theme::MUTED)).selectable(false));
+            ui.add(Label::new(RichText::new(title).font(theme::semibold(body + 6.0)).color(theme::STRONG)).selectable(false));
+            ui.add(Label::new(RichText::new(msg).size(ui_sz).color(theme::MUTED)).wrap().selectable(true));
+            if reason == DownReason::NotInstalled {
+                ui.add(
+                    Label::new(RichText::new("Install it as ~/local-llm/jcode/jcode.sh, or put jcode on your PATH, then try again.").size(small).color(theme::FAINT))
+                        .wrap()
+                        .selectable(false),
+                );
+            }
+            ui.add_space(8.0);
+            if theme::tinted_btn(ui, &format!("{}  Try again", icon::RETRY), theme::LILAC, ui_sz, vec2(124.0, 34.0), true).clicked() {
+                acts.push(A::Retry);
+            }
+        });
+    }
+
+    fn no_project_state(&mut self, ui: &mut Ui, env: &Env) {
+        let (body, ui_sz, small) = env.sizes;
+        let projects = self.projects.clone();
+        let acts = &mut self.acts;
+        Self::centered(ui, 600.0, 0.16, |ui| {
+            ui.add(Label::new(RichText::new("Open a project").font(theme::semibold(body + 8.0)).color(theme::STRONG)).selectable(false));
+            ui.add(
+                Label::new(RichText::new("Pick a project folder. The agent reads files, edits them and runs commands there, and asks before it changes anything.").size(ui_sz).color(theme::MUTED))
+                    .wrap()
+                    .selectable(false),
+            );
+            ui.add_space(6.0);
+            if theme::tinted_btn(ui, &format!("{}  Open folder…", ic::FOLDER_PLUS), theme::LILAC, ui_sz, vec2(150.0, 34.0), true).clicked() {
+                acts.push(A::OpenFolder);
+            }
+            if !projects.is_empty() {
+                ui.add_space(16.0);
+                ui.add(Label::new(RichText::new("Recent projects").size(small).color(theme::FAINT)).selectable(false));
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for dir in projects.iter().take(6) {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                    let hot = resp.hovered();
+                    if hot {
+                        ui.painter().rect_filled(rect, CornerRadius::same(theme::R), theme::SURFACE);
+                    }
+                    let p = ui.painter();
+                    p.text(rect.left_center() + vec2(14.0, 0.0), Align2::CENTER_CENTER, icon::FOLDER, FontId::proportional(14.0), theme::MUTED);
+                    let name = p.layout_no_wrap(base_name(dir), theme::semibold(ui_sz), if hot { theme::STRONG } else { theme::TEXT });
+                    let nw = name.size().x;
+                    p.galley(egui::pos2(rect.left() + 32.0, rect.center().y - name.size().y / 2.0), name, theme::TEXT);
+                    let path = theme::elided(ui, &tilde(dir), FontId::proportional(small), theme::FAINT, (rect.width() - nw - 56.0).max(20.0));
+                    ui.painter().galley(egui::pos2(rect.left() + 44.0 + nw, rect.center().y - path.size().y / 2.0), path, theme::FAINT);
+                    if resp.clicked() {
+                        acts.push(A::OpenProject(dir.clone()));
+                    }
+                }
+                ui.spacing_mut().item_spacing.y = 8.0;
+            }
+            ui.add_space(20.0);
+            Self::keys_hint(ui, small);
+        });
+    }
+
+    fn project_state(&mut self, ui: &mut Ui, env: &Env) {
+        let (body, ui_sz, small) = env.sizes;
+        let dir = self.project.clone().unwrap_or_default();
+        let model_ok = self.model_ok(env);
+        let starting = !model_ok && matches!(env.status, Status::Loading);
+        let mock = self.is_mock();
+        let acts = &mut self.acts;
+        Self::centered(ui, 600.0, 0.16, |ui| {
+            ui.add(Label::new(RichText::new(base_name(&dir)).font(theme::semibold(body + 8.0)).color(theme::STRONG)).selectable(false));
+            ui.add(Label::new(RichText::new(tilde(&dir)).font(FontId::monospace(small)).color(theme::FAINT)).selectable(true));
+            ui.add_space(4.0);
+            if !model_ok {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    let (r, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 3.5, if starting { theme::WARN } else { theme::FAINT });
+                    let t = if starting { "The model is loading…" } else { "The model is stopped. The agent needs it running." };
+                    ui.add(Label::new(RichText::new(t).size(ui_sz).color(theme::MUTED)).selectable(false));
+                });
+                if !starting {
+                    ui.add_space(4.0);
+                    if theme::tinted_btn(ui, &format!("{}  Start model", icon::PLAY), theme::LILAC, ui_sz, vec2(146.0, 34.0), true).clicked() {
+                        acts.push(A::StartModel);
+                    }
+                }
+            } else {
+                let t = if mock {
+                    "Demo engine: a scripted run that edits only its own demo project."
+                } else {
+                    "Describe a task. You'll see each step and approve every edit and command."
+                };
+                ui.add(Label::new(RichText::new(t).size(ui_sz).color(theme::MUTED)).wrap().selectable(false));
+            }
+            ui.add_space(20.0);
+            let starters = [
+                (icon::SEARCH, "Explain this project", "How it's laid out and where the logic lives", "Explain how this project is organized and where the main logic lives."),
+                (ic::BUG, "Fix failing tests", "Run the tests, find the cause, fix it", "Run the tests, find out why any fail, and fix them."),
+                (icon::EDIT, "Make a change", "Add a feature or change behaviour", "Add "),
+                (ic::PATCH, "Review my changes", "Look over uncommitted work for bugs", "Review the uncommitted changes in this repository for bugs and risky edits."),
+            ];
+            let gap = 10.0;
+            let card_w = ((ui.available_width() - gap) / 2.0).floor();
+            for row in starters.chunks(2) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (ic_, title, desc, prompt) in row {
+                        let (rect, resp) = ui.allocate_exact_size(vec2(card_w, 66.0), Sense::click());
+                        let hot = resp.hovered();
+                        let fill = if hot { theme::SURFACE } else { theme::mix(theme::BG, theme::SURFACE, 0.55) };
+                        let stroke = if hot { theme::mix(theme::BORDER_STRONG, theme::LILAC, 0.55) } else { theme::BORDER };
+                        let p = ui.painter();
+                        p.rect_filled(rect, CornerRadius::same(theme::R), fill);
+                        p.rect_stroke(rect, CornerRadius::same(theme::R), Stroke::new(1.0, stroke), StrokeKind::Inside);
+                        let tc = if hot { theme::STRONG } else { theme::TEXT };
+                        let tg = theme::elided(ui, &format!("{ic_}  {title}"), theme::semibold(ui_sz), tc, rect.width() - 28.0);
+                        let dg = theme::elided(ui, desc, FontId::proportional(small), theme::MUTED, rect.width() - 28.0);
+                        ui.painter().galley(rect.min + vec2(14.0, 15.0), tg, tc);
+                        ui.painter().galley(rect.min + vec2(14.0, 38.0), dg, theme::MUTED);
+                        if resp.clicked() {
+                            acts.push(A::Prompt((*prompt).to_string()));
+                        }
+                    }
+                });
+                ui.add_space(2.0);
+            }
+            ui.add_space(16.0);
+            Self::keys_hint(ui, small);
+        });
+    }
+
+    // ------------------------------------------------------------ conversation
+    pub fn conversation(&mut self, ui: &mut Ui, env: &Env, md: &mut Md) {
+        if let Some((reason, msg)) = self.down.clone() {
+            self.down_state(ui, env, reason, &msg);
+        } else if self.engine.is_some() && self.server.is_none() {
+            Self::centered(ui, 600.0, 0.3, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED));
+                    ui.label(RichText::new("Starting the coding engine…").size(env.sizes.1).color(theme::MUTED));
+                });
+            });
+        } else if self.project.is_none() {
+            self.no_project_state(ui, env);
+        } else if self.items.is_empty() && !self.running {
+            self.project_state(ui, env);
+        } else {
+            self.transcript(ui, env, md);
+        }
+        self.apply(env);
+    }
+
+    fn transcript(&mut self, ui: &mut Ui, env: &Env, md: &mut Md) {
+        let sizes = env.sizes;
+        let (body, ui_sz, small) = sizes;
+        let jump = std::mem::take(&mut self.scroll_bottom);
+        let scroll_item = self.scroll_to_item.take();
+        let project = self.project.clone();
+        let running = self.running;
+        let mock_name = self.session.clone().unwrap_or_default();
+        let any_live = self.items.iter().any(|it| match it {
+            Item::Step(s) => matches!(s.state, StepState::Running | StepState::Waiting | StepState::Preparing),
+            Item::Thinking { live, .. } => *live,
+            _ => false,
+        });
+        let status = if running && !any_live {
+            let secs = self.turn_t0.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+            let what = match self.phase.as_str() {
+                "connecting" | "sending request" | "waiting for response" => "Waiting for the model",
+                p if p.starts_with("retrying") => "Retrying the model",
+                _ => "Working",
+            };
+            Some(format!("{what}… {secs}s"))
+        } else if self.compacting {
+            Some("Compacting the session…".to_string())
+        } else {
+            None
+        };
+        let items = &self.items;
+        let acts = &mut self.acts;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).id_salt(("code-transcript", mock_name)).show(ui, |ui| {
+            let (w, pad) = column(ui);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(24.0);
+            let mut prev_step = false;
+            for (i, it) in items.iter().enumerate() {
+                let is_step = matches!(it, Item::Step(_));
+                // steps sit close together; everything else gets air
+                ui.add_space(if i == 0 { 0.0 } else if is_step && prev_step { 2.0 } else { 14.0 });
+                prev_step = is_step;
+                if scroll_item == Some(i) {
+                    ui.scroll_to_rect(egui::Rect::from_min_size(ui.cursor().min - vec2(0.0, 12.0), vec2(1.0, 1.0)), Some(Align::TOP));
+                }
+                ui.horizontal_top(|ui| {
+                    ui.add_space(pad);
+                    ui.vertical(|ui| {
+                        ui.set_width(w);
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        match it {
+                            Item::User { text, steer, queued } => user_bubble(ui, text, *steer, *queued, w, sizes),
+                            Item::Thinking { text, secs, live, t0, open } => thinking(ui, i, text, *secs, *live, *t0, *open, sizes, acts),
+                            Item::Text { text, .. } => md.show(ui, text, theme::TEXT),
+                            Item::Step(s) => step(ui, i, s, project.as_deref(), sizes, acts),
+                            Item::Note { icon: ic_, text, color } => {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.add(Label::new(RichText::new(*ic_).size(small + 1.0).color(*color)).selectable(false));
+                                    ui.add(Label::new(RichText::new(text).size(small).color(*color)).wrap().selectable(true));
+                                });
+                            }
+                            Item::End { secs, ok, steps } => {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let (ic_, col, word) = if *ok { (ic::OK, theme::FAINT, "Done") } else { (icon::STOP, theme::FAINT, "Stopped") };
+                                    ui.add(Label::new(RichText::new(ic_).size(small).color(col)).selectable(false));
+                                    let s = format!("{word} in {} · {steps} step{}", secs_label(*secs), if *steps == 1 { "" } else { "s" });
+                                    ui.add(Label::new(RichText::new(s).size(small).color(theme::FAINT)).selectable(false));
+                                });
+                            }
+                        }
+                    });
+                });
+            }
+            if let Some(st) = &status {
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.add(egui::Spinner::new().size(13.0).color(theme::MUTED));
+                    ui.label(RichText::new(st).size(body - 1.5).color(theme::MUTED));
+                });
+            }
+            ui.add_space(24.0);
+            if jump {
+                ui.scroll_to_cursor(Some(Align::BOTTOM));
+            }
+        });
+        let _ = ui_sz;
+    }
+
+    // ------------------------------------------------------------ composer
+    pub fn composer(&mut self, ui: &mut Ui, env: &Env) {
+        let (body, _, small) = env.sizes;
+        let (w, pad) = column(ui);
+        let can = self.can_send(env);
+        let running = self.running;
+        let ready = self.project.is_some() && self.server.is_some();
+        ui.horizontal(|ui| {
+            ui.add_space(pad);
+            ui.vertical(|ui| {
+                ui.set_width(w);
+                let id = Id::unique("code-composer");
+                let has_focus = ui.ctx().memory(|m| m.has_focus(id));
+                Frame::new()
+                    .fill(theme::SURFACE)
+                    .stroke(Stroke::new(
+                        if has_focus { 1.5 } else { 1.0 },
+                        if has_focus { theme::mix(theme::BORDER_FOCUS, theme::accent(), 0.55) } else { theme::BORDER_STRONG },
+                    ))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(Margin { left: 16, right: 12, top: 14, bottom: 10 })
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        let hint = if self.down.is_some() {
+                            "The coding engine isn't available"
+                        } else if !ready {
+                            if self.project.is_none() { "Open a project folder to start" } else { "Waiting for the coding engine…" }
+                        } else if !self.model_ok(env) {
+                            "Start the model to give the agent a task"
+                        } else if running {
+                            "Steer the agent: it reads this at its next step"
+                        } else {
+                            "Describe a task for the agent"
+                        };
+                        egui::ScrollArea::vertical().max_height(200.0).id_salt("code-composer-scroll").show(ui, |ui| {
+                            let te = egui::TextEdit::multiline(&mut self.input)
+                                .id(id)
+                                .frame(Frame::new())
+                                .margin(Margin::symmetric(2, 2))
+                                .hint_text(RichText::new(hint).color(theme::FAINT))
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY)
+                                .font(FontId::proportional(body))
+                                .return_key(Some(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)));
+                            let r = ui.add_enabled(ready, te);
+                            if self.blur_input {
+                                r.surrender_focus();
+                                self.blur_input = false;
+                            } else if self.focus_input && ready {
+                                r.request_focus();
+                                self.focus_input = false;
+                            }
+                            if r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift) {
+                                if self.input.ends_with('\n') {
+                                    self.input.pop();
+                                }
+                                self.acts.push(A::Send);
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let note = if running {
+                                format!("{}  Enter steers · Esc stops", ic::STEER)
+                            } else {
+                                "Enter to send · Shift+Enter for a new line".to_string()
+                            };
+                            ui.add(Label::new(RichText::new(note).size(small).color(theme::FAINT)).selectable(false));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let has_text = !self.input.trim().is_empty();
+                                if running {
+                                    if send_btn(ui, true, true).on_hover_text("Stop (Esc)").clicked() {
+                                        self.acts.push(A::Stop);
+                                    }
+                                    if has_text && send_btn(ui, false, can).on_hover_text("Steer (Enter)").clicked() {
+                                        self.acts.push(A::Send);
+                                    }
+                                } else if send_btn(ui, false, can && has_text).on_hover_text("Send (Enter)").clicked() {
+                                    self.acts.push(A::Send);
+                                }
+                            });
+                        });
+                    });
+            });
+        });
+        self.apply(env);
+    }
+}
+
+/// The square send / stop button of the composer (same as the chat's).
+fn send_btn(ui: &mut Ui, stop: bool, enabled: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), if enabled { Sense::click() } else { Sense::hover() });
+    let hot = enabled && resp.hovered();
+    let (fill, line, fg) = if !enabled {
+        (theme::RAISED, theme::BORDER_STRONG, theme::FAINT)
+    } else if stop {
+        (theme::mix(theme::SURFACE, theme::ERR, if hot { 0.30 } else { 0.18 }), theme::mix(theme::BORDER_STRONG, theme::ERR, 0.70), theme::ERR)
+    } else {
+        (
+            theme::mix(theme::SURFACE, theme::LILAC, if hot { 0.34 } else { 0.22 }),
+            theme::mix(theme::BORDER_STRONG, theme::LILAC, if hot { 0.85 } else { 0.62 }),
+            theme::STRONG,
+        )
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(theme::R), fill);
+    p.rect_stroke(rect, CornerRadius::same(theme::R), Stroke::new(1.0, line), StrokeKind::Inside);
+    p.text(rect.center(), Align2::CENTER_CENTER, if stop { icon::STOP } else { icon::UP }, FontId::proportional(15.0), fg);
+    resp
+}
+
+fn user_bubble(ui: &mut Ui, text: &str, steer: bool, queued: bool, w: f32, sizes: (f32, f32, f32)) {
+    let (body, _, small) = sizes;
+    if steer {
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            let (t, c) = if queued { ("Queued: the agent reads this at its next step", theme::WARN) } else { ("Sent while the agent was working", theme::FAINT) };
+            ui.add(Label::new(RichText::new(format!("{}  {t}", ic::STEER)).size(small).color(c)).selectable(false));
+        });
+    }
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        let max = w * 0.8 - 28.0;
+        let g = ui.painter().layout(text.to_string(), FontId::proportional(body), theme::TEXT, max);
+        let tw = (g.size().x + 1.0).ceil().min(max);
+        Frame::new()
+            .fill(theme::mix(theme::SURFACE, theme::LILAC, 0.14))
+            .stroke(Stroke::new(1.0, theme::mix(theme::BORDER_STRONG, theme::LILAC, 0.32)))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::symmetric(16, 12))
+            .show(ui, |ui| {
+                ui.set_width(tw);
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ui.add(Label::new(RichText::new(text).size(body).color(theme::STRONG)).wrap().selectable(true));
+                });
+            });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn thinking(ui: &mut Ui, i: usize, text: &str, secs: Option<f64>, live: bool, t0: Instant, open: bool, sizes: (f32, f32, f32), acts: &mut Vec<A>) {
+    let (body, _, small) = sizes;
+    let head = if live {
+        format!("Thinking… {}s", t0.elapsed().as_secs())
+    } else {
+        let s = secs.unwrap_or(0.0).max(1.0);
+        format!("Thought for {s:.0} second{}", if s < 1.5 { "" } else { "s" })
+    };
+    let font = FontId::proportional(body - 1.5);
+    let g = ui.painter().layout_no_wrap(head, font.clone(), theme::MUTED);
+    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 22.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let col = if resp.hovered() { theme::TEXT } else { theme::MUTED };
+    ui.painter().text(r.left_center() + vec2(5.0, 0.0), Align2::CENTER_CENTER, if open { icon::DOWN } else { icon::RIGHT }, FontId::proportional(small), theme::FAINT);
+    ui.painter().galley(egui::pos2(r.left() + 18.0, r.center().y - g.size().y / 2.0), g, col);
+    if resp.clicked() {
+        acts.push(A::ToggleThought(i));
+    }
+    if open && !text.trim().is_empty() {
+        let resp = Frame::new().inner_margin(Margin { left: 18, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
+            let mut job = egui::text::LayoutJob::single_section(
+                text.trim().to_string(),
+                egui::text::TextFormat { font_id: font, color: theme::MUTED, line_height: Some((body - 1.5) * 1.5), ..Default::default() },
+            );
+            job.wrap.max_width = ui.available_width();
+            ui.add(Label::new(job).selectable(true));
+        });
+        let r = resp.response.rect;
+        ui.painter().rect_filled(egui::Rect::from_min_size(r.min + vec2(4.0, 0.0), vec2(2.0, r.height())), 1.0, theme::BORDER_STRONG);
+    }
+}
+
+/// Whether opening a step's row would show anything.
+fn has_details(s: &Step) -> bool {
+    let error_shown = s.error.is_some() && s.state != StepState::Stopped;
+    match s.kind() {
+        Kind::Edit | Kind::Write | Kind::Patch => s.diff.as_ref().is_some_and(|d| !d.lines.is_empty()) || error_shown,
+        Kind::Run => !s.input.is_null(),
+        Kind::Read | Kind::Search | Kind::Web | Kind::Todo => !s.output.trim().is_empty() || error_shown,
+        Kind::Other => !s.input.is_null() || !s.output.trim().is_empty() || error_shown,
+    }
+}
+
+/// One tool call: a one-line row, and below it the details when open (always for an approval).
+fn step(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: (f32, f32, f32), acts: &mut Vec<A>) {
+    let (body, ui_sz, small) = sizes;
+    let mono = small;
+    let (ic_, verb, target) = step_label(s, project);
+    let waiting = s.state == StepState::Waiting;
+    let expandable = !waiting && has_details(s);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), if expandable { Sense::click() } else { Sense::hover() });
+    let hot = expandable && resp.hovered();
+    if hot {
+        ui.painter().rect_filled(rect.expand2(vec2(6.0, 0.0)), CornerRadius::same(theme::R), theme::mix(theme::BG, theme::SURFACE, 0.75));
+    }
+    // icon or spinner
+    let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + 9.0, rect.center().y), vec2(16.0, 16.0));
+    match s.state {
+        StepState::Preparing | StepState::Running => {
+            ui.put(icon_rect, egui::Spinner::new().size(13.0).color(theme::MUTED));
+        }
+        _ => {
+            let col = match s.state {
+                StepState::Failed => theme::ERR,
+                StepState::Waiting => theme::WARN,
+                StepState::Denied | StepState::Stopped => theme::FAINT,
+                _ => theme::MUTED,
+            };
+            let shown = match s.state {
+                StepState::Waiting => ic::ASK,
+                StepState::Denied => ic::DENIED,
+                _ => ic_,
+            };
+            ui.painter().text(icon_rect.center(), Align2::CENTER_CENTER, shown, FontId::proportional(15.0), col);
+        }
+    }
+    // trailing details, laid out from the right
+    let mut x_right = rect.right() - 4.0;
+    let p = ui.painter().clone();
+    let put = |x_right: &mut f32, text: String, font: FontId, color: Color32| {
+        let g = p.layout_no_wrap(text, font, color);
+        *x_right -= g.size().x;
+        p.galley(egui::pos2(*x_right, rect.center().y - g.size().y / 2.0), g, color);
+        *x_right -= 10.0;
+    };
+    let mut put_right = |text: String, font: FontId, color: Color32| put(&mut x_right, text, font, color);
+    if expandable {
+        put_right((if s.open { icon::DOWN } else { icon::RIGHT }).to_string(), FontId::proportional(11.0), if hot { theme::TEXT } else { theme::FAINT });
+    }
+    match s.state {
+        StepState::Waiting => put_right("Needs approval".into(), FontId::proportional(small), theme::WARN),
+        StepState::Denied => put_right(if s.decision == Some(PermissionDecision::Deny) { "Denied".into() } else { "Not run".into() }, FontId::proportional(small), theme::FAINT),
+        StepState::Stopped => put_right("Stopped".into(), FontId::proportional(small), theme::FAINT),
+        StepState::Failed => {
+            let e = s.error.as_deref().unwrap_or("failed");
+            let short = e.strip_prefix("exit status: ").map(|c| format!("exit {c}")).unwrap_or_else(|| first_line(e, 40));
+            put_right(short, FontId::proportional(small), theme::ERR);
+        }
+        StepState::Running => {
+            if let Some(t) = s.t0 {
+                put_right(secs_label(t.elapsed().as_secs_f64()), FontId::proportional(small), theme::FAINT);
+            }
+        }
+        _ => {
+            if let Some(secs) = s.secs.filter(|v| *v >= 1.0) {
+                put_right(secs_label(secs), FontId::proportional(small), theme::FAINT);
+            }
+            match s.kind() {
+                Kind::Read => {
+                    let n = s.output.lines().count();
+                    if n > 0 {
+                        put_right(format!("{n} line{}", if n == 1 { "" } else { "s" }), FontId::proportional(small), theme::FAINT);
+                    }
+                }
+                Kind::Search => {
+                    let n = s.output.lines().filter(|l| !l.trim().is_empty()).count();
+                    put_right(if n == 0 { "no matches".into() } else { format!("{n} match{}", if n == 1 { "" } else { "es" }) }, FontId::proportional(small), theme::FAINT);
+                }
+                _ => {}
+            }
+        }
+    }
+    // (a denied edit changed nothing: no counts)
+    if let Some(d) = s.diff.as_ref().filter(|_| !matches!(s.state, StepState::Denied | StepState::Stopped)) {
+        if d.added > 0 {
+            put_right(format!("+{}", d.added), FontId::monospace(mono), theme::OK);
+        }
+        if d.removed > 0 {
+            if d.added > 0 {
+                // the two counts sit closer together than the other details
+                put_right(String::new(), FontId::monospace(mono), theme::ERR);
+            }
+            put_right(format!("−{}", d.removed), FontId::monospace(mono), theme::ERR);
+        }
+    }
+    // verb and target
+    let left = rect.left() + 26.0;
+    let quiet = matches!(s.state, StepState::Denied | StepState::Stopped);
+    let vg = ui.painter().layout_no_wrap(verb, FontId::proportional(ui_sz), if quiet { theme::FAINT } else { theme::MUTED });
+    let vw = vg.size().x;
+    ui.painter().galley(egui::pos2(left, rect.center().y - vg.size().y / 2.0), vg, theme::MUTED);
+    if !target.is_empty() {
+        let room = (x_right - (left + vw + 8.0)).max(20.0);
+        let col = if quiet { theme::FAINT } else { theme::TEXT };
+        let tg = theme::elided(ui, &target, FontId::monospace(mono), col, room);
+        ui.painter().galley(egui::pos2(left + vw + 8.0, rect.center().y - tg.size().y / 2.0), tg, col);
+    }
+    if expandable && resp.clicked() {
+        acts.push(A::Toggle(i));
+    }
+    if waiting {
+        ui.add_space(4.0);
+        approval_card(ui, s, project, sizes, acts);
+        return;
+    }
+    if !s.open || !expandable {
+        return;
+    }
+    // details
+    ui.add_space(2.0);
+    let id = Id::unique(("code-step", &s.call_id, i));
+    Frame::new().inner_margin(Margin { left: 26, right: 0, top: 0, bottom: 6 }).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        match s.kind() {
+            Kind::Edit | Kind::Write | Kind::Patch => {
+                if let Some(d) = &s.diff {
+                    if !d.lines.is_empty() && diff_block(ui, d, 16, s.all, mono) {
+                        acts.push(A::ShowAll(i));
+                    }
+                }
+            }
+            Kind::Run => {
+                let cmd = s.input["command"].as_str().unwrap_or("");
+                let text = if s.output.is_empty() && s.state == StepState::Running { String::new() } else { s.output.clone() };
+                let shown = format!("$ {cmd}\n{text}");
+                if mono_block(ui, id, shown.trim_end(), 12, s.all, true, mono, s.dropped) {
+                    acts.push(A::ShowAll(i));
+                }
+            }
+            Kind::Read | Kind::Search | Kind::Web | Kind::Todo => {
+                if !s.output.trim().is_empty() && mono_block(ui, id, s.output.trim_end(), 10, s.all, false, mono, s.dropped) {
+                    acts.push(A::ShowAll(i));
+                }
+            }
+            Kind::Other => {
+                let input = serde_json::to_string_pretty(&s.input).unwrap_or_default();
+                let text = if s.output.trim().is_empty() { input } else { format!("{input}\n\n{}", s.output.trim_end()) };
+                if mono_block(ui, id, &text, 12, s.all, false, mono, s.dropped) {
+                    acts.push(A::ShowAll(i));
+                }
+            }
+        }
+        if let Some(e) = s.error.as_ref().filter(|_| s.state != StepState::Stopped) {
+            if s.kind() != Kind::Run || !e.starts_with("exit status") {
+                ui.add(Label::new(RichText::new(format!("{}  {e}", icon::WARNING)).size(body - 1.5).color(theme::ERR)).wrap().selectable(true));
+            }
+        }
+    });
+}
+
+/// The inline yes/no card for a permission request.
+fn approval_card(ui: &mut Ui, s: &Step, project: Option<&str>, sizes: (f32, f32, f32), acts: &mut Vec<A>) {
+    let (_, ui_sz, small) = sizes;
+    let kind = s.kind();
+    let title = match kind {
+        Kind::Edit | Kind::Patch => "Allow this edit?".to_string(),
+        Kind::Write if s.diff.as_ref().is_some_and(|d| d.created) => "Allow creating this file?".to_string(),
+        Kind::Write => "Allow overwriting this file?".to_string(),
+        Kind::Run => "Allow this command?".to_string(),
+        _ => format!("Allow {}?", s.name),
+    };
+    let always_tip = match kind {
+        Kind::Edit | Kind::Write | Kind::Patch => "Don't ask again for edits in this session",
+        Kind::Run => "Don't ask again for commands in this session",
+        _ => "Don't ask again for this tool in this session",
+    };
+    Frame::new()
+        .fill(theme::SURFACE)
+        .stroke(Stroke::new(1.0, theme::mix(theme::BORDER_STRONG, theme::WARN, 0.45)))
+        .corner_radius(CornerRadius::same(theme::R_BOX))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 10.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add(Label::new(RichText::new(ic::ASK).size(ui_sz + 2.0).color(theme::WARN)).selectable(false));
+                ui.add(Label::new(RichText::new(title).font(theme::semibold(ui_sz + 0.5)).color(theme::STRONG)).selectable(false));
+            });
+            let path = s.input["file_path"].as_str().map(|p| shown_path(p, project)).unwrap_or_default();
+            let cmd = s.input["command"].as_str().unwrap_or("");
+            let repeats = (!path.is_empty() && s.description.contains(&path)) || (!cmd.is_empty() && s.description.contains(cmd));
+            if !s.description.trim().is_empty() && !repeats {
+                ui.add(Label::new(RichText::new(s.description.trim()).size(ui_sz).color(theme::TEXT)).wrap().selectable(true));
+            }
+            match (&s.diff, kind) {
+                (Some(d), _) if !d.lines.is_empty() => {
+                    if !path.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.add(Label::new(RichText::new(&path).font(FontId::monospace(small)).color(theme::TEXT)).selectable(true));
+                            counts(ui, d, small);
+                        });
+                    }
+                    ui.spacing_mut().item_spacing.y = 10.0;
+                    diff_block(ui, d, 400, true, small);
+                }
+                (_, Kind::Run) => {
+                    let cwd = project.map(tilde).unwrap_or_default();
+                    mono_block(ui, Id::unique(("approve-cmd", &s.call_id)), &format!("$ {cmd}"), 40, true, false, small + 0.5, 0);
+                    if !cwd.is_empty() {
+                        ui.add(Label::new(RichText::new(format!("in {cwd}")).size(small).color(theme::FAINT)).selectable(false));
+                    }
+                }
+                _ if !s.input.is_null() => {
+                    let text = serde_json::to_string_pretty(&s.input).unwrap_or_default();
+                    mono_block(ui, Id::unique(("approve-input", &s.call_id)), &text, 24, false, false, small, 0);
+                }
+                _ => {}
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if choice_btn(ui, "Allow", "Y", true, ui_sz).clicked() {
+                    acts.push(A::Answer(PermissionDecision::Allow));
+                }
+                if choice_btn(ui, "Always allow", "A", false, ui_sz).on_hover_text(always_tip).clicked() {
+                    acts.push(A::Answer(PermissionDecision::AllowAlways));
+                }
+                if choice_btn(ui, "Deny", "N", false, ui_sz).clicked() {
+                    acts.push(A::Answer(PermissionDecision::Deny));
+                }
+            });
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn edit_diff_uses_the_file_when_the_edit_applies() {
+        let dir = std::env::temp_dir().join(format!("llm-panel-code-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.rs"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\n").unwrap();
+        let input = json!({"file_path": "a.rs", "edits": [{"old_string": "four\n", "new_string": "FOUR\nfour and a half\n"}]});
+        let d = diff_for("edit", &input, Some(dir.to_str().unwrap())).unwrap();
+        assert!(d.exact);
+        assert_eq!((d.added, d.removed), (2, 1));
+        assert_eq!(d.lines[0].text, "@@ -1,7 +1,8 @@");
+        let del = d.lines.iter().find(|l| l.kind == DKind::Del).unwrap();
+        assert_eq!((del.old, del.text.as_str()), (Some(4), "four"));
+        // an edit that no longer applies falls back to its own text
+        let stale = json!({"file_path": "a.rs", "old_string": "nine", "new_string": "ten"});
+        let d = diff_for("edit", &stale, Some(dir.to_str().unwrap())).unwrap();
+        assert!(!d.exact);
+        assert_eq!((d.added, d.removed), (1, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_of_a_new_file_is_all_additions() {
+        let d = diff_for("write", &json!({"file_path": "/nonexistent/x/new.txt", "content": "a\nb\n"}), None).unwrap();
+        assert!(d.created);
+        assert_eq!((d.added, d.removed), (2, 0));
+    }
+
+    #[test]
+    fn output_is_cleaned() {
+        assert_eq!(clean_output("\u{1b}[1;32mok\u{1b}[0m\tdone\r\n"), "ok    done\n");
+        assert_eq!(clean_output("10%\r50%\r100%\n"), "100%\n");
+    }
+
+    #[test]
+    fn long_output_keeps_head_and_tail() {
+        let mut s = Step::new("c".into(), "bash".into());
+        let line = "x".repeat(99) + "\n";
+        for _ in 0..8000 {
+            s.push_output(&line);
+        }
+        assert!(s.output.len() <= OUTPUT_CAP);
+        assert!(s.dropped > 0);
+        assert!(s.output.starts_with('x') && s.output.ends_with('\n'));
+    }
+
+    #[test]
+    fn paths_are_shown_short() {
+        assert_eq!(shown_path("/p/src/a.rs", Some("/p")), "src/a.rs");
+        assert_eq!(shown_path("src/a.rs", Some("/p")), "src/a.rs");
+        assert!(same_dir("/p/", "/p"));
+    }
+
+    fn screen() -> CodeScreen {
+        CodeScreen::new(egui::Context::default(), vec![])
+    }
+
+    #[test]
+    fn events_build_the_transcript() {
+        let mut c = screen();
+        c.session = Some("s".into());
+        c.running = true;
+        let sid = || "s".to_string();
+        c.on_event(Ev::ReasoningDelta { session_id: sid(), text: "hmm".into() });
+        c.on_event(Ev::TextDelta { session_id: sid(), text: "Hel".into(), message_id: Some("m".into()) });
+        c.on_event(Ev::TextDelta { session_id: sid(), text: "lo".into(), message_id: Some("m".into()) });
+        c.on_event(Ev::ToolStart { session_id: sid(), call_id: "c1".into(), name: "bash".into() });
+        c.on_event(Ev::ToolInputDelta { session_id: sid(), call_id: "c1".into(), delta: "{\"command\":".into() });
+        c.on_event(Ev::ToolInputDelta { session_id: sid(), call_id: String::new(), delta: "\"ls\"}".into() });
+        c.on_event(Ev::PermissionRequest { session_id: sid(), request_id: "r".into(), tool_name: "bash".into(), description: "Run ls".into(), call_id: None });
+        assert_eq!(c.waiting(), Some(2));
+        // events for another session are ignored
+        c.on_event(Ev::TextDelta { session_id: "other".into(), text: "x".into(), message_id: None });
+        assert_eq!(c.items.len(), 3);
+        c.answer(PermissionDecision::Allow);
+        assert_eq!(c.waiting(), None);
+        c.on_event(Ev::ToolExec { session_id: sid(), call_id: "c1".into(), name: "bash".into() });
+        c.on_event(Ev::ToolOutputDelta { session_id: sid(), call_id: "c1".into(), delta: "a\n".into() });
+        c.on_event(Ev::ToolDone { session_id: sid(), call_id: "c1".into(), name: "bash".into(), output: "b\n".into(), error: None });
+        let Item::Step(s) = &c.items[2] else { panic!() };
+        assert_eq!((s.state, s.output.as_str(), s.input["command"].as_str()), (StepState::Done, "a\nb\n", Some("ls")));
+        let Item::Text { text, .. } = &c.items[1] else { panic!() };
+        assert_eq!(text, "Hello");
+        c.on_event(Ev::TurnDone { session_id: sid(), success: Some(true), stop_reason: None });
+        assert!(!c.running);
+        assert!(matches!(c.items.last(), Some(Item::End { ok: true, steps: 1, .. })));
+    }
+}

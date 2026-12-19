@@ -22,6 +22,8 @@ fastrand = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 unicode-width = "0.2"
+# line diffs for the coding screen (no dependencies with only "text")
+similar = { version = "2", default-features = false, features = ["text"] }
 
 [profile.release]
 opt-level = 3
