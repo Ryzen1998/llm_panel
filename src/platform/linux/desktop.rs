@@ -151,3 +151,6 @@ pub fn install_autostart(exe: &Path, locked_exit: i32) -> Result<Vec<String>, St
         "keep it running while logged out:  loginctl enable-linger".into(),
     ])
 }
+
+/// Lets the running instance bring its window to the front. (Nothing to allow on Linux.)
+pub fn allow_raise() {}

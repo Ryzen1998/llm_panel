@@ -11,6 +11,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+/// What clears the line typed at the prompt before the Run command is typed: Ctrl+U.
+pub const CLEAR_LINE: &[u8] = &[0x15];
+
+/// Lets go of what the PTY thread leaves when it ends (the PTY itself, which reaps the shell).
+pub fn release<T: Send + 'static>(t: T) {
+    drop(t)
+}
+
 /// The shell process, and its PTY (for the busy check).
 pub struct Child {
     pub pid: i32,

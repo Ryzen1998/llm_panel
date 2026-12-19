@@ -1,0 +1,89 @@
+//! The machine on Windows: RAM from `GlobalMemoryStatusEx`, programs and DLLs on `PATH`, and the
+//! console a command-line subcommand prints to.
+
+use std::path::{Path, PathBuf};
+use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+use windows_sys::Win32::System::Console::{
+    ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    SetStdHandle,
+};
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+/// Installed RAM in GiB (16 if it can't be read).
+pub fn total_ram_gb() -> u64 {
+    // SAFETY: a zeroed structure with its length set, as the call wants
+    unsafe {
+        let mut m: MEMORYSTATUSEX = std::mem::zeroed();
+        m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        if GlobalMemoryStatusEx(&mut m) == 0 {
+            return 16;
+        }
+        m.ullTotalPhys / (1024 * 1024 * 1024)
+    }
+}
+
+/// The extensions Windows runs a bare program name with (`PATHEXT`), lower-cased.
+fn exe_extensions() -> Vec<String> {
+    let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    pathext.split(';').filter(|e| e.starts_with('.')).map(|e| e.to_ascii_lowercase()).collect()
+}
+
+/// The first `name` in the folders of `PATH` (with the extensions of `PATHEXT` unless the name has
+/// one), as `where` finds it.
+pub fn which(name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    let exts = if Path::new(name).extension().is_some() { vec![String::new()] } else { exe_extensions() };
+    std::env::split_paths(&paths).flat_map(|d| exts.iter().map(move |e| d.join(format!("{name}{e}")))).find(|p| p.is_file())
+}
+
+/// CUDA 13's cuBLAS is installed system-wide: its DLL is on `PATH` (the CUDA installer puts its
+/// `bin` there) or in `%CUDA_PATH%\bin`.
+pub fn has_system_cublas13() -> bool {
+    let dll = "cublasLt64_13.dll";
+    which(dll).is_some() || std::env::var_os("CUDA_PATH").is_some_and(|c| Path::new(&c).join("bin").join(dll).is_file())
+}
+
+/// The Python of the virtual environment in `venv` (a `.venv` folder).
+pub fn venv_python(venv: &Path) -> PathBuf {
+    venv.join(r"Scripts\python.exe")
+}
+
+/// Points a missing standard handle at the console (`CONOUT$` / `CONIN$`). Handles the parent
+/// redirected (`llm-panel status > file.txt`) are kept.
+fn std_to_console(which: STD_HANDLE, device: &str, write: bool) {
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    // SAFETY: plain handle queries and a CreateFileW of a console device
+    unsafe {
+        let h = GetStdHandle(which);
+        if !h.is_null() && h != INVALID_HANDLE_VALUE {
+            return;
+        }
+        let name = super::win::wide(device);
+        let access = if write { GENERIC_READ | GENERIC_WRITE } else { GENERIC_READ };
+        let c = CreateFileW(name.as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
+        if c != INVALID_HANDLE_VALUE {
+            // (kept open for the life of the process)
+            SetStdHandle(which, c);
+        }
+    }
+}
+
+/// For a subcommand run from a terminal (`llm-panel status`): LLM Panel is a windowed program,
+/// which Windows starts without a console, so it prints to the terminal it was started from.
+/// Started any other way, there is none, and it prints nowhere.
+pub fn attach_console() {
+    // SAFETY: no preconditions; fails harmlessly when the parent has no console
+    if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0 {
+        std_to_console(STD_OUTPUT_HANDLE, "CONOUT$", true);
+        std_to_console(STD_ERROR_HANDLE, "CONOUT$", true);
+        std_to_console(STD_INPUT_HANDLE, "CONIN$", false);
+    }
+}
+
+/// For the terminal UI: a console window of its own. (Sharing the one it was started from would
+/// fight the shell there for every key: Windows doesn't wait for a windowed program to end.)
+pub fn open_console() {
+    // SAFETY: no preconditions; AllocConsole sets the standard handles to the new console
+    unsafe { AllocConsole() };
+}

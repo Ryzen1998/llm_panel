@@ -101,3 +101,16 @@ fn descendants_are_found_through_the_parent_chain() {
     }
     assert!(!same_process(kid, st));
 }
+
+/// The panel dials jcode's pipes by name on Windows: its names must be jcode's, exactly
+/// (vectors from `crates/jcode-transport/src/windows.rs` in jcode v1.11.5). Checked on both
+/// systems, since the function is plain text work.
+#[test]
+fn pipe_names_match_jcodes() {
+    use std::path::Path;
+    assert_eq!(
+        platform::pipe_name(Path::new(r"C:\Users\jeremy\AppData\Local\jcode\run\jcode-api.sock")),
+        r"\\.\pipe\jcode-api-5e00c01702e8cfe4"
+    );
+    assert_eq!(platform::pipe_name(Path::new(r"C:\a\b\jcode.sock")), r"\\.\pipe\jcode-52dfdb00b2f35a71");
+}

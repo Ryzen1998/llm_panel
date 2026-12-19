@@ -55,8 +55,9 @@ const MCP_CHILD_ENV: &str = "JCODE_MCP_CHILD";
 pub const GATE_ARG: &str = "jcode-gate";
 /// LLM Panel's subcommand that cleans up after a jcode whose panel died ([`reaper_main`]).
 pub const REAPER_ARG: &str = "jcode-reaper";
-/// Test only: makes the gate self-test check `/bin/true` (which always allows), so jcode must
-/// refuse to start. It can only stop jcode from starting.
+/// Test only: makes the gate self-test check a program that always allows (`/bin/true`;
+/// `cmd /d /c exit 0` on Windows), so jcode must refuse to start. It can only stop jcode from
+/// starting.
 const BROKEN_GATE_ENV: &str = "LLM_PANEL_TEST_BROKEN_GATE";
 /// The approval socket the gate asks.
 const APPROVAL_ENV: &str = "LLM_PANEL_APPROVAL_SOCK";
@@ -1252,8 +1253,8 @@ impl Live {
         // (older versions kept it in the runtime folder)
         let _ = std::fs::remove_file(paths.run.join("llm-panel-gate"));
         let t0 = Instant::now();
-        let tested = if std::env::var_os(BROKEN_GATE_ENV).is_some_and(|v| !v.is_empty()) { platform::proc::true_program() } else { gate.clone() };
-        if let Err(e) = self_test(&tested, &[GATE_ARG], &[], &paths.run) {
+        let (tested, args) = if std::env::var_os(BROKEN_GATE_ENV).is_some_and(|v| !v.is_empty()) { platform::proc::always_allow() } else { (gate.clone(), vec![GATE_ARG]) };
+        if let Err(e) = self_test(&tested, &args, &[], &paths.run) {
             log.line("--", &format!("gate self-test FAILED ({e}): jcode not started"));
             return Err(down(format!("The approval gate failed its safety check ({e}), so jcode wasn't started.")));
         }

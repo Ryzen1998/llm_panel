@@ -342,8 +342,9 @@ impl Shell {
         let Some(io) = self.io.take() else { return };
         self.child.end(GRACE);
         let _ = self.tx.send(Msg::Shutdown);
-        // dropping the PTY reaps the shell
-        let _ = io.join();
+        // dropping the PTY reaps the shell (on Windows, on a thread of its own: closing a ConPTY
+        // can wait)
+        os::release(io.join());
     }
 }
 
@@ -624,9 +625,10 @@ impl TerminalPanel {
         }
     }
 
-    /// Types `cmd` at the prompt and runs it. Ctrl+U first clears anything typed there.
+    /// Types `cmd` at the prompt and runs it. On Linux Ctrl+U first clears anything typed there
+    /// (`os::CLEAR_LINE`).
     fn type_command(&mut self, cmd: &str) {
-        let mut bytes = vec![0x15];
+        let mut bytes = os::CLEAR_LINE.to_vec();
         bytes.extend_from_slice(cmd.as_bytes());
         bytes.push(b'\r');
         self.activity += 1;

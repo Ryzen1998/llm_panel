@@ -10,6 +10,9 @@ pub fn real_home() -> Option<String> {
     }
 }
 
+/// `HOME` is the home folder on Linux: nothing to set up.
+pub fn init_home() {}
+
 /// The user's id, for names of per-user folders in shared places.
 pub fn id() -> u32 {
     // SAFETY: getuid can't fail

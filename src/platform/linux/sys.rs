@@ -39,3 +39,9 @@ pub fn has_system_cublas13() -> bool {
 pub fn venv_python(venv: &Path) -> PathBuf {
     venv.join("bin/python")
 }
+
+/// For a subcommand run from a terminal: print there. (A Linux program always has its terminal.)
+pub fn attach_console() {}
+
+/// For the terminal UI: a terminal of its own. (On Linux it runs in the one it was started from.)
+pub fn open_console() {}
