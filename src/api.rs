@@ -259,13 +259,17 @@ fn run_stream(
         return Err(format!("HTTP {code}: {}", msg.chars().take(300).collect::<String>()));
     }
     let mut line = String::new();
+    // set once the model says why it stopped: the reply is whole even if `[DONE]` never comes
+    let mut finished = false;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Ok(()); // dropping the reader closes the connection, which stops generation
         }
         line.clear();
         match reader.read_line(&mut line) {
-            Ok(0) => return Ok(()),
+            Ok(0) if finished => return Ok(()),
+            // Basalt ends a stream only by closing the connection, which a dying server does too
+            Ok(0) => return Err("connection lost before the reply was finished".into()),
             Ok(_) => {}
             Err(e) if is_timeout(&e) => return Err(timeout_msg()),
             Err(e) => return Err(format!("connection lost: {e}")),
@@ -303,6 +307,7 @@ fn run_stream(
                 if let Some(c) = ch["delta"]["content"].as_str().filter(|s| !s.is_empty()) {
                     let _ = tx.send(Event::Content(c.to_string()));
                 }
+                finished |= ch["finish_reason"].as_str().is_some_and(|s| !s.is_empty());
             }
         }
         repaint.request_repaint();
@@ -511,5 +516,73 @@ mod tests {
             }
         };
         assert!(done.as_ref().is_err_and(|e| e.contains("context overflow")), "{done:?}");
+    }
+
+    const HALF: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"Half\"},\"finish_reason\":null}]}\n\n";
+
+    /// Streams one reply from a server that answers the way Basalt does (HTTP/1.0, no length,
+    /// the close ends the stream). Returns the text that arrived and how the reply ended.
+    fn reply_to(sse: &str) -> (String, Result<(), String>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let sse = sse.to_string();
+        std::thread::spawn(move || {
+            if let Some(Ok(mut s)) = l.incoming().next() {
+                read_request(&s);
+                let _ = write!(s, "HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse}");
+            }
+        });
+        let s = stream_reply(local_profile(port), vec![], Sampling::from_settings(&Settings::default()), egui::Context::default());
+        let mut text = String::new();
+        loop {
+            match s.rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Event::Content(c) => text.push_str(&c),
+                Event::Done(r) => return (text, r),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn a_reply_cut_off_mid_stream_is_an_error() {
+        let lost = Err("connection lost before the reply was finished".to_string());
+        // the server dies between two events, or half way through one
+        assert_eq!(reply_to(HALF), ("Half".to_string(), lost.clone()));
+        assert_eq!(reply_to(&format!("{HALF}data: {{\"choi")), ("Half".to_string(), lost.clone()));
+        // an empty finish_reason doesn't finish anything
+        assert_eq!(reply_to(&HALF.replace("null", "\"\"")), ("Half".to_string(), lost));
+    }
+
+    #[test]
+    fn done_marker_or_finish_reason_ends_a_reply() {
+        let whole = ("Half".to_string(), Ok(()));
+        assert_eq!(reply_to(&format!("{HALF}data: [DONE]\n\n")), whole);
+        assert_eq!(reply_to(&HALF.replace("null", "\"stop\"")), whole);
+    }
+
+    #[test]
+    fn stopping_a_reply_mid_stream_is_not_an_error() {
+        // sends half a reply, then holds the connection open
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (hold, held) = channel::<()>();
+        std::thread::spawn(move || {
+            if let Some(Ok(mut s)) = l.incoming().next() {
+                read_request(&s);
+                let _ = write!(s, "HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{HALF}");
+                let _ = held.recv();
+            }
+        });
+        let s = stream_reply(local_profile(port), vec![], Sampling::from_settings(&Settings::default()), egui::Context::default());
+        let next = || s.rx.recv_timeout(Duration::from_secs(5)).expect("no event from the stream");
+        while !matches!(next(), Event::Content(_)) {}
+        s.cancel.store(true, Ordering::Relaxed);
+        let done = loop {
+            if let Event::Done(r) = next() {
+                break r;
+            }
+        };
+        assert_eq!(done, Ok(()));
+        drop(hold);
     }
 }
