@@ -29,7 +29,8 @@ pub const API_VERSION: u32 = 1;
 #[serde(rename_all = "snake_case")]
 pub enum PermissionDecision {
     Allow,
-    /// Allow, and stop asking for this tool for the rest of the session.
+    /// Allow, and don't ask again in this session: for any edit, or for this exact command
+    /// ([`AlwaysRule`]). Other tools can only be allowed once.
     AllowAlways,
     Deny,
 }
@@ -113,6 +114,72 @@ pub struct TodoItem {
     pub id: String,
 }
 
+/// Tools that change files. One "Always allow" covers all of them.
+pub const EDIT_TOOLS: [&str; 5] = ["edit", "write", "apply_patch", "patch", "multiedit"];
+
+/// A standing "Always allow" answer for one session. Never broader than what the user said yes
+/// to: every edit, or one exact command. Kept by the engine, not by jcode.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AlwaysRule {
+    /// Every edit, write and patch.
+    Edits,
+    /// This command, character for character.
+    Command { command: String },
+}
+
+impl AlwaysRule {
+    /// The rule "Always allow" adds for this call; `None` if the call can only be allowed once.
+    pub fn for_call(tool: &str, input: &Value) -> Option<AlwaysRule> {
+        if EDIT_TOOLS.contains(&tool) {
+            Some(AlwaysRule::Edits)
+        } else if tool == "bash" {
+            input["command"].as_str().filter(|c| !c.trim().is_empty()).map(|c| AlwaysRule::Command { command: c.to_string() })
+        } else {
+            None
+        }
+    }
+
+    /// The rule lets this call run without asking.
+    pub fn covers(&self, tool: &str, input: &Value) -> bool {
+        match self {
+            AlwaysRule::Edits => EDIT_TOOLS.contains(&tool),
+            AlwaysRule::Command { command } => tool == "bash" && input["command"].as_str() == Some(command.as_str()),
+        }
+    }
+}
+
+/// What the screen takes from jcode's `context` runtime command (the session's messages as the
+/// model sees them).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SessionContext {
+    /// Context in use after the last model call (its prompt plus its reply), if there was one.
+    pub used: Option<u64>,
+    /// Tool calls that never got a result: the turn was stopped, or jcode closed, while they ran.
+    /// jcode's history leaves them out until the next message gives them a stand-in result.
+    pub unfinished: Vec<HistoryTool>,
+}
+
+/// Reads the `data` of a `context` runtime command result.
+pub fn read_context(data: &Value) -> SessionContext {
+    let msgs = data["messages"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let used = msgs.iter().rev().find_map(|m| {
+        let u = &m["token_usage"];
+        let prompt = u["prompt_tokens"].as_u64().or_else(|| u["input_tokens"].as_u64())?;
+        Some(prompt + u["output_tokens"].as_u64().unwrap_or(0))
+    });
+    let blocks = |role: &'static str| msgs.iter().filter(move |m| m["role"] == role).flat_map(|m| m["content"].as_array().into_iter().flatten());
+    let answered: HashSet<&str> = blocks("user").filter(|b| b["type"] == "tool_result").filter_map(|b| b["tool_use_id"].as_str()).collect();
+    let unfinished = blocks("assistant")
+        .filter(|b| b["type"] == "tool_use")
+        .filter_map(|b| {
+            let id = b["id"].as_str().filter(|id| !answered.contains(id))?;
+            Some(HistoryTool { id: id.to_string(), name: b["name"].as_str().unwrap_or_default().to_string(), input: b["input"].clone() })
+        })
+        .collect();
+    SessionContext { used, unfinished }
+}
+
 /// Commands from the screen to the engine: jcode's `ApiRequest`, the part the screen uses.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "req", rename_all = "snake_case")]
@@ -157,6 +224,17 @@ pub enum Cmd {
     SetContextCap { session_id: String, max_context_tokens: Option<usize> },
     /// Reply: [`Ev::TodoState`].
     GetTodoState { session_id: String },
+    /// One of jcode's runtime commands. The screen asks only for `context`, and the jcode client
+    /// sends no other. Reply: [`Ev::RuntimeCommandResult`].
+    RuntimeCommand {
+        session_id: String,
+        command: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+    },
+    /// Drop one of the session's "Always allow" rules. Not part of jcode's protocol: the engine
+    /// keeps the rules itself. Reply: [`Ev::AlwaysRules`].
+    RevokeRule { session_id: String, rule: AlwaysRule },
 }
 
 /// Events from the engine to the screen: jcode's `ApiEvent`, the part the screen uses, plus
@@ -222,6 +300,18 @@ pub enum Ev {
         max_context_tokens: Option<usize>,
         effective_budget: usize,
     },
+    /// Reply to `runtime_command`; what `data` holds depends on the command.
+    RuntimeCommandResult {
+        session_id: String,
+        command: String,
+        #[serde(default)]
+        data: Value,
+        #[serde(default)]
+        message: String,
+    },
+    /// The session's "Always allow" rules: when it's attached, and after each change. Not part of
+    /// jcode's protocol.
+    AlwaysRules { session_id: String, rules: Vec<AlwaysRule> },
 
     // ---- streaming
     TextDelta {
@@ -349,6 +439,8 @@ impl Ev {
             | ModelInfo { session_id, .. }
             | TodoState { session_id, .. }
             | ContextCapChanged { session_id, .. }
+            | RuntimeCommandResult { session_id, .. }
+            | AlwaysRules { session_id, .. }
             | TextDelta { session_id, .. }
             | TextDone { session_id, .. }
             | TextReplace { session_id, .. }
@@ -808,8 +900,8 @@ struct MockSession {
     history: Vec<HistoryMessage>,
     /// What the last rewind removed.
     undo: Option<Vec<HistoryMessage>>,
-    /// Tools the user allowed for the rest of the session.
-    always: HashSet<String>,
+    /// What the user allowed for the rest of the session.
+    rules: Vec<AlwaysRule>,
     turns: u32,
     /// Size of the conversation as the model sees it.
     prompt: u64,
@@ -892,7 +984,7 @@ impl Mock {
                     HistoryMessage { role: "assistant".into(), content: a.into(), tool: None },
                 ],
                 undo: None,
-                always: HashSet::new(),
+                rules: vec![],
                 turns: 1,
                 prompt: 4_200,
                 effort: "high".into(),
@@ -928,14 +1020,16 @@ impl Mock {
                     status: "idle".into(),
                     updated_at_ms: Some(chrono::Utc::now().timestamp_millis()),
                 };
-                self.sessions.push(MockSession { info: info.clone(), history: vec![], undo: None, always: HashSet::new(), turns: 0, prompt: 2_900, effort: "high".into(), todos: vec![] });
+                self.sessions.push(MockSession { info: info.clone(), history: vec![], undo: None, rules: vec![], turns: 0, prompt: 2_900, effort: "high".into(), todos: vec![] });
                 link.emit(Ev::Attached { session: info })
+                    && link.emit(Ev::AlwaysRules { session_id: id.clone(), rules: vec![] })
                     && link.emit(Ev::ModelInfo { session_id: id, provider: Some("local".into()), model: Some("qwen4-unbound".into()), reasoning_effort: Some("high".into()) })
             }
             Cmd::AttachSession { session_id } => match self.find(&session_id) {
                 Some(i) => {
                     let s = &self.sessions[i];
                     link.emit(Ev::Attached { session: s.info.clone() })
+                        && link.emit(Ev::AlwaysRules { session_id: session_id.clone(), rules: s.rules.clone() })
                         && link.emit(Ev::ModelInfo { session_id: session_id.clone(), provider: Some("local".into()), model: Some("qwen4-unbound".into()), reasoning_effort: Some(s.effort.clone()) })
                         && link.emit(usage_ev(session_id, s.prompt, 0))
                 }
@@ -966,16 +1060,19 @@ impl Mock {
                 if n <= 10 {
                     return link.emit(Ev::Error { code: "invalid_request".into(), message: format!("Not enough messages to compact ({n}; needs more than 10).") });
                 }
-                if !link.emit(Ev::SessionStatus { session_id: session_id.clone(), status: "compacting".into() }) {
+                // like jcode: the reply only says it started; the history shows when it's done
+                let accepted = "📦 **Compacting context** (manual) — summarizing older messages in the background to stay within the context window.\nThe summary will be applied automatically when ready.";
+                if !link.emit(Ev::Compacted { session_id: session_id.clone(), message: accepted.into() }) {
                     return false;
                 }
                 std::thread::sleep(Duration::from_secs_f64(1.2 / self.speed));
                 let s = &mut self.sessions[i];
                 s.prompt = 3_100;
-                let p = s.prompt;
-                link.emit(Ev::Compacted { session_id: session_id.clone(), message: format!("Summarized {n} earlier messages") })
-                    && link.emit(usage_ev(session_id.clone(), p, 0))
-                    && link.emit(Ev::SessionStatus { session_id, status: "idle".into() })
+                s.history.retain(|m| m.role != "system");
+                let shown = s.history.len();
+                let note = format!("Earlier conversation compacted - showing all {shown} compacted historical messages. Redraw may be slower while this view is open. Hidden user prompts: 0.");
+                s.history.insert(0, HistoryMessage { role: "system".into(), content: note, tool: None });
+                true
             }
             Cmd::Rewind { session_id, message_index } => {
                 let Some(i) = self.find(&session_id) else { return Self::unknown(link, &session_id) };
@@ -1003,6 +1100,21 @@ impl Mock {
                 let p = s.prompt;
                 link.emit(Ev::Ok) && link.emit(usage_ev(session_id, p, 0))
             }
+            Cmd::RuntimeCommand { session_id, command, .. } => match self.find(&session_id) {
+                Some(i) if command == "context" => {
+                    let used = json!({ "role": "assistant", "content": [], "token_usage": { "prompt_tokens": self.sessions[i].prompt, "output_tokens": 0 } });
+                    link.emit(Ev::RuntimeCommandResult { session_id, command, data: json!({ "messages": [used] }), message: String::new() })
+                }
+                Some(_) => link.emit(Ev::Error { code: "invalid_request".into(), message: "Invalid runtime command request".into() }),
+                None => Self::unknown(link, &session_id),
+            },
+            Cmd::RevokeRule { session_id, rule } => match self.find(&session_id) {
+                Some(i) => {
+                    self.sessions[i].rules.retain(|r| *r != rule);
+                    link.emit(Ev::AlwaysRules { session_id, rules: self.sessions[i].rules.clone() })
+                }
+                None => Self::unknown(link, &session_id),
+            },
             Cmd::SendMessage { .. } | Cmd::SoftInterrupt { .. } => unreachable!("handled by run"),
         }
     }
@@ -1019,7 +1131,7 @@ impl Mock {
                 self.decision = Some((request_id, decision));
                 ok(link.emit(Ev::Ok))
             }
-            c @ (Cmd::ListSessions { .. } | Cmd::GetHistory { .. }) => ok(self.idle_cmd(link, c)),
+            c @ (Cmd::ListSessions { .. } | Cmd::GetHistory { .. } | Cmd::RuntimeCommand { .. } | Cmd::RevokeRule { .. }) => ok(self.idle_cmd(link, c)),
             _ => ok(link.emit(Ev::Error { code: "invalid_request".into(), message: "The agent is busy. Try again when this turn ends.".into() })),
         }
     }
@@ -1111,7 +1223,7 @@ impl Mock {
             }
         }
         self.wait(link, 40)?;
-        if gated && !self.sessions[self.cur].always.contains(name) {
+        if gated && !self.sessions[self.cur].rules.iter().any(|r| r.covers(name, &input)) {
             let request_id = self.id("perm");
             let description = describe(name, &input, &self.dir());
             self.emit(link, Ev::PermissionRequest {
@@ -1145,7 +1257,12 @@ impl Mock {
                     return Ok(false);
                 }
                 PermissionDecision::AllowAlways => {
-                    self.sessions[self.cur].always.insert(name.into());
+                    let s = &mut self.sessions[self.cur];
+                    if let Some(rule) = AlwaysRule::for_call(name, &input).filter(|r| !s.rules.contains(r)) {
+                        s.rules.push(rule);
+                        let rules = s.rules.clone();
+                        self.emit(link, Ev::AlwaysRules { session_id: sid.clone(), rules })?;
+                    }
                 }
                 PermissionDecision::Allow => {}
             }
@@ -1532,9 +1649,13 @@ mod tests {
         assert_eq!(reasoning_effort.as_deref(), Some("none"));
         engine.send(Cmd::SendMessage { session_id: sid.clone(), content: "hi".into() });
         let mut reasoned = false;
+        let mut rules = vec![];
         loop {
             let ev = next(&mut engine, &|_| true);
             reasoned |= matches!(ev, Ev::ReasoningDelta { .. });
+            if let Ev::AlwaysRules { rules: r, .. } = &ev {
+                rules = r.clone();
+            }
             if let Ev::PermissionRequest { request_id, input, .. } = &ev {
                 assert!(input.as_ref().is_some_and(|v| v["file_path"].is_string() || v["command"].is_string()), "the request carries the call's input");
                 engine.send(Cmd::PermissionResponse { session_id: sid.clone(), request_id: request_id.clone(), decision: PermissionDecision::AllowAlways });
@@ -1544,6 +1665,14 @@ mod tests {
             }
         }
         assert!(!reasoned);
+        // "Always" left a rule per edit kind or exact command; taking one back drops only it
+        assert!(!rules.is_empty() && rules.iter().all(|r| matches!(r, AlwaysRule::Edits | AlwaysRule::Command { .. })), "{rules:?}");
+        engine.send(Cmd::RevokeRule { session_id: sid.clone(), rule: rules[0].clone() });
+        let Ev::AlwaysRules { rules: after, .. } = next(&mut engine, &|e| matches!(e, Ev::AlwaysRules { .. })) else { unreachable!() };
+        assert_eq!(after, rules[1..]);
+        engine.send(Cmd::RuntimeCommand { session_id: sid.clone(), command: "context".into(), args: vec![] });
+        let Ev::RuntimeCommandResult { data, .. } = next(&mut engine, &|e| matches!(e, Ev::RuntimeCommandResult { .. })) else { unreachable!() };
+        assert!(read_context(&data).used.is_some());
         engine.send(Cmd::GetTodoState { session_id: sid.clone() });
         let Ev::TodoState { state, .. } = next(&mut engine, &|e| matches!(e, Ev::TodoState { .. })) else { unreachable!() };
         assert!(!state.todos.is_empty() && state.todos.iter().all(|t| t.status == "completed"));
@@ -1554,5 +1683,46 @@ mod tests {
         let counted = messages.iter().filter(|m| m.role == "user" || m.role == "assistant").count();
         assert_eq!(counted, 2);
         assert_eq!(messages.first().map(|m| m.role.as_str()), Some("user"));
+    }
+
+    #[test]
+    fn always_rules_are_never_broader_than_granted() {
+        for t in ["edit", "write", "apply_patch", "patch", "multiedit"] {
+            assert_eq!(AlwaysRule::for_call(t, &json!({"file_path": "a"})), Some(AlwaysRule::Edits), "{t}");
+        }
+        let cmd = AlwaysRule::for_call("bash", &json!({"command": "cargo test"})).unwrap();
+        assert_eq!(cmd, AlwaysRule::Command { command: "cargo test".into() });
+        for (tool, input) in [("bash", json!({"command": "  "})), ("bash", json!({})), ("webfetch", json!({"url": "x"})), ("read", json!({})), ("something_new", json!({}))] {
+            assert_eq!(AlwaysRule::for_call(tool, &input), None, "{tool} {input}");
+        }
+        assert!(AlwaysRule::Edits.covers("apply_patch", &json!({})));
+        assert!(!AlwaysRule::Edits.covers("bash", &json!({"command": "ls"})));
+        assert!(cmd.covers("bash", &json!({"command": "cargo test"})));
+        for other in ["cargo test ", "cargo test; rm -rf .", "cargo  test"] {
+            assert!(!cmd.covers("bash", &json!({"command": other})), "{other}");
+        }
+        assert!(!cmd.covers("write", &json!({"command": "cargo test"})));
+        assert_eq!(serde_json::to_value(&cmd).unwrap(), json!({"kind": "command", "command": "cargo test"}));
+        assert_eq!(serde_json::from_value::<AlwaysRule>(json!({"kind": "edits"})).unwrap(), AlwaysRule::Edits);
+        assert!(serde_json::from_value::<AlwaysRule>(json!({"kind": "tool", "name": "webfetch"})).is_err(), "no other kind of rule");
+    }
+
+    #[test]
+    fn context_gives_the_size_and_unfinished_calls() {
+        let data = json!({ "context_window": 32768, "messages": [
+            { "role": "user", "content": [{ "type": "text", "text": "go" }] },
+            { "role": "assistant", "content": [{ "type": "tool_use", "id": "a", "name": "read", "input": {} }], "token_usage": { "input_tokens": 100, "output_tokens": 10 } },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "a", "content": "x" }] },
+            { "role": "assistant", "content": [{ "type": "text", "text": "running" }, { "type": "tool_use", "id": "b", "name": "bash", "input": { "command": "sleep 30" } }],
+              "token_usage": { "input_tokens": 50, "prompt_tokens": 4000, "output_tokens": 40 } }
+        ]});
+        let c = read_context(&data);
+        assert_eq!(c.used, Some(4040), "the last reply's prompt and output");
+        assert_eq!(c.unfinished, vec![HistoryTool { id: "b".into(), name: "bash".into(), input: json!({"command": "sleep 30"}) }]);
+        assert_eq!(read_context(&json!({})), SessionContext::default());
+        let (_, ev) = server_frame(r#"{"v":1,"reply_to":4,"ev":"runtime_command_result","session_id":"s","command":"context","data":{"messages":[]},"message":"{}"}"#).unwrap();
+        assert!(matches!(ev, Ev::RuntimeCommandResult { command, .. } if command == "context"));
+        let v: Value = serde_json::from_str(&client_frame(4, &Cmd::RuntimeCommand { session_id: "s".into(), command: "context".into(), args: vec![] })).unwrap();
+        assert_eq!(v, json!({"v": 1, "id": 4, "req": "runtime_command", "session_id": "s", "command": "context"}));
     }
 }

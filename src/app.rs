@@ -4851,6 +4851,9 @@ impl App {
         match p {
             "CODE" => self.set_mode(Mode::Code),
             "CODE:CHAT" => self.set_mode(Mode::Chat),
+            // as the sidebar's Stop model / Start model buttons do
+            "CODE:STOPMODEL" => self.acts.push(Act::StopModel),
+            "CODE:STARTMODEL" => self.acts.push(Act::StartModel),
             "CODE:DEMO" => {
                 let dir = std::env::var_os("LLM_PANEL_CODE_DEMO").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("llm-panel-demo"));
                 if let Err(e) = crate::agent::write_demo_project(&dir) {

@@ -13,12 +13,16 @@
 //! killed or timing out), so the gate turns every failure into exit 2, the hook timeout is a day,
 //! and [`self_test`] proves the gate fails closed before jcode is started.
 //!
+//! "Always allow" adds a rule to the session ([`AlwaysRule`]: every edit, or one exact command).
+//! [`RuleBook`] keeps the rules in `approvals.json`, so resuming a session brings them back.
+//!
 //! [`install`] downloads the pinned release and checks its size and SHA-256 before unpacking it.
-use crate::agent::{Backend, Cmd, DownReason, Emitter, Ev, HistoryMessage, Link, PermissionDecision, client_frame, hello_frame, server_frame};
+use crate::agent::{AlwaysRule, Backend, Cmd, DownReason, Emitter, Ev, HistoryMessage, Link, PermissionDecision, client_frame, hello_frame, server_frame};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -60,7 +64,6 @@ const KEEP_ENV: [&str; 13] =
 /// Tools that only read, or only touch jcode's own plan: they run without asking.
 const READ_ONLY: [&str; 12] = ["read", "agentgrep", "grep", "glob", "ls", "list", "search", "todo", "todoread", "todowrite", "todo_read", "todo_write"];
 /// Tools that change files: one "Always allow" covers them all for the session.
-const EDIT_TOOLS: [&str; 5] = ["edit", "write", "apply_patch", "patch", "multiedit"];
 const TODO_TOOLS: [&str; 3] = ["todo", "todowrite", "todo_write"];
 /// Told to the model when the user says no (the system prompt says not to work around it).
 const DENIED: &str = "The user denied this tool call.";
@@ -335,23 +338,136 @@ pub fn self_test(program: &Path, args: &[&str], env: &[(&str, &str)], dir: &Path
     Ok(())
 }
 
-/// The program jcode runs as the hook: a hard link to (or copy of) this executable in `run`, so
-/// replacing or deleting LLM Panel's binary while jcode runs can't make the hook disappear (a hook
-/// that can't start counts as "allow").
-fn gate_program(run: &Path) -> Result<PathBuf, String> {
-    let dst = run.join("llm-panel-gate");
-    let _ = std::fs::remove_file(&dst);
-    let exe = std::env::current_exe().ok().filter(|p| p.is_file());
-    let linked = exe.as_ref().is_some_and(|e| std::fs::hard_link(e, &dst).is_ok());
-    if !linked {
-        // /proc/self/exe still reads the running binary after it was replaced on disk
-        std::fs::copy("/proc/self/exe", &dst).map_err(|e| format!("Couldn't set up the approval gate: {e}"))?;
-        std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("Couldn't set up the approval gate: {e}"))?;
+/// How [`gate_program`] put the gate in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GateHow {
+    /// The gate from last time is this very binary (a hard link to it).
+    Same,
+    /// The copy from last time, unchanged, of this unchanged binary.
+    Kept,
+    /// A new hard link to this binary.
+    Linked,
+    /// A new copy sharing this binary's data on disk (a reflink: nothing copied).
+    Cloned,
+    /// A new full copy (another disk, or no reflinks there). Kept for the next start.
+    Copied,
+}
+
+impl GateHow {
+    fn says(self) -> &'static str {
+        match self {
+            GateHow::Same => "kept: a hard link to LLM Panel",
+            GateHow::Kept => "kept: the copy made earlier",
+            GateHow::Linked => "new hard link to LLM Panel",
+            GateHow::Cloned => "new reflink copy, no data copied",
+            GateHow::Copied => "new full copy, kept for next time",
+        }
     }
+}
+
+/// What the file system says about a file: same device, inode, size and times means nobody has
+/// written to it (any write moves its change time, which can't be set back).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+impl Stamp {
+    fn of(m: &std::fs::Metadata) -> Stamp {
+        Stamp { dev: m.dev(), ino: m.ino(), size: m.size(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()) }
+    }
+
+    fn line(&self) -> String {
+        format!("{} {} {} {} {} {} {}", self.dev, self.ino, self.size, self.mtime.0, self.mtime.1, self.ctime.0, self.ctime.1)
+    }
+
+    fn parse(line: &str) -> Option<Stamp> {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let [dev, ino, size, ms, mn, cs, cn] = f[..] else { return None };
+        Some(Stamp { dev: dev.parse().ok()?, ino: ino.parse().ok()?, size: size.parse().ok()?, mtime: (ms.parse().ok()?, mn.parse().ok()?), ctime: (cs.parse().ok()?, cn.parse().ok()?) })
+    }
+}
+
+/// The program jcode runs as the hook: this very executable, in `dir`, so replacing or deleting
+/// LLM Panel's binary while jcode runs can't make the hook disappear (a hook that can't start
+/// counts as "allow"). A hard link when the disk allows it, else a reflink, else a copy; a copy
+/// is reused at the next start while it and this binary are both unchanged, so the 25 MB copy is
+/// made once per LLM Panel version, not at every start.
+fn gate_program(dir: &Path) -> Result<(PathBuf, GateHow), String> {
+    let fail = |e: std::io::Error| format!("Couldn't set up the approval gate: {e}");
+    private_dir(dir)?;
+    let dst = dir.join("llm-panel-gate");
     if dst.to_str().is_none() {
         return Err(format!("The approval gate's path isn't valid text: {}", dst.display()));
     }
-    Ok(dst)
+    let stamp_file = dir.join("llm-panel-gate.stamp");
+    // the binary this process runs, even after it was replaced or deleted on disk
+    let me = std::fs::metadata("/proc/self/exe").map_err(fail)?;
+    if let Ok(g) = std::fs::symlink_metadata(&dst) {
+        if g.is_file() && (g.dev(), g.ino()) == (me.dev(), me.ino()) {
+            return Ok((dst, GateHow::Same));
+        }
+        // SAFETY: getuid can't fail
+        let ours = g.is_file() && g.uid() == unsafe { libc::getuid() } && g.mode() & 0o7077 == 0 && g.mode() & 0o100 != 0;
+        let stamps: Vec<Option<Stamp>> = std::fs::read_to_string(&stamp_file).unwrap_or_default().lines().map(Stamp::parse).collect();
+        if ours && stamps == [Some(Stamp::of(&me)), Some(Stamp::of(&g))] {
+            return Ok((dst, GateHow::Kept));
+        }
+    }
+    let _ = std::fs::remove_file(&stamp_file);
+    // made next to it, then moved into place in one step
+    let tmp = dir.join(format!(".llm-panel-gate.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let how = if link_self(&tmp, &me) {
+        GateHow::Linked
+    } else if clone_self(&tmp) {
+        GateHow::Cloned
+    } else {
+        std::fs::copy("/proc/self/exe", &tmp).map_err(fail)?;
+        GateHow::Copied
+    };
+    if how != GateHow::Linked {
+        // (a hard link is LLM Panel's own file: its permissions stay)
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).map_err(fail)?;
+    }
+    std::fs::rename(&tmp, &dst).map_err(fail)?;
+    if how != GateHow::Linked {
+        let g = std::fs::symlink_metadata(&dst).map_err(fail)?;
+        std::fs::write(&stamp_file, format!("{}\n{}\n", Stamp::of(&me).line(), Stamp::of(&g).line())).map_err(fail)?;
+    }
+    Ok((dst, how))
+}
+
+/// A hard link at `dst` to the binary this process runs (`me`): through `/proc/self/exe`, which
+/// names that very file even if its path now holds another one.
+fn link_self(dst: &Path, me: &std::fs::Metadata) -> bool {
+    let Ok(to) = std::ffi::CString::new(dst.as_os_str().as_bytes()) else { return false };
+    // SAFETY: two valid C strings
+    if unsafe { libc::linkat(libc::AT_FDCWD, c"/proc/self/exe".as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::AT_SYMLINK_FOLLOW) } == 0 {
+        return true;
+    }
+    // where links through /proc are refused: the path, if it still names the same file
+    let same = |p: &PathBuf| std::fs::metadata(p).is_ok_and(|m| (m.dev(), m.ino()) == (me.dev(), me.ino()));
+    std::env::current_exe().ok().filter(same).is_some_and(|exe| std::fs::hard_link(exe, dst).is_ok())
+}
+
+/// A copy at `dst` of the binary this process runs that shares its data on disk (a reflink, on
+/// btrfs or XFS), so nothing is copied. False where the file system can't.
+fn clone_self(dst: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(src) = std::fs::File::open("/proc/self/exe") else { return false };
+    let Ok(out) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(dst) else { return false };
+    // SAFETY: FICLONE between two open files
+    let ok = unsafe { libc::ioctl(out.as_raw_fd(), libc::FICLONE, src.as_raw_fd()) } == 0;
+    drop(out);
+    if !ok {
+        let _ = std::fs::remove_file(dst);
+    }
+    ok
 }
 
 /// `p` quoted for jcode's shell-style hook command line (it's run directly, without a shell).
@@ -560,6 +676,13 @@ impl Instance {
             .env("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS", HOOK_TIMEOUT_MS)
             .env(APPROVAL_ENV, paths.approval_sock())
             .env(OWNER_ENV, &owner)
+            // The daemon runs in a session of its own, so if LLM Panel and the reaper are both
+            // killed nothing would stop it. As a "temporary server" with this process as its owner
+            // it notices within about 10 seconds and exits (sessions are kept). The idle limit is
+            // jcode's usual 5 minutes without clients.
+            .env("JCODE_TEMP_SERVER", "1")
+            .env("JCODE_SERVER_OWNER_PID", std::process::id().to_string())
+            .env("JCODE_TEMP_SERVER_IDLE_SECS", "300")
             .current_dir(&paths.home)
             .stdin(Stdio::null())
             .stdout(log)
@@ -755,38 +878,85 @@ fn match_call(calls: &mut [Call], a: &Ask) -> Option<String> {
     Some(calls[i].id.clone())
 }
 
-/// "Always allow" answers given in one session.
-#[derive(Default)]
-struct Always {
-    /// Every edit, write and patch.
-    edits: bool,
-    /// These exact commands.
-    commands: HashSet<String>,
-    /// Any other tool, by name.
-    tools: HashSet<String>,
+/// The "Always allow" rules of every session, kept in a file of their own (`approvals.json`, next
+/// to jcode's folders) so that resuming a session after LLM Panel restarts brings its rules back.
+/// A new session starts with none. A file that can't be trusted (unreadable, not this user's, or
+/// writable by others) is ignored: then nothing is allowed without asking.
+struct RuleBook {
+    path: PathBuf,
+    sessions: BTreeMap<String, Vec<AlwaysRule>>,
 }
 
-impl Always {
-    fn allows(&self, tool: &str, input: &Value) -> bool {
-        if EDIT_TOOLS.contains(&tool) {
-            self.edits
-        } else if tool == "bash" {
-            input["command"].as_str().is_some_and(|c| self.commands.contains(c))
-        } else {
-            self.tools.contains(tool)
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RuleFile {
+    version: u32,
+    sessions: BTreeMap<String, Vec<AlwaysRule>>,
+}
+
+impl RuleBook {
+    /// The rules in `path`, and why the file was ignored if it was.
+    fn load(path: PathBuf) -> (RuleBook, Option<String>) {
+        let read = || -> Result<BTreeMap<String, Vec<AlwaysRule>>, String> {
+            let m = match std::fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+                Err(e) => return Err(e.to_string()),
+            };
+            // SAFETY: getuid can't fail
+            if !m.is_file() || m.uid() != unsafe { libc::getuid() } || m.mode() & 0o022 != 0 {
+                return Err("not a private file of this user".into());
+            }
+            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let f: RuleFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            if f.version != 1 {
+                return Err(format!("version {}", f.version));
+            }
+            Ok(f.sessions)
+        };
+        match read() {
+            Ok(sessions) => (RuleBook { path, sessions }, None),
+            Err(why) => (RuleBook { path, sessions: BTreeMap::new() }, Some(why)),
         }
     }
 
-    fn add(&mut self, tool: &str, input: &Value) {
-        if EDIT_TOOLS.contains(&tool) {
-            self.edits = true;
-        } else if tool == "bash" {
-            if let Some(c) = input["command"].as_str() {
-                self.commands.insert(c.to_string());
-            }
-        } else {
-            self.tools.insert(tool.to_string());
+    fn rules(&self, session: &str) -> Vec<AlwaysRule> {
+        self.sessions.get(session).cloned().unwrap_or_default()
+    }
+
+    fn allows(&self, session: &str, tool: &str, input: &Value) -> bool {
+        self.sessions.get(session).is_some_and(|rs| rs.iter().any(|r| r.covers(tool, input)))
+    }
+
+    /// Adds a rule; false if the session had it already.
+    fn add(&mut self, session: &str, rule: AlwaysRule) -> bool {
+        let rs = self.sessions.entry(session.to_string()).or_default();
+        if rs.contains(&rule) {
+            return false;
         }
+        rs.push(rule);
+        true
+    }
+
+    /// Drops a rule; false if the session didn't have it.
+    fn revoke(&mut self, session: &str, rule: &AlwaysRule) -> bool {
+        let Some(rs) = self.sessions.get_mut(session) else { return false };
+        let n = rs.len();
+        rs.retain(|r| r != rule);
+        let gone = rs.len() != n;
+        if rs.is_empty() {
+            self.sessions.remove(session);
+        }
+        gone
+    }
+
+    /// Writes the file (owner-only), replacing it in one step.
+    fn save(&self) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(&RuleFile { version: 1, sessions: self.sessions.clone() }).map_err(|e| e.to_string())?;
+        let tmp = self.path.with_extension("json.tmp");
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
     }
 }
 
@@ -798,10 +968,10 @@ enum Verdict {
     Ask,
 }
 
-fn verdict(owned: bool, tool: &str, input: &Value, always: Option<&Always>) -> Verdict {
+fn verdict(owned: bool, tool: &str, input: &Value, rules: &[AlwaysRule]) -> Verdict {
     if !owned {
         Verdict::Deny("LLM Panel only approves tool calls of sessions open on its Code screen.")
-    } else if READ_ONLY.contains(&tool) || always.is_some_and(|a| a.allows(tool, input)) {
+    } else if READ_ONLY.contains(&tool) || rules.iter().any(|r| r.covers(tool, input)) {
         Verdict::Allow
     } else {
         Verdict::Ask
@@ -905,7 +1075,9 @@ fn cmd_session(c: &Cmd) -> Option<&str> {
         | Cmd::RewindUndo { session_id }
         | Cmd::SetReasoningEffort { session_id, .. }
         | Cmd::SetContextCap { session_id, .. }
-        | Cmd::GetTodoState { session_id } => Some(session_id),
+        | Cmd::GetTodoState { session_id }
+        | Cmd::RuntimeCommand { session_id, .. }
+        | Cmd::RevokeRule { session_id, .. } => Some(session_id),
         Cmd::CreateSession { .. } | Cmd::ListSessions { .. } => None,
     }
 }
@@ -926,7 +1098,7 @@ struct Live {
     waiting: HashMap<String, Ask>,
     /// Gate requests whose tool call hasn't shown up in the stream yet, with a deadline.
     unmatched: Vec<(Instant, Ask)>,
-    always: HashMap<String, Always>,
+    always: RuleBook,
     n_req: u64,
     ctx_written: u64,
     capped: HashMap<String, u64>,
@@ -953,15 +1125,21 @@ impl Live {
             0 => 131_072,
             n => n,
         };
+        let (always, ignored) = RuleBook::load(paths.dir.join("approvals.json"));
+        if let Some(why) = ignored {
+            log.line("--", &format!("approvals.json ignored ({why}): no session has Always allow rules"));
+        }
         write_home(paths, ctx, c.port).map_err(down)?;
-        let gate = gate_program(&paths.run).map_err(down)?;
+        let (gate, how) = gate_program(&paths.dir.join("gate")).map_err(down)?;
+        // (older versions kept it in the runtime folder)
+        let _ = std::fs::remove_file(paths.run.join("llm-panel-gate"));
         let t0 = Instant::now();
         let tested = if std::env::var_os(BROKEN_GATE_ENV).is_some_and(|v| !v.is_empty()) { PathBuf::from("/bin/true") } else { gate.clone() };
         if let Err(e) = self_test(&tested, &[GATE_ARG], &[], &paths.run) {
             log.line("--", &format!("gate self-test FAILED ({e}): jcode not started"));
             return Err(down(format!("The approval gate failed its safety check ({e}), so jcode wasn't started.")));
         }
-        log.line("--", &format!("gate self-test passed in {:.0} ms: {}", t0.elapsed().as_secs_f64() * 1000.0, gate.display()));
+        log.line("--", &format!("gate self-test passed in {:.0} ms: {} ({})", t0.elapsed().as_secs_f64() * 1000.0, gate.display(), how.says()));
         let approval = paths.approval_sock();
         let _ = std::fs::remove_file(&approval);
         let listener = UnixListener::bind(&approval).map_err(|e| down(format!("Couldn't open the approval socket: {e}")))?;
@@ -990,7 +1168,7 @@ impl Live {
             calls: vec![],
             waiting: HashMap::new(),
             unmatched: vec![],
-            always: HashMap::new(),
+            always,
             n_req: 0,
             ctx_written: ctx,
             capped: HashMap::new(),
@@ -1067,6 +1245,24 @@ impl Live {
         if self.dead {
             return;
         }
+        // the rules are this client's, not jcode's
+        if let Cmd::RevokeRule { session_id, rule } = &cmd {
+            if self.always.revoke(session_id, rule) {
+                self.log.line("gate", &format!("{session_id}: rule revoked: {rule:?}"));
+                self.save_rules();
+            }
+            let rules = self.always.rules(session_id);
+            self.out.emit(Ev::AlwaysRules { session_id: session_id.clone(), rules });
+            return;
+        }
+        // runtime commands can also change settings, sign out or reload the daemon: only the
+        // read-only one the screen uses goes through
+        if let Cmd::RuntimeCommand { command, .. } = &cmd {
+            if command != "context" {
+                self.out.emit(Ev::Error { code: "invalid_request".into(), message: format!("LLM Panel doesn't send jcode's \"{command}\" command.") });
+                return;
+            }
+        }
         // approvals, Stop and steering never wait
         let urgent = matches!(cmd, Cmd::PermissionResponse { .. } | Cmd::Cancel { .. } | Cmd::SoftInterrupt { .. });
         if let Some(b) = cmd_session(&cmd).filter(|_| !urgent).and_then(|sid| self.barriers.get_mut(sid)) {
@@ -1120,6 +1316,11 @@ impl Live {
                 let sid = session.session_id.clone();
                 self.owned.insert(sid.clone());
                 self.cap(&sid);
+                // the screen learns the session from this event, then its rules
+                let rules = self.always.rules(&sid);
+                self.out.emit(ev);
+                self.out.emit(Ev::AlwaysRules { session_id: sid, rules });
+                return;
             }
             Ev::ToolStart { session_id, call_id, name } => {
                 self.calls.push(Call { id: call_id.clone(), session: session_id.clone(), name: name.clone(), raw: String::new(), gated: false });
@@ -1164,7 +1365,7 @@ impl Live {
 
     fn on_ask(&mut self, a: Ask) {
         self.log.line("gate", &format!("{} {} call={:?} {}", a.session, a.tool, a.call_id, a.input));
-        match verdict(self.owned.contains(&a.session), &a.tool, &a.input, self.always.get(&a.session)) {
+        match verdict(self.owned.contains(&a.session), &a.tool, &a.input, &self.always.rules(&a.session)) {
             Verdict::Allow => {
                 self.log.line("gate", "allowed without asking");
                 answer(&a.conn, true, "");
@@ -1221,11 +1422,17 @@ impl Live {
             PermissionDecision::Deny => answer(&a.conn, false, DENIED),
             PermissionDecision::Allow => answer(&a.conn, true, ""),
             PermissionDecision::AllowAlways => {
-                let rules = self.always.entry(a.session.clone()).or_default();
-                rules.add(&a.tool, &a.input);
                 answer(&a.conn, true, "");
+                // only edits and exact commands get a rule; anything else was allowed this once
+                let Some(rule) = AlwaysRule::for_call(&a.tool, &a.input) else { return };
+                if self.always.add(&a.session, rule) {
+                    self.save_rules();
+                    let rules = self.always.rules(&a.session);
+                    self.out.emit(Ev::AlwaysRules { session_id: a.session.clone(), rules });
+                }
                 // calls of this session already waiting that the new rule covers
-                let covered: Vec<String> = self.waiting.iter().filter(|(_, w)| w.session == a.session && rules.allows(&w.tool, &w.input)).map(|(k, _)| k.clone()).collect();
+                let book = &self.always;
+                let covered: Vec<String> = self.waiting.iter().filter(|(_, w)| w.session == a.session && book.allows(&w.session, &w.tool, &w.input)).map(|(k, _)| k.clone()).collect();
                 for k in covered {
                     if let Some(w) = self.waiting.remove(&k) {
                         self.log.line("gate", &format!("{k} allowed by the same rule"));
@@ -1255,6 +1462,12 @@ impl Live {
             } else {
                 self.unmatched.push((deadline, a));
             }
+        }
+    }
+
+    fn save_rules(&self) {
+        if let Err(e) = self.always.save() {
+            self.log.line("--", &format!("couldn't save approvals.json: {e}"));
         }
     }
 
@@ -1513,21 +1726,20 @@ mod tests {
     #[test]
     fn policy_asks_for_changes_and_remembers_always() {
         let read = json!({"file_path": "a.rs"});
-        assert_eq!(verdict(true, "read", &read, None), Verdict::Allow);
-        assert_eq!(verdict(true, "agentgrep", &read, None), Verdict::Allow);
-        assert_eq!(verdict(true, "todo", &json!({}), None), Verdict::Allow);
+        assert_eq!(verdict(true, "read", &read, &[]), Verdict::Allow);
+        assert_eq!(verdict(true, "agentgrep", &read, &[]), Verdict::Allow);
+        assert_eq!(verdict(true, "todo", &json!({}), &[]), Verdict::Allow);
         for t in ["bash", "edit", "write", "apply_patch", "webfetch", "something_new"] {
-            assert_eq!(verdict(true, t, &json!({}), None), Verdict::Ask, "{t}");
+            assert_eq!(verdict(true, t, &json!({}), &[]), Verdict::Ask, "{t}");
         }
-        assert!(matches!(verdict(false, "read", &read, None), Verdict::Deny(_)), "other sessions are refused");
-        let mut a = Always::default();
-        a.add("edit", &json!({"file_path": "x"}));
-        a.add("bash", &json!({"command": "cargo test"}));
-        assert_eq!(verdict(true, "write", &json!({}), Some(&a)), Verdict::Allow, "edits cover writes and patches");
-        assert_eq!(verdict(true, "apply_patch", &json!({}), Some(&a)), Verdict::Allow);
-        assert_eq!(verdict(true, "bash", &json!({"command": "cargo test"}), Some(&a)), Verdict::Allow);
-        assert_eq!(verdict(true, "bash", &json!({"command": "cargo test; rm -rf ."}), Some(&a)), Verdict::Ask, "only the exact command");
-        assert_eq!(verdict(true, "webfetch", &json!({}), Some(&a)), Verdict::Ask);
+        assert!(matches!(verdict(false, "read", &read, &[]), Verdict::Deny(_)), "other sessions are refused");
+        let a: Vec<AlwaysRule> = [("edit", json!({"file_path": "x"})), ("bash", json!({"command": "cargo test"}))].iter().filter_map(|(t, i)| AlwaysRule::for_call(t, i)).collect();
+        assert_eq!(verdict(true, "write", &json!({}), &a), Verdict::Allow, "edits cover writes and patches");
+        assert_eq!(verdict(true, "apply_patch", &json!({}), &a), Verdict::Allow);
+        assert_eq!(verdict(true, "bash", &json!({"command": "cargo test"}), &a), Verdict::Allow);
+        assert_eq!(verdict(true, "bash", &json!({"command": "cargo test; rm -rf ."}), &a), Verdict::Ask, "only the exact command");
+        assert_eq!(verdict(true, "webfetch", &json!({}), &a), Verdict::Ask);
+        assert!(matches!(verdict(false, "write", &json!({}), &a), Verdict::Deny(_)), "rules don't open other sessions");
     }
 
     #[test]
@@ -1629,5 +1841,79 @@ mod tests {
         line.clear();
         BufReader::new(&b).read_line(&mut line).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["decision"], "allow");
+    }
+
+    #[test]
+    fn rules_are_kept_per_session_and_can_be_taken_back() {
+        let d = scratch("rules");
+        let path = d.join("approvals.json");
+        let (mut book, why) = RuleBook::load(path.clone());
+        assert!(why.is_none() && book.rules("s1").is_empty(), "no file: no rules");
+        let cmd = AlwaysRule::Command { command: "cargo test".into() };
+        assert!(book.add("s1", AlwaysRule::Edits) && book.add("s1", cmd.clone()));
+        assert!(!book.add("s1", AlwaysRule::Edits), "once");
+        book.save().unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        // a restart brings them back, for that session only
+        let (mut book, why) = RuleBook::load(path.clone());
+        assert!(why.is_none());
+        assert_eq!(book.rules("s1"), vec![AlwaysRule::Edits, cmd.clone()]);
+        assert!(book.rules("s2").is_empty(), "a new session starts with none");
+        assert!(book.allows("s1", "write", &json!({})) && !book.allows("s2", "write", &json!({})));
+        assert!(book.revoke("s1", &AlwaysRule::Edits) && !book.revoke("s1", &AlwaysRule::Edits));
+        book.save().unwrap();
+        let (book, _) = RuleBook::load(path.clone());
+        assert_eq!(book.rules("s1"), vec![cmd.clone()]);
+        assert!(!book.allows("s1", "edit", &json!({})));
+        // a file that can't be trusted counts as no rules
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let (book, why) = RuleBook::load(path.clone());
+        assert!(why.is_some() && book.rules("s1").is_empty(), "writable by others");
+        for bad in ["{", r#"{"version":2,"sessions":{}}"#, r#"{"version":1,"sessions":{"s1":[{"kind":"tool","name":"webfetch"}]}}"#] {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::write(&path, bad).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let (book, why) = RuleBook::load(path.clone());
+            assert!(why.is_some() && book.rules("s1").is_empty(), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_gate_is_linked_or_copied_once() {
+        let exe = std::fs::metadata("/proc/self/exe").unwrap();
+        // next to this test binary: the same disk, so a hard link
+        let here = std::env::current_exe().unwrap().parent().unwrap().join(format!("lpj-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&here);
+        let (gate, how) = gate_program(&here).unwrap();
+        assert_eq!(how, GateHow::Linked);
+        let g = std::fs::metadata(&gate).unwrap();
+        assert_eq!((g.dev(), g.ino()), (exe.dev(), exe.ino()));
+        assert_eq!(gate_program(&here).unwrap().1, GateHow::Same);
+        assert_eq!(std::fs::metadata(&here).unwrap().permissions().mode() & 0o777, 0o700);
+        let _ = std::fs::remove_dir_all(&here);
+        // elsewhere when the disk differs (or links aren't allowed): a copy, made once
+        let d = scratch("gate");
+        let (gate, how) = gate_program(&d).unwrap();
+        if how == GateHow::Linked {
+            let _ = std::fs::remove_dir_all(d);
+            return; // the temp folder is on the same disk here: nothing more to see
+        }
+        assert!(matches!(how, GateHow::Cloned | GateHow::Copied), "{how:?}");
+        assert_eq!(std::fs::read(&gate).unwrap().len() as u64, exe.len());
+        assert_eq!(std::fs::metadata(&gate).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(gate_program(&d).unwrap().1, GateHow::Kept, "the copy is reused");
+        // a changed copy is replaced
+        std::fs::OpenOptions::new().append(true).open(&gate).unwrap().write_all(b"x").unwrap();
+        assert!(matches!(gate_program(&d).unwrap().1, GateHow::Cloned | GateHow::Copied));
+        assert_eq!(std::fs::read(&gate).unwrap().len() as u64, exe.len());
+        // so is one others could change
+        std::fs::set_permissions(&gate, std::fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(matches!(gate_program(&d).unwrap().1, GateHow::Cloned | GateHow::Copied));
+        // and one whose record was tampered with
+        std::fs::write(d.join("llm-panel-gate.stamp"), "1 2 3 4 5 6 7\n1 2 3 4 5 6 7\n").unwrap();
+        assert!(matches!(gate_program(&d).unwrap().1, GateHow::Cloned | GateHow::Copied));
+        assert_eq!(gate_program(&d).unwrap().1, GateHow::Kept);
+        let _ = std::fs::remove_dir_all(d);
     }
 }
