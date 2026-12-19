@@ -302,6 +302,8 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-20, thinking effort** (`c35558b`): Think is a pill with a menu in both composers, Off · Low · High · Max
+  (default High), sent as the model's own `reasoning_effort` levels; see "Thinking effort".
 - **2026-12-20, sidebar button** (`c6f14c7`): the button that hides the sidebar is at the top left of the sidebar's
   header (`icon::SIDEBAR`, Phosphor sidebar-simple); with the sidebar hidden, the Chat, Code and Compare top bars show it
   in the same spot. The header row is 44px, level with the top bar. It's no longer in the Chat "…" menu; Ctrl+B stays.
