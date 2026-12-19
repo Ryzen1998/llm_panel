@@ -48,6 +48,7 @@ pub mod icon {
     pub const STOP: &str = "\u{E46C}";
     pub const DOWN: &str = "\u{E136}";
     pub const RIGHT: &str = "\u{E13A}";
+    pub const SIDEBAR: &str = "\u{EC24}"; // Phosphor sidebar-simple
     pub const COMPACT: &str = "\u{E532}";
     pub const COPY: &str = "\u{E1CA}";
     pub const CHECK: &str = "\u{E182}";
