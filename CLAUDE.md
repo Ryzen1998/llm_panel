@@ -265,8 +265,8 @@ A fixed Archcraft "Lilac & Rose" accent, `#e58fbd`, with Inter + JetBrains Mono,
 `assets/`). It doesn't read KDE colours. The user cares a lot about looks: new UI must match.
 
 ## Platform
-Linux x64, and Windows 10/11 x64 on the branch `claude/windows-port` (not merged; compiled and run under Wine only, not
-yet on a Windows PC).
+Linux x64, and Windows 10 (1903+) / 11 x64, merged in `1cf65a2` (compiled and run under Wine only, not yet tried on a
+Windows PC).
 - All OS code is in `src/platform/`. Linux: Unix sockets, signals, process groups, `PR_SET_PDEATHSIG`, `/proc`. Windows:
   named pipes with a user-only DACL (named like jcode's, from the path), "kill on close" job objects, Toolhelp
   snapshots, ACLs, `LockFileEx`, ConPTY through alacritty. Product code decides with `platform::WINDOWS`;
@@ -280,10 +280,10 @@ yet on a Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
-- **2026-12-20, Windows port** (branch `claude/windows-port`, not merged): the platform layer (`73077f7`), its Windows
+- **2026-12-20, Windows port** (merged in `1cf65a2`): the platform layer (`73077f7`), its Windows
   body (`f7cd371`), LLM Panel's jcode for Windows (`b9c8fc2`), Windows-ready product code (`9c6fc4a`), the Windows
   bundle (`a6f668e`), the tests under Wine (`b723423`). Linux behaves as before.
-- **2026-12-19, Code screen terminal, MCP and memory** (branch `claude/code-terminal-mcp`, not merged):
+- **2026-12-19, Code screen terminal, MCP and memory** (`57a8017`…`b8ff0bf`; merged in `0aca22b`):
   - a terminal panel (`terminal.rs`), with the Review rule for files changed from it during a task;
   - MCP servers: the MCP page, the user's list, projects' own servers asked on first open, the gate's MCP policy;
   - the memory note in jcode's prompt;

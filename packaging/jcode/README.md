@@ -30,7 +30,24 @@ the machine it was written on (28 cores, 12 jobs). The script:
 
 The script never touches `~/local-llm/jcode/dist/`. Set `JCODE_BUILD_DIR` to build somewhere
 else. Unlike the official release, which is built for glibc 2.17, this build needs the glibc of
-the machine that built it, or newer.
+the machine that built it, or newer. `target/` is only cargo's cache (about 13 GB): deleting it is
+safe, and the next build starts from scratch.
+
+## Windows
+
+    packaging/jcode/build-windows.sh
+
+builds the same tag with the same two patches for Windows (`x86_64-pc-windows-msvc`), from Linux,
+with cargo-xwin and a static C runtime, under `~/local-llm/jcode/build-windows/` (`src/`, `target/`,
+`out/`). jcode has no `api-bridge` subcommand on Windows, so LLM Panel runs two programs there,
+`jcode.exe serve` and `jcode-harness-api-bridge.exe`, and both are built. The script checks that
+they import only system DLLs, runs `--version` and the project-MCP switch under Wine when it's
+installed, and leaves `jcode.exe`, `jcode-harness-api-bridge.exe`, `LICENSE` and `BUILD-INFO`
+(with both SHA-256 sums) in `out/`. `packaging/windows/build-bundle.sh` compiles those sums into
+`llm-panel.exe` and packs `out/` into the Windows zip as `jcode\`, so Windows never downloads jcode.
+The first run needs rustup's `x86_64-pc-windows-msvc` target and cargo-xwin, which downloads
+Microsoft's CRT and Windows SDK (Microsoft's licence: `XWIN_ACCEPT_LICENSE=1`). Its `target/` is a
+cache too (about 6 GB).
 
 ## How it reaches LLM Panel
 

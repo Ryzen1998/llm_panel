@@ -29,5 +29,5 @@ prompt comes back. "llm-panel tui" opens the terminal UI in a window of its own.
 
 Requirements:
   - NVIDIA RTX 50-series GPU (Blackwell) with a current driver (R580 or newer)
-  - Windows 10 (version 1809 or newer) or Windows 11, 64-bit
+  - Windows 10 (version 1903 or newer) or Windows 11, 64-bit
   - About 40 GB of free disk space

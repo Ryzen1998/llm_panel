@@ -3,12 +3,13 @@
 # LLM Panel
 
 **A native, blazing-fast local AI desktop studio for NVIDIA RTX 50-Series (Blackwell) GPUs.**  
-Powered by **[Basalt](https://github.com/jesdga95/basalt)**, **[Qwen4-35B-A3B Unbound](https://huggingface.co/nokeepai/Qwen4-35B-A3B-Unbound-Basalt)**, and **[OpenCode v2](https://opencode.ai)** — installed in one click with zero terminal commands.
+Powered by **[Basalt](https://github.com/jesdga95/basalt)** and **[Qwen4-35B-A3B Unbound](https://huggingface.co/nokeepai/Qwen4-35B-A3B-Unbound-Basalt)**, with a built-in coding agent (**[jcode](https://github.com/1jehuang/jcode)**) and **[OpenCode v2](https://opencode.ai)** — installed in one click with zero terminal commands.
 
 ![RTX 50-Series](https://img.shields.io/badge/GPU-NVIDIA%20RTX%2050--Series%20(Blackwell)-76b900?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Basalt%20NVFP4-b4a1db?style=flat-square)
 ![Model](https://img.shields.io/badge/Model-Qwen4--35B--A3B%20Unbound-e58fbd?style=flat-square)
 ![Linux](https://img.shields.io/badge/OS-CachyOS%20%2F%20Arch%20%2F%20Linux%20x64-63c895?style=flat-square)
+![Windows](https://img.shields.io/badge/Windows%2010%2F11-preview-9aa0a6?style=flat-square)
 
 <br/>
 
@@ -55,10 +56,16 @@ The built-in installer handles everything automatically with live progress bars 
 
 ## Features Built Into LLM Panel
 
-- **Native Rust + egui Desktop App** — instant startup, low RAM overhead, Archcraft Manhattan / Lilac dark theme.
+- **Native Rust + egui Desktop App** — instant startup, low RAM overhead, Archcraft "Lilac & Rose" dark theme.
 - **One-Click Server Control** — Start, Stop, live VRAM meter, context switcher (`128K / 192K / 256K`), auto-start on first message, and smart idle auto-unload (automatically pauses while OpenCode is running).
-- **Built-in Coding Agent Launcher** — Open **OpenCode v2** directly in any project folder from **Tools → OpenCode** (with recent folders history).
+- **Built-in Coding Agent Launcher** — Open **OpenCode v2** directly in any project folder from **Tools → OpenCode** (with recent folders history). On Linux, **Tools** also installs and runs **Hermes Agent** and **DeepSeek Harness**.
 - **Rich Chat Workspace** — Markdown & syntax-highlighted code blocks, collapsible Thinking traces, file/PDF/image attachments (`@` file picker, paste, or drag-and-drop), chat folders, pinning, search (`Ctrl+K`), auto-compaction, and side-by-side comparison.
+- **Code Screen (`Ctrl+2`)** — a coding agent ([jcode](https://github.com/1jehuang/jcode)) running on your local model in any project folder: sessions, diffs, a live plan checklist, steering mid-task, and a built-in terminal panel for running your project. Three approval modes:
+  - **Ask** — approve each edit and command before it runs.
+  - **Review** — the agent works freely; afterwards you see each changed file as a diff and accept or reject it.
+  - **Turbo** — no prompts, except for the few risky commands (such as deleting outside the project) that always ask.
+- **MCP Servers** — add, check and switch MCP servers for the coding agent on the MCP page. A project's own `.mcp.json` servers are asked about the first time you open it and stay off until you allow them.
+- **Memory** — a memory note the model reads in Chat and in the Code screen; save any message with **Remember this**, and edit the note anytime.
 
 ---
 
@@ -68,9 +75,19 @@ The built-in installer handles everything automatically with live progress bars 
 | :--- | :--- |
 | **GPU** | NVIDIA **RTX 50-Series (Blackwell, `sm_120+`)** — RTX 5070 / 5070 Ti / 5080 / 5090 |
 | **Driver** | NVIDIA R580+ (CUDA 13+ compatible) |
-| **OS** | Linux x86-64 with glibc 2.38+ (CachyOS, Arch, Fedora, Ubuntu 24.04+) |
+| **OS** | Linux x86-64 with glibc 2.44+ for the release bundle (a current CachyOS or Arch; build from source on older distros) · Windows 10 (1903+) / 11 x64 in preview |
 | **RAM** | 32 GB recommended (16 GB works with automatic SSD n-gram streaming) |
 | **Storage** | ~40 GB free disk space |
+
+---
+
+## Windows (Preview)
+
+LLM Panel also runs on **Windows 10 (1903+) and 11, x64**, with the same Chat, model server and Code screen. Hermes Agent and DeepSeek Harness stay Linux-only, and OpenCode is found rather than installed. The Windows build is new: it is cross-built from Linux and passes its tests under Wine, but it hasn't been tried on a real Windows PC yet.
+
+1. Build the zip on Linux: `packaging/jcode/build-windows.sh`, then `packaging/windows/build-bundle.sh` (it writes `target/windows-bundle/llm-panel-windows-x64.zip`).
+2. On Windows, unzip it and run `llm-panel.exe`. It isn't signed, so SmartScreen warns: click **More info → Run anyway**.
+3. Click **Install & Set Up**. Everything goes in `%USERPROFILE%\local-llm`; no admin rights needed.
 
 ---
 
@@ -81,8 +98,10 @@ cargo build --release
 install -m 755 target/release/llm-panel ~/local-llm/bin/llm-panel
 ```
 
+The Code screen uses LLM Panel's own build of jcode, with two small patches: `packaging/jcode/build.sh` builds it, and [`packaging/jcode/README.md`](packaging/jcode/README.md) explains the patches. For the Windows zip, see **Windows (Preview)** above.
+
 ---
 
 <div align="center">
-<sub>Built with Rust, egui, Basalt, and OpenCode v2.</sub>
+<sub>Built with Rust, egui, Basalt, jcode and OpenCode v2.</sub>
 </div>
