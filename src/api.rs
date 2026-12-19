@@ -426,11 +426,26 @@ pub fn generate_title(
 mod tests {
     use super::*;
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
     use std::time::Instant;
 
     fn local_profile(port: u16) -> ModelProfile {
         ModelProfile { is_remote: true, base_url: format!("http://127.0.0.1:{port}/v1"), ..Default::default() }
+    }
+
+    /// Reads one whole request: the headers and the `Content-Length` body. Closing a socket with
+    /// request bytes still unread resets the connection instead of ending it, and the client can
+    /// then lose part of the answer.
+    fn read_request(s: &TcpStream) {
+        let mut r = BufReader::new(s);
+        let (mut line, mut len) = (String::new(), 0);
+        while r.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap();
+            }
+            line.clear();
+        }
+        r.read_exact(&mut vec![0; len]).unwrap();
     }
 
     #[test]
@@ -484,7 +499,7 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         std::thread::spawn(move || {
             if let Some(Ok(mut s)) = l.incoming().next() {
-                let _ = s.read(&mut [0u8; 65536]);
+                read_request(&s);
                 let body = "data: {\"error\":{\"message\":\"context overflow\"}}\n\n";
                 let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}", body.len());
             }
