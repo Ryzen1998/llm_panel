@@ -2,13 +2,14 @@
 //! command as another user (`sudo`), pushing with git, deleting a folder outside the project (or
 //! the project itself), and editing a file outside the project. Command lines are split the way a
 //! shell splits them, which catches the usual forms (`cd x && sudo …`, `bash -c '…'`, `$( … )`,
-//! `xargs rm -rf`), but this is a safety net, not a sandbox.
+//! `xargs rm -rf`), but this is a safety net, not a sandbox. The modes cover only jcode's own file
+//! and command tools: any other tool (an MCP server's, or one this list doesn't know) still asks.
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
 /// Why this call asks even in Review and Turbo mode (it reads after "because"), or `None` if it
-/// runs without asking. `project` is the session's folder; `cwd` the folder the call runs in (the
-/// project when not known).
+/// runs without asking. For tools that aren't read-only (those never ask). `project` is the
+/// session's folder; `cwd` the folder the call runs in (the project when not known).
 pub fn still_asks(tool: &str, input: &Value, project: Option<&Path>, cwd: Option<&Path>) -> Option<String> {
     let project = project.map(real);
     let cwd = cwd.map(Path::to_path_buf).or_else(|| project.clone());
@@ -32,7 +33,11 @@ pub fn still_asks(tool: &str, input: &Value, project: Option<&Path>, cwd: Option
         };
         return command_risk(line, project.as_deref(), cwd, 0);
     }
-    None
+    // not jcode's own: asks as in Ask mode (MCP tools get a policy of their own later)
+    Some(match tool.strip_prefix("mcp__") {
+        Some(rest) => format!("it's a tool from an MCP server ({})", rest.split("__").next().unwrap_or(rest)),
+        None => "it isn't one of jcode's own file or command tools".to_string(),
+    })
 }
 
 /// The files an edit, write or patch call changes, as written in it.
@@ -584,9 +589,19 @@ mod tests {
         assert!(edit("write", json!({ "file_path": "../x.rs" })).is_some());
         assert!(edit("write", json!({ "file_path": "~/.bashrc" })).is_some());
         assert!(edit("apply_patch", json!({ "patch": "*** Begin Patch\n*** Add File: /home/x/.profile\n+a\n*** End Patch" })).is_some());
-        // other tools, and anything with no project, as before
-        assert_eq!(edit("webfetch", json!({ "url": "https://example.com" })), None);
+        // other tools ask, and edits with no project
+        assert!(edit("webfetch", json!({ "url": "https://example.com" })).is_some());
         assert!(still_asks("edit", &json!({ "file_path": "a.rs" }), None, None).is_some());
         let _ = std::fs::remove_dir_all(proj);
+    }
+
+    #[test]
+    fn only_jcodes_own_file_and_command_tools_follow_the_mode() {
+        let why = |tool: &str| still_asks(tool, &json!({ "prompt": "x" }), None, None);
+        assert_eq!(why("mcp__pixellab__create_character").as_deref(), Some("it's a tool from an MCP server (pixellab)"));
+        assert_eq!(why("mcp__blender").as_deref(), Some("it's a tool from an MCP server (blender)"));
+        for tool in ["webfetch", "mcp", "browser", "something_new", ""] {
+            assert_eq!(why(tool).as_deref(), Some("it isn't one of jcode's own file or command tools"), "{tool}");
+        }
     }
 }

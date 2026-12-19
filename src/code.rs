@@ -295,6 +295,9 @@ const COMPACT_POLL: Duration = Duration::from_millis(1500);
 const CTX_QUERY_WAIT: Duration = Duration::from_millis(400);
 /// How long a send waits for a transcript on its way (it would wipe what's sent meanwhile).
 const LOAD_WAIT: Duration = Duration::from_secs(5);
+/// A call failing the same way this many times in a row stops the turn: the agent is stuck (jcode's
+/// plan tool can keep a model retrying the same mistake a thousand times).
+const STUCK_AFTER: u32 = 3;
 const CTX_QUERY_TRIES: u32 = 6;
 const COMPACT_WAIT: Duration = Duration::from_secs(120);
 
@@ -366,6 +369,8 @@ pub struct CodeScreen {
     running: bool,
     turn_t0: Option<Instant>,
     turn_steps: usize,
+    /// The turn's latest failed call, as [`failure_key`] says, and how many times in a row it failed.
+    stuck: Option<(String, u32)>,
     compacting: bool,
     phase: String,
     ctx_used: Option<u64>,
@@ -611,6 +616,7 @@ impl CodeScreen {
             running: false,
             turn_t0: None,
             turn_steps: 0,
+            stuck: None,
             compacting: false,
             phase: String::new(),
             ctx_used: None,
@@ -959,6 +965,7 @@ impl CodeScreen {
         self.running = true;
         self.turn_t0 = Some(Instant::now());
         self.turn_steps = 0;
+        self.stuck = None;
         self.phase.clear();
         self.can_undo_rewind = false;
         if self.mode() == ApprovalMode::Review {
@@ -1591,6 +1598,7 @@ impl CodeScreen {
             }
             Ev::ToolDone { call_id, output, error, .. } => {
                 let stopping = self.stopping;
+                let mut failed = None;
                 if let Some(s) = self.step_mut(&call_id) {
                     // jcode ends a command it was told to stop as if it had finished
                     let cut_short = stopping && error.is_none() && s.state == StepState::Running;
@@ -1620,11 +1628,15 @@ impl CodeScreen {
                         s.open = false;
                     }
                     s.error = error;
+                    if s.state == StepState::Failed {
+                        failed = Some((failure_key(s), failed_what(s), s.kind() == Kind::Todo));
+                    }
                     if s.kind() == Kind::Todo && s.state == StepState::Done {
                         let dropped = drop_retried_plans(&mut self.items);
                         self.turn_steps = self.turn_steps.saturating_sub(dropped);
                     }
                 }
+                self.count_failure(failed);
             }
             Ev::PermissionRequest { request_id, tool_name, description, call_id, input, reason, .. } => {
                 let reason = reason.map(|r| format!("Asks even in {} mode, because {r}.", mode_text(self.mode()).0));
@@ -1709,6 +1721,7 @@ impl CodeScreen {
                 }
                 self.running = false;
                 self.stopping = false;
+                self.stuck = None;
                 self.phase.clear();
                 self.focus_input = true;
                 // changes still waiting for review may have moved on
@@ -1724,6 +1737,8 @@ impl CodeScreen {
                 }
             }
             Ev::SoftInterruptInjected { point, .. } => {
+                // the user had their say: a fresh start for the loop guard
+                self.stuck = None;
                 for it in &mut self.items {
                     if let Item::User { queued, .. } = it {
                         *queued = false;
@@ -1783,6 +1798,34 @@ impl CodeScreen {
                 break;
             }
         }
+    }
+
+    /// The loop guard: stops the turn when the same call has failed the same way [`STUCK_AFTER`]
+    /// times in a row, leaving one row for it and one line saying why. `failed` is the latest
+    /// call's failure (its [`failure_key`], what to call it, and whether it's a plan update);
+    /// `None` for one that didn't fail.
+    fn count_failure(&mut self, failed: Option<(String, String, bool)>) {
+        let Some((key, what, plan)) = failed else {
+            self.stuck = None;
+            return;
+        };
+        let n = match &self.stuck {
+            Some((k, n)) if *k == key => n + 1,
+            _ => 1,
+        };
+        self.stuck = Some((key.clone(), n));
+        if n < STUCK_AFTER || !self.running || self.stopping || self.session.is_none() {
+            return;
+        }
+        // one row: for the plan, its last failed update this turn (each was a try at the same
+        // update), else the last of the streak
+        let dropped = match plan {
+            true => drop_failed(&mut self.items, |s| s.kind() == Kind::Todo, usize::MAX),
+            false => drop_failed(&mut self.items, |s| failure_key(s) == key, n as usize),
+        };
+        self.turn_steps = self.turn_steps.saturating_sub(dropped);
+        self.note(icon::WARNING, format!("Stopped: {what} failed {n} times in a row with the same error, so the agent was stuck in a loop."), theme::WARN);
+        self.cancel();
     }
 
     fn rebuild(&mut self, messages: Vec<HistoryMessage>) {
@@ -2338,6 +2381,38 @@ fn drop_retried_plans(items: &mut Vec<Item>) -> usize {
     items.retain(|_| {
         i += 1;
         !drop[i - 1]
+    });
+    n
+}
+
+/// What makes two failed calls the same for the loop guard: the tool and its error, and for a
+/// command the command too (different commands often fail with the same "exited with code 1").
+fn failure_key(s: &Step) -> String {
+    let command = if s.kind() == Kind::Run { s.input["command"].as_str().unwrap_or("") } else { "" };
+    format!("{}\u{0}{}\u{0}{command}", s.name, s.error.as_deref().unwrap_or(""))
+}
+
+/// The failed call, as the loop guard's note names it.
+fn failed_what(s: &Step) -> String {
+    match s.kind() {
+        Kind::Todo => "the plan update".into(),
+        Kind::Run => "the command".into(),
+        Kind::Edit | Kind::Write | Kind::Patch => "the edit".into(),
+        _ => format!("the {} call", s.name),
+    }
+}
+
+/// Of the last `n` calls this turn that failed and are `same`, keeps only the last: the rest were
+/// tries at the same thing. Returns how many went.
+fn drop_failed(items: &mut Vec<Item>, same: impl Fn(&Step) -> bool, n: usize) -> usize {
+    let start = items.iter().rposition(|it| matches!(it, Item::User { .. })).map_or(0, |i| i + 1);
+    let same: Vec<usize> = (start..items.len()).filter(|&i| matches!(&items[i], Item::Step(s) if s.state == StepState::Failed && same(s))).collect();
+    let Some((_, earlier)) = same[same.len().saturating_sub(n)..].split_last() else { return 0 };
+    let n = earlier.len();
+    let mut i = 0;
+    items.retain(|_| {
+        i += 1;
+        !earlier.contains(&(i - 1))
     });
     n
 }
@@ -4554,6 +4629,59 @@ mod tests {
         c.rebuild(vec![msg("user", &format!("fix it{}", rejected_note(&["a.py".into(), "b.py".into()]))), msg("assistant", "ok")]);
         assert!(matches!(&c.items[0], Item::User { text, .. } if text == "fix it"));
         assert!(matches!(&c.items[1], Item::Note { text, .. } if text == "Told the agent you rejected its changes to a.py and b.py."));
+    }
+
+    #[test]
+    fn a_call_failing_the_same_way_three_times_in_a_row_stops_the_turn() {
+        let (mut c, log) = recorded();
+        c.session = Some("s".into());
+        c.running = true;
+        c.items.push(Item::User { text: "go".into(), steer: false, queued: false });
+        let call = |c: &mut CodeScreen, id: &str, name: &str, input: Value, error: Option<&str>| {
+            c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: name.into() });
+            c.on_event(Ev::ToolCall { session_id: "s".into(), call_id: id.into(), name: name.into(), input });
+            c.on_event(Ev::ToolDone { session_id: "s".into(), call_id: id.into(), name: name.into(), output: String::new(), error: error.map(String::from) });
+        };
+        let retry = "Error: Retry the completion with future_work: [{\"name\":\"concrete next action\",\"relevance\":\"necessary\"}].";
+        // a slip that the retry fixes stays quiet, as before
+        call(&mut c, "t1", "todo", json!({}), Some(retry));
+        call(&mut c, "t2", "todo", json!({}), None);
+        assert_eq!(steps(&c).len(), 1);
+        // another error, or a call that works, in between: not a loop
+        call(&mut c, "t3", "todo", json!({}), Some(retry));
+        call(&mut c, "t4", "todo", json!({}), Some("Error: unknown todo name \"x\""));
+        call(&mut c, "t5", "todo", json!({}), Some(retry));
+        call(&mut c, "r1", "read", json!({"file_path": "a.py"}), None);
+        call(&mut c, "t6", "todo", json!({}), Some(retry));
+        // nor different commands that fail with the same exit code
+        for (id, cmd) in [("b1", "grep -rn a ."), ("b2", "grep -rn b ."), ("b3", "grep -rn c .")] {
+            call(&mut c, id, "bash", json!({"command": cmd}), Some("Command exited with code 1"));
+        }
+        assert!(!c.stopping);
+        // the same call failing the same way 3 times in a row: stopped, with one row and one line
+        let before = steps(&c).len();
+        for id in ["t7", "t8", "t9"] {
+            call(&mut c, id, "todo", json!({}), Some(retry));
+        }
+        assert!(c.stopping);
+        assert_eq!(sent(&log, 1).last(), Some(&Cmd::Cancel { session_id: "s".into() }));
+        // every failed plan update of the turn shows as one row: the last
+        let failed: Vec<&str> = steps(&c).iter().filter(|s| s.state == StepState::Failed && s.kind() == Kind::Todo).map(|s| s.call_id.as_str()).collect();
+        assert_eq!(failed, ["t9"]);
+        assert_eq!(steps(&c).len(), before - 3, "t3 to t8 went, t9 came");
+        assert!(matches!(c.items.last(), Some(Item::Note { text, .. })
+            if text == "Stopped: the plan update failed 3 times in a row with the same error, so the agent was stuck in a loop."));
+        // the same command failing the same way is stuck too
+        c.stopping = false;
+        c.stuck = None;
+        for id in ["c1", "c2", "c3"] {
+            call(&mut c, id, "bash", json!({"command": "cargo test"}), Some("Command exited with code 101"));
+        }
+        assert!(c.stopping);
+        assert!(matches!(c.items.last(), Some(Item::Note { text, .. }) if text.starts_with("Stopped: the command failed 3 times")));
+        // a command's streak shows as one row; other failed commands stay
+        let ids: Vec<&str> = steps(&c).iter().filter(|s| s.kind() == Kind::Run).map(|s| s.call_id.as_str()).collect();
+        assert_eq!(ids, ["b1", "b2", "b3", "c3"]);
     }
 
     #[test]
