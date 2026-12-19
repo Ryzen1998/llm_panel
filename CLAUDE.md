@@ -131,9 +131,15 @@ project; ignore it here.
       `bash` runs only when `guard::read_only_command` passes every command in the line: a strict allowlist (`ls`,
       `cat`, `head`, `wc`, `grep`, `rg`, `find` without actions, `git status/log/diff/show/…`, `tree`, `jq`…; on Windows
       `dir`, `type`, `findstr`, `where`, read-only `git` and PowerShell `Get-ChildItem`/`Get-Content`/`Select-String`…).
-      No redirection but to `/dev/null` or `NUL`, no substitution, expansion, background `&` or shadowing `.bat`. Every
-      other call gets exit 2 and a message saying Plan mode is read-only, not to retry, and to call `present_plan`.
-      Always-allow rules don't apply; Plan never shows an approval card.
+      No redirection but to `/dev/null` or `NUL`, no substitution, expansion, background `&` or shadowing `.bat`, and
+      no `printf` options (`printf -v` sets variables: PATH, GIT_CONFIG_*, bash's `BASH_CMDS`). On Windows also no
+      `""` (git and PowerShell read it as a quote where cmd.exe saw two), no paths on other computers (`\\host\share`,
+      `//host`), and a `cd` must name one folder; a `.bat` is looked for in every folder the line may run in (a `cd`
+      that fails leaves cmd.exe where it was). Every other call gets exit 2 and a message saying Plan mode is
+      read-only, not to retry, and to call `present_plan`. Always-allow rules don't apply; Plan never shows an
+      approval card.
+    - Limits: git trusts the project's own `.git/config`, which can name programs (fsmonitor, textconv, a diff
+      driver), in every mode and in jcode's own `git status` too; a partial clone fetches missing objects when read.
     - Each message sent in Plan mode ends with `plan::NOTE` (the agent is planning); the transcript leaves it out.
     - **Questions and plans:** LLM Panel's own MCP server, `llm-panel jcode-mcp` (run from the gate's copy), is in every
       session as `llm_panel` (`shared: false`; `timeout_secs: 86400`, since jcode's default is 30 s). Its tools,
@@ -205,7 +211,9 @@ project; ignore it here.
     include paid services. While `JCODE_HOME` is set, jcode reads Claude Code's `.claude.json` from
     `$JCODE_HOME/external/`.
   - Run with `GIT_OPTIONAL_LOCKS=0` and git's `diff.autoRefreshIndex=false` (through `GIT_CONFIG_*`). Without them,
-    jcode's `git status` and `git diff` rewrite the project's `.git/index`.
+    jcode's `git status` and `git diff` rewrite the project's `.git/index`. Also `safe.bareRepository=explicit`: a
+    bare repository committed inside a project isn't used unless named with `--git-dir` (its settings could run
+    programs from `git log`).
   - The model is offered only the tools in `config.toml`'s `[tools] enabled` list: read, write, edit, apply_patch, bash,
     agentgrep, todo and mcp (with `mcp_tools = "eager"`, each server's tools by name too). The official jcode starts the
     MCP servers in a project's `.mcp.json`, `.jcode/mcp.json` and `.claude/mcp.json` with no way to turn that off;

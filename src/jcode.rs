@@ -635,9 +635,14 @@ fn jcode_env(paths: &Paths, hook: &str, owner: &str) -> Vec<(&'static str, std::
     // jcode runs `git status` and `git diff` in the project, which rewrite the repo's index
     // (its cache of file times); with these git only reads it, and prints the same
     set("GIT_OPTIONAL_LOCKS", &"0");
-    set("GIT_CONFIG_COUNT", &"1");
+    set("GIT_CONFIG_COUNT", &"2");
     set("GIT_CONFIG_KEY_0", &"diff.autoRefreshIndex");
     set("GIT_CONFIG_VALUE_0", &"false");
+    // a bare repository inside the project (say a committed `fixtures/x.git`) isn't used unless
+    // it's named with --git-dir: its own settings could run programs from `git log` or `git
+    // status`, even in Plan mode
+    set("GIT_CONFIG_KEY_1", &"safe.bareRepository");
+    set("GIT_CONFIG_VALUE_1", &"explicit");
     set("JCODE_HOOK_PRE_TOOL", &hook);
     set("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS", &HOOK_TIMEOUT_MS);
     set(APPROVAL_ENV, &paths.approval_sock());

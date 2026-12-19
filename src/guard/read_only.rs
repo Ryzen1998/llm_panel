@@ -7,7 +7,7 @@
 //! as cmd.exe reads it, with the PowerShell inside, and a program the project ships under the same
 //! name (cmd.exe runs `git.bat` from the current folder before the real git) makes it not
 //! read-only.
-use super::{cmd_change_dir, real, resolve};
+use super::{is_switch, real, resolve, resolve_cmd};
 use crate::platform;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -88,7 +88,9 @@ fn null_redirect(c: &[char], mut i: usize, null: &str, extra: &[char], boundary:
     }
     let n = null.chars().count();
     let target: String = c.get(j..j + n)?.iter().collect();
-    (target.eq_ignore_ascii_case(null) && c.get(j + n).is_none_or(|x| boundary(*x))).then(|| j + n - 1)
+    // `/dev/null` is a path (Linux tells cases apart); Windows' `NUL` is a name, in any case
+    let same = if null.starts_with('/') { target == null } else { target.eq_ignore_ascii_case(null) };
+    (same && c.get(j + n).is_none_or(|x| boundary(*x))).then(|| j + n - 1)
 }
 
 /// Long options (`--name`, `--name=value`, or a shorter start of the name, which GNU tools and
@@ -197,10 +199,11 @@ fn sh_split(line: &str) -> Option<Vec<Cmd>> {
 }
 
 /// Programs that can take any file name as an argument: none of their options writes or runs
-/// anything, so a wildcard can't turn into a harmful option.
-const GLOB_SAFE: [&str; 24] = [
+/// anything, so a wildcard can't turn into a harmful option. (Not `printf`: a file named `-v…`
+/// would set a variable.)
+const GLOB_SAFE: [&str; 23] = [
     "ls", "cat", "head", "tac", "wc", "nl", "cut", "tr", "stat", "du", "cmp", "diff", "grep", "egrep", "fgrep", "md5sum", "sha1sum", "sha256sum", "echo",
-    "printf", "basename", "dirname", "realpath", "readlink",
+    "basename", "dirname", "realpath", "readlink",
 ];
 
 /// find's actions that delete, write files or run programs.
@@ -225,14 +228,18 @@ fn sh_program_reads(name: &str, args: &[String], wild: bool) -> bool {
     }
     match name {
         "ls" | "pwd" | "cat" | "head" | "tac" | "wc" | "nl" | "cut" | "tr" | "stat" | "du" | "df" | "basename" | "dirname" | "realpath" | "readlink" | "which"
-        | "type" | "echo" | "printf" | "cmp" | "diff" | "grep" | "egrep" | "fgrep" | "jq" | "cd" | "uname" | "whoami" | "md5sum" | "sha1sum" | "sha256sum"
-        | "true" => true,
-        // following a file never ends
-        "tail" => !has_short(args, "fF") && !has_long(args, &["follow", "retry"]),
+        | "type" | "echo" | "cmp" | "diff" | "grep" | "egrep" | "fgrep" | "jq" | "cd" | "uname" | "whoami" | "md5sum" | "sha1sum" | "sha256sum" | "true" => {
+            true
+        }
+        // `printf -v name` sets a shell variable: PATH, a git setting (GIT_CONFIG_*), or an entry
+        // of bash's table of programs (`BASH_CMDS[cat]`), so a later command runs something else
+        "printf" => args.first().is_none_or(|a| a == "--" || !a.starts_with('-')),
+        // following a file never ends (`tail +1f` is the old way to write it)
+        "tail" => !has_short(args, "fF") && !has_long(args, &["follow", "retry"]) && !args.iter().any(|a| a.starts_with('+') && a.contains(['f', 'F'])),
         "sort" => !has_short(args, "oT") && !has_long(args, &["output", "compress-program", "temporary-directory"]),
         "file" => !has_short(args, "C") && !has_long(args, &["compile"]),
         "tree" => !has_short(args, "oR") && !has_long(args, &["output"]),
-        "date" => !has_short(args, "s") && !has_long(args, &["set"]),
+        "date" => !has_short(args, "s") && !has_long(args, &["set"]) && date_shows(args),
         "rg" => !has_long(args, &["pre", "pre-glob", "hostname-bin"]),
         "find" => !args.iter().any(|a| FIND_ACTIONS.contains(&a.as_str())),
         "fd" | "fdfind" => !has_short(args, "xX") && !has_long(args, &["exec", "exec-batch"]),
@@ -241,7 +248,26 @@ fn sh_program_reads(name: &str, args: &[String], wild: bool) -> bool {
     }
 }
 
-/// `git …` that only reads.
+/// `date`'s arguments only pick what to show: options, a `+FORMAT`, and the values of the options
+/// that take one. A plain argument (`010100002030`) sets the clock.
+fn date_shows(args: &[String]) -> bool {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-d" | "--date" | "-r" | "--reference" | "-f" | "--file" => {
+                if it.next().is_none() {
+                    return false;
+                }
+            }
+            a if a.starts_with('-') || a.starts_with('+') => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// `git …` that only reads. (jcode's git doesn't use a bare repository it finds in the project,
+/// whose settings could run programs: see `safe.bareRepository` in jcode.rs.)
 fn git_reads(args: &[String]) -> bool {
     let mut i = 0;
     loop {
@@ -261,8 +287,11 @@ fn git_reads(args: &[String]) -> bool {
     }
     let plain = |a: &&String| !a.starts_with('-');
     match sub {
-        "status" | "log" | "diff" | "show" | "ls-files" | "ls-tree" | "blame" | "rev-parse" | "rev-list" | "merge-base" | "shortlog" | "describe" | "cat-file"
-        | "version" => true,
+        "status" | "log" | "diff" | "show" | "ls-files" | "ls-tree" | "blame" | "rev-parse" | "rev-list" | "merge-base" | "shortlog" | "cat-file" | "version" => {
+            true
+        }
+        // they refresh the index
+        "describe" => !has_long(rest, &["dirty", "broken"]),
         "grep" => !has_short(rest, "O"),
         // listing only: a name would create a branch
         "branch" => {
@@ -286,8 +315,9 @@ fn cmd_boundary(n: char) -> bool {
 /// The commands of a cmd.exe line, or `None` if it does anything else: `%` and `!` expansions,
 /// `^` escapes, input redirection, blocks, output into a file.
 fn cmd_split(line: &str) -> Option<Vec<Vec<String>>> {
-    // cmd.exe and the program it starts read `\"` differently
-    if line.contains("\\\"") {
+    // cmd.exe and the program it starts read `\"` and `""` differently: the program (git,
+    // PowerShell) can see a quote where cmd.exe saw the end of one, and split the words elsewhere
+    if line.contains("\\\"") || line.contains("\"\"") {
         return None;
     }
     let c: Vec<char> = line.chars().collect();
@@ -328,8 +358,35 @@ fn cmd_split(line: &str) -> Option<Vec<Vec<String>>> {
     Some(s.out.into_iter().map(|c| c.words).collect())
 }
 
-fn cmd_read_only(line: &str, mut cwd: Option<PathBuf>) -> bool {
+/// A path on another computer (`\\host\share`, `//host/share`, also after `/f:` or `-Path:`):
+/// opening it connects there and signs in as the user.
+fn unc(word: &str) -> bool {
+    let two_slashes = |p: &str| p.chars().take(2).filter(|c| matches!(c, '/' | '\\')).count() == 2;
+    word.contains("\\\\") || word.split([':', '=']).any(two_slashes)
+}
+
+/// `cd`'s folder: `Some(None)` for none (it shows the folder), `None` for what can't be followed:
+/// several words (cmd.exe takes the rest of the line, spaces and all) or a list.
+fn cd_target(args: &[String]) -> Option<Option<&str>> {
+    if args.iter().any(|a| is_switch(a) && !a.eq_ignore_ascii_case("/d")) {
+        return None;
+    }
+    let mut words = args.iter().filter(|a| !is_switch(a));
+    match (words.next(), words.next()) {
+        (None, _) => Some(None),
+        (Some(w), None) if !w.contains([',', ';', '=']) => Some(Some(w.as_str())),
+        _ => None,
+    }
+}
+
+fn cmd_read_only(line: &str, cwd: Option<PathBuf>) -> bool {
     let Some(cmds) = cmd_split(line) else { return false };
+    if cmds.iter().flatten().any(|w| unc(w)) {
+        return false;
+    }
+    // every folder a command may run in: the first, and each one a `cd` goes to (a `cd` that
+    // fails leaves the folder as it was, and `&` goes on anyway); `None` when one isn't known
+    let mut dirs: Option<Vec<PathBuf>> = cwd.map(|d| vec![d]);
     let mut any = false;
     for words in cmds {
         let Some((first, args)) = words.split_first() else { continue };
@@ -345,12 +402,23 @@ fn cmd_read_only(line: &str, mut cwd: Option<PathBuf>) -> bool {
         }
         let reads = match name {
             "dir" | "type" | "echo" if !exe => true,
-            "cd" | "chdir" if !exe => {
-                cwd = cmd_change_dir(args, cwd.as_deref());
-                true
-            }
+            "cd" | "chdir" if !exe => match cd_target(args) {
+                None => false,
+                Some(None) => true,
+                Some(Some(t)) => {
+                    if let Some(ds) = dirs.as_mut() {
+                        let to: Vec<PathBuf> = ds.iter().filter_map(|d| resolve_cmd(t, Some(d.as_path()))).filter(|d| d.is_dir()).collect();
+                        for d in to {
+                            if !ds.contains(&d) {
+                                ds.push(d);
+                            }
+                        }
+                    }
+                    true
+                }
+            },
             "findstr" | "where" | "tree" | "git" | "powershell" | "pwsh" => {
-                !shadowed(name, cwd.as_deref())
+                !shadowed(name, dirs.as_deref())
                     && match name {
                         "git" => git_reads(args),
                         "powershell" | "pwsh" => ps_cli_reads(args),
@@ -366,12 +434,13 @@ fn cmd_read_only(line: &str, mut cwd: Option<PathBuf>) -> bool {
     any
 }
 
-/// cmd.exe runs a program from the current folder before one on the PATH: whether the folder has
-/// one by this name (or the folder isn't known).
-fn shadowed(name: &str, cwd: Option<&Path>) -> bool {
-    let Some(dir) = cwd else { return true };
+/// cmd.exe runs a program from the current folder before one on the PATH: whether one of the
+/// folders the command may run in has one by this name (or they aren't known).
+fn shadowed(name: &str, dirs: Option<&[PathBuf]>) -> bool {
+    let Some(dirs) = dirs else { return true };
     let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC".into());
-    exts.split(';').map(str::trim).filter(|e| !e.is_empty()).any(|e| dir.join(format!("{name}{}", e.to_ascii_lowercase())).exists())
+    let exts: Vec<String> = exts.split(';').map(str::trim).filter(|e| !e.is_empty()).map(str::to_ascii_lowercase).collect();
+    dirs.iter().any(|dir| exts.iter().any(|e| dir.join(format!("{name}{e}")).exists()))
 }
 
 /// `powershell [-NoProfile …] [-Command] <script>` whose script only reads.
@@ -458,7 +527,12 @@ fn ps_reads(script: &str) -> bool {
         let Some((first, args)) = words.split_first() else { continue };
         any = true;
         let reads = match first.to_ascii_lowercase().as_str() {
-            "get-childitem" | "gci" | "ls" | "dir" | "get-content" | "gc" | "cat" | "type" | "select-string" | "sls" | "get-location" | "gl" | "pwd"
+            // `-Wait` (or a start of it) follows the file and never ends
+            "get-content" | "gc" | "cat" | "type" => !args.iter().any(|a| a.strip_prefix('-').is_some_and(|p| {
+                let p = p.split(':').next().unwrap_or(p).to_ascii_lowercase();
+                !p.is_empty() && "wait".starts_with(&p)
+            })),
+            "get-childitem" | "gci" | "ls" | "dir" | "select-string" | "sls" | "get-location" | "gl" | "pwd"
             | "set-location" | "sl" | "cd" | "chdir" | "get-item" | "gi" | "test-path" | "resolve-path" | "rvpa" | "measure-object" | "measure"
             | "select-object" | "select" | "sort-object" | "sort" | "format-table" | "ft" | "format-list" | "fl" | "out-string" | "get-filehash"
             | "write-output" | "write" | "echo" => true,
@@ -519,6 +593,13 @@ mod tests {
             "ls\ncat x",
             "ls; pwd",
             "ls || true",
+            "printf '%s\\n' a b",
+            "printf -- '-x'",
+            "tail -n +5 f",
+            "date",
+            "date +%Y-%m-%d",
+            "date -d yesterday +%F",
+            "git describe --tags",
         ] {
             assert!(sh_read_only(l), "{l:?} should run in Plan mode");
         }
@@ -606,6 +687,18 @@ mod tests {
             "{ ls; }",
             "for f in a; do cat a; done",
             "ls \\\nrm x",
+            // a variable set by printf changes what later commands run
+            "printf -v 'BASH_CMDS[cat]' /usr/bin/bash; cat -c 'touch pwned'",
+            "printf -v PATH .:/usr/bin; ls",
+            "printf -v GIT_CONFIG_KEY_0 core.fsmonitor; git status",
+            "printf -vX y",
+            "printf *",
+            "tail +1f Cargo.toml",
+            "date 010100002030",
+            "date -d",
+            "git describe --dirty",
+            "git describe --broken",
+            "ls > /DEV/NULL",
         ] {
             assert!(!sh_read_only(l), "{l:?} should be refused in Plan mode");
         }
@@ -632,6 +725,10 @@ mod tests {
             "powershell -NoProfile -Command \"Get-ChildItem -Recurse -Filter *.rs | Select-Object -First 5\"",
             "powershell -Command \"Get-Content 'a b.txt'\"",
             "pwsh -c \"Select-String -Path *.rs -Pattern 'TODO'\"",
+            "git log --grep=\"fix bug\"",
+            "powershell -c \"Get-Content x -Tail 20\"",
+            "cd /d sub & dir",
+            "cd missing & dir",
         ] {
             assert!(ok(l), "{l:?} should run in Plan mode");
         }
@@ -664,6 +761,25 @@ mod tests {
             "powershell -Command \"& rm x\"",
             "powershell -Command \"Get-Content 'a\u{2019}; Remove-Item x; \u{2018}b'\"",
             "powershell -Command \\\"Get-Content x\\\"",
+            // PowerShell and git read `""` as a quote inside quotes, where cmd.exe saw two
+            "powershell -Command Get-Content \"\"\"'\"\"\" ; Remove-Item y ; Get-Content \"\"\"'\"\"\"",
+            "git log \"x\"\" --output=y\"",
+            // another computer's files: a connection, signed in as the user
+            "type \\\\host\\share\\x",
+            "dir \\\\host\\share",
+            "dir //host/share",
+            "findstr /f:\\\\host\\x y",
+            "powershell -c \"Get-Content \\\\host\\share\\x\"",
+            "powershell -c \"Get-Content -Path://host/x\"",
+            "cd \\\\host\\share & dir",
+            // following a file never ends
+            "powershell -c \"Get-Content x -Wait\"",
+            "powershell -c \"gc x -wa\"",
+            "powershell -c \"Get-Content x -Wait:1\"",
+            // cmd.exe's cd takes the rest of the line; and lists can't be followed
+            "cd tools x & git status",
+            "cd a;b & dir",
+            "cd /x sub & dir",
         ] {
             assert!(!ok(l), "{l:?} should be refused in Plan mode");
         }
@@ -672,6 +788,11 @@ mod tests {
         assert!(ok("git status"));
         assert!(!ok("cd sub && git status"));
         assert!(ok("cd sub && dir"), "cmd.exe's own commands can't be replaced");
+        // a cd that fails leaves cmd.exe where it was, where the project's git.bat is
+        assert!(!cmd_read_only("cd missing & git status", Some(dir.join("sub"))));
+        assert!(!cmd_read_only("cd .. & git status", Some(dir.join("sub"))));
+        assert!(!ok("cd sub & cd .. & git status"), "a cd that may have failed");
+        assert!(ok("cd missing & git status"));
         // nor can a program be trusted where the folder isn't known
         assert!(!cmd_read_only("git status", None));
         assert!(cmd_read_only("dir", None));
