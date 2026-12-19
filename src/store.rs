@@ -199,7 +199,7 @@ pub struct Settings {
     pub code_projects: Vec<String>,
     /// Think on the Code screen (the agent reasons before it acts).
     pub code_think: bool,
-    /// The Code screen's approval mode per project folder (`review` or `turbo`; Ask otherwise).
+    /// The Code screen's approval mode per project folder (`review`, `turbo` or `plan`; Ask otherwise).
     pub code_modes: std::collections::BTreeMap<String, String>,
     /// The Code screen terminal's Run command per project folder.
     #[serde(default)]

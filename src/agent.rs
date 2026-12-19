@@ -175,10 +175,15 @@ pub enum ApprovalMode {
     Review,
     /// Nothing asks, except the few calls [`crate::guard::still_asks`] lists.
     Turbo,
+    /// Read-only: the agent explores, asks the user what it needs to know and presents a plan;
+    /// nothing that changes files runs until the user approves it (and picks a mode to build in).
+    Plan,
 }
 
 impl ApprovalMode {
-    pub const ALL: [ApprovalMode; 3] = [ApprovalMode::Ask, ApprovalMode::Review, ApprovalMode::Turbo];
+    pub const ALL: [ApprovalMode; 4] = [ApprovalMode::Ask, ApprovalMode::Review, ApprovalMode::Turbo, ApprovalMode::Plan];
+    /// The modes an approved plan can be built in.
+    pub const BUILD: [ApprovalMode; 3] = [ApprovalMode::Ask, ApprovalMode::Review, ApprovalMode::Turbo];
 
     /// As kept in the settings.
     pub fn key(self) -> &'static str {
@@ -186,6 +191,7 @@ impl ApprovalMode {
             ApprovalMode::Ask => "ask",
             ApprovalMode::Review => "review",
             ApprovalMode::Turbo => "turbo",
+            ApprovalMode::Plan => "plan",
         }
     }
 
@@ -294,6 +300,9 @@ pub enum Cmd {
     SetApprovalMode { session_id: String, mode: ApprovalMode },
     /// The tools the session's model is offered. Reply: [`Ev::Tools`].
     ListTools { session_id: String },
+    /// The user's answer to [`Ev::Question`]: the text the agent gets as the tool's result. Not
+    /// part of jcode's protocol: the engine hands it to LLM Panel's own MCP server. No reply.
+    AnswerQuestion { session_id: String, request_id: String, answer: String },
 }
 
 /// Events from the engine to the screen: jcode's `ApiEvent`, the part the screen uses, plus
@@ -503,9 +512,36 @@ pub enum Ev {
         #[serde(default)]
         tools: Vec<ToolInfo>,
     },
+    /// The agent asks the user something through LLM Panel's own tools (`ask_user`, or
+    /// `present_plan` with a plan to approve), and waits. Answered with [`Cmd::AnswerQuestion`]; a
+    /// stopped or finished turn takes it away. Not part of jcode's protocol: the engine's MCP
+    /// server sends it.
+    Question {
+        session_id: String,
+        request_id: String,
+        /// The tool call it is (the step the card goes on), when known.
+        #[serde(default)]
+        call_id: Option<String>,
+        kind: QuestionKind,
+        /// The question, or the plan (Markdown).
+        text: String,
+        /// Answers to pick from (questions only; the user can always type their own).
+        #[serde(default)]
+        options: Vec<String>,
+    },
     /// Anything else jcode sends.
     #[serde(other)]
     Unknown,
+}
+
+/// What [`Ev::Question`] asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionKind {
+    /// An answer to a question (`ask_user`).
+    Ask,
+    /// A yes to a plan, or what to change in it (`present_plan`).
+    Plan,
 }
 
 impl Ev {
@@ -541,7 +577,8 @@ impl Ev {
             | SessionStatus { session_id, .. }
             | ConnectionPhase { session_id, .. }
             | McpReady { session_id, .. }
-            | Tools { session_id, .. } => session_id,
+            | Tools { session_id, .. }
+            | Question { session_id, .. } => session_id,
             Attached { session } => &session.session_id,
             _ => return None,
         })
@@ -1022,12 +1059,14 @@ pub struct Mock {
     open_call: Option<(String, String)>,
     open_text: Option<String>,
     next_id: u64,
+    /// The user's answer to the question in flight: (request id, answer).
+    answer: Option<(String, String)>,
 }
 
 impl Mock {
     pub fn new(demo_dir: Option<PathBuf>) -> Self {
         let speed = std::env::var("LLM_PANEL_CODE_SPEED").ok().and_then(|s| s.parse().ok()).filter(|s: &f64| *s > 0.0).unwrap_or(1.0);
-        Mock { speed, demo_dir, sessions: vec![], cur: 0, steers: vec![], decision: None, open_call: None, open_text: None, next_id: 1 }
+        Mock { speed, demo_dir, sessions: vec![], cur: 0, steers: vec![], decision: None, open_call: None, open_text: None, next_id: 1, answer: None }
     }
 
     fn id(&mut self, prefix: &str) -> String {
@@ -1211,6 +1250,8 @@ impl Mock {
             },
             // the scripted engine has no MCP servers
             Cmd::ListTools { session_id } => link.emit(Ev::Tools { session_id, tools: vec![] }),
+            // nothing is asking
+            Cmd::AnswerQuestion { .. } => true,
             Cmd::SendMessage { .. } | Cmd::SoftInterrupt { .. } => unreachable!("handled by run"),
         }
     }
@@ -1226,6 +1267,10 @@ impl Mock {
             Cmd::PermissionResponse { request_id, decision, .. } => {
                 self.decision = Some((request_id, decision));
                 ok(link.emit(Ev::Ok))
+            }
+            Cmd::AnswerQuestion { request_id, answer, .. } => {
+                self.answer = Some((request_id, answer));
+                Ok(())
             }
             c @ (Cmd::ListSessions { .. } | Cmd::GetHistory { .. } | Cmd::RuntimeCommand { .. } | Cmd::RevokeRule { .. } | Cmd::SetApprovalMode { .. } | Cmd::ListTools { .. }) => ok(self.idle_cmd(link, c)),
             _ => ok(link.emit(Ev::Error { code: "invalid_request".into(), message: "The agent is busy. Try again when this turn ends.".into() })),
@@ -1319,10 +1364,17 @@ impl Mock {
             }
         }
         self.wait(link, 40)?;
-        // as the jcode client's gate decides
+        // as the jcode client's gate decides; Plan mode refuses what may change anything
         let s = &self.sessions[self.cur];
+        if gated && s.mode == ApprovalMode::Plan && !(name == "bash" && crate::guard::read_only_command(&input, Some(Path::new(&self.dir())), None)) {
+            self.open_call = None;
+            let msg = "Blocked: LLM Panel is in Plan mode, which is read-only. Don't retry this; call present_plan when your plan is ready.";
+            self.sessions[self.cur].history.push(HistoryMessage { role: "tool".into(), content: msg.into(), tool: Some(HistoryTool { id: call_id.clone(), name: name.into(), input }) });
+            self.emit(link, Ev::ToolDone { session_id: sid, call_id, name: name.into(), output: String::new(), error: Some(msg.into()) })?;
+            return Ok(false);
+        }
         let (asks, reason) = match s.mode {
-            ApprovalMode::Ask => (!s.rules.iter().any(|r| r.covers(name, &input)), None),
+            ApprovalMode::Ask | ApprovalMode::Plan => (!s.rules.iter().any(|r| r.covers(name, &input)), None),
             _ => {
                 let why = crate::guard::still_asks(name, &input, Some(Path::new(&self.dir())), None);
                 (why.is_some(), why)
@@ -1460,6 +1512,11 @@ impl Mock {
         self.tool(link, "agentgrep", json!({"query": "try_take", "path": "."}), false, &[(140, grep.into())], None)?;
         self.usage(link, 2_380, 210)?;
         self.say(link, "`try_take` refills lazily, then checks the count. I'll add `try_take_n` next to it, so a caller can take several tokens at once: all of them, or none.")?;
+        self.build(link)
+    }
+
+    /// The second half of the first turn: the edits, a failing test run, the fix.
+    fn build(&mut self, link: &Link) -> Flow {
         let edit = json!({"intent": "Add try_take_n: take n tokens at once, or none", "file_path": "src/bucket.rs", "edits": [{"old_string": EDIT_ADD_OLD, "new_string": EDIT_ADD_NEW}]});
         if !self.tool(link, "edit", edit, true, &[(160, "Applied 1 edit to src/bucket.rs\n".into())], None)? {
             self.say(link, "Understood, I left `src/bucket.rs` unchanged. Tell me how you'd like `try_take_n` to behave and I'll try again.")?;
@@ -1496,6 +1553,79 @@ impl Mock {
         )
     }
 
+    /// A turn in Plan mode: look around (read-only), ask a question on a card, present a plan.
+    /// Approved, it builds in the mode the user picked; with feedback, it presents the plan again.
+    fn plan_turn(&mut self, link: &Link, first: bool) -> Flow {
+        if first {
+            self.think(link, "Plan mode: I can only read. The user wants an all-or-nothing `try_take_n`. I'll look at how `Bucket` refills, then settle the open question before I propose anything.")?;
+            self.usage(link, 3_400, 96)?;
+            self.say(link, "I'll read the bucket and its tests before planning.")?;
+            self.read(link, "src/bucket.rs", BUCKET_RS)?;
+            self.read(link, "tests/bucket.rs", TESTS_RS)?;
+            self.usage(link, 2_380, 120)?;
+            let q = json!({
+                "question": "When fewer than n tokens are available, should try_take_n take none of them, or take what's there and report how many?",
+                "options": ["Take none (all or nothing)", "Take what's there and return the count"],
+            });
+            let a = self.ask(link, QuestionKind::Ask, q)?;
+            self.usage(link, 640, 60)?;
+            let all_or_nothing = !crate::plan::answer_in(&a).is_some_and(|t| t.contains("count"));
+            self.think(link, if all_or_nothing { "All or nothing, then: a bool like try_take." } else { "Partial takes: it returns how many it took." })?;
+        } else {
+            self.think(link, "The user wants changes to the plan. I'll revise it.")?;
+        }
+        let plan = "**Goal:** add `Bucket::try_take_n(n)`, which takes `n` tokens at once or none.\n\n\
+                    1. **src/bucket.rs**: add `try_take_n` next to `try_take`. Refill first, then check the count, so tokens that arrived since the last call are counted.\n\
+                    2. **tests/bucket.rs**: one test for the all-or-nothing rule, one for tokens that refill between calls.\n\
+                    3. Run `cargo test` and fix what fails.";
+        self.say(link, "Here's my plan.")?;
+        loop {
+            let a = self.ask(link, QuestionKind::Plan, json!({ "plan": plan }))?;
+            if let Some(mode) = crate::plan::approved_in(&a) {
+                self.think(link, &format!("Approved, in {} mode. Building it now.", mode.key()))?;
+                self.plan(link, &[("Add try_take_n", "in_progress"), ("Test it", "pending"), ("Run the tests and fix failures", "pending")])?;
+                return self.build(link);
+            }
+            if a.contains("next message") {
+                return self.say(link, "OK. Tell me what to change and I'll revise the plan.");
+            }
+            self.think(link, "Feedback on the plan. I'll fold it in and present it again.")?;
+            self.say(link, "Revised: the same steps, with your change folded in.")?;
+        }
+    }
+
+    /// A call to one of LLM Panel's own tools, as its MCP server makes it: the question goes to the
+    /// screen, and the call waits for the answer, which is its result.
+    fn ask(&mut self, link: &Link, kind: QuestionKind, input: Value) -> Flow<String> {
+        let sid = self.sid();
+        let call_id = self.id("call");
+        let tool = if kind == QuestionKind::Plan { crate::plan::PLAN_TOOL } else { crate::plan::ASK_TOOL };
+        let name = format!("mcp__{}__{tool}", crate::plan::SERVER);
+        self.emit(link, Ev::ToolStart { session_id: sid.clone(), call_id: call_id.clone(), name: name.clone() })?;
+        self.open_call = Some((call_id.clone(), name.clone()));
+        self.emit(link, Ev::ToolInputDelta { session_id: sid.clone(), call_id: call_id.clone(), delta: input.to_string() })?;
+        self.wait(link, 60)?;
+        self.emit(link, Ev::ToolExec { session_id: sid.clone(), call_id: call_id.clone(), name: name.clone() })?;
+        let (text, options) = crate::plan::read_input(tool, &input).unwrap_or_default();
+        let request_id = self.id("q");
+        self.emit(link, Ev::Question { session_id: sid.clone(), request_id: request_id.clone(), call_id: Some(call_id.clone()), kind, text, options })?;
+        self.status(link, "tool_running")?;
+        let answer = loop {
+            self.wait(link, 40)?;
+            if let Some((r, a)) = self.answer.take() {
+                if r == request_id {
+                    break a;
+                }
+            }
+        };
+        self.open_call = None;
+        self.emit(link, Ev::ToolOutputDelta { session_id: sid.clone(), call_id: call_id.clone(), delta: answer.clone() })?;
+        self.sessions[self.cur].history.push(HistoryMessage { role: "tool".into(), content: answer.clone(), tool: Some(HistoryTool { id: call_id.clone(), name: name.clone(), input }) });
+        self.emit(link, Ev::ToolDone { session_id: sid, call_id, name, output: String::new(), error: None })?;
+        self.status(link, "generating")?;
+        Ok(answer)
+    }
+
     /// Any later turn: a short look and an answer.
     fn follow_up(&mut self, link: &Link) -> Flow {
         self.think(link, "A follow-up. Let me check how the crate exposes the bucket before answering.")?;
@@ -1524,7 +1654,13 @@ impl Mock {
             self.emit(link, Ev::SessionRenamed { session_id: session_id.into(), title: None, display_title: title })?;
         }
         self.status(link, "generating")?;
-        let r = if first { self.demo_turn(link) } else { self.follow_up(link) };
+        let r = if self.sessions[i].mode == ApprovalMode::Plan {
+            self.plan_turn(link, first)
+        } else if first {
+            self.demo_turn(link)
+        } else {
+            self.follow_up(link)
+        };
         let sid = session_id.to_string();
         match r {
             Ok(()) => {

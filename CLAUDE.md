@@ -33,7 +33,7 @@ project; ignore it here.
 ## Source map (`src/`)
 | File | What it does |
 |---|---|
-| `main.rs` | Entry. GUI by default; `tui`, `daemon`, `status`, `stop`, `install-service`, `setup` (`--ctx N`, `--no-opencode`, `--force`), `--help`, `--version`. The hidden `jcode-gate` / `jcode-reaper` are handled first. |
+| `main.rs` | Entry. GUI by default; `tui`, `daemon`, `status`, `stop`, `install-service`, `setup` (`--ctx N`, `--no-opencode`, `--force`), `--help`, `--version`. The hidden `jcode-gate` / `jcode-reaper` / `jcode-mcp` are handled first. |
 | `app.rs` | The GUI: sidebar, chat, Compare, settings, model card, the Chat ⇄ Code switch (Ctrl+1 / Ctrl+2), test hooks. |
 | `api.rs` | OpenAI-compatible streaming (SSE), compaction summaries, titles. A reply cut off mid-stream is reported as an error. |
 | `md.rs` | Markdown → egui, with code cards. |
@@ -52,10 +52,12 @@ project; ignore it here.
 | `mcp_page.rs` | The MCP page: Installed / On this machine / Catalog, the editor, Paste JSON, Check, Install. |
 | `agent.rs` | Engine interface (`Backend`, `Cmd` / `Ev`) and a scripted mock engine. |
 | `jcode.rs` | jcode client: install (LLM Panel's build first), config, system prompt, memory overlay, approval gate, modes and MCP policy, reaper, Always-allow rules. |
-| `guard.rs` | What still asks in Review and Turbo mode (see "Approval modes"). A safety net, not a sandbox. |
+| `guard.rs` | What still asks in Review and Turbo mode (see "Approval modes"). A safety net, not a sandbox. `guard/read_only.rs`: the commands Plan mode lets run. |
+| `plan.rs` | Plan mode apart from the gate: LLM Panel's own MCP server (`ask_user`, `present_plan`), the texts the agent gets back, the note on messages sent in Plan mode. |
 | `review.rs` | Review mode's snapshot store: the snapshot before a task, the changed files, Accept / Reject, recovery. |
 | `platform/` | All OS code: `mod.rs` picks `linux/*.rs` or `windows/*.rs` for each area (ipc, proc, fs, signals, user, sys, desktop, term). |
 | `tests/jcode_gate.rs` | The gate's exit codes and the reaper, run as jcode runs them (Linux and Windows). |
+| `tests/plan_mcp.rs` | `llm-panel jcode-mcp` run as jcode runs it: a question reaches the panel and its answer comes back; no panel fails at once. |
 | `tests/platform.rs`, `tests/platform_boundary.rs` | The platform layer on its own; no OS code outside `src/platform/`. |
 
 ## Memory (Chat)
@@ -123,6 +125,28 @@ project; ignore it here.
       rejecting one asks first ("Reject anyway"). Files the agent changed through bash in such a task are tagged too
       (the safe side). Without terminal use, nothing changes.
   - **Turbo:** nothing asks.
+  - **Plan:** read-only. The agent looks around, asks questions and proposes a plan; nothing changes until the user
+    approves it. Shift+Tab turns it on and off (back to the mode before it), anywhere but in the terminal.
+    - The gate (`jcode::plan_verdict`) runs read, agentgrep, todo, jcode's `mcp` list/search and LLM Panel's own tools.
+      `bash` runs only when `guard::read_only_command` passes every command in the line: a strict allowlist (`ls`,
+      `cat`, `head`, `wc`, `grep`, `rg`, `find` without actions, `git status/log/diff/show/…`, `tree`, `jq`…; on Windows
+      `dir`, `type`, `findstr`, `where`, read-only `git` and PowerShell `Get-ChildItem`/`Get-Content`/`Select-String`…).
+      No redirection but to `/dev/null` or `NUL`, no substitution, expansion, background `&` or shadowing `.bat`. Every
+      other call gets exit 2 and a message saying Plan mode is read-only, not to retry, and to call `present_plan`.
+      Always-allow rules don't apply; Plan never shows an approval card.
+    - Each message sent in Plan mode ends with `plan::NOTE` (the agent is planning); the transcript leaves it out.
+    - **Questions and plans:** LLM Panel's own MCP server, `llm-panel jcode-mcp` (run from the gate's copy), is in every
+      session as `llm_panel` (`shared: false`; `timeout_secs: 86400`, since jcode's default is 30 s). Its tools,
+      `ask_user {question, options?}` and `present_plan {plan}`, run in every mode without asking. Each call goes to the
+      panel's plan socket (`<socks>/plan.sock`, `LLM_PANEL_PLAN_SOCK`); the panel matches it to the call the gate let
+      through and shows a card, and the user's answer is the tool's result. `present_plan` outside Plan mode answers
+      "carry on". The name `llm_panel` is kept free: a user's or project's server of that name is renamed.
+    - Question card: a button per option (keys 1–9), or an answer typed in the composer (Enter).
+    - Plan card: the plan; Build in Ask / Review / Turbo (keys 1–3; default: the mode before Plan, Ask after a
+      restart); **Build it** (Y) sets the project's mode, tells the gate, then answers, so the agent builds in the same
+      session (Review takes its snapshot first); **Keep planning** (N) sends back what's typed, or with nothing typed
+      the agent waits for the next message.
+    - Stop, the turn's end and quitting answer an open question with an error, so the call never hangs.
   - **What asks in every mode:** in Review and Turbo, `guard::still_asks` still asks, with its reason on the card and no
     Always allow:
     - `sudo`, `doas`, `pkexec`, `su` and `run0`;
@@ -205,8 +229,8 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (133 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 12 in `tests/jcode_gate.rs`, 8 in
-  `tests/platform.rs` and 2 in `tests/platform_boundary.rs`).
+  (148 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 12 in `tests/jcode_gate.rs`, 3 in
+  `tests/plan_mcp.rs`, 8 in `tests/platform.rs` and 2 in `tests/platform_boundary.rs`).
 - Windows cross-build (cargo-xwin, MSVC; Microsoft's CRT and SDK are cached in `~/.cache/cargo-xwin`):
   `XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 CARGO_BUILD_RUSTC_WRAPPER= CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/ignore:4099" cargo xwin build --release --target x86_64-pc-windows-msvc`
   (and `cargo xwin check --all-targets`). Expect 0 warnings.
@@ -223,7 +247,7 @@ project; ignore it here.
   - `LLM_PANEL_PROMPTS`: steps joined with `|||`.
   - `LLM_PANEL_CODE_MOCK`, `LLM_PANEL_CODE_DEMO`, `LLM_PANEL_CODE_SPEED`: the scripted engine.
   - `LLM_PANEL_JCODE_LOG`: frames and gate decisions.
-  - `LLM_PANEL_APPROVAL_SOCK`.
+  - `LLM_PANEL_APPROVAL_SOCK`, `LLM_PANEL_PLAN_SOCK`.
   - `LLM_PANEL_TEST_BROKEN_GATE`: the self-test must refuse to start.
   - `LLM_PANEL_MCP_CATALOG`: the Catalog tab reads the registry's answer from this file instead of the network.
 - Memory and search steps: `REMEMBER:<n>` (message index, negative from the end), `FACT:<text>`, `ONELINE`,
@@ -235,7 +259,12 @@ project; ignore it here.
   - `CODE:UNTIL:approval|idle|running|ready|installed|cmd|plan|tools=N|rules|norules|model|nomodel|review|noreview`,
     `CODE:UNTIL:mcpcard|mcp|checked|catalog|termbusy|termidle`;
   - `CODE:ALLOW|ALWAYS|DENY`, `CODE:ANSWERALL[:always]`, `CODE:RULES`, `CODE:REVOKE`;
-  - `CODE:MODE:<ask|review|turbo>`, `CODE:MODEMENU`;
+  - `CODE:MODE:<ask|review|turbo|plan>`, `CODE:MODEMENU`, `CODE:PLANKEY` (Shift+Tab);
+  - Plan mode's cards: `CODE:UNTIL:question|planready|card`, `CODE:ANSWER:<n|text>`, `CODE:BUILD[:<mode>]`,
+    `CODE:BUILDIN:<mode>`, `CODE:KEEPPLANNING:<text>`, `CODE:TYPE:<text>` (composer text, not sent), and
+    `CODE:PLANALL[:<mode>]` (first option to each question, approval cards refused; with a mode each plan is built
+    in it until the turn ends, without one it stops at the plan card);
+  - `CODE:SHOT:<png>`: a screenshot mid-run (the run goes on);
   - `CODE:ACCEPT:<file>`, `CODE:REJECT:<file>`, `CODE:ACCEPTALL`, `CODE:REJECTALL` (leaves "terminal" rows, like the
     button), `CODE:REJECTASK:<file>`, `CODE:REVIEWOPEN[:file]`;
   - `CODE:MCP`, `CODE:MCPCLOSE`, `CODE:MCPALLOW|MCPDENY` (the project card), `CODE:MCPTAB:<installed|machine|catalog>`,
@@ -245,6 +274,9 @@ project; ignore it here.
   - `CODE:THINK[:on|off]`, `CODE:INSTALL`, `CODE:WAIT:<ms>`;
   - `CODE:COMPACT|REWIND|UNDO|STOP`, `CODE:STOPMODEL|STARTMODEL`;
   - `CODE:OPEN:…`, `CODE:SCROLL:…`.
+- Screenshots without the user's screen (a test window hidden behind other windows never draws): a private headless
+  display, `dbus-run-session -- mutter --headless --no-x11 --virtual-monitor 1500x980 --wayland-display lp-test` with its
+  own `XDG_RUNTIME_DIR` and `HOME`; run the test window with the same `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY=lp-test`.
 - Look at a screenshot of every screen you change. Keep screenshots in `design-shots/`, which git ignores. The design
   notes are in `design-shots/README.md` in the main checkout.
 - The model server: check what's running before starting it. Only one instance fits. Stop only what you started. For
@@ -280,6 +312,9 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-20, Plan mode** (branch `claude/plan-mode`, not merged): a fourth mode, read-only at the gate, with
+  LLM Panel's own MCP server for questions and plans (`plan.rs`), the question and plan cards, Build it / Keep planning,
+  Shift+Tab, and `guard/read_only.rs`.
 - **2026-12-20, Windows port** (merged in `1cf65a2`): the platform layer (`73077f7`), its Windows
   body (`f7cd371`), LLM Panel's jcode for Windows (`b9c8fc2`), Windows-ready product code (`9c6fc4a`), the Windows
   bundle (`a6f668e`), the tests under Wine (`b723423`). Linux behaves as before.

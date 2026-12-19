@@ -60,10 +60,11 @@ The built-in installer handles everything automatically with live progress bars 
 - **One-Click Server Control** — Start, Stop, live VRAM meter, context switcher (`128K / 192K / 256K`), auto-start on first message, and smart idle auto-unload (automatically pauses while OpenCode is running).
 - **Built-in Coding Agent Launcher** — Open **OpenCode v2** directly in any project folder from **Tools → OpenCode** (with recent folders history). On Linux, **Tools** also installs and runs **Hermes Agent** and **DeepSeek Harness**.
 - **Rich Chat Workspace** — Markdown & syntax-highlighted code blocks, collapsible Thinking traces, file/PDF/image attachments (`@` file picker, paste, or drag-and-drop), chat folders, pinning, search (`Ctrl+K`), auto-compaction, and side-by-side comparison.
-- **Code Screen (`Ctrl+2`)** — a coding agent ([jcode](https://github.com/1jehuang/jcode)) running on your local model in any project folder: sessions, diffs, a live plan checklist, steering mid-task, and a built-in terminal panel for running your project. Three approval modes:
+- **Code Screen (`Ctrl+2`)** — a coding agent ([jcode](https://github.com/1jehuang/jcode)) running on your local model in any project folder: sessions, diffs, a live plan checklist, steering mid-task, and a built-in terminal panel for running your project. Four modes:
   - **Ask** — approve each edit and command before it runs.
   - **Review** — the agent works freely; afterwards you see each changed file as a diff and accept or reject it.
   - **Turbo** — no prompts, except for the few risky commands (such as deleting outside the project) that always ask.
+  - **Plan** (`Shift+Tab`) — read-only: the agent looks around, asks you questions with one-click answers, and proposes a plan. **Build it** switches to Ask, Review or Turbo and the agent builds it; **Keep planning** sends your changes back.
 - **MCP Servers** — add, check and switch MCP servers for the coding agent on the MCP page. A project's own `.mcp.json` servers are asked about the first time you open it and stay off until you allow them.
 - **Memory** — a memory note the model reads in Chat and in the Code screen; save any message with **Remember this**, and edit the note anytime.
 

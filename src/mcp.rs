@@ -834,6 +834,9 @@ pub enum Origin {
     User(String),
     /// One of the session's project's own servers, by its name in the project's file.
     Project(String),
+    /// LLM Panel's own server, with the agent's tools for questions and plans
+    /// ([`crate::plan::SERVER`]).
+    Panel,
 }
 
 /// `$JCODE_HOME/mcp.json` for one session, and the jcode name of each server in it.
@@ -844,8 +847,9 @@ pub struct Given {
 }
 
 /// The servers for a session: the user's that are on, and the project's that are allowed. Each gets
-/// a [`safe_name`]; a project server whose name is taken gets `_project`. Unless the entry says
-/// otherwise, servers run per session in the project folder (`shared: false`).
+/// a [`safe_name`]; a project server whose name is taken gets `_project` (and one named like LLM
+/// Panel's own server, `_user` or `_project`). Unless the entry says otherwise, servers run per
+/// session in the project folder (`shared: false`).
 pub fn for_jcode(user: &UserList, project: &[&ProjectServer]) -> Given {
     let mut servers = Map::new();
     let mut names = BTreeMap::new();
@@ -853,7 +857,7 @@ pub fn for_jcode(user: &UserList, project: &[&ProjectServer]) -> Given {
         let base = safe_name(&s.name);
         let mut n = base.clone();
         let mut i = 1;
-        while names.contains_key(&n) {
+        while names.contains_key(&n) || n == crate::plan::SERVER {
             let tail = if i == 1 { suffix.to_string() } else { format!("{suffix}_{i}") };
             n = format!("{}{tail}", &base[..base.len().min(NAME_CAP.saturating_sub(tail.len()))].trim_end_matches('_'));
             i += 1;
@@ -927,6 +931,16 @@ pub fn jcode_own_names(user: &Given, project: &ProjectState) -> BTreeMap<String,
     names
 }
 
+/// Adds LLM Panel's own server (`entry`, a jcode server entry) to a session's servers. Its name
+/// stays another server's if jcode was given one by that name some other way (a project's own file
+/// that jcode reads itself): the gate then judges its tools as that server's.
+pub fn add_panel(given: &mut Given, names: &mut BTreeMap<String, Origin>, entry: Value) {
+    if let Some(servers) = given.json["mcpServers"].as_object_mut() {
+        servers.insert(crate::plan::SERVER.into(), entry);
+    }
+    names.entry(crate::plan::SERVER.into()).or_insert(Origin::Panel);
+}
+
 /// Writes `$JCODE_HOME/mcp.json`.
 pub fn write_given(home: &Path, given: &Given) -> Result<(), String> {
     let mut text = serde_json::to_string_pretty(&given.json).map_err(|e| e.to_string())?;
@@ -938,6 +952,7 @@ pub fn write_given(home: &Path, given: &Given) -> Result<(), String> {
 /// user's answers. Anything that can't be read counts as off.
 pub fn on_now(origin: &Origin, project: Option<&Path>) -> bool {
     match origin {
+        Origin::Panel => true,
         Origin::User(name) => load_user().ok().and_then(|l| l.get(name).map(|s| !s.disabled && s.problem().is_none())).unwrap_or(false),
         Origin::Project(name) => {
             let Some(dir) = project else { return false };
@@ -1750,6 +1765,21 @@ mod tests {
         assert_eq!(tool_server("mcp__a___private", &g.names), Some(("a", "_private")));
         assert_eq!(tool_server("mcp__a_project__t", &g.names), Some(("a_project", "t")));
         assert_eq!(tool_server("mcp__other__t", &g.names), None);
+        // LLM Panel's own server keeps its name
+        let mut user = UserList::default();
+        user.put(None, Server::stdio("LLM Panel", "x", &[]));
+        let proj = ProjectServer { server: Server::stdio("llm_panel", "z", &[]), file: ".mcp.json".into(), fingerprint: "f".into() };
+        let mut g = for_jcode(&user, &[&proj]);
+        assert_eq!(g.names.get("llm_panel_user"), Some(&Origin::User("LLM Panel".into())));
+        assert_eq!(g.names.get("llm_panel_project"), Some(&Origin::Project("llm_panel".into())));
+        let mut names = g.names.clone();
+        add_panel(&mut g, &mut names, json!({"command": "llm-panel", "args": ["jcode-mcp"]}));
+        assert_eq!(names.get(crate::plan::SERVER), Some(&Origin::Panel));
+        assert_eq!(g.json["mcpServers"][crate::plan::SERVER]["args"][0], "jcode-mcp");
+        // a project file jcode reads itself keeps the name its own: the gate judges it as the project's
+        let mut names: BTreeMap<String, Origin> = [(crate::plan::SERVER.to_string(), Origin::Project("llm_panel".into()))].into_iter().collect();
+        add_panel(&mut g, &mut names, json!({}));
+        assert_eq!(names.get(crate::plan::SERVER), Some(&Origin::Project("llm_panel".into())));
         // jcode's own names, long ones included
         assert_eq!(dispatch_name("srv", "hiring.create-job"), "mcp__srv__hiring_create_job");
         let long = dispatch_name("srv", &"t".repeat(90));

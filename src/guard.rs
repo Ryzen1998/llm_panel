@@ -12,6 +12,9 @@ use crate::platform;
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
+mod read_only;
+pub use read_only::read_only_command;
+
 /// Why this call asks even in Review and Turbo mode (it reads after "because"), or `None` if it
 /// runs without asking. For tools that aren't read-only (those never ask). `project` is the
 /// session's folder; `cwd` the folder the call runs in (the project when not known).
