@@ -4755,7 +4755,8 @@ impl App {
             let ctx = self.ctx.clone();
             let projects = self.s.code_projects.clone();
             let env = self.code_env();
-            self.code.get_or_insert_with(|| Box::new(CodeScreen::new(ctx, projects))).ensure_engine(&env);
+            let modes = &self.s.code_modes;
+            self.code.get_or_insert_with(|| Box::new(CodeScreen::new(ctx, projects, modes))).ensure_engine(&env);
         }
         if self.mode != m {
             self.mode = m;
@@ -4812,6 +4813,10 @@ impl App {
                 }
                 code::Out::Think(on) => {
                     self.s.code_think = on;
+                    self.save_settings();
+                }
+                code::Out::Modes(m) => {
+                    self.s.code_modes = m;
                     self.save_settings();
                 }
             }

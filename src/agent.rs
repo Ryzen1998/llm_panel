@@ -149,6 +149,38 @@ impl AlwaysRule {
     }
 }
 
+/// How much the agent may do without asking. The screen keeps one per project and tells the
+/// engine per session; the engine's gate applies it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMode {
+    /// Every edit and command waits for the user's yes, "Always allow" rules aside.
+    #[default]
+    Ask,
+    /// Edits and commands run without asking; the user reviews the changed files afterwards.
+    Review,
+    /// Nothing asks, except the few calls [`crate::guard::still_asks`] lists.
+    Turbo,
+}
+
+impl ApprovalMode {
+    pub const ALL: [ApprovalMode; 3] = [ApprovalMode::Ask, ApprovalMode::Review, ApprovalMode::Turbo];
+
+    /// As kept in the settings.
+    pub fn key(self) -> &'static str {
+        match self {
+            ApprovalMode::Ask => "ask",
+            ApprovalMode::Review => "review",
+            ApprovalMode::Turbo => "turbo",
+        }
+    }
+
+    /// From the settings: anything unknown is Ask.
+    pub fn from_key(s: &str) -> ApprovalMode {
+        ApprovalMode::ALL.into_iter().find(|m| m.key() == s).unwrap_or_default()
+    }
+}
+
 /// What the screen takes from jcode's `context` runtime command (the session's messages as the
 /// model sees them).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -235,6 +267,9 @@ pub enum Cmd {
     /// Drop one of the session's "Always allow" rules. Not part of jcode's protocol: the engine
     /// keeps the rules itself. Reply: [`Ev::AlwaysRules`].
     RevokeRule { session_id: String, rule: AlwaysRule },
+    /// How much runs without asking, from the session's next tool call on. Not part of jcode's
+    /// protocol: the engine's gate applies it. No reply.
+    SetApprovalMode { session_id: String, mode: ApprovalMode },
 }
 
 /// Events from the engine to the screen: jcode's `ApiEvent`, the part the screen uses, plus
@@ -377,6 +412,10 @@ pub enum Ev {
         /// The call's complete input, as it will run (ours: what jcode's gate hook was given).
         #[serde(default)]
         input: Option<Value>,
+        /// Why it asks although the session's mode lets calls run (Review and Turbo), read after
+        /// "because". Such a call can't be allowed for good. Not in jcode's event.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// Usage of the latest model call (not a running total).
     TokenUsage {
@@ -902,6 +941,7 @@ struct MockSession {
     undo: Option<Vec<HistoryMessage>>,
     /// What the user allowed for the rest of the session.
     rules: Vec<AlwaysRule>,
+    mode: ApprovalMode,
     turns: u32,
     /// Size of the conversation as the model sees it.
     prompt: u64,
@@ -985,6 +1025,7 @@ impl Mock {
                 ],
                 undo: None,
                 rules: vec![],
+                mode: ApprovalMode::Ask,
                 turns: 1,
                 prompt: 4_200,
                 effort: "high".into(),
@@ -1020,7 +1061,7 @@ impl Mock {
                     status: "idle".into(),
                     updated_at_ms: Some(chrono::Utc::now().timestamp_millis()),
                 };
-                self.sessions.push(MockSession { info: info.clone(), history: vec![], undo: None, rules: vec![], turns: 0, prompt: 2_900, effort: "high".into(), todos: vec![] });
+                self.sessions.push(MockSession { info: info.clone(), history: vec![], undo: None, rules: vec![], mode: ApprovalMode::Ask, turns: 0, prompt: 2_900, effort: "high".into(), todos: vec![] });
                 link.emit(Ev::Attached { session: info })
                     && link.emit(Ev::AlwaysRules { session_id: id.clone(), rules: vec![] })
                     && link.emit(Ev::ModelInfo { session_id: id, provider: Some("local".into()), model: Some("qwen4-unbound".into()), reasoning_effort: Some("high".into()) })
@@ -1115,6 +1156,13 @@ impl Mock {
                 }
                 None => Self::unknown(link, &session_id),
             },
+            Cmd::SetApprovalMode { session_id, mode } => match self.find(&session_id) {
+                Some(i) => {
+                    self.sessions[i].mode = mode;
+                    true
+                }
+                None => Self::unknown(link, &session_id),
+            },
             Cmd::SendMessage { .. } | Cmd::SoftInterrupt { .. } => unreachable!("handled by run"),
         }
     }
@@ -1131,7 +1179,7 @@ impl Mock {
                 self.decision = Some((request_id, decision));
                 ok(link.emit(Ev::Ok))
             }
-            c @ (Cmd::ListSessions { .. } | Cmd::GetHistory { .. } | Cmd::RuntimeCommand { .. } | Cmd::RevokeRule { .. }) => ok(self.idle_cmd(link, c)),
+            c @ (Cmd::ListSessions { .. } | Cmd::GetHistory { .. } | Cmd::RuntimeCommand { .. } | Cmd::RevokeRule { .. } | Cmd::SetApprovalMode { .. }) => ok(self.idle_cmd(link, c)),
             _ => ok(link.emit(Ev::Error { code: "invalid_request".into(), message: "The agent is busy. Try again when this turn ends.".into() })),
         }
     }
@@ -1223,7 +1271,16 @@ impl Mock {
             }
         }
         self.wait(link, 40)?;
-        if gated && !self.sessions[self.cur].rules.iter().any(|r| r.covers(name, &input)) {
+        // as the jcode client's gate decides
+        let s = &self.sessions[self.cur];
+        let (asks, reason) = match s.mode {
+            ApprovalMode::Ask => (!s.rules.iter().any(|r| r.covers(name, &input)), None),
+            _ => {
+                let why = crate::guard::still_asks(name, &input, Some(Path::new(&self.dir())), None);
+                (why.is_some(), why)
+            }
+        };
+        if gated && asks {
             let request_id = self.id("perm");
             let description = describe(name, &input, &self.dir());
             self.emit(link, Ev::PermissionRequest {
@@ -1233,6 +1290,7 @@ impl Mock {
                 description,
                 call_id: Some(call_id.clone()),
                 input: Some(input.clone()),
+                reason: reason.clone(),
             })?;
             self.status(link, "waiting_for_permission")?;
             let decision = loop {
@@ -1256,7 +1314,8 @@ impl Mock {
                     self.emit(link, Ev::ToolDone { session_id: sid, call_id, name: name.into(), output: String::new(), error: Some(msg.into()) })?;
                     return Ok(false);
                 }
-                PermissionDecision::AllowAlways => {
+                // (a call that asks despite the mode is allowed once only)
+                PermissionDecision::AllowAlways if reason.is_none() => {
                     let s = &mut self.sessions[self.cur];
                     if let Some(rule) = AlwaysRule::for_call(name, &input).filter(|r| !s.rules.contains(r)) {
                         s.rules.push(rule);
@@ -1264,7 +1323,7 @@ impl Mock {
                         self.emit(link, Ev::AlwaysRules { session_id: sid.clone(), rules })?;
                     }
                 }
-                PermissionDecision::Allow => {}
+                PermissionDecision::AllowAlways | PermissionDecision::Allow => {}
             }
         }
         self.emit(link, Ev::ToolExec { session_id: sid.clone(), call_id: call_id.clone(), name: name.into() })?;
@@ -1683,6 +1742,43 @@ mod tests {
         let counted = messages.iter().filter(|m| m.role == "user" || m.role == "assistant").count();
         assert_eq!(counted, 2);
         assert_eq!(messages.first().map(|m| m.role.as_str()), Some("user"));
+    }
+
+    /// In Turbo mode the demo's edits and commands run without a card.
+    #[test]
+    fn mock_turbo_runs_without_asking() {
+        let mut engine = Engine::start(Box::new(Mock { speed: 50.0, ..Mock::new(None) }), egui::Context::default());
+        let t = Instant::now();
+        let mut evs = std::collections::VecDeque::new();
+        let mut next = |e: &mut Engine| -> Ev {
+            loop {
+                if let Some(ev) = evs.pop_front() {
+                    return ev;
+                }
+                evs.extend(e.poll());
+                assert!(t.elapsed() < Duration::from_secs(10), "timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        while !matches!(next(&mut engine), Ev::HelloOk { .. }) {}
+        engine.send(Cmd::CreateSession { working_dir: Some("/nonexistent".into()) });
+        let sid = loop {
+            if let Ev::Attached { session } = next(&mut engine) {
+                break session.session_id;
+            }
+        };
+        engine.send(Cmd::SetApprovalMode { session_id: sid.clone(), mode: ApprovalMode::Turbo });
+        engine.send(Cmd::SendMessage { session_id: sid, content: "add try_take_n".into() });
+        let mut tools = 0;
+        loop {
+            match next(&mut engine) {
+                Ev::PermissionRequest { tool_name, .. } => panic!("asked about {tool_name} in Turbo mode"),
+                Ev::ToolExec { .. } => tools += 1,
+                Ev::TurnDone { .. } => break,
+                _ => {}
+            }
+        }
+        assert!(tools > 2);
     }
 
     #[test]

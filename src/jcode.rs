@@ -17,7 +17,7 @@
 //! [`RuleBook`] keeps the rules in `approvals.json`, so resuming a session brings them back.
 //!
 //! [`install`] downloads the pinned release and checks its size and SHA-256 before unpacking it.
-use crate::agent::{AlwaysRule, Backend, Cmd, DownReason, Emitter, Ev, HistoryMessage, Link, PermissionDecision, client_frame, hello_frame, server_frame};
+use crate::agent::{AlwaysRule, ApprovalMode, Backend, Cmd, DownReason, Emitter, Ev, HistoryMessage, Link, PermissionDecision, client_frame, hello_frame, server_frame};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -672,6 +672,12 @@ impl Instance {
             .env("JCODE_NO_AUTO_UPDATE", "1")
             .env("JCODE_NO_TELEMETRY", "1")
             .env("DO_NOT_TRACK", "1")
+            // jcode runs `git status` and `git diff` in the project, which rewrite the repo's index
+            // (its cache of file times); with these git only reads it, and prints the same
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "diff.autoRefreshIndex")
+            .env("GIT_CONFIG_VALUE_0", "false")
             .env("JCODE_HOOK_PRE_TOOL", hook)
             .env("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS", HOOK_TIMEOUT_MS)
             .env(APPROVAL_ENV, paths.approval_sock())
@@ -843,8 +849,12 @@ struct Ask {
     tool: String,
     call_id: Option<String>,
     input: Value,
+    /// The folder the call runs in, as jcode tells the hook.
+    cwd: Option<PathBuf>,
     /// The streamed tool call it was matched to (its card is on that step).
     step: Option<String>,
+    /// Why it asks although the session's mode lets calls run.
+    reason: Option<String>,
 }
 
 fn answer(conn: &UnixStream, allow: bool, reason: &str) {
@@ -965,16 +975,31 @@ impl RuleBook {
 enum Verdict {
     Allow,
     Deny(&'static str),
-    Ask,
+    /// Ask the user; with the reason when the session's mode would have let it run.
+    Ask(Option<String>),
 }
 
-fn verdict(owned: bool, tool: &str, input: &Value, rules: &[AlwaysRule]) -> Verdict {
+/// The session's own folder and the call's: where the deny list of Review and Turbo looks.
+struct Place<'a> {
+    project: Option<&'a Path>,
+    cwd: Option<&'a Path>,
+}
+
+fn verdict(owned: bool, tool: &str, input: &Value, rules: &[AlwaysRule], mode: ApprovalMode, at: Place) -> Verdict {
     if !owned {
-        Verdict::Deny("LLM Panel only approves tool calls of sessions open on its Code screen.")
-    } else if READ_ONLY.contains(&tool) || rules.iter().any(|r| r.covers(tool, input)) {
-        Verdict::Allow
-    } else {
-        Verdict::Ask
+        return Verdict::Deny("LLM Panel only approves tool calls of sessions open on its Code screen.");
+    }
+    if READ_ONLY.contains(&tool) {
+        return Verdict::Allow;
+    }
+    match mode {
+        ApprovalMode::Ask if rules.iter().any(|r| r.covers(tool, input)) => Verdict::Allow,
+        ApprovalMode::Ask => Verdict::Ask(None),
+        // the panel answers yes itself, through the same gate, unless the call is on the list
+        ApprovalMode::Review | ApprovalMode::Turbo => match crate::guard::still_asks(tool, input, at.project, at.cwd) {
+            Some(why) => Verdict::Ask(Some(why)),
+            None => Verdict::Allow,
+        },
     }
 }
 
@@ -1077,7 +1102,8 @@ fn cmd_session(c: &Cmd) -> Option<&str> {
         | Cmd::SetContextCap { session_id, .. }
         | Cmd::GetTodoState { session_id }
         | Cmd::RuntimeCommand { session_id, .. }
-        | Cmd::RevokeRule { session_id, .. } => Some(session_id),
+        | Cmd::RevokeRule { session_id, .. }
+        | Cmd::SetApprovalMode { session_id, .. } => Some(session_id),
         Cmd::CreateSession { .. } | Cmd::ListSessions { .. } => None,
     }
 }
@@ -1093,6 +1119,9 @@ struct Live {
     internal: HashSet<u64>,
     /// Sessions opened through this client. Gate requests for any other are refused.
     owned: HashSet<String>,
+    /// Their folders, and how much they may do without asking (Ask when not set).
+    dirs: HashMap<String, PathBuf>,
+    modes: HashMap<String, ApprovalMode>,
     calls: Vec<Call>,
     /// Calls the user is being asked about, by request id.
     waiting: HashMap<String, Ask>,
@@ -1165,6 +1194,8 @@ impl Live {
             next_id: 1,
             internal: HashSet::new(),
             owned: HashSet::new(),
+            dirs: HashMap::new(),
+            modes: HashMap::new(),
             calls: vec![],
             waiting: HashMap::new(),
             unmatched: vec![],
@@ -1245,6 +1276,13 @@ impl Live {
         if self.dead {
             return;
         }
+        // so is the mode: it applies from the session's next gate request
+        if let Cmd::SetApprovalMode { session_id, mode } = &cmd {
+            if self.modes.insert(session_id.clone(), *mode).unwrap_or_default() != *mode {
+                self.log.line("gate", &format!("{session_id}: mode {}", mode.key()));
+            }
+            return;
+        }
         // the rules are this client's, not jcode's
         if let Cmd::RevokeRule { session_id, rule } = &cmd {
             if self.always.revoke(session_id, rule) {
@@ -1315,6 +1353,9 @@ impl Live {
             Ev::Attached { session } => {
                 let sid = session.session_id.clone();
                 self.owned.insert(sid.clone());
+                if let Some(d) = session.working_dir.as_ref().filter(|d| !d.is_empty()) {
+                    self.dirs.insert(sid.clone(), PathBuf::from(d));
+                }
                 self.cap(&sid);
                 // the screen learns the session from this event, then its rules
                 let rules = self.always.rules(&sid);
@@ -1363,22 +1404,30 @@ impl Live {
         self.out.emit(ev);
     }
 
-    fn on_ask(&mut self, a: Ask) {
+    fn on_ask(&mut self, mut a: Ask) {
         self.log.line("gate", &format!("{} {} call={:?} {}", a.session, a.tool, a.call_id, a.input));
-        match verdict(self.owned.contains(&a.session), &a.tool, &a.input, &self.always.rules(&a.session)) {
+        let mode = self.modes.get(&a.session).copied().unwrap_or_default();
+        let at = Place { project: self.dirs.get(&a.session).map(PathBuf::as_path), cwd: a.cwd.as_deref() };
+        match verdict(self.owned.contains(&a.session), &a.tool, &a.input, &self.always.rules(&a.session), mode, at) {
             Verdict::Allow => {
-                self.log.line("gate", "allowed without asking");
+                self.log.line("gate", &format!("allowed without asking ({})", mode.key()));
                 answer(&a.conn, true, "");
             }
             Verdict::Deny(why) => {
                 self.log.line("gate", why);
                 answer(&a.conn, false, why);
             }
-            Verdict::Ask => match match_call(&mut self.calls, &a) {
-                Some(id) => self.ask_screen(a, Some(id)),
-                // its tool_start may still be on its way
-                None => self.unmatched.push((Instant::now() + Duration::from_millis(400), a)),
-            },
+            Verdict::Ask(reason) => {
+                if let Some(why) = &reason {
+                    self.log.line("gate", &format!("asks in {} mode: {why}", mode.key()));
+                }
+                a.reason = reason;
+                match match_call(&mut self.calls, &a) {
+                    Some(id) => self.ask_screen(a, Some(id)),
+                    // its tool_start may still be on its way
+                    None => self.unmatched.push((Instant::now() + Duration::from_millis(400), a)),
+                }
+            }
         }
     }
 
@@ -1407,6 +1456,7 @@ impl Live {
             description: a.input["intent"].as_str().unwrap_or_default().to_string(),
             call_id,
             input: Some(a.input.clone()),
+            reason: a.reason.clone(),
         };
         if self.out.emit(ev) {
             self.waiting.insert(request_id, a);
@@ -1421,6 +1471,8 @@ impl Live {
         match d {
             PermissionDecision::Deny => answer(&a.conn, false, DENIED),
             PermissionDecision::Allow => answer(&a.conn, true, ""),
+            // a call that asked despite the mode can only be allowed once
+            PermissionDecision::AllowAlways if a.reason.is_some() => answer(&a.conn, true, ""),
             PermissionDecision::AllowAlways => {
                 answer(&a.conn, true, "");
                 // only edits and exact commands get a rule; anything else was allowed this once
@@ -1557,7 +1609,8 @@ fn serve_gates(listener: UnixListener, tx: Sender<In>, stop: Arc<AtomicBool>, lo
             };
             let _ = conn.set_read_timeout(None);
             let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-            let ask = Ask { session: s("session_id"), tool: s("tool"), call_id: v["call_id"].as_str().map(String::from), input: v["input"].clone(), conn, step: None };
+            let cwd = v["cwd"].as_str().filter(|d| Path::new(d).is_absolute()).map(PathBuf::from);
+            let ask = Ask { session: s("session_id"), tool: s("tool"), call_id: v["call_id"].as_str().map(String::from), input: v["input"].clone(), cwd, conn, step: None, reason: None };
             if let Err(SendError(In::Ask(a))) = tx.send(In::Ask(ask)) {
                 answer(&a.conn, false, CLOSED);
             }
@@ -1723,23 +1776,55 @@ mod tests {
         assert_eq!(strip_reasoning(&format!("Done.*{m}unfinished")), "Done.");
     }
 
+    /// The verdict in Ask mode, where the folders don't matter.
+    fn ask_mode(owned: bool, tool: &str, input: &Value, rules: &[AlwaysRule]) -> Verdict {
+        verdict(owned, tool, input, rules, ApprovalMode::Ask, Place { project: None, cwd: None })
+    }
+
     #[test]
     fn policy_asks_for_changes_and_remembers_always() {
         let read = json!({"file_path": "a.rs"});
-        assert_eq!(verdict(true, "read", &read, &[]), Verdict::Allow);
-        assert_eq!(verdict(true, "agentgrep", &read, &[]), Verdict::Allow);
-        assert_eq!(verdict(true, "todo", &json!({}), &[]), Verdict::Allow);
+        assert_eq!(ask_mode(true, "read", &read, &[]), Verdict::Allow);
+        assert_eq!(ask_mode(true, "agentgrep", &read, &[]), Verdict::Allow);
+        assert_eq!(ask_mode(true, "todo", &json!({}), &[]), Verdict::Allow);
         for t in ["bash", "edit", "write", "apply_patch", "webfetch", "something_new"] {
-            assert_eq!(verdict(true, t, &json!({}), &[]), Verdict::Ask, "{t}");
+            assert_eq!(ask_mode(true, t, &json!({}), &[]), Verdict::Ask(None), "{t}");
         }
-        assert!(matches!(verdict(false, "read", &read, &[]), Verdict::Deny(_)), "other sessions are refused");
+        assert!(matches!(ask_mode(false, "read", &read, &[]), Verdict::Deny(_)), "other sessions are refused");
         let a: Vec<AlwaysRule> = [("edit", json!({"file_path": "x"})), ("bash", json!({"command": "cargo test"}))].iter().filter_map(|(t, i)| AlwaysRule::for_call(t, i)).collect();
-        assert_eq!(verdict(true, "write", &json!({}), &a), Verdict::Allow, "edits cover writes and patches");
-        assert_eq!(verdict(true, "apply_patch", &json!({}), &a), Verdict::Allow);
-        assert_eq!(verdict(true, "bash", &json!({"command": "cargo test"}), &a), Verdict::Allow);
-        assert_eq!(verdict(true, "bash", &json!({"command": "cargo test; rm -rf ."}), &a), Verdict::Ask, "only the exact command");
-        assert_eq!(verdict(true, "webfetch", &json!({}), &a), Verdict::Ask);
-        assert!(matches!(verdict(false, "write", &json!({}), &a), Verdict::Deny(_)), "rules don't open other sessions");
+        assert_eq!(ask_mode(true, "write", &json!({}), &a), Verdict::Allow, "edits cover writes and patches");
+        assert_eq!(ask_mode(true, "apply_patch", &json!({}), &a), Verdict::Allow);
+        assert_eq!(ask_mode(true, "bash", &json!({"command": "cargo test"}), &a), Verdict::Allow);
+        assert_eq!(ask_mode(true, "bash", &json!({"command": "cargo test; rm -rf ."}), &a), Verdict::Ask(None), "only the exact command");
+        assert_eq!(ask_mode(true, "webfetch", &json!({}), &a), Verdict::Ask(None));
+        assert!(matches!(ask_mode(false, "write", &json!({}), &a), Verdict::Deny(_)), "rules don't open other sessions");
+    }
+
+    #[test]
+    fn review_and_turbo_answer_yes_but_for_the_short_list() {
+        let proj = std::env::temp_dir().join(format!("lpj-modes-{}", std::process::id()));
+        std::fs::create_dir_all(&proj).unwrap();
+        let proj = proj.canonicalize().unwrap();
+        let rules = [AlwaysRule::Command { command: "git push".into() }];
+        for mode in [ApprovalMode::Review, ApprovalMode::Turbo] {
+            let v = |tool: &str, input: Value| verdict(true, tool, &input, &rules, mode, Place { project: Some(&proj), cwd: Some(&proj) });
+            assert_eq!(v("bash", json!({"command": "cargo build && rm -rf target"})), Verdict::Allow);
+            assert_eq!(v("edit", json!({"file_path": "src/main.rs"})), Verdict::Allow);
+            assert_eq!(v("write", json!({"file_path": proj.join("new.txt").to_string_lossy()})), Verdict::Allow);
+            assert_eq!(v("webfetch", json!({"url": "https://example.com"})), Verdict::Allow);
+            assert_eq!(v("read", json!({"file_path": "/etc/hosts"})), Verdict::Allow);
+            assert!(matches!(v("bash", json!({"command": "sudo -n true"})), Verdict::Ask(Some(_))));
+            // "Always allow" rules are Ask mode's
+            assert!(matches!(v("bash", json!({"command": "git push"})), Verdict::Ask(Some(_))));
+            assert!(matches!(v("write", json!({"file_path": "/tmp/elsewhere.txt"})), Verdict::Ask(Some(_))));
+            assert!(matches!(verdict(false, "bash", &json!({"command": "ls"}), &[], mode, Place { project: Some(&proj), cwd: None }), Verdict::Deny(_)), "other sessions are still refused");
+        }
+        // with no folder known, deletes and edits ask
+        let v = verdict(true, "write", &json!({"file_path": "a.txt"}), &[], ApprovalMode::Turbo, Place { project: None, cwd: None });
+        assert!(matches!(v, Verdict::Ask(Some(_))));
+        assert_eq!(ApprovalMode::from_key("turbo"), ApprovalMode::Turbo);
+        assert_eq!(ApprovalMode::from_key("yolo"), ApprovalMode::Ask, "unknown modes are Ask");
+        let _ = std::fs::remove_dir_all(proj);
     }
 
     #[test]
@@ -1782,7 +1867,7 @@ mod tests {
 
     fn ask(session: &str, tool: &str, call_id: Option<&str>, input: Value) -> Ask {
         let (a, _b) = UnixStream::pair().unwrap();
-        Ask { conn: a, session: session.into(), tool: tool.into(), call_id: call_id.map(String::from), input, step: None }
+        Ask { conn: a, session: session.into(), tool: tool.into(), call_id: call_id.map(String::from), input, cwd: None, step: None, reason: None }
     }
 
     #[test]
