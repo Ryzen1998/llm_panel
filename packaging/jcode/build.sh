@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Builds the jcode LLM Panel runs: the pinned jcode release plus disable-project-mcp.patch, which
-# adds JCODE_DISABLE_PROJECT_MCP (when set, jcode ignores a project's own MCP files).
+# Builds the jcode LLM Panel runs: the pinned jcode release plus two patches. Each adds a setting
+# that does nothing unless it is set:
+#   disable-project-mcp.patch    JCODE_DISABLE_PROJECT_MCP: ignore a project's own MCP files.
+#   optional-future-work.patch   JCODE_OPTIONAL_FUTURE_WORK: a todo completion without future_work
+#                                counts as future_work: [] instead of failing.
 #
 #   packaging/jcode/build.sh
 #
@@ -20,7 +23,7 @@ ARTIFACT=jcode-linux-x86_64
 FEATURES=linux-compat-vendored-openssl
 
 here=$(cd -- "$(dirname -- "$0")" && pwd)
-patch=$here/disable-project-mcp.patch
+patches=("$here/disable-project-mcp.patch" "$here/optional-future-work.patch")
 build=${JCODE_BUILD_DIR:-$HOME/local-llm/jcode/build}
 src=$build/src
 out=$build/out
@@ -28,7 +31,7 @@ out=$build/out
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'build.sh: %s\n' "$*" >&2; exit 1; }
 
-# 1. The pinned source, clean, then the patch.
+# 1. The pinned source, clean, then the patches.
 mkdir -p "$build"
 if [ ! -d "$src/.git" ]; then
     say "Cloning jcode $TAG"
@@ -41,8 +44,10 @@ fi
 [ "$(git -C "$src" rev-parse "$TAG^{commit}")" = "$COMMIT" ] || die "tag $TAG isn't commit $COMMIT"
 git -C "$src" checkout --quiet --force --detach "$COMMIT"
 git -C "$src" clean -fdxq
-say "Applying $(basename "$patch")"
-git -C "$src" apply "$patch"
+for patch in "${patches[@]}"; do
+    say "Applying $(basename "$patch")"
+    git -C "$src" apply "$patch"
+done
 
 # 2. Build the way the release is built (.github/workflows/release.yml, scripts/build_linux_compat.sh).
 export CARGO_TARGET_DIR=$build/target
@@ -57,8 +62,9 @@ export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=${CARGO_TARGET_X86_64_UNK
 export JCODE_RELEASE_BUILD=1
 say "Building with $(rustc --version), $CARGO_BUILD_JOBS jobs"
 (cd "$src" && cargo build --locked --release --target "$TARGET" -p jcode --bin jcode --features "$FEATURES")
-say "Running the patch's unit tests"
+say "Running the patches' unit tests"
 (cd "$src" && cargo test --locked --release --target "$TARGET" -p jcode-base --lib mcp::protocol)
+(cd "$src" && cargo test --locked --release --target "$TARGET" -p jcode-app-core --lib tool::todo::future)
 
 # 3. Lay it out like the release archive: launcher script + .bin.
 stage=$build/out.new
@@ -111,8 +117,10 @@ if grep -q '"from-project"' <<<"$with"; then die "check: JCODE_DISABLE_PROJECT_M
 say "Checked: $version; JCODE_DISABLE_PROJECT_MCP hides project servers and keeps JCODE_HOME/mcp.json"
 
 {
-    echo "jcode $TAG ($COMMIT) + $(basename "$patch")"
-    echo "patch sha256: $(sha256sum "$patch" | cut -d' ' -f1)"
+    echo "jcode $TAG ($COMMIT) with:"
+    for patch in "${patches[@]}"; do
+        echo "  $(basename "$patch") sha256 $(sha256sum "$patch" | cut -d' ' -f1)"
+    done
     echo "reports: $version"
     echo "features: default + $FEATURES; JCODE_RELEASE_BUILD=1"
     echo "toolchain: $(rustc --version)"
