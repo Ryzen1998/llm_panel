@@ -4685,15 +4685,17 @@ impl App {
                                             }
                                             if !side.content.is_empty() {
                                                 md.show(ui, &side.content, theme::TEXT);
-                                            } else if let Some(err) = &side.error {
-                                                ui.label(RichText::new(format!("{}  {err}", icon::WARNING)).size(ui_sz).color(theme::ERR));
                                             } else if side.stream.is_some() {
                                                 ui.horizontal(|ui| {
                                                     ui.add(egui::Spinner::new().size(13.0).color(theme::MUTED));
                                                     ui.label(RichText::new("Generating…").size(small).color(theme::MUTED));
                                                 });
-                                            } else if idx == 1 && cmp.queued_right {
+                                            } else if side.error.is_none() && idx == 1 && cmp.queued_right {
                                                 ui.label(RichText::new("Waiting for left side to finish on local server…").size(small).color(theme::FAINT));
+                                            }
+                                            // under whatever text arrived, so a reply that broke off doesn't look finished
+                                            if let Some(err) = &side.error {
+                                                ui.label(RichText::new(format!("{}  {err}", icon::WARNING)).size(ui_sz).color(theme::ERR));
                                             }
                                         });
                                 });
