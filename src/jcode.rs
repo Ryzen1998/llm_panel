@@ -1427,6 +1427,9 @@ struct Live {
     next_id: u64,
     /// Requests this client sent on its own: their `ok` / `error` replies aren't the screen's.
     internal: HashSet<u64>,
+    /// `rewind` requests waiting for their reply: jcode's refusal reaches the screen as
+    /// [`crate::agent::REWIND_REFUSED`].
+    rewinds: HashSet<u64>,
     /// Sessions opened through this client. Gate requests for any other are refused.
     owned: HashSet<String>,
     /// Their folders, and how much they may do without asking (Ask when not set).
@@ -1576,6 +1579,7 @@ impl Live {
             tx,
             next_id: 1,
             internal: HashSet::new(),
+            rewinds: HashSet::new(),
             owned: HashSet::new(),
             dirs: HashMap::new(),
             modes: HashMap::new(),
@@ -1626,6 +1630,7 @@ impl Live {
         self.conn = n;
         self.bound = false;
         self.barriers.clear();
+        self.rewinds.clear();
         self.preparing.clear();
         self.log.line("--", &format!("connection {n}, for a new session"));
         self.write(&hello_frame());
@@ -1792,6 +1797,9 @@ impl Live {
         if matches!(cmd, Cmd::CreateSession { .. } | Cmd::AttachSession { .. }) {
             self.bound = true;
         }
+        if matches!(cmd, Cmd::Rewind { .. }) {
+            self.rewinds.insert(id);
+        }
         if let Cmd::Rewind { session_id, .. } | Cmd::RewindUndo { session_id } | Cmd::AttachSession { session_id } | Cmd::SetReasoningEffort { session_id, .. } = &cmd {
             let b = Barrier { id, until: Instant::now() + Duration::from_secs(15), held: Default::default() };
             self.barriers.insert(session_id.clone(), b);
@@ -1852,6 +1860,7 @@ impl Live {
 
     fn on_frame(&mut self, reply_to: Option<u64>, ev: Ev) {
         let internal = reply_to.is_some_and(|r| self.internal.remove(&r));
+        let rewind = reply_to.is_some_and(|r| self.rewinds.remove(&r));
         if let Some(r) = reply_to {
             self.release(r);
         }
@@ -1962,6 +1971,9 @@ impl Live {
             }
             Ev::Unknown => return,
             Ev::Ok | Ev::Error { .. } if internal => return,
+            // a rewind jcode refused ("Invalid message number: 0…", "Cannot rewind while a turn
+            // is processing."): the screen takes back what it did for it
+            Ev::Error { message, .. } if rewind => Ev::Error { code: crate::agent::REWIND_REFUSED.into(), message },
             e => e,
         };
         self.out.emit(ev);
@@ -3156,6 +3168,8 @@ mod tests {
                             tied = v["session_id"].as_str().map(String::from);
                             json!({"ev": "attached", "session": {"session_id": tied, "status": "idle"}})
                         }
+                        // a rewind keeps one message at least (jcode's code for the refusal is its catch-all)
+                        "rewind" if v["message_index"] == 0 => json!({"ev": "error", "code": "internal", "message": "Invalid message number: 0. Valid range: 1-2"}),
                         _ => json!({"ev": "ok"}),
                     };
                     let session = v["session_id"].as_str().or(tied.as_deref()).unwrap_or_default().to_string();
@@ -3171,11 +3185,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_new_session_gets_a_connection_of_its_own() {
-        // seen with the real jcode: New session gave back the session just left, so four "new"
-        // sessions were one, each answer seeing the questions before it
-        let d = scratch("new-session");
+    /// What jcode heard: (connection, request, session) per request, and "closed" per connection's end.
+    type Heard = Arc<Mutex<Vec<(usize, String, String)>>>;
+
+    /// A client of [`jcode_like`] in `d`, running on its own thread: the way in for commands, the
+    /// screen's events, what jcode heard, and the thread (it hands the client back after `In::Gone`).
+    fn client_of_jcode_like(d: &Path) -> (Sender<In>, Receiver<Ev>, Heard, std::thread::JoinHandle<Live>) {
         let paths = Paths::at(d.join("jcode"));
         private_dir(&paths.home).unwrap();
         private_dir(&paths.socks).unwrap();
@@ -3196,6 +3211,15 @@ mod tests {
             live.run(&rx);
             live
         });
+        (tx, erx, seen, client)
+    }
+
+    #[test]
+    fn a_new_session_gets_a_connection_of_its_own() {
+        // seen with the real jcode: New session gave back the session just left, so four "new"
+        // sessions were one, each answer seeing the questions before it
+        let d = scratch("new-session");
+        let (tx, erx, seen, client) = client_of_jcode_like(&d);
         let mut evs = vec![];
         // the screen's next event that `want` picks
         let mut next = |want: &dyn Fn(&Ev) -> bool| loop {
@@ -3257,6 +3281,40 @@ mod tests {
         // the screen heard hello once, and nothing of the connections closing
         assert_eq!(evs.iter().filter(|e| matches!(e, Ev::HelloOk { .. })).count(), 1);
         assert!(!evs.iter().any(|e| matches!(e, Ev::EngineDown { .. } | Ev::Error { .. })), "{evs:?}");
+        live.shutdown();
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// jcode refuses to rewind to no message at all with its catch-all error code: the screen hears
+    /// it as a refused rewind, and the commands held back for the rewind still go.
+    #[test]
+    fn a_refused_rewind_is_told_apart() {
+        let d = scratch("rewind-refused");
+        let (tx, erx, seen, client) = client_of_jcode_like(&d);
+        let next = |want: &dyn Fn(&Ev) -> bool| loop {
+            let ev = erx.recv_timeout(Duration::from_secs(5)).expect("the client stopped answering");
+            if want(&ev) {
+                return ev;
+            }
+        };
+        let cmd = |c: Cmd| tx.send(In::Cmd(c)).unwrap();
+        next(&|e| matches!(e, Ev::HelloOk { .. }));
+        cmd(Cmd::CreateSession { working_dir: Some(d.to_string_lossy().into_owned()) });
+        let Ev::Attached { session } = next(&|e| matches!(e, Ev::Attached { .. })) else { unreachable!() };
+        let s = || session.session_id.clone();
+        let reply = |e: &Ev| matches!(e, Ev::Ok | Ev::Error { .. });
+        cmd(Cmd::Rewind { session_id: s(), message_index: 2 });
+        assert_eq!(next(&reply), Ev::Ok);
+        cmd(Cmd::Rewind { session_id: s(), message_index: 0 });
+        cmd(Cmd::GetHistory { session_id: s() });
+        let refused = Ev::Error { code: crate::agent::REWIND_REFUSED.into(), message: "Invalid message number: 0. Valid range: 1-2".into() };
+        assert_eq!(next(&reply), refused);
+        assert_eq!(next(&reply), Ev::Ok, "the history asked for after it");
+        tx.send(In::Gone).unwrap();
+        let mut live = client.join().unwrap();
+        assert!(live.rewinds.is_empty());
+        let heard: Vec<String> = seen.lock().unwrap().iter().map(|(_, r, _)| r.clone()).collect();
+        assert_eq!(heard, ["hello", "create_session", "rewind", "rewind", "get_history"]);
         live.shutdown();
         let _ = std::fs::remove_dir_all(d);
     }

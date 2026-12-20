@@ -101,7 +101,21 @@ impl HistoryMessage {
     pub fn new(role: &str, content: impl Into<String>, tool: Option<HistoryTool>) -> Self {
         HistoryMessage { role: role.into(), content: content.into(), tool, images: vec![] }
     }
+
+    /// A message the user sent: a `user` row, but not one that only labels a tool's picture. jcode
+    /// stores those labels as `user` rows; LLM Panel's build of jcode keeps them out of `history`,
+    /// but should a jcode list one, the pictures and rewind mustn't take it for the user's message.
+    pub fn is_prompt(&self) -> bool {
+        self.role == "user" && !self.content.trim_start().starts_with(TOOL_PICTURE_LABEL)
+    }
 }
+
+/// How the `user` rows that label a tool's picture begin (jcode's `is_attached_image_label_text`).
+const TOOL_PICTURE_LABEL: &str = "[Attached image associated with the preceding tool result:";
+
+/// The code of the [`Ev::Error`] that answers a [`Cmd::Rewind`] the engine refused (jcode gives such
+/// a refusal its catch-all code, `internal`). Not part of jcode's protocol.
+pub const REWIND_REFUSED: &str = "rewind_refused";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoryTool {
@@ -297,7 +311,8 @@ pub enum Cmd {
     /// Summarize the transcript to free context. Reply: [`Ev::Compacted`].
     Compact { session_id: String },
     /// Cut the transcript back to its first `message_index` messages, counting only `user` and
-    /// `assistant` rows of the history.
+    /// `assistant` rows of the history. One at least: jcode refuses 0, so it can't take back a
+    /// session's first message (the error's code is then [`REWIND_REFUSED`]).
     Rewind { session_id: String, message_index: usize },
     /// Restore what the last `Rewind` removed.
     RewindUndo { session_id: String },
@@ -648,12 +663,7 @@ pub fn server_frame(line: &str) -> Result<(Option<u64>, Ev), String> {
 /// a tool's picture don't count). Pictures of tool results are left out: the screen shows only what
 /// the user sent.
 fn place_images(messages: &mut [HistoryMessage], images: &Value) {
-    let prompts: Vec<usize> = messages
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| m.role == "user" && !m.content.trim_start().starts_with("[Attached image associated with the preceding tool result:"))
-        .map(|(i, _)| i)
-        .collect();
+    let prompts: Vec<usize> = messages.iter().enumerate().filter(|(_, m)| m.is_prompt()).map(|(i, _)| i).collect();
     for img in images.as_array().map(Vec::as_slice).unwrap_or(&[]) {
         if img["source"]["kind"] != "user_input" || img["anchor"]["kind"] != "user_prompt" {
             continue;
@@ -1260,6 +1270,12 @@ impl Mock {
             Cmd::Rewind { session_id, message_index } => {
                 let Some(i) = self.find(&session_id) else { return Self::unknown(link, &session_id) };
                 let s = &mut self.sessions[i];
+                // like jcode: a rewind keeps one message at least
+                let count = s.history.iter().filter(|m| m.role == "user" || m.role == "assistant").count();
+                if message_index == 0 || message_index > count {
+                    let message = format!("Invalid message number: {message_index}. Valid range: 1-{count}");
+                    return link.emit(Ev::Error { code: REWIND_REFUSED.into(), message });
+                }
                 // keep the first `message_index` user/assistant rows (and the tool rows among them)
                 let mut seen = 0;
                 let cut = s.history.iter().position(|m| {
@@ -2049,11 +2065,18 @@ mod tests {
         assert!(!state.todos.is_empty() && state.todos.iter().all(|t| t.status == "completed"));
         // rewind keeps the first N user/assistant rows
         engine.send(Cmd::Rewind { session_id: sid.clone(), message_index: 2 });
-        engine.send(Cmd::GetHistory { session_id: sid });
+        engine.send(Cmd::GetHistory { session_id: sid.clone() });
         let Ev::History { messages, .. } = next(&mut engine, &|e| matches!(e, Ev::History { .. })) else { unreachable!() };
         let counted = messages.iter().filter(|m| m.role == "user" || m.role == "assistant").count();
         assert_eq!(counted, 2);
         assert_eq!(messages.first().map(|m| m.role.as_str()), Some("user"));
+        // and one at least, as jcode does: 0 is refused and the session stays as it was
+        engine.send(Cmd::Rewind { session_id: sid.clone(), message_index: 0 });
+        let Ev::Error { code, message } = next(&mut engine, &|e| matches!(e, Ev::Error { .. } | Ev::Ok)) else { panic!("rewound to nothing") };
+        assert_eq!((code.as_str(), message.as_str()), (REWIND_REFUSED, "Invalid message number: 0. Valid range: 1-2"));
+        engine.send(Cmd::GetHistory { session_id: sid });
+        let Ev::History { messages: kept, .. } = next(&mut engine, &|e| matches!(e, Ev::History { .. })) else { unreachable!() };
+        assert_eq!(kept, messages);
     }
 
     /// In Turbo mode the demo's edits and commands run without a card.
