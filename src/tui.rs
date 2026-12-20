@@ -724,6 +724,21 @@ fn burst_text(batch: &[Event], composer: bool, tail: bool) -> Option<(String, bo
     }
 }
 
+/// Windows reports AltGr as Ctrl+Alt (its console sets LEFT_CTRL and RIGHT_ALT, and crossterm
+/// passes that on), so `@ { } [ ] \ | ~ €` on German, French, Nordic… layouts, Polish `ą ł ń` and
+/// Lithuanian digits arrive as Ctrl+Alt+key. Such a key is typed text unless its character is an
+/// ASCII letter: the shortcuts are Ctrl+letter, and an AltGr combination the layout doesn't map
+/// arrives as the key's own letter.
+fn altgr_text(mut k: KeyEvent) -> KeyEvent {
+    let both = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    if let KeyCode::Char(c) = k.code {
+        if k.modifiers.contains(both) && !c.is_ascii_alphabetic() && !c.is_control() {
+            k.modifiers.remove(both);
+        }
+    }
+    k
+}
+
 /// Size limits checked when a file is attached; the daemon reads and checks it fully at send.
 const TEXT_LIMIT: u64 = 2_000_000;
 const PDF_LIMIT: u64 = 200_000_000;
@@ -2483,6 +2498,13 @@ impl Tui {
                         break;
                     }
                 }
+                if platform::WINDOWS {
+                    for ev in &mut batch {
+                        if let Event::Key(k) = ev {
+                            *k = altgr_text(*k);
+                        }
+                    }
+                }
                 // the paste guard only applies in the message box; elsewhere keys are commands
                 let composer = self.focus == Focus::Input && matches!(self.modal, Modal::None);
                 let tail = self.last_burst.is_some_and(|t| t.elapsed() < Duration::from_millis(150));
@@ -2748,5 +2770,49 @@ mod tests {
         assert!(nested[0].contains("• inner") && nested[0].matches('•').count() == 2, "{nested:?}");
         let empty = render("- \n- b");
         assert!(empty.iter().any(|l| l.trim_end() == "•"), "{empty:?}");
+    }
+
+    /// Windows sends AltGr as Ctrl+Alt (with Shift when that is held too): the event loop turns
+    /// such keys into typed characters before anything else sees them.
+    #[test]
+    fn altgr_keys_type_their_characters() {
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        let mut e = Editor::with("");
+        for (c, m) in [
+            ('@', altgr),
+            ('{', altgr),
+            ('}', altgr),
+            ('[', altgr),
+            (']', altgr),
+            ('\\', altgr),
+            ('|', altgr),
+            ('~', altgr),
+            ('€', altgr),
+            ('ł', altgr),
+            ('Ł', altgr | KeyModifiers::SHIFT),
+            ('1', altgr),
+        ] {
+            assert!(e.key(&altgr_text(KeyEvent::new(KeyCode::Char(c), m)), 80), "{c}");
+        }
+        assert_eq!(e.text, "@{}[]\\|~€łŁ1");
+        // a paste of them without bracketed paste is still told from typing
+        let batch: Vec<Event> = (0..40).map(|_| Event::Key(altgr_text(KeyEvent::new(KeyCode::Char('@'), altgr)))).collect();
+        assert_eq!(burst_text(&batch, true, false), Some(("@".repeat(40), false)));
+    }
+
+    #[test]
+    fn ctrl_alt_shortcuts_are_left_alone() {
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        for k in [
+            KeyEvent::new(KeyCode::Char('p'), altgr),
+            KeyEvent::new(KeyCode::Char('Q'), altgr | KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Char('5'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('@'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('{'), KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Enter, altgr),
+        ] {
+            let out = altgr_text(k);
+            assert_eq!((out.code, out.modifiers), (k.code, k.modifiers), "{k:?}");
+        }
     }
 }
