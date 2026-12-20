@@ -19,7 +19,7 @@ use egui::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
 use std::time::{Duration, Instant};
 
@@ -279,6 +279,8 @@ pub struct App {
     md: Md,
     input: String,
     pending: Vec<Attachment>,
+    /// Ctrl+V into the composer: images and files
+    paste: PasteIn,
     edit_index: Option<usize>,
     search: String,
     focus_search: bool,
@@ -377,6 +379,9 @@ struct TestHook {
     art_shot: Option<Arc<AtomicBool>>,
     viewer_shot: Option<(String, bool)>,
     art_wait_until: Option<f64>,
+    /// PASTE: steps: the last frame, and while an attachment was being made, the frames drawn and the longest gap
+    paste_frame_at: Option<Instant>,
+    paste_frames: (u32, Duration),
 }
 
 pub(crate) fn estimate_chat_tokens(s: &Settings, chat: &Chat) -> u64 {
@@ -681,6 +686,7 @@ impl App {
             cur,
             input: String::new(),
             pending: vec![],
+            paste: PasteIn::default(),
             edit_index: None,
             search: String::new(),
             focus_search: false,
@@ -742,6 +748,8 @@ impl App {
                 art_shot: None,
                 viewer_shot: None,
                 art_wait_until: None,
+                paste_frame_at: None,
+                paste_frames: (0, Duration::ZERO),
             }),
         }
     }
@@ -1256,6 +1264,18 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        let tx = self.attachment_tx();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            for p in paths {
+                let _ = tx.send(store::attachment_from_path(&p));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// A sender whose attachments join `pending` (an error shows as a toast), beside any still on their way.
+    fn attachment_tx(&mut self) -> Sender<Result<Attachment, String>> {
         let (tx, rx) = match self.atts_rx.take() {
             Some(rx) => {
                 let (tx, nrx) = channel();
@@ -1269,32 +1289,20 @@ impl App {
             }
             None => channel(),
         };
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            for p in paths {
-                let _ = tx.send(store::attachment_from_path(&p));
-                ctx.request_repaint();
-            }
-        });
         self.atts_rx = Some(rx);
+        tx
     }
 
-    fn paste_image(&mut self) -> bool {
-        let Ok(mut cb) = arboard::Clipboard::new() else { return false };
-        let Ok(img) = cb.get_image() else { return false };
-        let Some(buf) = image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned()) else {
-            return false;
-        };
-        match store::image_attachment(image::DynamicImage::ImageRgba8(buf), "pasted image.jpg".into()) {
-            Ok(a) => {
-                self.pending.push(a);
-                true
-            }
-            Err(e) => {
-                self.toast_err(e);
-                false
-            }
-        }
+    /// Turns a paste into attachments on a worker thread: scaling and encoding a 4K screenshot takes a while.
+    fn attach_pasted(&mut self, grab: Grab) {
+        let tx = self.attachment_tx();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            paste_attachments(grab, read_clipboard, &|r| {
+                let _ = tx.send(r);
+                ctx.request_repaint();
+            })
+        });
     }
 
     // ------------------------------------------------------------ opencode, deepseek harness, aider & export
@@ -3674,7 +3682,7 @@ impl App {
                         }
                     }
                 }
-                let focused_id = Id::unique("composer");
+                let focused_id = composer_id();
                 let has_focus = ui.ctx().memory(|m| m.has_focus(focused_id));
                 Frame::new()
                     .fill(theme::SURFACE)
@@ -3723,18 +3731,16 @@ impl App {
                                 r.request_focus();
                                 self.focus_input = false;
                             }
+                            // (pasted images and files are taken in `raw_input_hook`, before this frame)
                             if r.has_focus() {
-                                let (do_send, up_empty, paste) = ui.input(|i| {
+                                let (do_send, up_empty) = ui.input(|i| {
                                     let do_send = if enter_sends {
                                         i.key_pressed(Key::Enter) && !i.modifiers.shift
                                     } else {
                                         i.key_pressed(Key::Enter) && i.modifiers.command
                                     };
                                     let up_empty = i.key_pressed(Key::ArrowUp) && self.input.is_empty() && self.edit_index.is_none();
-                                    let paste = i.events.iter().any(|e| {
-                                        matches!(e, egui::Event::Key { key: Key::V, pressed: true, modifiers, .. } if modifiers.command)
-                                    }) && !i.events.iter().any(|e| matches!(e, egui::Event::Paste(t) if !t.is_empty()));
-                                    (do_send, up_empty, paste)
+                                    (do_send, up_empty)
                                 });
                                 if do_send && !at_active {
                                     if self.input.ends_with('\n') {
@@ -3745,9 +3751,6 @@ impl App {
                                     if let Some(last_u) = self.chat().messages.iter().rposition(|m| m.role == "user") {
                                         self.acts.push(Act::Edit(last_u));
                                     }
-                                }
-                                if paste {
-                                    self.paste_image();
                                 }
                             }
                         });
@@ -5405,6 +5408,61 @@ impl App {
         true
     }
 
+    /// Paste steps, for a real Ctrl+V pressed from outside (a private display's virtual keyboard). True when done.
+    fn paste_test_step(&mut self, p: &str, ctx: &egui::Context) -> bool {
+        let rest = p.strip_prefix("PASTE:").unwrap_or(p);
+        let (step, arg) = rest.split_once(':').unwrap_or((rest, ""));
+        match step {
+            // the window and the composer have focus: say so on stderr, for the driver to press the keys
+            "READY" => {
+                // (asking for the composer's focus every frame keeps an X11 window from ever getting focus)
+                if !ctx.memory(|m| m.has_focus(composer_id())) {
+                    self.focus_input = true;
+                    return false;
+                }
+                if !ctx.input(|i| i.focused) {
+                    return false;
+                }
+                eprintln!("PASTE:READY {arg}");
+            }
+            // this many attachments in the composer, none still on its way
+            "WAIT" => {
+                let done = self.atts_rx.is_none() && self.pending.len() >= arg.parse().unwrap_or(1);
+                if done {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+                    eprintln!("PASTE:WAIT done at {now:.3}");
+                }
+                return done;
+            }
+            // the composer holds this text
+            "TEXT" => return self.input.contains(arg),
+            // what the composer holds, to stderr
+            "REPORT" => {
+                let atts: Vec<String> = self.pending.iter().map(|a| format!("{} ({}, {} base64 bytes)", a.name, a.kind, a.data.len())).collect();
+                let (frames, gap) = self.test.as_ref().map_or((0, Duration::ZERO), |t| t.paste_frames);
+                let at = self.paste.at.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64());
+                eprintln!(
+                    "PASTE:REPORT {arg}: text {:?}, attachments {atts:?}, last paste: {:?} at {at:.3}; while it was made: {frames} frames, longest gap {} ms",
+                    self.input,
+                    self.paste.route,
+                    gap.as_millis()
+                );
+                if let Some(t) = self.test.as_mut() {
+                    t.paste_frames = (0, Duration::ZERO);
+                }
+            }
+            // send what the composer holds
+            "SEND" => {
+                if self.live.is_some() || self.server.info().status != Status::Ready {
+                    return false;
+                }
+                self.send();
+            }
+            _ => {}
+        }
+        true
+    }
+
     /// Screenshot-hook steps for artifacts (see CLAUDE.md, "Test hooks"). They run while a reply
     /// streams too; `true` when the step is done.
     fn artifact_test_step(&mut self, p: &str, ctx: &egui::Context, now: f64) -> bool {
@@ -5635,6 +5693,10 @@ impl App {
         let Some(t) = self.test.as_mut() else { return };
         let now = ctx.input(|i| i.time);
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        let frame_at = Instant::now();
+        if let Some(prev) = t.paste_frame_at.replace(frame_at).filter(|_| self.atts_rx.is_some()) {
+            t.paste_frames = (t.paste_frames.0 + 1, t.paste_frames.1.max(frame_at - prev));
+        }
         if let Some(p) = t.prompts.first().filter(|p| p.starts_with("CODE")).cloned() {
             t.t_idle = None;
             if self.code_test_step(&p) {
@@ -5652,6 +5714,15 @@ impl App {
                 effort::open_menu(ctx, "chat");
             } else if let Some(e) = p.strip_prefix("THINK:").and_then(Effort::parse) {
                 e.pick(&mut self.s.thinking, &mut self.s.think_effort);
+            }
+            return;
+        }
+        if let Some(p) = t.prompts.first().filter(|p| p.starts_with("PASTE:")).cloned() {
+            t.t_idle = None;
+            if self.paste_test_step(&p, ctx) {
+                if let Some(t) = self.test.as_mut() {
+                    t.prompts.remove(0);
+                }
             }
             return;
         }
@@ -6114,6 +6185,18 @@ impl eframe::App for App {
         self.open_waiting(frame);
     }
 
+    /// Pastes into Chat's composer: images and files are taken out of the frame's events here, before any widget sees
+    /// them (see `PasteIn`).
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let chat = self.mode == Mode::Chat && self.compare.is_none();
+        for grab in take_pastes(&mut self.paste, ctx, chat, raw, &mut read_clipboard) {
+            match grab {
+                Grab::Clip(Clip::Files(paths)) => self.add_paths(paths),
+                grab => self.attach_pasted(grab),
+            }
+        }
+    }
+
     /// Every way out of the app ends here: jcode, and the commands it runs, stop with it.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(c) = self.code.as_mut() {
@@ -6121,6 +6204,168 @@ impl eframe::App for App {
         }
         self.viewer.close();
     }
+}
+
+// ------------------------------------------------------------ paste
+/// Chat's composer: `raw_input_hook` asks whether it has focus.
+fn composer_id() -> Id {
+    Id::unique("composer")
+}
+
+/// The name a pasted image gets.
+const PASTED_IMAGE: &str = "pasted image.jpg";
+
+/// Ctrl+V into Chat's composer, for images and files (text stays egui's).
+///
+/// egui-winit handles Ctrl+V itself and never passes the key press on: it reads the clipboard and sends
+/// `Event::Paste(text)`, or `Event::PasteImage` when the clipboard has no text (Print Screen on GNOME, Snipping Tool,
+/// Chrome's Copy image). That image is attached. Two cases need the clipboard read here, through arboard:
+/// - text that only names what was copied, links or paths (Firefox's Copy image puts the image's address beside it,
+///   GNOME Files' Copy the files' paths): the files or the image are attached instead, and with neither the text is
+///   pasted as before;
+/// - a Ctrl+V that brought no event at all, seen as V goes up: files copied in Explorer (no text, no image), or an
+///   image from an X11 app that answers egui's request for text with empty text (GTK 4 apps do).
+#[derive(Default)]
+struct PasteIn {
+    /// a paste event came since V last went up
+    seen: bool,
+    /// how and when the last paste was taken, for the test hook's report
+    route: &'static str,
+    at: Option<std::time::SystemTime>,
+}
+
+/// What the clipboard holds besides text.
+#[derive(Debug)]
+enum Clip {
+    Files(Vec<PathBuf>),
+    Image(image::RgbaImage),
+    None,
+}
+
+/// A paste to attach.
+#[derive(Debug)]
+enum Grab {
+    /// the image egui-winit read
+    Image(Arc<egui::ColorImage>),
+    /// what the clipboard held beside text that names it
+    Clip(Clip),
+    /// read the clipboard (on the worker thread: no text waits on it)
+    Look,
+}
+
+impl PasteIn {
+    /// Takes this frame's pastes for the composer out of `events`; `to_chat`: the composer has focus. `read` reads the
+    /// clipboard there and then, so that text it doesn't replace keeps its place among the keys typed around it.
+    fn take(&mut self, events: &mut Vec<egui::Event>, to_chat: bool, read: &mut dyn FnMut() -> Clip) -> Vec<Grab> {
+        let mut grabs = Vec::new();
+        let mut i = 0;
+        while i < events.len() {
+            let taken = match &events[i] {
+                egui::Event::PasteImage(img) => {
+                    self.seen = true;
+                    to_chat.then(|| Grab::Image(img.clone()))
+                }
+                egui::Event::Paste(text) => {
+                    self.seen = true;
+                    if to_chat && names_copied_thing(text) {
+                        match read() {
+                            Clip::None => None,
+                            found => Some(Grab::Clip(found)),
+                        }
+                    } else {
+                        None
+                    }
+                }
+                // A press comes through only when egui-winit doesn't take it for a paste (Ctrl+Shift+V). A release
+                // always does, so a Ctrl+V that brought nothing shows here.
+                egui::Event::Key { key: Key::V, pressed, modifiers, .. } => {
+                    if modifiers.command && to_chat && !self.seen {
+                        grabs.push(Grab::Look);
+                    }
+                    self.seen = *pressed && (self.seen || modifiers.command);
+                    None
+                }
+                egui::Event::WindowFocused(false) => {
+                    self.seen = false;
+                    None
+                }
+                _ => None,
+            };
+            match taken {
+                Some(g) => {
+                    grabs.push(g);
+                    events.remove(i);
+                }
+                None => i += 1,
+            }
+        }
+        if let Some(g) = grabs.last() {
+            self.at = Some(std::time::SystemTime::now());
+            self.route = match g {
+                Grab::Image(_) => "image event",
+                Grab::Clip(_) => "clipboard read beside text",
+                Grab::Look => "clipboard read after a Ctrl+V that brought nothing",
+            };
+        }
+        grabs
+    }
+}
+
+/// `raw_input_hook`'s work, apart from the app: tests run it on a bare egui context. `chat`: Chat's screen is shown.
+fn take_pastes(paste: &mut PasteIn, ctx: &egui::Context, chat: bool, raw: &mut egui::RawInput, read: &mut dyn FnMut() -> Clip) -> Vec<Grab> {
+    let to_chat = chat && ctx.memory(|m| m.has_focus(composer_id()));
+    paste.take(&mut raw.events, to_chat, read)
+}
+
+/// Whether pasted text only names what was copied: links, `file://` URIs or absolute paths, one per line.
+fn names_copied_thing(text: &str) -> bool {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).take(257).collect();
+    (1..=256).contains(&lines.len())
+        && lines.iter().all(|l| {
+            let head = l.chars().take(11).collect::<String>().to_ascii_lowercase();
+            let link = ["http://", "https://", "data:image/"].iter().any(|p| head.starts_with(p)) && !l.contains(char::is_whitespace);
+            let b = l.as_bytes();
+            let windows = (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')) || l.starts_with(r"\\");
+            link || head.starts_with("file://") || l.starts_with('/') || windows
+        })
+}
+
+/// The clipboard's files, or else its image, through arboard. On GNOME that's the X11 clipboard (Xwayland), since
+/// mutter has no data-control protocol; other Wayland desktops have data-control; Windows its own clipboard.
+fn read_clipboard() -> Clip {
+    let Ok(mut cb) = arboard::Clipboard::new() else { return Clip::None };
+    if let Ok(paths) = cb.get().file_list() {
+        let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
+        if !files.is_empty() {
+            return Clip::Files(files);
+        }
+    }
+    match cb.get_image() {
+        Ok(img) => image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned()).map_or(Clip::None, Clip::Image),
+        Err(_) => Clip::None,
+    }
+}
+
+/// The attachments a paste gives, each handed to `send` when it's ready; runs on a worker thread. `read` reads the
+/// clipboard, for `Grab::Look`.
+fn paste_attachments(grab: Grab, read: impl FnOnce() -> Clip, send: &dyn Fn(Result<Attachment, String>)) {
+    let clip = match grab {
+        Grab::Image(img) => rgba_of(&img).map_or(Clip::None, Clip::Image),
+        Grab::Clip(clip) => clip,
+        Grab::Look => read(),
+    };
+    match clip {
+        Clip::Image(img) => send(store::image_attachment(image::DynamicImage::ImageRgba8(img), PASTED_IMAGE.into())),
+        Clip::Files(paths) => paths.iter().for_each(|p| send(store::attachment_from_path(p))),
+        Clip::None => {}
+    }
+}
+
+/// egui's image (premultiplied alpha) as straight RGBA.
+fn rgba_of(img: &egui::ColorImage) -> Option<image::RgbaImage> {
+    let [w, h] = img.size;
+    let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+    image::RgbaImage::from_raw(w as u32, h as u32, bytes)
 }
 
 #[cfg(test)]
@@ -6238,6 +6483,165 @@ mod tests {
         c.begin_frame();
         assert_eq!(c.map.len(), 2);
         assert!(c.map.contains_key(&4));
+    }
+
+    // ---- paste
+    const CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, mac_cmd: false, command: true };
+
+    fn key_v(pressed: bool, modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key { key: Key::V, physical_key: Some(Key::V), pressed, repeat: false, modifiers }
+    }
+
+    /// One frame of a bare egui context holding Chat's composer, focused. Its events go through `take_pastes` first,
+    /// as `raw_input_hook` sends them; the pastes it took come back.
+    fn composer_frame(ctx: &egui::Context, paste: &mut PasteIn, text: &mut String, events: Vec<egui::Event>, read: &mut dyn FnMut() -> Clip) -> Vec<Grab> {
+        let mut raw = egui::RawInput { events, ..Default::default() };
+        let grabs = take_pastes(paste, ctx, true, &mut raw, read);
+        let _ = ctx.run_ui(raw, |ui| {
+            let r = ui.add(egui::TextEdit::multiline(text).id(composer_id()));
+            if !r.has_focus() {
+                r.request_focus();
+            }
+        });
+        grabs
+    }
+
+    /// What the worker thread makes of the pastes.
+    fn attachments_of(grabs: Vec<Grab>, read: fn() -> Clip) -> Vec<Result<Attachment, String>> {
+        let got = std::cell::RefCell::new(vec![]);
+        for g in grabs {
+            paste_attachments(g, read, &|r| got.borrow_mut().push(r));
+        }
+        got.into_inner()
+    }
+
+    fn no_clipboard() -> Clip {
+        panic!("this paste must not read the clipboard")
+    }
+
+    /// A screenshot (Print Screen, Snipping Tool) reaches the composer as `Event::PasteImage`: it becomes an
+    /// attachment, scaled to the size images are sent at, and no text goes in.
+    #[test]
+    fn a_pasted_screenshot_becomes_an_attachment() {
+        let ctx = egui::Context::default();
+        let (mut paste, mut text) = (PasteIn::default(), String::new());
+        composer_frame(&ctx, &mut paste, &mut text, vec![], &mut no_clipboard);
+        let shot = Arc::new(egui::ColorImage::filled([3840, 2160], Color32::from_rgb(40, 120, 200)));
+        let grabs = composer_frame(&ctx, &mut paste, &mut text, vec![egui::Event::PasteImage(shot)], &mut no_clipboard);
+        assert!(text.is_empty());
+        assert!(matches!(grabs.as_slice(), [Grab::Image(_)]), "{grabs:?}");
+        let got = attachments_of(grabs, no_clipboard);
+        let [Ok(a)] = got.as_slice() else { panic!("{got:?}") };
+        assert_eq!((a.name.as_str(), a.kind.as_str()), (PASTED_IMAGE, "image"));
+        let jpeg = base64::engine::general_purpose::STANDARD.decode(&a.data).unwrap();
+        let img = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg).unwrap().to_rgb8();
+        assert_eq!(img.dimensions(), (1280, 720));
+        assert!(img.get_pixel(640, 360).0.iter().zip([40u8, 120, 200]).all(|(a, b)| a.abs_diff(b) <= 6), "{:?}", img.get_pixel(640, 360));
+        // Ctrl+V going up asks nothing more
+        assert!(composer_frame(&ctx, &mut paste, &mut text, vec![key_v(false, CTRL)], &mut no_clipboard).is_empty());
+    }
+
+    /// Text pastes as it always did, and never makes the clipboard be read again.
+    #[test]
+    fn text_still_pastes_as_text() {
+        let ctx = egui::Context::default();
+        let (mut paste, mut text) = (PasteIn::default(), String::new());
+        composer_frame(&ctx, &mut paste, &mut text, vec![], &mut no_clipboard);
+        let events = vec![egui::Event::Paste("Look at this:\nhttps://example.com/cat.png".into()), key_v(false, CTRL)];
+        assert!(composer_frame(&ctx, &mut paste, &mut text, events, &mut no_clipboard).is_empty());
+        assert_eq!(text, "Look at this:\nhttps://example.com/cat.png");
+    }
+
+    /// Firefox's Copy image puts the image's address beside the image: the image is attached instead of the address.
+    /// An address copied on its own still pastes as text.
+    #[test]
+    fn a_link_with_an_image_beside_it_attaches_the_image() {
+        let ctx = egui::Context::default();
+        let (mut paste, mut text) = (PasteIn::default(), String::new());
+        composer_frame(&ctx, &mut paste, &mut text, vec![], &mut no_clipboard);
+        let url = "https://example.com/cat.png";
+        let mut reads = 0;
+        let grabs = composer_frame(&ctx, &mut paste, &mut text, vec![egui::Event::Paste(url.into())], &mut || {
+            reads += 1;
+            Clip::Image(image::RgbaImage::from_pixel(64, 48, image::Rgba([200, 10, 10, 255])))
+        });
+        assert_eq!((reads, text.as_str()), (1, ""));
+        let got = attachments_of(grabs, no_clipboard);
+        assert!(matches!(got.as_slice(), [Ok(a)] if a.kind == "image" && a.name == PASTED_IMAGE), "{got:?}");
+        let grabs = composer_frame(&ctx, &mut paste, &mut text, vec![egui::Event::Paste(url.into())], &mut || Clip::None);
+        assert!(grabs.is_empty());
+        assert_eq!(text, url);
+    }
+
+    /// GNOME Files' Copy puts the file beside its path: the file is attached, as a drop would. The same path copied as
+    /// text (from a terminal, say) stays text.
+    #[test]
+    fn copied_files_are_attached() {
+        let dir = std::env::temp_dir().join(format!("llm-panel-paste-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("diagram.png");
+        image::RgbaImage::from_pixel(300, 200, image::Rgba([10, 200, 10, 255])).save(&png).unwrap();
+        let path_text = png.to_string_lossy().into_owned();
+
+        let ctx = egui::Context::default();
+        let (mut paste, mut text) = (PasteIn::default(), String::new());
+        composer_frame(&ctx, &mut paste, &mut text, vec![], &mut no_clipboard);
+        let grabs = composer_frame(&ctx, &mut paste, &mut text, vec![egui::Event::Paste(path_text.clone())], &mut || Clip::Files(vec![png.clone()]));
+        assert!(text.is_empty());
+        let [Grab::Clip(Clip::Files(files))] = grabs.as_slice() else { panic!("{grabs:?}") };
+        assert_eq!(files, &vec![png.clone()]);
+        // the app hands them to add_paths, which makes each one with attachment_from_path
+        let got = attachments_of(grabs, no_clipboard);
+        assert!(matches!(got.as_slice(), [Ok(a)] if a.kind == "image" && a.name == "diagram.png"), "{got:?}");
+
+        let grabs = composer_frame(&ctx, &mut paste, &mut text, vec![egui::Event::Paste(path_text.clone())], &mut || Clip::None);
+        assert!(grabs.is_empty());
+        assert_eq!(text, path_text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Ctrl+V that brought no event (Explorer's copied files: no text, no image) reads the clipboard once, as V goes
+    /// up; so does Ctrl+Shift+V. Nothing is taken while the composer doesn't have focus.
+    #[test]
+    fn a_ctrl_v_that_brought_nothing_reads_the_clipboard_once() {
+        let mut p = PasteIn::default();
+        let ctrl_shift = Modifiers { shift: true, ..CTRL };
+        let mut read = no_clipboard;
+        let mut ev = vec![key_v(false, CTRL)];
+        assert!(matches!(p.take(&mut ev, true, &mut read).as_slice(), [Grab::Look]));
+        assert_eq!(ev.len(), 1, "the key event stays");
+        let mut ev = vec![egui::Event::Paste("hi".into())];
+        assert!(p.take(&mut ev, true, &mut read).is_empty());
+        let mut ev = vec![key_v(false, CTRL)];
+        assert!(p.take(&mut ev, true, &mut read).is_empty(), "a paste came: nothing more");
+        let mut ev = vec![key_v(true, ctrl_shift), key_v(true, ctrl_shift), key_v(false, ctrl_shift)];
+        assert!(matches!(p.take(&mut ev, true, &mut read).as_slice(), [Grab::Look]), "once, however long it's held");
+        let mut ev = vec![key_v(true, Modifiers::NONE), key_v(false, Modifiers::NONE)];
+        assert!(p.take(&mut ev, true, &mut read).is_empty(), "typing v");
+        let img = Arc::new(egui::ColorImage::filled([2, 2], Color32::RED));
+        let mut ev = vec![egui::Event::PasteImage(img), egui::Event::Paste("https://example.com/a.png".into()), key_v(false, CTRL)];
+        assert!(p.take(&mut ev, false, &mut read).is_empty());
+        assert_eq!(ev.len(), 3, "events for other widgets stay");
+    }
+
+    #[test]
+    fn text_that_names_a_copied_thing() {
+        for t in [
+            "https://example.com/cat.png",
+            "  http://x.org/a?b=c  ",
+            "file:///home/u/a.png",
+            "/home/u/Pictures/My shot.png",
+            "/home/u/a.png\n/home/u/b.png\n",
+            "C:\\Users\\u\\a.png",
+            "\\\\server\\share\\a.png",
+            "data:image/png;base64,iVBORw0KGgo=",
+        ] {
+            assert!(names_copied_thing(t), "{t:?}");
+        }
+        let many = "/a\n".repeat(300);
+        for t in ["", "  \n ", "hello", "see https://example.com/cat.png", "https://example.com/a b.png", "~/a.png", "a.png", "https://a.org\nand words", &many] {
+            assert!(!names_copied_thing(t), "{t:?}");
+        }
     }
 
     /// A "remote" profile shows this machine's RAM and VRAM only when it's served from here.
