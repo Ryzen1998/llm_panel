@@ -57,7 +57,7 @@ The built-in installer handles everything automatically with live progress bars 
 ## Features Built Into LLM Panel
 
 - **Native Rust + egui Desktop App** — instant startup, low RAM overhead, Archcraft "Lilac & Rose" dark theme.
-- **One-Click Server Control** — Start, Stop, live VRAM meter, context switcher (`128K / 192K / 256K`), auto-start on first message, and smart idle auto-unload (automatically pauses while OpenCode is running).
+- **One-Click Server Control** — Start, Stop, live RAM and VRAM meters, context switcher (`128K / 192K / 256K`), auto-start on first message, and smart idle auto-unload (automatically pauses while OpenCode is running).
 - **Built-in Coding Agent Launcher** — Open **OpenCode v2** directly in any project folder from **Tools → OpenCode** (with recent folders history). On Linux, **Tools** also installs and runs **Hermes Agent** and **DeepSeek Harness**.
 - **Rich Chat Workspace** — Markdown & syntax-highlighted code blocks, collapsible Thinking traces, a **Think** level picker for how hard the model thinks (Off · Low · High · Max, also on the Code screen), file/PDF/image attachments (`@` file picker, paste, or drag-and-drop), chat folders, pinning, search (`Ctrl+K`), auto-compaction, and side-by-side comparison.
 - **Code Screen (`Ctrl+2`)** — a coding agent ([jcode](https://github.com/1jehuang/jcode)) running on your local model in any project folder: sessions, diffs, a live plan checklist, steering mid-task, and a built-in terminal panel for running your project. Four modes:
