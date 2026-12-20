@@ -38,9 +38,10 @@ pub fn ram_mib() -> Option<(u64, u64)> {
     }
 }
 
-/// Running under Wine, not Windows: tests leave out what Wine does differently (a socket's
-/// shutdown doesn't wake a read blocked on it there).
+/// Running under Wine, not Windows: tests leave out what Wine does differently (tests/platform.rs:
+/// ACLs a Unix mode can't hold).
 #[cfg(test)]
+#[allow(dead_code)]
 pub fn under_wine() -> bool {
     use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW};
     let name = super::win::wide("Software\\Wine");

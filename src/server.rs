@@ -213,6 +213,9 @@ fn basalt_command(ctx: u64, port: u16) -> std::process::Command {
     }
 }
 
+/// Any model server — `llama-server`, or Basalt's `python -m serve.server` — whose command line holds
+/// `model_file` or names `port`, whoever started it: setup changes the engine only while there's
+/// none. A profile's own server is [`profile_server_pid`].
 pub fn find_pid(port: u16, model_file: &str) -> Option<i32> {
     let port_str = port.to_string();
     let model_bytes = model_file.as_bytes();
@@ -231,6 +234,40 @@ pub fn find_pid(port: u16, model_file: &str) -> Option<i32> {
         }
     }
     None
+}
+
+/// The model server of a local profile: the one on its `port`, which Stop signals and the status
+/// is read from. A server whose command line names another port isn't it, even when it runs the same
+/// model file (another LLM Panel's, or one started by hand); one that names no port is known by its
+/// model file.
+fn profile_server_pid(port: u16, model_file: &str) -> Option<i32> {
+    let port = port.to_string();
+    platform::proc::pids().into_iter().find(|&pid| {
+        platform::proc::cmdline(pid).is_some_and(|cmd| {
+            let argv: Vec<&[u8]> = cmd.split(|&b| b == 0).collect();
+            is_profile_server(&argv, &port, model_file.as_bytes())
+        })
+    })
+}
+
+/// [`profile_server_pid`]'s test of one command line.
+fn is_profile_server(argv: &[&[u8]], port: &str, model_file: &[u8]) -> bool {
+    let is_llama = argv.first().is_some_and(|a| a.ends_with(b"llama-server"));
+    let is_basalt_server = argv.windows(2).any(|w| w[0] == b"-m" && w[1] == b"serve.server");
+    if !is_llama && !is_basalt_server {
+        return false;
+    }
+    let named_port = argv.windows(2).find(|w| w[0] == b"--port").map(|w| w[1]).or_else(|| argv.iter().find_map(|a| a.strip_prefix(b"--port=")));
+    match named_port {
+        Some(p) => p == port.as_bytes(),
+        None => !model_file.is_empty() && argv.iter().any(|a| names_file(a, model_file)),
+    }
+}
+
+/// `arg` is `file`, or a path (or `--flag=path`) whose last part is `file`: `model.gguf` is not
+/// `other-model.gguf`.
+fn names_file(arg: &[u8], file: &[u8]) -> bool {
+    arg == file || (arg.len() > file.len() && arg.ends_with(file) && matches!(arg[arg.len() - file.len() - 1], b'/' | b'\\' | b'='))
 }
 
 fn http_get(port: u16, path: &str) -> Option<(u16, String)> {
@@ -277,7 +314,7 @@ impl Server {
         };
         if !is_remote {
             let p = s.profile.lock().unwrap().clone();
-            let ours = find_pid(p.port, &p.model).is_some_and(launched_by_panel);
+            let ours = profile_server_pid(p.port, &p.model).is_some_and(launched_by_panel);
             s.by_panel.store(ours, Ordering::Relaxed);
         }
         let poller = s.share();
@@ -365,7 +402,7 @@ impl Server {
         if self.child_alive().is_some() {
             return Err("the model is already starting".into());
         }
-        if find_pid(prof.port, &prof.model).is_some() {
+        if profile_server_pid(prof.port, &prof.model).is_some() {
             return Err("the model server is already running".into());
         }
         {
@@ -460,7 +497,7 @@ impl Server {
         if prof.is_remote {
             return;
         }
-        let target = match find_pid(prof.port, &prof.model) {
+        let target = match profile_server_pid(prof.port, &prof.model) {
             Some(pid) => Some((pid, false)),
             // spawned with spawn_group, so its pid is the group id
             None => self.child_alive().map(|pid| (pid as i32, true)),
@@ -569,7 +606,7 @@ impl Server {
             None => {}
         }
         drop(guard);
-        let pid = find_pid(prof.port, &prof.model);
+        let pid = profile_server_pid(prof.port, &prof.model);
         let since_stop = *self.stopping.lock().unwrap();
         let status = match (pid, since_stop) {
             // launched but not a visible server yet (script / launcher still starting up)
@@ -698,4 +735,80 @@ pub fn tail_log(max_lines: usize) -> String {
     }
     let lines: Vec<&str> = s.lines().collect();
     lines[lines.len().saturating_sub(max_lines)..].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(args: &[&'static str]) -> Vec<&'static [u8]> {
+        args.iter().map(|a| a.as_bytes()).collect()
+    }
+
+    /// A profile's server is the one on its port. One on another port that runs the same model file
+    /// isn't (Stop on the profile used to stop it); one that names no port is known by its model
+    /// file, as a whole file name.
+    #[test]
+    fn a_profiles_server_is_the_one_on_its_port() {
+        let model = MODEL_FILE.as_bytes();
+        let basalt = argv(&["/b/.venv/bin/python", "-m", "serve.server", "--model", "/m/Qwen4-35B-A3B-Unbound-NVFP4.basalt", "--port", "8080"]);
+        assert!(is_profile_server(&basalt, "8080", model));
+        assert!(!is_profile_server(&basalt, "18463", model), "same model file, another port");
+        assert!(is_profile_server(&basalt, "8080", b"other.basalt"), "the port decides");
+        // Windows' Basalt names its model in the config file
+        let windows = argv(&["C:\\b\\.venv\\Scripts\\python.exe", "-m", "serve.server", "--config", "C:\\b\\basalt_config.json", "--port=8081"]);
+        assert!(is_profile_server(&windows, "8081", model));
+        assert!(!is_profile_server(&windows, "8080", model));
+        let llama = argv(&["/usr/bin/llama-server", "-m", "/m/gguf/qwen-8b.gguf", "-c", "4096"]);
+        assert!(is_profile_server(&llama, "8080", b"qwen-8b.gguf"));
+        assert!(!is_profile_server(&llama, "8080", b"8b.gguf"), "only the end of its file name");
+        assert!(!is_profile_server(&llama, "8080", b""));
+        assert!(!is_profile_server(&argv(&["vim", "--port", "8080", "qwen-8b.gguf"]), "8080", b"qwen-8b.gguf"));
+    }
+
+    /// A stand-in with a Basalt server's command line: `sh` blocked on `read`, stopped when dropped.
+    struct StandIn(std::process::Child);
+
+    impl StandIn {
+        fn start(args: &[&str]) -> StandIn {
+            let child = platform::command("sh")
+                .args(["-c", "read _", "-m", "serve.server"])
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            StandIn(child)
+        }
+        fn pid(&self) -> i32 {
+            self.0.id() as i32
+        }
+    }
+
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The same through the process list, with model names and port numbers of this test run's
+    /// own (the stand-ins listen on nothing): no real server, and no other test run, can match them.
+    #[test]
+    fn a_server_on_another_port_isnt_the_profiles() {
+        if platform::WINDOWS {
+            return; // the stand-in is a POSIX shell
+        }
+        let id = std::process::id();
+        let model = format!("llm-panel-test-{id}.basalt");
+        let path = format!("/x/{model}");
+        let port = 20000 + (id % 20000) as u16;
+        let other = StandIn::start(&[&path, "--port", &port.to_string()]);
+        assert_eq!(profile_server_pid(port, "no-such-model.basalt"), Some(other.pid()));
+        let portless = StandIn::start(&[&path]);
+        // a profile on another port with the same model file: the server that names no port is its own
+        assert_eq!(profile_server_pid(port + 1, &model), Some(portless.pid()));
+        assert_eq!(profile_server_pid(port + 1, &format!("test-{id}.basalt")), None);
+    }
 }

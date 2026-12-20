@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 pub enum Event {
@@ -184,9 +184,11 @@ fn is_timeout(e: &std::io::Error) -> bool {
         || matches!(e.get_ref().and_then(|x| x.downcast_ref::<ureq::Error>()), Some(ureq::Error::Timeout(_)))
 }
 
-/// A fresh agent that is shut down — closing its connection, which interrupts a blocked
-/// connect handshake, header wait or body read — as soon as `cancel` is set. The watcher
-/// thread ends when the returned guard is dropped.
+/// A fresh agent that is shut down — closing its connection, which tells the server to stop —
+/// as soon as `cancel` is set. On Linux that also interrupts a blocked connect handshake, header
+/// wait or body read; on Windows (and Wine) it doesn't, so a request that has to return at once
+/// on cancel runs under [`unless_cancelled`]. The watcher thread ends when the returned guard is
+/// dropped.
 struct CancelAgent {
     agent: ureq::Agent,
     done: Arc<AtomicBool>,
@@ -213,6 +215,29 @@ impl CancelAgent {
 impl Drop for CancelAgent {
     fn drop(&mut self) {
         self.done.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Runs `work` — a request through a [`CancelAgent`] made inside it — on a thread of its own, and
+/// returns its result, or `None` as soon as `cancel` is set, without waiting for the request to
+/// notice: on Windows a read blocked on a socket doesn't wake when another thread shuts it down.
+/// The request left behind ends when its read does (the server answers or closes the connection,
+/// or the read's timeout runs out). A panic in `work` is passed on.
+fn unless_cancelled<T: Send + 'static>(cancel: &AtomicBool, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = channel();
+    let worker = std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(r) => return Some(r),
+            Err(RecvTimeoutError::Timeout) if cancel.load(Ordering::Relaxed) => return None,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => match worker.join() {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(()) => unreachable!("the worker ended without its result"),
+            },
+        }
     }
 }
 
@@ -260,9 +285,13 @@ pub fn stream_reply(profile: ModelProfile, messages: Vec<Value>, sampling: Sampl
         }
         let body = Value::Object(obj);
         let url = profile.completions_url();
-        let r = run_stream(&url, &profile.api_key, body, &tx, &c2, &repaint);
-        // a stop that broke the connection is a normal end, not an error
-        let r = if c2.load(Ordering::Relaxed) { Ok(()) } else { r };
+        let (tx2, c3, repaint2) = (tx.clone(), c2.clone(), repaint.clone());
+        let r = unless_cancelled(&c2, move || run_stream(&url, &profile.api_key, body, &tx2, &c3, &repaint2));
+        // a stop is a normal end, not an error, even one that broke the connection
+        let r = match r {
+            Some(r) if !c2.load(Ordering::Relaxed) => r,
+            _ => Ok(()),
+        };
         let _ = tx.send(Event::Done(r));
         repaint.request_repaint();
     });
@@ -372,8 +401,9 @@ pub fn compact(
         }
         let body = Value::Object(obj);
         let url = profile.completions_url();
-        let agent = CancelAgent::new(&cancel);
-        let r = (|| {
+        let c2 = cancel.clone();
+        let r = unless_cancelled(&cancel, move || -> Result<(String, u64), String> {
+            let agent = CancelAgent::new(&c2);
             let mut resp = post(&agent.agent, &url, &profile.api_key, &body).map_err(|e| error_msg(&e))?;
             let code = resp.status().as_u16();
             let s = resp.body_mut().read_to_string().map_err(|e| error_msg(&e))?;
@@ -391,9 +421,11 @@ pub fn compact(
             }
             let toks = v["usage"]["completion_tokens"].as_u64().unwrap_or(text.len() as u64 / 3);
             Ok((text, toks))
-        })();
-        drop(agent);
-        let r = if cancel.load(Ordering::Relaxed) { Err(CANCELLED.to_string()) } else { r };
+        });
+        let r = match r {
+            Some(r) if !cancel.load(Ordering::Relaxed) => r,
+            _ => Err(CANCELLED.to_string()),
+        };
         let _ = tx.send(r);
         repaint.request_repaint();
     });
@@ -435,8 +467,9 @@ pub fn one_line_fact(
         }
         let body = Value::Object(obj);
         let url = profile.completions_url();
-        let agent = CancelAgent::new(&cancel);
-        let r = (|| {
+        let c2 = cancel.clone();
+        let r = unless_cancelled(&cancel, move || -> Result<String, String> {
+            let agent = CancelAgent::new(&c2);
             let mut resp = post(&agent.agent, &url, &profile.api_key, &body).map_err(|e| error_msg(&e))?;
             let code = resp.status().as_u16();
             let s = resp.body_mut().read_to_string().map_err(|e| error_msg(&e))?;
@@ -446,9 +479,11 @@ pub fn one_line_fact(
             }
             let raw = v["choices"][0]["message"]["content"].as_str().unwrap_or("");
             clean_fact(raw).ok_or_else(|| "the model returned nothing".to_string())
-        })();
-        drop(agent);
-        let r = if cancel.load(Ordering::Relaxed) { Err(CANCELLED.to_string()) } else { r };
+        });
+        let r = match r {
+            Some(r) if !cancel.load(Ordering::Relaxed) => r,
+            _ => Err(CANCELLED.to_string()),
+        };
         let _ = tx.send(r);
         repaint.request_repaint();
     });
@@ -557,21 +592,9 @@ mod tests {
         r.read_exact(&mut vec![0; len]).unwrap();
     }
 
-    /// Cancelling shuts the connection's socket down, which wakes a read blocked on it; Wine's
-    /// sockets don't wake (Windows' are checked on a real PC).
-    fn shutdown_wakes_reads() -> bool {
-        if crate::platform::sys::under_wine() {
-            eprintln!("left out under Wine: a socket's shutdown doesn't wake a read blocked on it there");
-            return false;
-        }
-        true
-    }
-
+    /// Also where shutting the socket down doesn't wake the blocked read (Windows, Wine).
     #[test]
     fn cancel_interrupts_a_stalled_request() {
-        if !shutdown_wakes_reads() {
-            return;
-        }
         // accepts, reads the request, never answers
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
@@ -591,6 +614,13 @@ mod tests {
         let r = rx.recv_timeout(Duration::from_secs(3)).expect("compact didn't return after cancel");
         assert_eq!(r, Err(CANCELLED.to_string()));
         assert!(t.elapsed() < Duration::from_secs(2));
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let rx = one_line_fact(local_profile(port), "I like tea".into(), true, cancel.clone(), egui::Context::default());
+        std::thread::sleep(Duration::from_millis(300));
+        cancel.store(true, Ordering::Relaxed);
+        let r = rx.recv_timeout(Duration::from_secs(3)).expect("one_line_fact didn't return after cancel");
+        assert_eq!(r, Err(CANCELLED.to_string()));
 
         let s = stream_reply(local_profile(port), vec![], Sampling::from_settings(&Settings::default()), egui::Context::default());
         std::thread::sleep(Duration::from_millis(300));
@@ -772,9 +802,6 @@ mod tests {
 
     #[test]
     fn stopping_a_reply_mid_stream_is_not_an_error() {
-        if !shutdown_wakes_reads() {
-            return;
-        }
         // sends half a reply, then holds the connection open
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
