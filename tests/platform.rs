@@ -292,3 +292,38 @@ fn pipe_names_match_jcodes() {
     );
     assert_eq!(platform::pipe_name(Path::new(r"C:\a\b\jcode.sock")), r"\\.\pipe\jcode-52dfdb00b2f35a71");
 }
+
+/// Takes a real screenshot of the display the environment names and saves it where
+/// `LLM_PANEL_SHOT_TEST_OUT` says. Never run by `cargo test`; run by hand against a private
+/// display, in an environment of its own (`env -i`), so the real screen is never touched:
+/// `env -i HOME=… XDG_RUNTIME_DIR=… WAYLAND_DISPLAY=… DBUS_SESSION_BUS_ADDRESS=…
+/// LLM_PANEL_SHOT_TEST_OUT=/x/shot.png <the platform test binary> --ignored --exact
+/// screenshot_of_the_display_the_environment_names`. `LLM_PANEL_SHOT_TEST_STOP_AFTER` (seconds)
+/// stops it partway, as the Stop button does; `LLM_PANEL_SHOT_TEST_LINGER` (seconds) keeps the
+/// program running that long afterwards, as LLM Panel would (a late answer is still awaited).
+#[test]
+#[ignore]
+fn screenshot_of_the_display_the_environment_names() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let out = std::env::var_os("LLM_PANEL_SHOT_TEST_OUT").expect("LLM_PANEL_SHOT_TEST_OUT: where the picture goes");
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Some(secs) = std::env::var("LLM_PANEL_SHOT_TEST_STOP_AFTER").ok().and_then(|s| s.parse::<f64>().ok()) {
+        let c = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+            c.store(true, Ordering::Relaxed);
+        });
+    }
+    let t0 = std::time::Instant::now();
+    match platform::screen::capture(&cancel) {
+        Ok(shot) => {
+            shot.img.save(&out).unwrap();
+            println!("SHOT {}x{} with {} ({} monitors, {} missed) in {:.2}s", shot.img.width(), shot.img.height(), shot.method, shot.monitors, shot.missed, t0.elapsed().as_secs_f64());
+        }
+        Err(e) => println!("NO SHOT after {:.2}s: {e:?}", t0.elapsed().as_secs_f64()),
+    }
+    if let Some(secs) = std::env::var("LLM_PANEL_SHOT_TEST_LINGER").ok().and_then(|s| s.parse::<f64>().ok()) {
+        std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+    }
+}

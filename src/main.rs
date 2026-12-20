@@ -26,6 +26,7 @@ mod review;
 mod search;
 mod server;
 mod setup;
+mod shot;
 mod store;
 mod theme;
 mod tui;

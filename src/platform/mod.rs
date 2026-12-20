@@ -23,6 +23,8 @@
 //! - `sys`: the machine (RAM, libraries, programs on `PATH`).
 //! - `desktop`: notifications, terminals, fonts, the app launcher.
 //! - `term`: the Code screen terminal's PTY, shell and fonts.
+//! - `screen`: screenshots of every monitor (the compositor, X11 or the desktop portal on Linux;
+//!   GDI on Windows).
 
 #[cfg_attr(windows, path = "windows/ipc.rs")]
 #[cfg_attr(not(windows), path = "linux/ipc.rs")]
@@ -55,6 +57,39 @@ pub mod desktop;
 #[cfg_attr(windows, path = "windows/term.rs")]
 #[cfg_attr(not(windows), path = "linux/term.rs")]
 pub mod term;
+
+#[cfg_attr(windows, path = "windows/screen.rs")]
+#[cfg_attr(not(windows), path = "linux/screen.rs")]
+pub mod screen;
+
+/// A screenshot of every monitor, as one picture laid out like the desktop.
+pub struct Shot {
+    pub img: image::RgbaImage,
+    /// How many monitors are in it (0 when the way it was taken doesn't say), and how many
+    /// couldn't be taken.
+    pub monitors: usize,
+    pub missed: usize,
+    /// How it was taken ("the desktop portal").
+    pub method: String,
+}
+
+/// Why there's no screenshot. (Windows asks nobody: there it only fails.)
+#[derive(Debug, PartialEq)]
+#[cfg_attr(windows, allow(dead_code))]
+pub enum ShotError {
+    /// The desktop said no. `undo`: it said no without asking, from an earlier "Deny" it keeps,
+    /// and this command makes it ask again; `None`: the user said no just now.
+    Refused { undo: Option<String> },
+    /// The desktop would ask the user first but couldn't: GNOME asks only while LLM Panel's
+    /// window is in front.
+    Unasked,
+    /// The user closed the desktop's question without answering.
+    Cancelled,
+    /// The caller stopped it.
+    Stopped,
+    /// Nothing here could take it; the text says what was tried and how each went.
+    Failed(String),
+}
 
 /// Small helpers the Windows bodies share (wide strings, owned handles).
 #[cfg(windows)]

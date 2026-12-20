@@ -58,9 +58,10 @@ project; ignore it here.
 | `agent.rs` | Engine interface (`Backend`, `Cmd` / `Ev`) and a scripted mock engine. |
 | `jcode.rs` | jcode client: install (LLM Panel's build first), config, system prompt, memory overlay, approval gate, modes and MCP policy, reaper, Always-allow rules. |
 | `guard.rs` | What still asks in Review and Turbo mode (see "Approval modes"). A safety net, not a sandbox. `guard/read_only.rs`: the commands Plan mode lets run. |
-| `plan.rs` | Plan mode apart from the gate: LLM Panel's own MCP server (`ask_user`, `present_plan`), the texts the agent gets back, the note on messages sent in Plan mode. |
+| `plan.rs` | Plan mode apart from the gate: LLM Panel's own MCP server (`ask_user`, `present_plan`, `screenshot`), the texts the agent gets back, the note on messages sent in Plan mode. |
+| `shot.rs` | The Code agent's `screenshot` tool: the delay, taking it (`platform::screen`), saving the full size and a small copy, the texts the agent gets back. |
 | `review.rs` | Review mode's snapshot store: the snapshot before a task, the changed files, Accept / Reject, recovery. |
-| `platform/` | All OS code: `mod.rs` picks `linux/*.rs` or `windows/*.rs` for each area (ipc, proc, fs, signals, user, sys, desktop, term). |
+| `platform/` | All OS code: `mod.rs` picks `linux/*.rs` or `windows/*.rs` for each area (ipc, proc, fs, signals, user, sys, desktop, term, screen). `linux/screen/`: Wayland screen copy, X11, the desktop portal and the small D-Bus client it uses. |
 | `viewer/` | `llm-panel-viewer`, a separate program (wry + tao): `src/main.rs` (window, serving, containment), `pages.rs` (a page per kind), `assets.rs` (the built-in libraries), `chrome.html` (the window's bar), `helper.js`, `react-boot.js`, `vendor/` (libraries, see its README). |
 | `tests/jcode_gate.rs` | The gate's exit codes and the reaper, run as jcode runs them (Linux and Windows). |
 | `tests/plan_mcp.rs` | `llm-panel jcode-mcp` run as jcode runs it: a question reaches the panel and its answer comes back; no panel fails at once. |
@@ -162,7 +163,10 @@ project; ignore it here.
   2. link the gate (hard link, else reflink, else one copy per version);
   3. run the gate **self-test**;
   4. open the approval socket and start the reaper;
-  5. start `jcode api-bridge` (own process group, cleared env, telemetry off).
+  5. start `jcode api-bridge` (own process group, cleared env, telemetry off). `jcode::KEEP_ENV` is all it keeps; on
+     Linux that includes the desktop session (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `DBUS_SESSION_BUS_ADDRESS`,
+     `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP`), so the agent's commands can reach the user's desktop. Nothing that
+     can turn the gate off comes in (a test pins the list).
   Before each session the panel writes `$JCODE_HOME/mcp.json` (see "MCP" below).
 - **Approvals:** jcode's `pre_tool` hook runs `llm-panel jcode-gate`, which asks the panel over its socket.
   - jcode runs the tool on exit 0 and blocks it on exit 2. **Any other outcome counts as allow**, so the gate exits 0
@@ -217,6 +221,40 @@ project; ignore it here.
       session (Review takes its snapshot first); **Keep planning** (N) sends back what's typed, or with nothing typed
       the agent waits for the next message.
     - Stop, the turn's end and quitting answer an open question with an error, so the call never hangs.
+  - **Screenshots:** the same server's third tool, `screenshot {delay_seconds?}` (0–30; a bad value is refused before
+    the panel hears of it). The panel process takes the whole screen, every monitor (`shot.rs`, `platform::screen`), and
+    saves `~/local-llm/screenshots/screenshot-<date>-<time>.png` plus a `-small.png` copy, long side 1,568 px (folder
+    0700, files 0600, never overwritten, the newest 20 pairs kept). The answer gives both paths. jcode turns an MCP
+    image into the text `[Image: …]`, so the agent sees the picture by calling `read` on the small copy: jcode attaches
+    a PNG it reads, and `read` never asks.
+    - Ask mode asks first: "Allow a screenshot of your screen?" with no JSON, and Always allow covers the session.
+      Review, Turbo and Plan take it without asking. The row has a camera, then "your desktop may ask you to allow
+      it" while it may (`shot::phase`), "in N s" counting down the delay, and the small copy as a thumbnail. Stop, the turn's end and quitting answer the call at once.
+    - How, by session (`screen::methods`, from `XDG_SESSION_TYPE`, `WAYLAND_DISPLAY`, `DISPLAY`). Wayland: the
+      compositor's screen copy (`ext-image-copy-capture-v1`, else `wlr-screencopy`; Sway, Hyprland, river, labwc, niri,
+      COSMIC; asks nobody), then the XDG desktop portal (GNOME, KDE); never X11 there. X11: the root window (x11rb,
+      `GetImage` in strips), then the portal. Windows: GDI `BitBlt` of the virtual screen, per-monitor DPI aware.
+      The portal is reached with our own small D-Bus client (`screen/dbus.rs`), no D-Bus crate.
+    - The portal asks once and keeps the answer (permission store, table `screenshot`) under the app id it gives
+      LLM Panel: `llm-panel` when started from the launcher (systemd scope `app-gnome-llm\x2dpanel-….scope` and
+      `llm-panel.desktop`; `portal::own_app_id` works it out the same way), else the empty id every unnamed app
+      shares. GNOME 51 asks "Allow LLM Panel to Take Screenshots?" (Deny has the focus) **only while LLM Panel's
+      window is in front**; from behind another window it says no without asking or keeping anything, and the agent
+      is told to have the user click LLM Panel and call again. So a screenshot with a delay asks first, at once,
+      while the user is still in LLM Panel (`screen::would_ask`), then waits and takes the picture. A kept "Deny" gets
+      the agent the `busctl … DeletePermission` command that makes the desktop ask again, to run only if the user
+      asks.
+    - Stopped while GNOME's question is up, the question stays up: xdg-desktop-portal 1.22 doesn't pass
+      `Request.Close` on to it, so the request is left open, and the picture a late "Allow" still leaves is removed by
+      a thread that waits for it (an hour at most). GNOME's files (`~/Pictures/Screenshot.png`, `-1`, …) are removed
+      once read.
+    - Checked on private displays only: GNOME 51's portal (allow, deny, kept deny and its reset, not in front, Stop),
+      X11 on Xwayland, GDI under Wine, the whole call on the Code screen with a stand-in model. The compositor path
+      (Sway and the like) only against a fake compositor that speaks the Wayland wire protocol over a socket pair
+      (`wayland.rs`'s tests: wlr-screencopy v1–3 and ext-image-copy-capture, a HiDPI monitor beside another, copies
+      flipped or turned, padded rows, a size change mid-copy, refusal and the fallback, no answer, Stop), never a
+      real one: no such compositor is installed. KDE's portal only through the portal tests' stand-in; macOS is out
+      of scope.
   - **What asks in every mode:** in Review and Turbo, `guard::still_asks` still asks, with its reason on the card and no
     Always allow:
     - `sudo`, `doas`, `pkexec`, `su` and `run0`;
@@ -309,17 +347,24 @@ project; ignore it here.
   WebKitGTK 4.1's development files). Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (178 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 12 in `tests/jcode_gate.rs`, 3 in
-  `tests/plan_mcp.rs`, 9 in `tests/platform.rs` and 2 in `tests/platform_boundary.rs`; the viewer's 13 with
-  `-p llm-panel-viewer` or `--workspace`).
+  (201 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 31 in `tests/jcode_gate.rs`, 23 in
+  `tests/plan_mcp.rs`, 29 in `tests/platform.rs` (one ignored: a real screenshot, below) and 2 in
+  `tests/platform_boundary.rs`; the viewer's 13 with `-p llm-panel-viewer` or `--workspace`). The platform layer's own
+  tests run in each test program that includes it.
+- A real screenshot, by hand, of a private display only (never the user's screen):
+  `env -i HOME=… XDG_RUNTIME_DIR=… WAYLAND_DISPLAY=… DBUS_SESSION_BUS_ADDRESS=… LLM_PANEL_SHOT_TEST_OUT=/x/shot.png
+  <tests/platform's program> --ignored --exact screenshot_of_the_display_the_environment_names --nocapture`
+  (`LLM_PANEL_SHOT_TEST_STOP_AFTER` / `_LINGER`: Stop after n s, keep running n s). For GNOME's portal, run it in a
+  scope named like the launcher's (`systemd-run --user --scope --unit='app-gnome-llm\x2dpanel-<n>'`) with a window
+  whose app id is `llm-panel` in front; a private session's store is read and reset with
+  `busctl --address=<its bus> call org.freedesktop.impl.portal.PermissionStore …`.
 - Windows cross-build (cargo-xwin, MSVC; Microsoft's CRT and SDK are cached in `~/.cache/cargo-xwin`):
   `XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 CARGO_BUILD_RUSTC_WRAPPER= CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/ignore:4099" cargo xwin build --release --target x86_64-pc-windows-msvc`
   (and `cargo xwin check --all-targets`; add `--workspace` for the viewer). Expect 0 warnings.
 - Windows tests under Wine: `cargo xwin test --no-run …`, then each test program in a Wine prefix of its own (never
   `~/.wine`) as `wine cmd /c "set HOME=<scratch folder>&& <program>.exe"`: Wine doesn't pass the Unix `HOME` on, and
-  without it the tests use `\tmp\local-llm`. Not yet run under Wine since the 2026-12-20 merges; the branches' last
-  runs gave 141 unit tests, 10 gate, 4 plan_mcp, 11 platform, 2 boundary (Plan mode) and 143 unit, 10 gate,
-  11 platform, 2 boundary (artifacts).
+  without it the tests use `\tmp\local-llm`. Last run on `claude/screenshot-tool` (2026-12-20): 175 unit tests, 10 gate,
+  5 plan_mcp, 12 platform (plus the GDI screenshot by hand, `DISPLAY` on a private Xwayland), 2 boundary.
   `platform::sys::under_wine()` leaves out what Wine does differently (paths keep the case they were typed in; a
   socket's shutdown doesn't wake a blocked read; ACLs a Unix mode can't hold). The window can't open under Wine here (no
   OpenGL context).
@@ -422,6 +467,12 @@ Windows PC).
   with jcode and a stand-in server (separate sessions, Plan and Turbo each in its own, resume keeps its history and
   gets the level) and once with the real model: a new session no longer knew the first one's code word, the resumed
   one did.
+- **2026-12-20, screenshots** (`429d7a0`, `4e3701d`): the Code agent's `screenshot` tool, in LLM Panel's
+  own MCP server; the panel takes it with the compositor's screen copy, X11 or the desktop portal on Linux, and GDI on
+  Windows, saves it with a small copy, and the agent looks at it with `read` (see "Screenshots" under Code screen).
+  Ask mode asks first. jcode now gets the desktop session's variables. Tried on private displays only: GNOME 51's
+  portal, X11 on Xwayland, GDI under Wine, and the whole call on the Code screen with a stand-in model; the
+  compositor path (Sway and the like) against a fake compositor in the unit tests.
 - **2026-12-20, artifacts in Chat** (`6a85599`): the `<artifact>` block, cards, versions, the
   Artifacts switch, and the `llm-panel-viewer` program with offline libraries (see "Artifacts"). Both bundles carry
   the viewer. Tried end to end with the real model; on Windows cross-built, and run under Wine only up to its
