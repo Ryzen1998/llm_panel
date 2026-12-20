@@ -407,8 +407,8 @@ project; ignore it here.
   (and `cargo xwin check --all-targets`; add `--workspace` for the viewer). Expect 0 warnings.
 - Windows tests under Wine: `cargo xwin test --no-run …`, then each test program in a Wine prefix of its own (never
   `~/.wine`) as `wine cmd /c "set HOME=<scratch folder>&& <program>.exe"`: Wine doesn't pass the Unix `HOME` on, and
-  without it the tests use `\tmp\local-llm`. Last run on `claude/screenshot-tool` (2026-12-20, not yet on main since the merges up to `1b51e16`): 175 unit tests, 10 gate,
-  5 plan_mcp, 12 platform (plus the GDI screenshot by hand, `DISPLAY` on a private Xwayland), 2 boundary.
+  without it the tests use `\tmp\local-llm`. Last run on main `c8e7b4f` (v0.3.0, 2026-12-20, twice): 198 unit tests, 10 gate,
+  5 plan_mcp, 12 platform (plus the GDI screenshot by hand, `DISPLAY` on a private Xwayland), 2 boundary, 13 viewer.
   `platform::sys::under_wine()` leaves out what Wine does differently (paths keep the case they were typed in; a
   socket's shutdown doesn't wake a blocked read; ACLs a Unix mode can't hold). The window opens under Wine on the private
   headless display (its Xwayland, software GL: `LIBGL_ALWAYS_SOFTWARE=1` and Mesa's EGL and GLX), with the test hooks
@@ -513,9 +513,13 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
-- **2026-12-20, v0.3.0:** the version goes to 0.3.0 for the first release with a Windows zip: the GitHub release
-  carries `llm-panel-windows-x64.zip` beside the Linux bundle, and README's Windows section downloads it from the
-  latest release instead of building it on Linux.
+- **2026-12-20, v0.3.0** (`c8e7b4f`, tag `v0.3.0`): the version goes to 0.3.0 for the first release with a Windows
+  zip: the GitHub release carries `llm-panel-windows-x64.zip` (sha256 `acb3ec5b…`) beside the Linux bundle
+  (`2fcd9cc2…`), and README's Windows section downloads it from the latest release instead of building it on Linux.
+  Both files are builds of `c8e7b4f`; the Linux bundle was packed from `target/release` with `LLM_PANEL_BIN`, not from
+  the installed binary. The zip ran under Wine (counts under "Build, test, install"): the window, jcode from the zip,
+  pictures, paste and the GDI screenshot work. Sending from the Code screen wasn't tried: under Wine the panel didn't
+  see a stand-in model server as running.
 - **2026-12-20, rewinding a first turn** (`b159dde`): "Rewind last turn" on a session's first
   turn did nothing useful (jcode refuses `message_index` 0, so the message stayed in the session while its words and
   pictures went back to the composer, and sending again gave the agent the message twice). It now starts a new
