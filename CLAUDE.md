@@ -415,6 +415,13 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-20, New session fix** (`11f902a`): New session on the Code screen gave back the session just left (jcode
+  ties a connection to its first session), so "new" sessions were one and each answer saw the questions before it. A
+  new session now gets a connection of its own (`Live::reconnect`). And a resumed session always gets the Think level
+  before its first message: jcode could report the previous session's level for it, so it ran at its own. Checked
+  with jcode and a stand-in server (separate sessions, Plan and Turbo each in its own, resume keeps its history and
+  gets the level) and once with the real model: a new session no longer knew the first one's code word, the resumed
+  one did.
 - **2026-12-20, artifacts in Chat** (`6a85599`): the `<artifact>` block, cards, versions, the
   Artifacts switch, and the `llm-panel-viewer` program with offline libraries (see "Artifacts"). Both bundles carry
   the viewer. Tried end to end with the real model; on Windows cross-built, and run under Wine only up to its
