@@ -47,31 +47,38 @@ pub struct Captured {
 
 /// The compositor offers apps a screen copy (so a screenshot asks nobody).
 pub fn offered(wait: Duration) -> bool {
-    let Ok(conn) = Connection::connect_to_env() else { return false };
+    Connection::connect_to_env().is_ok_and(|conn| offered_on(&conn, wait))
+}
+
+fn offered_on(conn: &Connection, wait: Duration) -> bool {
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     let mut state = State::default();
     let _registry = conn.display().get_registry(&qh, ());
-    let ok = sync(&conn, &mut queue, &mut state, Instant::now() + wait, &AtomicBool::new(false)).is_ok();
+    let ok = sync(conn, &mut queue, &mut state, Instant::now() + wait, &AtomicBool::new(false)).is_ok();
     ok && ((state.ext_sources.is_some() && state.ext_copy.is_some()) || state.wlr.is_some()) && state.shm.is_some()
 }
 
 /// Copies every monitor. `wait` bounds the whole exchange; `cancel` ends it early.
 pub fn capture(cancel: &AtomicBool, wait: Duration) -> Result<Captured, Error> {
     let conn = Connection::connect_to_env().map_err(|e| Error::Missing(format!("no Wayland compositor to ask ({e})")))?;
+    capture_on(&conn, cancel, wait)
+}
+
+fn capture_on(conn: &Connection, cancel: &AtomicBool, wait: Duration) -> Result<Captured, Error> {
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     let mut state = State::default();
     let deadline = Instant::now() + wait;
     let _registry = conn.display().get_registry(&qh, ());
     // the globals (bound as they're announced), then the monitors' own details
-    sync(&conn, &mut queue, &mut state, deadline, cancel)?;
-    sync(&conn, &mut queue, &mut state, deadline, cancel)?;
+    sync(conn, &mut queue, &mut state, deadline, cancel)?;
+    sync(conn, &mut queue, &mut state, deadline, cancel)?;
     if let Some(xdg) = state.xdg.clone() {
         for (i, out) in state.outs.iter().enumerate() {
             xdg.get_xdg_output(&out.output, &qh, i);
         }
-        sync(&conn, &mut queue, &mut state, deadline, cancel)?;
+        sync(conn, &mut queue, &mut state, deadline, cancel)?;
     }
     let ext = state.ext_sources.is_some() && state.ext_copy.is_some();
     if !ext && state.wlr.is_none() {
@@ -84,9 +91,9 @@ pub fn capture(cancel: &AtomicBool, wait: Duration) -> Result<Captured, Error> {
         return Err(Error::Failed("the compositor shows no monitors".into()));
     }
     let first = if ext { How::Ext } else { How::Wlr };
-    match grab(&conn, &mut queue, &mut state, first, deadline, cancel) {
+    match grab(conn, &mut queue, &mut state, first, deadline, cancel) {
         // the newer protocol didn't work at all here: the older one may
-        Err(Error::Failed(_)) if first == How::Ext && state.wlr.is_some() => grab(&conn, &mut queue, &mut state, How::Wlr, deadline, cancel),
+        Err(Error::Failed(_)) if first == How::Ext && state.wlr.is_some() => grab(conn, &mut queue, &mut state, How::Wlr, deadline, cancel),
         other => other,
     }
 }
@@ -457,3 +464,503 @@ quiet!(
     ext_source::ExtImageCaptureSourceV1,
     ext_copy::ExtImageCopyCaptureManagerV1
 );
+
+#[cfg(test)]
+mod tests {
+    //! A fake compositor at the other end of a socket pair. It speaks the Wayland wire protocol
+    //! (the registry, `wl_output`, `wl_shm`, xdg-output, wlr-screencopy, ext-image-copy-capture)
+    //! well enough to be asked for a screenshot, and paints each monitor into the buffers it gets.
+    use super::*;
+    use std::collections::{HashMap, VecDeque};
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
+
+    const RED: [u8; 3] = [200, 30, 40];
+    const BLUE: [u8; 3] = [20, 60, 220];
+    const GREEN: [u8; 3] = [30, 180, 70];
+    const WHITE: [u8; 3] = [255, 255, 255];
+    /// A pixel format screenshots don't read, offered first to be passed over.
+    const NV12: u32 = u32::from_le_bytes(*b"NV12");
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// One monitor: its copy (physical pixels in `color`, the top left 4×4 white) and where it
+    /// is on the desktop.
+    #[derive(Clone)]
+    struct Mon {
+        size: (u32, u32),
+        scale: i32,
+        transform: u32,
+        /// logical x, y, width, height (`wl_output` gives x and y, xdg-output all four)
+        place: (i32, i32, i32, i32),
+        color: [u8; 3],
+        /// the copy comes bottom row first (wlr)
+        y_invert: bool,
+        /// bytes a row beyond the pixels (wlr)
+        pad: u32,
+    }
+
+    fn mon(size: (u32, u32), scale: i32, place: (i32, i32, i32, i32), color: [u8; 3]) -> Mon {
+        Mon { size, scale, transform: 0, place, color, y_invert: false, pad: 0 }
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Ext {
+        No,
+        Works,
+        /// every frame fails
+        Refuses,
+        /// the first frame fails: the monitor's size changed under it
+        Resizes,
+    }
+
+    #[derive(Clone)]
+    struct Fake {
+        mons: Vec<Mon>,
+        shm: bool,
+        xdg: bool,
+        /// the wlr-screencopy version offered (0: none)
+        wlr: u32,
+        ext: Ext,
+        /// copies are answered (else never: the screenshot runs out of time)
+        answers: bool,
+    }
+
+    fn fake(mons: Vec<Mon>) -> Fake {
+        Fake { mons, shm: true, xdg: true, wlr: 3, ext: Ext::No, answers: true }
+    }
+
+    #[derive(Clone)]
+    enum Obj {
+        Display,
+        Registry,
+        Output(usize),
+        Shm,
+        Pool(Arc<File>),
+        Buffer { file: Arc<File>, offset: u64, w: u32, h: u32, stride: u32, format: u32 },
+        XdgManager,
+        WlrManager(u32),
+        WlrFrame(usize),
+        Sources,
+        Source(usize),
+        Copier,
+        Session(usize),
+        ExtFrame { mon: usize, session: u32, buffer: Option<u32> },
+        Other,
+    }
+
+    /// An event's argument.
+    enum A<'a> {
+        U(u32),
+        I(i32),
+        S(&'a str),
+    }
+
+    /// A request's arguments, read in order.
+    struct Args<'a>(&'a [u8]);
+
+    impl Args<'_> {
+        fn u(&mut self) -> u32 {
+            let (v, rest) = self.0.split_at(4);
+            self.0 = rest;
+            u32::from_ne_bytes(v.try_into().unwrap())
+        }
+        fn i(&mut self) -> i32 {
+            self.u() as i32
+        }
+        fn s(&mut self) -> String {
+            let n = self.u() as usize;
+            let s = String::from_utf8_lossy(&self.0[..n.saturating_sub(1)]).into_owned();
+            self.0 = &self.0[n.div_ceil(4) * 4..];
+            s
+        }
+    }
+
+    struct Server {
+        fake: Fake,
+        sock: UnixStream,
+        objs: HashMap<u32, Obj>,
+        fds: VecDeque<OwnedFd>,
+        input: Vec<u8>,
+        out: Vec<u8>,
+        /// what the client asked for, in order
+        seen: Vec<String>,
+        resized: bool,
+    }
+
+    impl Server {
+        fn send(&mut self, id: u32, op: u32, args: &[A]) {
+            let mut body = Vec::new();
+            for a in args {
+                match a {
+                    A::U(v) => body.extend_from_slice(&v.to_ne_bytes()),
+                    A::I(v) => body.extend_from_slice(&v.to_ne_bytes()),
+                    A::S(s) => {
+                        body.extend_from_slice(&(s.len() as u32 + 1).to_ne_bytes());
+                        body.extend_from_slice(s.as_bytes());
+                        body.push(0);
+                        body.resize(body.len().div_ceil(4) * 4, 0);
+                    }
+                }
+            }
+            self.out.extend_from_slice(&id.to_ne_bytes());
+            self.out.extend_from_slice(&(((8 + body.len() as u32) << 16) | op).to_ne_bytes());
+            self.out.extend_from_slice(&body);
+        }
+
+        /// Reads what the client sent and the descriptors that came with it. False once it's gone.
+        fn recv(&mut self) -> bool {
+            let mut data = [0u8; 4096];
+            let mut control = [0u64; 32];
+            let mut iov = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
+            // SAFETY: an all-zero msghdr is valid; the buffers it's given outlive the call
+            let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+            msg.msg_iov = &mut iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = control.as_mut_ptr().cast();
+            msg.msg_controllen = std::mem::size_of_val(&control) as _;
+            // SAFETY: an open socket and the msghdr above
+            let n = unsafe { libc::recvmsg(self.sock.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
+            if n <= 0 {
+                return false;
+            }
+            // SAFETY: the control messages recvmsg wrote, walked the way the CMSG macros say; each
+            // descriptor in them is ours
+            unsafe {
+                let mut c = libc::CMSG_FIRSTHDR(&msg);
+                while !c.is_null() {
+                    if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
+                        let fds = libc::CMSG_DATA(c).cast::<i32>();
+                        for k in 0..((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / 4 {
+                            self.fds.push_back(OwnedFd::from_raw_fd(fds.add(k).read_unaligned()));
+                        }
+                    }
+                    c = libc::CMSG_NXTHDR(&msg, c);
+                }
+            }
+            self.input.extend_from_slice(&data[..n as usize]);
+            true
+        }
+
+        /// Paints monitor `m` into `buffer`, bottom row first if `invert`.
+        fn paint(&self, buffer: u32, m: &Mon, invert: bool) {
+            let Some(Obj::Buffer { file, offset, w, h, stride, format }) = self.objs.get(&buffer) else { return };
+            let mut data = vec![0u8; (*stride * *h) as usize];
+            for y in 0..*h {
+                let row = if invert { *h - 1 - y } else { y };
+                for x in 0..*w {
+                    let [r, g, b] = if x < 4 && y < 4 { WHITE } else { m.color };
+                    let px = if *format == fmt::ABGR8888 { [r, g, b, 255] } else { [b, g, r, 255] };
+                    let at = (row * *stride + x * 4) as usize;
+                    data[at..at + 4].copy_from_slice(&px);
+                }
+            }
+            file.write_all_at(&data, *offset).unwrap();
+        }
+
+        /// What buffer an ext session takes: its size and formats, then done.
+        fn constraints(&mut self, session: u32, (w, h): (u32, u32)) {
+            self.send(session, 0, &[A::U(w), A::U(h)]);
+            self.send(session, 1, &[A::U(NV12)]);
+            self.send(session, 1, &[A::U(fmt::ABGR8888)]);
+            self.send(session, 4, &[]);
+        }
+
+        fn gone(&mut self, id: u32) {
+            self.objs.remove(&id);
+            self.send(1, 1, &[A::U(id)]);
+        }
+
+        fn request(&mut self, id: u32, op: u32, body: &[u8]) {
+            let mut a = Args(body);
+            let Some(obj) = self.objs.get(&id).cloned() else { return };
+            let output = |s: &Self, id: u32| match s.objs.get(&id) {
+                Some(Obj::Output(i)) => Some(*i),
+                _ => None,
+            };
+            match (obj, op) {
+                // wl_display.sync, .get_registry
+                (Obj::Display, 0) => {
+                    let callback = a.u();
+                    self.send(callback, 0, &[A::U(1)]);
+                    self.send(1, 1, &[A::U(callback)]);
+                }
+                (Obj::Display, 1) => {
+                    let registry = a.u();
+                    self.objs.insert(registry, Obj::Registry);
+                    let f = &self.fake;
+                    let mut globals = vec![];
+                    if f.shm {
+                        globals.push((1, "wl_shm", 1));
+                    }
+                    if f.xdg {
+                        globals.push((2, "zxdg_output_manager_v1", 3));
+                    }
+                    if f.wlr > 0 {
+                        globals.push((3, "zwlr_screencopy_manager_v1", f.wlr));
+                    }
+                    if f.ext != Ext::No {
+                        globals.push((4, "ext_output_image_capture_source_manager_v1", 1));
+                        globals.push((5, "ext_image_copy_capture_manager_v1", 1));
+                    }
+                    for i in 0..f.mons.len() as u32 {
+                        globals.push((10 + i, "wl_output", 4));
+                    }
+                    for (name, interface, version) in globals {
+                        self.send(registry, 0, &[A::U(name), A::S(interface), A::U(version)]);
+                    }
+                }
+                // wl_registry.bind
+                (Obj::Registry, 0) => {
+                    let (name, interface, version, new) = (a.u(), a.s(), a.u(), a.u());
+                    self.seen.push(format!("bind {interface} {version}"));
+                    let obj = match interface.as_str() {
+                        "wl_shm" => Obj::Shm,
+                        "zxdg_output_manager_v1" => Obj::XdgManager,
+                        "zwlr_screencopy_manager_v1" => Obj::WlrManager(version),
+                        "ext_output_image_capture_source_manager_v1" => Obj::Sources,
+                        "ext_image_copy_capture_manager_v1" => Obj::Copier,
+                        "wl_output" => {
+                            let i = (name - 10) as usize;
+                            let m = self.fake.mons[i].clone();
+                            let (x, y, ..) = m.place;
+                            let geometry = [A::I(x), A::I(y), A::I(600), A::I(340), A::I(0), A::S("Fake"), A::S("Monitor"), A::I(m.transform as i32)];
+                            self.send(new, 0, &geometry);
+                            self.send(new, 3, &[A::I(m.scale)]);
+                            self.send(new, 2, &[]);
+                            Obj::Output(i)
+                        }
+                        _ => Obj::Other,
+                    };
+                    self.objs.insert(new, obj);
+                }
+                // wl_shm.create_pool, wl_shm_pool.create_buffer
+                (Obj::Shm, 0) => {
+                    let new = a.u();
+                    let fd = self.fds.pop_front().expect("create_pool comes with its memory");
+                    self.objs.insert(new, Obj::Pool(Arc::new(File::from(fd))));
+                }
+                (Obj::Pool(file), 0) => {
+                    let (new, offset, w, h, stride, format) = (a.u(), a.i(), a.i(), a.i(), a.i(), a.u());
+                    self.objs.insert(new, Obj::Buffer { file, offset: offset as u64, w: w as u32, h: h as u32, stride: stride as u32, format });
+                }
+                // the destructors used: wl_shm_pool's, wl_buffer's, both kinds of frame's
+                (Obj::Pool(_), 1) | (Obj::Buffer { .. }, 0) | (Obj::WlrFrame(_), 1) | (Obj::ExtFrame { .. }, 0) => self.gone(id),
+                // zxdg_output_manager_v1.get_xdg_output
+                (Obj::XdgManager, 1) => {
+                    let (new, out) = (a.u(), a.u());
+                    let Some(i) = output(self, out) else { return };
+                    let (x, y, w, h) = self.fake.mons[i].place;
+                    self.send(new, 0, &[A::I(x), A::I(y)]);
+                    self.send(new, 1, &[A::I(w), A::I(h)]);
+                    self.objs.insert(new, Obj::Other);
+                }
+                // zwlr_screencopy_manager_v1.capture_output, zwlr_screencopy_frame_v1.copy
+                (Obj::WlrManager(version), 0) => {
+                    let (new, _cursor, out) = (a.u(), a.i(), a.u());
+                    let Some(i) = output(self, out) else { return };
+                    self.seen.push(format!("wlr capture {i}"));
+                    let m = &self.fake.mons[i];
+                    let ((w, h), stride) = (m.size, m.size.0 * 4 + m.pad);
+                    self.send(new, 0, &[A::U(fmt::XRGB8888), A::U(w), A::U(h), A::U(stride)]);
+                    if version >= 3 {
+                        self.send(new, 6, &[]);
+                    }
+                    self.objs.insert(new, Obj::WlrFrame(i));
+                }
+                (Obj::WlrFrame(i), 0) => {
+                    let buffer = a.u();
+                    self.seen.push(format!("wlr copy {i}"));
+                    if self.fake.answers {
+                        let m = self.fake.mons[i].clone();
+                        self.paint(buffer, &m, m.y_invert);
+                        self.send(id, 1, &[A::U(m.y_invert as u32)]);
+                        self.send(id, 2, &[A::U(0), A::U(0), A::U(0)]);
+                    }
+                }
+                // ext: a monitor as a source, a session on it, the session's frames
+                (Obj::Sources, 0) => {
+                    let (new, out) = (a.u(), a.u());
+                    let Some(i) = output(self, out) else { return };
+                    self.objs.insert(new, Obj::Source(i));
+                }
+                (Obj::Copier, 0) => {
+                    let (new, source) = (a.u(), a.u());
+                    let Some(Obj::Source(i)) = self.objs.get(&source).cloned() else { return };
+                    self.objs.insert(new, Obj::Session(i));
+                    let size = self.fake.mons[i].size;
+                    self.constraints(new, size);
+                }
+                (Obj::Session(mon), 0) => {
+                    let new = a.u();
+                    self.objs.insert(new, Obj::ExtFrame { mon, session: id, buffer: None });
+                }
+                (Obj::ExtFrame { mon, session, .. }, 1) => {
+                    let buffer = Some(a.u());
+                    self.objs.insert(id, Obj::ExtFrame { mon, session, buffer });
+                }
+                (Obj::ExtFrame { mon, session, buffer }, 3) => {
+                    self.seen.push(format!("ext capture {mon}"));
+                    let ext = self.fake.ext;
+                    match ext {
+                        // failure_reason: unknown 0, buffer_constraints 1
+                        Ext::Refuses => self.send(id, 4, &[A::U(0)]),
+                        Ext::Resizes if !self.resized => {
+                            self.resized = true;
+                            let m = &mut self.fake.mons[mon];
+                            m.size = (m.size.0 * 2, m.size.1 * 2);
+                            let size = m.size;
+                            self.constraints(session, size);
+                            self.send(id, 4, &[A::U(1)]);
+                        }
+                        _ if self.fake.answers => {
+                            let m = self.fake.mons[mon].clone();
+                            if let Some(b) = buffer {
+                                self.paint(b, &m, false);
+                            }
+                            self.send(id, 0, &[A::U(m.transform)]);
+                            self.send(id, 3, &[]);
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Runs the fake compositor `f` on `sock` until the client hangs up; gives what it was asked.
+    fn serve(f: Fake, sock: UnixStream) -> std::thread::JoinHandle<Vec<String>> {
+        sock.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        std::thread::spawn(move || {
+            let objs = HashMap::from([(1, Obj::Display)]);
+            let mut s = Server { fake: f, sock, objs, fds: VecDeque::new(), input: vec![], out: vec![], seen: vec![], resized: false };
+            while s.recv() {
+                while s.input.len() >= 8 {
+                    let word = |k: usize| u32::from_ne_bytes(s.input[k..k + 4].try_into().unwrap());
+                    let (id, head) = (word(0), word(4));
+                    let size = (head >> 16) as usize;
+                    if size < 8 || s.input.len() < size {
+                        break;
+                    }
+                    let body: Vec<u8> = s.input.drain(..size).skip(8).collect();
+                    s.request(id, head & 0xffff, &body);
+                }
+                let out = std::mem::take(&mut s.out);
+                if s.sock.write_all(&out).is_err() {
+                    break;
+                }
+            }
+            s.seen
+        })
+    }
+
+    /// Runs `ask` on a connection to the fake compositor `f`; gives its answer and what the
+    /// compositor was asked.
+    fn with_fake<T>(f: Fake, ask: impl FnOnce(&Connection) -> T) -> (T, Vec<String>) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let hang_up = ours.try_clone().unwrap();
+        let server = serve(f, theirs);
+        let conn = Connection::from_socket(ours).unwrap();
+        let got = ask(&conn);
+        drop(conn);
+        let _ = hang_up.shutdown(std::net::Shutdown::Both);
+        (got, server.join().unwrap())
+    }
+
+    fn shoot(f: Fake, cancel: bool, wait: Duration) -> (Result<Captured, Error>, Vec<String>) {
+        with_fake(f, |conn| capture_on(conn, &AtomicBool::new(cancel), wait))
+    }
+
+    fn offers(f: Fake) -> bool {
+        with_fake(f, |conn| offered_on(conn, WAIT)).0
+    }
+
+    fn ok(got: Result<Captured, Error>) -> Captured {
+        match got {
+            Ok(c) => c,
+            Err(Error::Missing(e)) => panic!("missing: {e}"),
+            Err(Error::Failed(e)) => panic!("failed: {e}"),
+            Err(Error::Stopped) => panic!("stopped"),
+        }
+    }
+
+    fn rgb(img: &RgbaImage, x: u32, y: u32) -> [u8; 3] {
+        let [r, g, b, _] = img.get_pixel(x, y).0;
+        [r, g, b]
+    }
+
+    #[test]
+    fn wlr_screencopy_puts_every_monitor_where_it_is() {
+        // a 200×100 monitor at scale 1, and to its right a HiDPI one (200×100 pixels at scale 2)
+        // whose copy comes bottom row first, with padded rows
+        let left = mon((200, 100), 1, (0, 0, 200, 100), RED);
+        let right = Mon { y_invert: true, pad: 24, ..mon((200, 100), 2, (200, 0, 100, 50), BLUE) };
+        for (xdg, wlr) in [(true, 3), (false, 3), (true, 2), (true, 1)] {
+            let (got, seen) = shoot(Fake { xdg, wlr, ..fake(vec![left.clone(), right.clone()]) }, false, WAIT);
+            let c = ok(got);
+            assert_eq!((c.protocol, c.monitors, c.missed), ("wlr-screencopy", 2, 0));
+            // 300×100 logical pixels at the sharper monitor's scale, 2
+            assert_eq!(c.img.dimensions(), (600, 200), "xdg-output {xdg}, wlr-screencopy v{wlr}");
+            assert_eq!(rgb(&c.img, 2, 2), WHITE);
+            assert_eq!(rgb(&c.img, 200, 100), RED);
+            assert_eq!(rgb(&c.img, 401, 1), WHITE, "the right monitor's copy the right way up");
+            assert_eq!(rgb(&c.img, 500, 50), BLUE);
+            assert_eq!(rgb(&c.img, 500, 150), [0, 0, 0], "no monitor there");
+            assert!(seen.contains(&format!("bind zwlr_screencopy_manager_v1 {wlr}")), "{seen:?}");
+            assert_eq!(seen.iter().filter(|s| s.starts_with("wlr copy")).count(), 2, "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn ext_image_copy_capture_comes_first_and_is_turned_upright() {
+        // a monitor on its side: its 100×200 copy turned a quarter clockwise, the top left corner
+        // going to the top right
+        let side = Mon { transform: 1, ..mon((100, 200), 1, (0, 0, 200, 100), GREEN) };
+        let (got, seen) = shoot(Fake { ext: Ext::Works, ..fake(vec![side.clone()]) }, false, WAIT);
+        let c = ok(got);
+        assert_eq!((c.protocol, c.monitors), ("ext-image-copy-capture", 1));
+        assert_eq!(c.img.dimensions(), (200, 100));
+        assert_eq!(rgb(&c.img, 198, 1), WHITE);
+        assert_eq!(rgb(&c.img, 1, 1), GREEN, "ABGR8888 read, NV12 passed over");
+        assert!(!seen.iter().any(|s| s.starts_with("wlr ")), "{seen:?}");
+
+        // the monitor's size changes under the first frame: a second one, at the new size
+        let (got, seen) = shoot(Fake { ext: Ext::Resizes, ..fake(vec![mon((100, 50), 1, (0, 0, 100, 50), RED)]) }, false, WAIT);
+        let c = ok(got);
+        assert_eq!(c.img.dimensions(), (200, 100));
+        assert_eq!(rgb(&c.img, 150, 80), RED);
+        assert_eq!(seen.iter().filter(|s| *s == "ext capture 0").count(), 2, "{seen:?}");
+
+        // refused: wlr-screencopy instead, where the compositor has it too
+        let (got, seen) = shoot(Fake { ext: Ext::Refuses, ..fake(vec![side.clone()]) }, false, WAIT);
+        assert_eq!(ok(got).protocol, "wlr-screencopy");
+        assert!(seen.contains(&"ext capture 0".to_string()) && seen.contains(&"wlr copy 0".to_string()), "{seen:?}");
+        let (got, _) = shoot(Fake { ext: Ext::Refuses, wlr: 0, ..fake(vec![side]) }, false, WAIT);
+        assert!(matches!(got, Err(Error::Failed(e)) if e == "ext-image-copy-capture: the compositor refused the copy"));
+    }
+
+    #[test]
+    fn without_screen_copy_it_says_so_and_a_silent_compositor_runs_out_of_time() {
+        let one = || vec![mon((64, 48), 1, (0, 0, 64, 48), BLUE)];
+        assert!(offers(fake(one())));
+        assert!(offers(Fake { wlr: 0, ext: Ext::Works, ..fake(one()) }));
+        assert!(!offers(Fake { wlr: 0, ..fake(one()) }), "GNOME's and KDE's case: neither protocol");
+        assert!(!offers(Fake { shm: false, ..fake(one()) }));
+
+        let (got, _) = shoot(Fake { wlr: 0, ..fake(one()) }, false, WAIT);
+        assert!(matches!(got, Err(Error::Missing(e)) if e == "the compositor offers apps no screen copy"));
+        let (got, _) = shoot(Fake { shm: false, ..fake(one()) }, false, WAIT);
+        assert!(matches!(got, Err(Error::Missing(e)) if e == "the compositor offers no shared memory"));
+        let (got, _) = shoot(fake(vec![]), false, WAIT);
+        assert!(matches!(got, Err(Error::Failed(e)) if e == "the compositor shows no monitors"));
+
+        let t = Instant::now();
+        let (got, seen) = shoot(Fake { answers: false, ..fake(one()) }, false, Duration::from_millis(400));
+        assert!(matches!(got, Err(Error::Failed(e)) if e == "wlr-screencopy: the compositor didn't finish the copy in time"));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(seen.contains(&"wlr copy 0".to_string()), "{seen:?}");
+        let (got, _) = shoot(fake(one()), true, WAIT);
+        assert!(matches!(got, Err(Error::Stopped)));
+    }
+}

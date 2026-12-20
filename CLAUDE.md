@@ -249,7 +249,11 @@ project; ignore it here.
       once read.
     - Checked on private displays only: GNOME 51's portal (allow, deny, kept deny and its reset, not in front, Stop),
       X11 on Xwayland, GDI under Wine, the whole call on the Code screen with a stand-in model. The compositor path
-      (Sway and the like) and KDE are untested here; macOS is out of scope.
+      (Sway and the like) only against a fake compositor that speaks the Wayland wire protocol over a socket pair
+      (`wayland.rs`'s tests: wlr-screencopy v1–3 and ext-image-copy-capture, a HiDPI monitor beside another, copies
+      flipped or turned, padded rows, a size change mid-copy, refusal and the fallback, no answer, Stop), never a
+      real one: no such compositor is installed. KDE's portal only through the portal tests' stand-in; macOS is out
+      of scope.
   - **What asks in every mode:** in Review and Turbo, `guard::still_asks` still asks, with its reason on the card and no
     Always allow:
     - `sudo`, `doas`, `pkexec`, `su` and `run0`;
@@ -335,8 +339,8 @@ project; ignore it here.
   WebKitGTK 4.1's development files). Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (198 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 28 in `tests/jcode_gate.rs`, 20 in
-  `tests/plan_mcp.rs`, 26 in `tests/platform.rs` (one ignored: a real screenshot, below) and 2 in
+  (201 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 31 in `tests/jcode_gate.rs`, 23 in
+  `tests/plan_mcp.rs`, 29 in `tests/platform.rs` (one ignored: a real screenshot, below) and 2 in
   `tests/platform_boundary.rs`; the viewer's 13 with `-p llm-panel-viewer` or `--workspace`). The platform layer's own
   tests run in each test program that includes it.
 - A real screenshot, by hand, of a private display only (never the user's screen):
@@ -452,7 +456,8 @@ Windows PC).
   own MCP server; the panel takes it with the compositor's screen copy, X11 or the desktop portal on Linux, and GDI on
   Windows, saves it with a small copy, and the agent looks at it with `read` (see "Screenshots" under Code screen).
   Ask mode asks first. jcode now gets the desktop session's variables. Tried on private displays only: GNOME 51's
-  portal, X11 on Xwayland, GDI under Wine, and the whole call on the Code screen with a stand-in model.
+  portal, X11 on Xwayland, GDI under Wine, and the whole call on the Code screen with a stand-in model; the
+  compositor path (Sway and the like) against a fake compositor in the unit tests.
 - **2026-12-20, artifacts in Chat** (`6a85599`): the `<artifact>` block, cards, versions, the
   Artifacts switch, and the `llm-panel-viewer` program with offline libraries (see "Artifacts"). Both bundles carry
   the viewer. Tried end to end with the real model; on Windows cross-built, and run under Wine only up to its
