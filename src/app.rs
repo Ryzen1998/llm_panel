@@ -2442,6 +2442,25 @@ impl App {
             Status::Crashed => (theme::ERR, theme::ERR),
             Status::Stopped => (theme::FAINT, theme::MUTED),
         };
+        // the status, and a shorter one without the engine for when it doesn't fit
+        let (status_text, status_short) = if prof.is_remote {
+            let s = format!("Remote · {}", fmt_k(prof.default_ctx));
+            (s.clone(), s)
+        } else if st == Status::Ready && info.mtp {
+            ("Ready · Basalt · DFlash 2".to_string(), "Ready · DFlash 2".to_string())
+        } else {
+            (format!("{} · Basalt", st.label()), st.label().to_string())
+        };
+        // this machine's memory: for a local model, or a "remote" one served from here (Ollama, LM Studio…)
+        let meters: Vec<(&str, (u64, u64), f32)> = if !prof.is_remote || Self::on_this_machine(&prof.base_url) {
+            [("RAM", info.ram, 0.9), ("VRAM", info.vram, 0.96)].into_iter().filter_map(|(name, m, warn)| Some((name, m?, warn))).collect()
+        } else {
+            vec![]
+        };
+        // a remote model has no button: it's always ready
+        let btn = !prof.is_remote;
+        let start = matches!(st, Status::Stopped | Status::Crashed);
+        const BTN_H: f32 = 30.0;
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         Frame::new()
             .fill(theme::BG)
@@ -2450,52 +2469,114 @@ impl App {
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
+                let w = ui.available_width();
+                let width_of = |ui: &Ui, text: &str, font: FontId| ui.painter().layout_no_wrap(text.to_string(), font, theme::STRONG).size().x;
 
-                // Line 1: Clean model name (full width, never collides with status)
-                // switchable unless a local server is up (as in Act::SelectProfile); a remote profile is always "Ready"
-                if self.s.profiles.len() > 1 && (prof.is_remote || !st.running()) {
+                // Header: the name (a menu when there are several profiles) over the status line, and
+                // for a local model the Start / Stop button beside them. Start is "▷ Start", "Start" or
+                // "▷", the most that fits beside the whole name; Stop is always a square.
+                let switchable = self.s.profiles.len() > 1 && (prof.is_remote || !st.running());
+                let caret = if switchable { 18.0 } else { 0.0 };
+                let name_font = theme::semibold(ui_sz);
+                let word_w = width_of(ui, "Start", theme::semibold(small));
+                let full_w = (width_of(ui, icon::PLAY, FontId::proportional(small)) + 6.0 + word_w + 24.0).ceil();
+                let room = w - width_of(ui, &prof.name, name_font.clone()) - caret - 8.0;
+                // (width, shows the icon, shows the word)
+                let (btn_w, with_icon, with_word) = if !btn {
+                    (0.0, false, false)
+                } else if !start {
+                    (BTN_H, true, false)
+                } else if full_w <= room {
+                    (full_w, true, true)
+                } else if (word_w + 24.0).ceil() <= room {
+                    ((word_w + 24.0).ceil(), false, true)
+                } else {
+                    (BTN_H, true, false)
+                };
+                let text_w = w - if btn { btn_w + 8.0 } else { 0.0 };
+                let name_g = theme::elided(ui, &prof.name, name_font, theme::STRONG, text_w - caret);
+                let status_font = FontId::proportional(small);
+                let fits = width_of(ui, &status_text, status_font.clone()) <= text_w - 14.0;
+                let status_g = theme::elided(ui, if fits { &status_text } else { &status_short }, status_font, status_col, text_w - 14.0);
+                let block_h = name_g.size().y + 4.0 + status_g.size().y;
+                let head_h = if btn { block_h.max(BTN_H) } else { block_h };
+                let (head, _) = ui.allocate_exact_size(vec2(w, head_h), Sense::hover());
+                let top = head.center().y - block_h / 2.0;
+                let name_r = egui::Rect::from_min_size(egui::pos2(head.left(), top), name_g.size() + vec2(caret, 0.0));
+                if switchable {
+                    let resp = ui.interact(name_r.expand2(vec2(6.0, 3.0)), Id::unique("model-card-profiles"), Sense::click());
+                    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+                    let hot = resp.hovered() || open;
+                    if hot {
+                        ui.painter().rect_filled(resp.rect, CornerRadius::same(theme::R), theme::HOVER);
+                    }
+                    ui.painter().text(
+                        egui::pos2(name_r.right() - 7.0, name_r.center().y),
+                        Align2::CENTER_CENTER,
+                        icon::DOWN,
+                        FontId::proportional(12.0),
+                        if hot { theme::STRONG } else { theme::MUTED },
+                    );
                     let mut sel = self.s.active_profile;
-                    egui::ComboBox::from_id_salt("prof")
-                        .width(ui.available_width())
-                        .selected_text(RichText::new(&prof.name).font(theme::semibold(ui_sz)).color(theme::STRONG))
-                        .show_ui(ui, |ui| {
-                            for (idx, p) in self.s.profiles.iter().enumerate() {
-                                ui.selectable_value(&mut sel, idx, &p.name);
-                            }
-                        });
+                    egui::Popup::menu(&resp).show(|ui| {
+                        ui.set_min_width(resp.rect.width().max(200.0));
+                        for (idx, p) in self.s.profiles.iter().enumerate() {
+                            ui.selectable_value(&mut sel, idx, &p.name);
+                        }
+                    });
                     if sel != self.s.active_profile {
                         self.acts.push(Act::SelectProfile(sel));
                     }
+                    if !open {
+                        resp.on_hover_text(if name_g.elided { format!("{} · switch profile", prof.name) } else { "Switch profile".to_string() });
+                    }
+                } else if name_g.elided {
+                    ui.interact(name_r, Id::unique("model-card-name"), Sense::hover()).on_hover_text(&prof.name);
+                }
+                let status_tip = match st {
+                    Status::Crashed if !prof.is_remote => Some("The model server stopped by itself: the log (Ctrl+L) says why".to_string()),
+                    _ if !fits || status_g.elided => Some(status_text.clone()),
+                    _ => None,
+                };
+                ui.painter().galley(name_r.min, name_g, theme::STRONG);
+                // the status line: a dot, which pulses while the model loads or stops, then the status
+                let sy = name_r.bottom() + 4.0;
+                let dot_c = egui::pos2(head.left() + 4.0, sy + status_g.size().y / 2.0 + 0.5);
+                let alpha = if matches!(st, Status::Loading | Status::Stopping) {
+                    ui.ctx().request_repaint_after(Duration::from_millis(33));
+                    let t = ui.ctx().input(|i| i.time);
+                    0.4 + 0.6 * (0.5 + 0.5 * (t * std::f64::consts::TAU / 1.6).cos()) as f32
                 } else {
-                    ui.add(Label::new(RichText::new(&prof.name).font(theme::semibold(ui_sz)).color(theme::STRONG)).truncate().selectable(false));
+                    1.0
+                };
+                ui.painter().circle_filled(dot_c, 3.5, dot.gamma_multiply(alpha));
+                let status_r = egui::Rect::from_min_size(egui::pos2(head.left() + 14.0, sy), status_g.size());
+                ui.painter().galley(status_r.min, status_g, status_col);
+                if let Some(tip) = status_tip {
+                    ui.interact(status_r.union(egui::Rect::from_center_size(dot_c, vec2(8.0, 8.0))), Id::unique("model-card-status"), Sense::hover())
+                        .on_hover_text(tip);
+                }
+                if btn {
+                    let r = egui::Rect::from_center_size(egui::pos2(head.right() - btn_w / 2.0, head.center().y), vec2(btn_w, BTN_H));
+                    self.card_btn(ui, r, st, small, with_icon, with_word);
                 }
 
-                // Line 2: Quiet native status indicator (dot + status + engine)
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (r, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 3.5, dot);
-                    if st == Status::Loading {
-                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-                    }
-                    let status_text = if prof.is_remote {
-                        format!("Remote · {}", fmt_k(prof.default_ctx))
-                    } else if st == Status::Ready && info.mtp {
-                        "Ready · Basalt · DFlash 2".to_string()
-                    } else {
-                        format!("{} · Basalt", st.label())
-                    };
-                    ui.add(Label::new(RichText::new(status_text).size(small).color(status_col)).truncate().selectable(false));
-                });
-
+                // the context menu: fixed while the model runs; just the size when the rest doesn't fit
                 if !prof.is_remote {
                     let running = st.running();
                     let cur = CTX_CHOICES.iter().find(|c| c.0 == if running { info.n_ctx } else { self.ctx_sel });
-                    let shown = cur.map(|c| format!("{} context · {}", c.1, c.2)).unwrap_or_else(|| format!("{} context", fmt_k(info.n_ctx)));
+                    let shown = match cur {
+                        Some((_, size, about)) => {
+                            let full = format!("{size} context · {about}");
+                            if width_of(ui, &full, FontId::proportional(small)) <= w - 52.0 { full } else { format!("{size} context") }
+                        }
+                        None => format!("{} context", fmt_k(info.n_ctx)),
+                    };
                     ui.add_enabled_ui(!running, |ui| {
                         egui::ComboBox::from_id_salt("ctx")
-                            .width(ui.available_width())
+                            .width(w)
+                            .truncate()
                             .icon(|ui, rect, vis, _open| {
                                 ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::DOWN, FontId::proportional(12.0), vis.fg_stroke.color);
                             })
@@ -2504,43 +2585,15 @@ impl App {
                                 for (v, a, b) in CTX_CHOICES {
                                     ui.selectable_value(&mut self.ctx_sel, v, format!("{a} context · {b}"));
                                 }
-                            });
+                            })
+                            .response
+                            .on_disabled_hover_text("Stop the model to change its context");
                     });
-                    let w = ui.available_width();
-                    if running {
-                        let b = ui.add_enabled(
-                            st != Status::Stopping,
-                            egui::Button::new(RichText::new(format!("{}  Stop model", icon::SQUARE)).size(ui_sz)).min_size(vec2(w, 32.0)),
-                        );
-                        if b.clicked() {
-                            self.acts.push(Act::StopModel);
-                        }
-                    } else if theme::tinted_btn(ui, &format!("{}  Start model", icon::PLAY), theme::LILAC, ui_sz, vec2(w, 32.0), true).clicked() {
-                        self.acts.push(Act::StartModel);
-                    }
                 }
 
-                if let Some((used, total)) = info.vram {
-                    let frac = (used as f32 / total.max(1) as f32).clamp(0.0, 1.0);
-                    ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        ui.add(Label::new(RichText::new("VRAM").size(small).color(theme::FAINT)).selectable(false));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add(
-                                Label::new(
-                                    RichText::new(format!("{:.1} / {:.1} GB", used as f64 / 1024.0, total as f64 / 1024.0)).size(small).color(theme::MUTED),
-                                )
-                                .selectable(false),
-                            );
-                        });
-                    });
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
-                    ui.painter().rect_filled(r, 2.0, theme::RAISED);
-                    let mut fr = r;
-                    fr.set_width((r.width() * frac).max(4.0));
-                    ui.painter().rect_filled(fr, 2.0, if frac > 0.96 { theme::WARN } else { theme::LILAC });
-                    ui.spacing_mut().item_spacing.y = 8.0;
+                // RAM and VRAM, side by side
+                if !meters.is_empty() {
+                    Self::mem_meters(ui, &meters, small);
                 }
             });
         ui.add_space(4.0);
@@ -2560,6 +2613,98 @@ impl App {
                 self.dialog = Dialog::Settings;
             }
         });
+    }
+
+    /// The model card's Start / Stop button in `rect`. Start is tinted, the card's main action while
+    /// the model is stopped, and shows its icon, the word "Start" or both. Stop is a quiet square,
+    /// greyed out while the model stops.
+    fn card_btn(&mut self, ui: &mut Ui, rect: egui::Rect, st: Status, size: f32, with_icon: bool, with_word: bool) {
+        let start = matches!(st, Status::Stopped | Status::Crashed);
+        let enabled = st != Status::Stopping;
+        let resp = ui.interact(rect, Id::unique("model-card-button"), if enabled { Sense::click() } else { Sense::hover() });
+        let down = resp.is_pointer_button_down_on();
+        let hot = enabled && resp.hovered();
+        let (fill, line, fg) = match st {
+            _ if start => {
+                let (f, l) = if down {
+                    (0.14, 0.50)
+                } else if hot {
+                    (0.28, 0.78)
+                } else {
+                    (0.18, 0.58)
+                };
+                (theme::mix(theme::SURFACE, theme::LILAC, f), theme::mix(theme::BORDER_STRONG, theme::LILAC, l), theme::STRONG)
+            }
+            Status::Stopping => (theme::BG, theme::BORDER, theme::FAINT),
+            _ if hot => (if down { theme::RAISED } else { theme::HOVER }, theme::BORDER_STRONG, theme::STRONG),
+            _ => (theme::SURFACE, theme::BORDER_STRONG, theme::TEXT),
+        };
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(theme::R), fill);
+        p.rect_stroke(rect, CornerRadius::same(theme::R), Stroke::new(1.0, line), StrokeKind::Inside);
+        if start && with_word {
+            let ig = with_icon.then(|| p.layout_no_wrap(icon::PLAY.to_string(), FontId::proportional(size), fg));
+            let lg = p.layout_no_wrap("Start".to_string(), theme::semibold(size), fg);
+            let icon_w = ig.as_ref().map_or(0.0, |g| g.size().x + 6.0);
+            let x = rect.center().x - (icon_w + lg.size().x) / 2.0;
+            if let Some(ig) = ig {
+                p.galley(egui::pos2(x, rect.center().y - ig.size().y / 2.0), ig, fg);
+            }
+            p.galley(egui::pos2(x + icon_w, rect.center().y - lg.size().y / 2.0), lg, fg);
+        } else {
+            p.text(rect.center(), Align2::CENTER_CENTER, if start { icon::PLAY } else { icon::SQUARE }, FontId::proportional(size + 1.5), fg);
+        }
+        let idle = (self.s.idle_unload_mins > 0 && self.server.started_by_panel()).then(|| format!("\nUnloads by itself after {} min idle", self.s.idle_unload_mins));
+        let tip = match st {
+            _ if start => format!("Start model ({} context)", fmt_k(self.ctx_sel)),
+            Status::Loading => "Stop model (it's still loading)".to_string(),
+            Status::Stopping => "Stopping the model…".to_string(),
+            _ => format!("Stop model: frees its RAM and VRAM{}", idle.unwrap_or_default()),
+        };
+        if resp.on_hover_text(tip).clicked() {
+            self.acts.push(if start { Act::StartModel } else { Act::StopModel });
+        }
+    }
+
+    /// The model card's memory meters, each a name and the amount in use over a 4px bar: side by
+    /// side, with the totals when there's room, else one per row. The tooltip always gives the
+    /// totals. A bar turns amber once it is fuller than its `warn` fraction.
+    fn mem_meters(ui: &mut Ui, meters: &[(&str, (u64, u64), f32)], small: f32) {
+        let gb = |mib: u64| format!("{:.1}", mib as f64 / 1024.0);
+        let amount = |(used, total): (u64, u64), totals: bool| if totals { format!("{} / {} GB", gb(used), gb(total)) } else { format!("{} GB", gb(used)) };
+        let font = FontId::proportional(small);
+        let text_w = |ui: &Ui, t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), theme::MUTED).size().x;
+        let fit = |ui: &Ui, col_w: f32, totals: bool| meters.iter().all(|(name, m, _)| text_w(ui, name) + 8.0 + text_w(ui, &amount(*m, totals)) <= col_w);
+        let (w, gap) = (ui.available_width(), 16.0);
+        let half = ((w - gap) / 2.0).floor();
+        let (per_row, col_w) = if meters.len() > 1 && fit(ui, half, false) { (meters.len(), half) } else { (1, w) };
+        let totals = fit(ui, col_w, true);
+        let text_h = ui.painter().layout_no_wrap("RAM".into(), font.clone(), theme::FAINT).size().y;
+        ui.spacing_mut().item_spacing.y = 10.0;
+        for row in meters.chunks(per_row) {
+            let (row_r, _) = ui.allocate_exact_size(vec2(w, text_h + 6.0 + 4.0), Sense::hover());
+            for (i, (name, (used, total), warn)) in row.iter().enumerate() {
+                let r = egui::Rect::from_min_size(egui::pos2(row_r.left() + i as f32 * (col_w + gap), row_r.top()), vec2(col_w, row_r.height()));
+                let p = ui.painter();
+                p.text(r.left_top(), Align2::LEFT_TOP, *name, font.clone(), theme::FAINT);
+                p.text(r.right_top(), Align2::RIGHT_TOP, amount((*used, *total), totals), font.clone(), theme::MUTED);
+                let frac = (*used as f32 / (*total).max(1) as f32).clamp(0.0, 1.0);
+                let track = egui::Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 4.0), r.right_bottom());
+                p.rect_filled(track, 2.0, theme::RAISED);
+                let mut fill = track;
+                fill.set_width((track.width() * frac).max(4.0));
+                p.rect_filled(fill, 2.0, if frac > *warn { theme::WARN } else { theme::LILAC });
+                ui.interact(r, Id::unique(("model-card-meter", *name)), Sense::hover())
+                    .on_hover_text(format!("{name}: {} of {} GB in use · {} GB free", gb(*used), gb(*total), gb(total.saturating_sub(*used))));
+            }
+        }
+    }
+
+    /// `url` is served from this machine (a loopback address), so its model uses this machine's memory.
+    fn on_this_machine(url: &str) -> bool {
+        let Ok(uri) = url.trim().parse::<ureq::http::Uri>() else { return false };
+        let host = uri.host().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
+        host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -5700,5 +5845,16 @@ mod tests {
         c.begin_frame();
         assert_eq!(c.map.len(), 2);
         assert!(c.map.contains_key(&4));
+    }
+
+    /// A "remote" profile shows this machine's RAM and VRAM only when it's served from here.
+    #[test]
+    fn loopback_endpoints_are_on_this_machine() {
+        for url in ["http://127.0.0.1:11434/v1", "http://localhost:1234/v1", "http://LOCALHOST:8080", "http://[::1]:8000/v1", " http://127.0.0.2:9000/v1 "] {
+            assert!(App::on_this_machine(url), "{url}");
+        }
+        for url in ["https://openrouter.ai/api/v1", "http://192.168.1.20:11434/v1", "http://100.64.0.7:8080/v1", "http://localhost.example.com/v1", "", "not a url"] {
+            assert!(!App::on_this_machine(url), "{url}");
+        }
     }
 }

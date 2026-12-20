@@ -18,6 +18,15 @@ pub fn total_ram_gb() -> u64 {
         .unwrap_or(16)
 }
 
+/// RAM in use and installed, in MiB. In use is what programs can't get back: `MemTotal` less
+/// `MemAvailable` (the page cache doesn't count).
+pub fn ram_mib() -> Option<(u64, u64)> {
+    let s = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kb = |name: &str| s.lines().find(|l| l.starts_with(name))?.split_whitespace().nth(1)?.parse::<u64>().ok();
+    let (total, available) = (kb("MemTotal:")?, kb("MemAvailable:")?);
+    Some((total.saturating_sub(available) / 1024, total / 1024))
+}
+
 /// Running under Wine (only Windows builds can be).
 #[cfg(test)]
 pub fn under_wine() -> bool {
