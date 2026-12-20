@@ -629,13 +629,16 @@ pub fn attachment_from_path(p: &Path) -> Result<Attachment, String> {
     }
 }
 
+/// An image as an attachment: at most `IMAGE_MAX_SIDE` pixels a side, JPEG. Slow for big images (a 4K screenshot):
+/// call it off the UI thread.
 pub fn image_attachment(img: image::DynamicImage, name: String) -> Result<Attachment, String> {
+    let img = image::DynamicImage::ImageRgb8(on_white(img));
     let img = if img.width().max(img.height()) > IMAGE_MAX_SIDE {
         img.resize(IMAGE_MAX_SIDE, IMAGE_MAX_SIDE, image::imageops::FilterType::Lanczos3)
     } else {
         img
     };
-    let rgb = img.to_rgb8();
+    let rgb = img.into_rgb8();
     let mut buf = std::io::Cursor::new(Vec::new());
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 88)
         .encode_image(&rgb)
@@ -649,6 +652,23 @@ pub fn image_attachment(img: image::DynamicImage, name: String) -> Result<Attach
         data,
         data_hash,
     })
+}
+
+/// The image's colours with its transparent parts on white, as a browser shows them. (Dropping the alpha channel
+/// would leave the colour transparent pixels happen to hold, often black: a copied logo or diagram goes dark.)
+fn on_white(img: image::DynamicImage) -> image::RgbImage {
+    if !img.color().has_alpha() {
+        return img.into_rgb8();
+    }
+    let rgba = img.into_rgba8();
+    let mut out = image::RgbImage::new(rgba.width(), rgba.height());
+    for (o, p) in out.pixels_mut().zip(rgba.pixels()) {
+        let [r, g, b, a] = p.0;
+        let a = a as u32;
+        let mix = |c: u8| ((c as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
+        *o = image::Rgb([mix(r), mix(g), mix(b)]);
+    }
+    out
 }
 
 pub fn fmt_k(n: u64) -> String {
@@ -675,6 +695,30 @@ mod tests {
         let q = "ΟΔΟΣ".to_lowercase(); // "οδος", final sigma
         assert!(c.matches(&q));
         assert!(c.matches("οδοσ"));
+    }
+
+    /// An attached or pasted image is a JPEG at most 1280 px a side, with its transparent parts on white.
+    #[test]
+    fn image_attachments_are_capped_jpegs_on_white() {
+        let mut img = image::RgbaImage::from_pixel(2000, 1000, image::Rgba([0, 0, 0, 0]));
+        for y in 0..500 {
+            for x in 0..2000 {
+                img.put_pixel(x, y, image::Rgba([200, 30, 30, 255]));
+            }
+        }
+        let a = image_attachment(image::DynamicImage::ImageRgba8(img), "x.png".into()).unwrap();
+        assert_eq!((a.name.as_str(), a.kind.as_str(), a.data_hash), ("x.png", "image", hash_str(&a.data)));
+        let jpeg = base64::engine::general_purpose::STANDARD.decode(&a.data).unwrap();
+        let back = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg).unwrap().to_rgb8();
+        assert_eq!(back.dimensions(), (1280, 640));
+        let near = |p: &image::Rgb<u8>, q: [u8; 3]| p.0.iter().zip(q).all(|(a, b)| a.abs_diff(b) <= 8);
+        assert!(near(back.get_pixel(640, 600), [255, 255, 255]), "transparent → white: {:?}", back.get_pixel(640, 600));
+        assert!(near(back.get_pixel(640, 100), [200, 30, 30]), "opaque stays: {:?}", back.get_pixel(640, 100));
+        // half-transparent black is mid grey; images without alpha are left as they are
+        let half = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 128]));
+        assert_eq!(on_white(image::DynamicImage::ImageRgba8(half)).get_pixel(1, 1).0, [127, 127, 127]);
+        let rgb = image::RgbImage::from_pixel(4, 4, image::Rgb([1, 2, 3]));
+        assert_eq!(on_white(image::DynamicImage::ImageRgb8(rgb)).get_pixel(1, 1).0, [1, 2, 3]);
     }
 
     #[test]

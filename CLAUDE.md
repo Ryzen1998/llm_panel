@@ -137,6 +137,20 @@ project; ignore it here.
 - **Memory:** about 390 MB PSS for a page or document, 470 MB for React, 510 MB for a Three.js scene (viewer, web and
   network processes, measured software-rendered); all of it is freed when the viewer window closes.
 
+## Paste (Chat)
+- Ctrl+V in Chat's composer attaches a copied image (as `pasted image.jpg`) or copied files (as a drop does); text
+  pastes as before. `App::raw_input_hook` takes the paste events before the composer sees them (`PasteIn`,
+  `take_pastes` and the rest of the "paste" part of `app.rs`). Not in Compare or the Code screen.
+- egui-winit reads the clipboard on Ctrl+V itself and never passes the key on: text becomes `Event::Paste`, no text
+  `Event::PasteImage` (attached). Text that only names what was copied (links, paths, `file://` URIs: Firefox's Copy
+  image, GNOME Files' Copy) makes LLM Panel read the clipboard through arboard and attach the files or image instead; a
+  Ctrl+V that brought nothing (Explorer's files, an image from a GTK 4 app on X11, which answers the request for text
+  with empty text) is read as V goes up. Ctrl+Shift+V reads it too. Reading and converting run on a worker thread;
+  `store::image_attachment` puts transparency on white, scales to 1280 px at most and stores a JPEG.
+- On GNOME arboard reads the clipboard through Xwayland (mutter has no data-control protocol), so without Xwayland only
+  text pastes. On X11, arboard gives up after 4 s on a PNG over ~16 MB from a GTK 4 app (sent in parts); the same
+  image through mutter reads in under 0.2 s.
+
 ## Code screen
 - **Engine:** jcode **v1.11.5** (MIT, github.com/1jehuang/jcode). In `~/local-llm/jcode/`, `dist/` holds the binary,
   `home/` is `JCODE_HOME`, `run/` holds sockets and the gate. Protocol notes and gotchas are in
@@ -366,8 +380,10 @@ project; ignore it here.
   without it the tests use `\tmp\local-llm`. Last run on `claude/screenshot-tool` (2026-12-20): 175 unit tests, 10 gate,
   5 plan_mcp, 12 platform (plus the GDI screenshot by hand, `DISPLAY` on a private Xwayland), 2 boundary.
   `platform::sys::under_wine()` leaves out what Wine does differently (paths keep the case they were typed in; a
-  socket's shutdown doesn't wake a blocked read; ACLs a Unix mode can't hold). The window can't open under Wine here (no
-  OpenGL context).
+  socket's shutdown doesn't wake a blocked read; ACLs a Unix mode can't hold). The window opens under Wine on the private
+  headless display (its Xwayland, software GL: `LIBGL_ALWAYS_SOFTWARE=1` and Mesa's EGL and GLX), with the test hooks
+  (earlier tries found no OpenGL context). To send from it, use a remote profile: Wine can't see the model server's
+  Linux process.
 - Never write the real `~/local-llm/panel-state.json`, `chats/`, `memory.md`, `mcp.json`, `mcp-projects.json` or
   `jcode/home` from tests. Run test instances beside the user's with `LLM_PANEL_SOCK` / `LLM_PANEL_DAEMON_SOCK`.
 - Test hooks (env vars):
@@ -392,6 +408,10 @@ project; ignore it here.
 - Memory and search steps: `REMEMBER:<n>` (message index, negative from the end), `FACT:<text>`, `ONELINE`,
   `SAVEFACT`, `UNDO`, `MEMORY`, `MEMTEXT:<text>` (`\n` for new lines), `MEMSAVE`, `MEMON`, `MEMOFF`, `NEW`, `CLOSE`,
   `SEARCH:<query>`, `OPENHIT` (opens the first result).
+- Paste steps (`PASTE:`, no model needed but for `SEND`): `READY[:tag]` (the window and Chat's composer have focus;
+  prints `PASTE:READY <tag>` for a driver to press the keys), `WAIT[:n]` (n attachments, none still on its way),
+  `TEXT:<s>` (the composer holds s), `REPORT[:tag]` (text, attachments, how the last paste was taken, frames while it
+  was made), `SEND`. Run them on the private display with Xwayland (no `--no-x11`), as the user's desktop has it.
 - Think steps (no model needed): `THINK` (on / off), `THINK:<off|low|high|max>`, `THINKMENU` (opens the menu).
 - Code screen steps:
   - `CODE`, `CODE:PROJECT:<dir>`, `CODE:NEW`, `CODE:SESSION:<n>`;
@@ -473,6 +493,10 @@ Windows PC).
   Ask mode asks first. jcode now gets the desktop session's variables. Tried on private displays only: GNOME 51's
   portal, X11 on Xwayland, GDI under Wine, and the whole call on the Code screen with a stand-in model; the
   compositor path (Sway and the like) against a fake compositor in the unit tests.
+- **2026-12-20, paste into Chat** (`bd0be60`): Ctrl+V attaches screenshots, copied pictures and copied files (see "Paste
+  (Chat)"); `store::image_attachment` puts transparent images on white (they often came out black). Tried on a private
+  GNOME display as a Wayland and an X11 window, with a stand-in model server, and the Windows build under Wine on that
+  display; not yet with the real model.
 - **2026-12-20, artifacts in Chat** (`6a85599`): the `<artifact>` block, cards, versions, the
   Artifacts switch, and the `llm-panel-viewer` program with offline libraries (see "Artifacts"). Both bundles carry
   the viewer. Tried end to end with the real model; on Windows cross-built, and run under Wine only up to its
