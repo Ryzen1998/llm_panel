@@ -129,6 +129,12 @@ project; ignore it here.
   that allows only that origin, `data:` and `blob:`; navigation elsewhere, new windows and downloads are refused; the
   web engine's proxy is a dead local port. No file access. Links open in the browser only from the viewer's own "Open
   in browser" on a user click. CDN URLs of the built-in libraries are rewritten to the local copies.
+- **Frame while loading:** the chrome covers the artifact's iframe (`#cover`, the page colour) while its page loads
+  and never hides it (no `visibility: hidden`, `display: none` or `pointer-events: none` on the frame). WebKitGTK 2.54
+  decides whether a frame can scroll when its page lays out, and a frame hidden then counts as one that can't until
+  its size changes: the mouse wheel did nothing over a Markdown or plain HTML artifact. Guarded by
+  `the_artifact_frame_is_covered_while_it_loads_never_hidden`; the real check is `viewer/tests/wheel.rs` (under
+  "Build, test, install").
 - **Built-in libraries** (offline, in the viewer binary): React 18 + ReactDOM, Babel, Chart.js, D3, Mermaid, Tailwind
   (browser build) and Three.js; versions, licences and sums in `viewer/vendor/README.md`.
 - **Focus (Wayland):** Open asks for an xdg-activation token tied to the click (`platform::desktop::Activator`: its own
@@ -432,14 +438,20 @@ project; ignore it here.
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
   (249 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 32 in `tests/jcode_gate.rs`, 23 in
   `tests/plan_mcp.rs`, 32 in `tests/platform.rs` (one ignored: a real screenshot, below) and 2 in
-  `tests/platform_boundary.rs`; the viewer's 13 with `-p llm-panel-viewer` or `--workspace`). The platform layer's own
-  tests run in each test program that includes it.
+  `tests/platform_boundary.rs`; the viewer's 14 with `-p llm-panel-viewer` or `--workspace`, plus its ignored wheel
+  test, below). The platform layer's own tests run in each test program that includes it.
   - The two Code screen `try_again` tests only do something with `LLM_PANEL_CODE_MOCK=1` (without it they print "left
     out" and pass, since Try again would start the real jcode): `LLM_PANEL_CODE_MOCK=1 cargo test --release try_again`
     under the same fake HOME.
   - Leave `TMPDIR` short or unset: with a long one, jcode's tests can collide (`AddrInUse`).
   - Known flaky, rarely: `a_lock_keeps_its_file_readable` (a flock outlives its close while another thread starts a
     process) and `llm_panels_build_of_jcode_replaces_another_once_and_only_whole` ("didn't answer --version").
+  - The viewer's wheel test (`viewer/tests/wheel.rs`, Linux, ignored, by hand) opens a Markdown and an HTML artifact
+    in the real viewer and turns the wheel once over each. Build it with
+    `cargo test --release -p llm-panel-viewer --test wheel --no-run` (prints its path) and run it on a private
+    headless mutter with its own bus (it refuses a `/run/user/` bus or runtime folder):
+    `env -i PATH=/usr/bin:/bin HOME=$TMP XDG_RUNTIME_DIR=$TMP/run dbus-run-session -- sh -c 'mutter --headless --wayland --no-x11 --virtual-monitor 1440x900 --wayland-display lp-wheel & M=$!; sleep 3; WAYLAND_DISPLAY=lp-wheel LIBGL_ALWAYS_SOFTWARE=1 <program> --ignored --nocapture; kill $M'`
+    (`$TMP/run` with mode 700; screen at least 1000x720; `LLM_PANEL_VIEWER=<program>` tests another viewer build).
 - A real screenshot, by hand, of a private display only (never the user's screen):
   `env -i HOME=… XDG_RUNTIME_DIR=… WAYLAND_DISPLAY=… DBUS_SESSION_BUS_ADDRESS=… LLM_PANEL_SHOT_TEST_OUT=/x/shot.png
   <tests/platform's program> --ignored --exact screenshot_of_the_display_the_environment_names --nocapture`
@@ -588,6 +600,11 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-20, artifact wheel** (`71ae718`, merged in `b91bc9d`): the mouse wheel did nothing over a Markdown or
+  plain HTML artifact until something changed the page's size (WebKitGTK counted the frame, hidden while it loaded, as
+  not scrollable). The frame is now covered while it loads instead of hidden; it looks the same. On a private headless
+  mutter the first wheel never scrolled before (21 runs) and always did after; not tried on the NVIDIA session or on
+  Windows.
 - **2026-12-20, audit fixes** (merged in `76ea4ad`, `e973814`, `015d4e2`, `05db390`, `2c10d34`): the 5 high and 12
   medium findings of five audits; the 40 low ones are still open. All pass together on Linux (counts under "Build,
   test, install") and the Windows build compiles with no warnings. Not tried in a real window; Windows only under Wine,
