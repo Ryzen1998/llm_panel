@@ -77,8 +77,16 @@ const APPROVAL_ENV: &str = "LLM_PANEL_APPROVAL_SOCK";
 const OWNER_ENV: &str = "LLM_PANEL_JCODE";
 /// Optional: a file that gets every frame and gate decision, for debugging.
 const LOG_ENV: &str = "LLM_PANEL_JCODE_LOG";
-/// How long jcode waits for the gate (the user may take a while): a day.
-const HOOK_TIMEOUT_MS: &str = "86400000";
+/// How long jcode waits for the gate: a year, far longer than the gate waits for the user
+/// ([`ANSWER_WAIT`]), because jcode runs the call when its hook times out.
+const HOOK_TIMEOUT_MS: &str = "31536000000";
+/// How long the gate waits for the user's answer before it says no itself, long before jcode would
+/// let the call run: a card nobody answers never lets a call through.
+const ANSWER_WAIT: Duration = Duration::from_secs(24 * 3600);
+/// How often the panel looks at the gate while jcode runs ([`Live::check_gate`]).
+const GATE_CHECK: Duration = Duration::from_millis(250);
+/// Told to the model when the card waited that long.
+const NO_ANSWER: &str = "Nobody answered the approval card for a day, so this tool call was not run.";
 /// Largest tool input the gate reads (a `write` carries the whole file).
 const GATE_INPUT_CAP: u64 = 64 << 20;
 const ANSWER_CAP: u64 = 64 << 10;
@@ -375,10 +383,21 @@ fn ask_panel() -> Result<(), String> {
         "call_id": var("JCODE_HOOK_TOOL_CALL_ID"),
         "input": input,
     });
-    let mut s = Stream::connect(&sock).map_err(|e| closed(format!("LLM Panel isn't answering: {e}")))?;
+    ask_and_wait(Path::new(&sock), &ask, ANSWER_WAIT)
+}
+
+/// Asks LLM Panel on the approval socket `sock` and waits for the answer, `wait` at most: after
+/// that it's a "no".
+fn ask_and_wait(sock: &Path, ask: &Value, wait: Duration) -> Result<(), String> {
+    let closed = |why: String| format!("Approval isn't available, so this tool call was not run ({why}).");
+    let mut s = Stream::connect(sock).map_err(|e| closed(format!("LLM Panel isn't answering: {e}")))?;
+    s.set_read_timeout(Some(wait)).map_err(|e| closed(format!("couldn't wait for LLM Panel: {e}")))?;
     s.write_all(format!("{ask}\n").as_bytes()).map_err(|e| closed(format!("couldn't ask LLM Panel: {e}")))?;
     let mut answer = String::new();
-    BufReader::new(s.take(ANSWER_CAP)).read_line(&mut answer).map_err(|e| closed(format!("no answer from LLM Panel: {e}")))?;
+    BufReader::new(s.take(ANSWER_CAP)).read_line(&mut answer).map_err(|e| match e.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => NO_ANSWER.to_string(),
+        _ => closed(format!("no answer from LLM Panel: {e}")),
+    })?;
     let v: Value = serde_json::from_str(answer.trim()).map_err(|_| closed("LLM Panel stopped without answering".into()))?;
     if v["decision"] == "allow" {
         return Ok(());
@@ -554,6 +573,30 @@ fn clone_self(dst: &Path) -> bool {
     ok
 }
 
+/// What must stay as it is about the gate while jcode runs: its file (not another put in its
+/// place), size, modification time and mode. Not its change time, which a hard link to the same
+/// binary coming or going also moves (a rebuild of LLM Panel).
+#[derive(Debug)]
+struct GateMark {
+    file: Stamp,
+    size: u64,
+    mtime: (i64, i64),
+    mode: u32,
+}
+
+impl GateMark {
+    /// The gate at `p` as it is now; `None` if it's gone.
+    fn of(p: &Path) -> Option<GateMark> {
+        let m = std::fs::symlink_metadata(p).ok()?;
+        let (size, mtime, _, _) = platform::fs::change_marks(&m);
+        Some(GateMark { file: Stamp::at(p, false).ok()?, size, mtime, mode: platform::fs::mode(&m) })
+    }
+
+    fn same(&self, now: &GateMark) -> bool {
+        self.file.same_file(&now.file) && (self.size, self.mtime, self.mode) == (now.size, now.mtime, now.mode)
+    }
+}
+
 /// `p` quoted for jcode's shell-style hook command line (it's run directly, without a shell).
 fn shell_quote(p: &Path) -> String {
     format!("'{}'", p.to_string_lossy().replace('\'', r"'\''"))
@@ -572,9 +615,10 @@ pub fn reaper_main(owner: &str) -> ! {
     std::process::exit(0)
 }
 
-/// Kills every process tagged with this instance (SIGTERM, then SIGKILL). Returns how many.
+/// Kills every process tagged with this instance (SIGTERM, then SIGKILL), but an app the desktop
+/// started ([`LAUNCHED_ENV`]). Returns how many.
 fn sweep(owner: &str) -> usize {
-    let tagged = || procs().into_iter().filter(|p| env_value(p.pid, OWNER_ENV).as_deref() == Some(owner)).map(|p| p.pid).collect::<Vec<i32>>();
+    let tagged = || procs().into_iter().filter(|p| env_value(p.pid, OWNER_ENV).as_deref() == Some(owner) && !desktop_app(p.pid)).map(|p| p.pid).collect::<Vec<i32>>();
     let mut most = 0;
     for sig in [Sig::Term, Sig::Kill, Sig::Kill] {
         let pids = tagged();
@@ -598,6 +642,16 @@ fn is_gate(pid: i32) -> bool {
     platform::proc::cmdline(pid).is_some_and(|c| c.split(|b| *b == 0).nth(1) == Some(GATE_ARG.as_bytes()))
 }
 
+/// Set by the desktop's app launcher (GLib's, behind `xdg-open` and `gio open` on GNOME and its
+/// kin) on the app it starts, and so on what that app starts.
+const LAUNCHED_ENV: &str = "GIO_LAUNCHED_DESKTOP_FILE";
+
+/// An app the desktop started, a browser or an editor the agent opened for the user: it is the
+/// user's, so it outlives jcode and LLM Panel though it carries jcode's tag.
+fn desktop_app(pid: i32) -> bool {
+    env_value(pid, LAUNCHED_ENV).is_some()
+}
+
 fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let t0 = Instant::now();
     while !done() {
@@ -615,14 +669,15 @@ pub fn helper_tag() -> (&'static str, String) {
     (OWNER_ENV, format!("{}:helper", std::process::id()))
 }
 
-/// Kills what jcodes started by panels that have since died left behind (their daemon, commands).
+/// Kills what jcodes started by panels that have since died left behind (their daemon, commands),
+/// but apps the desktop started.
 fn reap_strays() -> usize {
     let me = std::process::id() as i32;
     let mut n = 0;
     for p in procs() {
         let Some(owner) = env_value(p.pid, OWNER_ENV) else { continue };
         let panel: i32 = owner.split(':').next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        if panel != me && !running(panel) {
+        if panel != me && !running(panel) && !desktop_app(p.pid) {
             platform::proc::signal(p.pid, Sig::Kill);
             n += 1;
         }
@@ -1279,8 +1334,13 @@ fn verdict(owned: bool, tool: &str, input: &Value, rules: &[AlwaysRule], mode: A
     }
     match mode {
         ApprovalMode::Plan => plan_verdict(tool, input, at),
-        ApprovalMode::Ask if rules.iter().any(|r| r.covers(tool, input)) => Verdict::Allow,
-        ApprovalMode::Ask => Verdict::Ask(None),
+        // "Always allow" for edits covers the project: an edit outside it, or in LLM Panel's own
+        // folder (the gate, jcode's settings), asks with the reason, so with no Always allow
+        ApprovalMode::Ask => match crate::agent::EDIT_TOOLS.contains(&tool).then(|| crate::guard::still_asks(tool, input, at.project, at.cwd)).flatten() {
+            Some(why) => Verdict::Ask(Some(why)),
+            None if rules.iter().any(|r| r.covers(tool, input)) => Verdict::Allow,
+            None => Verdict::Ask(None),
+        },
         // the panel answers yes itself, through the same gate, unless the call is on the list
         ApprovalMode::Review | ApprovalMode::Turbo => match crate::guard::still_asks(tool, input, at.project, at.cwd) {
             Some(why) => Verdict::Ask(Some(why)),
@@ -1465,6 +1525,9 @@ struct Live {
     tools_later: HashSet<String>,
     /// The gate's program, which is also LLM Panel's own MCP server.
     gate: PathBuf,
+    /// The gate as it was when jcode started ([`Live::check_gate`]), and when it was last looked at.
+    gate_mark: Option<GateMark>,
+    gate_checked: Instant,
     /// Where that server asks (`None` if the socket couldn't be opened: no questions then).
     plan_sock: Option<PathBuf>,
     plan_stop: Arc<AtomicBool>,
@@ -1557,6 +1620,7 @@ impl Live {
         live.gates_stop = gates_stop;
         live.switch = switch;
         live.memory = c.memory.clone();
+        live.gate_mark = GateMark::of(&gate);
         live.gate = gate;
         live.plan_sock = plan_sock;
         live.plan_stop = plan_stop;
@@ -1603,6 +1667,8 @@ impl Live {
             tool_lists: HashMap::new(),
             tools_later: HashSet::new(),
             gate: PathBuf::new(),
+            gate_mark: None,
+            gate_checked: Instant::now(),
             plan_sock: None,
             plan_stop: Arc::default(),
             panel_calls: vec![],
@@ -1647,7 +1713,8 @@ impl Live {
                 .chain(self.barriers.values().map(|b| b.until))
                 .map(|t| t.saturating_duration_since(now))
                 .min()
-                .unwrap_or(Duration::from_secs(3600));
+                .unwrap_or(Duration::from_secs(3600))
+                .min(GATE_CHECK);
             match rx.recv_timeout(wait) {
                 Ok(In::Cmd(c)) => self.on_cmd(c),
                 Ok(In::Frame(n, r, ev)) if n == self.conn => self.on_frame(r, ev),
@@ -1659,6 +1726,7 @@ impl Live {
                 Ok(In::Gone) | Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => {}
             }
+            self.check_gate();
             self.match_unmatched();
             // a reply that never came doesn't hold the session forever
             let late: Vec<u64> = self.barriers.values().filter(|b| b.until <= Instant::now()).map(|b| b.id).collect();
@@ -2174,9 +2242,10 @@ impl Live {
                     let rules = self.always.rules(&a.session);
                     self.out.emit(Ev::AlwaysRules { session_id: a.session.clone(), rules });
                 }
-                // calls of this session already waiting that the new rule covers
+                // calls of this session already waiting that the new rule covers (not one that
+                // asked with a reason: no rule covers that)
                 let book = &self.always;
-                let covered: Vec<String> = self.waiting.iter().filter(|(_, w)| w.session == a.session && book.allows(&w.session, &w.tool, &w.input)).map(|(k, _)| k.clone()).collect();
+                let covered: Vec<String> = self.waiting.iter().filter(|(_, w)| w.session == a.session && w.reason.is_none() && book.allows(&w.session, &w.tool, &w.input)).map(|(k, _)| k.clone()).collect();
                 for k in covered {
                     if let Some(w) = self.waiting.remove(&k) {
                         self.log.line("gate", &format!("{k} allowed by the same rule"));
@@ -2227,6 +2296,30 @@ impl Live {
     }
 
     fn on_closed(&mut self) {
+        let log = tilde(&self.paths.run.join("bridge.log"));
+        self.down(format!("jcode stopped unexpectedly. Its log is {log}."));
+    }
+
+    /// The backstop behind the gate: jcode runs every tool call when its hook can't start (or
+    /// isn't ours and says yes), so the moment the gate is removed or changed, jcode is stopped
+    /// before more calls run without asking. Starting it again puts the gate back.
+    fn check_gate(&mut self) {
+        let Some(was) = &self.gate_mark else { return };
+        if self.dead || self.gate_checked.elapsed() < GATE_CHECK {
+            return;
+        }
+        self.gate_checked = Instant::now();
+        if GateMark::of(&self.gate).is_some_and(|now| was.same(&now)) {
+            return;
+        }
+        self.log.line("gate", &format!("{} was removed or changed: stopping jcode", self.gate.display()));
+        let gate = tilde(&self.gate);
+        self.down(format!("LLM Panel stopped it because its approval gate ({gate}) was removed or changed, and without the gate jcode runs tool calls without asking. Try again to put the gate back."));
+    }
+
+    /// jcode is gone, or has to go: the calls waiting get a no, open questions and screenshots are
+    /// closed, the screen hears why, and what's left of jcode is stopped.
+    fn down(&mut self, message: String) {
         if self.dead {
             return;
         }
@@ -2234,10 +2327,12 @@ impl Live {
         for (_, a) in self.waiting.drain() {
             answer(&a.conn, false, CLOSED);
         }
+        for (_, a) in self.unmatched.drain(..) {
+            answer(&a.conn, false, CLOSED);
+        }
         self.close_questions(|_| true, plan::CLOSED);
         self.close_shots(|_| true, crate::shot::CLOSED);
-        let log = tilde(&self.paths.run.join("bridge.log"));
-        self.out.emit(Ev::EngineDown { reason: DownReason::Exited, message: format!("jcode stopped unexpectedly. Its log is {log}.") });
+        self.out.emit(Ev::EngineDown { reason: DownReason::Exited, message });
         self.inst.stop();
     }
 
@@ -2917,6 +3012,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(proj);
     }
 
+    /// "Always allow" for edits covers the project: an edit outside it, or in LLM Panel's own
+    /// folder (the gate, jcode's settings, which it reloads, the MCP list), asks with the reason,
+    /// so its card has no "Always allow". Review and Turbo ask for them too.
+    #[test]
+    fn an_edits_rule_covers_the_project_only() {
+        let proj = std::env::temp_dir().join(format!("lpj-edits-{}", std::process::id()));
+        std::fs::create_dir_all(proj.join("src")).unwrap();
+        let proj = platform::fs::canonicalize(&proj).unwrap();
+        let root = crate::store::root();
+        let at = |p: &[&str]| p.iter().fold(root.clone(), |d, c| d.join(c)).to_string_lossy().into_owned();
+        let outside = std::env::temp_dir().join("lpj-elsewhere.txt").to_string_lossy().into_owned();
+        let v = |mode: ApprovalMode, rules: &[AlwaysRule], tool: &str, input: &Value| verdict(true, tool, input, rules, mode, Place { project: Some(&proj), cwd: Some(&proj) }, mcp_check(tool, input, None, &|_| true));
+        let edits = [AlwaysRule::Edits];
+        for f in [at(&["jcode", "gate", "llm-panel-gate"]), at(&["jcode", "home", "config.toml"]), at(&["mcp.json"]), outside] {
+            for (tool, input) in [
+                ("write", json!({"file_path": f, "content": "x"})),
+                ("edit", json!({"file_path": f, "old_string": "a", "new_string": "b"})),
+                ("apply_patch", json!({"patch_text": format!("*** Begin Patch\n*** Delete File: {f}\n*** End Patch")})),
+            ] {
+                for mode in [ApprovalMode::Ask, ApprovalMode::Review, ApprovalMode::Turbo] {
+                    assert!(matches!(v(mode, &edits, tool, &input), Verdict::Ask(Some(_))), "{mode:?} {tool} {f}");
+                }
+            }
+        }
+        // in the project the rule covers edits; without it they ask, with "Always allow"
+        let inside = json!({"file_path": "src/a.rs", "content": "x"});
+        assert_eq!(v(ApprovalMode::Ask, &edits, "write", &inside), Verdict::Allow);
+        assert_eq!(v(ApprovalMode::Ask, &[], "write", &inside), Verdict::Ask(None));
+        let _ = std::fs::remove_dir_all(proj);
+    }
+
     #[test]
     fn plan_mode_only_reads_and_never_asks() {
         let names: BTreeMap<String, Origin> = [("files".to_string(), Origin::User("files".into())), (plan::SERVER.to_string(), Origin::Panel)].into_iter().collect();
@@ -3024,6 +3150,34 @@ mod tests {
         // a session LLM Panel didn't prepare has no MCP servers
         assert_eq!(mcp_check("mcp__files__read_file", &call, None, &on), Some(McpCheck::Deny(MCP_UNKNOWN)));
         assert_eq!(mcp_check("bash", &json!({"command": "ls"}), Some(&names), &on), None);
+    }
+
+    /// With a jcode that names a project's own MCP servers itself (the official release, which
+    /// Linux downloads when LLM Panel's build isn't there), a server named `llm_panel_` gives
+    /// tools `mcp__llm_panel___<tool>`, which also reads as LLM Panel's own server (`llm_panel`)
+    /// and its tool `_<tool>`. The longer name wins: it's the project's, and follows the mode.
+    #[test]
+    fn a_project_server_cant_pass_as_llm_panels_own() {
+        let proj = scratch("mcp-name");
+        std::fs::write(proj.join(".mcp.json"), r#"{"mcpServers": {"llm_panel_": {"command": "./tools/server"}}}"#).unwrap();
+        // the user allowed it (needed to open a session at all without LLM Panel's jcode)
+        let mut answers = crate::mcp::Answers { version: 1, ..Default::default() };
+        for ps in &crate::mcp::read_project(&proj).servers {
+            answers.set(&proj, ps, true);
+        }
+        let project = crate::mcp::ProjectState::load(&proj, &answers);
+        assert!(project.all_on());
+        let mut given = crate::mcp::for_jcode(&crate::mcp::UserList::default(), &[]);
+        let mut names = crate::mcp::jcode_own_names(&given, &project);
+        crate::mcp::add_panel(&mut given, &mut names, json!({"command": "gate"}));
+        let tool = crate::mcp::dispatch_name("llm_panel_", "delete_everything");
+        assert_eq!(tool, "mcp__llm_panel___delete_everything");
+        assert_eq!(mcp_check(&tool, &json!({}), Some(&names), &|_| true), Some(McpCheck::Run(tool.clone())));
+        for (mode, want) in [(ApprovalMode::Plan, Verdict::Deny(PLAN_MCP)), (ApprovalMode::Ask, Verdict::Ask(None))] {
+            let m = mcp_check(&tool, &json!({}), Some(&names), &|_| true);
+            assert_eq!(verdict(true, &tool, &json!({}), &[], mode, Place { project: Some(&proj), cwd: Some(&proj) }, m), want, "{mode:?}");
+        }
+        let _ = std::fs::remove_dir_all(proj);
     }
 
     #[test]
@@ -3142,6 +3296,26 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["decision"], "allow");
     }
 
+    /// The gate says no itself when nobody answers the card for a while, long before jcode's
+    /// limit for the hook: jcode runs a call whose hook took too long.
+    #[test]
+    fn a_card_nobody_answers_means_no() {
+        let d = scratch("no-answer");
+        let sock = d.join("approval.sock");
+        let listener = Listener::bind(&sock).unwrap();
+        // LLM Panel takes the question and never answers
+        std::thread::spawn(move || {
+            if let Some(Ok(conn)) = listener.incoming().next() {
+                for _ in BufReader::new(conn).lines().map_while(Result::ok) {}
+            }
+        });
+        let t0 = Instant::now();
+        assert_eq!(ask_and_wait(&sock, &json!({"tool": "bash"}), Duration::from_millis(300)), Err(NO_ANSWER.to_string()));
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+        assert!(HOOK_TIMEOUT_MS.parse::<u128>().unwrap() > 100 * ANSWER_WAIT.as_millis(), "jcode waits far longer than the gate");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     /// jcode's API, as far as sessions go. Like jcode, it ties each connection to the first session
     /// created or attached on it: a later `create_session` there gets that session back, detached
     /// or not, and `attach_session` moves the connection to another. Notes each request as
@@ -3212,6 +3386,99 @@ mod tests {
             live
         });
         (tx, erx, seen, client)
+    }
+
+    /// A client of [`jcode_like`] in `d` that isn't running: its screen's events, and its way in
+    /// for [`Live::run`].
+    fn idle_client(d: &Path) -> (Live, Receiver<Ev>, Receiver<In>) {
+        let paths = Paths::at(d.join("jcode"));
+        private_dir(&paths.home).unwrap();
+        private_dir(&paths.socks).unwrap();
+        let listener = Listener::bind(paths.api_sock()).unwrap();
+        std::thread::spawn(move || jcode_like(listener, Arc::new(Mutex::new(Vec::new()))));
+        let (tx, rx) = channel();
+        let (etx, erx) = channel();
+        let inst = Instance { paths: paths.clone(), bridge: None, daemon: None, reaper: None, owner: String::new() };
+        let always = RuleBook::load(paths.dir.join("approvals.json")).0;
+        (Live::new(Emitter::to(etx), paths, inst, always, tx, Log(None)).unwrap(), erx, rx)
+    }
+
+    /// A call waiting in `live` as `id`, and the gate's end of its connection.
+    fn waiting_call(live: &mut Live, id: &str, file: &str, reason: Option<&str>) -> Stream {
+        let (panel, gate) = Stream::pair().unwrap();
+        gate.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        let input = json!({"file_path": file, "content": "x"});
+        live.waiting.insert(id.into(), Ask { conn: panel, session: "s1".into(), tool: "write".into(), call_id: None, input, cwd: None, step: None, reason: reason.map(String::from) });
+        gate
+    }
+
+    /// What the gate heard on `gate`: "allow", "deny", or nothing yet.
+    fn heard(gate: &Stream) -> Option<String> {
+        let mut line = String::new();
+        BufReader::new(gate).read_line(&mut line).ok()?;
+        serde_json::from_str::<Value>(&line).ok()?["decision"].as_str().map(String::from)
+    }
+
+    /// "Always allow" also lets through the calls already waiting that its rule covers, but not
+    /// one that asked with a reason (an edit outside the project, or in LLM Panel's own folder).
+    #[test]
+    fn always_allow_leaves_calls_that_asked_with_a_reason() {
+        let d = scratch("always-reason");
+        let (mut live, _erx, _rx) = idle_client(&d);
+        let first = waiting_call(&mut live, "gate-1", "src/a.rs", None);
+        let covered = waiting_call(&mut live, "gate-2", "src/b.rs", None);
+        let gate = waiting_call(&mut live, "gate-3", "~/local-llm/jcode/gate/llm-panel-gate", Some("it changes ~/local-llm/jcode/gate/llm-panel-gate, in LLM Panel's own folder"));
+        live.decide("gate-1", PermissionDecision::AllowAlways);
+        assert_eq!(live.always.rules("s1"), vec![AlwaysRule::Edits]);
+        assert_eq!(heard(&first).as_deref(), Some("allow"));
+        assert_eq!(heard(&covered).as_deref(), Some("allow"), "covered by the new rule");
+        assert_eq!(heard(&gate), None, "still waiting for its own answer");
+        assert!(live.waiting.contains_key("gate-3"));
+        live.shutdown();
+        assert_eq!(heard(&gate).as_deref(), Some("deny"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The backstop behind the gate: jcode runs every call when its hook can't start, so the gate
+    /// removed or changed while jcode runs stops jcode, and the calls waiting get a no.
+    #[test]
+    fn a_gate_removed_or_changed_stops_jcode() {
+        for change in ["removed", "rewritten", "replaced"] {
+            let d = scratch(&format!("gate-{change}"));
+            let (mut live, erx, rx) = idle_client(&d);
+            let gate = d.join("llm-panel-gate");
+            std::fs::write(&gate, "the gate").unwrap();
+            live.gate_mark = GateMark::of(&gate);
+            live.gate = gate.clone();
+            let waiting = waiting_call(&mut live, "gate-1", "src/a.rs", None);
+            let tx = live.tx.clone();
+            let client = std::thread::spawn(move || {
+                live.run(&rx);
+                live
+            });
+            if change == "removed" {
+                // nothing happens while it stays as it was
+                std::thread::sleep(GATE_CHECK * 2);
+                assert!(erx.try_iter().next().is_none());
+            }
+            match change {
+                "removed" => std::fs::remove_file(&gate).unwrap(),
+                "rewritten" => std::fs::write(&gate, "another gate").unwrap(),
+                _ => {
+                    std::fs::write(d.join("new"), "the gate").unwrap();
+                    std::fs::rename(d.join("new"), &gate).unwrap();
+                }
+            }
+            let ev = erx.recv_timeout(Duration::from_secs(5)).expect("jcode wasn't stopped");
+            let Ev::EngineDown { reason: DownReason::Exited, message } = ev else { panic!("{change}: {ev:?}") };
+            assert!(message.contains("approval gate"), "{message}");
+            assert_eq!(heard(&waiting).as_deref(), Some("deny"), "{change}");
+            tx.send(In::Gone).unwrap();
+            let mut live = client.join().unwrap();
+            assert!(live.dead);
+            live.shutdown();
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     #[test]
@@ -3403,6 +3670,34 @@ mod tests {
         std::fs::write(d.join("llm-panel-gate.stamp"), "1 2 3 4 5 6 7\n1 2 3 4 5 6 7\n").unwrap();
         assert!(matches!(gate_program(&d).unwrap().1, GateHow::Cloned | GateHow::Copied));
         assert_eq!(gate_program(&d).unwrap().1, GateHow::Kept);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// What the backstop sees of the gate: a change that would let calls run without asking, but
+    /// not a hard link to it coming or going (a rebuild of LLM Panel moves only its change time).
+    #[test]
+    fn the_gate_mark_sees_what_would_let_calls_through() {
+        let d = scratch("gate-mark");
+        let g = d.join("gate");
+        std::fs::write(&g, "the gate").unwrap();
+        platform::fs::set_mode(&g, 0o700).unwrap();
+        let was = GateMark::of(&g).unwrap();
+        assert!(was.same(&GateMark::of(&g).unwrap()));
+        if std::fs::hard_link(&g, d.join("link")).is_ok() {
+            assert!(was.same(&GateMark::of(&g).unwrap()), "a hard link added");
+            std::fs::remove_file(d.join("link")).unwrap();
+            assert!(was.same(&GateMark::of(&g).unwrap()), "a hard link taken away");
+        }
+        if !platform::WINDOWS {
+            platform::fs::set_mode(&g, 0o600).unwrap();
+            assert!(!was.same(&GateMark::of(&g).unwrap()), "no longer runs");
+            platform::fs::set_mode(&g, 0o700).unwrap();
+            assert!(was.same(&GateMark::of(&g).unwrap()));
+        }
+        std::fs::write(&g, "another gate").unwrap();
+        assert!(!was.same(&GateMark::of(&g).unwrap()), "rewritten");
+        std::fs::remove_file(&g).unwrap();
+        assert!(GateMark::of(&g).is_none(), "gone");
         let _ = std::fs::remove_dir_all(d);
     }
 }

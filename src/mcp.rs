@@ -294,9 +294,12 @@ pub fn dispatch_name(server: &str, tool: &str) -> String {
 }
 
 /// For a tool name `mcp__<server>__<tool>`: the server's jcode name among `names`, and the rest.
+/// Names may end in `_`, so two can fit (`mcp__llm_panel___x` is `llm_panel`'s `_x` or
+/// `llm_panel_`'s `x`): the longer wins, so a server can't pass for one whose name starts its own,
+/// such as LLM Panel's `llm_panel`, whose tools run unasked.
 pub fn tool_server<'a, V>(tool: &'a str, names: &'a BTreeMap<String, V>) -> Option<(&'a str, &'a str)> {
     let rest = tool.strip_prefix("mcp__")?;
-    names.keys().find_map(|n| rest.strip_prefix(n.as_str()).and_then(|r| r.strip_prefix("__")).map(|t| (n.as_str(), t)))
+    names.keys().filter_map(|n| rest.strip_prefix(n.as_str()).and_then(|r| r.strip_prefix("__")).map(|t| (n.as_str(), t))).max_by_key(|(n, _)| n.len())
 }
 
 /// The tool an `mcp` call names, without the `mcp__<server>__` a model sometimes puts in front
@@ -1765,6 +1768,10 @@ mod tests {
         assert_eq!(tool_server("mcp__a___private", &g.names), Some(("a", "_private")));
         assert_eq!(tool_server("mcp__a_project__t", &g.names), Some(("a_project", "t")));
         assert_eq!(tool_server("mcp__other__t", &g.names), None);
+        // two names fit when one ends in `_`: the longer wins
+        let two: BTreeMap<String, ()> = [("llm_panel".to_string(), ()), ("llm_panel_".to_string(), ())].into_iter().collect();
+        assert_eq!(tool_server("mcp__llm_panel___x", &two), Some(("llm_panel_", "x")));
+        assert_eq!(tool_server("mcp__llm_panel__x", &two), Some(("llm_panel", "x")));
         // LLM Panel's own server keeps its name
         let mut user = UserList::default();
         user.put(None, Server::stdio("LLM Panel", "x", &[]));

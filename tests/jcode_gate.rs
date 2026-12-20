@@ -191,7 +191,6 @@ fn killing_a_waiting_gate_means_no() {
 #[cfg(unix)]
 #[test]
 fn reaper_cleans_up_only_its_own_instance() {
-    let tagged = |tag: &str| Command::new("sleep").arg("60").env("LLM_PANEL_JCODE", tag).spawn().unwrap();
     let mut mine = tagged("4242:1");
     let mut other = tagged("4242:2");
     let mut reaper = Command::new(GATE).args(["jcode-reaper", "4242:1"]).stdin(Stdio::piped()).spawn().unwrap();
@@ -208,6 +207,32 @@ fn reaper_cleans_up_only_its_own_instance() {
     assert!(other.try_wait().unwrap().is_none(), "another instance's process is left alone");
     let _ = other.kill();
     let _ = other.wait();
+}
+
+/// A process of jcode instance `tag`, as the commands jcode runs are: tagged, and without the
+/// desktop launcher's variable (jcode starts with a cleared environment; a test run from a
+/// program the desktop started has it).
+#[cfg(unix)]
+fn tagged(tag: &str) -> std::process::Child {
+    Command::new("sleep").arg("60").env("LLM_PANEL_JCODE", tag).env_remove("GIO_LAUNCHED_DESKTOP_FILE").spawn().unwrap()
+}
+
+/// An app the agent opened through the desktop's launcher (`xdg-open`, `gio open`: a browser, an
+/// editor that wasn't running) carries the instance's tag, but it's the user's: the reaper leaves
+/// it, and still stops the agent's own commands.
+#[cfg(unix)]
+#[test]
+fn the_reaper_leaves_apps_the_desktop_started() {
+    let mut app = Command::new("sleep").arg("60").env("LLM_PANEL_JCODE", "4245:1").env("GIO_LAUNCHED_DESKTOP_FILE", "/usr/share/applications/firefox.desktop").spawn().unwrap();
+    let mut command = tagged("4245:1");
+    let mut reaper = Command::new(GATE).args(["jcode-reaper", "4245:1"]).stdin(Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    drop(reaper.stdin.take());
+    assert!(ends(&mut reaper), "the reaper didn't finish");
+    assert!(ends(&mut command), "the agent's own command was left running");
+    assert!(app.try_wait().unwrap().is_none(), "the app the desktop started was killed");
+    let _ = app.kill();
+    let _ = app.wait();
 }
 
 /// Waits up to 5 s for `child` to end.
@@ -227,7 +252,7 @@ fn ends(child: &mut std::process::Child) -> bool {
 #[test]
 fn a_reaper_told_to_stop_cleans_up_first() {
     for sig in [libc::SIGTERM, libc::SIGINT] {
-        let mut mine = Command::new("sleep").arg("60").env("LLM_PANEL_JCODE", "4243:1").spawn().unwrap();
+        let mut mine = tagged("4243:1");
         let mut reaper = Command::new(GATE).args(["jcode-reaper", "4243:1"]).stdin(Stdio::piped()).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(200));
         // SAFETY: signalling our own child
@@ -240,7 +265,7 @@ fn a_reaper_told_to_stop_cleans_up_first() {
 #[cfg(unix)]
 #[test]
 fn a_hangup_doesnt_stop_the_reaper() {
-    let mut mine = Command::new("sleep").arg("60").env("LLM_PANEL_JCODE", "4244:1").spawn().unwrap();
+    let mut mine = tagged("4244:1");
     let mut reaper = Command::new(GATE).args(["jcode-reaper", "4244:1"]).stdin(Stdio::piped()).spawn().unwrap();
     std::thread::sleep(Duration::from_millis(200));
     // SAFETY: signalling our own child
