@@ -22,7 +22,7 @@ use crate::terminal::{TermOut, TerminalPanel};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 const COLUMN: f32 = 760.0;
@@ -105,6 +105,110 @@ pub enum Out {
     OpenMemory,
     /// The terminal's Run commands changed (project folder → command): save them.
     RunCommands(BTreeMap<String, String>),
+    /// Show this picture big (its key and base64 JPEG, as Chat's pictures).
+    OpenImage(u64, String),
+}
+
+// ======================================================================= pictures
+
+/// A picture for the agent, in the composer or the transcript: a JPEG at most 1280 px a side, made
+/// by `store::image_attachment` (or one a resumed session sent before).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pic {
+    /// MIME type and plain base64, as jcode takes them.
+    pub mime: String,
+    pub data: String,
+    /// Its small copy's key (the same as Chat's for the same picture).
+    key: u64,
+    /// Width and height in pixels, from the file's header; 0 if it couldn't be read.
+    size: [u32; 2],
+}
+
+impl Pic {
+    pub fn new(mime: impl Into<String>, data: String) -> Pic {
+        use base64::Engine as _;
+        let key = crate::store::hash_str(&data);
+        let size = base64::engine::general_purpose::STANDARD
+            .decode(&data)
+            .ok()
+            .and_then(|b| image::ImageReader::new(std::io::Cursor::new(b)).with_guessed_format().ok()?.into_dimensions().ok())
+            .map_or([0, 0], |(w, h)| [w, h]);
+        Pic { mime: mime.into(), data, key, size }
+    }
+
+    /// From a pasted, dropped or picked picture.
+    fn of(a: crate::store::Attachment) -> Pic {
+        Pic::new("image/jpeg", a.data)
+    }
+
+    fn image(&self) -> agent::Image {
+        (self.mime.clone(), self.data.clone())
+    }
+}
+
+/// What jcode gets as the text of a message that is only pictures: jcode keeps no transcript row,
+/// and so no place for the pictures, for a message without text. The transcript leaves it out.
+fn pictures_only(n: usize) -> String {
+    if n == 1 { "See the attached picture.".into() } else { "See the attached pictures.".into() }
+}
+
+/// The text the user typed with `n` pictures: the message's text without [`pictures_only`].
+fn typed_with_pics(text: &str, n: usize) -> &str {
+    if n > 0 && text.trim() == pictures_only(n) { "" } else { text }
+}
+
+/// What a worker thread (pasting, dropping, the paperclip) hands the composer.
+pub enum PicIn {
+    /// A picture for the next message.
+    Pic(Pic),
+    /// A file that isn't a picture: its path goes into the message, for the agent to read.
+    Path(PathBuf),
+    Err(String),
+    /// Done (sent by [`PicTx`] when dropped).
+    Done,
+}
+
+impl PicIn {
+    /// A picture made by `store::image_attachment` or `store::attachment_from_path`, or why it couldn't be.
+    pub fn made(r: Result<crate::store::Attachment, String>) -> PicIn {
+        match r {
+            Ok(a) => PicIn::Pic(Pic::of(a)),
+            Err(e) => PicIn::Err(e),
+        }
+    }
+}
+
+/// A worker's way into the composer. Dropped, it says the worker is done, even if the worker
+/// panicked, so the composer never waits for it forever.
+pub struct PicTx(Sender<PicIn>, egui::Context);
+
+impl PicTx {
+    pub fn send(&self, p: PicIn) {
+        let _ = self.0.send(p);
+        self.1.request_repaint();
+    }
+
+    /// One with nobody's composer at the other end, for tests.
+    #[cfg(test)]
+    pub fn for_test() -> (PicTx, Receiver<PicIn>) {
+        let (tx, rx) = channel();
+        (PicTx(tx, egui::Context::default()), rx)
+    }
+}
+
+impl Drop for PicTx {
+    fn drop(&mut self) {
+        let _ = self.0.send(PicIn::Done);
+        self.1.request_repaint();
+    }
+}
+
+/// Files as they go into the composer, on a worker thread: pictures attached, other files as their
+/// paths.
+pub fn pics_from_files(paths: Vec<PathBuf>, tx: PicTx) {
+    for p in paths {
+        tx.send(if crate::store::is_image_path(&p) { PicIn::made(crate::store::attachment_from_path(&p)) } else { PicIn::Path(p) });
+    }
 }
 
 // ======================================================================= transcript model
@@ -292,7 +396,7 @@ fn kind_of(name: &str) -> Kind {
 }
 
 enum Item {
-    User { text: String, steer: bool, queued: bool },
+    User { text: String, pics: Vec<Pic>, steer: bool, queued: bool },
     Thinking { text: String, secs: Option<f64>, live: bool, t0: Instant, open: bool },
     Text { text: String, id: Option<String> },
     Step(Box<Step>),
@@ -413,6 +517,12 @@ enum A {
     Build(usize),
     /// Send the plan of this step back, with the composer's text as what to change.
     KeepPlanning(usize),
+    /// Pick pictures to attach (the paperclip).
+    Attach,
+    /// Take this picture out of the composer.
+    Unpic(usize),
+    /// Show the n-th picture of this transcript item big.
+    OpenPic(usize, usize),
 }
 
 pub struct CodeScreen {
@@ -451,6 +561,20 @@ pub struct CodeScreen {
     /// jcode's note about the session's last compaction, as of the last history reply.
     compact_mark: Option<String>,
     input: String,
+    /// Pictures waiting in the composer: they go with the next message.
+    pics: Vec<Pic>,
+    /// Where pictures made on worker threads (pasted, dropped, picked) arrive.
+    pics_tx: Sender<PicIn>,
+    pics_rx: Receiver<PicIn>,
+    /// Workers still making pictures.
+    pics_on_way: usize,
+    /// Send what's in the composer once the pictures on their way are in.
+    send_after_pics: bool,
+    /// The paperclip's file dialog.
+    pick_rx: Option<Receiver<Vec<PathBuf>>>,
+    /// Small copies of the pictures on screen, by key (none if a picture couldn't be read). Dropped
+    /// with the session.
+    thumbs: HashMap<u64, Option<egui::TextureHandle>>,
     focus_input: bool,
     blur_input: bool,
     scroll_bottom: bool,
@@ -479,8 +603,8 @@ pub struct CodeScreen {
     stopping: bool,
     /// The model was up at the last frame (a task stops when it goes away).
     model_up: bool,
-    /// A message waiting for `create_session` to answer.
-    queued_send: Option<String>,
+    /// A message waiting for `create_session` to answer, with its pictures.
+    queued_send: Option<(String, Vec<agent::Image>)>,
     can_undo_rewind: bool,
     folder_rx: Option<Receiver<Option<PathBuf>>>,
     out: Vec<Out>,
@@ -576,8 +700,9 @@ fn mcp_failed_note(failed: &[String]) -> String {
 struct Held {
     /// What the agent gets (the user's text, and the note about rejected files).
     content: String,
-    /// What the user typed, put back if the snapshot fails.
+    /// What the user typed, and the pictures sent with it: put back if the snapshot fails.
     text: String,
+    pics: Vec<Pic>,
     rejected: Vec<String>,
     /// Where its items start in the transcript.
     at: usize,
@@ -719,6 +844,13 @@ fn rejected_note(files: &[String]) -> String {
     format!("{REJECTED_TAG}{}. Those files are back as they were before you changed them, and files you created are gone.]", files.join(", "))
 }
 
+/// What the user typed, from a message as jcode keeps it: without LLM Panel's notes (Plan mode,
+/// rejected files).
+fn typed_part(content: &str) -> &str {
+    let content = plan::strip_note(content).unwrap_or(content);
+    content.split_once(REJECTED_TAG).map_or(content, |(text, _)| text)
+}
+
 /// `a`, `a and b`, `a, b and 2 more`.
 fn file_list(files: &[String]) -> String {
     match files {
@@ -757,6 +889,7 @@ fn mode_look(m: ApprovalMode) -> (&'static str, Option<Color32>) {
 impl CodeScreen {
     pub fn new(ctx: egui::Context, projects: Vec<String>, modes: &BTreeMap<String, String>, runs: &BTreeMap<String, String>) -> Self {
         let term = TerminalPanel::new(ctx.clone());
+        let (pics_tx, pics_rx) = channel();
         CodeScreen {
             ctx,
             engine: None,
@@ -785,6 +918,13 @@ impl CodeScreen {
             compaction: None,
             compact_mark: None,
             input: String::new(),
+            pics: vec![],
+            pics_tx,
+            pics_rx,
+            pics_on_way: 0,
+            send_after_pics: false,
+            pick_rx: None,
+            thumbs: HashMap::new(),
             focus_input: true,
             blur_input: false,
             scroll_bottom: true,
@@ -1138,6 +1278,8 @@ impl CodeScreen {
         self.compaction = None;
         self.compact_mark = None;
         self.queued_send = None;
+        // (the composer keeps its text and pictures)
+        self.thumbs.clear();
         self.can_undo_rewind = false;
         self.hist.clear();
         self.msg_count = 0;
@@ -1217,6 +1359,142 @@ impl CodeScreen {
         self.folder_rx = Some(rx);
     }
 
+    // ------------------------------------------------------------ pictures
+    /// The composer takes pictures now: a project is open and the agent is there.
+    pub fn takes_pictures(&self) -> bool {
+        self.project.is_some() && self.server.is_some()
+    }
+
+    /// A worker's way into the composer (see [`PicTx`]).
+    pub fn pic_tx(&mut self) -> PicTx {
+        self.pics_on_way += 1;
+        PicTx(self.pics_tx.clone(), self.ctx.clone())
+    }
+
+    /// Files for the composer, on a worker thread: pictures are attached (scaling a big one takes a
+    /// while), other files go into the message as their paths.
+    pub fn add_files(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let tx = self.pic_tx();
+        std::thread::spawn(move || pics_from_files(paths, tx));
+    }
+
+    /// Files dropped on the window: a folder opens as the project; with a project open, files go
+    /// into the composer.
+    pub fn dropped(&mut self, paths: Vec<PathBuf>) {
+        if let Some(d) = paths.iter().find(|p| p.is_dir()) {
+            self.open_project(d.to_string_lossy().into_owned());
+        } else if self.takes_pictures() {
+            self.add_files(paths);
+            self.focus_input = true;
+        } else {
+            self.out.push(Out::ToastErr("Drop a folder to open it as the project".into()));
+        }
+    }
+
+    /// The paperclip: pictures to attach, picked in a file dialog.
+    fn pick_pictures(&mut self) {
+        if self.pick_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        let start = self.project.clone().unwrap_or_else(home);
+        std::thread::spawn(move || {
+            let files = rfd::FileDialog::new()
+                .set_title("Attach pictures")
+                .set_directory(start)
+                .add_filter("Pictures", &crate::store::IMAGE_EXTS)
+                .pick_files()
+                .unwrap_or_default();
+            let _ = tx.send(files);
+            ctx.request_repaint();
+        });
+        self.pick_rx = Some(rx);
+    }
+
+    /// Pictures are being made for the composer.
+    pub fn making_pictures(&self) -> bool {
+        self.pics_on_way > 0
+    }
+
+    /// What the composer holds, for the screenshot hook: its text, and each picture (type, size, base64 bytes).
+    pub fn composer_summary(&self) -> (String, Vec<String>) {
+        let pics = self.pics.iter().map(|p| format!("{} {}x{} ({} base64 bytes)", p.mime, p.size[0], p.size[1], p.data.len())).collect();
+        (self.input.clone(), pics)
+    }
+
+    /// The screenshot hook's `PASTE:` steps on this screen's composer (`REPORT` is the app's): `READY` (the window and the
+    /// composer have focus; says so on stderr, for a driver to press the keys), `WAIT[:n]` (n pictures, none on its way),
+    /// `TEXT:<s>`, `SEND`. False while it waits.
+    pub fn paste_step(&mut self, step: &str, arg: &str, ctx: &egui::Context, env: &Env) -> bool {
+        match step {
+            "READY" => {
+                // (asking for focus every frame keeps an X11 window from ever getting it)
+                if !ctx.memory(|m| m.has_focus(composer_id())) {
+                    self.focus_input = true;
+                    return false;
+                }
+                if !ctx.input(|i| i.focused) {
+                    return false;
+                }
+                eprintln!("PASTE:READY {arg}");
+            }
+            "WAIT" => {
+                let done = self.pics_on_way == 0 && self.pics.len() >= arg.parse().unwrap_or(1);
+                if done {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+                    eprintln!("PASTE:WAIT done at {now:.3}");
+                }
+                return done;
+            }
+            "TEXT" => return self.input.contains(arg),
+            "SEND" => {
+                if !self.can_send(env) || self.running {
+                    return false;
+                }
+                self.send(env);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Takes in the pictures that are ready, and sends a message that waited for them.
+    fn pump_pics(&mut self, env: &Env) {
+        if let Some(rx) = &self.pick_rx {
+            match rx.try_recv() {
+                Ok(files) => {
+                    self.pick_rx = None;
+                    self.add_files(files);
+                    self.focus_input = true;
+                }
+                Err(TryRecvError::Disconnected) => self.pick_rx = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        while let Ok(got) = self.pics_rx.try_recv() {
+            match got {
+                PicIn::Pic(p) => self.pics.push(p),
+                PicIn::Path(p) => {
+                    let line = p.to_string_lossy();
+                    if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
+                        self.input.push('\n');
+                    }
+                    self.input.push_str(&line);
+                    self.input.push('\n');
+                }
+                PicIn::Err(e) => self.out.push(Out::ToastErr(e)),
+                PicIn::Done => self.pics_on_way = self.pics_on_way.saturating_sub(1),
+            }
+        }
+        if self.pics_on_way == 0 && std::mem::take(&mut self.send_after_pics) {
+            self.send(env);
+        }
+    }
+
     // ------------------------------------------------------------ actions
     /// The model is up, or not needed: the demo engine runs without it unless
     /// `LLM_PANEL_CODE_MOCK=model`.
@@ -1236,32 +1514,43 @@ impl CodeScreen {
 
     pub fn send(&mut self, env: &Env) {
         let text = self.input.trim().to_string();
+        // a question or a plan waits: what's typed answers it (an answer is text: pictures stay for
+        // the next message)
+        let question = self.open_question();
+        let nothing = text.is_empty() && (self.pics.is_empty() || question.is_some());
         // (while the session is still being created there's nothing to steer yet: keep the text)
-        if text.is_empty() || !self.can_send(env) || (self.running && self.session.is_none()) || self.held.is_some() {
+        if nothing || !self.can_send(env) || (self.running && self.session.is_none()) || self.held.is_some() {
+            return;
+        }
+        // a picture still on its way goes with the message: it's sent once it's in
+        if self.pics_on_way > 0 && question.is_none() {
+            self.send_after_pics = true;
             return;
         }
         self.input.clear();
         self.scroll_bottom = true;
-        // a question or a plan waits: what's typed answers it
-        if let Some((i, kind)) = self.open_question() {
+        if let Some((i, kind)) = question {
             match kind {
                 QuestionKind::Ask => self.answer_question(i, &text),
                 QuestionKind::Plan => self.keep_planning(i, &text),
             }
             return;
         }
+        let pics = std::mem::take(&mut self.pics);
+        let images: Vec<agent::Image> = pics.iter().map(Pic::image).collect();
+        let said = if text.is_empty() { pictures_only(pics.len()) } else { text.clone() };
         if self.running {
             if let Some(sid) = &self.session {
-                self.send_cmd(Cmd::SoftInterrupt { session_id: sid.clone(), content: text.clone(), urgent: false });
-                self.items.push(Item::User { text, steer: true, queued: true });
+                self.send_cmd(Cmd::SoftInterrupt { session_id: sid.clone(), content: said, images, urgent: false });
+                self.items.push(Item::User { text, pics, steer: true, queued: true });
             }
             return;
         }
         let at = self.items.len();
-        self.items.push(Item::User { text: text.clone(), steer: false, queued: false });
+        self.items.push(Item::User { text: text.clone(), pics: pics.clone(), steer: false, queued: false });
         // the agent hears which of its changes the user put back
         let rejected = std::mem::take(&mut self.review.rejected);
-        let mut content = text.clone();
+        let mut content = said;
         if !rejected.is_empty() {
             content.push_str(&rejected_note(&rejected));
             self.note(ic::UNDO, told_rejected(&rejected), theme::FAINT);
@@ -1282,22 +1571,22 @@ impl CodeScreen {
         if self.mode() == ApprovalMode::Review {
             // the files as they are now, before the agent starts
             self.phase = "snapshot".into();
-            self.held = Some(Held { content, text, rejected, at });
+            self.held = Some(Held { content, text, pics, rejected, at });
             self.queue_job(Job::Prepare(Then::Send));
             return;
         }
-        self.dispatch(content);
+        self.dispatch(content, images);
     }
 
     /// Sends a message that starts a turn.
-    fn dispatch(&mut self, content: String) {
+    fn dispatch(&mut self, content: String, images: Vec<agent::Image>) {
         match self.session.clone() {
             Some(sid) => {
                 self.sync_effort(&sid);
-                self.send_cmd(Cmd::SendMessage { session_id: sid, content });
+                self.send_cmd(Cmd::SendMessage { session_id: sid, content, images });
             }
             None => {
-                self.queued_send = Some(content);
+                self.queued_send = Some((content, images));
                 self.send_cmd(Cmd::CreateSession { working_dir: self.project.clone() });
             }
         }
@@ -1499,6 +1788,19 @@ impl CodeScreen {
                 A::StartModel => self.out.push(Out::StartModel),
                 A::Retry => self.restart_engine(),
                 A::Send => self.send(env),
+                A::Attach => self.pick_pictures(),
+                A::Unpic(j) => {
+                    if j < self.pics.len() {
+                        self.pics.remove(j);
+                    }
+                }
+                A::OpenPic(i, j) => {
+                    if let Some(Item::User { pics, .. }) = self.items.get(i) {
+                        if let Some(p) = pics.get(j) {
+                            self.out.push(Out::OpenImage(p.key, p.data.clone()));
+                        }
+                    }
+                }
                 A::Stop => self.cancel(),
                 A::Think(e) => {
                     self.think = e;
@@ -1719,7 +2021,8 @@ impl CodeScreen {
                 Some(h) => {
                     self.arm_review();
                     self.phase.clear();
-                    self.dispatch(h.content);
+                    let images = h.pics.iter().map(Pic::image).collect();
+                    self.dispatch(h.content, images);
                 }
                 // stopped while it was taken
                 None => self.queue_job(Job::Disarm),
@@ -1728,6 +2031,9 @@ impl CodeScreen {
                 if let Some(h) = self.held.take() {
                     self.items.truncate(h.at);
                     self.input = h.text;
+                    if self.pics.is_empty() {
+                        self.pics = h.pics;
+                    }
                     self.review.rejected = h.rejected;
                     self.running = false;
                     self.phase.clear();
@@ -1814,6 +2120,7 @@ impl CodeScreen {
                 }
             }
         }
+        self.pump_pics(env);
         let evs = match self.engine.as_mut() {
             Some(e) => e.poll(),
             None => return,
@@ -1928,7 +2235,7 @@ impl CodeScreen {
                 }
                 let mut fresh = false;
                 if self.session.is_none() {
-                    if let Some(text) = self.queued_send.take() {
+                    if let Some((text, images)) = self.queued_send.take() {
                         let sid = session.session_id.clone();
                         self.session = Some(sid.clone());
                         fresh = true;
@@ -1946,7 +2253,7 @@ impl CodeScreen {
                                 s.title = Some(title);
                             }
                         }
-                        self.send_cmd(Cmd::SendMessage { session_id: sid, content: text });
+                        self.send_cmd(Cmd::SendMessage { session_id: sid, content: text, images });
                     }
                 }
                 if self.session.as_deref() == Some(session.session_id.as_str()) {
@@ -2424,15 +2731,20 @@ impl CodeScreen {
         self.items.clear();
         for m in messages {
             match m.role.as_str() {
-                "user" if !m.content.trim().is_empty() => {
+                "user" if !m.content.trim().is_empty() || !m.images.is_empty() => {
+                    let pics: Vec<Pic> = m.images.into_iter().map(|(mime, data)| Pic::new(mime, data)).collect();
                     let content = plan::strip_note(&m.content).unwrap_or(&m.content);
                     match content.split_once(REJECTED_TAG) {
                         Some((text, rest)) => {
                             let files: Vec<String> = rest.split_once(". Those files").map_or(rest, |(f, _)| f).split(", ").map(String::from).collect();
-                            self.items.push(Item::User { text: text.to_string(), steer: false, queued: false });
+                            let text = typed_with_pics(text, pics.len()).to_string();
+                            self.items.push(Item::User { text, pics, steer: false, queued: false });
                             self.note(ic::UNDO, told_rejected(&files), theme::FAINT);
                         }
-                        None => self.items.push(Item::User { text: content.to_string(), steer: false, queued: false }),
+                        None => {
+                            let text = typed_with_pics(content, pics.len()).to_string();
+                            self.items.push(Item::User { text, pics, steer: false, queued: false });
+                        }
                     }
                 }
                 "assistant" if !m.content.trim().is_empty() => self.items.push(Item::Text { text: m.content, id: None }),
@@ -2496,8 +2808,13 @@ impl CodeScreen {
             self.out.push(Out::Toast("Nothing to rewind".into()));
             return;
         };
+        let m = &messages[last_user];
         if self.input.trim().is_empty() {
-            self.input = messages[last_user].content.clone();
+            self.input = typed_with_pics(typed_part(&m.content), m.images.len()).to_string();
+        }
+        // and the pictures sent with it
+        if self.pics.is_empty() {
+            self.pics = m.images.iter().map(|(mime, data)| Pic::new(mime.clone(), data.clone())).collect();
         }
         // jcode counts only user and assistant messages
         let keep = messages[..last_user].iter().filter(|m| m.role == "user" || m.role == "assistant").count();
@@ -2513,12 +2830,17 @@ impl CodeScreen {
         let (cmd, arg) = step.split_once(':').unwrap_or((step, ""));
         match cmd {
             "SEND" | "STEER" => {
-                if !self.can_send(env) {
+                if !self.can_send(env) || self.pics_on_way > 0 {
                     return false;
                 }
                 self.input = arg.to_string();
                 self.send(env);
             }
+            // pictures for the composer, as the paperclip's dialog gives them (or dropped on the window)
+            "ATTACH" => self.add_files(arg.split(',').map(PathBuf::from).collect()),
+            "DROP" => self.dropped(arg.split(',').map(PathBuf::from).collect()),
+            // this many pictures in the composer, none still on its way
+            "PICS" => return self.pics_on_way == 0 && self.pics.len() >= arg.parse().unwrap_or(1),
             "UNTIL" => {
                 return match arg {
                     "approval" => self.waiting().is_some(),
@@ -4147,6 +4469,7 @@ impl CodeScreen {
         let card = PlanCard { build: self.build_mode(), snapshot: self.pending_build.as_ref().map(|b| b.call_id.clone()) };
         let items = &self.items;
         let acts = &mut self.acts;
+        let thumbs = &mut self.thumbs;
         egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).id_salt(("code-transcript", mock_name)).show(ui, |ui| {
             let (w, pad) = column(ui);
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -4166,7 +4489,7 @@ impl CodeScreen {
                         ui.set_width(w);
                         ui.spacing_mut().item_spacing.y = 8.0;
                         match it {
-                            Item::User { text, steer, queued } => user_bubble(ui, text, *steer, *queued, w, sizes),
+                            Item::User { text, pics, steer, queued } => user_bubble(ui, i, text, pics, *steer, *queued, w, sizes, thumbs, acts),
                             Item::Thinking { text, secs, live, t0, open } => thinking(ui, i, text, *secs, *live, *t0, *open, sizes, acts),
                             Item::Text { text, .. } => md.show(ui, text, theme::TEXT),
                             Item::Step(s) => match panel_kind(s) {
@@ -4232,7 +4555,7 @@ impl CodeScreen {
                     self.mcp_card(ui, env);
                     ui.add_space(8.0);
                 }
-                let id = Id::unique("code-composer");
+                let id = composer_id();
                 let has_focus = ui.ctx().memory(|m| m.has_focus(id));
                 Frame::new()
                     .fill(theme::SURFACE)
@@ -4245,6 +4568,25 @@ impl CodeScreen {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 8.0;
+                        let on_way = self.pics_on_way;
+                        if !self.pics.is_empty() || on_way > 0 {
+                            let (pics, thumbs, acts) = (&self.pics, &mut self.thumbs, &mut self.acts);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                                for (j, p) in pics.iter().enumerate() {
+                                    pic_chip(ui, j, p, thumbs, acts);
+                                }
+                                if on_way > 0 {
+                                    pic_chip_coming(ui);
+                                }
+                            });
+                            // (an answer is text)
+                            if question.is_some() && !pics.is_empty() {
+                                let what = if pics.len() == 1 { "This picture goes" } else { "These pictures go" };
+                                ui.add(Label::new(RichText::new(format!("{what} with your next message, not with the answer.")).size(small).color(theme::FAINT)).selectable(false));
+                            }
+                        }
+                        let n_pics = self.pics.len();
                         let hint = if self.down.is_some() {
                             if matches!(self.down, Some((DownReason::NotInstalled, _))) { "Install the coding agent to give it tasks" } else { "The coding agent isn't available" }
                         } else if !ready {
@@ -4263,6 +4605,10 @@ impl CodeScreen {
                             "Steer the agent: it reads this at its next step"
                         } else if self.mcp_ask.is_some() {
                             "Answer about this project's MCP servers first"
+                        } else if n_pics == 1 {
+                            "Say what to do with the picture, or send it as it is"
+                        } else if n_pics > 1 {
+                            "Say what to do with the pictures, or send them as they are"
                         } else {
                             "Describe a task for the agent"
                         };
@@ -4295,6 +4641,11 @@ impl CodeScreen {
                         });
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.add_space(-4.0);
+                            let clip = ui.add_enabled_ui(ready, |ui| theme::icon_btn(ui, icon::CLIP, 32.0)).inner;
+                            if clip.on_hover_text("Attach pictures (or paste or drop them)").clicked() {
+                                self.acts.push(A::Attach);
+                            }
                             let tip = "Thinking effort: higher is slower, but more reliable on harder tasks.\n\
                                        Changing it during a session makes the next reply slower, because the model rereads the session.";
                             let about = "How long the agent thinks before it acts.";
@@ -4313,7 +4664,8 @@ impl CodeScreen {
                             };
                             ui.add(Label::new(RichText::new(note).size(small).color(theme::FAINT)).selectable(false));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let has_text = !self.input.trim().is_empty();
+                                // (pictures can't answer a question: they wait for the next message)
+                                let has_text = !self.input.trim().is_empty() || (n_pics > 0 && question.is_none());
                                 if running {
                                     if send_btn(ui, true, true).on_hover_text("Stop (Esc)").clicked() {
                                         self.acts.push(A::Stop);
@@ -4336,6 +4688,11 @@ impl CodeScreen {
         });
         self.apply(env);
     }
+}
+
+/// The Code screen's composer (the app asks whether it has the keyboard, for pastes).
+pub fn composer_id() -> Id {
+    Id::unique("code-composer")
 }
 
 impl CodeScreen {
@@ -4761,13 +5118,147 @@ fn send_btn(ui: &mut Ui, stop: bool, enabled: bool) -> egui::Response {
     resp
 }
 
-fn user_bubble(ui: &mut Ui, text: &str, steer: bool, queued: bool, w: f32, sizes: (f32, f32, f32)) {
+/// Small copies of pictures: at most this many pixels a side.
+const THUMB_SIDE: u32 = 640;
+/// How high the transcript shows the pictures a message carried (as Chat's).
+const PIC_H: f32 = 160.0;
+/// How high the composer shows its pictures (as Chat's).
+const CHIP_H: f32 = 48.0;
+
+/// A picture's small copy on screen, made the first time it's shown.
+fn thumb(thumbs: &mut HashMap<u64, Option<egui::TextureHandle>>, ctx: &egui::Context, p: &Pic) -> Option<egui::TextureHandle> {
+    thumbs
+        .entry(p.key)
+        .or_insert_with(|| {
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(&p.data).ok()?;
+            let img = image::load_from_memory(&bytes).ok()?.thumbnail(THUMB_SIDE, THUMB_SIDE).to_rgba8();
+            let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+            Some(ctx.load_texture(format!("code-pic-{}", p.key), ci, egui::TextureOptions::LINEAR))
+        })
+        .clone()
+}
+
+/// A picture's size on screen: `h` high, unless that's wider than `max_w`.
+fn pic_size(p: &Pic, h: f32, max_w: f32) -> egui::Vec2 {
+    let [w0, h0] = p.size.map(|v| v as f32);
+    if w0 < 1.0 || h0 < 1.0 {
+        return vec2(h, h);
+    }
+    if w0 * h / h0 > max_w { vec2(max_w, (max_w * h0 / w0).max(8.0)) } else { vec2(w0 * h / h0, h) }
+}
+
+/// Draws a picture in `rect` (its small copy is made only once it's on screen), or a camera when it
+/// can't be read.
+fn paint_pic(ui: &mut Ui, rect: egui::Rect, p: &Pic, thumbs: &mut HashMap<u64, Option<egui::TextureHandle>>) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let r = CornerRadius::same(theme::R);
+    match thumb(thumbs, ui.ctx(), p) {
+        Some(t) => egui::Image::new(&t).uv(cover_uv(p, rect.size())).corner_radius(r).paint_at(ui, rect),
+        None => {
+            ui.painter().rect_filled(rect, r, theme::RAISED);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, ic::CAMERA, FontId::proportional(18.0), theme::FAINT);
+        }
+    }
+    ui.painter().rect_stroke(rect, r, Stroke::new(1.0, theme::BORDER_STRONG), StrokeKind::Inside);
+}
+
+/// The part of a picture that fills a box of `size` without squashing it: its middle.
+fn cover_uv(p: &Pic, size: egui::Vec2) -> egui::Rect {
+    let full = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    let [w0, h0] = p.size.map(|v| v as f32);
+    if w0 < 1.0 || h0 < 1.0 || size.x < 1.0 || size.y < 1.0 {
+        return full;
+    }
+    let (pic, rect) = (w0 / h0, size.x / size.y);
+    if pic > rect {
+        let f = rect / pic;
+        egui::Rect::from_min_max(egui::pos2((1.0 - f) / 2.0, 0.0), egui::pos2((1.0 + f) / 2.0, 1.0))
+    } else {
+        let f = pic / rect;
+        egui::Rect::from_min_max(egui::pos2(0.0, (1.0 - f) / 2.0), egui::pos2(1.0, (1.0 + f) / 2.0))
+    }
+}
+
+/// A chip's size: always as high as Chat's, as wide as the picture within limits (a very wide or
+/// tall picture shows its middle).
+fn chip_size(p: &Pic) -> egui::Vec2 {
+    let [w0, h0] = p.size.map(|v| v as f32);
+    let w = if w0 < 1.0 || h0 < 1.0 { CHIP_H } else { (w0 * CHIP_H / h0).clamp(CHIP_H * 0.75, CHIP_H * 2.2) };
+    vec2(w, CHIP_H)
+}
+
+/// A picture waiting in the composer, with a cross that takes it out (Chat's look).
+fn pic_chip(ui: &mut Ui, j: usize, p: &Pic, thumbs: &mut HashMap<u64, Option<egui::TextureHandle>>, acts: &mut Vec<A>) {
+    let (rect, _) = ui.allocate_exact_size(chip_size(p), Sense::hover());
+    paint_pic(ui, rect, p, thumbs);
+    let x = egui::Rect::from_center_size(rect.right_top() + vec2(-10.0, 10.0), vec2(16.0, 16.0));
+    let b = ui.interact(x, Id::unique(("code-unpic", j)), Sense::click()).on_hover_text("Remove");
+    ui.painter().rect_filled(x, CornerRadius::same(4), Color32::from_black_alpha(if b.hovered() { 235 } else { 190 }));
+    ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, FontId::proportional(10.0), Color32::WHITE);
+    if b.clicked() {
+        acts.push(A::Unpic(j));
+    }
+}
+
+/// A picture still being made (a big screenshot takes a moment), where its chip will be.
+fn pic_chip_coming(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(CHIP_H, CHIP_H), Sense::hover());
+    let r = CornerRadius::same(theme::R);
+    ui.painter().rect_filled(rect, r, theme::RAISED);
+    ui.painter().rect_stroke(rect, r, Stroke::new(1.0, theme::BORDER_STRONG), StrokeKind::Inside);
+    ui.put(egui::Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), egui::Spinner::new().size(16.0).color(theme::MUTED));
+}
+
+/// The pictures a message carried, right-aligned above its text, in rows as wide as a bubble. A
+/// click shows one big.
+fn bubble_pics(ui: &mut Ui, i: usize, pics: &[Pic], max_w: f32, thumbs: &mut HashMap<u64, Option<egui::TextureHandle>>, acts: &mut Vec<A>) {
+    const GAP: f32 = 6.0;
+    let sizes: Vec<egui::Vec2> = pics.iter().map(|p| pic_size(p, PIC_H, max_w)).collect();
+    let mut rows: Vec<Vec<usize>> = vec![];
+    let mut width = 0.0;
+    for (j, sz) in sizes.iter().enumerate() {
+        match rows.last_mut() {
+            Some(row) if width + GAP + sz.x <= max_w => {
+                row.push(j);
+                width += GAP + sz.x;
+            }
+            _ => {
+                rows.push(vec![j]);
+                width = sz.x;
+            }
+        }
+    }
+    for row in rows {
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            for &j in row.iter().rev() {
+                let (rect, resp) = ui.allocate_exact_size(sizes[j], Sense::click());
+                paint_pic(ui, rect, &pics[j], thumbs);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    acts.push(A::OpenPic(i, j));
+                }
+            }
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn user_bubble(ui: &mut Ui, i: usize, text: &str, pics: &[Pic], steer: bool, queued: bool, w: f32, sizes: (f32, f32, f32), thumbs: &mut HashMap<u64, Option<egui::TextureHandle>>, acts: &mut Vec<A>) {
     let (body, _, small) = sizes;
     if steer {
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             let (t, c) = if queued { ("Queued: the agent reads this at its next step", theme::WARN) } else { ("Sent while the agent was working", theme::FAINT) };
             ui.add(Label::new(RichText::new(format!("{}  {t}", ic::STEER)).size(small).color(c)).selectable(false));
         });
+    }
+    if !pics.is_empty() {
+        bubble_pics(ui, i, pics, w * 0.8, thumbs, acts);
+    }
+    if text.is_empty() {
+        return;
     }
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         let max = w * 0.8 - 28.0;
@@ -5706,7 +6197,7 @@ mod tests {
     }
 
     fn msg(role: &str, content: &str) -> HistoryMessage {
-        HistoryMessage { role: role.into(), content: content.into(), tool: None }
+        HistoryMessage::new(role, content, None)
     }
 
     #[test]
@@ -5812,7 +6303,7 @@ mod tests {
         // the gate's approval mode comes first
         assert_eq!(got[1], Cmd::SetApprovalMode { session_id: "s".into(), mode: ApprovalMode::Ask });
         assert_eq!(got[2], Cmd::SetReasoningEffort { session_id: "s".into(), effort: "none".into() });
-        assert_eq!(got[3], Cmd::SendMessage { session_id: "s".into(), content: "go".into() });
+        assert_eq!(got[3], Cmd::SendMessage { session_id: "s".into(), content: "go".into(), images: vec![] });
         assert_eq!(c.title.as_deref(), Some("go"));
         // unchanged: nothing more to say; the server's context reaches the engine
         c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
@@ -5820,7 +6311,7 @@ mod tests {
         c.send(&env);
         let got = sent(&log, 6);
         assert_eq!(got[4], Cmd::GetHistory { session_id: "s".into() });
-        assert_eq!(got[5], Cmd::SendMessage { session_id: "s".into(), content: "again".into() });
+        assert_eq!(got[5], Cmd::SendMessage { session_id: "s".into(), content: "again".into(), images: vec![] });
         assert_eq!(c.n_ctx.load(Ordering::Relaxed), 262_144);
         // a remote profile can't run the agent
         assert!(!c.model_ok(&Env { remote: true, ..env }));
@@ -5933,7 +6424,7 @@ mod tests {
     }
 
     fn tool_msg(id: &str, name: &str, input: Value, content: &str) -> HistoryMessage {
-        HistoryMessage { role: "tool".into(), content: content.into(), tool: Some(agent::HistoryTool { id: id.into(), name: name.into(), input }) }
+        HistoryMessage::new("tool", content, Some(agent::HistoryTool { id: id.into(), name: name.into(), input }))
     }
 
     fn steps(c: &CodeScreen) -> Vec<&Step> {
@@ -6001,7 +6492,7 @@ mod tests {
         let mut c = screen();
         c.session = Some("s".into());
         c.running = true;
-        c.items.push(Item::User { text: "go".into(), steer: false, queued: false });
+        c.items.push(Item::User { text: "go".into(), pics: vec![], steer: false, queued: false });
         let done = |c: &mut CodeScreen, id: &str, error: Option<&str>| {
             c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: "todo".into() });
             c.on_event(Ev::ToolDone { session_id: "s".into(), call_id: id.into(), name: "todo".into(), output: String::new(), error: error.map(String::from) });
@@ -6074,7 +6565,7 @@ mod tests {
         let notes = c.items.iter().filter(|it| matches!(it, Item::Note { text, .. } if text.contains("compacted"))).count();
         assert_eq!(notes, 1);
         // after a turn: above its footer
-        c.items = vec![Item::User { text: "go".into(), steer: false, queued: false }, Item::End { secs: 1.0, ok: true, steps: 1 }];
+        c.items = vec![Item::User { text: "go".into(), pics: vec![], steer: false, queued: false }, Item::End { secs: 1.0, ok: true, steps: 1 }];
         c.hist.push_back(Hist::Count);
         c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("system", &note.replace('4', "9")), msg("user", "a")] });
         assert!(matches!(&c.items[1], Item::Note { .. }) && matches!(&c.items[2], Item::End { .. }));
@@ -6318,12 +6809,12 @@ mod tests {
         c.input = "Add a flag".into();
         c.send(&env);
         let cmds = sent(&log, 3);
-        assert_eq!(cmds.last(), Some(&Cmd::SendMessage { session_id: "s".into(), content: plan::with_note("Add a flag") }));
+        assert_eq!(cmds.last(), Some(&Cmd::SendMessage { session_id: "s".into(), content: plan::with_note("Add a flag"), images: vec![] }));
         assert!(matches!(c.items.last(), Some(Item::User { text, .. }) if text == "Add a flag"));
         // steering adds nothing
         c.input = "only src/".into();
         c.send(&env);
-        assert_eq!(sent(&log, 4).last(), Some(&Cmd::SoftInterrupt { session_id: "s".into(), content: "only src/".into(), urgent: false }));
+        assert_eq!(sent(&log, 4).last(), Some(&Cmd::SoftInterrupt { session_id: "s".into(), content: "only src/".into(), images: vec![], urgent: false }));
         // resumed, the user's words are shown alone
         c.rebuild(vec![msg("user", &plan::with_note(&format!("fix it{}", rejected_note(&["a.py".into()])))), msg("assistant", "ok")]);
         assert!(matches!(&c.items[0], Item::User { text, .. } if text == "fix it"));
@@ -6459,7 +6950,7 @@ mod tests {
         let (mut c, log) = recorded();
         c.session = Some("s".into());
         c.running = true;
-        c.items.push(Item::User { text: "go".into(), steer: false, queued: false });
+        c.items.push(Item::User { text: "go".into(), pics: vec![], steer: false, queued: false });
         let call = |c: &mut CodeScreen, id: &str, name: &str, input: Value, error: Option<&str>| {
             c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: name.into() });
             c.on_event(Ev::ToolCall { session_id: "s".into(), call_id: id.into(), name: name.into(), input });
@@ -6524,12 +7015,187 @@ mod tests {
         assert!(c.input.is_empty() && c.running);
         assert!(matches!(c.items.last(), Some(Item::User { text, .. }) if text == "go"));
         // (after the Think setting)
-        assert_eq!(sent(&log, 3).last(), Some(&Cmd::SendMessage { session_id: "s".into(), content: "go".into() }));
+        assert_eq!(sent(&log, 3).last(), Some(&Cmd::SendMessage { session_id: "s".into(), content: "go".into(), images: vec![] }));
         // a transcript that never comes holds nothing for good
         c.running = false;
         c.get_history("s", Hist::Rebuild);
         c.loading = Some(Instant::now() - LOAD_WAIT);
         assert!(c.can_send(&env));
+    }
+
+    /// A small PNG, as base64.
+    fn png_b64(w: u32, h: u32) -> String {
+        use base64::Engine as _;
+        let mut bytes = std::io::Cursor::new(vec![]);
+        image::RgbaImage::from_pixel(w, h, image::Rgba([40, 90, 200, 255])).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+    }
+
+    fn with_images(content: &str, images: Vec<agent::Image>) -> HistoryMessage {
+        HistoryMessage { images, ..msg("user", content) }
+    }
+
+    /// Pictures go with the message as jcode takes them (MIME type and base64), show above it, and
+    /// steer too. A message of pictures alone gets a line of text, which the transcript leaves out.
+    #[test]
+    fn pictures_go_with_the_message() {
+        let (mut c, log) = recorded();
+        let env = test_env();
+        c.sync_env(&env);
+        c.project = Some("/tmp".into());
+        c.session = Some("s".into());
+        let png = png_b64(3, 2);
+        let one = vec![("image/png".to_string(), png.clone())];
+        c.pics.push(Pic::new("image/png", png.clone()));
+        assert_eq!(c.pics[0].size, [3, 2]);
+        c.input = "What is this?".into();
+        c.send(&env);
+        // (after the Think setting)
+        assert_eq!(sent(&log, 2).last(), Some(&Cmd::SendMessage { session_id: "s".into(), content: "What is this?".into(), images: one.clone() }));
+        assert!(c.pics.is_empty() && c.input.is_empty());
+        assert!(matches!(c.items.last(), Some(Item::User { text, pics, steer: false, .. }) if text == "What is this?" && pics.len() == 1));
+        // steering, with a picture and no words
+        c.pics.push(Pic::new("image/png", png.clone()));
+        c.send(&env);
+        assert_eq!(sent(&log, 3).last(), Some(&Cmd::SoftInterrupt { session_id: "s".into(), content: "See the attached picture.".into(), images: one.clone(), urgent: false }));
+        assert!(matches!(c.items.last(), Some(Item::User { text, pics, steer: true, .. }) if text.is_empty() && pics.len() == 1));
+        // a new message of pictures alone
+        c.running = false;
+        c.pics = vec![Pic::new("image/png", png.clone()), Pic::new("image/png", png_b64(1, 1))];
+        c.send(&env);
+        let Some(Cmd::SendMessage { content, images, .. }) = sent(&log, 4).last().cloned() else { panic!() };
+        assert_eq!((content.as_str(), images.len()), ("See the attached pictures.", 2));
+        assert!(matches!(c.items.last(), Some(Item::User { text, pics, .. }) if text.is_empty() && pics.len() == 2));
+        // nothing to send: no words and no pictures
+        c.running = false;
+        c.send(&env);
+        assert_eq!(sent(&log, 4).len(), 4);
+    }
+
+    /// A resumed session shows the pictures each message carried; rewinding puts the message's words
+    /// and pictures back in the composer, without LLM Panel's own notes.
+    #[test]
+    fn pictures_come_back_on_resume_and_rewind() {
+        let (mut c, log) = recorded();
+        c.project = Some("/tmp".into());
+        c.session = Some("s".into());
+        let png = png_b64(4, 4);
+        let history = vec![
+            with_images("See the attached picture.", vec![("image/png".into(), png.clone())]),
+            msg("assistant", "A blue square."),
+            with_images(&plan::with_note(&format!("Make it red{}", rejected_note(&["a.py".into()]))), vec![("image/png".into(), png.clone()), ("image/png".into(), png.clone())]),
+            msg("assistant", "Planned."),
+        ];
+        c.rebuild(history.clone());
+        assert!(matches!(&c.items[0], Item::User { text, pics, .. } if text.is_empty() && pics.len() == 1 && pics[0].size == [4, 4]));
+        assert!(matches!(&c.items[2], Item::User { text, pics, .. } if text == "Make it red" && pics.len() == 2));
+        c.rewind_with(history);
+        assert_eq!(c.input, "Make it red");
+        assert_eq!(c.pics.len(), 2);
+        assert_eq!(sent(&log, 1)[0], Cmd::Rewind { session_id: "s".into(), message_index: 2 });
+        // what's in the composer already stays
+        c.input = "mine".into();
+        c.pics.truncate(1);
+        c.rewind_with(vec![with_images("See the attached picture.", vec![("image/png".into(), png)])]);
+        assert_eq!((c.input.as_str(), c.pics.len()), ("mine", 1));
+        // a message that was only pictures leaves the words empty
+        c.input.clear();
+        c.pics.clear();
+        c.rewind_with(vec![with_images("See the attached picture.", vec![("image/png".into(), png_b64(1, 1))])]);
+        assert_eq!((c.input.as_str(), c.pics.len()), ("", 1));
+    }
+
+    /// An answer to the agent's question is text: pictures stay in the composer for the next message.
+    #[test]
+    fn pictures_wait_while_a_question_is_open() {
+        let (mut c, log) = recorded();
+        let env = test_env();
+        c.projects = vec!["/p".into()];
+        c.project = Some("/p".into());
+        c.session = Some("s".into());
+        c.running = true;
+        panel_call(&mut c, "c1", QuestionKind::Ask, json!({"question": "Which store?"}));
+        c.pics.push(Pic::new("image/png", png_b64(2, 2)));
+        c.send(&env);
+        assert_eq!((c.open_question().is_some(), c.pics.len()), (true, 1), "pictures alone don't answer");
+        c.input = "SQLite".into();
+        c.send(&env);
+        assert_eq!(sent(&log, 1).last(), Some(&answer_cmd("c1", plan::answered("SQLite"))));
+        assert_eq!(c.pics.len(), 1);
+    }
+
+    /// Pictures still being made when Enter is pressed go with the message once they're in; a
+    /// message sent before its session exists takes its pictures along.
+    #[test]
+    fn a_message_waits_for_its_pictures() {
+        let (mut c, log) = recorded();
+        let env = test_env();
+        c.sync_env(&env);
+        c.project = Some("/tmp".into());
+        let png = png_b64(2, 3);
+        let tx = c.pic_tx();
+        c.input = "look".into();
+        c.send(&env);
+        assert_eq!((c.input.as_str(), c.running, c.send_after_pics), ("look", false, true));
+        tx.send(PicIn::Pic(Pic::new("image/png", png.clone())));
+        c.pump_pics(&env);
+        assert!(!c.running, "not before the worker is done");
+        drop(tx);
+        c.pump_pics(&env);
+        assert!(c.running && c.pics.is_empty());
+        assert_eq!(sent(&log, 1)[0], Cmd::CreateSession { working_dir: Some("/tmp".into()) });
+        let info = SessionInfo { session_id: "s".into(), title: None, working_dir: Some("/tmp".into()), status: "idle".into(), updated_at_ms: None };
+        c.on_event(Ev::Attached { session: info });
+        assert_eq!(sent(&log, 4).last(), Some(&Cmd::SendMessage { session_id: "s".into(), content: "look".into(), images: vec![("image/png".into(), png)] }));
+    }
+
+    /// Dropped files: pictures attach, other files go in as their paths, broken pictures say why.
+    /// Without a project there's nowhere to send them.
+    #[test]
+    fn dropped_files_go_into_the_composer() {
+        let dir = std::env::temp_dir().join(format!("lp-code-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot = dir.join("shot.PNG");
+        image::RgbaImage::from_pixel(5, 4, image::Rgba([0, 0, 0, 0])).save_with_format(&shot, image::ImageFormat::Png).unwrap();
+        let notes = dir.join("notes.txt");
+        std::fs::write(&notes, "x").unwrap();
+        let broken = dir.join("broken.jpg");
+        std::fs::write(&broken, "not a picture").unwrap();
+        let env = test_env();
+        let mut c = screen();
+        c.dropped(vec![shot.clone()]);
+        assert!(matches!(c.out.last(), Some(Out::ToastErr(e)) if e.contains("folder")));
+        assert_eq!(c.pics_on_way, 0);
+        c.server = Some("s".into());
+        c.project = Some(dir.to_string_lossy().into_owned());
+        c.input = "compare".into();
+        c.dropped(vec![shot, notes.clone(), broken]);
+        let t0 = Instant::now();
+        while c.making_pictures() && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+            c.pump_pics(&env);
+        }
+        assert_eq!(c.pics.len(), 1);
+        assert_eq!((c.pics[0].mime.as_str(), c.pics[0].size), ("image/jpeg", [5, 4]));
+        assert_eq!(c.input, format!("compare\n{}\n", notes.display()));
+        assert!(matches!(c.out.last(), Some(Out::ToastErr(e)) if e.starts_with("broken.jpg: ")), "the broken picture says why");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A chip is always 48 px high; a very wide or tall picture shows its middle rather than a
+    /// sliver or a squashed copy.
+    #[test]
+    fn chips_keep_their_height_and_crop_odd_shapes() {
+        let pic = |w: u32, h: u32| Pic::new("image/png", png_b64(w, h));
+        assert_eq!(chip_size(&pic(1280, 720)), vec2(CHIP_H * 1280.0 / 720.0, CHIP_H));
+        assert_eq!(chip_size(&pic(1280, 240)), vec2(CHIP_H * 2.2, CHIP_H));
+        assert_eq!(chip_size(&pic(100, 400)), vec2(CHIP_H * 0.75, CHIP_H));
+        assert_eq!(chip_size(&Pic::new("image/png", "not base64".into())), vec2(CHIP_H, CHIP_H));
+        let wide = cover_uv(&pic(1280, 240), chip_size(&pic(1280, 240)));
+        assert!((wide.width() - 2.2 * 240.0 / 1280.0).abs() < 1e-4 && wide.height() == 1.0 && (wide.center().x - 0.5).abs() < 1e-4);
+        let tall = cover_uv(&pic(100, 400), vec2(36.0, 48.0));
+        assert!(tall.width() == 1.0 && (tall.height() - 100.0 / 400.0 * 48.0 / 36.0).abs() < 1e-4);
+        assert_eq!(cover_uv(&pic(160, 90), vec2(160.0, 90.0)), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)));
     }
 
     fn test_env() -> Env {

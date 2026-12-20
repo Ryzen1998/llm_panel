@@ -590,6 +590,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 // ---------------------------------------------------------------- attachments
 const TEXT_LIMIT: u64 = 2_000_000;
 const IMAGE_MAX_SIDE: u32 = 1280;
+/// The picture files LLM Panel attaches as pictures, by extension.
+pub const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "bmp", "gif"];
+
+/// Whether this file is attached as a picture (by its extension).
+pub fn is_image_path(p: &Path) -> bool {
+    p.extension().is_some_and(|e| IMAGE_EXTS.contains(&e.to_string_lossy().to_lowercase().as_str()))
+}
 
 pub fn attachment_from_path(p: &Path) -> Result<Attachment, String> {
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -598,7 +605,7 @@ pub fn attachment_from_path(p: &Path) -> Result<Attachment, String> {
     }
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" => {
+        e if IMAGE_EXTS.contains(&e) => {
             let img = image::open(p).map_err(|e| format!("{name}: {e}"))?;
             image_attachment(img, name)
         }
