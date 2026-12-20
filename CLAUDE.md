@@ -361,7 +361,7 @@ project; ignore it here.
   WebKitGTK 4.1's development files). Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (201 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 31 in `tests/jcode_gate.rs`, 23 in
+  (210 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 31 in `tests/jcode_gate.rs`, 23 in
   `tests/plan_mcp.rs`, 29 in `tests/platform.rs` (one ignored: a real screenshot, below) and 2 in
   `tests/platform_boundary.rs`; the viewer's 13 with `-p llm-panel-viewer` or `--workspace`). The platform layer's own
   tests run in each test program that includes it.
@@ -377,7 +377,7 @@ project; ignore it here.
   (and `cargo xwin check --all-targets`; add `--workspace` for the viewer). Expect 0 warnings.
 - Windows tests under Wine: `cargo xwin test --no-run …`, then each test program in a Wine prefix of its own (never
   `~/.wine`) as `wine cmd /c "set HOME=<scratch folder>&& <program>.exe"`: Wine doesn't pass the Unix `HOME` on, and
-  without it the tests use `\tmp\local-llm`. Last run on `claude/screenshot-tool` (2026-12-20): 175 unit tests, 10 gate,
+  without it the tests use `\tmp\local-llm`. Last run on `claude/screenshot-tool` (2026-12-20, not yet on main since the merges up to `0fc8923`): 175 unit tests, 10 gate,
   5 plan_mcp, 12 platform (plus the GDI screenshot by hand, `DISPLAY` on a private Xwayland), 2 boundary.
   `platform::sys::under_wine()` leaves out what Wine does differently (paths keep the case they were typed in; a
   socket's shutdown doesn't wake a blocked read; ACLs a Unix mode can't hold). The window opens under Wine on the private
