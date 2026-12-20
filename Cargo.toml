@@ -3,6 +3,11 @@ name = "llm-panel"
 version = "0.2.0"
 edition = "2024"
 
+# llm-panel-viewer (viewer/) is a separate program, so LLM Panel starts without a web engine.
+# `cargo build` here builds LLM Panel only; add `-p llm-panel-viewer` (or `--workspace`) for it.
+[workspace]
+members = ["viewer"]
+
 [dependencies]
 alacritty_terminal = { version = "0.26", default-features = false }
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "wayland", "x11"] }
@@ -28,10 +33,17 @@ similar = { version = "2", default-features = false, features = ["text"] }
 sha2 = "0.10"
 # Codex's MCP settings, for the MCP page's "On this machine"
 toml = "0.9"
+# the window's Wayland display and surface, for platform::desktop::Activator
+raw-window-handle = "0.6"
 
 # the platform layer's Linux body (src/platform/linux)
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# activation tokens with the click's serial (platform::desktop::Activator), on the window's own
+# Wayland connection: the versions winit already uses
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 # the platform layer's Windows body (src/platform/windows)
 [target.'cfg(windows)'.dependencies]

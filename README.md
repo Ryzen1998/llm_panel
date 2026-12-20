@@ -67,6 +67,7 @@ The built-in installer handles everything automatically with live progress bars 
   - **Plan** (`Shift+Tab`) — read-only: the agent looks around, asks you questions with one-click answers, and proposes a plan. **Build it** switches to Ask, Review or Turbo and the agent builds it; **Keep planning** sends your changes back.
 - **MCP Servers** — add, check and switch MCP servers for the coding agent on the MCP page. A project's own `.mcp.json` servers are asked about the first time you open it and stay off until you allow them.
 - **Memory** — a memory note the model reads in Chat and in the Code screen; save any message with **Remember this**, and edit the note anytime.
+- **Artifacts** — in Chat, the model can make pages, small apps and games, charts, diagrams and documents. Each shows as a card in the reply and opens in LLM Panel's own viewer window, never a browser; ask for a change and the new version replaces it in place, with earlier versions kept. Everything runs offline: React, Chart.js, D3, Three.js, Mermaid and Tailwind come built in, and an artifact can't reach the network or your files. Turn it off with the **Artifacts** switch under the message box.
 
 ---
 
@@ -79,6 +80,7 @@ The built-in installer handles everything automatically with live progress bars 
 | **OS** | Linux x86-64 with glibc 2.44+ for the release bundle (a current CachyOS or Arch; build from source on older distros) · Windows 10 (1903+) / 11 x64 in preview |
 | **RAM** | 32 GB recommended (16 GB works with automatic SSD n-gram streaming) |
 | **Storage** | ~40 GB free disk space |
+| **Artifacts** (optional) | WebKitGTK 4.1 on Linux (`webkit2gtk-4.1`) · the WebView2 runtime on Windows (built into Windows 10/11) |
 
 ---
 
@@ -95,9 +97,11 @@ LLM Panel also runs on **Windows 10 (1903+) and 11, x64**, with the same Chat, m
 ## Building From Source
 
 ```bash
-cargo build --release
-install -m 755 target/release/llm-panel ~/local-llm/bin/llm-panel
+cargo build --release --workspace
+install -m 755 target/release/llm-panel target/release/llm-panel-viewer ~/local-llm/bin/
 ```
+
+`--workspace` builds the artifact viewer (`llm-panel-viewer`, in `viewer/`) too, which needs WebKitGTK 4.1 (`webkit2gtk-4.1` on Arch and CachyOS, `libwebkit2gtk-4.1-dev` on Debian and Ubuntu). Without it, `cargo build --release` builds LLM Panel alone, and everything but artifacts works. The libraries the viewer carries, with their versions and licences, are listed in [`viewer/vendor/README.md`](viewer/vendor/README.md).
 
 The Code screen uses LLM Panel's own build of jcode, with two small patches: `packaging/jcode/build.sh` builds it, and [`packaging/jcode/README.md`](packaging/jcode/README.md) explains the patches. For the Windows zip, see **Windows (Preview)** above.
 

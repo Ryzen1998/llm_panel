@@ -155,3 +155,33 @@ pub fn allow_raise() {
     // SAFETY: no preconditions
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };
 }
+
+/// No activation tokens here: `allow_raise` lets the next window come to the front instead.
+pub const ACTIVATION_TOKENS: bool = false;
+
+/// Activation tokens are a Wayland thing (see the Linux body); never made here.
+pub struct Activator;
+
+impl Activator {
+    /// # Safety
+    /// None needed here: it makes nothing.
+    pub unsafe fn new(_display: *mut std::ffi::c_void, _surface: *mut std::ffi::c_void) -> Option<Self> {
+        None
+    }
+    pub fn pump(&mut self) {}
+    pub fn request(&mut self) -> bool {
+        false
+    }
+    pub fn take(&mut self) -> Option<String> {
+        None
+    }
+}
+
+/// What to tell the user when the artifact viewer can't start because the web engine it needs
+/// (Microsoft Edge WebView2) isn't installed.
+pub fn webview_missing() -> String {
+    "Artifacts open in LLM Panel's viewer, which needs the Microsoft Edge WebView2 Runtime, and it isn't installed. \
+     It comes with Windows 11 and current Windows 10. Install the \"Evergreen\" WebView2 Runtime from Microsoft's \
+     website, then click Open again."
+        .into()
+}

@@ -1,0 +1,767 @@
+//! Artifacts: pages, small apps, charts, diagrams and documents the model writes in a tagged block
+//! of its reply. Chat shows each block as a card, and Open shows it in LLM Panel's viewer (the
+//! `llm-panel-viewer` program, driven by `viewer.rs`).
+//!
+//! The block is plain text in the message, on its own lines:
+//!
+//! ```text
+//! <artifact id="pomodoro-timer" type="html" title="Pomodoro timer">
+//! <!DOCTYPE html>…
+//! </artifact>
+//! ```
+//!
+//! Nothing else is stored: the block stays in `Message::content`, so a chat keeps its JSON format,
+//! old chats load as they are, and artifacts survive restarts with the chat. The versions of an
+//! artifact are its blocks with the same id along the chat's messages, in order ([`index`]).
+//!
+//! Models don't always write the block the same way, so [`split`] takes the attributes in any order
+//! and quoting, `identifier` for `id`, Claude's MIME types for `type` (or none: the kind is then
+//! guessed from the source), and a code fence inside the block or around it. A block still being
+//! streamed parses too: while its opening tag is unfinished it is [`State::Opening`], and until its
+//! closing tag arrives it is [`State::Writing`].
+use std::collections::HashMap;
+
+/// What an artifact is, which decides how the viewer shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// A complete web page (CSS and JavaScript inline).
+    Html,
+    /// One React component (JSX) with a default export.
+    React,
+    /// An SVG image.
+    Svg,
+    /// A Mermaid diagram.
+    Mermaid,
+    /// A Markdown document.
+    Markdown,
+}
+
+impl Kind {
+    /// The name shown on the card and in the viewer.
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Html => "HTML",
+            Kind::React => "React",
+            Kind::Svg => "SVG",
+            Kind::Mermaid => "Diagram",
+            Kind::Markdown => "Document",
+        }
+    }
+
+    /// The name the viewer knows it by (and the one the system prompt teaches).
+    pub fn key(self) -> &'static str {
+        match self {
+            Kind::Html => "html",
+            Kind::React => "react",
+            Kind::Svg => "svg",
+            Kind::Mermaid => "mermaid",
+            Kind::Markdown => "markdown",
+        }
+    }
+
+    /// The language for highlighting the source in a code card, and for Markdown fences.
+    pub fn code_lang(self) -> &'static str {
+        match self {
+            Kind::Html => "html",
+            Kind::React => "jsx",
+            Kind::Svg => "xml",
+            Kind::Mermaid => "mermaid",
+            Kind::Markdown => "markdown",
+        }
+    }
+
+    /// The kind a `type` attribute names, if it names one.
+    pub fn parse(s: &str) -> Option<Kind> {
+        let t = s.trim().to_ascii_lowercase();
+        let t = t.strip_prefix("application/vnd.ant.").unwrap_or(&t);
+        Some(match t {
+            "html" | "htm" | "text/html" | "web" | "webpage" | "page" | "app" | "game" | "website" => Kind::Html,
+            "react" | "jsx" | "tsx" | "component" | "react-component" => Kind::React,
+            "svg" | "image/svg+xml" | "image" => Kind::Svg,
+            "mermaid" | "diagram" | "flowchart" => Kind::Mermaid,
+            "markdown" | "md" | "text/markdown" | "document" | "doc" | "text" | "text/plain" => Kind::Markdown,
+            _ => return None,
+        })
+    }
+
+    /// The kind of an artifact or code block from its fence language (for the Open button on code
+    /// cards); `None` for languages the viewer has nothing to show for.
+    pub fn of_code(lang: &str, code: &str) -> Option<Kind> {
+        match lang.trim().to_ascii_lowercase().as_str() {
+            "html" | "htm" | "xhtml" => Some(Kind::Html),
+            "svg" => Some(Kind::Svg),
+            "xml" if code.trim_start().to_ascii_lowercase().contains("<svg") => Some(Kind::Svg),
+            "mermaid" => Some(Kind::Mermaid),
+            "jsx" | "tsx" if code.contains("export default") => Some(Kind::React),
+            "" if Kind::sniff(code) == Kind::Svg && code.trim_end().ends_with("</svg>") => Some(Kind::Svg),
+            "" if starts_ci(code.trim_start(), "<!doctype html") => Some(Kind::Html),
+            _ => None,
+        }
+    }
+
+    /// A guess from the source, for a block without a usable `type`.
+    pub fn sniff(source: &str) -> Kind {
+        let t = source.trim_start();
+        let head: String = t.chars().take(400).collect::<String>().to_ascii_lowercase();
+        if head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg")) {
+            Kind::Svg
+        } else if head.starts_with("<!doctype") || head.starts_with("<html") || head.starts_with("<head") || head.starts_with("<body") {
+            Kind::Html
+        } else if is_mermaid(t) {
+            Kind::Mermaid
+        } else if t.contains("export default") || t.contains("import React") || t.contains("from 'react'") || t.contains("from \"react\"") {
+            Kind::React
+        } else if t.starts_with('<') {
+            Kind::Html
+        } else {
+            Kind::Markdown
+        }
+    }
+}
+
+/// How far a block has come in (only a reply still streaming has the first two for long).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// `<artifact …` without its `>` yet.
+    Opening,
+    /// The opening tag is complete, the closing tag hasn't come (yet: a stopped reply stays here).
+    Writing,
+    /// The whole block.
+    Done,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Artifact {
+    pub id: String,
+    pub kind: Kind,
+    pub title: String,
+    pub source: String,
+    pub state: State,
+}
+
+impl Artifact {
+    /// The source's line count, for the card while it streams.
+    pub fn lines(&self) -> usize {
+        self.source.lines().count()
+    }
+
+    /// A one-off artifact from a code block of an ordinary reply (the Open button on code cards).
+    pub fn from_code(kind: Kind, code: &str) -> Artifact {
+        let title = guess_title(kind, code).unwrap_or_else(|| match kind {
+            Kind::Html => "Web page".into(),
+            Kind::React => "React component".into(),
+            Kind::Svg => "SVG image".into(),
+            Kind::Mermaid => "Diagram".into(),
+            Kind::Markdown => "Document".into(),
+        });
+        Artifact {
+            id: format!("code-{:016x}", crate::store::hash_str(code)),
+            kind,
+            title,
+            source: code.to_string(),
+            state: State::Done,
+        }
+    }
+}
+
+/// A piece of a message: text to render as Markdown, or an artifact block.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Seg {
+    Text(String),
+    Art(Artifact),
+}
+
+/// A quick test before [`split`]: the text may hold an artifact block.
+pub fn may_have(content: &str) -> bool {
+    let b = content.as_bytes();
+    b.windows(9).any(|w| w.eq_ignore_ascii_case(b"<artifact")) || b.windows(12).any(|w| w.eq_ignore_ascii_case(b"<antartifact"))
+}
+
+/// Splits a message into text and artifact blocks. `streaming` hides a tail that may be the start
+/// of a block (`<arti…`), so it doesn't flash up as text before the card replaces it.
+pub fn split(content: &str, streaming: bool) -> Vec<Seg> {
+    let mut segs = Vec::new();
+    if !may_have(content) && !streaming {
+        if !content.trim().is_empty() {
+            segs.push(Seg::Text(content.to_string()));
+        }
+        return segs;
+    }
+    let mut text_start = 0;
+    let mut pos = 0;
+    let mut fence: Option<(u8, usize)> = None;
+    while pos < content.len() {
+        let line_end = content[pos..].find('\n').map_or(content.len(), |i| pos + i);
+        let next = (line_end + 1).min(content.len());
+        let line = &content[pos..line_end];
+        let lead = line.len() - line.trim_start().len();
+        if let Some((ch, len)) = fence {
+            if is_fence_close(line, ch, len) {
+                fence = None;
+            }
+            pos = next;
+            continue;
+        }
+        let mut wrapped = None;
+        if let Some((ch, len)) = fence_open(line) {
+            // a fence whose first line is the block: the model fenced the whole block
+            let after = &content[next..];
+            let (after_line, complete) = match after.find('\n') {
+                Some(i) => (&after[..i], true),
+                None => (after, false),
+            };
+            let t = after_line.trim_start();
+            if is_open_tag_start(t) || (streaming && !complete && !t.is_empty() && is_partial_open(t)) {
+                wrapped = Some((ch, len));
+            } else if streaming && after.trim().is_empty() {
+                // a fence just opened: its first line tells whether it holds a block
+                push_text(&mut segs, &content[text_start..pos]);
+                return segs;
+            } else {
+                fence = Some((ch, len));
+                pos = next;
+                continue;
+            }
+        }
+        let (tag_line, tag_pos) = match wrapped {
+            Some(_) => {
+                let l_end = content[next..].find('\n').map_or(content.len(), |i| next + i);
+                let l = &content[next..l_end];
+                (l, next + (l.len() - l.trim_start().len()))
+            }
+            None => (line, pos + lead),
+        };
+        if !is_open_tag_start(tag_line.trim_start()) {
+            if wrapped.is_some() {
+                // only a partial tag after the fence (streaming): hide both
+                push_text(&mut segs, &content[text_start..pos]);
+                return segs;
+            }
+            pos = next;
+            continue;
+        }
+        push_text(&mut segs, &content[text_start..pos]);
+        let (art, end) = parse_block(content, tag_pos, streaming);
+        segs.push(Seg::Art(art));
+        let mut resume = end;
+        if let Some((ch, len)) = wrapped {
+            // drop the fence's closing line after the block
+            let rest = &content[resume..];
+            let mut skip = 0;
+            for l in rest.split_inclusive('\n') {
+                if l.trim().is_empty() {
+                    skip += l.len();
+                    continue;
+                }
+                if is_fence_close(l.trim_end_matches('\n'), ch, len) {
+                    resume += skip + l.len();
+                }
+                break;
+            }
+        }
+        text_start = resume;
+        pos = resume;
+    }
+    let mut tail = &content[text_start.min(content.len())..];
+    if streaming {
+        // the last line may be the start of a block (or of a fence around one)
+        let last_start = tail.rfind('\n').map_or(0, |i| i + 1);
+        let last = tail[last_start..].trim_start();
+        if !last.is_empty() && (is_partial_open(last) || fence_open(last).is_some() || last.chars().all(|c| c == '`' || c == '~')) {
+            tail = &tail[..last_start];
+        }
+    }
+    push_text(&mut segs, tail);
+    segs
+}
+
+fn push_text(segs: &mut Vec<Seg>, text: &str) {
+    if !text.trim().is_empty() {
+        segs.push(Seg::Text(text.to_string()));
+    }
+}
+
+/// The ids of a chat's artifacts, each with the places of its versions (message, segment) in order.
+pub fn index<'a>(messages: impl IntoIterator<Item = (usize, &'a [Seg])>) -> HashMap<String, Vec<(usize, usize)>> {
+    let mut out: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+    for (mi, segs) in messages {
+        for (si, s) in segs.iter().enumerate() {
+            if let Seg::Art(a) = s {
+                out.entry(a.id.clone()).or_default().push((mi, si));
+            }
+        }
+    }
+    out
+}
+
+/// A message as Markdown for Copy and Export: each block becomes a bold title line and a fenced
+/// code block with the whole source. `version` gives a block's version number, when known.
+pub fn to_markdown(content: &str, mut version: impl FnMut(&Artifact) -> Option<usize>) -> String {
+    if !may_have(content) {
+        return content.to_string();
+    }
+    let mut out = String::new();
+    for s in split(content, false) {
+        match s {
+            Seg::Text(t) => out.push_str(&t),
+            Seg::Art(a) => {
+                if !out.is_empty() && !out.ends_with("\n\n") {
+                    out.push_str(if out.ends_with('\n') { "\n" } else { "\n\n" });
+                }
+                let v = version(&a).map(|v| format!(", version {v}")).unwrap_or_default();
+                let unfinished = if a.state == State::Done { "" } else { ", unfinished" };
+                out.push_str(&format!("**{}** ({} artifact `{}`{v}{unfinished})\n\n", a.title, a.kind.label(), a.id));
+                let longest = a.source.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+                let fence = "`".repeat((longest + 1).max(3));
+                out.push_str(&format!("{fence}{}\n{}\n{fence}\n\n", a.kind.code_lang(), a.source));
+            }
+        }
+    }
+    out.trim_end().to_string()
+}
+
+// ---------------------------------------------------------------- the tag
+
+const OPEN_TAGS: [&str; 2] = ["<artifact", "<antartifact"];
+const CLOSE_TAGS: [&str; 2] = ["</artifact", "</antartifact"];
+
+fn starts_ci(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+/// The line starts an opening tag: `<artifact` then a space, `>` or `/`, or the end of the text.
+fn is_open_tag_start(line: &str) -> bool {
+    OPEN_TAGS.iter().any(|t| {
+        starts_ci(line, t) && line[t.len()..].chars().next().is_none_or(|c| c.is_whitespace() || c == '>' || c == '/')
+    })
+}
+
+/// The text is the start of an opening tag, cut off (`<`, `<art`, `<artifact`).
+fn is_partial_open(s: &str) -> bool {
+    OPEN_TAGS.iter().any(|t| s.len() <= t.len() && starts_ci(t, s)) || is_open_tag_start(s)
+}
+
+fn fence_open(line: &str) -> Option<(u8, usize)> {
+    let t = line.trim_start();
+    if line.len() - t.len() > 3 {
+        return None;
+    }
+    let ch = *t.as_bytes().first()?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let len = t.bytes().take_while(|&b| b == ch).count();
+    // a backtick fence's info string can't hold a backtick
+    (len >= 3 && !(ch == b'`' && t[len..].contains('`'))).then_some((ch, len))
+}
+
+fn is_fence_close(line: &str, ch: u8, len: usize) -> bool {
+    let t = line.trim();
+    t.len() >= len && t.bytes().all(|b| b == ch) && line.len() - line.trim_start().len() <= 3
+}
+
+/// Parses the block whose opening tag starts at `at`; returns it and where the text after it starts.
+fn parse_block(content: &str, at: usize, streaming: bool) -> (Artifact, usize) {
+    let (attrs, tag_end) = parse_open_tag(&content[at..]);
+    let attr = |names: &[&str]| attrs.iter().find(|(k, _)| names.contains(&k.as_str())).map(|(_, v)| v.trim().to_string());
+    let Some(tag_end) = tag_end else {
+        // the opening tag isn't finished: what it has so far, for the card
+        let kind = attr(&["type"]).and_then(|t| Kind::parse(&t)).unwrap_or(Kind::Html);
+        let title = attr(&["title"]).filter(|t| !t.is_empty()).unwrap_or_default();
+        let id = attr(&["id", "identifier"]).unwrap_or_default();
+        let art = Artifact { id, kind, title, source: String::new(), state: State::Opening };
+        return (art, content.len());
+    };
+    let self_closing = content[at..at + tag_end].trim_end_matches('>').trim_end().ends_with('/');
+    let mut body_start = at + tag_end;
+    if content[body_start..].starts_with("\r\n") {
+        body_start += 2;
+    } else if content[body_start..].starts_with('\n') {
+        body_start += 1;
+    }
+    let (body, state, end) = if self_closing {
+        ("", State::Done, at + tag_end)
+    } else {
+        match find_close(&content[body_start..]) {
+            Some((s, e)) => (&content[body_start..body_start + s], State::Done, body_start + e),
+            None => {
+                let mut body = &content[body_start..];
+                if streaming {
+                    // a closing tag cut off at the end of what has come so far
+                    if let Some(i) = body.rfind('<') {
+                        let t = &body[i..];
+                        if CLOSE_TAGS.iter().any(|c| t.len() <= c.len() + 1 && starts_ci(&format!("{c}>"), t)) {
+                            body = &body[..i];
+                        }
+                    }
+                }
+                (body, State::Writing, content.len())
+            }
+        }
+    };
+    let source = clean_body(body, state == State::Done || !streaming);
+    let kind = attr(&["type", "kind"]).and_then(|t| Kind::parse(&t)).unwrap_or_else(|| Kind::sniff(&source));
+    let title = attr(&["title", "name"])
+        .filter(|t| !t.is_empty())
+        .or_else(|| guess_title(kind, &source))
+        .unwrap_or_else(|| kind.label().to_string());
+    let id = attr(&["id", "identifier"])
+        .map(|i| i.trim().to_string())
+        .filter(|i| !i.is_empty())
+        .unwrap_or_else(|| slug(&title));
+    // the rest of the closing tag's line goes with the block when it's blank
+    let mut end = end;
+    if state == State::Done {
+        let rest = &content[end..];
+        let line = rest.split('\n').next().unwrap_or("");
+        if line.trim().is_empty() {
+            end = (end + line.len() + 1).min(content.len());
+        }
+    }
+    (Artifact { id, kind, title, source, state }, end)
+}
+
+/// The attributes of an opening tag (`tag` starts at `<artifact`), and the length of the tag up to
+/// and including its `>` (`None` while it isn't there yet). An attribute whose value is cut off
+/// is left out.
+fn parse_open_tag(tag: &str) -> (Vec<(String, String)>, Option<usize>) {
+    let b = tag.as_bytes();
+    let name_len = OPEN_TAGS.iter().find(|t| starts_ci(tag, t)).map_or(0, |t| t.len());
+    let mut i = name_len;
+    let mut attrs = Vec::new();
+    loop {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() {
+            return (attrs, None);
+        }
+        if b[i] == b'>' {
+            return (attrs, Some(i + 1));
+        }
+        if b[i] == b'/' {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'=' && b[i] != b'>' && b[i] != b'/' {
+            i += 1;
+        }
+        let name = tag[start..i].to_ascii_lowercase();
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() {
+            return (attrs, None);
+        }
+        if b[i] != b'=' {
+            if !name.is_empty() {
+                attrs.push((name, String::new()));
+            } else {
+                i += 1; // a stray character
+            }
+            continue;
+        }
+        i += 1;
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() {
+            return (attrs, None);
+        }
+        let value = if b[i] == b'"' || b[i] == b'\'' {
+            let q = b[i];
+            match b[i + 1..].iter().position(|&c| c == q) {
+                Some(n) => {
+                    let v = &tag[i + 1..i + 1 + n];
+                    i += n + 2;
+                    v
+                }
+                None => return (attrs, None),
+            }
+        } else {
+            let s = i;
+            while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' {
+                i += 1;
+            }
+            if i >= b.len() {
+                return (attrs, None);
+            }
+            &tag[s..i]
+        };
+        attrs.push((name, decode_entities(value)));
+    }
+}
+
+/// Where the closing tag starts and ends in `body` (case-insensitive, `>` may be missing at the end).
+fn find_close(body: &str) -> Option<(usize, usize)> {
+    let lower = body.to_ascii_lowercase();
+    let mut best: Option<(usize, usize)> = None;
+    for t in CLOSE_TAGS {
+        if let Some(s) = lower.find(t) {
+            let after = s + t.len();
+            let end = match lower[after..].find('>') {
+                Some(n) if lower[after..after + n].trim().is_empty() => after + n + 1,
+                _ => after,
+            };
+            if best.is_none_or(|(b, _)| s < b) {
+                best = Some((s, end));
+            }
+        }
+    }
+    best
+}
+
+/// The source without blank lines around it and without a code fence around it.
+fn clean_body(body: &str, finished: bool) -> String {
+    let mut lines: Vec<&str> = body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    while lines.first().is_some_and(|l| l.trim().is_empty()) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    if let Some((ch, len)) = lines.first().and_then(|l| fence_open(l)) {
+        // a fence around the whole source goes; one that closes earlier is the source's own
+        match lines.iter().skip(1).position(|l| is_fence_close(l, ch, len)) {
+            Some(i) if i + 2 == lines.len() => {
+                lines.pop();
+                lines.remove(0);
+            }
+            None => {
+                lines.remove(0);
+            }
+            Some(_) => {}
+        }
+    } else if finished {
+        // a closing fence without its opening line (the model opened it before the tag)
+        let fences = lines.iter().filter(|l| fence_open(l).is_some()).count();
+        if fences % 2 == 1 && lines.last().is_some_and(|l| is_fence_close(l, b'`', 3) || is_fence_close(l, b'~', 3)) {
+            lines.pop();
+        }
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
+fn decode_entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    s.replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+/// A title from the source: an HTML page's `<title>`, an SVG's `<title>`, a document's first heading.
+fn guess_title(kind: Kind, source: &str) -> Option<String> {
+    let t = match kind {
+        Kind::Html | Kind::Svg => {
+            let lower = source.to_ascii_lowercase();
+            let s = lower.find("<title")?;
+            let open_end = s + lower[s..].find('>')? + 1;
+            let close = open_end + lower[open_end..].find("</title")?;
+            decode_entities(source[open_end..close].trim())
+        }
+        Kind::Markdown => source.lines().find_map(|l| l.trim_start().strip_prefix('#').map(|h| h.trim_start_matches('#').trim().to_string()))?,
+        Kind::Mermaid => source.lines().find_map(|l| l.trim().strip_prefix("title").map(|t| t.trim_start_matches(':').trim().to_string()))?,
+        Kind::React => return None,
+    };
+    let t: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!t.is_empty()).then(|| t.chars().take(80).collect())
+}
+
+/// `Pomodoro Timer!` → `pomodoro-timer`.
+fn slug(title: &str) -> String {
+    let mut s = String::new();
+    for c in title.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            s.push(c);
+        } else if !s.is_empty() && !s.ends_with('-') {
+            s.push('-');
+        }
+    }
+    let s = s.trim_end_matches('-').to_string();
+    if s.is_empty() { "artifact".into() } else { s }
+}
+
+/// The source starts like a Mermaid diagram (after any front matter and `%%` lines).
+fn is_mermaid(source: &str) -> bool {
+    const STARTS: [&str; 27] = [
+        "graph", "flowchart", "sequencediagram", "classdiagram", "statediagram", "erdiagram", "gantt", "pie", "journey",
+        "mindmap", "timeline", "gitgraph", "quadrantchart", "requirementdiagram", "sankey", "xychart", "block",
+        "packet", "architecture", "kanban", "radar", "treemap", "c4context", "c4container", "c4component", "zenuml",
+        "venn",
+    ];
+    let mut lines = source.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("%%"));
+    let mut first = lines.next().unwrap_or("");
+    if first == "---" {
+        // front matter (`title:`, `config:`)
+        for l in lines.by_ref() {
+            if l == "---" {
+                break;
+            }
+        }
+        first = lines.next().unwrap_or("");
+    }
+    let word = first.split(|c: char| c.is_whitespace() || c == ';' || c == ':').next().unwrap_or("").to_ascii_lowercase();
+    let word = word.split('-').next().unwrap_or("");
+    STARTS.contains(&word)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arts(segs: &[Seg]) -> Vec<&Artifact> {
+        segs.iter().filter_map(|s| if let Seg::Art(a) = s { Some(a) } else { None }).collect()
+    }
+
+    const PAGE: &str = "<!DOCTYPE html>\n<html><head><title>Timer</title></head>\n<body>hi</body></html>";
+
+    #[test]
+    fn plain_text_is_one_segment() {
+        assert_eq!(split("Hello **there**.", false), vec![Seg::Text("Hello **there**.".into())]);
+        assert!(split("  \n", false).is_empty());
+    }
+
+    #[test]
+    fn a_block_between_text() {
+        let msg = format!("Here it is:\n\n<artifact id=\"timer\" type=\"html\" title=\"Pomodoro timer\">\n{PAGE}\n</artifact>\n\nEnjoy!");
+        let segs = split(&msg, false);
+        assert_eq!(segs.len(), 3);
+        assert_eq!(segs[0], Seg::Text("Here it is:\n\n".into()));
+        let Seg::Art(a) = &segs[1] else { panic!() };
+        assert_eq!((a.id.as_str(), a.kind, a.title.as_str(), a.state), ("timer", Kind::Html, "Pomodoro timer", State::Done));
+        assert_eq!(a.source, PAGE);
+        assert_eq!(segs[2], Seg::Text("\nEnjoy!".into()));
+    }
+
+    #[test]
+    fn attributes_in_any_order_and_quoting() {
+        let msg = "<artifact title='Tom &amp; Jerry' type=\"application/vnd.ant.react\" identifier=cats>\nexport default function A() { return <b/> }\n</artifact>";
+        let segs = split(msg, false);
+        let a = arts(&segs)[0];
+        assert_eq!((a.id.as_str(), a.kind, a.title.as_str()), ("cats", Kind::React, "Tom & Jerry"));
+        // Claude's own tag name, upper case, and MIME types
+        let msg = "<antArtifact identifier=\"d\" type=\"image/svg+xml\" title=\"Dot\">\n<svg></svg>\n</antArtifact>";
+        let a = split(msg, false).into_iter().next().unwrap();
+        assert!(matches!(a, Seg::Art(Artifact { kind: Kind::Svg, state: State::Done, .. })));
+        let msg = "<ARTIFACT ID=\"x\" TYPE=\"MERMAID\">\ngraph TD; A-->B\n</ARTIFACT>";
+        let a = arts(&split(msg, false))[0].clone();
+        assert_eq!((a.id.as_str(), a.kind), ("x", Kind::Mermaid));
+    }
+
+    #[test]
+    fn missing_attributes_are_guessed() {
+        let a = arts(&split(&format!("<artifact>\n{PAGE}\n</artifact>"), false))[0].clone();
+        assert_eq!((a.kind, a.title.as_str(), a.id.as_str()), (Kind::Html, "Timer", "timer"));
+        let a = arts(&split("<artifact title=\"Flow!\">\nflowchart LR\n  a --> b\n</artifact>", false))[0].clone();
+        assert_eq!((a.kind, a.id.as_str()), (Kind::Mermaid, "flow"));
+        let a = arts(&split("<artifact>\n# Plan\n\nSteps.\n</artifact>", false))[0].clone();
+        assert_eq!((a.kind, a.title.as_str()), (Kind::Markdown, "Plan"));
+        let a = arts(&split("<artifact type=\"python\">\nimport React from 'react'\nexport default () => null\n</artifact>", false))[0].clone();
+        assert_eq!(a.kind, Kind::React);
+    }
+
+    #[test]
+    fn only_a_tag_at_the_start_of_a_line_counts() {
+        let msg = "Write it in an <artifact> block, or <artifactual> things.";
+        assert_eq!(split(msg, false), vec![Seg::Text(msg.into())]);
+        let msg = "  <artifact id=\"a\">\n<svg/>\n</artifact>";
+        assert_eq!(arts(&split(msg, false)).len(), 1);
+    }
+
+    #[test]
+    fn a_tag_inside_a_code_block_is_an_example() {
+        let msg = "The format:\n\n```\nSome text first\n<artifact id=\"x\" type=\"html\">\n...\n</artifact>\n```\n";
+        assert_eq!(split(msg, false), vec![Seg::Text(msg.into())]);
+    }
+
+    #[test]
+    fn fences_inside_and_around_the_block_go() {
+        let msg = format!("<artifact id=\"p\" type=\"html\" title=\"P\">\n```html\n{PAGE}\n```\n</artifact>");
+        assert_eq!(arts(&split(&msg, false))[0].source, PAGE);
+        let msg = format!("Sure.\n```xml\n<artifact id=\"p\" type=\"html\" title=\"P\">\n{PAGE}\n</artifact>\n```\nDone.");
+        let segs = split(&msg, false);
+        assert_eq!(segs.len(), 3, "{segs:?}");
+        assert_eq!(segs[0], Seg::Text("Sure.\n".into()));
+        assert_eq!(arts(&segs)[0].source, PAGE);
+        assert_eq!(segs[2], Seg::Text("Done.".into()));
+        // the fence closed inside the block
+        let msg = format!("<artifact id=\"p\" type=\"html\">\n{PAGE}\n```\n</artifact>");
+        assert_eq!(arts(&split(&msg, false))[0].source, PAGE);
+    }
+
+    #[test]
+    fn half_streamed_blocks() {
+        // the start of a tag isn't shown as text while streaming
+        assert_eq!(split("Here:\n<arti", true), vec![Seg::Text("Here:\n".into())]);
+        assert_eq!(split("Here:\n<", true), vec![Seg::Text("Here:\n".into())]);
+        assert_eq!(split("Here:\n```", true), vec![Seg::Text("Here:\n".into())]);
+        // …but it is once the reply is over
+        assert_eq!(split("Here:\n<arti", false), vec![Seg::Text("Here:\n<arti".into())]);
+        // an unfinished opening tag: only the finished attributes
+        let segs = split("Here:\n<artifact id=\"pomodoro\" type=\"html\" title=\"Pomo", true);
+        assert_eq!(segs[0], Seg::Text("Here:\n".into()));
+        let a = arts(&segs)[0];
+        assert_eq!((a.id.as_str(), a.kind, a.title.as_str(), a.state), ("pomodoro", Kind::Html, "", State::Opening));
+        // the body streaming in, with a closing tag cut off
+        let segs = split("<artifact id=\"t\" type=\"html\" title=\"T\">\n<!DOCTYPE html>\n<p>one</p>\n</arti", true);
+        let a = arts(&segs)[0];
+        assert_eq!((a.state, a.source.as_str()), (State::Writing, "<!DOCTYPE html>\n<p>one</p>"));
+        assert_eq!(a.lines(), 2);
+        // a fence opened before the tag, tag not there yet
+        assert_eq!(split("Sure.\n```html\n<artif", true), vec![Seg::Text("Sure.\n".into())]);
+        // a stopped reply keeps an unfinished block
+        let a = arts(&split("<artifact id=\"t\" type=\"svg\">\n<svg>", false))[0].clone();
+        assert_eq!((a.state, a.source.as_str()), (State::Writing, "<svg>"));
+    }
+
+    #[test]
+    fn two_blocks_in_one_reply() {
+        let msg = "<artifact id=\"a\" type=\"svg\" title=\"A\">\n<svg/>\n</artifact>\nand\n<artifact id=\"b\" type=\"markdown\" title=\"B\">\n# B\n</artifact>";
+        let segs = split(msg, false);
+        assert_eq!(segs.len(), 3);
+        assert_eq!(arts(&segs).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(segs[1], Seg::Text("and\n".into()));
+    }
+
+    #[test]
+    fn versions_follow_the_messages() {
+        let v1 = split("<artifact id=\"t\" type=\"html\" title=\"T\">\n<p>1</p>\n</artifact>", false);
+        let other = split("<artifact id=\"o\" type=\"svg\" title=\"O\">\n<svg/>\n</artifact>", false);
+        let v2 = split("Changed it.\n<artifact id=\"t\" type=\"html\" title=\"T\">\n<p>2</p>\n</artifact>", false);
+        let idx = index([(1, v1.as_slice()), (3, other.as_slice()), (5, v2.as_slice())]);
+        assert_eq!(idx["t"], vec![(1, 0), (5, 1)]);
+        assert_eq!(idx["o"], vec![(3, 0)]);
+    }
+
+    #[test]
+    fn markdown_keeps_the_source() {
+        let msg = "Here:\n<artifact id=\"t\" type=\"markdown\" title=\"Notes\">\n# Notes\n```js\nx()\n```\n</artifact>\nBye.";
+        let md = to_markdown(msg, |_| Some(2));
+        assert_eq!(md, "Here:\n\n**Notes** (Document artifact `t`, version 2)\n\n````markdown\n# Notes\n```js\nx()\n```\n````\n\nBye.");
+        assert_eq!(to_markdown("plain", |_| None), "plain");
+    }
+
+    #[test]
+    fn kinds_of_code_blocks() {
+        assert_eq!(Kind::of_code("html", "<p>"), Some(Kind::Html));
+        assert_eq!(Kind::of_code("xml", "<svg viewBox='0 0 1 1'/>"), Some(Kind::Svg));
+        assert_eq!(Kind::of_code("mermaid", "graph TD"), Some(Kind::Mermaid));
+        assert_eq!(Kind::of_code("jsx", "const a = 1"), None);
+        assert_eq!(Kind::of_code("rust", "fn main() {}"), None);
+        assert_eq!(Kind::of_code("", "<svg width='2'>\n</svg>"), Some(Kind::Svg));
+        let a = Artifact::from_code(Kind::Html, PAGE);
+        assert_eq!((a.title.as_str(), a.state), ("Timer", State::Done));
+    }
+
+    #[test]
+    fn mermaid_is_recognised_after_front_matter() {
+        assert!(is_mermaid("---\ntitle: Flow\n---\nflowchart TD\n a-->b"));
+        assert!(is_mermaid("%%{init: {}}%%\nsequenceDiagram\n A->>B: hi"));
+        assert!(is_mermaid("stateDiagram-v2\n [*] --> A"));
+        assert!(!is_mermaid("Graphs are nice"));
+    }
+}

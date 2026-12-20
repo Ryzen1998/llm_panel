@@ -154,3 +154,162 @@ pub fn install_autostart(exe: &Path, locked_exit: i32) -> Result<Vec<String>, St
 
 /// Lets the running instance bring its window to the front. (Nothing to allow on Linux.)
 pub fn allow_raise() {}
+
+/// The windowing system hands out activation tokens (xdg-activation on Wayland, startup ids on
+/// X11): ask for one when the user opens a window of another program (the artifact viewer), so
+/// the window comes up in front instead of tripping focus-stealing prevention.
+pub const ACTIVATION_TOKENS: bool = true;
+
+/// Activation tokens tied to the user's last click or key press in LLM Panel's window, on
+/// Wayland. A program LLM Panel opens a window of (the artifact viewer) activates its window with
+/// one, and the compositor brings it to the front. (winit asks for tokens without the input's
+/// serial, and GNOME then leaves an open window behind and only flags it.)
+///
+/// It works on the window's own Wayland connection, with an event queue of its own and its own
+/// seat objects that see the same input. winit reads the connection; this never does (winit keeps
+/// a read pending, so a read here would wait on it forever): it only sends requests and takes the
+/// events winit has read into its queue, in `pump`.
+pub struct Activator {
+    conn: wayland_client::Connection,
+    queue: wayland_client::EventQueue<ActivationState>,
+    state: ActivationState,
+    surface: wayland_client::protocol::wl_surface::WlSurface,
+}
+
+#[derive(Default)]
+pub struct ActivationState {
+    seat: Option<wayland_client::protocol::wl_seat::WlSeat>,
+    pointer: Option<wayland_client::protocol::wl_pointer::WlPointer>,
+    keyboard: Option<wayland_client::protocol::wl_keyboard::WlKeyboard>,
+    activation: Option<wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1>,
+    /// The serial of the last button or key press in the window.
+    serial: Option<u32>,
+    token: Option<String>,
+}
+
+impl Activator {
+    /// For the window whose Wayland display and surface these are (from its window handle).
+    ///
+    /// # Safety
+    /// `display` must be a live `wl_display` and `surface` a live `wl_surface` on it, both
+    /// outliving the `Activator`.
+    pub unsafe fn new(display: *mut std::ffi::c_void, surface: *mut std::ffi::c_void) -> Option<Self> {
+        use wayland_client::Proxy;
+        use wayland_client::backend::{Backend, ObjectId};
+        use wayland_client::protocol::wl_surface::WlSurface;
+        if display.is_null() || surface.is_null() {
+            return None;
+        }
+        // SAFETY: the caller's promise; the connection stays winit's (foreign: never closed here)
+        let conn = wayland_client::Connection::from_backend(unsafe { Backend::from_foreign_display(display.cast()) });
+        // SAFETY: as above; a foreign proxy, only passed as an argument
+        let id = unsafe { ObjectId::from_ptr(WlSurface::interface(), surface.cast()) }.ok()?;
+        let surface = WlSurface::from_id(&conn, id).ok()?;
+        let queue = conn.new_event_queue();
+        conn.display().get_registry(&queue.handle(), ());
+        conn.flush().ok()?;
+        Some(Activator { conn, queue, state: ActivationState::default(), surface })
+    }
+
+    /// Takes in what happened since the last call: the globals at first, then each press's serial
+    /// and a token's arrival. Call it every frame.
+    pub fn pump(&mut self) {
+        if self.queue.dispatch_pending(&mut self.state).is_ok() {
+            // requests the events led to (binding the seat, its pointer and keyboard)
+            let _ = self.conn.flush();
+        }
+    }
+
+    /// Asks for a token tied to the last press in the window. False when there's been none, or
+    /// the compositor has no activation.
+    pub fn request(&mut self) -> bool {
+        self.pump();
+        let s = &mut self.state;
+        let (Some(activation), Some(seat), Some(serial)) = (&s.activation, &s.seat, s.serial) else { return false };
+        s.token = None;
+        let token = activation.get_activation_token(&self.queue.handle(), ());
+        token.set_serial(serial, seat);
+        token.set_surface(&self.surface);
+        token.commit();
+        self.conn.flush().is_ok()
+    }
+
+    /// The token asked for, once it has come (see `pump`).
+    pub fn take(&mut self) -> Option<String> {
+        self.pump();
+        self.state.token.take()
+    }
+}
+
+mod activation_events {
+    use super::ActivationState;
+    use wayland_client::protocol::{wl_keyboard, wl_pointer, wl_registry, wl_seat};
+    use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
+    use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
+
+    impl Dispatch<wl_registry::WlRegistry, ()> for ActivationState {
+        fn event(s: &mut Self, registry: &wl_registry::WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+            if let wl_registry::Event::Global { name, interface, version } = event {
+                match interface.as_str() {
+                    "wl_seat" if s.seat.is_none() => s.seat = Some(registry.bind(name, version.min(7), qh, ())),
+                    "xdg_activation_v1" if s.activation.is_none() => s.activation = Some(registry.bind(name, 1, qh, ())),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    impl Dispatch<wl_seat::WlSeat, ()> for ActivationState {
+        fn event(s: &mut Self, seat: &wl_seat::WlSeat, event: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+            if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(caps) } = event {
+                if caps.contains(wl_seat::Capability::Pointer) && s.pointer.is_none() {
+                    s.pointer = Some(seat.get_pointer(qh, ()));
+                }
+                if caps.contains(wl_seat::Capability::Keyboard) && s.keyboard.is_none() {
+                    s.keyboard = Some(seat.get_keyboard(qh, ()));
+                }
+            }
+        }
+    }
+
+    impl Dispatch<wl_pointer::WlPointer, ()> for ActivationState {
+        fn event(s: &mut Self, _: &wl_pointer::WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let wl_pointer::Event::Button { serial, state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } = event {
+                s.serial = Some(serial);
+            }
+        }
+    }
+
+    impl Dispatch<wl_keyboard::WlKeyboard, ()> for ActivationState {
+        // (the keymap's file descriptor closes as its event is dropped)
+        fn event(s: &mut Self, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let wl_keyboard::Event::Key { serial, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } = event {
+                s.serial = Some(serial);
+            }
+        }
+    }
+
+    impl Dispatch<xdg_activation_v1::XdgActivationV1, ()> for ActivationState {
+        fn event(_: &mut Self, _: &xdg_activation_v1::XdgActivationV1, _: xdg_activation_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    }
+
+    impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, ()> for ActivationState {
+        fn event(s: &mut Self, token: &xdg_activation_token_v1::XdgActivationTokenV1, event: xdg_activation_token_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let xdg_activation_token_v1::Event::Done { token: t } = event {
+                s.token = Some(t);
+                token.destroy();
+            }
+        }
+    }
+}
+
+/// What to tell the user when the artifact viewer can't start because the web engine it needs
+/// (WebKitGTK 4.1) isn't installed.
+pub fn webview_missing() -> String {
+    "Artifacts open in LLM Panel's viewer, which needs WebKitGTK 4.1, and it isn't installed. Install it, then click Open again:\n\n\
+     Arch, CachyOS, Manjaro: sudo pacman -S webkit2gtk-4.1\n\
+     Debian, Ubuntu: sudo apt install libwebkit2gtk-4.1-0\n\
+     Fedora: sudo dnf install webkit2gtk4.1\n\
+     openSUSE: sudo zypper install libwebkit2gtk-4_1-0"
+        .into()
+}

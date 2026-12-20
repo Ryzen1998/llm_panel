@@ -5,6 +5,8 @@
 mod agent;
 mod api;
 mod app;
+mod artifact;
+mod artifact_ui;
 mod code;
 mod core;
 mod daemon;
@@ -27,6 +29,7 @@ mod setup;
 mod store;
 mod theme;
 mod tui;
+mod viewer;
 
 use std::io::{Read, Write};
 use platform::ipc::{Listener, Stream};
