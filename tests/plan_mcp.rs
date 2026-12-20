@@ -1,5 +1,5 @@
-//! `llm-panel jcode-mcp`, LLM Panel's own MCP server (Plan mode's `ask_user` and `present_plan`),
-//! run as jcode runs it: JSON-RPC over stdio, with the panel's plan socket in its environment. A
+//! `llm-panel jcode-mcp`, LLM Panel's own MCP server (Plan mode's `ask_user` and `present_plan`,
+//! and `screenshot`), run as jcode runs it: JSON-RPC over stdio, with the panel's plan socket in its environment. A
 //! question goes to the panel and the user's answer comes back as the tool's result, while the
 //! server keeps answering jcode; without a panel, a call fails at once instead of hanging.
 #[allow(dead_code, unused_imports)]
@@ -93,7 +93,7 @@ fn a_question_goes_to_the_panel_and_its_answer_comes_back() {
     send(&mut stdin, call(2, "tools/list", json!({})));
     let r = read(&mut out);
     let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-    assert_eq!(names, ["ask_user", "present_plan"]);
+    assert_eq!(names, ["ask_user", "present_plan", "screenshot"]);
     send(&mut stdin, call(3, "tools/call", json!({"name": "ask_user", "arguments": {"question": "A or B?", "options": ["A", "B"]}})));
     // jcode still gets its answers while the question waits
     send(&mut stdin, call(4, "ping", json!({})));
@@ -148,6 +148,41 @@ fn a_panel_that_hangs_up_gives_an_error_result() {
     let r = read(&mut out);
     assert_eq!(r["result"]["isError"], true, "{r}");
     panel.join().unwrap();
+    drop(stdin);
+    assert!(ends(&mut child));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn a_screenshot_is_taken_by_the_panel_and_a_bad_delay_never_gets_there() {
+    let d = dir("shot");
+    let sock = d.join("plan.sock");
+    let l = Listener::bind(&sock).unwrap();
+    // the panel takes it (here: says where it would be) and answers
+    let panel = std::thread::spawn(move || {
+        let (c, _) = l.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&c).read_line(&mut line).unwrap();
+        (&c).write_all(b"{\"text\": \"Took a screenshot. Small copy: /x/s-small.png\", \"error\": false}\n").unwrap();
+        line
+    });
+    let (mut child, mut stdin, mut out) = server(&sock);
+    start(&mut stdin, &mut out);
+    send(&mut stdin, call(2, "tools/list", json!({})));
+    let tools = read(&mut out)["result"]["tools"].clone();
+    let shot = tools.as_array().unwrap().iter().find(|t| t["name"] == "screenshot").unwrap().clone();
+    assert!(shot["description"].as_str().unwrap().contains("call the read tool on the smaller copy"));
+    assert_eq!(shot["inputSchema"]["properties"]["delay_seconds"]["maximum"], 30);
+    send(&mut stdin, call(3, "tools/call", json!({"name": "screenshot", "arguments": {"delay_seconds": 31}})));
+    let r = read(&mut out);
+    assert_eq!((r["id"].as_u64(), &r["result"]["isError"]), (Some(3), &json!(true)), "{r}");
+    send(&mut stdin, call(4, "tools/call", json!({"name": "screenshot", "arguments": {}})));
+    let r = read(&mut out);
+    assert_eq!(r["id"], 4);
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert_eq!(r["result"]["content"][0]["text"], "Took a screenshot. Small copy: /x/s-small.png");
+    let asked: Value = serde_json::from_str(&panel.join().unwrap()).unwrap();
+    assert_eq!((asked["tool"].as_str(), &asked["input"]), (Some("screenshot"), &json!({})));
     drop(stdin);
     assert!(ends(&mut child));
     let _ = std::fs::remove_dir_all(d);

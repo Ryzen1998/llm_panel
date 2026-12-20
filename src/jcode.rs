@@ -83,8 +83,30 @@ const HOOK_TIMEOUT_MS: &str = "86400000";
 const GATE_INPUT_CAP: u64 = 64 << 20;
 const ANSWER_CAP: u64 = 64 << 10;
 /// From LLM Panel's environment, only these reach jcode (and the shell commands the agent runs).
-const KEEP_ENV: [&str; 13] =
-    ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "XDG_RUNTIME_DIR", "CARGO_HOME", "RUSTUP_HOME"];
+/// The desktop session's (the displays, the session bus, the kind of session and desktop) let
+/// the agent's commands open windows and browsers and reach desktop services, as from the user's
+/// own terminal; none of them touches jcode's settings or the gate.
+const KEEP_ENV: [&str; 19] = [
+    "HOME",
+    "PATH",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TMPDIR",
+    "XDG_RUNTIME_DIR",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+];
 /// The same on Windows, where programs need more of it to run at all (an empty environment
 /// breaks the C runtime's temp files, Winsock and many tools).
 const KEEP_ENV_WINDOWS: [&str; 26] = [
@@ -982,8 +1004,8 @@ enum In {
     Question(QAsk),
 }
 
-/// A request from LLM Panel's own MCP server: a question or a plan for the user. The connection
-/// waits for the answer.
+/// A request from LLM Panel's own MCP server: a question or a plan for the user, or a screenshot.
+/// The connection waits for the answer.
 struct QAsk {
     conn: Stream,
     tool: String,
@@ -994,7 +1016,7 @@ struct QAsk {
 /// the plan socket.
 struct PanelCall {
     session: String,
-    /// `ask_user` or `present_plan`.
+    /// `ask_user`, `present_plan` or `screenshot`.
     tool: String,
     /// The tool's arguments.
     args: Value,
@@ -1010,6 +1032,15 @@ struct Open {
     conn: Stream,
     session: String,
     step: Option<String>,
+}
+
+/// A screenshot being taken for a call the gate let through.
+struct Shooting {
+    session: String,
+    step: Option<String>,
+    cancel: Arc<AtomicBool>,
+    /// The plan-socket connection waiting for it: whoever answers first takes it.
+    conn: Arc<Mutex<Option<Stream>>>,
 }
 
 /// A tool call held at the gate: the hook's connection, and what it asked about.
@@ -1165,8 +1196,9 @@ enum McpCheck {
     Free,
     /// Runs this tool (by its jcode name) of a server that is on: as the mode says.
     Run(String),
-    /// A tool of LLM Panel's own server (`ask_user`, `present_plan`): runs in every mode, since
-    /// all it does is put a question to the user.
+    /// A tool of LLM Panel's own server (`ask_user`, `present_plan`, `screenshot`): runs in every
+    /// mode, since a question or plan only goes to the user; but Ask mode asks before a
+    /// screenshot, which shows the agent the user's screen.
     Panel(String),
     Deny(&'static str),
 }
@@ -1228,6 +1260,10 @@ fn verdict(owned: bool, tool: &str, input: &Value, rules: &[AlwaysRule], mode: A
     }
     if let Some(m) = mcp {
         return match m {
+            McpCheck::Panel(t) if t == plan::SHOT_TOOL && mode == ApprovalMode::Ask => match rules.iter().any(|r| r.covers(tool, input)) {
+                true => Verdict::Allow,
+                false => Verdict::Ask(None),
+            },
             McpCheck::Free | McpCheck::Panel(_) => Verdict::Allow,
             McpCheck::Deny(why) => Verdict::Deny(why),
             McpCheck::Run(t) => match mode {
@@ -1423,6 +1459,7 @@ struct Live {
     /// Questions and plans on the screen, by request id.
     questions: HashMap<String, Open>,
     n_q: u64,
+    shots: Vec<Shooting>,
 }
 
 /// The same folder, symlinks and all.
@@ -1541,6 +1578,7 @@ impl Live {
             panel_calls: vec![],
             questions: HashMap::new(),
             n_q: 0,
+            shots: vec![],
         };
         live.out.emit(Ev::JcodeBuild { project_switch: switch });
         live.write(&hello_frame());
@@ -1663,6 +1701,7 @@ impl Live {
                 let sid = session_id.clone();
                 self.deny_session(&sid, STOPPED);
                 self.close_questions(|q| q.session == sid, plan::STOPPED);
+                self.close_shots(|s| s.session == sid, crate::shot::STOPPED);
                 self.panel_calls.retain(|p| p.session != sid);
                 self.send(&cmd, false);
                 let n = self.inst.kill_commands();
@@ -1820,6 +1859,7 @@ impl Live {
                 let (sid, cid) = (session_id.clone(), call_id.clone());
                 self.deny_where(|a| a.session == sid && a.step.as_deref() == Some(cid.as_str()), ENDED);
                 self.close_questions(|q| q.session == sid && q.step.as_deref() == Some(cid.as_str()), plan::ENDED);
+                self.close_shots(|s| s.session == sid && s.step.as_deref() == Some(cid.as_str()), crate::shot::ENDED);
                 if TODO_TOOLS.contains(&name.as_str()) {
                     let sid = session_id.clone();
                     self.send(&Cmd::GetTodoState { session_id: sid }, true);
@@ -1834,6 +1874,7 @@ impl Live {
                 // the screen drops a finished turn's cards
                 self.deny_where(|a| a.session == sid, ENDED);
                 self.close_questions(|q| q.session == sid, plan::ENDED);
+                self.close_shots(|s| s.session == sid, crate::shot::ENDED);
                 self.panel_calls.retain(|p| p.session != sid);
             }
             _ => {}
@@ -1853,7 +1894,7 @@ impl Live {
                 if !started {
                     self.log.line("plan", &format!("{session_id}: LLM Panel's own MCP server didn't start: no questions or plans on cards"));
                 }
-                Ev::McpReady { session_id, tool_count: if started { tool_count.saturating_sub(2) } else { tool_count }, failed_servers: failed }
+                Ev::McpReady { session_id, tool_count: if started { tool_count.saturating_sub(plan::TOOL_NAMES.len()) } else { tool_count }, failed_servers: failed }
             }
             Ev::Tools { session_id, tools } if self.has_panel(&session_id) => {
                 let names = self.given.get(&session_id);
@@ -1875,18 +1916,14 @@ impl Live {
     /// A request from LLM Panel's own MCP server: shown on the screen if it belongs to a call the
     /// gate let through (the session and step come from that call), else refused.
     fn on_question(&mut self, q: QAsk) {
+        if q.tool == plan::SHOT_TOOL {
+            return self.on_shot(q);
+        }
         let Some((text, options)) = plan::read_input(&q.tool, &q.input) else {
             plan::reply(&q.conn, plan::UNMATCHED, true);
             return;
         };
-        let same_tool: Vec<usize> = (0..self.panel_calls.len()).filter(|&i| self.panel_calls[i].tool == q.tool).collect();
-        let at = same_tool.iter().copied().find(|&i| plan::same_args(&self.panel_calls[i].args, &q.input)).or_else(|| (same_tool.len() == 1).then(|| same_tool[0]));
-        let Some(i) = at else {
-            self.log.line("plan", &format!("{} request matches no call the gate let through: refused", q.tool));
-            plan::reply(&q.conn, plan::UNMATCHED, true);
-            return;
-        };
-        let p = self.panel_calls.remove(i);
+        let Some(p) = self.take_panel_call(&q) else { return };
         let kind = if q.tool == plan::PLAN_TOOL { QuestionKind::Plan } else { QuestionKind::Ask };
         if kind == QuestionKind::Plan && self.modes.get(&p.session).copied().unwrap_or_default() != ApprovalMode::Plan {
             plan::reply(&q.conn, plan::NOT_PLANNING, false);
@@ -1902,6 +1939,54 @@ impl Live {
         } else {
             plan::reply(&q.conn, plan::CLOSED, true);
         }
+    }
+
+    /// The call the gate let through that a request on the plan socket belongs to, taken off the
+    /// list; `None` (and the request refused) if there's none.
+    fn take_panel_call(&mut self, q: &QAsk) -> Option<PanelCall> {
+        let same_tool: Vec<usize> = (0..self.panel_calls.len()).filter(|&i| self.panel_calls[i].tool == q.tool).collect();
+        let at = same_tool.iter().copied().find(|&i| plan::same_args(&self.panel_calls[i].args, &q.input)).or_else(|| (same_tool.len() == 1).then(|| same_tool[0]));
+        let Some(i) = at else {
+            self.log.line("plan", &format!("{} request matches no call the gate let through: refused", q.tool));
+            plan::reply(&q.conn, plan::UNMATCHED, true);
+            return None;
+        };
+        Some(self.panel_calls.remove(i))
+    }
+
+    /// A screenshot the gate let through: taken on a thread of its own (the desktop may ask the
+    /// user first), and answered on the plan socket when it's done or when its call ends first.
+    fn on_shot(&mut self, q: QAsk) {
+        let Some(p) = self.take_panel_call(&q) else { return };
+        let step = p.step.or_else(|| find_call(&mut self.calls, &p.session, &p.gate_tool, p.call_id.as_deref(), &p.input));
+        self.shots.retain(|s| s.conn.lock().is_ok_and(|c| c.is_some()));
+        let (cancel, conn) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Some(q.conn))));
+        self.log.line("plan", &format!("screenshot on step {step:?} of {}", p.session));
+        self.shots.push(Shooting { session: p.session, step: step.clone(), cancel: cancel.clone(), conn: conn.clone() });
+        let (log, input) = (self.log.clone(), q.input);
+        let _ = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
+            let (text, error) = crate::shot::take(&input, &cancel, step.as_deref());
+            if let Some(c) = conn.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                log.line("plan", &format!("screenshot: {}", text.lines().next().unwrap_or_default()));
+                plan::reply(&c, &text, error);
+            }
+        });
+    }
+
+    /// Ends the screenshots `pick` selects that are still being taken: their calls end with `why`.
+    fn close_shots(&mut self, pick: impl Fn(&Shooting) -> bool, why: &str) {
+        let log = &self.log;
+        self.shots.retain(|s| {
+            let mut conn = s.conn.lock().unwrap_or_else(|e| e.into_inner());
+            if conn.is_some() && pick(s) {
+                s.cancel.store(true, Ordering::Relaxed);
+                if let Some(c) = conn.take() {
+                    log.line("plan", &format!("screenshot closed: {why}"));
+                    plan::reply(&c, why, true);
+                }
+            }
+            conn.is_some()
+        });
     }
 
     /// Takes questions off the screen: their calls end with `why`.
@@ -1921,18 +2006,15 @@ impl Live {
         let project = self.dirs.get(&a.session).map(PathBuf::as_path);
         let mcp = mcp_check(&a.tool, &a.input, self.given.get(&a.session), &|o| crate::mcp::on_now(o, project));
         let panel = match &mcp {
-            Some(McpCheck::Panel(t)) if t == plan::ASK_TOOL || t == plan::PLAN_TOOL => Some(t.clone()),
+            Some(McpCheck::Panel(t)) if plan::TOOL_NAMES.contains(&t.as_str()) => Some(t.clone()),
             _ => None,
         };
         let at = Place { project, cwd: a.cwd.as_deref() };
         match verdict(self.owned.contains(&a.session), &a.tool, &a.input, &self.always.rules(&a.session), mode, at, mcp) {
             Verdict::Allow => {
                 self.log.line("gate", &format!("allowed without asking ({})", mode.key()));
-                // its request on the plan socket finds its session and step through this
                 if let Some(tool) = panel {
-                    let args = if a.tool.starts_with("mcp__") { a.input.clone() } else { a.input["arguments"].clone() };
-                    let step = match_call(&mut self.calls, &a);
-                    self.panel_calls.push(PanelCall { session: a.session.clone(), tool, args, step, gate_tool: a.tool.clone(), call_id: a.call_id.clone(), input: a.input.clone() });
+                    self.expect_panel_call(&a, tool);
                 }
                 answer(&a.conn, true, "");
             }
@@ -1988,16 +2070,32 @@ impl Live {
         }
     }
 
+    /// Lets the request a call of LLM Panel's own server makes on the plan socket find the call's
+    /// session and step.
+    fn expect_panel_call(&mut self, a: &Ask, tool: String) {
+        let args = if a.tool.starts_with("mcp__") { a.input.clone() } else { a.input["arguments"].clone() };
+        let step = a.step.clone().or_else(|| match_call(&mut self.calls, a));
+        self.panel_calls.push(PanelCall { session: a.session.clone(), tool, args, step, gate_tool: a.tool.clone(), call_id: a.call_id.clone(), input: a.input.clone() });
+    }
+
+    /// Lets a call the user was asked about run.
+    fn allow(&mut self, a: &Ask) {
+        if let Some(McpCheck::Panel(tool)) = mcp_check(&a.tool, &a.input, self.given.get(&a.session), &|_| true) {
+            self.expect_panel_call(a, tool);
+        }
+        answer(&a.conn, true, "");
+    }
+
     fn decide(&mut self, request_id: &str, d: PermissionDecision) {
         let Some(a) = self.waiting.remove(request_id) else { return };
         self.log.line("gate", &format!("{request_id} {d:?}"));
         match d {
             PermissionDecision::Deny => answer(&a.conn, false, DENIED),
-            PermissionDecision::Allow => answer(&a.conn, true, ""),
+            PermissionDecision::Allow => self.allow(&a),
             // a call that asked despite the mode can only be allowed once
-            PermissionDecision::AllowAlways if a.reason.is_some() => answer(&a.conn, true, ""),
+            PermissionDecision::AllowAlways if a.reason.is_some() => self.allow(&a),
             PermissionDecision::AllowAlways => {
-                answer(&a.conn, true, "");
+                self.allow(&a);
                 // only edits and exact commands get a rule; anything else was allowed this once
                 let Some(rule) = AlwaysRule::for_call(&a.tool, &a.input) else { return };
                 if self.always.add(&a.session, rule) {
@@ -2011,7 +2109,7 @@ impl Live {
                 for k in covered {
                     if let Some(w) = self.waiting.remove(&k) {
                         self.log.line("gate", &format!("{k} allowed by the same rule"));
-                        answer(&w.conn, true, "");
+                        self.allow(&w);
                     }
                 }
             }
@@ -2066,6 +2164,7 @@ impl Live {
             answer(&a.conn, false, CLOSED);
         }
         self.close_questions(|_| true, plan::CLOSED);
+        self.close_shots(|_| true, crate::shot::CLOSED);
         let log = tilde(&self.paths.run.join("bridge.log"));
         self.out.emit(Ev::EngineDown { reason: DownReason::Exited, message: format!("jcode stopped unexpectedly. Its log is {log}.") });
         self.inst.stop();
@@ -2079,6 +2178,7 @@ impl Live {
             answer(&a.conn, false, CLOSED);
         }
         self.close_questions(|_| true, plan::CLOSED);
+        self.close_shots(|_| true, crate::shot::CLOSED);
         self.gates_stop.store(true, Ordering::Relaxed);
         let _ = Stream::connect(self.paths.approval_sock());
         self.plan_stop.store(true, Ordering::Relaxed);
@@ -2618,6 +2718,22 @@ mod tests {
     }
 
     #[test]
+    fn the_desktop_session_reaches_jcode_and_nothing_that_turns_the_gate_off() {
+        assert_eq!(
+            KEEP_ENV,
+            [
+                "HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "XDG_RUNTIME_DIR", "CARGO_HOME", "RUSTUP_HOME",
+                // the agent's commands can open windows and browsers, as from the user's terminal
+                "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
+            ]
+        );
+        // jcode's own settings, the hooks and programs loaded into every process never come in
+        for k in KEEP_ENV.iter().chain(KEEP_ENV_WINDOWS.iter()) {
+            assert!(!k.starts_with("JCODE") && !k.starts_with("LD_") && !k.starts_with("GIT_") && *k != APPROVAL_ENV && *k != OWNER_ENV, "{k}");
+        }
+    }
+
+    #[test]
     fn config_has_the_context_and_port() {
         let d = scratch("home");
         let paths = Paths::at(d.clone());
@@ -2765,6 +2881,15 @@ mod tests {
             assert_eq!(v("mcp__llm_panel__ask_user", &json!({"question": "?"}), mode, &[]), Verdict::Allow, "{mode:?}");
             assert_eq!(v("mcp__llm_panel__present_plan", &json!({"plan": "x"}), mode, &[]), Verdict::Allow, "{mode:?}");
             assert_eq!(v("mcp", &json!({"action": "call", "server": "llm_panel", "tool": "ask_user", "arguments": {"question": "?"}}), mode, &[]), Verdict::Allow, "{mode:?}");
+        }
+        // but a screenshot shows the agent the user's screen: Ask mode asks first, and "Always
+        // allow" holds for the session (whichever way the call names the tool)
+        let shot = |mode, rules: &[AlwaysRule]| (v("mcp__llm_panel__screenshot", &json!({}), mode, rules), v("mcp", &json!({"action": "call", "server": "llm_panel", "tool": "screenshot", "arguments": {}}), mode, rules));
+        assert_eq!(shot(ApprovalMode::Ask, &[]), (Verdict::Ask(None), Verdict::Ask(None)));
+        let always = [AlwaysRule::for_call("mcp__llm_panel__screenshot", &json!({})).unwrap()];
+        assert_eq!(shot(ApprovalMode::Ask, &always), (Verdict::Allow, Verdict::Allow));
+        for mode in [ApprovalMode::Plan, ApprovalMode::Review, ApprovalMode::Turbo] {
+            assert_eq!(shot(mode, &[]), (Verdict::Allow, Verdict::Allow), "{mode:?}");
         }
         assert_eq!(mcp_check("mcp__llm_panel__ask_user", &json!({}), Some(&names), &|_| true), Some(McpCheck::Panel("ask_user".into())));
         // a server of the user's or a project's under that name gets none of it

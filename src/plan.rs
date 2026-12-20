@@ -1,8 +1,9 @@
 //! Plan mode, apart from the gate: LLM Panel's own MCP server, the texts the agent gets back from
 //! it, and the note that goes with each message sent in Plan mode.
 //!
-//! The server (`llm-panel jcode-mcp`, hidden) gives every Code-screen session two tools:
-//! `ask_user`, a question for the user, and `present_plan`, a plan for the user to approve. jcode
+//! The server (`llm-panel jcode-mcp`, hidden) gives every Code-screen session three tools:
+//! `ask_user`, a question for the user, `present_plan`, a plan for the user to approve, and
+//! `screenshot`, which the panel takes (`shot.rs`) because it runs on the user's desktop. jcode
 //! starts one per session from `$JCODE_HOME/mcp.json`. For each call it connects to the panel's
 //! plan socket ([`SOCK_ENV`]), sends one JSON line `{"tool": …, "input": …}` and waits for one
 //! line back, `{"text": …, "error": bool}`: the user's answer, which becomes the tool's result.
@@ -20,12 +21,15 @@ pub const MCP_ARG: &str = "jcode-mcp";
 /// Where the server finds the panel's plan socket. Also read by the panel itself, so a test
 /// instance can use a socket of its own.
 pub const SOCK_ENV: &str = "LLM_PANEL_PLAN_SOCK";
-/// The server's name in jcode: its tools are `mcp__llm_panel__ask_user` and
-/// `mcp__llm_panel__present_plan`. Kept free for it: a server of the user's or a project's
-/// with this name is given another.
+/// The server's name in jcode: its tools are `mcp__llm_panel__ask_user`,
+/// `mcp__llm_panel__present_plan` and `mcp__llm_panel__screenshot`. Kept free for it: a server
+/// of the user's or a project's with this name is given another.
 pub const SERVER: &str = "llm_panel";
 pub const ASK_TOOL: &str = "ask_user";
 pub const PLAN_TOOL: &str = "present_plan";
+pub const SHOT_TOOL: &str = "screenshot";
+/// All of the server's tools (the screen doesn't count them among the user's MCP tools).
+pub const TOOL_NAMES: [&str; 3] = [ASK_TOOL, PLAN_TOOL, SHOT_TOOL];
 /// The most one request or answer line may hold.
 const LINE_CAP: u64 = 1 << 20;
 /// The most options a question may offer, and the longest option shown.
@@ -155,6 +159,16 @@ fn tools() -> Value {
                 },
                 "required": ["plan"]
             }
+        },
+        {
+            "name": SHOT_TOOL,
+            "description": "Take a screenshot of the user's whole screen (every monitor) and save it as a PNG file. Use it when the user asks you to look at, check or show something on their screen or in an app they have open (a browser page, a window, an error), or when you need to see how something you built looks on their desktop. It works on Linux (Wayland and X11) and Windows: don't write your own screenshot code or install screenshot programs. LLM Panel's own window is usually in front when you call it: if the user wants another app on the screenshot, ask them to bring it to the front and pass delay_seconds (5 is usually enough). The result gives the saved file and a smaller copy: call the read tool on the smaller copy to see the picture.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "delay_seconds": { "type": "number", "minimum": 0, "maximum": crate::shot::MAX_DELAY, "description": "Seconds to wait before taking it (default 0), so the user can bring the right window to the front." }
+                }
+            }
         }
     ])
 }
@@ -225,6 +239,10 @@ pub fn serve(input: impl BufRead, out: Arc<Mutex<dyn Write + Send>>, sock: Optio
                 let call = std::thread::Builder::new().name("mcp-call".into()).spawn(move || {
                     let (text, error) = match read_input(&name, &args) {
                         Some(_) => ask_panel(sock.as_deref(), &name, &args),
+                        None if name == SHOT_TOOL => match crate::shot::delay(&args) {
+                            Ok(_) => ask_panel(sock.as_deref(), &name, &args),
+                            Err(e) => (e, true),
+                        },
                         None if name == ASK_TOOL => ("ask_user needs a question.".to_string(), true),
                         None if name == PLAN_TOOL => ("present_plan needs the plan.".to_string(), true),
                         None => (format!("There is no tool called {name}."), true),
@@ -364,7 +382,7 @@ mod tests {
         assert_eq!(got[0]["result"]["protocolVersion"], "2025-03-26");
         assert!(got[0]["result"]["capabilities"]["tools"].is_object());
         let names: Vec<&str> = got[1]["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-        assert_eq!(names, [ASK_TOOL, PLAN_TOOL]);
+        assert_eq!(names, TOOL_NAMES);
         assert_eq!(got[2]["result"], json!({}));
         assert_eq!(got[3]["error"]["code"], -32601);
     }

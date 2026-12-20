@@ -4,6 +4,7 @@
 use crate::agent::{self, AlwaysRule, ApprovalMode, Cmd, DownReason, Engine, Ev, HistoryMessage, HistoryTool, PermissionDecision, QuestionKind, SessionInfo, StopReason, TodoItem};
 use crate::effort::{self, Effort};
 use crate::plan;
+use crate::shot::Phase;
 use crate::review;
 use crate::md::Md;
 use crate::server::Status;
@@ -63,6 +64,7 @@ pub mod ic {
     pub const PLAN: &str = "\u{E31A}"; // map-trifold
     pub const QUESTION: &str = "\u{E3E8}"; // question
     pub const BUILD: &str = "\u{E80E}"; // hammer
+    pub const CAMERA: &str = "\u{E10E}"; // camera
 }
 
 /// What the screen needs from the rest of the app, each frame.
@@ -3255,6 +3257,20 @@ fn step_label(s: &Step, project: Option<&str>) -> (&'static str, String, String)
             let verb = if s.name == "websearch" { pick("Searching the web for", "Search the web for", "Searched the web for", "Web search failed:", "Didn't search") } else { pick("Fetching", "Fetch", "Fetched", "Couldn't fetch", "Didn't fetch") };
             (ic::WEB, verb, target)
         }
+        Kind::Mcp if panel_tool(s) == Some(plan::SHOT_TOOL) => {
+            let delay = call_args(s)["delay_seconds"].as_f64().unwrap_or(0.0).clamp(0.0, 60.0);
+            let asking = || "your desktop may ask you to allow it".to_string();
+            let note = match crate::shot::phase(&s.call_id).filter(|_| s.state == StepState::Running) {
+                Some(Phase::Asking) => asking(),
+                Some(Phase::Waiting(until)) => format!("in {:.0} s", until.saturating_duration_since(Instant::now()).as_secs_f64().ceil().max(1.0)),
+                // still going after a while: the desktop is asking the user (GNOME, KDE)
+                Some(Phase::Taking(since)) if since.elapsed() > Duration::from_secs(2) => asking(),
+                Some(Phase::Taking(_)) => String::new(),
+                None if delay >= 1.0 && matches!(s.state, StepState::Preparing | StepState::Waiting | StepState::Running) => format!("in {delay:.0} s"),
+                None => String::new(),
+            };
+            (ic::CAMERA, pick("Taking a screenshot", "Take a screenshot", "Took a screenshot", "Screenshot failed", "Didn't take a screenshot"), note)
+        }
         Kind::Mcp => {
             let action = if s.name == "mcp" { s.input["action"].as_str().unwrap_or_default() } else { s.name.trim_start_matches("mcp_") };
             let called = crate::mcp::split_tool(&s.name).or_else(|| {
@@ -4961,6 +4977,14 @@ fn step(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: (f32, f32
                     acts.push(A::ShowAll(i));
                 }
             }
+            Kind::Mcp if panel_tool(s) == Some(plan::SHOT_TOOL) => {
+                if let Some(path) = s.output.lines().find_map(|l| l.strip_prefix("Small copy (")?.split_once("): ").map(|(_, p)| p.trim())) {
+                    shot_thumb(ui, path, 260.0);
+                }
+                if !s.output.trim().is_empty() && mono_block(ui, id, s.output.trim_end(), 12, s.all, false, mono, s.dropped) {
+                    acts.push(A::ShowAll(i));
+                }
+            }
             Kind::Mcp | Kind::Other => {
                 let input = serde_json::to_string_pretty(&s.input).unwrap_or_default();
                 let text = if s.output.trim().is_empty() { input } else { format!("{input}\n\n{}", s.output.trim_end()) };
@@ -5017,17 +5041,46 @@ fn checklist(ui: &mut Ui, todos: &[TodoItem], sizes: (f32, f32, f32)) {
 
 /// Which of LLM Panel's own tools a call is, if it is one (called by name, or through jcode's
 /// `mcp` tool).
+fn panel_tool(s: &Step) -> Option<&str> {
+    match s.name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
+        Some((server, tool)) if server == plan::SERVER => Some(tool),
+        Some(_) => None,
+        None if s.name == "mcp" && s.input["server"].as_str() == Some(plan::SERVER) => s.input["tool"].as_str().map(|t| mcp::call_tool(plan::SERVER, t)),
+        None => None,
+    }
+}
+
+/// Which of LLM Panel's questions a call is, if it is one.
 fn panel_kind(s: &Step) -> Option<QuestionKind> {
-    let tool = match s.name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
-        Some((server, tool)) if server == plan::SERVER => tool,
-        Some(_) => return None,
-        None if s.name == "mcp" && s.input["server"].as_str() == Some(plan::SERVER) => s.input["tool"].as_str()?,
-        None => return None,
-    };
-    match tool {
+    match panel_tool(s)? {
         plan::ASK_TOOL => Some(QuestionKind::Ask),
         plan::PLAN_TOOL => Some(QuestionKind::Plan),
         _ => None,
+    }
+}
+
+/// A screenshot's small copy as a picture in its step, at most `max_h` high (read once, kept
+/// small).
+fn shot_thumb(ui: &mut Ui, path: &str, max_h: f32) {
+    let id = Id::unique(("shot-thumb", path));
+    let tex = match ui.ctx().data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
+        Some(t) => t,
+        None => {
+            let t = image::open(path).ok().map(|img| {
+                let img = img.to_rgba8();
+                let f = (960.0 / img.width() as f32).min(540.0 / img.height() as f32).min(1.0);
+                let img = image::imageops::thumbnail(&img, ((img.width() as f32 * f) as u32).max(1), ((img.height() as f32 * f) as u32).max(1));
+                let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+                ui.ctx().load_texture(format!("shot:{path}"), ci, egui::TextureOptions::LINEAR)
+            });
+            ui.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
+            t
+        }
+    };
+    if let Some(t) = tex {
+        let size = t.size_vec2();
+        let scale = (ui.available_width() / size.x).min(max_h / size.y).min(1.0);
+        ui.add(egui::Image::new(&t).fit_to_exact_size(size * scale).corner_radius(theme::R));
     }
 }
 
@@ -5336,7 +5389,9 @@ fn answered_plan(ui: &mut Ui, i: usize, s: &Step, md: &mut Md, sizes: (f32, f32,
 fn approval_card(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: (f32, f32, f32), acts: &mut Vec<A>) {
     let (_, ui_sz, small) = sizes;
     let kind = s.kind();
+    let shot = panel_tool(s) == Some(plan::SHOT_TOOL);
     let title = match kind {
+        _ if shot => "Allow a screenshot of your screen?".to_string(),
         Kind::Edit | Kind::Patch => "Allow this edit?".to_string(),
         Kind::Write if s.diff.as_ref().is_some_and(|d| d.created) => "Allow creating this file?".to_string(),
         Kind::Write => "Allow overwriting this file?".to_string(),
@@ -5355,6 +5410,7 @@ fn approval_card(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: 
     let always_tip = AlwaysRule::for_call(&s.name, &s.input).filter(|_| s.reason.is_none()).map(|r| match r {
         AlwaysRule::Edits => "Don't ask again for edits in this session",
         AlwaysRule::Command { .. } => "Don't ask again for this exact command in this session",
+        AlwaysRule::McpTool { .. } if shot => "Don't ask again for screenshots in this session",
         AlwaysRule::McpTool { .. } => "Don't ask again for this MCP tool in this session",
     });
     Frame::new()
@@ -5375,6 +5431,11 @@ fn approval_card(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: 
             let repeats = (!path.is_empty() && s.description.contains(&path)) || (!cmd.is_empty() && s.description.contains(cmd));
             if !s.description.trim().is_empty() && !repeats {
                 ui.add(Label::new(RichText::new(s.description.trim()).size(ui_sz).color(theme::TEXT)).wrap().selectable(true));
+            }
+            if shot {
+                let delay = call_args(s)["delay_seconds"].as_f64().filter(|d| *d >= 1.0).map(|d| format!(" It's taken {d:.0} s after you allow it.")).unwrap_or_default();
+                let what = format!("The agent will see everything on your screen, every monitor included.{delay}");
+                ui.add(Label::new(RichText::new(what).size(ui_sz).color(theme::TEXT)).wrap().selectable(false));
             }
             if let Some(why) = &s.reason {
                 ui.horizontal(|ui| {
@@ -5402,6 +5463,7 @@ fn approval_card(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: 
                         ui.add(Label::new(RichText::new(format!("in {cwd}")).size(small).color(theme::FAINT)).selectable(false));
                     }
                 }
+                _ if shot => {}
                 _ if !s.input.is_null() => {
                     let text = serde_json::to_string_pretty(&s.input).unwrap_or_default();
                     mono_block(ui, Id::unique(("approve-input", &s.call_id)), &text, 24, false, false, small, 0);
