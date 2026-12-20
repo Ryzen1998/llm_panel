@@ -342,7 +342,15 @@ project; ignore it here.
     takes jcode's reports only for a session the screen has already given its level.
   - Replies can arrive out of order. rewind, attach and set_reasoning_effort hold back the session's next commands.
   - `cancel` doesn't kill running commands, so Stop also kills the daemon's non-gate children.
-  - Rewind's `message_index` is the number of messages to keep.
+  - Rewind's `message_index` is the number of messages to keep (user and assistant rows of the history), 1 at least:
+    jcode refuses 0 ("Invalid message number: 0. Valid range: 1-N"), so nothing in jcode takes back a session's
+    first message (its own `/rewind N` starts at 1; to start over it has `/clear`, a new session). So "Rewind last
+    turn" on a first turn starts a new session, as New session does, with the message's words and pictures in the
+    composer; the old session is left as it was (Resume session lists it, and Undo rewind resumes it). A row that only
+    labels a tool's picture never counts as the user's message (`HistoryMessage::is_prompt`), though LLM Panel's
+    build of jcode doesn't list those rows. A rewind jcode still refuses reaches the screen as
+    `agent::REWIND_REFUSED`: the words and pictures leave the composer again and a line says "Couldn't rewind: …
+    Nothing was removed."
   - `compact` refuses at ≤10 messages or low context use, and a manual compact only acknowledges the request: the
     screen rereads the history.
   - Strip the U+2063 reasoning markers, and filter `list_sessions` by `working_dir`.
@@ -374,15 +382,16 @@ project; ignore it here.
   - Right after a manual Compact, a resumed session shows the old size until the next reply.
   - With the official jcode (no `JCODE_OPTIONAL_FUTURE_WORK`), the model in Turbo sometimes never sends `future_work`;
     the loop guard then stops the turn after the work is done, with no final answer.
-  - Rewinding a session's first turn doesn't work: jcode refuses `message_index` 0 ("Invalid message number: 0"), so
-    the message stays in the session while its words (and pictures) go back to the composer.
+  - Rewinding a session's first turn leaves the old session behind (jcode can't empty a session): sent again, the
+    message makes a second session with a similar name in Resume session. The first turn's Always-allow rules stay
+    with the old session.
 
 ## Build, test, install
 - Build: `cargo build --release` (LLM Panel only; `-p llm-panel-viewer` or `--workspace` for the viewer, which needs
   WebKitGTK 4.1's development files). Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (219 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 31 in `tests/jcode_gate.rs`, 23 in
+  (224 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 31 in `tests/jcode_gate.rs`, 23 in
   `tests/plan_mcp.rs`, 29 in `tests/platform.rs` (one ignored: a real screenshot, below) and 2 in
   `tests/platform_boundary.rs`; the viewer's 13 with `-p llm-panel-viewer` or `--workspace`). The platform layer's own
   tests run in each test program that includes it.
@@ -504,6 +513,14 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-20, rewinding a first turn** (branch `claude/first-turn-rewind`): "Rewind last turn" on a session's first
+  turn did nothing useful (jcode refuses `message_index` 0, so the message stayed in the session while its words and
+  pictures went back to the composer, and sending again gave the agent the message twice). It now starts a new
+  session with the message's words and pictures in the composer and leaves the old session as it was; Undo rewind
+  resumes it. A rewind jcode still refuses says so and takes the words back out of the composer. Checked on a private
+  display with jcode and a stand-in model: the first turn's rewind sends jcode no `rewind`; sent again, the message
+  reaches the model once, with its picture, in a new session; Undo rewind brings the old session back; a second
+  turn's rewind still keeps the first turn; a first turn in which the agent read a picture rewinds the same way.
 - **2026-12-20, pictures on the Code screen** (`d20529c`): the Code screen's composer
   takes pictures by Ctrl+V, the paperclip or a drop, and they go to jcode with the message (and with a steer), so the
   model sees them; the transcript shows them, on resume too, and rewind puts them back (see "Pictures" under Code

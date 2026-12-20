@@ -405,7 +405,7 @@ enum Item {
 }
 
 /// What a `history` reply is for (one per `get_history` sent, in order).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hist {
     /// Rebuild the transcript from it.
     Rebuild,
@@ -416,6 +416,27 @@ enum Hist {
     /// See whether the compaction asked for has finished.
     Compaction,
 }
+
+/// What "Undo rewind" goes back to.
+#[derive(Clone, Debug, PartialEq)]
+enum Undo {
+    /// jcode's own undo: the session gets back what the rewind removed.
+    Rewind,
+    /// This session, as its first turn's rewind left it: jcode can't take back a session's first
+    /// message, so that rewind started a new session instead. Going back is resuming it.
+    Resume(String),
+}
+
+/// A rewind jcode hasn't answered yet: what it put in the composer, and what Undo rewind did before
+/// it, to put back if jcode refuses it.
+struct Rewinding {
+    words: String,
+    pics: Vec<Pic>,
+    undo: Option<Undo>,
+}
+
+/// What the screen says when a first turn's rewind starts a new session.
+const FIRST_TURN_REWOUND: &str = "Rewound to the start. Your next message opens a new session.";
 
 /// A compaction jcode accepted and is still doing (it gives no word when it's done: the screen
 /// rereads the history until jcode's note about it changes).
@@ -605,7 +626,9 @@ pub struct CodeScreen {
     model_up: bool,
     /// A message waiting for `create_session` to answer, with its pictures.
     queued_send: Option<(String, Vec<agent::Image>)>,
-    can_undo_rewind: bool,
+    /// Offers "Undo rewind" after a rewind, until the next message.
+    undo: Option<Undo>,
+    rewinding: Option<Rewinding>,
     folder_rx: Option<Receiver<Option<PathBuf>>>,
     out: Vec<Out>,
     acts: Vec<A>,
@@ -943,7 +966,8 @@ impl CodeScreen {
             stopping: false,
             model_up: false,
             queued_send: None,
-            can_undo_rewind: false,
+            undo: None,
+            rewinding: None,
             folder_rx: None,
             out: vec![],
             acts: vec![],
@@ -1280,7 +1304,8 @@ impl CodeScreen {
         self.queued_send = None;
         // (the composer keeps its text and pictures)
         self.thumbs.clear();
-        self.can_undo_rewind = false;
+        self.undo = None;
+        self.rewinding = None;
         self.hist.clear();
         self.msg_count = 0;
         self.todos = None;
@@ -1567,7 +1592,7 @@ impl CodeScreen {
         self.turn_steps = 0;
         self.stuck = None;
         self.phase.clear();
-        self.can_undo_rewind = false;
+        self.undo = None;
         if self.mode() == ApprovalMode::Review {
             // the files as they are now, before the agent starts
             self.phase = "snapshot".into();
@@ -1746,11 +1771,26 @@ impl CodeScreen {
     }
 
     fn undo_rewind(&mut self) {
-        if let (Some(sid), false) = (self.session.clone(), self.running) {
-            self.unfinished.clear();
-            self.send_cmd(Cmd::RewindUndo { session_id: sid.clone() });
-            self.get_history(&sid, Hist::Rebuild);
-            self.can_undo_rewind = false;
+        if self.running {
+            return;
+        }
+        match self.undo.take() {
+            Some(Undo::Rewind) => {
+                if let Some(sid) = self.session.clone() {
+                    self.unfinished.clear();
+                    self.send_cmd(Cmd::RewindUndo { session_id: sid.clone() });
+                    self.get_history(&sid, Hist::Rebuild);
+                }
+            }
+            // back to the session a first turn's rewind left
+            Some(Undo::Resume(id)) => {
+                self.resume(id.clone());
+                // (not resumed yet: the project's MCP servers wait for an answer)
+                if self.session.as_deref() != Some(id.as_str()) {
+                    self.undo = Some(Undo::Resume(id));
+                }
+            }
+            None => {}
         }
     }
 
@@ -2285,6 +2325,11 @@ impl CodeScreen {
                 self.note(ic::PLUG, message, theme::WARN);
                 return;
             }
+            Ev::Error { code, message } if code == agent::REWIND_REFUSED => {
+                let message = message.clone();
+                self.rewind_refused(&message);
+                return;
+            }
             Ev::Error { message, .. } => {
                 // jcode still busy with the session: ask again a little later (only a nicety)
                 if let Some(q) = self.ctx_query.as_mut().filter(|q| q.sent && message.contains("Retry this runtime command")) {
@@ -2324,7 +2369,11 @@ impl CodeScreen {
                 let changed = mark != self.compact_mark;
                 self.compact_mark = mark;
                 match self.hist.pop_front() {
-                    Some(Hist::Rebuild) => self.rebuild(messages),
+                    Some(Hist::Rebuild) => {
+                        // (a rewind is over once its transcript is back)
+                        self.rewinding = None;
+                        self.rebuild(messages);
+                    }
                     Some(Hist::Rewind) => self.rewind_with(messages),
                     // after a turn: jcode compacts by itself when the context runs full
                     Some(Hist::Count) if changed && self.compaction.is_none() => {
@@ -2801,27 +2850,65 @@ impl CodeScreen {
         }
     }
 
-    /// Second half of "Rewind last turn": cut before the last user message and reload.
+    /// Second half of "Rewind last turn": cut before the last message the user sent, put its words
+    /// and pictures back in the composer, and reload.
+    ///
+    /// jcode can't take back a session's first message: its rewind keeps one at least (its own
+    /// `/rewind N` starts at 1). So rewinding the first turn starts a new session, as jcode's
+    /// `/clear` does, and leaves this one as it was: Resume session still lists it, and Undo rewind
+    /// goes back to it.
     fn rewind_with(&mut self, messages: Vec<HistoryMessage>) {
         let Some(sid) = self.session.clone() else { return };
-        let Some(last_user) = messages.iter().rposition(|m| m.role == "user") else {
+        // (not a row that only labels a tool's picture: see `HistoryMessage::is_prompt`)
+        let Some(last_user) = messages.iter().rposition(HistoryMessage::is_prompt) else {
             self.out.push(Out::Toast("Nothing to rewind".into()));
             return;
         };
         let m = &messages[last_user];
+        let mut put = Rewinding { words: String::new(), pics: vec![], undo: None };
         if self.input.trim().is_empty() {
             self.input = typed_with_pics(typed_part(&m.content), m.images.len()).to_string();
+            put.words = self.input.clone();
         }
         // and the pictures sent with it
         if self.pics.is_empty() {
             self.pics = m.images.iter().map(|(mime, data)| Pic::new(mime.clone(), data.clone())).collect();
+            put.pics = self.pics.clone();
         }
+        self.focus_input = true;
         // jcode counts only user and assistant messages
         let keep = messages[..last_user].iter().filter(|m| m.role == "user" || m.role == "assistant").count();
+        if keep == 0 {
+            self.leave_session();
+            self.undo = Some(Undo::Resume(sid));
+            self.out.push(Out::Toast(FIRST_TURN_REWOUND.into()));
+            return;
+        }
+        put.undo = self.undo.replace(Undo::Rewind);
+        self.rewinding = Some(put);
         self.send_cmd(Cmd::Rewind { session_id: sid.clone(), message_index: keep });
         self.get_history(&sid, Hist::Rebuild);
-        self.can_undo_rewind = true;
-        self.focus_input = true;
+    }
+
+    /// jcode refused the rewind just asked for, saying `why`: the message stays in the session, so
+    /// its words and pictures leave the composer again (unless they were changed meanwhile), and
+    /// the transcript, which is as it was, isn't reloaded (that would wipe the note).
+    fn rewind_refused(&mut self, why: &str) {
+        // (from a session left since: nothing to take back)
+        let Some(put) = self.rewinding.take() else { return };
+        if !put.words.is_empty() && self.input == put.words {
+            self.input.clear();
+        }
+        if !put.pics.is_empty() && self.pics == put.pics {
+            self.pics.clear();
+        }
+        self.undo = put.undo;
+        if let Some(h) = self.hist.iter_mut().find(|h| **h == Hist::Rebuild) {
+            *h = Hist::Count;
+        }
+        let why = why.trim().trim_end_matches('.');
+        self.note(icon::WARNING, format!("Couldn't rewind: the coding agent said \"{why}\". Nothing was removed."), theme::ERR);
+        self.scroll_bottom = true;
     }
 
     /// One step of the screenshot hook (`LLM_PANEL_PROMPTS`, without the `CODE:` prefix); false
@@ -3965,7 +4052,7 @@ impl CodeScreen {
                     if ui.add_enabled(has_session && idle && has_turns, egui::Button::new(format!("{}  Rewind last turn", ic::REWIND))).on_hover_text("Remove your last message and everything after it").clicked() {
                         self.acts.push(A::Rewind);
                     }
-                    if self.can_undo_rewind && ui.add_enabled(idle, egui::Button::new(format!("{}  Undo rewind", ic::UNDO))).clicked() {
+                    if self.undo.is_some() && ui.add_enabled(idle, egui::Button::new(format!("{}  Undo rewind", ic::UNDO))).clicked() {
                         self.acts.push(A::UndoRewind);
                     }
                     ui.separator();
@@ -7093,16 +7180,124 @@ mod tests {
         assert_eq!(c.input, "Make it red");
         assert_eq!(c.pics.len(), 2);
         assert_eq!(sent(&log, 1)[0], Cmd::Rewind { session_id: "s".into(), message_index: 2 });
-        // what's in the composer already stays
+        // what's in the composer already stays (a first turn, rewound by starting a new session)
         c.input = "mine".into();
         c.pics.truncate(1);
         c.rewind_with(vec![with_images("See the attached picture.", vec![("image/png".into(), png)])]);
         assert_eq!((c.input.as_str(), c.pics.len()), ("mine", 1));
         // a message that was only pictures leaves the words empty
+        c.session = Some("s".into());
         c.input.clear();
         c.pics.clear();
         c.rewind_with(vec![with_images("See the attached picture.", vec![("image/png".into(), png_b64(1, 1))])]);
         assert_eq!((c.input.as_str(), c.pics.len()), ("", 1));
+    }
+
+    /// jcode can't take back a session's first message (it refuses `rewind` 0, "Invalid message
+    /// number: 0. Valid range: 1-2"). Rewinding a session that holds one user message puts its words
+    /// and pictures back in the composer and leaves the session as it was: the next message starts a
+    /// new one.
+    #[test]
+    fn rewinding_the_first_turn_starts_a_new_session() {
+        let (mut c, log) = recorded();
+        let env = test_env();
+        c.projects = vec!["/p".into()];
+        c.project = Some("/p".into());
+        c.session = Some("s".into());
+        c.title = Some("Fix the tset".into());
+        c.items.push(Item::User { text: "Fix the tset".into(), pics: vec![], steer: false, queued: false });
+        c.hist.push_back(Hist::Rewind);
+        let png = png_b64(4, 4);
+        // its only message (the turn was stopped before any answer)
+        c.on_event(Ev::History { session_id: "s".into(), messages: vec![with_images("Fix the tset", vec![("image/png".into(), png.clone())])] });
+        assert_eq!(c.input, "Fix the tset");
+        assert_eq!(c.pics, [Pic::new("image/png", png.clone())]);
+        assert_eq!((c.session.as_deref(), c.title.as_deref()), (None, None), "the session is left");
+        assert!(c.items.is_empty() && c.hist.is_empty());
+        assert_eq!(c.undo, Some(Undo::Resume("s".into())));
+        assert!(c.out.iter().any(|o| matches!(o, Out::Toast(t) if t == FIRST_TURN_REWOUND)));
+        assert!(c.focus_input);
+        // the next message, pictures and all, starts a new session; jcode never heard a rewind
+        c.send(&env);
+        let got = sent(&log, 2);
+        assert_eq!(got, [Cmd::DetachSession { session_id: "s".into() }, Cmd::CreateSession { working_dir: Some("/p".into()) }]);
+        assert_eq!(c.queued_send, Some(("Fix the tset".into(), vec![("image/png".into(), png)])));
+        assert!(matches!(&c.items[..], [Item::User { text, pics, .. }] if text == "Fix the tset" && pics.len() == 1));
+        assert_eq!(c.undo, None, "sending ends the undo");
+    }
+
+    /// A first turn's rewind leaves its session as it was: Undo rewind resumes it.
+    #[test]
+    fn undoing_a_first_turns_rewind_resumes_its_session() {
+        let (mut c, log) = recorded();
+        c.project = Some("/p".into());
+        c.session = Some("s".into());
+        c.hist.push_back(Hist::Rewind);
+        c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("user", "hello"), msg("assistant", "Hi!")] });
+        assert_eq!((c.input.as_str(), c.session.as_deref()), ("hello", None));
+        c.undo_rewind();
+        let got = sent(&log, 4);
+        let s = || "s".to_string();
+        assert_eq!(got, [Cmd::DetachSession { session_id: s() }, Cmd::AttachSession { session_id: s() }, Cmd::GetHistory { session_id: s() }, Cmd::GetTodoState { session_id: s() }]);
+        assert_eq!((c.session.as_deref(), c.undo.as_ref()), (Some("s"), None));
+        assert_eq!(c.hist, [Hist::Rebuild]);
+    }
+
+    /// Should a jcode list the row that labels a picture a tool gave the agent (a `user` row; LLM
+    /// Panel's build of jcode doesn't), the last turn still starts at the user's own message: a
+    /// first turn in which the agent looked at a screenshot is still the first turn, and a later
+    /// one is cut before the user's message.
+    #[test]
+    fn a_tool_pictures_label_is_not_the_users_message() {
+        let (mut c, log) = recorded();
+        c.project = Some("/p".into());
+        let mut read = msg("tool", "Read image /p/shot-small.png");
+        read.tool = Some(agent::HistoryTool { id: "r1".into(), name: "read".into(), input: serde_json::json!({"file_path": "/p/shot-small.png"}) });
+        let label = msg("user", "[Attached image associated with the preceding tool result: /p/shot-small.png]");
+        let turn = |ask: &str| vec![msg("user", ask), read.clone(), label.clone(), msg("assistant", "It looks fine.")];
+        c.session = Some("s".into());
+        c.rewind_with(turn("Check the layout"));
+        assert_eq!((c.input.as_str(), c.session.as_deref()), ("Check the layout", None));
+        c.input.clear();
+        c.session = Some("s".into());
+        let mut two = vec![msg("user", "first"), msg("assistant", "done")];
+        two.extend(turn("Check it again"));
+        c.rewind_with(two);
+        assert_eq!(c.input, "Check it again");
+        assert_eq!(sent(&log, 2)[1], Cmd::Rewind { session_id: "s".into(), message_index: 2 });
+    }
+
+    /// If jcode still refuses a rewind, the screen says so, and the message leaves the composer
+    /// again: it's still in the session.
+    #[test]
+    fn a_refused_rewind_says_so_and_takes_the_message_back() {
+        let (mut c, log) = recorded();
+        c.project = Some("/p".into());
+        c.session = Some("s".into());
+        // an earlier rewind jcode can still undo
+        c.undo = Some(Undo::Rewind);
+        let png = png_b64(2, 2);
+        let history = vec![msg("user", "first"), msg("assistant", "A"), with_images("second", vec![("image/png".into(), png)]), msg("assistant", "B")];
+        c.rebuild(history.clone());
+        let shown = c.items.len();
+        c.hist.push_back(Hist::Rewind);
+        c.on_event(Ev::History { session_id: "s".into(), messages: history.clone() });
+        assert_eq!((c.input.as_str(), c.pics.len()), ("second", 1));
+        assert_eq!(sent(&log, 2)[..], [Cmd::Rewind { session_id: "s".into(), message_index: 2 }, Cmd::GetHistory { session_id: "s".into() }]);
+        c.on_event(Ev::Error { code: agent::REWIND_REFUSED.into(), message: "Cannot rewind while a turn is processing.".into() });
+        assert_eq!((c.input.as_str(), c.pics.len()), ("", 0), "the message is still in the session");
+        assert_eq!(c.undo, Some(Undo::Rewind), "Undo rewind still undoes the earlier rewind");
+        assert!(matches!(c.items.last(), Some(Item::Note { text, .. }) if text == "Couldn't rewind: the coding agent said \"Cannot rewind while a turn is processing\". Nothing was removed."));
+        // the transcript is as it was: the history that follows doesn't wipe the note
+        assert!(!c.loading());
+        c.on_event(Ev::History { session_id: "s".into(), messages: history.clone() });
+        assert_eq!(c.items.len(), shown + 1);
+        // what the user typed meanwhile stays
+        c.hist.push_back(Hist::Rewind);
+        c.on_event(Ev::History { session_id: "s".into(), messages: history });
+        c.input = "second, but better".into();
+        c.on_event(Ev::Error { code: agent::REWIND_REFUSED.into(), message: "Invalid message number: 2. Valid range: 1-1".into() });
+        assert_eq!((c.input.as_str(), c.pics.len()), ("second, but better", 0));
     }
 
     /// An answer to the agent's question is text: pictures stay in the composer for the next message.
