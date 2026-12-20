@@ -5347,6 +5347,7 @@ impl App {
                 }
                 code::Out::ToggleMemory => self.acts.push(Act::ToggleMemory),
                 code::Out::OpenMemory => self.acts.push(Act::OpenMemory),
+                code::Out::OpenImage(key, data) => self.acts.push(Act::OpenImage(key, data)),
             }
         }
     }
@@ -5408,10 +5409,30 @@ impl App {
         true
     }
 
-    /// Paste steps, for a real Ctrl+V pressed from outside (a private display's virtual keyboard). True when done.
+    /// Paste steps, for a real Ctrl+V pressed from outside (a private display's virtual keyboard), on the composer of the
+    /// screen shown. True when done.
     fn paste_test_step(&mut self, p: &str, ctx: &egui::Context) -> bool {
         let rest = p.strip_prefix("PASTE:").unwrap_or(p);
         let (step, arg) = rest.split_once(':').unwrap_or((rest, ""));
+        if self.mode == Mode::Code {
+            let env = self.code_env();
+            let Some(c) = self.code.as_mut() else { return true };
+            if step != "REPORT" {
+                return c.paste_step(step, arg, ctx, &env);
+            }
+            let (text, pics) = c.composer_summary();
+            let (frames, gap) = self.test.as_ref().map_or((0, Duration::ZERO), |t| t.paste_frames);
+            let at = self.paste.at.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64());
+            eprintln!(
+                "PASTE:REPORT {arg}: text {text:?}, pictures {pics:?}, last paste: {:?} at {at:.3}; while it was made: {frames} frames, longest gap {} ms",
+                self.paste.route,
+                gap.as_millis()
+            );
+            if let Some(t) = self.test.as_mut() {
+                t.paste_frames = (0, Duration::ZERO);
+            }
+            return true;
+        }
         match step {
             // the window and the composer have focus: say so on stderr, for the driver to press the keys
             "READY" => {
@@ -5694,7 +5715,8 @@ impl App {
         let now = ctx.input(|i| i.time);
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
         let frame_at = Instant::now();
-        if let Some(prev) = t.paste_frame_at.replace(frame_at).filter(|_| self.atts_rx.is_some()) {
+        let making = self.atts_rx.is_some() || self.code.as_ref().is_some_and(|c| c.making_pictures());
+        if let Some(prev) = t.paste_frame_at.replace(frame_at).filter(|_| making) {
             t.paste_frames = (t.paste_frames.0 + 1, t.paste_frames.1.max(frame_at - prev));
         }
         if let Some(p) = t.prompts.first().filter(|p| p.starts_with("CODE")).cloned() {
@@ -5963,9 +5985,9 @@ impl eframe::App for App {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         if !dropped.is_empty() {
             if self.mode == Mode::Code {
-                match (dropped.iter().find(|p| p.is_dir()), self.code.as_mut()) {
-                    (Some(d), Some(c)) => c.open_project(d.to_string_lossy().into_owned()),
-                    _ => self.toast_err("Drop a folder to open it as the project"),
+                match self.code.as_mut() {
+                    Some(c) => c.dropped(dropped),
+                    None => self.toast_err("Drop a folder to open it as the project"),
                 }
             } else {
                 self.add_paths(dropped);
@@ -6170,7 +6192,13 @@ impl eframe::App for App {
             let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("drop")));
             p.rect_filled(r, 0.0, Color32::from_black_alpha(160));
             p.rect_stroke(r.shrink(16.0), CornerRadius::same(theme::R_BOX), Stroke::new(1.0, theme::accent()), StrokeKind::Inside);
-            let label = if self.mode == Mode::Code { format!("{}  Drop a folder to open it", icon::FOLDER) } else { format!("{}  Drop files to attach", icon::CLIP) };
+            let label = if self.mode != Mode::Code {
+                format!("{}  Drop files to attach", icon::CLIP)
+            } else if self.code.as_ref().is_some_and(|c| c.takes_pictures()) {
+                format!("{}  Drop pictures to attach, or a folder to open it", icon::CLIP)
+            } else {
+                format!("{}  Drop a folder to open it", icon::FOLDER)
+            };
             p.text(r.center(), Align2::CENTER_CENTER, label, theme::semibold(self.s.text_size + 1.5), theme::STRONG);
         }
         if self.mode == Mode::Chat {
@@ -6185,14 +6213,26 @@ impl eframe::App for App {
         self.open_waiting(frame);
     }
 
-    /// Pastes into Chat's composer: images and files are taken out of the frame's events here, before any widget sees
-    /// them (see `PasteIn`).
+    /// Pastes into Chat's composer, or the Code screen's: images and files are taken out of the frame's events here,
+    /// before any widget sees them (see `PasteIn`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        let chat = self.mode == Mode::Chat && self.compare.is_none();
-        for grab in take_pastes(&mut self.paste, ctx, chat, raw, &mut read_clipboard) {
-            match grab {
-                Grab::Clip(Clip::Files(paths)) => self.add_paths(paths),
-                grab => self.attach_pasted(grab),
+        let shown = if self.mode == Mode::Chat && self.compare.is_none() {
+            Some(To::Chat)
+        } else if self.mode == Mode::Code && self.code.as_ref().is_some_and(|c| c.takes_pictures()) {
+            Some(To::Code)
+        } else {
+            None
+        };
+        for grab in take_pastes(&mut self.paste, ctx, shown, raw, &mut read_clipboard) {
+            match (shown, grab) {
+                (Some(To::Code), grab) => {
+                    if let Some(c) = self.code.as_mut() {
+                        let tx = c.pic_tx();
+                        std::thread::spawn(move || code_paste(grab, read_clipboard, tx));
+                    }
+                }
+                (_, Grab::Clip(Clip::Files(paths))) => self.add_paths(paths),
+                (_, grab) => self.attach_pasted(grab),
             }
         }
     }
@@ -6212,10 +6252,18 @@ fn composer_id() -> Id {
     Id::unique("composer")
 }
 
+/// The composer a paste goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum To {
+    Chat,
+    /// The Code screen's, which takes pictures only: other copied files paste as their paths.
+    Code,
+}
+
 /// The name a pasted image gets.
 const PASTED_IMAGE: &str = "pasted image.jpg";
 
-/// Ctrl+V into Chat's composer, for images and files (text stays egui's).
+/// Ctrl+V into Chat's composer or the Code screen's, for images and files (text stays egui's).
 ///
 /// egui-winit handles Ctrl+V itself and never passes the key press on: it reads the clipboard and sends
 /// `Event::Paste(text)`, or `Event::PasteImage` when the clipboard has no text (Print Screen on GNOME, Snipping Tool,
@@ -6254,32 +6302,35 @@ enum Grab {
 }
 
 impl PasteIn {
-    /// Takes this frame's pastes for the composer out of `events`; `to_chat`: the composer has focus. `read` reads the
-    /// clipboard there and then, so that text it doesn't replace keeps its place among the keys typed around it.
-    fn take(&mut self, events: &mut Vec<egui::Event>, to_chat: bool, read: &mut dyn FnMut() -> Clip) -> Vec<Grab> {
+    /// Takes this frame's pastes for the composer out of `events`; `to`: the composer that has focus, if any. `read`
+    /// reads the clipboard there and then, so that text it doesn't replace keeps its place among the keys typed around
+    /// it.
+    fn take(&mut self, events: &mut Vec<egui::Event>, to: Option<To>, read: &mut dyn FnMut() -> Clip) -> Vec<Grab> {
         let mut grabs = Vec::new();
         let mut i = 0;
         while i < events.len() {
             let taken = match &events[i] {
                 egui::Event::PasteImage(img) => {
                     self.seen = true;
-                    to_chat.then(|| Grab::Image(img.clone()))
+                    to.map(|_| Grab::Image(img.clone()))
                 }
                 egui::Event::Paste(text) => {
                     self.seen = true;
-                    if to_chat && names_copied_thing(text) {
-                        match read() {
+                    match to {
+                        Some(to) if names_copied_thing(text) => match read() {
                             Clip::None => None,
+                            // the Code screen takes pictures (and puts the other files' paths on lines of their
+                            // own, as a drop does): with no picture among the files, their paths paste as text
+                            Clip::Files(files) if to == To::Code && !files.iter().any(|p| store::is_image_path(p)) => None,
                             found => Some(Grab::Clip(found)),
-                        }
-                    } else {
-                        None
+                        },
+                        _ => None,
                     }
                 }
                 // A press comes through only when egui-winit doesn't take it for a paste (Ctrl+Shift+V). A release
                 // always does, so a Ctrl+V that brought nothing shows here.
                 egui::Event::Key { key: Key::V, pressed, modifiers, .. } => {
-                    if modifiers.command && to_chat && !self.seen {
+                    if modifiers.command && to.is_some() && !self.seen {
                         grabs.push(Grab::Look);
                     }
                     self.seen = *pressed && (self.seen || modifiers.command);
@@ -6311,10 +6362,17 @@ impl PasteIn {
     }
 }
 
-/// `raw_input_hook`'s work, apart from the app: tests run it on a bare egui context. `chat`: Chat's screen is shown.
-fn take_pastes(paste: &mut PasteIn, ctx: &egui::Context, chat: bool, raw: &mut egui::RawInput, read: &mut dyn FnMut() -> Clip) -> Vec<Grab> {
-    let to_chat = chat && ctx.memory(|m| m.has_focus(composer_id()));
-    paste.take(&mut raw.events, to_chat, read)
+/// `raw_input_hook`'s work, apart from the app: tests run it on a bare egui context. `shown`: the composer on screen,
+/// if any; pastes go to it while it has focus.
+fn take_pastes(paste: &mut PasteIn, ctx: &egui::Context, shown: Option<To>, raw: &mut egui::RawInput, read: &mut dyn FnMut() -> Clip) -> Vec<Grab> {
+    let to = shown.filter(|to| {
+        let id = match to {
+            To::Chat => composer_id(),
+            To::Code => code::composer_id(),
+        };
+        ctx.memory(|m| m.has_focus(id))
+    });
+    paste.take(&mut raw.events, to, read)
 }
 
 /// Whether pasted text only names what was copied: links, `file://` URIs or absolute paths, one per line.
@@ -6346,17 +6404,30 @@ fn read_clipboard() -> Clip {
     }
 }
 
-/// The attachments a paste gives, each handed to `send` when it's ready; runs on a worker thread. `read` reads the
-/// clipboard, for `Grab::Look`.
-fn paste_attachments(grab: Grab, read: impl FnOnce() -> Clip, send: &dyn Fn(Result<Attachment, String>)) {
-    let clip = match grab {
+/// What a paste holds: the image egui-winit read, what the clipboard held beside text, or what `read` finds there now.
+fn clip_of(grab: Grab, read: impl FnOnce() -> Clip) -> Clip {
+    match grab {
         Grab::Image(img) => rgba_of(&img).map_or(Clip::None, Clip::Image),
         Grab::Clip(clip) => clip,
         Grab::Look => read(),
-    };
-    match clip {
+    }
+}
+
+/// The attachments a paste gives, each handed to `send` when it's ready; runs on a worker thread. `read` reads the
+/// clipboard, for `Grab::Look`.
+fn paste_attachments(grab: Grab, read: impl FnOnce() -> Clip, send: &dyn Fn(Result<Attachment, String>)) {
+    match clip_of(grab, read) {
         Clip::Image(img) => send(store::image_attachment(image::DynamicImage::ImageRgba8(img), PASTED_IMAGE.into())),
         Clip::Files(paths) => paths.iter().for_each(|p| send(store::attachment_from_path(p))),
+        Clip::None => {}
+    }
+}
+
+/// A paste into the Code screen's composer, on a worker thread: pictures attached, other files as their paths.
+fn code_paste(grab: Grab, read: impl FnOnce() -> Clip, tx: code::PicTx) {
+    match clip_of(grab, read) {
+        Clip::Image(img) => tx.send(code::PicIn::made(store::image_attachment(image::DynamicImage::ImageRgba8(img), PASTED_IMAGE.into()))),
+        Clip::Files(paths) => code::pics_from_files(paths, tx),
         Clip::None => {}
     }
 }
@@ -6495,10 +6566,16 @@ mod tests {
     /// One frame of a bare egui context holding Chat's composer, focused. Its events go through `take_pastes` first,
     /// as `raw_input_hook` sends them; the pastes it took come back.
     fn composer_frame(ctx: &egui::Context, paste: &mut PasteIn, text: &mut String, events: Vec<egui::Event>, read: &mut dyn FnMut() -> Clip) -> Vec<Grab> {
+        composer_frame_of(To::Chat, ctx, paste, text, events, read)
+    }
+
+    /// The same with the composer of Chat or the Code screen.
+    fn composer_frame_of(to: To, ctx: &egui::Context, paste: &mut PasteIn, text: &mut String, events: Vec<egui::Event>, read: &mut dyn FnMut() -> Clip) -> Vec<Grab> {
         let mut raw = egui::RawInput { events, ..Default::default() };
-        let grabs = take_pastes(paste, ctx, true, &mut raw, read);
+        let grabs = take_pastes(paste, ctx, Some(to), &mut raw, read);
+        let id = if to == To::Chat { composer_id() } else { code::composer_id() };
         let _ = ctx.run_ui(raw, |ui| {
-            let r = ui.add(egui::TextEdit::multiline(text).id(composer_id()));
+            let r = ui.add(egui::TextEdit::multiline(text).id(id));
             if !r.has_focus() {
                 r.request_focus();
             }
@@ -6608,20 +6685,71 @@ mod tests {
         let ctrl_shift = Modifiers { shift: true, ..CTRL };
         let mut read = no_clipboard;
         let mut ev = vec![key_v(false, CTRL)];
-        assert!(matches!(p.take(&mut ev, true, &mut read).as_slice(), [Grab::Look]));
+        assert!(matches!(p.take(&mut ev, Some(To::Chat), &mut read).as_slice(), [Grab::Look]));
         assert_eq!(ev.len(), 1, "the key event stays");
         let mut ev = vec![egui::Event::Paste("hi".into())];
-        assert!(p.take(&mut ev, true, &mut read).is_empty());
+        assert!(p.take(&mut ev, Some(To::Chat), &mut read).is_empty());
         let mut ev = vec![key_v(false, CTRL)];
-        assert!(p.take(&mut ev, true, &mut read).is_empty(), "a paste came: nothing more");
+        assert!(p.take(&mut ev, Some(To::Chat), &mut read).is_empty(), "a paste came: nothing more");
         let mut ev = vec![key_v(true, ctrl_shift), key_v(true, ctrl_shift), key_v(false, ctrl_shift)];
-        assert!(matches!(p.take(&mut ev, true, &mut read).as_slice(), [Grab::Look]), "once, however long it's held");
+        assert!(matches!(p.take(&mut ev, Some(To::Chat), &mut read).as_slice(), [Grab::Look]), "once, however long it's held");
         let mut ev = vec![key_v(true, Modifiers::NONE), key_v(false, Modifiers::NONE)];
-        assert!(p.take(&mut ev, true, &mut read).is_empty(), "typing v");
+        assert!(p.take(&mut ev, Some(To::Chat), &mut read).is_empty(), "typing v");
         let img = Arc::new(egui::ColorImage::filled([2, 2], Color32::RED));
         let mut ev = vec![egui::Event::PasteImage(img), egui::Event::Paste("https://example.com/a.png".into()), key_v(false, CTRL)];
-        assert!(p.take(&mut ev, false, &mut read).is_empty());
+        assert!(p.take(&mut ev, None, &mut read).is_empty());
         assert_eq!(ev.len(), 3, "events for other widgets stay");
+    }
+
+    /// The Code screen's composer takes copied pictures, with the other files copied beside them as their paths (as a
+    /// drop does); files with no picture among them paste as their paths, as before. Pastes go to the composer that
+    /// has focus.
+    #[test]
+    fn the_code_composer_takes_copied_pictures_and_keeps_other_files_as_paths() {
+        let dir = std::env::temp_dir().join(format!("lp-code-paste-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("shot.png");
+        image::RgbaImage::from_pixel(3, 2, image::Rgba([10, 20, 30, 255])).save(&png).unwrap();
+        let txt = dir.join("notes.txt");
+        std::fs::write(&txt, "hi").unwrap();
+        let (png_s, txt_s) = (png.to_string_lossy().into_owned(), txt.to_string_lossy().into_owned());
+        let ctx = egui::Context::default();
+        let mut paste = PasteIn::default();
+        let mut text = String::new();
+        let frame = |paste: &mut PasteIn, text: &mut String, t: &str, files: Vec<PathBuf>| {
+            composer_frame_of(To::Code, &ctx, paste, text, vec![egui::Event::Paste(t.into())], &mut || Clip::Files(files.clone()))
+        };
+        // (the first frame gives the composer focus)
+        assert!(composer_frame_of(To::Code, &ctx, &mut paste, &mut text, vec![], &mut no_clipboard).is_empty());
+        let grabs = frame(&mut paste, &mut text, &format!("{png_s}\n{txt_s}"), vec![png.clone(), txt.clone()]);
+        assert!(matches!(grabs.as_slice(), [Grab::Clip(Clip::Files(f))] if f == &[png.clone(), txt.clone()]));
+        assert!(text.is_empty(), "the worker hands the composer the other file's path");
+        assert!(frame(&mut paste, &mut text, &txt_s, vec![txt.clone()]).is_empty());
+        assert_eq!(text, txt_s, "no picture: the text stays");
+        text.clear();
+        assert_eq!(frame(&mut paste, &mut text, &png_s, vec![png.clone()]).len(), 1);
+        assert!(text.is_empty(), "only a picture: nothing typed");
+        // Chat's composer has focus: the Code screen takes nothing
+        composer_frame(&ctx, &mut paste, &mut String::new(), vec![], &mut no_clipboard);
+        let mut raw = egui::RawInput { events: vec![egui::Event::Paste(png_s.clone())], ..Default::default() };
+        assert!(take_pastes(&mut paste, &ctx, Some(To::Code), &mut raw, &mut || Clip::Files(vec![png.clone()])).is_empty());
+        assert_eq!(raw.events.len(), 1);
+        // the worker: a picture of the one, the path of the other, then done
+        let (tx, rx) = code::PicTx::for_test();
+        code_paste(Grab::Clip(Clip::Files(vec![png.clone(), txt.clone()])), no_clipboard, tx);
+        let got: Vec<code::PicIn> = rx.try_iter().collect();
+        assert!(matches!(got.as_slice(), [code::PicIn::Pic(p), code::PicIn::Path(t), code::PicIn::Done] if p.mime == "image/jpeg" && t == &txt));
+        // a copied image (a screenshot), and a Ctrl+V that found one on the clipboard
+        let (tx, rx) = code::PicTx::for_test();
+        code_paste(Grab::Image(Arc::new(egui::ColorImage::filled([4, 3], Color32::RED))), no_clipboard, tx);
+        assert!(matches!(rx.try_iter().collect::<Vec<_>>().as_slice(), [code::PicIn::Pic(p), code::PicIn::Done] if p.mime == "image/jpeg"));
+        let (tx, rx) = code::PicTx::for_test();
+        code_paste(Grab::Look, || Clip::Image(image::RgbaImage::new(2, 2)), tx);
+        assert!(matches!(rx.try_iter().collect::<Vec<_>>().as_slice(), [code::PicIn::Pic(_), code::PicIn::Done]));
+        let (tx, rx) = code::PicTx::for_test();
+        code_paste(Grab::Look, || Clip::None, tx);
+        assert!(matches!(rx.try_iter().collect::<Vec<_>>().as_slice(), [code::PicIn::Done]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

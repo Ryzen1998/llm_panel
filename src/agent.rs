@@ -75,6 +75,10 @@ pub struct SessionInfo {
     pub updated_at_ms: Option<i64>,
 }
 
+/// A picture sent with a user message, as jcode takes and gives it: its MIME type and its bytes in
+/// plain base64, without a `data:` prefix.
+pub type Image = (String, String);
+
 /// One row of a stored transcript (jcode's `HistoryMessage`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoryMessage {
@@ -86,6 +90,17 @@ pub struct HistoryMessage {
     /// On `tool` rows: the call this output answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<HistoryTool>,
+    /// On `user` rows: the pictures sent with the message. jcode lists them apart, after the rows;
+    /// [`server_frame`] puts each on its row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
+}
+
+impl HistoryMessage {
+    /// A row without pictures.
+    pub fn new(role: &str, content: impl Into<String>, tool: Option<HistoryTool>) -> Self {
+        HistoryMessage { role: role.into(), content: content.into(), tool, images: vec![] }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -260,13 +275,21 @@ pub enum Cmd {
     /// Reply: [`Ev::History`].
     GetHistory { session_id: String },
     /// Start a turn with a user message.
-    SendMessage { session_id: String, content: String },
+    SendMessage {
+        session_id: String,
+        content: String,
+        /// Pictures for the model, sent with the text.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
+    },
     /// Stop the turn in flight.
     Cancel { session_id: String },
     /// Steer a running turn: the agent reads `content` at its next safe point, without stopping.
     SoftInterrupt {
         session_id: String,
         content: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
         #[serde(default)]
         urgent: bool,
     },
@@ -610,10 +633,36 @@ pub fn client_frame(id: u64, cmd: &Cmd) -> String {
 
 /// One server frame: the request it replies to (if any) and its event.
 pub fn server_frame(line: &str) -> Result<(Option<u64>, Ev), String> {
-    let v: Value = serde_json::from_str(line).map_err(|e| format!("bad frame: {e}"))?;
+    let mut v: Value = serde_json::from_str(line).map_err(|e| format!("bad frame: {e}"))?;
     let reply_to = v.get("reply_to").and_then(Value::as_u64);
-    let ev = serde_json::from_value(v).map_err(|e| format!("bad event: {e}"))?;
+    let images = if v["ev"] == "history" { v.get_mut("images").map(Value::take) } else { None };
+    let mut ev = serde_json::from_value(v).map_err(|e| format!("bad event: {e}"))?;
+    if let (Ev::History { messages, .. }, Some(images)) = (&mut ev, images) {
+        place_images(messages, &images);
+    }
     Ok((reply_to, ev))
+}
+
+/// Puts the pictures of a `history` reply on the user rows that carried them. jcode lists them after
+/// the rows, each anchored to a user prompt by its number among the user rows (rows that only label
+/// a tool's picture don't count). Pictures of tool results are left out: the screen shows only what
+/// the user sent.
+fn place_images(messages: &mut [HistoryMessage], images: &Value) {
+    let prompts: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.role == "user" && !m.content.trim_start().starts_with("[Attached image associated with the preceding tool result:"))
+        .map(|(i, _)| i)
+        .collect();
+    for img in images.as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        if img["source"]["kind"] != "user_input" || img["anchor"]["kind"] != "user_prompt" {
+            continue;
+        }
+        let (Some(n), Some(mime), Some(data)) = (img["anchor"]["ordinal"].as_u64(), img["media_type"].as_str(), img["data"].as_str()) else { continue };
+        if let Some(&i) = prompts.get(n as usize).filter(|_| mime.starts_with("image/")) {
+            messages[i].images.push((mime.to_string(), data.to_string()));
+        }
+    }
 }
 
 // ======================================================================= engine plumbing
@@ -1059,7 +1108,8 @@ pub struct Mock {
     sessions: Vec<MockSession>,
     /// The session of the turn in flight.
     cur: usize,
-    steers: Vec<String>,
+    /// Steering messages waiting for the next step, with their pictures.
+    steers: Vec<(String, Vec<Image>)>,
     decision: Option<(String, PermissionDecision)>,
     /// The tool call in flight, closed with an error if the turn is cancelled.
     open_call: Option<(String, String)>,
@@ -1106,13 +1156,14 @@ impl Mock {
                     updated_at_ms: Some(now - days * 86_400_000 - i as i64 * 3_600_000),
                 },
                 history: vec![
-                    HistoryMessage { role: "user".into(), content: q.into(), tool: None },
+                    HistoryMessage::new("user", q, None),
                     HistoryMessage {
                         role: "tool".into(),
                         content: numbered(BUCKET_RS),
                         tool: Some(HistoryTool { id: format!("call-seed{i}"), name: "read".into(), input: json!({"file_path": "src/bucket.rs"}) }),
+                        images: vec![],
                     },
-                    HistoryMessage { role: "assistant".into(), content: a.into(), tool: None },
+                    HistoryMessage::new("assistant", a, None),
                 ],
                 undo: None,
                 rules: vec![],
@@ -1203,7 +1254,7 @@ impl Mock {
                 s.history.retain(|m| m.role != "system");
                 let shown = s.history.len();
                 let note = format!("Earlier conversation compacted - showing all {shown} compacted historical messages. Redraw may be slower while this view is open. Hidden user prompts: 0.");
-                s.history.insert(0, HistoryMessage { role: "system".into(), content: note, tool: None });
+                s.history.insert(0, HistoryMessage::new("system", note, None));
                 true
             }
             Cmd::Rewind { session_id, message_index } => {
@@ -1266,8 +1317,8 @@ impl Mock {
     fn busy_cmd(&mut self, link: &Link, cmd: Cmd) -> Flow {
         match cmd {
             Cmd::Cancel { .. } => Err(Stop::Cancel),
-            Cmd::SoftInterrupt { content, .. } => {
-                self.steers.push(content);
+            Cmd::SoftInterrupt { content, images, .. } => {
+                self.steers.push((content, images));
                 ok(link.emit(Ev::Ok))
             }
             Cmd::PermissionResponse { request_id, decision, .. } => {
@@ -1349,7 +1400,7 @@ impl Mock {
             self.wait(link, 26)?;
         }
         self.open_text = None;
-        self.sessions[self.cur].history.push(HistoryMessage { role: "assistant".into(), content: text.into(), tool: None });
+        self.sessions[self.cur].history.push(HistoryMessage::new("assistant", text, None));
         self.emit(link, Ev::TextDone { session_id: self.sid(), message_id: Some(mid) })
     }
 
@@ -1375,7 +1426,7 @@ impl Mock {
         if gated && s.mode == ApprovalMode::Plan && !(name == "bash" && crate::guard::read_only_command(&input, Some(Path::new(&self.dir())), None)) {
             self.open_call = None;
             let msg = "Blocked: LLM Panel is in Plan mode, which is read-only. Don't retry this; call present_plan when your plan is ready.";
-            self.sessions[self.cur].history.push(HistoryMessage { role: "tool".into(), content: msg.into(), tool: Some(HistoryTool { id: call_id.clone(), name: name.into(), input }) });
+            self.sessions[self.cur].history.push(HistoryMessage::new("tool", msg, Some(HistoryTool { id: call_id.clone(), name: name.into(), input })));
             self.emit(link, Ev::ToolDone { session_id: sid, call_id, name: name.into(), output: String::new(), error: Some(msg.into()) })?;
             return Ok(false);
         }
@@ -1416,6 +1467,7 @@ impl Mock {
                         role: "tool".into(),
                         content: msg.into(),
                         tool: Some(HistoryTool { id: call_id.clone(), name: name.into(), input }),
+                        images: vec![],
                     });
                     self.emit(link, Ev::ToolDone { session_id: sid, call_id, name: name.into(), output: String::new(), error: Some(msg.into()) })?;
                     return Ok(false);
@@ -1448,6 +1500,7 @@ impl Mock {
             role: "tool".into(),
             content: full,
             tool: Some(HistoryTool { id: call_id.clone(), name: name.into(), input }),
+            images: vec![],
         });
         self.emit(link, Ev::ToolDone { session_id: sid, call_id, name: name.into(), output: String::new(), error: error.map(String::from) })?;
         self.status(link, "generating")?;
@@ -1477,8 +1530,10 @@ impl Mock {
         if self.steers.is_empty() {
             return Ok(());
         }
-        let content = std::mem::take(&mut self.steers).join("\n\n");
-        self.sessions[self.cur].history.push(HistoryMessage { role: "user".into(), content: content.clone(), tool: None });
+        let (texts, images): (Vec<String>, Vec<Vec<Image>>) = std::mem::take(&mut self.steers).into_iter().unzip();
+        let content = texts.join("\n\n");
+        let images = images.concat();
+        self.sessions[self.cur].history.push(HistoryMessage { images, ..HistoryMessage::new("user", content.clone(), None) });
         self.emit(link, Ev::SoftInterruptInjected { session_id: self.sid(), content: Some(content.clone()), point: "D".into() })?;
         self.think(link, "The user added an instruction while I was working. I'll follow it for the rest of this task.")?;
         let quoted: String = content.chars().take(120).collect();
@@ -1626,7 +1681,7 @@ impl Mock {
         };
         self.open_call = None;
         self.emit(link, Ev::ToolOutputDelta { session_id: sid.clone(), call_id: call_id.clone(), delta: answer.clone() })?;
-        self.sessions[self.cur].history.push(HistoryMessage { role: "tool".into(), content: answer.clone(), tool: Some(HistoryTool { id: call_id.clone(), name: name.clone(), input }) });
+        self.sessions[self.cur].history.push(HistoryMessage::new("tool", answer.clone(), Some(HistoryTool { id: call_id.clone(), name: name.clone(), input })));
         self.emit(link, Ev::ToolDone { session_id: sid, call_id, name, output: String::new(), error: None })?;
         self.status(link, "generating")?;
         Ok(answer)
@@ -1642,14 +1697,14 @@ impl Mock {
     }
 
     /// One turn, from the user's message to `turn_done`.
-    fn turn(&mut self, link: &Link, session_id: &str, content: String) -> Flow {
+    fn turn(&mut self, link: &Link, session_id: &str, content: String, images: Vec<Image>) -> Flow {
         let Some(i) = self.find(session_id) else {
             return ok(Self::unknown(link, session_id));
         };
         self.cur = i;
         self.decision = None;
         let s = &mut self.sessions[i];
-        s.history.push(HistoryMessage { role: "user".into(), content: content.clone(), tool: None });
+        s.history.push(HistoryMessage { images, ..HistoryMessage::new("user", content.clone(), None) });
         s.info.updated_at_ms = Some(chrono::Utc::now().timestamp_millis());
         let first = s.turns == 0;
         s.turns += 1;
@@ -1702,11 +1757,11 @@ impl Backend for Mock {
         }
         while let Ok(cmd) = link.recv() {
             let alive = match cmd {
-                Cmd::SendMessage { session_id, content } => !matches!(self.turn(&link, &session_id, content), Err(Stop::Gone)),
+                Cmd::SendMessage { session_id, content, images } => !matches!(self.turn(&link, &session_id, content, images), Err(Stop::Gone)),
                 // steering an idle session starts a turn with it, as in jcode
-                Cmd::SoftInterrupt { session_id, content, .. } => {
+                Cmd::SoftInterrupt { session_id, content, images, .. } => {
                     link.emit(Ev::SoftInterruptInjected { session_id: session_id.clone(), content: Some(content.clone()), point: "turn_start".into() })
-                        && !matches!(self.turn(&link, &session_id, content), Err(Stop::Gone))
+                        && !matches!(self.turn(&link, &session_id, content, images), Err(Stop::Gone))
                 }
                 other => self.idle_cmd(&link, other),
             };
@@ -1788,7 +1843,7 @@ mod tests {
 
     #[test]
     fn commands_serialize_as_jcode_frames() {
-        let f = client_frame(7, &Cmd::SendMessage { session_id: "s1".into(), content: "hi".into() });
+        let f = client_frame(7, &Cmd::SendMessage { session_id: "s1".into(), content: "hi".into(), images: vec![] });
         let v: Value = serde_json::from_str(&f).unwrap();
         assert_eq!(v, json!({"v": 1, "id": 7, "req": "send_message", "session_id": "s1", "content": "hi"}));
         let f = client_frame(8, &Cmd::PermissionResponse { session_id: "s".into(), request_id: "r".into(), decision: PermissionDecision::AllowAlways });
@@ -1797,10 +1852,65 @@ mod tests {
         assert_eq!(v["decision"], "allow_always");
         let v: Value = serde_json::from_str(&client_frame(9, &Cmd::CreateSession { working_dir: None })).unwrap();
         assert_eq!(v, json!({"v": 1, "id": 9, "req": "create_session"}));
-        let v: Value = serde_json::from_str(&client_frame(10, &Cmd::SoftInterrupt { session_id: "s".into(), content: "x".into(), urgent: false })).unwrap();
+        let v: Value = serde_json::from_str(&client_frame(10, &Cmd::SoftInterrupt { session_id: "s".into(), content: "x".into(), images: vec![], urgent: false })).unwrap();
         assert_eq!(v["req"], "soft_interrupt");
         let v: Value = serde_json::from_str(&hello_frame()).unwrap();
         assert_eq!((v["req"].as_str(), v["max_version"].as_u64()), (Some("hello"), Some(1)));
+    }
+
+    /// Pictures go as jcode's harness API takes them: (MIME type, plain base64) pairs, in a message or
+    /// a steer (the shape of jcode's own test of the bridge, `translate_tests.rs`).
+    #[test]
+    fn pictures_go_as_mime_and_base64_pairs() {
+        let pics = vec![("image/jpeg".to_string(), "/9j/4AAQ".to_string()), ("image/png".to_string(), "iVBORw0K".to_string())];
+        let f = client_frame(7, &Cmd::SendMessage { session_id: "s".into(), content: "see this".into(), images: pics.clone() });
+        let v: Value = serde_json::from_str(&f).unwrap();
+        assert_eq!(v["images"], json!([["image/jpeg", "/9j/4AAQ"], ["image/png", "iVBORw0K"]]));
+        assert_eq!(v["content"], "see this");
+        let f = client_frame(8, &Cmd::SoftInterrupt { session_id: "s".into(), content: "and this".into(), images: pics, urgent: false });
+        let v: Value = serde_json::from_str(&f).unwrap();
+        assert_eq!(v["images"][1], json!(["image/png", "iVBORw0K"]));
+        // a message without pictures has no `images` at all
+        let f = client_frame(9, &Cmd::SendMessage { session_id: "s".into(), content: "x".into(), images: vec![] });
+        assert!(serde_json::from_str::<Value>(&f).unwrap().get("images").is_none());
+    }
+
+    /// jcode lists a transcript's pictures after its rows, each tied to a user prompt by number: they
+    /// end up on their rows. Tool results' pictures and rows labelling them are left out.
+    #[test]
+    fn history_pictures_land_on_the_rows_that_carried_them() {
+        let frame = json!({"v": 1, "reply_to": 4, "ev": "history", "session_id": "s",
+            "messages": [
+                {"role": "user", "content": "first"},
+                {"role": "assistant", "content": "ok"},
+                {"role": "tool", "content": "read image", "tool": {"id": "r1", "name": "read"}},
+                {"role": "user", "content": "[Attached image associated with the preceding tool result: a.png]"},
+                {"role": "user", "content": "second"},
+                {"role": "system", "content": "note"},
+                {"role": "user", "content": "third"}
+            ],
+            "images": [
+                {"media_type": "image/jpeg", "data": "AAA", "label": null, "source": {"kind": "user_input"}, "anchor": {"kind": "user_prompt", "ordinal": 1}},
+                {"media_type": "image/png", "data": "BBB", "label": null, "source": {"kind": "user_input"}, "anchor": {"kind": "user_prompt", "ordinal": 1}},
+                {"media_type": "image/png", "data": "TOOL", "label": "a.png", "source": {"kind": "tool_result", "tool_name": "read"}, "anchor": {"kind": "tool_call", "id": "r1"}, "history_message_index": 3},
+                {"media_type": "image/jpeg", "data": "CCC", "label": null, "source": {"kind": "user_input"}, "anchor": {"kind": "user_prompt", "ordinal": 2}},
+                {"media_type": "image/jpeg", "data": "LOST", "label": null, "source": {"kind": "user_input"}},
+                {"media_type": "image/jpeg", "data": "PAST", "label": null, "source": {"kind": "user_input"}, "anchor": {"kind": "user_prompt", "ordinal": 9}},
+                {"media_type": "video/webm", "data": "VID", "label": null, "source": {"kind": "user_input"}, "anchor": {"kind": "user_prompt", "ordinal": 0}}
+            ]
+        });
+        let (r, ev) = server_frame(&frame.to_string()).unwrap();
+        assert_eq!(r, Some(4));
+        let Ev::History { messages, .. } = ev else { panic!("{ev:?}") };
+        let pics: Vec<(&str, Vec<&str>)> = messages.iter().map(|m| (m.content.as_str(), m.images.iter().map(|(_, d)| d.as_str()).collect())).collect();
+        assert_eq!(pics[0], ("first", vec![]));
+        assert_eq!(pics[4], ("second", vec!["AAA", "BBB"]));
+        assert_eq!(pics[6], ("third", vec!["CCC"]));
+        assert!(messages.iter().all(|m| !m.images.iter().any(|(_, d)| ["TOOL", "LOST", "PAST", "VID"].contains(&d.as_str()))));
+        assert_eq!(messages[4].images[1].0, "image/png");
+        // without pictures, rows have none
+        let (_, ev) = server_frame(r#"{"v":1,"ev":"history","session_id":"s","messages":[{"role":"user","content":"a"}]}"#).unwrap();
+        assert!(matches!(ev, Ev::History { messages, .. } if messages[0].images.is_empty()));
     }
 
     #[test]
@@ -1859,7 +1969,7 @@ mod tests {
         engine.send(Cmd::CreateSession { working_dir: Some("/nonexistent".into()) });
         let Ev::Attached { session } = next(&mut engine, &|e| matches!(e, Ev::Attached { .. })) else { unreachable!() };
         let sid = session.session_id;
-        engine.send(Cmd::SendMessage { session_id: sid.clone(), content: "add try_take_n".into() });
+        engine.send(Cmd::SendMessage { session_id: sid.clone(), content: "add try_take_n".into(), images: vec![] });
         let Ev::PermissionRequest { request_id, tool_name, .. } = next(&mut engine, &|e| matches!(e, Ev::PermissionRequest { .. })) else { unreachable!() };
         assert_eq!(tool_name, "edit");
         engine.send(Cmd::PermissionResponse { session_id: sid.clone(), request_id, decision: PermissionDecision::Deny });
@@ -1868,7 +1978,7 @@ mod tests {
         let end = next(&mut engine, &|e| matches!(e, Ev::TurnDone { .. }));
         assert_eq!(end, Ev::TurnDone { session_id: sid.clone(), success: Some(true), stop_reason: None });
         // a cancel mid-turn ends it with turn_stopped + turn_done
-        engine.send(Cmd::SendMessage { session_id: sid.clone(), content: "and?".into() });
+        engine.send(Cmd::SendMessage { session_id: sid.clone(), content: "and?".into(), images: vec![] });
         next(&mut engine, &|e| matches!(e, Ev::ToolStart { .. }));
         engine.send(Cmd::Cancel { session_id: sid.clone() });
         next(&mut engine, &|e| matches!(e, Ev::TurnStopped { reason: StopReason::Interrupted, .. }));
@@ -1908,7 +2018,7 @@ mod tests {
         engine.send(Cmd::SetReasoningEffort { session_id: sid.clone(), effort: "none".into() });
         let Ev::ModelInfo { reasoning_effort, .. } = next(&mut engine, &|e| matches!(e, Ev::ModelInfo { .. })) else { unreachable!() };
         assert_eq!(reasoning_effort.as_deref(), Some("none"));
-        engine.send(Cmd::SendMessage { session_id: sid.clone(), content: "hi".into() });
+        engine.send(Cmd::SendMessage { session_id: sid.clone(), content: "hi".into(), images: vec![] });
         let mut reasoned = false;
         let mut rules = vec![];
         loop {
@@ -1970,7 +2080,7 @@ mod tests {
             }
         };
         engine.send(Cmd::SetApprovalMode { session_id: sid.clone(), mode: ApprovalMode::Turbo });
-        engine.send(Cmd::SendMessage { session_id: sid, content: "add try_take_n".into() });
+        engine.send(Cmd::SendMessage { session_id: sid, content: "add try_take_n".into(), images: vec![] });
         let mut tools = 0;
         loop {
             match next(&mut engine) {

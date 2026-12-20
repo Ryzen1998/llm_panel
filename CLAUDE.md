@@ -51,11 +51,11 @@ project; ignore it here.
 | `memory_ui.rs` | Chat's memory UI: the Remember this dialog, the memory view, the on/off switch, the Remembered line under a message. |
 | `search.rs` | Chat search: an in-memory inverted index over saved chats (BM25, word starts), snippets with marked words. |
 | `theme.rs` | Palette, type, radii, custom-painted controls. |
-| `code.rs` | The Code screen: state and drawing, the review panel, the project MCP card, the loop guard. |
+| `code.rs` | The Code screen: state and drawing, the review panel, the project MCP card, the loop guard, pictures in the composer and transcript. |
 | `terminal.rs` | The Code screen's terminal (`alacritty_terminal`): PTY, drawing, keys; OS-specific code in `mod os`. |
 | `mcp.rs` | MCP servers: the user's list, projects' own servers and the answers, what jcode gets, the scan of other apps, the registry. |
 | `mcp_page.rs` | The MCP page: Installed / On this machine / Catalog, the editor, Paste JSON, Check, Install. |
-| `agent.rs` | Engine interface (`Backend`, `Cmd` / `Ev`) and a scripted mock engine. |
+| `agent.rs` | Engine interface (`Backend`, `Cmd` / `Ev`, messages' pictures) and a scripted mock engine. |
 | `jcode.rs` | jcode client: install (LLM Panel's build first), config, system prompt, memory overlay, approval gate, modes and MCP policy, reaper, Always-allow rules. |
 | `guard.rs` | What still asks in Review and Turbo mode (see "Approval modes"). A safety net, not a sandbox. `guard/read_only.rs`: the commands Plan mode lets run. |
 | `plan.rs` | Plan mode apart from the gate: LLM Panel's own MCP server (`ask_user`, `present_plan`, `screenshot`), the texts the agent gets back, the note on messages sent in Plan mode. |
@@ -137,10 +137,11 @@ project; ignore it here.
 - **Memory:** about 390 MB PSS for a page or document, 470 MB for React, 510 MB for a Three.js scene (viewer, web and
   network processes, measured software-rendered); all of it is freed when the viewer window closes.
 
-## Paste (Chat)
+## Paste (Chat and Code)
 - Ctrl+V in Chat's composer attaches a copied image (as `pasted image.jpg`) or copied files (as a drop does); text
   pastes as before. `App::raw_input_hook` takes the paste events before the composer sees them (`PasteIn`,
-  `take_pastes` and the rest of the "paste" part of `app.rs`). Not in Compare or the Code screen.
+  `take_pastes` and the rest of the "paste" part of `app.rs`). Not in Compare. The Code screen's composer takes them
+  too, as pictures (`To::Code`, `code_paste`; see "Pictures" under Code screen).
 - egui-winit reads the clipboard on Ctrl+V itself and never passes the key on: text becomes `Event::Paste`, no text
   `Event::PasteImage` (attached). Text that only names what was copied (links, paths, `file://` URIs: Firefox's Copy
   image, GNOME Files' Copy) makes LLM Panel read the clipboard through arboard and attach the files or image instead; a
@@ -310,9 +311,27 @@ project; ignore it here.
 - **Memory:** with Chat's memory switch on, the note (`memory::for_prompt`, 2,048 tokens at most) goes into jcode's
   system prompt through `$JCODE_HOME/prompt-overlay.md`, rewritten at each start. jcode's own memory is off
   (`[features] memory = false`, `memory_sidecar_enabled = false`). The "…" menu has the switch and "Edit memory…".
+- **Pictures** (`code.rs` "pictures", `agent.rs`, the "paste" part of `app.rs`): the composer takes pictures, sent
+  with the message so the model sees them.
+  - In: Ctrl+V (a screenshot, a copied picture, copied files), the paperclip (a dialog for pictures), or a drop (X11
+    and Windows; winit has none on Wayland). Copied or dropped files that aren't pictures go into the message as their
+    paths, each on a line of its own; copied files with no picture among them paste as text, as before. A dropped
+    folder still opens as the project. Pictures become JPEGs of 1,280 px at most (`store::image_attachment`, on a
+    worker thread; a chip with a spinner meanwhile), shown as 48 px chips with a cross (a very wide or tall one shows
+    its middle). Enter while one is still being made sends once it's in.
+  - Out: `send_message` and `soft_interrupt` (steering) carry `images: [[mime, base64]]`. jcode keeps them in the
+    session and sends them with every request as `image_url` data URLs (the model's `input = ["text", "image"]` in
+    jcode's config). A message of pictures alone goes with the text "See the attached picture." ("…pictures."): jcode
+    keeps no transcript row, so no place for its pictures, for a message without text. The transcript hides that text.
+  - The transcript shows them above the message, 160 px high as in Chat; a click shows one big (Chat's viewer). On
+    resume they come from jcode's history (`images`: those from `user_input` anchored to the n-th user prompt;
+    `agent::place_images`). Rewind puts the message's words and pictures back in the composer (no longer LLM Panel's
+    Plan-mode or rejected-files notes).
+  - An answer to the agent's question or plan is text: pictures stay in the composer for the next message, with a line
+    saying so.
 - **Features:** project picker, sessions (resume, rewind, undo rewind, compact), steering (Enter), Stop (Esc), the Think
-  level chip, the approval modes, plan checklist, diffs with line numbers, context meter, "Not finished" calls on resume, and a
-  clean stop when the model is stopped mid-task.
+  level chip, the approval modes, plan checklist, diffs with line numbers, context meter, "Not finished" calls on resume,
+  pictures in messages, and a clean stop when the model is stopped mid-task.
 - **jcode quirks:**
   - One session per connection: jcode ties a harness connection to the first session created or attached on it, and
     a later `create_session` there hands that session back, even after `detach_session`. So the client opens a fresh
@@ -355,13 +374,15 @@ project; ignore it here.
   - Right after a manual Compact, a resumed session shows the old size until the next reply.
   - With the official jcode (no `JCODE_OPTIONAL_FUTURE_WORK`), the model in Turbo sometimes never sends `future_work`;
     the loop guard then stops the turn after the work is done, with no final answer.
+  - Rewinding a session's first turn doesn't work: jcode refuses `message_index` 0 ("Invalid message number: 0"), so
+    the message stays in the session while its words (and pictures) go back to the composer.
 
 ## Build, test, install
 - Build: `cargo build --release` (LLM Panel only; `-p llm-panel-viewer` or `--workspace` for the viewer, which needs
   WebKitGTK 4.1's development files). Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (210 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 31 in `tests/jcode_gate.rs`, 23 in
+  (219 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 31 in `tests/jcode_gate.rs`, 23 in
   `tests/plan_mcp.rs`, 29 in `tests/platform.rs` (one ignored: a real screenshot, below) and 2 in
   `tests/platform_boundary.rs`; the viewer's 13 with `-p llm-panel-viewer` or `--workspace`). The platform layer's own
   tests run in each test program that includes it.
@@ -408,14 +429,17 @@ project; ignore it here.
 - Memory and search steps: `REMEMBER:<n>` (message index, negative from the end), `FACT:<text>`, `ONELINE`,
   `SAVEFACT`, `UNDO`, `MEMORY`, `MEMTEXT:<text>` (`\n` for new lines), `MEMSAVE`, `MEMON`, `MEMOFF`, `NEW`, `CLOSE`,
   `SEARCH:<query>`, `OPENHIT` (opens the first result).
-- Paste steps (`PASTE:`, no model needed but for `SEND`): `READY[:tag]` (the window and Chat's composer have focus;
-  prints `PASTE:READY <tag>` for a driver to press the keys), `WAIT[:n]` (n attachments, none still on its way),
-  `TEXT:<s>` (the composer holds s), `REPORT[:tag]` (text, attachments, how the last paste was taken, frames while it
-  was made), `SEND`. Run them on the private display with Xwayland (no `--no-x11`), as the user's desktop has it.
+- Paste steps (`PASTE:`, no model needed but for `SEND`), on the composer of the screen shown (Chat, or Code with a
+  project open): `READY[:tag]` (the window and the composer have focus; prints `PASTE:READY <tag>` for a driver to
+  press the keys), `WAIT[:n]` (n attachments or pictures, none still on its way), `TEXT:<s>` (the composer holds s),
+  `REPORT[:tag]` (text, attachments or pictures, how the last paste was taken, frames while it was made), `SEND`. Run
+  them on the private display with Xwayland (no `--no-x11`), as the user's desktop has it.
 - Think steps (no model needed): `THINK` (on / off), `THINK:<off|low|high|max>`, `THINKMENU` (opens the menu).
 - Code screen steps:
   - `CODE`, `CODE:PROJECT:<dir>`, `CODE:NEW`, `CODE:SESSION:<n>`;
-  - `CODE:SEND:<text>`, `CODE:STEER:<text>`;
+  - `CODE:SEND:<text>`, `CODE:STEER:<text>` (pictures in the composer go with it);
+  - `CODE:ATTACH:<path>[,<path>…]` (as the paperclip's dialog gives them), `CODE:DROP:<path>[,<path>…]` (as a drop),
+    `CODE:PICS:<n>` (n pictures in the composer, none on its way);
   - `CODE:UNTIL:approval|idle|running|ready|installed|cmd|plan|tools=N|rules|norules|model|nomodel|review|noreview`,
     `CODE:UNTIL:mcpcard|mcp|checked|catalog|termbusy|termidle`;
   - `CODE:ALLOW|ALWAYS|DENY`, `CODE:ANSWERALL[:always]`, `CODE:RULES`, `CODE:REVOKE`;
@@ -480,6 +504,14 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-20, pictures on the Code screen** (branch `claude/relaxed-sanderson-374866`): the Code screen's composer
+  takes pictures by Ctrl+V, the paperclip or a drop, and they go to jcode with the message (and with a steer), so the
+  model sees them; the transcript shows them, on resume too, and rewind puts them back (see "Pictures" under Code
+  screen). Checked on a private display with jcode and a stand-in model server that logged each request's pictures:
+  a screenshot pasted into a Wayland window, copied files (a picture and a text file), a picture alone from an X11
+  window, a steer with a picture, a real drag and drop onto an X11 window, pictures waiting while a question was open,
+  resume, rewind, and a click that shows one big. Not with the real model (its server was down). The Windows build
+  compiles (`cargo xwin check --all-targets`); not run under Wine.
 - **2026-12-20, New session fix** (`11f902a`): New session on the Code screen gave back the session just left (jcode
   ties a connection to its first session), so "new" sessions were one and each answer saw the questions before it. A
   new session now gets a connection of its own (`Live::reconnect`). And a resumed session always gets the Think level

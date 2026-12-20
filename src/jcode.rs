@@ -3213,7 +3213,7 @@ mod tests {
         next(&|e| matches!(e, Ev::HelloOk { .. }));
         cmd(Cmd::CreateSession { working_dir: proj.clone() });
         let s1 = sid(next(&attached));
-        cmd(Cmd::SendMessage { session_id: s1.clone(), content: "first".into() });
+        cmd(Cmd::SendMessage { session_id: s1.clone(), content: "first".into(), images: vec![] });
         next(&ok);
         // New session: the screen leaves s1, and creates a session for the next message
         cmd(Cmd::DetachSession { session_id: s1.clone() });
@@ -3224,7 +3224,7 @@ mod tests {
         // the new session's approval mode and Think level, then its first message
         cmd(Cmd::SetApprovalMode { session_id: s2.clone(), mode: ApprovalMode::Plan });
         cmd(Cmd::SetReasoningEffort { session_id: s2.clone(), effort: "low".into() });
-        cmd(Cmd::SendMessage { session_id: s2.clone(), content: "second".into() });
+        cmd(Cmd::SendMessage { session_id: s2.clone(), content: "second".into(), images: vec![] });
         next(&ok);
         next(&ok);
         // resuming s1 from the list attaches it on the same connection
