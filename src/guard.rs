@@ -1,6 +1,7 @@
 //! What still asks in Review and Turbo mode: a short deny list read from the tool call. Running a
 //! command as another user (`sudo`), pushing with git, deleting a folder outside the project (or
-//! the project itself), and editing a file outside the project. Command lines are split the way a
+//! the project itself), editing a file outside the project, and anything that names a path in LLM
+//! Panel's own folder (`~/local-llm`: the gate, jcode's settings). Command lines are split the way a
 //! shell splits them, which catches the usual forms (`cd x && sudo …`, `bash -c '…'`, `$( … )`,
 //! `xargs rm -rf`), but this is a safety net, not a sandbox. On Windows jcode's command tool runs
 //! `cmd.exe /D /S /C`, so lines are read as cmd.exe reads them (`rd /s`, `del /s`, `runas`, and
@@ -23,10 +24,11 @@ pub fn still_asks(tool: &str, input: &Value, project: Option<&Path>, cwd: Option
     let cwd = cwd.map(Path::to_path_buf).or_else(|| project.clone());
     if crate::agent::EDIT_TOOLS.contains(&tool) {
         for f in edit_targets(input) {
-            let inside = resolve(&f, cwd.as_deref()).zip(project.as_ref()).is_some_and(|(p, root)| {
-                let p = real(&p);
-                p.starts_with(root) && p != *root
-            });
+            let p = resolve(&f, cwd.as_deref()).map(|p| real(&p));
+            if p.as_deref().is_some_and(|p| panel_owns(p, project.as_deref())) {
+                return Some(format!("it changes {f}, in LLM Panel's own folder"));
+            }
+            let inside = p.zip(project.as_ref()).is_some_and(|(p, root)| p.starts_with(root) && p != *root);
             if !inside {
                 return Some(format!("it changes {f}, outside the project"));
             }
@@ -75,6 +77,12 @@ fn command_risk(line: &str, project: Option<&Path>, mut cwd: Option<PathBuf>, de
         return Some("it runs shells inside shells too deep to read".into());
     }
     for words in shell_commands(line, depth) {
+        if let Some(why) = panel_risk(&words, project, cwd.as_deref(), &resolve) {
+            return Some(why);
+        }
+        if is_redirect(&words) {
+            continue;
+        }
         let (prog, args, via_xargs) = unwrap(&words);
         let Some(prog) = prog else { continue };
         let name = prog.rsplit('/').next().unwrap_or(prog);
@@ -109,6 +117,12 @@ fn cmd_risk(line: &str, project: Option<&Path>, mut cwd: Option<PathBuf>, depth:
         return Some("it runs shells inside shells too deep to read".into());
     }
     for words in cmd_commands(line) {
+        if let Some(why) = panel_risk(&words, project, cwd.as_deref(), &resolve_cmd) {
+            return Some(why);
+        }
+        if is_redirect(&words) {
+            continue;
+        }
         if words.len() == 1 && is_drive(&words[0]) {
             cwd = None;
             continue;
@@ -435,6 +449,12 @@ fn ps_risk(script: &str, project: Option<&Path>, mut cwd: Option<PathBuf>, depth
     // `Get-ChildItem -Recurse | Remove-Item`: the files come from a recursive listing
     let recursive_listing = commands.iter().flatten().any(|w| is_recurse_flag(w));
     for words in &commands {
+        if let Some(why) = panel_risk(words, project, cwd.as_deref(), &resolve_ps) {
+            return Some(why);
+        }
+        if is_redirect(words) {
+            continue;
+        }
         for (i, w) in words.iter().enumerate() {
             let args = &words[i + 1..];
             let name = program_name(w);
@@ -541,7 +561,8 @@ fn ps_change_dir(args: &[String], cwd: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// The commands of a cmd.exe line, each as its words with quotes and `^` undone. `&` `&&` `||`
-/// `|`, parentheses and new lines end a command; redirections and their files are left out.
+/// `|`, parentheses and new lines end a command; a redirection's file comes as a command of its
+/// own, `>` and the file.
 fn cmd_commands(line: &str) -> Vec<Vec<String>> {
     let c: Vec<char> = line.chars().collect();
     let mut w = Words::default();
@@ -607,7 +628,8 @@ fn cmd_commands(line: &str) -> Vec<Vec<String>> {
 
 /// The commands of a PowerShell script, each as its words with quotes and backquotes undone.
 /// `;` `|` `&` `&&` `||`, braces, parentheses and new lines end a command; what runs inside
-/// `$( … )` is added as commands of its own; comments and redirections are left out.
+/// `$( … )` is added as commands of its own; comments are left out, and a redirection's file
+/// comes as a command of its own, `>` and the file.
 fn ps_commands(script: &str, depth: u32) -> Vec<Vec<String>> {
     let c: Vec<char> = script.chars().collect();
     let mut w = Words::default();
@@ -886,9 +908,38 @@ fn place_with(t: &str, project: Option<&Path>, cwd: Option<&Path>, resolve: &dyn
     }
 }
 
+/// LLM Panel's own folder, `~/local-llm`: the approval gate, jcode's home (its settings), program
+/// and approval rules, the MCP lists, Review's copies, and the scripts and programs the panel runs
+/// (`start-server.sh`, `basalt`…). A change there can turn approvals off or run code later without
+/// asking, so a call that names a path in it asks in every mode. A project kept in that folder
+/// (`~/local-llm/panel-rs`) is the user's own, but not one in `jcode`. `p` and `project` are real.
+fn panel_owns(p: &Path, project: Option<&Path>) -> bool {
+    let root = real(&crate::store::root());
+    let users = project.filter(|d| d.starts_with(&root) && *d != root && !d.starts_with(root.join("jcode")));
+    p.starts_with(&root) && !users.is_some_and(|d| p.starts_with(d))
+}
+
+/// Why a command asks for LLM Panel's own folder: it runs there, or one of its words (or what
+/// follows a word's `=`, or a redirection's file) is a path in it.
+fn panel_risk(words: &[String], project: Option<&Path>, cwd: Option<&Path>, resolve: &dyn Fn(&str, Option<&Path>) -> Option<PathBuf>) -> Option<String> {
+    if cwd.is_some_and(|d| panel_owns(&real(d), project)) {
+        return Some("it runs in LLM Panel's own folder".into());
+    }
+    let paths = words.iter().flat_map(|w| std::iter::once(w.as_str()).chain(w.split_once('=').map(|(_, v)| v)));
+    paths.filter(|w| !w.is_empty()).find_map(|w| {
+        let p = resolve(w, cwd)?;
+        panel_owns(&real(&p), project).then(|| format!("it uses {w}, in LLM Panel's own folder"))
+    })
+}
+
+/// A redirection's file as the splitters give it (`>` and the file), not a command.
+fn is_redirect(words: &[String]) -> bool {
+    words.first().is_some_and(|w| w == ">")
+}
+
 /// A path as the shell would read it, made absolute: `~` and `$HOME` are the home folder. Any
 /// other variable or a command's output can't be worked out (`None`), nor can a relative path
-/// when the folder isn't known.
+/// when the folder isn't known. `..` is kept: [`real`] works it out the way the system does.
 fn resolve(s: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     let home = || std::env::var_os("HOME").map(PathBuf::from);
     let p = if s == "~" || s.starts_with("~/") {
@@ -905,7 +956,7 @@ fn resolve(s: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     } else {
         cwd?.join(s)
     };
-    Some(normal(&p))
+    Some(if platform::WINDOWS { normal(&p) } else { p })
 }
 
 /// `p` with `.` and `..` worked out from the text alone.
@@ -923,9 +974,31 @@ fn normal(p: &Path) -> PathBuf {
     out
 }
 
-/// `p` with symlinks resolved as far as it exists (the rest kept as written).
+/// `p` with symlinks resolved as far as it exists (the rest kept as written), and `..` worked out
+/// where the system works it out. Linux follows a link before the `..` after it (`link/..` is the
+/// folder that holds the link's target, which may be outside the project); Windows takes `..`
+/// off the text first.
 fn real(p: &Path) -> PathBuf {
-    let p = normal(p);
+    if platform::WINDOWS {
+        return real_existing(&normal(p));
+    }
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out = real_existing(&out);
+                out.pop();
+            }
+            c => out.push(c.as_os_str()),
+        }
+    }
+    real_existing(&out)
+}
+
+/// `p` (with no `..` in it) with symlinks resolved as far as it exists, the rest kept as written.
+fn real_existing(p: &Path) -> PathBuf {
+    let p = p.to_path_buf();
     let mut head = p.clone();
     let mut tail = vec![];
     loop {
@@ -945,8 +1018,9 @@ fn real(p: &Path) -> PathBuf {
 
 /// The simple commands of a command line, each as its words with quotes and backslashes undone.
 /// `;` `&&` `||` `|` `&`, newlines and parentheses end a command; what runs inside `$( … )` and
-/// backticks is added as commands of its own; redirections, here-documents and comments are left
-/// out. Enough to see which programs a line runs, and with what.
+/// backticks is added as commands of its own; here-documents and comments are left out, and a
+/// redirection's file comes as a command of its own, `>` and the file. Enough to see which
+/// programs a line runs, and with what.
 fn shell_commands(line: &str, depth: u32) -> Vec<Vec<String>> {
     let c: Vec<char> = line.chars().collect();
     let mut w = Words::default();
@@ -1112,7 +1186,8 @@ struct Words {
     cmd: Vec<String>,
     word: String,
     in_word: bool,
-    /// The next word is a redirection's file.
+    /// The next word is a redirection's file: it becomes a command of its own, `>` and the file,
+    /// so it isn't an argument, but a check of every word still sees it.
     skip_next: bool,
     /// The next word ends a here-document (true: `<<-`, its lines may start with tabs).
     want_delim: Option<bool>,
@@ -1128,7 +1203,12 @@ impl Words {
         let w = std::mem::take(&mut self.word);
         if let Some(tabs) = self.want_delim.take() {
             self.heredocs.push((w, tabs));
-        } else if !std::mem::take(&mut self.skip_next) {
+        } else if std::mem::take(&mut self.skip_next) {
+            // (not a descriptor: `>&2`, `<&-`)
+            if w != "-" && !w.chars().all(|c| c.is_ascii_digit()) {
+                self.out.push(vec![">".into(), w]);
+            }
+        } else {
             self.cmd.push(w);
         }
     }
@@ -1156,8 +1236,9 @@ mod tests {
     fn commands_are_split_like_a_shell_does() {
         let s = |l: &str| shell_commands(l, 0);
         assert_eq!(s("cd src && FOO=1 make -j4 | tee log; echo 'a b' \"c d\""), vec![vec!["cd", "src"], vec!["FOO=1", "make", "-j4"], vec!["tee", "log"], vec!["echo", "a b", "c d"]]);
-        assert_eq!(s("ls 2>/dev/null >out.txt"), vec![vec!["ls"]]);
-        assert_eq!(s("cat > f.py <<'EOF'\nsudo rm -rf /\nEOF\npython3 f.py"), vec![vec!["cat"], vec!["python3", "f.py"]]);
+        // a redirection's file comes as `>` and the file, before its command (the shell opens it first)
+        assert_eq!(s("ls 2>/dev/null >out.txt 2>&1"), vec![vec![">", "/dev/null"], vec![">", "out.txt"], vec!["ls"]]);
+        assert_eq!(s("cat > f.py <<'EOF'\nsudo rm -rf /\nEOF\npython3 f.py"), vec![vec![">", "f.py"], vec!["cat"], vec!["python3", "f.py"]]);
         assert_eq!(s("echo $(sudo id) # git push"), vec![vec!["echo", "$(…)"], vec!["sudo", "id"]]);
         assert_eq!(s("a\\ b `whoami`"), vec![vec!["a b", "$(…)"], vec!["whoami"]]);
     }
@@ -1232,11 +1313,11 @@ mod tests {
     #[test]
     fn cmd_lines_are_split_like_cmd_does() {
         let s = |l: &str| cmd_commands(l);
-        assert_eq!(s(r#"cd src && cargo test 2>&1 | findstr /i "test result" > out.txt"#), vec![vec!["cd", "src"], vec!["cargo", "test"], vec!["findstr", "/i", "test result"]]);
+        assert_eq!(s(r#"cd src && cargo test 2>&1 | findstr /i "test result" > out.txt"#), vec![vec!["cd", "src"], vec!["cargo", "test"], vec![">", "out.txt"], vec!["findstr", "/i", "test result"]]);
         assert_eq!(s(r#"if exist build (r^d /s /q build) else echo "a & b""#), vec![vec!["if", "exist", "build"], vec!["rd", "/s", "/q", "build"], vec!["else", "echo", "a & b"]]);
         let p = |l: &str| ps_commands(l, 0);
         assert_eq!(p("Get-ChildItem -r | Remove-Item -Force; echo 'it''s' \"a`\"b\" # rm -r /"), vec![vec!["Get-ChildItem", "-r"], vec!["Remove-Item", "-Force"], vec!["echo", "it's", "a\"b"]]);
-        assert_eq!(p("gci $(Remove-Item -r /etc) 2> err.txt"), vec![vec!["gci", "$(…)"], vec!["Remove-Item", "-r", "/etc"]]);
+        assert_eq!(p("gci $(Remove-Item -r /etc) 2> err.txt"), vec![vec![">", "err.txt"], vec!["gci", "$(…)"], vec!["Remove-Item", "-r", "/etc"]]);
         assert!(is_switch("/s") && is_switch("/S/Q") && is_switch("/a:h") && !is_switch("/etc/x") && !is_switch("/"));
     }
 
@@ -1360,5 +1441,82 @@ mod tests {
         for tool in ["webfetch", "mcp", "browser", "something_new", ""] {
             assert_eq!(why(tool).as_deref(), Some("it isn't one of jcode's own file or command tools"), "{tool}");
         }
+    }
+
+    /// LLM Panel's own folder asks in every mode: a change there (the approval gate, jcode's
+    /// settings, the MCP lists) can turn approvals off or run code later without asking.
+    #[test]
+    fn llm_panels_own_folder_still_asks() {
+        let proj = project();
+        let root = crate::store::root();
+        let at = |p: &[&str]| p.iter().fold(root.clone(), |d, c| d.join(c)).to_string_lossy().into_owned();
+        let (gate, config, mcp) = (at(&["jcode", "gate", "llm-panel-gate"]), at(&["jcode", "home", "config.toml"]), at(&["mcp.json"]));
+        let edit = |f: &str, proj: &Path| still_asks("write", &json!({ "file_path": f }), Some(proj), None);
+        for f in [&gate, &config, &mcp] {
+            assert_eq!(edit(f, &proj), Some(format!("it changes {f}, in LLM Panel's own folder")));
+        }
+        let ask = |cmd: &str| still_asks("bash", &json!({ "command": cmd }), Some(&proj), None);
+        let lines = if crate::platform::WINDOWS {
+            vec![
+                format!("del \"{gate}.exe\""),
+                format!("move \"{gate}.exe\" \"{gate}.old\""),
+                format!("echo [hooks] >> \"{config}\""),
+                format!("copy x.json \"{mcp}\""),
+                format!("cd /d \"{}\" && del jcode\\gate\\llm-panel-gate.exe", root.display()),
+                format!("powershell -Command \"Remove-Item '{gate}.exe'\""),
+            ]
+        } else {
+            vec![
+                format!("rm '{gate}'"),
+                format!("chmod -x '{gate}'"),
+                format!("mv '{gate}' '{gate}.old'"),
+                format!("echo '[hooks]' >> '{config}'"),
+                format!("cp x.json '{mcp}'"),
+                format!("tool --config='{config}'"),
+                format!("cd '{}' && rm jcode/gate/llm-panel-gate", root.display()),
+                format!("bash -c \"rm '{gate}'\""),
+            ]
+        };
+        for l in &lines {
+            assert!(ask(l).is_some_and(|why| why.contains("LLM Panel's own folder")), "{l}: {:?}", ask(l));
+        }
+        // a project kept there is the user's, but not one in jcode's folder
+        let users = root.join("panel-rs");
+        assert_eq!(edit(&at(&["panel-rs", "src", "a.rs"]), &users), None);
+        assert_eq!(still_asks("bash", &json!({ "command": "cargo test" }), Some(&users), None), None);
+        assert!(edit(&mcp, &users).is_some());
+        assert!(edit(&at(&["jcode", "x", "a.rs"]), &root.join("jcode").join("x")).is_some());
+        assert!(edit(&at(&["a.rs"]), &root).is_some());
+        let _ = std::fs::remove_dir_all(proj);
+    }
+}
+
+/// Linux follows a link before the `..` after it, so `link/..` may be outside the project.
+#[cfg(all(test, unix))]
+mod links {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn dotdot_after_a_link_is_where_the_system_puts_it() {
+        let base = std::env::temp_dir().join(format!("lpj-guard-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("proj/src")).unwrap();
+        std::fs::create_dir_all(base.join("outside/sub/data")).unwrap();
+        std::os::unix::fs::symlink(base.join("outside/sub"), base.join("proj/s")).unwrap();
+        let c = |p: PathBuf| crate::platform::fs::canonicalize(&p).unwrap();
+        let (proj, outside) = (c(base.join("proj")), c(base.join("outside")));
+        assert_eq!(real(&proj.join("s/../probe")), outside.join("probe"));
+        assert_eq!(real(&proj.join("src/../probe")), proj.join("probe"));
+        assert_eq!(real(&proj.join("s/data/../../x/./y")), outside.join("x/y"));
+        let ask = |tool: &str, input: Value| still_asks(tool, &input, Some(&proj), Some(&proj));
+        let why = ask("write", json!({"file_path": "s/../probe", "content": "x"}));
+        assert_eq!(why.as_deref(), Some("it changes s/../probe, outside the project"));
+        assert!(ask("bash", json!({"command": "rm -rf s/../sub"})).is_some());
+        assert!(ask("bash", json!({"command": "cd s && rm -rf ../sub"})).is_some());
+        // inside the project, through the link or not
+        assert_eq!(ask("write", json!({"file_path": "src/../src/a.rs", "content": "x"})), None);
+        assert_eq!(ask("bash", json!({"command": "rm -rf src/../target"})), None);
+        let _ = std::fs::remove_dir_all(base);
     }
 }
