@@ -626,6 +626,10 @@ pub struct CodeScreen {
     model_up: bool,
     /// A message waiting for `create_session` to answer, with its pictures.
     queued_send: Option<(String, Vec<agent::Image>)>,
+    /// That message as the user sent it: what Stop gives back.
+    unsent: Option<Held>,
+    /// After Try again: the session to put back on once the new engine is up.
+    reattach: Option<String>,
     /// Offers "Undo rewind" after a rewind, until the next message.
     undo: Option<Undo>,
     rewinding: Option<Rewinding>,
@@ -644,6 +648,8 @@ pub struct CodeScreen {
     review: Review,
     /// A message held back while Review mode takes its snapshot.
     held: Option<Held>,
+    /// Messages held so far (numbers the next).
+    held_seq: u64,
     /// Open the mode menu (screenshot hook).
     show_mode_menu: bool,
     /// Open the "…" menu (screenshot hook).
@@ -721,6 +727,8 @@ fn mcp_failed_note(failed: &[String]) -> String {
 
 /// A message waiting for Review mode's snapshot before it goes to the agent.
 struct Held {
+    /// Numbers its snapshot job: a snapshot taken for a message since stopped isn't this one's.
+    id: u64,
     /// What the agent gets (the user's text, and the note about rejected files).
     content: String,
     /// What the user typed, and the pictures sent with it: put back if the snapshot fails.
@@ -804,8 +812,8 @@ enum Job {
 /// What waits for a snapshot.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Then {
-    /// The held message.
-    Send,
+    /// The held message with this number.
+    Send(u64),
     /// Telling the gate (the mode changed to Review during a task; it was this mode before).
     Mode(ApprovalMode),
     /// Nothing: a turn started without a message (a late steer).
@@ -966,6 +974,8 @@ impl CodeScreen {
             stopping: false,
             model_up: false,
             queued_send: None,
+            unsent: None,
+            reattach: None,
             undo: None,
             rewinding: None,
             folder_rx: None,
@@ -977,6 +987,7 @@ impl CodeScreen {
             modes: modes.iter().map(|(p, m)| (p.clone(), ApprovalMode::from_key(m))).filter(|(_, m)| *m != ApprovalMode::Ask).collect(),
             review: Review::default(),
             held: None,
+            held_seq: 0,
             show_mode_menu: false,
             show_menu: false,
             memory_on: Arc::new(AtomicBool::new(false)),
@@ -1059,11 +1070,14 @@ impl CodeScreen {
     }
 
     fn restart_engine(&mut self) {
+        // the session shown goes back on once the new engine is up
+        if let Some(sid) = self.session.take() {
+            self.reattach = Some(sid);
+        }
         self.engine = None;
         self.server = None;
         self.down = None;
         self.running = false;
-        self.session = None;
         self.effort = None;
         self.hist.clear();
         self.start_engine();
@@ -1302,6 +1316,8 @@ impl CodeScreen {
         self.compaction = None;
         self.compact_mark = None;
         self.queued_send = None;
+        self.unsent = None;
+        self.reattach = None;
         // (the composer keeps its text and pictures)
         self.thumbs.clear();
         self.undo = None;
@@ -1562,10 +1578,10 @@ impl CodeScreen {
             return;
         }
         let pics = std::mem::take(&mut self.pics);
-        let images: Vec<agent::Image> = pics.iter().map(Pic::image).collect();
         let said = if text.is_empty() { pictures_only(pics.len()) } else { text.clone() };
         if self.running {
             if let Some(sid) = &self.session {
+                let images = pics.iter().map(Pic::image).collect();
                 self.send_cmd(Cmd::SoftInterrupt { session_id: sid.clone(), content: said, images, urgent: false });
                 self.items.push(Item::User { text, pics, steer: true, queued: true });
             }
@@ -1593,25 +1609,32 @@ impl CodeScreen {
         self.stuck = None;
         self.phase.clear();
         self.undo = None;
+        self.held_seq += 1;
+        let h = Held { id: self.held_seq, content, text, pics, rejected, at };
         if self.mode() == ApprovalMode::Review {
-            // the files as they are now, before the agent starts
+            // the files as they are now, before the agent starts (held first: a snapshot that
+            // ends now, taken for a message since stopped, must see this one is another)
             self.phase = "snapshot".into();
-            self.held = Some(Held { content, text, pics, rejected, at });
-            self.queue_job(Job::Prepare(Then::Send));
+            let id = h.id;
+            self.held = Some(h);
+            self.queue_job(Job::Prepare(Then::Send(id)));
             return;
         }
-        self.dispatch(content, images);
+        self.dispatch(h);
     }
 
     /// Sends a message that starts a turn.
-    fn dispatch(&mut self, content: String, images: Vec<agent::Image>) {
+    fn dispatch(&mut self, h: Held) {
+        let images = h.pics.iter().map(Pic::image).collect();
         match self.session.clone() {
             Some(sid) => {
                 self.sync_effort(&sid);
-                self.send_cmd(Cmd::SendMessage { session_id: sid, content, images });
+                self.send_cmd(Cmd::SendMessage { session_id: sid, content: h.content, images });
             }
             None => {
-                self.queued_send = Some((content, images));
+                self.queued_send = Some((h.content, images));
+                // what Stop gives back while the session is being made
+                self.unsent = Some(Held { content: String::new(), ..h });
                 self.send_cmd(Cmd::CreateSession { working_dir: self.project.clone() });
             }
         }
@@ -1624,12 +1647,12 @@ impl CodeScreen {
         // an open question or plan goes at once (LLM Panel tells the agent the task was stopped)
         self.close_asks();
         self.pending_build = None;
-        // still taking the snapshot: the message never goes
+        // still taking the snapshot: the message never goes, and comes back to the composer
         if let Some(h) = self.held.take() {
             self.running = false;
             self.phase.clear();
             self.turn_t0 = None;
-            self.review.rejected = h.rejected;
+            self.give_back(h);
             return;
         }
         match &self.session {
@@ -1637,12 +1660,30 @@ impl CodeScreen {
                 self.stopping = true;
                 self.send_cmd(Cmd::Cancel { session_id: sid.clone() });
             }
-            // still creating the session: drop the message
+            // still creating the session: the message never goes, and comes back to the composer
             None => {
                 self.queued_send = None;
                 self.running = false;
+                if let Some(h) = self.unsent.take() {
+                    self.give_back(h);
+                }
             }
         }
+    }
+
+    /// A message stopped before it went: its rows leave the transcript, its words go back in the
+    /// composer (before anything typed since) with its pictures, and the agent hears of the files
+    /// rejected with the next one.
+    fn give_back(&mut self, h: Held) {
+        self.items.truncate(h.at);
+        if !h.text.is_empty() {
+            self.input = if self.input.trim().is_empty() { h.text } else { format!("{}\n{}", h.text, self.input) };
+        }
+        let mut pics = h.pics;
+        pics.append(&mut self.pics);
+        self.pics = pics;
+        self.review.rejected = h.rejected;
+        self.focus_input = true;
     }
 
     /// The oldest step waiting for a yes/no, if any (the one the keys answer).
@@ -1951,13 +1992,27 @@ impl CodeScreen {
 
     fn set_approval_mode(&mut self, m: ApprovalMode) {
         let Some(was) = self.store_mode(m) else { return };
-        let Some(sid) = self.session.clone() else { return };
-        if m == ApprovalMode::Review && self.running && self.held.is_none() {
-            // the snapshot first: the gate hears of Review once it's taken
-            self.queue_job(Job::Prepare(Then::Mode(was)));
-        } else {
+        // during a task (a new session's first message, waiting for its session, included) the
+        // snapshot comes first: the gate hears of Review once it's taken. A snapshot this task
+        // already has, or one being taken, covers it: another would take the agent's changes
+        // since for the user's.
+        if m == ApprovalMode::Review && self.running && self.held.is_none() && !self.review.armed {
+            if self.mode_snapshot().is_none() {
+                self.queue_job(Job::Prepare(Then::Mode(was)));
+            }
+            return;
+        }
+        if let Some(sid) = self.session.clone() {
             self.send_cmd(Cmd::SetApprovalMode { session_id: sid, mode: m });
         }
+    }
+
+    /// While the snapshot for a switch to Review during a task is taken: the mode before it.
+    fn mode_snapshot(&self) -> Option<ApprovalMode> {
+        self.review.running.iter().map(|(j, _)| j).chain(&self.review.jobs).find_map(|j| match j {
+            Job::Prepare(Then::Mode(was)) => Some(*was),
+            _ => None,
+        })
     }
 
     fn save_modes(&mut self) {
@@ -1985,6 +2040,8 @@ impl CodeScreen {
                 let job = job.clone();
                 self.review.running = None;
                 self.job_done(job, done);
+                // (which may have started the next job)
+                continue;
             }
             let Some(job) = self.review.jobs.pop_front() else { return };
             let Some(project) = self.review.project.clone() else { return };
@@ -2057,18 +2114,18 @@ impl CodeScreen {
             self.review.collapsed = false;
         }
         match (job, done.result) {
-            (Job::Prepare(Then::Send), Ok(())) => match self.held.take() {
+            (Job::Prepare(Then::Send(id)), Ok(())) => match self.held.take_if(|h| h.id == id) {
                 Some(h) => {
                     self.arm_review();
                     self.phase.clear();
-                    let images = h.pics.iter().map(Pic::image).collect();
-                    self.dispatch(h.content, images);
+                    self.dispatch(h);
                 }
-                // stopped while it was taken
-                None => self.queue_job(Job::Disarm),
+                // stopped while it was taken (a message sent since waits for a snapshot of its own)
+                None if self.held.is_none() => self.queue_job(Job::Disarm),
+                None => {}
             },
-            (Job::Prepare(Then::Send), Err(e)) => {
-                if let Some(h) = self.held.take() {
+            (Job::Prepare(Then::Send(id)), Err(e)) => {
+                if let Some(h) = self.held.take_if(|h| h.id == id) {
                     self.items.truncate(h.at);
                     self.input = h.text;
                     if self.pics.is_empty() {
@@ -2080,7 +2137,10 @@ impl CodeScreen {
                     self.turn_t0 = None;
                     self.focus_input = true;
                 }
-                self.out.push(Out::ToastErr(format!("Review mode couldn't take its snapshot, so nothing was sent. {e}")));
+                // (a message sent since waits for its own snapshot)
+                if self.held.is_none() {
+                    self.out.push(Out::ToastErr(format!("Review mode couldn't take its snapshot, so nothing was sent. {e}")));
+                }
             }
             (Job::Prepare(Then::Mode(_)), Ok(())) => {
                 if self.mode() == ApprovalMode::Review {
@@ -2238,6 +2298,16 @@ impl CodeScreen {
                 self.server = Some(server.clone());
                 self.down = None;
                 self.send_cmd(Cmd::ListSessions { limit: Some(200) });
+                // after Try again: the session shown goes back on, transcript and all. Not when a
+                // message already waits to go (its snapshot was being taken): it starts a session,
+                // as it would have. If it can't yet (MCP servers wait for an answer), it leaves the
+                // screen instead: what's sent next starts another session.
+                if let Some(id) = self.reattach.take().filter(|_| self.held.is_none() && self.queued_send.is_none()) {
+                    self.resume(id.clone());
+                    if self.session.as_deref() != Some(id.as_str()) {
+                        self.leave_session();
+                    }
+                }
                 return;
             }
             Ev::EngineDown { reason, message } => {
@@ -2276,11 +2346,17 @@ impl CodeScreen {
                 let mut fresh = false;
                 if self.session.is_none() {
                     if let Some((text, images)) = self.queued_send.take() {
+                        self.unsent = None;
                         let sid = session.session_id.clone();
                         self.session = Some(sid.clone());
                         fresh = true;
-                        // the gate's mode, before the first message
-                        self.send_cmd(Cmd::SetApprovalMode { session_id: sid.clone(), mode: self.mode() });
+                        // the gate's mode, before the first message (while the snapshot for a
+                        // switch to Review is taken, the mode before: Review follows once it is)
+                        let mode = match self.mode_snapshot() {
+                            Some(was) if self.mode() == ApprovalMode::Review => was,
+                            _ => self.mode(),
+                        };
+                        self.send_cmd(Cmd::SetApprovalMode { session_id: sid.clone(), mode });
                         // the Think level, before the first message: never assumed to be the level
                         // jcode starts a session at
                         self.effort = None;
@@ -2351,6 +2427,7 @@ impl CodeScreen {
                     self.out.push(Out::ToastErr(format!("Coding agent: {message}")));
                 }
                 if self.session.is_none() && self.queued_send.take().is_some() {
+                    self.unsent = None;
                     self.running = false;
                 }
                 self.compacting = false;
@@ -7444,5 +7521,305 @@ mod tests {
         let st = steps(&c);
         assert_eq!((st[0].state, st[0].output.as_str()), (StepState::Done, NO_OUTPUT), "a command that printed nothing");
         assert_eq!((st[1].state, st[1].output.as_str(), st[1].open), (StepState::Stopped, "", false), "one that was stopped");
+    }
+
+
+    /// Stop while Review mode takes its snapshot: the message never goes, and comes back to the
+    /// composer with its pictures (before what was typed since); the transcript loses it, and the
+    /// next message tells the agent of the files rejected.
+    #[test]
+    fn stop_while_the_snapshot_is_taken_gives_the_message_back() {
+        let dir = project_dir("review-give-back");
+        let env = test_env();
+        let (mut c, _log) = recorded();
+        c.projects = vec![dir.clone()];
+        c.open_project(dir.clone());
+        settle(&mut c);
+        c.set_approval_mode(ApprovalMode::Review);
+        c.session = Some("s".into());
+        c.review.rejected = vec!["old.txt".into()];
+        c.input = "refactor the parser".into();
+        c.pics = vec![Pic::new("image/jpeg", "AAAA".into())];
+        c.send(&env);
+        assert!(c.held.is_some() && c.input.is_empty() && c.pics.is_empty());
+        c.input = "and the lexer".into();
+        c.cancel();
+        settle(&mut c);
+        assert_eq!((c.input.as_str(), c.pics.len()), ("refactor the parser\nand the lexer", 1));
+        assert_eq!(c.review.rejected, ["old.txt"]);
+        assert!(c.items.is_empty(), "{:?}", c.items.len());
+        assert!(!c.running && !c.review.armed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stop while jcode makes the session for a first message: the same, and the session it makes
+    /// anyway isn't taken.
+    #[test]
+    fn stop_while_the_session_is_made_gives_the_message_back() {
+        let env = test_env();
+        let (mut c, log) = recorded();
+        c.projects = vec!["/p".into()];
+        c.project = Some("/p".into());
+        c.input = "write the tests".into();
+        c.pics = vec![Pic::new("image/png", png_b64(2, 2))];
+        c.send(&env);
+        assert!(c.running && c.queued_send.is_some() && c.input.is_empty());
+        c.cancel();
+        assert!(!c.running && c.queued_send.is_none());
+        assert_eq!((c.input.as_str(), c.pics.len()), ("write the tests", 1));
+        assert!(c.items.is_empty());
+        c.on_event(Ev::Attached { session: SessionInfo { session_id: "s".into(), title: None, working_dir: Some("/p".into()), status: "idle".into(), updated_at_ms: None } });
+        assert_eq!(c.session, None);
+        let cmds = sent(&log, 1);
+        assert!(!cmds.iter().any(|c| matches!(c, Cmd::SendMessage { .. })), "{cmds:?}");
+    }
+
+    /// The messages the screen has sent so far.
+    fn messages(log: &std::sync::Arc<std::sync::Mutex<Vec<Cmd>>>) -> Vec<String> {
+        log.lock().unwrap().iter().filter_map(|c| if let Cmd::SendMessage { content, .. } = c { Some(content.clone()) } else { None }).collect()
+    }
+
+    /// The commands recorded so far, once `done` holds for them (or after 5 s).
+    fn sent_until(log: &std::sync::Arc<std::sync::Mutex<Vec<Cmd>>>, done: impl Fn(&[Cmd]) -> bool) -> Vec<Cmd> {
+        let t0 = Instant::now();
+        while !done(&log.lock().unwrap()) && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        log.lock().unwrap().clone()
+    }
+
+    /// The approval modes the gate was told, in order.
+    fn modes(cmds: &[Cmd]) -> Vec<ApprovalMode> {
+        cmds.iter().filter_map(|c| if let Cmd::SetApprovalMode { mode, .. } = c { Some(*mode) } else { None }).collect()
+    }
+
+    /// A message is among them.
+    fn a_message(cmds: &[Cmd]) -> bool {
+        cmds.iter().any(|c| matches!(c, Cmd::SendMessage { .. }))
+    }
+
+    /// Stop while the snapshot is taken, then send again before it's done: the new message waits
+    /// for a snapshot of its own, so all the agent's changes are listed, and the user's text can
+    /// be put back. (The store's lock holds the second snapshot back, as a slow one would.)
+    #[test]
+    fn a_message_sent_again_after_stop_waits_for_its_own_snapshot() {
+        let dir = project_dir("review-resend");
+        let path = |f: &str| Path::new(&dir).join(f);
+        std::fs::write(path("a.txt"), "the user's text\n").unwrap();
+        let env = test_env();
+        let (mut c, log) = recorded();
+        c.projects = vec![dir.clone()];
+        c.open_project(dir.clone());
+        settle(&mut c);
+        c.set_approval_mode(ApprovalMode::Review);
+        c.session = Some("s".into());
+        c.input = "first try".into();
+        c.send(&env);
+        c.cancel();
+        // the first snapshot ends, unseen: its result waits for the screen
+        let (job, rx) = c.review.running.take().expect("the first snapshot is being taken");
+        let (tx, waiting) = channel();
+        tx.send(rx.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
+        c.review.running = Some((job, waiting));
+        let store = c.review.store.clone();
+        let lock = store.lock().unwrap();
+        c.input = "second try".into();
+        c.send(&env);
+        let held = c.held.as_ref().map(|h| h.id).expect("nothing goes before its own snapshot");
+        assert!(c.review.running.as_ref().is_some_and(|(j, _)| *j == Job::Prepare(Then::Send(held))), "the first snapshot was seen");
+        assert!(messages(&log).is_empty());
+        drop(lock);
+        settle(&mut c);
+        sent_until(&log, a_message);
+        assert_eq!(messages(&log), ["second try"]);
+        assert!(c.review.armed);
+        // the agent's work
+        std::fs::write(path("a.txt"), "the agent's text\n").unwrap();
+        std::fs::write(path("new.txt"), "the agent's file\n").unwrap();
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env);
+        settle(&mut c);
+        let rows: Vec<&str> = c.review.rows.iter().map(|r| r.change.path.as_str()).collect();
+        assert_eq!(rows, ["a.txt", "new.txt"]);
+        assert!(c.test_step("REJECTALL", &env));
+        settle(&mut c);
+        assert_eq!(std::fs::read_to_string(path("a.txt")).unwrap(), "the user's text\n");
+        assert!(!path("new.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review, Ask, then Review again during a task: the task's snapshot still covers it. A second
+    /// one would take the agent's changes so far for the user's.
+    #[test]
+    fn review_chosen_again_during_a_task_keeps_its_snapshot() {
+        let dir = project_dir("review-again");
+        let path = |f: &str| Path::new(&dir).join(f);
+        std::fs::write(path("a.txt"), "the user's text\n").unwrap();
+        let env = test_env();
+        let (mut c, log) = recorded();
+        c.projects = vec![dir.clone()];
+        c.open_project(dir.clone());
+        settle(&mut c);
+        c.session = Some("s".into());
+        c.input = "go".into();
+        c.send(&env);
+        c.set_approval_mode(ApprovalMode::Review);
+        settle(&mut c);
+        assert!(c.review.armed);
+        // the agent's work, unasked
+        std::fs::write(path("a.txt"), "the agent's text\n").unwrap();
+        c.set_approval_mode(ApprovalMode::Ask);
+        c.set_approval_mode(ApprovalMode::Review);
+        settle(&mut c);
+        let told = modes(&sent_until(&log, |c| modes(c).len() >= 3));
+        assert_eq!(told, [ApprovalMode::Review, ApprovalMode::Ask, ApprovalMode::Review]);
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env);
+        settle(&mut c);
+        let rows: Vec<&str> = c.review.rows.iter().map(|r| r.change.path.as_str()).collect();
+        assert_eq!(rows, ["a.txt"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn attached(c: &mut CodeScreen, dir: &str) {
+        c.on_event(Ev::Attached { session: SessionInfo { session_id: "s".into(), title: None, working_dir: Some(dir.into()), status: "idle".into(), updated_at_ms: None } });
+    }
+
+    /// Review picked just after a new session's first message, while jcode makes the session:
+    /// the snapshot is taken first, and the task's changes are listed.
+    #[test]
+    fn review_picked_while_a_new_sessions_message_waits_snapshots_first() {
+        let dir = project_dir("review-new-session");
+        let path = |f: &str| Path::new(&dir).join(f);
+        std::fs::write(path("a.txt"), "the user's text\n").unwrap();
+        let env = test_env();
+        let (mut c, log) = recorded();
+        c.projects = vec![dir.clone()];
+        c.open_project(dir.clone());
+        settle(&mut c);
+        c.input = "rewrite a.txt".into();
+        c.send(&env);
+        assert!(c.running && c.session.is_none());
+        c.set_approval_mode(ApprovalMode::Review);
+        settle(&mut c);
+        assert!(c.review.armed);
+        attached(&mut c, &dir);
+        assert_eq!(modes(&sent_until(&log, a_message)), [ApprovalMode::Review], "the snapshot was taken before the session came");
+        // the agent's work, unasked
+        std::fs::write(path("a.txt"), "the agent's text\n").unwrap();
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env);
+        settle(&mut c);
+        let rows: Vec<&str> = c.review.rows.iter().map(|r| r.change.path.as_str()).collect();
+        assert_eq!(rows, ["a.txt"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same, the session coming before the snapshot is taken: the gate hears the mode the
+    /// message was sent in, then Review once the snapshot is taken.
+    #[test]
+    fn the_gate_hears_review_once_the_snapshot_is_taken() {
+        let dir = project_dir("review-new-session-slow");
+        let env = test_env();
+        let (mut c, log) = recorded();
+        c.projects = vec![dir.clone()];
+        c.open_project(dir.clone());
+        settle(&mut c);
+        c.input = "go".into();
+        c.send(&env);
+        let store = c.review.store.clone();
+        let lock = store.lock().unwrap();
+        c.set_approval_mode(ApprovalMode::Review);
+        attached(&mut c, &dir);
+        assert_eq!(modes(&sent_until(&log, a_message)), [ApprovalMode::Ask]);
+        assert_eq!(messages(&log), ["go"]);
+        drop(lock);
+        settle(&mut c);
+        assert!(c.review.armed);
+        assert_eq!(modes(&sent_until(&log, |c| modes(c).len() >= 2)), [ApprovalMode::Ask, ApprovalMode::Review]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Try again after the coding agent stopped: the session shown goes back on (jcode gives its
+    /// transcript back) and the next message goes on with it; a compaction it died in doesn't
+    /// keep the composer locked. Try again starts a real engine unless `LLM_PANEL_CODE_MOCK` is
+    /// set, so this runs only with it: `LLM_PANEL_CODE_MOCK=1 cargo test --release try_again`.
+    #[test]
+    fn try_again_puts_the_session_back_on() {
+        if std::env::var("LLM_PANEL_CODE_MOCK").map_or(true, |v| v.is_empty()) {
+            eprintln!("left out: needs LLM_PANEL_CODE_MOCK=1 (Try again would start the real jcode)");
+            return;
+        }
+        let env = test_env();
+        let mut c = screen();
+        c.projects = vec!["/p".into()];
+        c.project = Some("/p".into());
+        c.server = Some("jcode".into());
+        c.session = Some("s".into());
+        c.title = Some("Fix the parser".into());
+        c.items.push(Item::User { text: "Fix the parser".into(), pics: vec![], steer: false, queued: false });
+        c.compacting = true;
+        c.compaction = Some(Compaction { mark: None, t0: Instant::now(), next: Instant::now() });
+        // it stops, and stops again while starting
+        for _ in 0..2 {
+            c.on_event(Ev::EngineDown { reason: agent::DownReason::Exited, message: "jcode exited".into() });
+            c.acts.push(A::Retry);
+            c.apply(&env);
+        }
+        // the new engine (a recorder here) says hello
+        let log = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), egui::Context::default()));
+        c.on_event(Ev::HelloOk { version: 1, server: "recorder".into(), capabilities: vec![] });
+        assert_eq!(c.session.as_deref(), Some("s"));
+        assert!(!c.compacting && c.compaction.is_none());
+        let s = || "s".to_string();
+        let cmds = sent_until(&log, |c| c.contains(&Cmd::GetHistory { session_id: s() }));
+        assert!(cmds.contains(&Cmd::AttachSession { session_id: s() }) && cmds.contains(&Cmd::GetHistory { session_id: s() }), "{cmds:?}");
+        c.on_event(Ev::History { session_id: s(), messages: vec![msg("user", "Fix the parser"), msg("assistant", "Fixed.")] });
+        assert!(matches!(c.items.first(), Some(Item::User { text, .. }) if text == "Fix the parser"));
+        assert!(c.can_send(&env));
+        c.input = "now add tests".into();
+        c.send(&env);
+        let cmds = sent_until(&log, a_message);
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::SendMessage { session_id, content, .. } if session_id == "s" && content == "now add tests")), "{cmds:?}");
+        assert!(!cmds.iter().any(|c| matches!(c, Cmd::CreateSession { .. })));
+    }
+
+    /// Try again while Review takes the snapshot for a message: once taken, the message goes, to a
+    /// new session as it would have, and the session put back doesn't drop it. Needs
+    /// `LLM_PANEL_CODE_MOCK=1`, as above.
+    #[test]
+    fn try_again_keeps_a_message_waiting_for_its_snapshot() {
+        if std::env::var("LLM_PANEL_CODE_MOCK").map_or(true, |v| v.is_empty()) {
+            eprintln!("left out: needs LLM_PANEL_CODE_MOCK=1 (Try again would start the real jcode)");
+            return;
+        }
+        let dir = project_dir("review-try-again");
+        let env = test_env();
+        let (mut c, _) = recorded();
+        c.projects = vec![dir.clone()];
+        c.open_project(dir.clone());
+        settle(&mut c);
+        c.set_approval_mode(ApprovalMode::Review);
+        c.session = Some("s".into());
+        let store = c.review.store.clone();
+        let lock = store.lock().unwrap();
+        c.input = "go on".into();
+        c.send(&env);
+        assert!(c.held.is_some());
+        c.on_event(Ev::EngineDown { reason: agent::DownReason::Exited, message: "jcode exited".into() });
+        c.acts.push(A::Retry);
+        c.apply(&env);
+        let log = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), egui::Context::default()));
+        drop(lock);
+        settle(&mut c);
+        assert!(c.queued_send.is_some());
+        c.on_event(Ev::HelloOk { version: 1, server: "recorder".into(), capabilities: vec![] });
+        assert!(c.queued_send.is_some() && c.session.is_none(), "the message still waits for its session");
+        let cmds = sent_until(&log, |c| c.iter().any(|c| matches!(c, Cmd::ListSessions { .. })));
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::CreateSession { .. })), "{cmds:?}");
+        assert!(!cmds.iter().any(|c| matches!(c, Cmd::AttachSession { .. })), "{cmds:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
