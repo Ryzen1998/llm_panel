@@ -1,0 +1,53 @@
+{% extends "c/_layout.j2" %}
+{% import "c/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+{# The Code screen after a task in Review mode: the review card sits in the conversation. #}
+{% block side %}{{ p.sidebar("code", "ready", live=false) }}{% endblock %}
+{% block top %}{{ p.top_code(0) }}{% endblock %}
+{% block stage %}
+<div class="col">
+  <div class="thread">
+    <div class="flow">
+      <div class="chips">
+        <span class="tchip">{{ icon("terminal") }}Ran<code>cargo test --test bucket</code>3.4 s</span>
+        <span class="tchip">{{ icon("file-pen-line") }}Edited<code>README.md</code><span class="add">+5</span><span class="del">−1</span></span>
+      </div>
+      <div class="prose">
+        <p>Done. <code>Bucket::try_take_n</code> takes <code>n</code> tokens at once, or none if fewer are available. <code>try_take</code> now calls it with 1, and two new tests cover the all-or-nothing rule and refills. <code>cargo test</code> passes: 7 tests, 0 failures.</p>
+      </div>
+      <div class="endline">{{ icon("circle-check") }}Done in 48 s · 11 steps</div>
+      <div class="review glass">
+        <div class="rv-h">
+          <span class="tile">{{ icon("eye") }}</span>
+          <div><b>Review changes</b><small>4 files · <span class="a">+40</span> <span class="d">−7</span> · Reject puts a file back as it was</small></div>
+          <span class="sp"></span>
+          <button class="btn ghost">{{ icon("undo-2") }}Reject all</button>
+          <button class="btn primary">{{ icon("check") }}Accept all</button>
+        </div>
+        <div class="rv-note">{{ icon("square-terminal") }}<span>TODO.md changed while you were using the terminal, so it may be your own work. Reject all leaves it alone.</span></div>
+        <div class="rv-file open">
+          {{ icon("chevron-down") }}<span><em>src/</em>bucket.rs</span>
+          <span class="cnt num"><span class="a">+12</span><span class="d">−6</span></span>
+          <button class="ib">{{ icon("undo-2") }}</button><button class="ib">{{ icon("check") }}</button>
+        </div>
+        <div class="rv-diff">
+          <div class="hunk">{{ d.diff_hunk }}</div>
+          {{ m.diff_rows(d.diff_bucket[2:16]) }}
+          <div class="more"><span>{{ icon("chevrons-up-down") }}Show all 26 lines</span></div>
+        </div>
+        {% for f in d.review_files[1:] %}
+        <div class="rv-file">
+          {{ icon("chevron-right") }}<span><em>{{ f.dir }}</em>{{ f.name }}</span>
+          {% if f.terminal %}<span class="tag warn">terminal</span>{% endif %}
+          {% if f.kind == "new" %}<span class="tag">new</span>{% endif %}
+          <span class="cnt num"><span class="a">+{{ f.add }}</span>{% if f.del %}<span class="d">−{{ f.del }}</span>{% endif %}</span>
+          <button class="ib">{{ icon("undo-2") }}</button><button class="ib">{{ icon("check") }}</button>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+  {{ p.composer_code(running=false, mode="Review", mode_icon="eye") }}
+</div>
+{% endblock %}

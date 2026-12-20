@@ -1,0 +1,78 @@
+{% extends "b/_layout.j2" %}
+{% import "b/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+{# The Code screen after a task in Review mode: the changed files, one diff open. #}
+{% block side %}{{ p.sidebar("code", "ready", live=false) }}{% endblock %}
+{% block status %}{{ p.statusbar("review") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_code(0) }}
+  <div class="thread">
+    <div class="flow">
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          <div class="mh"><b>Qwen4</b><span class="t">15:21</span><span class="r"><span>11 steps · 48 s</span><button class="ib">{{ icon("copy") }}</button></span></div>
+          <div class="steps">
+            <div class="step"><span class="verb">Read</span><code>src/bucket.rs</code><span class="meta">142 lines</span></div>
+            <div class="step"><span class="verb">Read</span><code>tests/bucket.rs</code><span class="meta">58 lines</span></div>
+            <div class="step"><span class="verb">Grep</span><code>try_take</code><span class="meta">6 matches · 3 files</span></div>
+            <div class="step"><span class="verb">Edit</span><code>src/bucket.rs</code><span class="meta"><span class="add">+12</span><span class="del">−6</span></span></div>
+            <div class="step"><span class="verb">Edit</span><code>tests/bucket.rs</code><span class="meta"><span class="add">+22</span></span></div>
+          </div>
+          <div class="body"><p>Both edits are in. Next I'll run the bucket's tests.</p></div>
+          <div class="steps">
+            <div class="step"><span class="verb">Run</span><code>cargo test --test bucket</code><span class="meta">exit 0 · 3.4 s</span></div>
+            <div class="out">{{ m.code_lines(d.test_out) }}</div>
+            <div class="step"><span class="verb">Edit</span><code>README.md</code><span class="meta"><span class="add">+5</span><span class="del">−1</span></span></div>
+            <div class="step"><span class="verb">Plan</span><span style="color:var(--tx-2)">4 steps</span><span class="meta"><span class="add">4 of 4 done</span></span></div>
+          </div>
+          <div class="body">
+            <p>Done. <code>Bucket::try_take_n</code> takes <code>n</code> tokens at once, or none if fewer are available.</p>
+            <ul>
+              <li><b>src/bucket.rs</b>: the new method. <code>try_take</code> now calls it with 1.</li>
+              <li><b>tests/bucket.rs</b>: two tests, for the all-or-nothing rule and for tokens that refill between calls.</li>
+              <li><b>README.md</b>: the method is listed under “Taking tokens”.</li>
+            </ul>
+            <p><code>cargo test</code> passes: 7 tests, 0 failures.</p>
+          </div>
+          <div class="doneln">{{ icon("circle-check") }}Task ended · 4 files to review</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="dock">
+    {{ p.composer_code(running=false, mode="Review", mode_icon="eye") }}
+  </div>
+</section>
+<aside class="dockpane">
+  <div class="ptabs">
+    <div class="ptab on">{{ icon("eye") }}Review<span class="n">4</span></div>
+    <div class="ptab">{{ icon("square-terminal") }}Terminal</div>
+    <div class="end"><button class="ib">{{ icon("maximize-2") }}</button><button class="ib">{{ icon("panel-right-close") }}</button></div>
+  </div>
+  <div class="ptool">
+    <div class="sum"><b>4 files</b>changed<span class="a">+40</span><span class="d">−7</span></div>
+    <span class="sp"></span>
+    <button class="btn sm">{{ icon("undo-2") }}Reject all</button>
+    <button class="btn sm primary">{{ icon("check") }}Accept all</button>
+  </div>
+  <div class="note">{{ icon("square-terminal") }}<span>TODO.md changed while you were using the terminal, so it may be your own work. Reject all leaves it alone.</span></div>
+  {% for f in d.review_files %}
+  <div class="frow {{ 'sel' if f.sel }}">
+    <span class="st {{ 'a' if f.kind == 'new' else 'm' }}">{{ 'A' if f.kind == 'new' else 'M' }}</span>
+    <span><em>{{ f.dir }}</em>{{ f.name }}</span>
+    {% if f.terminal %}<span class="tag warn">terminal</span>{% endif %}
+    <span class="cnt"><span class="a">+{{ f.add }}</span>{% if f.del %}<span class="d">−{{ f.del }}</span>{% endif %}</span>
+    <button class="ib">{{ icon("undo-2") }}</button>
+    <button class="ib">{{ icon("check") }}</button>
+  </div>
+  {% endfor %}
+  <div class="dhead"><span>src/bucket.rs</span><span class="a">+12</span><span class="d">−6</span><span class="sp"></span><small>1 of 4</small><button class="ib">{{ icon("chevron-up") }}</button><button class="ib">{{ icon("chevron-down") }}</button></div>
+  <div class="diff">
+    <div class="hunk">{{ d.diff_hunk }}</div>
+    {{ m.diff_rows(d.diff_bucket) }}
+  </div>
+</aside>
+{% endblock %}

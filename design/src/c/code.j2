@@ -1,0 +1,53 @@
+{% extends "c/_layout.j2" %}
+{% import "c/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+{# The Code screen mid-task in Ask mode: the agent wants to run a command. #}
+{% block side %}{{ p.sidebar("code", "ready") }}{% endblock %}
+{% block top %}{{ p.top_code(1) }}{% endblock %}
+{% block stage %}
+<div class="col">
+  <div class="thread">
+    <div class="flow">
+      <div class="u">Add <code>try_take_n(n)</code> to the bucket: take n tokens at once, or none if fewer are left. Cover it with tests.</div>
+      <div class="a-head"><span class="orb"></span>Qwen4<span class="thought">Thought for 3 seconds{{ icon("chevron-right") }}</span></div>
+      <div class="prose"><p>I'll read the bucket and its tests first.</p></div>
+      <div class="chips">
+        <span class="tchip">{{ icon("file-text") }}Read<code>src/bucket.rs</code></span>
+        <span class="tchip">{{ icon("file-text") }}Read<code>tests/bucket.rs</code></span>
+        <span class="tchip">{{ icon("search") }}Searched<code>try_take</code>6 matches</span>
+      </div>
+      <div class="plan">
+        <div class="plan-h">{{ icon("list-checks") }}Plan<span class="num">2 of 4</span></div>
+        <div class="bar"><i style="width:50%"></i></div>
+        <ul>
+          <li class="done"><span class="ck">{{ icon("check") }}</span>{{ d.plan_items[0] }}</li>
+          <li class="done"><span class="ck">{{ icon("check") }}</span>{{ d.plan_items[1] }}</li>
+          <li class="now"><span class="ck"></span>{{ d.plan_items[2] }}</li>
+          <li><span class="ck"></span>{{ d.plan_items[3] }}</li>
+        </ul>
+      </div>
+      <div class="chips">
+        <span class="tchip">{{ icon("file-pen-line") }}Edited<code>src/bucket.rs</code><span class="add">+12</span><span class="del">−6</span></span>
+        <span class="tchip">{{ icon("file-pen-line") }}Edited<code>tests/bucket.rs</code><span class="add">+22</span></span>
+      </div>
+      <div class="prose"><p>Both edits are in. Next I'll run the bucket's tests.</p></div>
+      <div class="ask">
+        <div class="ask-h">
+          <span class="tile">{{ icon("shield-question-mark") }}</span>
+          <div><b>Run this command?</b><small>Run the bucket tests, the two new ones included.</small></div>
+          <span class="tag warn need">Needs your OK</span>
+        </div>
+        <div class="cmd"><em>$</em>cargo test --test bucket<span class="sp"></span><button class="ib">{{ icon("copy") }}</button></div>
+        <div class="ask-btns">
+          <button class="btn primary">Allow<span class="key">Y</span></button>
+          <button class="btn">Always allow<span class="key">A</span></button>
+          <button class="btn ghost">Deny<span class="key">N</span></button>
+          <small>Always allow covers this exact command, for this session.</small>
+        </div>
+      </div>
+    </div>
+  </div>
+  {{ p.composer_code(running=true, mode="Ask", mode_icon="shield") }}
+</div>
+{% endblock %}

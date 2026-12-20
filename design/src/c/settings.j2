@@ -1,0 +1,53 @@
+{% extends "c/_layout.j2" %}
+{% import "c/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+{# Settings: a frosted dialog over the blurred app; tabs on top, settings in groups. #}
+{% block winclass %}blurred{% endblock %}
+{% block side %}{{ p.sidebar("chat", "ready") }}{% endblock %}
+{% block top %}{{ p.top_chat() }}{% endblock %}
+{% block stage %}{% include "c/_chat_stage.j2" %}{% endblock %}
+{% block over %}
+<div class="scrim"></div>
+<div class="dialog">
+  <div class="dlg-h"><h2>Settings</h2><span class="sp"></span><button class="ib">{{ icon("x") }}</button></div>
+  <div class="tabs">
+    <button>General</button><button class="on">Chat</button><button>Model</button><button>Code agent</button><button>MCP servers</button><button>Memory</button><button>Shortcuts</button><button>About</button>
+  </div>
+  <div class="group-l">Instructions</div>
+  <div class="group">
+    <div class="grow col">
+      <div class="lab"><b>System prompt</b><small>Used in every chat. A chat can add its own instructions on top.</small></div>
+      <div class="field">You are a concise senior engineer. Prefer Rust and Python.<br>Say so when you aren't sure.</div>
+    </div>
+    <div class="grow"><div class="lab"><b>Prompt presets</b></div><span class="hint">3 presets</span>{{ icon("chevron-right", "go") }}</div>
+  </div>
+  <div class="group-l">Answers</div>
+  <div class="group">
+    <div class="grow">
+      <div class="lab"><b>Temperature</b><small>Lower is more exact, higher more varied.</small></div>
+      <div class="slider"><i style="width:35%"></i><u style="left:35%"></u></div><span class="val">0.70</span><span class="switch" style="visibility:hidden"></span>
+    </div>
+    <div class="grow">
+      <div class="lab"><b>Auto-compact</b><small>Summarise older messages at this fill level.</small></div>
+      <div class="slider"><i style="width:85%"></i><u style="left:85%"></u></div><span class="val">85%</span><span class="switch on"></span>
+    </div>
+    <div class="grow">
+      <div class="lab"><b>Show thinking</b><small>Open the model's reasoning while it thinks.</small></div>
+      <span class="switch"></span>
+    </div>
+    <div class="grow"><div class="lab"><b>Advanced sampling</b></div><span class="hint">Top-p, Min-p, repeat penalty, seed</span>{{ icon("chevron-right", "go") }}</div>
+  </div>
+  <div class="group-l">Features</div>
+  <div class="group">
+    <div class="grow">
+      <div class="lab"><b>Memory</b><small>Use the facts you saved in every chat.</small></div>
+      <button class="btn sm">Edit memory…</button><span class="switch on"></span>
+    </div>
+    <div class="grow">
+      <div class="lab"><b>Artifacts</b><small>Let the model make pages, small apps, charts and diagrams.</small></div>
+      <span class="switch on"></span>
+    </div>
+  </div>
+</div>
+{% endblock %}
