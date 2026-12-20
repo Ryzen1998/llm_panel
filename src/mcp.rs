@@ -416,9 +416,9 @@ pub struct FileError {
 impl FileError {
     pub fn say(&self) -> String {
         if self.line > 0 {
-            format!("{}, line {}, column {}: {}", crate::code::tilde(&self.path.to_string_lossy()), self.line, self.column, self.message)
+            format!("{}, line {}, column {}: {}", crate::store::tilde(&self.path.to_string_lossy()), self.line, self.column, self.message)
         } else {
-            format!("{}: {}", crate::code::tilde(&self.path.to_string_lossy()), self.message)
+            format!("{}: {}", crate::store::tilde(&self.path.to_string_lossy()), self.message)
         }
     }
 }
@@ -568,7 +568,7 @@ pub fn load_user() -> Result<UserList, FileError> {
 /// hand edit in progress is never lost.
 pub fn save_user_at(path: &Path, list: &UserList) -> Result<(), String> {
     if let Err(e) = load_user_at(path) {
-        return Err(format!("{} isn't saved over, because it doesn't parse: {}", crate::code::tilde(&path.to_string_lossy()), e.say()));
+        return Err(format!("{} isn't saved over, because it doesn't parse: {}", crate::store::tilde(&path.to_string_lossy()), e.say()));
     }
     write_private(path, list.to_text().as_bytes())
 }
@@ -1167,7 +1167,7 @@ fn scan_file(out: &mut Vec<Found>, app: &'static str, path: &Path, shape: Shape)
             push_some(out, found(entries(&v["mcpServers"], claude_entry), None));
             if let Some(projects) = v["projects"].as_object() {
                 for (dir, p) in projects {
-                    push_some(out, found(entries(&p["mcpServers"], claude_entry), Some(crate::code::tilde(dir))));
+                    push_some(out, found(entries(&p["mcpServers"], claude_entry), Some(crate::store::tilde(dir))));
                 }
             }
         }

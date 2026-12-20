@@ -2362,7 +2362,7 @@ impl Live {
 }
 
 fn tilde(p: &Path) -> String {
-    crate::code::tilde(&p.to_string_lossy())
+    crate::store::tilde(&p.to_string_lossy())
 }
 
 /// Connects to jcode's API. A thread of its own reads the connection's frames, numbered `n`.

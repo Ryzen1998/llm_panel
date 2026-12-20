@@ -2,7 +2,9 @@
 //! (sending, streaming, branching, compaction, auto-start, idle unload) with no UI attached.
 //! Clients drive it with `proto::Cmd` and observe it through `proto::Ev`.
 use crate::api::{self, Event, Sampling, Stream};
-use crate::app::{aider_pids, dsh_pids, estimate_chat_tokens, hermes_in_use, notify_desktop, opencode_pids};
+use crate::api::estimate_chat_tokens;
+use crate::apps::{aider_pids, dsh_pids, hermes_in_use, notify_desktop, opencode_pids};
+use crate::repaint::Repaint;
 use crate::proto::{ChatMeta, Cmd, Ev, FoundChat, StateView};
 use crate::{memory, search};
 use crate::server::{self, CTX_CHOICES, Server, Status};
@@ -73,7 +75,7 @@ pub struct Core {
     s: Settings,
     chats: Vec<Chat>,
     server: Server,
-    ctx: egui::Context,
+    ctx: Repaint,
     ctx_sel: u64,
     live: Option<Live>,
     compacting: Option<Compacting>,
@@ -115,7 +117,7 @@ impl Core {
     pub fn new() -> Self {
         let s = Settings::load();
         // never drawn: api/server only use it to request repaints, which is a no-op here
-        let ctx = egui::Context::default();
+        let ctx = Repaint::default();
         let ctx_sel = if CTX_CHOICES.iter().any(|c| c.0 == s.ctx) { s.ctx } else { 131072 };
         let server = Server::new(ctx.clone(), s.profile().clone(), ctx_sel);
         Core {
