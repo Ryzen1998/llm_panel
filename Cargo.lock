@@ -2287,7 +2287,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "llm-panel"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alacritty_terminal",
  "arboard",
@@ -2322,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "llm-panel-viewer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cairo-rs",
  "gio",

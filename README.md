@@ -88,9 +88,11 @@ The built-in installer handles everything automatically with live progress bars 
 
 LLM Panel also runs on **Windows 10 (1903+) and 11, x64**, with the same Chat, model server and Code screen. Hermes Agent and DeepSeek Harness stay Linux-only, and OpenCode is found rather than installed. The Windows build is new: it is cross-built from Linux and passes its tests under Wine, but it hasn't been tried on a real Windows PC yet.
 
-1. Build the zip on Linux: `packaging/jcode/build-windows.sh`, then `packaging/windows/build-bundle.sh` (it writes `target/windows-bundle/llm-panel-windows-x64.zip`).
-2. On Windows, unzip it and run `llm-panel.exe`. It isn't signed, so SmartScreen warns: click **More info → Run anyway**.
+1. Download **`llm-panel-windows-x64.zip`** from the **[Latest Release](https://github.com/Ryzen1998/llm_panel/releases/latest)** page.
+2. Unzip it anywhere and run `llm-panel.exe`. It isn't signed, so SmartScreen warns: click **More info → Run anyway**.
 3. Click **Install & Set Up**. Everything goes in `%USERPROFILE%\local-llm`; no admin rights needed.
+
+To build the zip yourself, on Linux: `packaging/jcode/build-windows.sh`, then `XWIN_ACCEPT_LICENSE=1 packaging/windows/build-bundle.sh` (it writes `target/windows-bundle/llm-panel-windows-x64.zip`).
 
 ---
 

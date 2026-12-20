@@ -13,7 +13,7 @@ It has:
 project; ignore it here.
 
 ## Where things live
-- Repo: `~/local-llm/panel-rs`, branch `main`, version 0.2.0.
+- Repo: `~/local-llm/panel-rs`, branch `main`, version 0.3.0.
 - Installed binary: `~/local-llm/bin/llm-panel`, with the artifact viewer `llm-panel-viewer` beside it.
 - App data: `~/local-llm/` (`store::root()` is `$HOME/local-llm`):
   - `panel-state.json`: settings;
@@ -513,6 +513,9 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-20, v0.3.0:** the version goes to 0.3.0 for the first release with a Windows zip: the GitHub release
+  carries `llm-panel-windows-x64.zip` beside the Linux bundle, and README's Windows section downloads it from the
+  latest release instead of building it on Linux.
 - **2026-12-20, rewinding a first turn** (`b159dde`): "Rewind last turn" on a session's first
   turn did nothing useful (jcode refuses `message_index` 0, so the message stayed in the session while its words and
   pictures went back to the composer, and sending again gave the agent the message twice). It now starts a new
