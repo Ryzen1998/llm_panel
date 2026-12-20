@@ -462,6 +462,22 @@ fn self_install_panel(tx: &Sender<SetupEvent>, ctx: &egui::Context) {
                 }
             }
         }
+        // the artifact viewer, when it sits beside the launched binary: Chat's Open starts the one
+        // beside the installed binary
+        let viewer = format!("llm-panel-viewer{}", std::env::consts::EXE_SUFFIX);
+        if let Some(src) = exe.parent().map(|p| p.join(&viewer)).filter(|p| p.is_file()) {
+            let dst = bin_dir.join(&viewer);
+            let same = platform::fs::canonicalize(&src).ok().zip(platform::fs::canonicalize(&dst).ok()).is_some_and(|(a, b)| a == b);
+            if !same {
+                match copy_file(&src, &dst) {
+                    Ok(()) => {
+                        let _ = platform::fs::set_mode(&dst, 0o755);
+                        send_log(tx, ctx, format!("Installed the artifact viewer to {}", dst.display()));
+                    }
+                    Err(e) => send_log(tx, ctx, format!("Couldn't install the artifact viewer: {e}")),
+                }
+            }
+        }
     }
     platform::desktop::install_launcher(&home, &target_bin, &dest.join("llm-panel.svg"));
 }
@@ -475,16 +491,22 @@ fn copy_files(src: &std::path::Path, dst: &std::path::Path) -> Result<usize, Str
         if !e.path().is_file() {
             continue;
         }
-        let name = e.file_name();
-        let part = dst.join(format!(".{}.part", name.to_string_lossy()));
-        std::fs::copy(e.path(), &part).map_err(|err| format!("couldn't copy {}: {err}", e.path().display()))?;
-        std::fs::rename(&part, dst.join(&name)).map_err(|err| {
-            let _ = std::fs::remove_file(&part);
-            format!("couldn't put {} in place: {err}", name.to_string_lossy())
-        })?;
+        copy_file(&e.path(), &dst.join(e.file_name()))?;
         n += 1;
     }
     Ok(n)
+}
+
+/// Copies `src` to `dst` through a new file renamed into place, so a program running from an
+/// older copy keeps running.
+fn copy_file(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let part = dst.with_file_name(format!(".{name}.part"));
+    std::fs::copy(src, &part).map_err(|err| format!("couldn't copy {}: {err}", src.display()))?;
+    std::fs::rename(&part, dst).map_err(|err| {
+        let _ = std::fs::remove_file(&part);
+        format!("couldn't put {name} in place: {err}")
+    })
 }
 
 pub(crate) const CANCELLED: &str = "Setup cancelled (downloads are saved and can be resumed anytime).";
@@ -1303,5 +1325,23 @@ mod tests {
         let mut ps = vec![ModelProfile { name: "Other".into(), ..Default::default() }];
         assert_eq!(merge_setup_profile(&mut ps, new), 1);
         assert_eq!(ps.len(), 2);
+    }
+
+    #[test]
+    fn a_copied_program_replaces_the_old_one_whole() {
+        let d = std::env::temp_dir().join(format!("llm-panel-copy-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (src, dst) = (d.join("new"), d.join("llm-panel-viewer"));
+        std::fs::write(&src, b"new viewer").unwrap();
+        std::fs::write(&dst, b"old viewer, longer than the new one").unwrap();
+        copy_file(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new viewer");
+        assert!(!d.join(".llm-panel-viewer.part").exists());
+        // nothing to copy: the old program stays as it was
+        std::fs::write(&dst, b"old").unwrap();
+        assert!(copy_file(&d.join("missing"), &dst).is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

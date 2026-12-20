@@ -1,4 +1,6 @@
 use crate::api::{self, Event, Sampling, Stream};
+use crate::artifact::{self, Artifact, Kind};
+use crate::artifact_ui::{self, CardAct};
 use crate::code::{self, CodeScreen};
 use crate::md::Md;
 use crate::platform::{self, Sig};
@@ -8,6 +10,7 @@ use crate::server::{self, CTX_CHOICES, Server, Status};
 use crate::setup::{self, SetupWizard};
 use crate::store::{self, Attachment, Chat, Compact, Message, ModelProfile, PromptPreset, Settings, fmt_k};
 use crate::theme::{self, icon};
+use crate::viewer::{self, Viewer};
 use base64::Engine;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Key, KeyboardShortcut, Label, Layout, Margin, Modifiers,
@@ -196,6 +199,8 @@ enum Dialog {
     Remember(Box<Remember>),
     /// The memory note: see, edit, turn on or off.
     Memory(Box<MemoryView>),
+    /// The artifact viewer couldn't open: why, and what to do.
+    Viewer(String),
 }
 
 /// Which screen the main area shows.
@@ -258,6 +263,11 @@ enum Act {
     Forget(usize, String),
     OpenMemory,
     ToggleMemory,
+    /// Open the artifact card at (message, segment) of the open chat in the viewer.
+    OpenArtifact(usize, usize),
+    /// Open a code block of an ordinary reply (HTML, SVG, Mermaid, JSX) in the viewer.
+    OpenSnippet(Kind, String),
+    ToggleArtifacts,
 }
 
 pub struct App {
@@ -322,6 +332,38 @@ pub struct App {
     /// the chats' fingerprint they're for.
     search_index: search::Index,
     search_hits: Option<(String, u64, Vec<search::Hit>)>,
+    /// The artifact viewer window (started on the first Open).
+    viewer: Viewer,
+    /// An Open waiting (briefly) for the activation token that lets the viewer come to the front.
+    viewer_wait: Option<ViewerWait>,
+    /// Activation tokens tied to the click (Wayland); without it, winit's (eframe's) tokens.
+    activator: Option<platform::desktop::Activator>,
+}
+
+struct ViewerWait {
+    key: String,
+    versions: Vec<Artifact>,
+    index: usize,
+    /// When the token was asked for, and whether `activator` was asked (or eframe).
+    asked: Option<(Instant, bool)>,
+    /// A version being written for it, to announce once it's open.
+    writing: Option<usize>,
+}
+
+/// An activation-token maker for the window, where the windowing system has them (Wayland).
+fn activator_for(cc: &eframe::CreationContext) -> Option<platform::desktop::Activator> {
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+    let display = match cc.display_handle().ok()?.as_raw() {
+        RawDisplayHandle::Wayland(d) => d.display.as_ptr(),
+        _ => return None,
+    };
+    let surface = match cc.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Wayland(w) => w.surface.as_ptr(),
+        _ => return None,
+    };
+    // SAFETY: the window's own display and surface, which live as long as the window (and the
+    // app, which holds the activator, goes first)
+    unsafe { platform::desktop::Activator::new(display, surface) }
 }
 
 struct TestHook {
@@ -330,10 +372,17 @@ struct TestHook {
     delay: f64,
     taken: bool,
     t_idle: Option<f64>,
+    /// ART: steps: a screenshot asked for and not written yet, and the viewer's answer to one.
+    art_shot: Option<Arc<AtomicBool>>,
+    viewer_shot: Option<(String, bool)>,
+    art_wait_until: Option<f64>,
 }
 
 pub(crate) fn estimate_chat_tokens(s: &Settings, chat: &Chat) -> u64 {
     let mut chars: u64 = s.system.trim().len() as u64 + chat.system.trim().len() as u64;
+    if s.artifacts {
+        chars += api::ARTIFACTS_PROMPT.len() as u64;
+    }
     if let Some(c) = &chat.compact {
         chars += c.summary.len() as u64;
     }
@@ -678,6 +727,9 @@ impl App {
             code: None,
             search_index: search::Index::default(),
             search_hits: None,
+            viewer: Viewer::new(cc.egui_ctx.clone()),
+            viewer_wait: None,
+            activator: activator_for(cc),
             test: std::env::var("LLM_PANEL_SHOT").ok().map(|shot| TestHook {
                 shot,
                 prompts: std::env::var("LLM_PANEL_PROMPTS")
@@ -686,6 +738,9 @@ impl App {
                 delay: std::env::var("LLM_PANEL_DELAY").ok().and_then(|d| d.parse().ok()).unwrap_or(1.5),
                 taken: false,
                 t_idle: None,
+                art_shot: None,
+                viewer_shot: None,
+                art_wait_until: None,
             }),
         }
     }
@@ -997,7 +1052,7 @@ impl App {
         let msg_count = self.chats[ci].messages.len();
         let start = self.chats[ci].compact.as_ref().map(|c| c.upto).unwrap_or(0).min(msg_count - 1);
         let memory = memory::for_prompt(&self.s);
-        let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..msg_count - 1], memory.as_deref());
+        let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..msg_count - 1], memory.as_deref(), self.s.artifacts);
         let stream = api::stream_reply(profile, msgs, sampling, self.ctx.clone());
         if thinking && self.s.show_thinking {
             self.open_thoughts.insert((chat_id.clone(), msg_count - 1));
@@ -1049,6 +1104,9 @@ impl App {
         if let Some(m) = self.chats[ci].messages.last_mut().filter(|m| m.role == "assistant") {
             m.reasoning.push_str(&reasoning);
             m.content.push_str(&content);
+        }
+        if self.viewer.is_open() && (!content.is_empty() || done.is_some()) {
+            self.follow_in_viewer(ci, done.is_none());
         }
         if let Some(r) = done {
             self.last_activity = Instant::now();
@@ -1115,7 +1173,7 @@ impl App {
         let upto = chat.messages.len() - if then_reply { 1 } else { 0 };
         let start = chat.compact.as_ref().map(|c| c.upto).unwrap_or(0).min(upto);
         // (the summary is of the conversation: the memory note stays out of it)
-        let msgs = api::api_messages(&self.s, &chat, &chat.messages[start..upto], None);
+        let msgs = api::api_messages(&self.s, &chat, &chat.messages[start..upto], None, false);
         let cancel = Arc::new(AtomicBool::new(false));
         let rx = api::compact(self.s.profile().clone(), msgs, cancel.clone(), self.ctx.clone());
         self.compacting = Some(Compacting { chat_id: chat.id, upto, then_reply, t0: Instant::now(), rx, cancel });
@@ -1667,12 +1725,22 @@ impl App {
         let Some(i) = self.idx(&id) else { return };
         let c = &self.chats[i];
         let mut md = format!("# {}\n\n", c.title);
+        // artifacts as fenced source, numbered by version
+        let mut versions: HashMap<String, usize> = HashMap::new();
         for m in &c.messages {
             md.push_str(if m.role == "user" { "## You\n\n" } else { "## Assistant\n\n" });
             for a in &m.attachments {
                 md.push_str(&format!("*Attached: {}*\n\n", a.name));
             }
-            md.push_str(&m.content);
+            if m.role == "assistant" {
+                md.push_str(&artifact::to_markdown(&m.content, |a| {
+                    let n = versions.entry(a.id.clone()).or_insert(0);
+                    *n += 1;
+                    Some(*n)
+                }));
+            } else {
+                md.push_str(&m.content);
+            }
             md.push_str("\n\n");
         }
         let fname: String = c.title.chars().map(|ch| if ch.is_alphanumeric() || ch == ' ' { ch } else { '_' }).collect();
@@ -1923,7 +1991,135 @@ impl App {
                     self.s.memory = !self.s.memory;
                     self.save_settings();
                 }
+                Act::OpenArtifact(m, seg) => self.open_artifact(m, seg),
+                Act::OpenSnippet(kind, code) => {
+                    let a = Artifact::from_code(kind, &code);
+                    let key = format!("code/{}", a.id);
+                    self.show_in_viewer(&key, std::slice::from_ref(&a), 0, None);
+                }
+                Act::ToggleArtifacts => {
+                    self.s.artifacts = !self.s.artifacts;
+                    self.save_settings();
+                }
             }
+        }
+    }
+
+    // ------------------------------------------------------------ artifacts
+    /// Opens the card at (message, segment) of the open chat in the viewer, with the artifact's
+    /// other versions a click away there.
+    fn open_artifact(&mut self, msg: usize, seg: usize) {
+        let Some(a) = self.md.arts.at(msg, seg).cloned() else { return };
+        let mut places = self.md.arts.versions(&a.id);
+        let live = self.live.as_ref().is_some_and(|l| l.chat_id == self.md.arts.chat_id());
+        let last_msg = self.chat().messages.len().saturating_sub(1);
+        // a version being written now isn't shown yet: the window says it's coming
+        let writing = live && places.last().is_some_and(|(m, _, v)| *m == last_msg && v.state != artifact::State::Done);
+        if writing {
+            places.pop();
+        }
+        let Some(index) = places.iter().position(|(m, s, _)| (*m, *s) == (msg, seg)) else { return };
+        let n = places.len();
+        let versions: Vec<Artifact> = places.into_iter().map(|(_, _, v)| v).collect();
+        let key = format!("{}/{}", self.md.arts.chat_id(), a.id);
+        self.show_in_viewer(&key, &versions, index, writing.then_some(n + 1));
+    }
+
+    /// Opens an artifact in the viewer, in front: where the system hands out activation tokens,
+    /// after asking for one (see `open_waiting`).
+    fn show_in_viewer(&mut self, key: &str, versions: &[Artifact], index: usize, writing: Option<usize>) {
+        let wait = ViewerWait { key: key.to_string(), versions: versions.to_vec(), index, asked: None, writing };
+        if platform::desktop::ACTIVATION_TOKENS {
+            self.viewer_wait = Some(wait);
+        } else {
+            self.open_now(wait, None);
+        }
+    }
+
+    fn open_now(&mut self, w: ViewerWait, token: Option<String>) {
+        match self.viewer.show(&w.key, &w.versions, w.index, true, token.as_deref()) {
+            Ok(()) => {
+                if let Some(n) = w.writing {
+                    self.viewer.announce(n);
+                }
+            }
+            Err(e) => self.dialog = Dialog::Viewer(e),
+        }
+    }
+
+    /// An Open waiting for its activation token: ask for one, then open with it when it comes,
+    /// or without it after a moment (the window may then come up behind). The token is tied to
+    /// the click where that's possible (`activator`), else eframe's.
+    fn open_waiting(&mut self, frame: &mut eframe::Frame) {
+        if let Some(a) = self.activator.as_mut() {
+            // every frame, so it has seen the click when an Open comes
+            a.pump();
+        }
+        let Some(w) = self.viewer_wait.as_mut() else { return };
+        match w.asked {
+            None => {
+                let ours = self.activator.as_mut().is_some_and(|a| a.request());
+                if !ours {
+                    let _ = frame.take_activation_token();
+                    frame.request_activation_token();
+                }
+                w.asked = Some((Instant::now(), ours));
+                self.ctx.request_repaint_after(Duration::from_millis(16));
+            }
+            Some((t0, ours)) => {
+                let token = if ours { self.activator.as_mut().and_then(|a| a.take()) } else { frame.take_activation_token() };
+                if token.is_some() || t0.elapsed() > Duration::from_millis(400) {
+                    let w = self.viewer_wait.take().unwrap();
+                    self.open_now(w, token);
+                } else {
+                    self.ctx.request_repaint_after(Duration::from_millis(16));
+                }
+            }
+        }
+    }
+
+    /// While a reply streams in the chat `ci`, keeps the viewer on the artifact it shows: a new
+    /// version of it is announced as it starts and shown when it's done. `live`: still streaming.
+    fn follow_in_viewer(&mut self, ci: usize, live: bool) {
+        let chat_id = self.chats[ci].id.as_str();
+        let Some(id) = self.viewer.shown.as_ref().and_then(|(k, _)| k.strip_prefix(chat_id)?.strip_prefix('/')).map(str::to_string) else {
+            return;
+        };
+        let Some(m) = self.chats[ci].messages.last().filter(|m| m.role == "assistant") else { return };
+        if !artifact::may_have(&m.content) {
+            return;
+        }
+        let (versions, writing) = self.md.arts.chat_versions(&self.chats[ci], &id, live);
+        self.viewer.follow(&versions, writing);
+    }
+
+    /// Notices from the viewer: why it couldn't open, a test screenshot written.
+    fn poll_viewer(&mut self) {
+        for n in self.viewer.poll() {
+            match n {
+                viewer::Notice::Failed(why) => {
+                    if matches!(self.dialog, Dialog::None) {
+                        self.dialog = Dialog::Viewer(why);
+                    } else {
+                        self.toast_err(why);
+                    }
+                }
+                viewer::Notice::Closed => {}
+                viewer::Notice::Shot(path, ok) => {
+                    if let Some(t) = self.test.as_mut() {
+                        t.viewer_shot = Some((path, ok));
+                    }
+                }
+            }
+        }
+        // what the cards and code blocks asked for this frame
+        for a in std::mem::take(&mut self.md.arts.actions) {
+            match a {
+                CardAct::Open(m, seg) => self.acts.push(Act::OpenArtifact(m, seg)),
+            }
+        }
+        for (kind, code) in std::mem::take(&mut self.md.open_requests) {
+            self.acts.push(Act::OpenSnippet(kind, code));
         }
     }
 }
@@ -2932,6 +3128,7 @@ impl App {
         // Split borrows: zero cloning of Chat / Messages per frame
         let chat = &self.chats[ci];
         let md = &mut self.md;
+        md.arts.begin(chat, live_here.is_some());
         let textures = &mut self.textures;
         let acts = &mut self.acts;
         let open_thoughts = &self.open_thoughts;
@@ -3132,7 +3329,7 @@ impl App {
             ui.add_space(4.0);
         }
         if !m.content.is_empty() {
-            md.show(ui, &m.content, theme::TEXT);
+            artifact_ui::reply(ui, md, i, &m.content);
         } else if streaming && !live_thinking {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(13.0).color(theme::MUTED));
@@ -3171,7 +3368,7 @@ impl App {
             if show {
                 ui.add_space(-5.0);
                 if theme::icon_btn(ui, icon::COPY, 24.0).on_hover_text("Copy").clicked() {
-                    acts.push(Act::Copy(m.content.clone()));
+                    acts.push(Act::Copy(md.arts.copy_text(i, &m.content)));
                 }
                 if !m.content.trim().is_empty() && theme::icon_btn(ui, memory_ui::BRAIN, 24.0).on_hover_text("Remember this").clicked() {
                     acts.push(Act::Remember(i));
@@ -3433,6 +3630,9 @@ impl App {
                             if mem.secondary_clicked() {
                                 self.acts.push(Act::OpenMemory);
                             }
+                            if artifact_ui::switch(ui, self.s.artifacts, ui_sz).clicked() {
+                                self.acts.push(Act::ToggleArtifacts);
+                            }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 // the button is Stop while a reply streams or a compaction runs
                                 let live = self.live.is_some() || self.compacting.is_some();
@@ -3527,6 +3727,9 @@ impl App {
                                     open_memory = true;
                                 }
                             });
+                            ui.end_row();
+                            field_label(ui, "Artifacts");
+                            ui.checkbox(&mut self.s.artifacts, "Let the model make pages, small apps, charts and diagrams that open in the viewer");
                             ui.end_row();
                             field_label(ui, "Text size");
                             ui.add(egui::Slider::new(&mut self.s.text_size, 12.0..=19.0).step_by(0.5).suffix(" px"));
@@ -4469,6 +4672,38 @@ impl App {
                     },
                 }
             }
+            Dialog::Viewer(why) => {
+                let why = why.clone();
+                // the explanation, then (after a blank line) commands to copy
+                let (text, commands) = why.split_once("\n\n").unwrap_or((why.as_str(), ""));
+                let r = modal("viewer").show(ctx, |ui| {
+                    ui.set_width(520.0);
+                    heading(ui, "The viewer can't open");
+                    ui.add(Label::new(RichText::new(text).size(ui_sz).color(theme::MUTED)).wrap().selectable(true));
+                    if !commands.is_empty() {
+                        ui.add_space(10.0);
+                        Frame::new()
+                            .fill(theme::CODE)
+                            .stroke(Stroke::new(1.0, theme::BORDER))
+                            .corner_radius(theme::R)
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(Label::new(RichText::new(commands).font(FontId::monospace(small)).color(theme::TEXT)).wrap().selectable(true));
+                            });
+                    }
+                    ui.add_space(16.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary(ui, "OK").clicked() {
+                            close = true;
+                        }
+                        if !commands.is_empty() && plain(ui, "Copy").clicked() {
+                            ui.ctx().copy_text(commands.to_string());
+                        }
+                    });
+                });
+                close |= r.should_close();
+            }
             Dialog::Summary(s) => {
                 let s = s.clone();
                 let r = modal("summary").show(ctx, |ui| {
@@ -5023,6 +5258,150 @@ impl App {
         true
     }
 
+    /// Screenshot-hook steps for artifacts (see CLAUDE.md, "Test hooks"). They run while a reply
+    /// streams too; `true` when the step is done.
+    fn artifact_test_step(&mut self, p: &str, ctx: &egui::Context, now: f64) -> bool {
+        let rest = p.strip_prefix("ART:").unwrap_or(p);
+        let (step, arg) = rest.split_once(':').unwrap_or((rest, ""));
+        let nth = |arg: &str| arg.trim().parse::<usize>().unwrap_or(0);
+        match step {
+            "ON" | "OFF" => self.s.artifacts = step == "ON",
+            // a reply streamed from a file, without the model: the user's line, "---", the reply
+            "FAKE" => {
+                let text = match std::fs::read_to_string(arg) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        self.toast_err(format!("ART:FAKE {arg}: {e}"));
+                        return true;
+                    }
+                };
+                let (user, reply) = text.split_once("\n---\n").unwrap_or(("Make it", text.as_str()));
+                let reply = reply.to_string();
+                let c = self.chat_mut();
+                c.messages.push(Message::user(user.trim().to_string(), vec![]));
+                c.messages.push(Message { role: "assistant".into(), ..Default::default() });
+                let (tx, rx) = channel();
+                let cancel = Arc::new(AtomicBool::new(false));
+                let (stop, repaint) = (cancel.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let chars: Vec<char> = reply.chars().collect();
+                    for chunk in chars.chunks(12) {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let _ = tx.send(Event::Content(chunk.iter().collect()));
+                        repaint.request_repaint();
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    let _ = tx.send(Event::Done(Ok(())));
+                    repaint.request_repaint();
+                });
+                self.live = Some(Live {
+                    chat_id: self.cur.clone(),
+                    stream: Stream { rx, cancel },
+                    thinking: false,
+                    t0: Instant::now(),
+                    t_answer: None,
+                    usage: None,
+                    speed: None,
+                    streamed_chars: 0,
+                });
+                self.scroll_bottom = true;
+            }
+            "WAIT" => {
+                let (what, n) = arg.split_once(':').unwrap_or((arg, ""));
+                return match what {
+                    "idle" => self.live.is_none(),
+                    // the block being written has this many lines
+                    "lines" => self.md.arts.writing().is_some_and(|(_, _, lines)| lines >= nth(n)),
+                    "viewer" => self.viewer.is_open(),
+                    _ => true,
+                };
+            }
+            "SLEEP" => {
+                let t = self.test.as_mut().unwrap();
+                let until = *t.art_wait_until.get_or_insert(now + arg.parse::<f64>().unwrap_or(1.0));
+                if now < until {
+                    return false;
+                }
+                t.art_wait_until = None;
+            }
+            "OPEN" => {
+                if let Some(&(m, seg)) = self.md.arts.cards_from_end().get(nth(arg)) {
+                    self.acts.push(Act::OpenArtifact(m, seg));
+                }
+            }
+            "CODE" => {
+                if let Some(&(m, seg)) = self.md.arts.cards_from_end().get(nth(arg)) {
+                    let key = (self.md.arts.chat_id().to_string(), m, seg);
+                    if !self.md.arts.code_open.remove(&key) {
+                        self.md.arts.code_open.insert(key);
+                    }
+                }
+            }
+            // the first code block in the chat that has an Open button
+            "SNIPPET" => {
+                let found = self.chat().messages.iter().filter(|m| m.role == "assistant").find_map(|m| {
+                    crate::md::code_blocks(&m.content).into_iter().find_map(|(lang, code)| Kind::of_code(&lang, &code).map(|k| (k, code)))
+                });
+                if let Some((kind, code)) = found {
+                    self.acts.push(Act::OpenSnippet(kind, code));
+                }
+            }
+            // a screenshot of this window, now (mid-stream too)
+            "SHOT" => {
+                let t = self.test.as_mut().unwrap();
+                if let Some(done) = &t.art_shot {
+                    if !done.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    t.art_shot = None;
+                    return true;
+                }
+                let done = Arc::new(AtomicBool::new(false));
+                t.art_shot = Some(done.clone());
+                let path = arg.to_string();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                    let [w, h] = img.size;
+                    let buf: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                    if let Some(im) = image::RgbaImage::from_raw(w as u32, h as u32, buf) {
+                        let _ = im.save(&path);
+                    }
+                    done.store(true, Ordering::Relaxed);
+                })));
+                return false;
+            }
+            // this window's focus, size and pointer, to stderr
+            "STATE" => {
+                let (focused, pos, rect) = ctx.input(|i| (i.focused, i.pointer.latest_pos(), i.content_rect()));
+                eprintln!("ART:STATE {arg}: focused {focused}, pointer {pos:?}, size {:?}", rect.size());
+            }
+            // what the viewer wrote to stderr, to a file
+            "VLOG" => {
+                let _ = std::fs::write(arg, self.viewer.log_text());
+            }
+            // a screenshot of the viewer's page
+            "VSHOT" => {
+                if !self.viewer.is_open() {
+                    self.toast_err("ART:VSHOT: the viewer isn't open");
+                    return true;
+                }
+                let t = self.test.as_mut().unwrap();
+                if t.viewer_shot.take().is_some() {
+                    t.art_shot = None;
+                    return true;
+                }
+                if t.art_shot.is_none() {
+                    t.art_shot = Some(Arc::new(AtomicBool::new(false)));
+                    self.viewer.screenshot(arg);
+                }
+                return false;
+            }
+            _ => {}
+        }
+        true
+    }
+
     /// Screenshot-hook steps for memory and search (see CLAUDE.md, "Test hooks").
     fn is_memory_step(p: &str) -> bool {
         const PREFIXES: [&str; 4] = ["REMEMBER:", "FACT:", "MEMTEXT:", "SEARCH:"];
@@ -5118,6 +5497,15 @@ impl App {
             }
             return;
         }
+        if let Some(p) = t.prompts.first().filter(|p| p.starts_with("ART:")).cloned() {
+            t.t_idle = None;
+            if self.artifact_test_step(&p, ctx, now) {
+                if let Some(t) = self.test.as_mut() {
+                    t.prompts.remove(0);
+                }
+            }
+            return;
+        }
         let writing = matches!(&self.dialog, Dialog::Remember(d) if d.writing());
         let idle = self.live.is_none() && self.compacting.is_none() && self.atts_rx.is_none() && !writing;
         let ui_only = t.prompts.first().is_some_and(|p| {
@@ -5182,7 +5570,7 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.textures.begin_frame();
         if self.raise.swap(false, Ordering::Relaxed) {
@@ -5433,8 +5821,9 @@ impl eframe::App for App {
                     }
                 } else if i.modifiers.command && i.modifiers.shift {
                     if i.key_pressed(Key::C) {
-                        if let Some(m) = self.chat().messages.iter().rev().find(|m| m.role == "assistant" && !m.content.is_empty()) {
-                            self.acts.push(Act::Copy(m.content.clone()));
+                        if let Some(i) = self.chat().messages.iter().rposition(|m| m.role == "assistant" && !m.content.is_empty()) {
+                            let text = self.md.arts.copy_text(i, &self.chat().messages[i].content);
+                            self.acts.push(Act::Copy(text));
                         }
                     } else if i.key_pressed(Key::N) {
                         self.acts.push(Act::NewTempChat);
@@ -5561,8 +5950,10 @@ impl eframe::App for App {
         self.test_hook(&ctx);
         self.dialogs(&ctx);
         self.code_outs();
+        self.poll_viewer();
         self.toasts(&ctx);
         self.apply(&ctx);
+        self.open_waiting(frame);
     }
 
     /// Every way out of the app ends here: jcode, and the commands it runs, stop with it.
@@ -5570,6 +5961,7 @@ impl eframe::App for App {
         if let Some(c) = self.code.as_mut() {
             c.shutdown();
         }
+        self.viewer.close();
     }
 }
 
@@ -5582,6 +5974,7 @@ mod tests {
         let mut s = Settings::default();
         s.system.clear();
         s.memory = false;
+        s.artifacts = false;
         let mut chat = Chat::default();
         chat.messages.push(Message::user("x".repeat(300), vec![]));
         let base = estimate_chat_tokens(&s, &chat);
