@@ -25,7 +25,8 @@
 //! [`install`] installs LLM Panel's build of jcode when a copy comes with LLM Panel ([`bundled`]),
 //! checking it against its BUILD-INFO; otherwise it downloads the pinned release and checks its
 //! size and SHA-256 before unpacking it.
-use crate::agent::{AlwaysRule, ApprovalMode, Backend, Cmd, DownReason, Emitter, Ev, HistoryMessage, Link, PermissionDecision, client_frame, hello_frame, server_frame};
+use crate::agent::{AlwaysRule, ApprovalMode, Backend, Cmd, DownReason, Emitter, Ev, HistoryMessage, Link, PermissionDecision, QuestionKind, client_frame, hello_frame, server_frame};
+use crate::plan;
 use crate::mcp::Origin;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -255,6 +256,10 @@ impl Paths {
     }
     fn approval_sock(&self) -> PathBuf {
         self.socks.join("approval.sock")
+    }
+    /// Where LLM Panel's own MCP server asks the panel ([`plan::SOCK_ENV`] overrides it).
+    fn plan_sock(&self) -> PathBuf {
+        std::env::var_os(plan::SOCK_ENV).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| self.socks.join("plan.sock"))
     }
 }
 
@@ -630,9 +635,14 @@ fn jcode_env(paths: &Paths, hook: &str, owner: &str) -> Vec<(&'static str, std::
     // jcode runs `git status` and `git diff` in the project, which rewrite the repo's index
     // (its cache of file times); with these git only reads it, and prints the same
     set("GIT_OPTIONAL_LOCKS", &"0");
-    set("GIT_CONFIG_COUNT", &"1");
+    set("GIT_CONFIG_COUNT", &"2");
     set("GIT_CONFIG_KEY_0", &"diff.autoRefreshIndex");
     set("GIT_CONFIG_VALUE_0", &"false");
+    // a bare repository inside the project (say a committed `fixtures/x.git`) isn't used unless
+    // it's named with --git-dir: its own settings could run programs from `git log` or `git
+    // status`, even in Plan mode
+    set("GIT_CONFIG_KEY_1", &"safe.bareRepository");
+    set("GIT_CONFIG_VALUE_1", &"explicit");
     set("JCODE_HOOK_PRE_TOOL", &hook);
     set("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS", &HOOK_TIMEOUT_MS);
     set(APPROVAL_ENV, &paths.approval_sock());
@@ -969,6 +979,37 @@ enum In {
     /// jcode closed the connection.
     Closed,
     Ask(Ask),
+    Question(QAsk),
+}
+
+/// A request from LLM Panel's own MCP server: a question or a plan for the user. The connection
+/// waits for the answer.
+struct QAsk {
+    conn: Stream,
+    tool: String,
+    input: Value,
+}
+
+/// A call to one of LLM Panel's own tools that the gate let through, waiting for its request on
+/// the plan socket.
+struct PanelCall {
+    session: String,
+    /// `ask_user` or `present_plan`.
+    tool: String,
+    /// The tool's arguments.
+    args: Value,
+    /// The step it is, when known; else what finds it: the call as the gate saw it.
+    step: Option<String>,
+    gate_tool: String,
+    call_id: Option<String>,
+    input: Value,
+}
+
+/// A question or plan on the screen.
+struct Open {
+    conn: Stream,
+    session: String,
+    step: Option<String>,
 }
 
 /// A tool call held at the gate: the hook's connection, and what it asked about.
@@ -1005,11 +1046,15 @@ struct Call {
 /// The streamed tool call a gate request is about: the one jcode names, else the oldest of the
 /// session's calls to that tool not matched yet (the one with the same input, if there is one).
 fn match_call(calls: &mut [Call], a: &Ask) -> Option<String> {
-    let i = match a.call_id.as_ref().and_then(|id| calls.iter().position(|c| &c.id == id)) {
+    find_call(calls, &a.session, &a.tool, a.call_id.as_deref(), &a.input)
+}
+
+fn find_call(calls: &mut [Call], session: &str, tool: &str, call_id: Option<&str>, input: &Value) -> Option<String> {
+    let i = match call_id.and_then(|id| calls.iter().position(|c| c.id == id)) {
         Some(i) => i,
         None => {
-            let cands: Vec<usize> = (0..calls.len()).filter(|&i| calls[i].session == a.session && calls[i].name == a.tool && !calls[i].gated).collect();
-            let same = cands.iter().copied().find(|&i| serde_json::from_str::<Value>(&calls[i].raw).is_ok_and(|v| v == a.input));
+            let cands: Vec<usize> = (0..calls.len()).filter(|&i| calls[i].session == session && calls[i].name == tool && !calls[i].gated).collect();
+            let same = cands.iter().copied().find(|&i| serde_json::from_str::<Value>(&calls[i].raw).is_ok_and(|v| v == *input));
             same.or_else(|| cands.first().copied())?
         }
     };
@@ -1120,6 +1165,9 @@ enum McpCheck {
     Free,
     /// Runs this tool (by its jcode name) of a server that is on: as the mode says.
     Run(String),
+    /// A tool of LLM Panel's own server (`ask_user`, `present_plan`): runs in every mode, since
+    /// all it does is put a question to the user.
+    Panel(String),
     Deny(&'static str),
 }
 
@@ -1127,20 +1175,29 @@ const MCP_MANAGED: &str = "MCP servers are set up by the user in LLM Panel, so t
 const MCP_UNKNOWN: &str = "This MCP tool isn't from a server the user set up in LLM Panel for this session, so it was not run.";
 const MCP_OFF: &str = "The user turned this MCP server off in LLM Panel, so its tools don't run.";
 
+// Plan mode's refusals: the model reads them as the tool's error, so they say why and what to do
+// instead, and not to try again.
+const PLAN_EDIT: &str = "Blocked: LLM Panel is in Plan mode, which is read-only, so no file can be changed yet. Don't retry this or look for another way to change files. Keep exploring with read and agentgrep, ask the user with ask_user if something is unclear, and when your plan is ready, call present_plan. Once the user approves it, you can build.";
+const PLAN_CMD: &str = "Blocked: LLM Panel is in Plan mode, which is read-only, and this command isn't on its short list of commands that only read. Don't run it again or work around it. Plan mode runs simple commands such as ls, cat, head, tail, wc, grep, rg, find (without -exec or -delete) and git status, log, diff and show, with no redirection into files, no $ or backquotes, and wildcards only in quotes. Use read and agentgrep for the rest, ask the user with ask_user if something is unclear, and call present_plan when your plan is ready.";
+const PLAN_CMD_WINDOWS: &str = "Blocked: LLM Panel is in Plan mode, which is read-only, and this command isn't on its short list of commands that only read. Don't run it again or work around it. Plan mode runs simple commands such as dir, type, findstr, where, tree and git status, log, diff and show, and PowerShell's Get-ChildItem, Get-Content and Select-String, with no redirection into files and no % or $ variables. Use read and agentgrep for the rest, ask the user with ask_user if something is unclear, and call present_plan when your plan is ready.";
+const PLAN_MCP: &str = "Blocked: LLM Panel is in Plan mode, which is read-only, and it can't tell whether this MCP tool changes anything, so MCP tools don't run while planning. Don't retry it. Say in your plan where you would use it, and call present_plan when your plan is ready.";
+const PLAN_OTHER: &str = "Blocked: LLM Panel is in Plan mode, which is read-only, so this tool doesn't run while planning. Don't retry it. Explore with read, agentgrep and read-only commands, ask the user with ask_user if something is unclear, and call present_plan when your plan is ready.";
+
 /// The gate's MCP policy: a call to a tool of a server given to the session (`names`) that is still
 /// on (`on`) is judged by the mode; tools of any other server are refused, and so is managing
 /// servers through jcode's `mcp` tool. `None` for tools that aren't MCP's.
 fn mcp_check(tool: &str, input: &Value, names: Option<&BTreeMap<String, Origin>>, on: &dyn Fn(&Origin) -> bool) -> Option<McpCheck> {
     let none = BTreeMap::new();
     let names = names.unwrap_or(&none);
-    let judge = |server: &str, run: String| match names.get(server) {
+    let judge = |server: &str, run: String, raw: &str| match names.get(server) {
         None => McpCheck::Deny(MCP_UNKNOWN),
+        Some(Origin::Panel) => McpCheck::Panel(raw.to_string()),
         Some(o) if !on(o) => McpCheck::Deny(MCP_OFF),
         Some(_) => run.is_empty().then_some(McpCheck::Free).unwrap_or(McpCheck::Run(run)),
     };
     if tool.starts_with("mcp__") {
         return Some(match crate::mcp::tool_server(tool, names) {
-            Some((server, _)) => judge(server, tool.to_string()),
+            Some((server, raw)) => judge(server, tool.to_string(), raw),
             None => McpCheck::Deny(MCP_UNKNOWN),
         });
     }
@@ -1154,9 +1211,9 @@ fn mcp_check(tool: &str, input: &Value, names: Option<&BTreeMap<String, Origin>>
     let given = |k: &str| input.get(k).is_some_and(|v| !v.is_null());
     Some(match (action, server) {
         ("search" | "list", _) => McpCheck::Free,
-        ("call", Some(s)) => judge(s, crate::agent::mcp_call_target(tool, input).unwrap_or_else(|| crate::mcp::dispatch_name(s, ""))),
+        ("call", Some(s)) => judge(s, crate::agent::mcp_call_target(tool, input).unwrap_or_else(|| crate::mcp::dispatch_name(s, "")), input["tool"].as_str().unwrap_or_default()),
         // a server given to the session, by name (jcode would also connect ones that are off)
-        ("connect", Some(s)) if !given("command") && !given("url") => judge(s, String::new()),
+        ("connect", Some(s)) if !given("command") && !given("url") => judge(s, String::new(), ""),
         ("call", None) => McpCheck::Deny(MCP_UNKNOWN),
         _ => McpCheck::Deny(MCP_MANAGED),
     })
@@ -1171,9 +1228,11 @@ fn verdict(owned: bool, tool: &str, input: &Value, rules: &[AlwaysRule], mode: A
     }
     if let Some(m) = mcp {
         return match m {
-            McpCheck::Free => Verdict::Allow,
+            McpCheck::Free | McpCheck::Panel(_) => Verdict::Allow,
             McpCheck::Deny(why) => Verdict::Deny(why),
             McpCheck::Run(t) => match mode {
+                // no telling what it changes
+                ApprovalMode::Plan => Verdict::Deny(PLAN_MCP),
                 ApprovalMode::Ask if rules.iter().any(|r| matches!(r, AlwaysRule::McpTool { tool } if *tool == t)) => Verdict::Allow,
                 ApprovalMode::Ask => Verdict::Ask(None),
                 // the user set the server up, and the mode lets tools run
@@ -1182,6 +1241,7 @@ fn verdict(owned: bool, tool: &str, input: &Value, rules: &[AlwaysRule], mode: A
         };
     }
     match mode {
+        ApprovalMode::Plan => plan_verdict(tool, input, at),
         ApprovalMode::Ask if rules.iter().any(|r| r.covers(tool, input)) => Verdict::Allow,
         ApprovalMode::Ask => Verdict::Ask(None),
         // the panel answers yes itself, through the same gate, unless the call is on the list
@@ -1190,6 +1250,19 @@ fn verdict(owned: bool, tool: &str, input: &Value, rules: &[AlwaysRule], mode: A
             None => Verdict::Allow,
         },
     }
+}
+
+/// Plan mode is read-only: a command runs only if it surely just reads, and nothing else that
+/// isn't read-only runs. Never asks ("Always allow" rules don't count either): the user approves
+/// the plan, not each call.
+fn plan_verdict(tool: &str, input: &Value, at: Place) -> Verdict {
+    if tool == "bash" {
+        return match crate::guard::read_only_command(input, at.project, at.cwd) {
+            true => Verdict::Allow,
+            false => Verdict::Deny(if platform::WINDOWS { PLAN_CMD_WINDOWS } else { PLAN_CMD }),
+        };
+    }
+    Verdict::Deny(if crate::agent::EDIT_TOOLS.contains(&tool) { PLAN_EDIT } else { PLAN_OTHER })
 }
 
 /// Removes the reasoning jcode keeps inside stored assistant text (`*⁣…⁣*`, U+2063 markers).
@@ -1293,7 +1366,8 @@ fn cmd_session(c: &Cmd) -> Option<&str> {
         | Cmd::RuntimeCommand { session_id, .. }
         | Cmd::RevokeRule { session_id, .. }
         | Cmd::SetApprovalMode { session_id, .. }
-        | Cmd::ListTools { session_id } => Some(session_id),
+        | Cmd::ListTools { session_id }
+        | Cmd::AnswerQuestion { session_id, .. } => Some(session_id),
         Cmd::CreateSession { .. } | Cmd::ListSessions { .. } => None,
     }
 }
@@ -1340,6 +1414,15 @@ struct Live {
     /// Sessions whose tool list is asked for again when their turn ends (jcode answers
     /// `list_tools` only between turns).
     tools_later: HashSet<String>,
+    /// The gate's program, which is also LLM Panel's own MCP server.
+    gate: PathBuf,
+    /// Where that server asks (`None` if the socket couldn't be opened: no questions then).
+    plan_sock: Option<PathBuf>,
+    plan_stop: Arc<AtomicBool>,
+    panel_calls: Vec<PanelCall>,
+    /// Questions and plans on the screen, by request id.
+    questions: HashMap<String, Open>,
+    n_q: u64,
 }
 
 /// The same folder, symlinks and all.
@@ -1399,6 +1482,22 @@ impl Live {
             let (tx, stop, log) = (tx.clone(), gates_stop.clone(), log.clone());
             let _ = std::thread::Builder::new().name("jcode-gates".into()).spawn(move || serve_gates(listener, tx, stop, log));
         }
+        // LLM Panel's own MCP server asks here
+        let plan_stop = Arc::new(AtomicBool::new(false));
+        let plan_sock = paths.plan_sock();
+        let _ = std::fs::remove_file(&plan_sock);
+        let plan_sock = match Listener::bind(&plan_sock) {
+            Ok(l) => {
+                let _ = platform::fs::set_mode(&plan_sock, 0o600);
+                let (tx, stop, log) = (tx.clone(), plan_stop.clone(), log.clone());
+                let _ = std::thread::Builder::new().name("jcode-questions".into()).spawn(move || serve_questions(l, tx, stop, log));
+                Some(plan_sock)
+            }
+            Err(e) => {
+                log.line("plan", &format!("couldn't open the plan socket ({e}): the agent can't ask questions or present plans"));
+                None
+            }
+        };
         let hook = format!("{} {GATE_ARG}", shell_quote(&gate));
         let inst = Instance::launch(paths, &hook, &gate).map_err(down)?;
         let sock = Stream::connect(paths.api_sock()).map_err(|e| down(format!("Couldn't connect to jcode: {e}")))?;
@@ -1436,6 +1535,12 @@ impl Live {
             preparing: vec![],
             tool_lists: HashMap::new(),
             tools_later: HashSet::new(),
+            gate,
+            plan_sock,
+            plan_stop,
+            panel_calls: vec![],
+            questions: HashMap::new(),
+            n_q: 0,
         };
         live.out.emit(Ev::JcodeBuild { project_switch: switch });
         live.write(&hello_frame());
@@ -1457,6 +1562,7 @@ impl Live {
                 Ok(In::Cmd(c)) => self.on_cmd(c),
                 Ok(In::Frame(r, ev)) => self.on_frame(r, ev),
                 Ok(In::Ask(a)) => self.on_ask(a),
+                Ok(In::Question(q)) => self.on_question(q),
                 Ok(In::Closed) => self.on_closed(),
                 Ok(In::Gone) | Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => {}
@@ -1512,6 +1618,17 @@ impl Live {
             }
             return;
         }
+        // answers go to LLM Panel's own MCP server, not to jcode
+        if let Cmd::AnswerQuestion { request_id, answer, .. } = &cmd {
+            match self.questions.remove(request_id) {
+                Some(q) => {
+                    self.log.line("plan", &format!("{request_id} answered"));
+                    plan::reply(&q.conn, answer, false);
+                }
+                None => self.log.line("plan", &format!("{request_id} was closed before the answer came")),
+            }
+            return;
+        }
         // the rules are this client's, not jcode's
         if let Cmd::RevokeRule { session_id, rule } = &cmd {
             if self.always.revoke(session_id, rule) {
@@ -1545,6 +1662,8 @@ impl Live {
             Cmd::Cancel { session_id } => {
                 let sid = session_id.clone();
                 self.deny_session(&sid, STOPPED);
+                self.close_questions(|q| q.session == sid, plan::STOPPED);
+                self.panel_calls.retain(|p| p.session != sid);
                 self.send(&cmd, false);
                 let n = self.inst.kill_commands();
                 self.log.line("--", &format!("stop: killed {n} running command(s)"));
@@ -1605,7 +1724,7 @@ impl Live {
             self.log.line("mcp", &format!("mcp-projects.json ignored ({why}): no project server is allowed"));
         }
         let project = dir.map(|d| crate::mcp::ProjectState::load(d, &answers)).unwrap_or_default();
-        let (given, names) = if self.switch {
+        let (mut given, mut names) = if self.switch {
             let g = crate::mcp::for_jcode(&user, &project.on());
             let names = g.names.clone();
             (g, names)
@@ -1617,6 +1736,17 @@ impl Live {
             let names = crate::mcp::jcode_own_names(&g, &project);
             (g, names)
         };
+        if let Some(sock) = &self.plan_sock {
+            let entry = json!({
+                "command": self.gate.to_string_lossy(),
+                "args": [plan::MCP_ARG],
+                "env": { plan::SOCK_ENV: sock.to_string_lossy() },
+                "shared": false,
+                // a question waits for the user: jcode's 30 s default would end it
+                "timeout_secs": 86_400,
+            });
+            crate::mcp::add_panel(&mut given, &mut names, entry);
+        }
         crate::mcp::write_given(&self.paths.home, &given)?;
         let list: Vec<&str> = names.keys().map(String::as_str).collect();
         self.log.line("mcp", &format!("session servers: [{}]", list.join(", ")));
@@ -1689,6 +1819,7 @@ impl Live {
                 self.calls.retain(|c| &c.id != call_id);
                 let (sid, cid) = (session_id.clone(), call_id.clone());
                 self.deny_where(|a| a.session == sid && a.step.as_deref() == Some(cid.as_str()), ENDED);
+                self.close_questions(|q| q.session == sid && q.step.as_deref() == Some(cid.as_str()), plan::ENDED);
                 if TODO_TOOLS.contains(&name.as_str()) {
                     let sid = session_id.clone();
                     self.send(&Cmd::GetTodoState { session_id: sid }, true);
@@ -1702,6 +1833,8 @@ impl Live {
                 self.calls.retain(|c| c.session != sid);
                 // the screen drops a finished turn's cards
                 self.deny_where(|a| a.session == sid, ENDED);
+                self.close_questions(|q| q.session == sid, plan::ENDED);
+                self.panel_calls.retain(|p| p.session != sid);
             }
             _ => {}
         }
@@ -1713,6 +1846,20 @@ impl Live {
                     .map(|m| if m.role == "assistant" { HistoryMessage { content: strip_reasoning(&m.content), ..m } } else { m })
                     .collect(),
             },
+            // LLM Panel's own server is no MCP server of the user's: the screen doesn't list it
+            Ev::McpReady { session_id, tool_count, failed_servers } if self.has_panel(&session_id) => {
+                let failed: Vec<String> = failed_servers.iter().filter(|s| s.as_str() != plan::SERVER).cloned().collect();
+                let started = failed.len() == failed_servers.len();
+                if !started {
+                    self.log.line("plan", &format!("{session_id}: LLM Panel's own MCP server didn't start: no questions or plans on cards"));
+                }
+                Ev::McpReady { session_id, tool_count: if started { tool_count.saturating_sub(2) } else { tool_count }, failed_servers: failed }
+            }
+            Ev::Tools { session_id, tools } if self.has_panel(&session_id) => {
+                let names = self.given.get(&session_id);
+                let tools = tools.into_iter().filter(|t| names.and_then(|n| crate::mcp::tool_server(&t.name, n)).is_none_or(|(s, _)| s != plan::SERVER)).collect();
+                Ev::Tools { session_id, tools }
+            }
             Ev::Unknown => return,
             Ev::Ok | Ev::Error { .. } if internal => return,
             e => e,
@@ -1720,15 +1867,73 @@ impl Live {
         self.out.emit(ev);
     }
 
+    /// The session was given LLM Panel's own MCP server.
+    fn has_panel(&self, session: &str) -> bool {
+        self.given.get(session).and_then(|n| n.get(plan::SERVER)) == Some(&Origin::Panel)
+    }
+
+    /// A request from LLM Panel's own MCP server: shown on the screen if it belongs to a call the
+    /// gate let through (the session and step come from that call), else refused.
+    fn on_question(&mut self, q: QAsk) {
+        let Some((text, options)) = plan::read_input(&q.tool, &q.input) else {
+            plan::reply(&q.conn, plan::UNMATCHED, true);
+            return;
+        };
+        let same_tool: Vec<usize> = (0..self.panel_calls.len()).filter(|&i| self.panel_calls[i].tool == q.tool).collect();
+        let at = same_tool.iter().copied().find(|&i| plan::same_args(&self.panel_calls[i].args, &q.input)).or_else(|| (same_tool.len() == 1).then(|| same_tool[0]));
+        let Some(i) = at else {
+            self.log.line("plan", &format!("{} request matches no call the gate let through: refused", q.tool));
+            plan::reply(&q.conn, plan::UNMATCHED, true);
+            return;
+        };
+        let p = self.panel_calls.remove(i);
+        let kind = if q.tool == plan::PLAN_TOOL { QuestionKind::Plan } else { QuestionKind::Ask };
+        if kind == QuestionKind::Plan && self.modes.get(&p.session).copied().unwrap_or_default() != ApprovalMode::Plan {
+            plan::reply(&q.conn, plan::NOT_PLANNING, false);
+            return;
+        }
+        let step = p.step.or_else(|| find_call(&mut self.calls, &p.session, &p.gate_tool, p.call_id.as_deref(), &p.input));
+        self.n_q += 1;
+        let request_id = format!("q-{}", self.n_q);
+        let ev = Ev::Question { session_id: p.session.clone(), request_id: request_id.clone(), call_id: step.clone(), kind, text, options };
+        if self.out.emit(ev) {
+            self.log.line("plan", &format!("{request_id}: {} on step {step:?} of {}", q.tool, p.session));
+            self.questions.insert(request_id, Open { conn: q.conn, session: p.session, step });
+        } else {
+            plan::reply(&q.conn, plan::CLOSED, true);
+        }
+    }
+
+    /// Takes questions off the screen: their calls end with `why`.
+    fn close_questions(&mut self, pick: impl Fn(&Open) -> bool, why: &str) {
+        let keys: Vec<String> = self.questions.iter().filter(|(_, q)| pick(q)).map(|(k, _)| k.clone()).collect();
+        for k in keys {
+            if let Some(q) = self.questions.remove(&k) {
+                self.log.line("plan", &format!("{k} closed: {why}"));
+                plan::reply(&q.conn, why, true);
+            }
+        }
+    }
+
     fn on_ask(&mut self, mut a: Ask) {
         self.log.line("gate", &format!("{} {} call={:?} {}", a.session, a.tool, a.call_id, a.input));
         let mode = self.modes.get(&a.session).copied().unwrap_or_default();
         let project = self.dirs.get(&a.session).map(PathBuf::as_path);
         let mcp = mcp_check(&a.tool, &a.input, self.given.get(&a.session), &|o| crate::mcp::on_now(o, project));
+        let panel = match &mcp {
+            Some(McpCheck::Panel(t)) if t == plan::ASK_TOOL || t == plan::PLAN_TOOL => Some(t.clone()),
+            _ => None,
+        };
         let at = Place { project, cwd: a.cwd.as_deref() };
         match verdict(self.owned.contains(&a.session), &a.tool, &a.input, &self.always.rules(&a.session), mode, at, mcp) {
             Verdict::Allow => {
                 self.log.line("gate", &format!("allowed without asking ({})", mode.key()));
+                // its request on the plan socket finds its session and step through this
+                if let Some(tool) = panel {
+                    let args = if a.tool.starts_with("mcp__") { a.input.clone() } else { a.input["arguments"].clone() };
+                    let step = match_call(&mut self.calls, &a);
+                    self.panel_calls.push(PanelCall { session: a.session.clone(), tool, args, step, gate_tool: a.tool.clone(), call_id: a.call_id.clone(), input: a.input.clone() });
+                }
                 answer(&a.conn, true, "");
             }
             Verdict::Deny(why) => {
@@ -1860,6 +2065,7 @@ impl Live {
         for (_, a) in self.waiting.drain() {
             answer(&a.conn, false, CLOSED);
         }
+        self.close_questions(|_| true, plan::CLOSED);
         let log = tilde(&self.paths.run.join("bridge.log"));
         self.out.emit(Ev::EngineDown { reason: DownReason::Exited, message: format!("jcode stopped unexpectedly. Its log is {log}.") });
         self.inst.stop();
@@ -1872,11 +2078,19 @@ impl Live {
             self.log.line("gate", &format!("{} denied: {CLOSED}", a.tool));
             answer(&a.conn, false, CLOSED);
         }
+        self.close_questions(|_| true, plan::CLOSED);
         self.gates_stop.store(true, Ordering::Relaxed);
         let _ = Stream::connect(self.paths.approval_sock());
+        self.plan_stop.store(true, Ordering::Relaxed);
+        if let Some(p) = &self.plan_sock {
+            let _ = Stream::connect(p);
+        }
         let _ = self.sock.shutdown(std::net::Shutdown::Both);
         self.inst.stop();
         let _ = std::fs::remove_file(self.paths.approval_sock());
+        if let Some(p) = &self.plan_sock {
+            let _ = std::fs::remove_file(p);
+        }
         self.log.line("--", "jcode stopped");
     }
 }
@@ -1931,6 +2145,27 @@ fn serve_gates(listener: Listener, tx: Sender<In>, stop: Arc<AtomicBool>, log: L
             let ask = Ask { session: s("session_id"), tool: s("tool"), call_id: v["call_id"].as_str().map(String::from), input: v["input"].clone(), cwd, conn, step: None, reason: None };
             if let Err(SendError(In::Ask(a))) = tx.send(In::Ask(ask)) {
                 answer(&a.conn, false, CLOSED);
+            }
+        });
+    }
+}
+
+/// Accepts requests from LLM Panel's own MCP server and hands each to the client loop.
+fn serve_questions(listener: Listener, tx: Sender<In>, stop: Arc<AtomicBool>, log: Log) {
+    for conn in listener.incoming() {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(conn) = conn else { continue };
+        let (tx, log) = (tx.clone(), log.clone());
+        let _ = std::thread::Builder::new().name("jcode-question".into()).spawn(move || {
+            let Some((tool, input)) = plan::read_request(&conn) else {
+                log.line("plan", "unreadable request: refused");
+                plan::reply(&conn, plan::UNMATCHED, true);
+                return;
+            };
+            if let Err(SendError(In::Question(q))) = tx.send(In::Question(QAsk { conn, tool, input })) {
+                plan::reply(&q.conn, plan::CLOSED, true);
             }
         });
     }
@@ -2478,6 +2713,64 @@ mod tests {
         assert_eq!(ApprovalMode::from_key("turbo"), ApprovalMode::Turbo);
         assert_eq!(ApprovalMode::from_key("yolo"), ApprovalMode::Ask, "unknown modes are Ask");
         let _ = std::fs::remove_dir_all(proj);
+    }
+
+    #[test]
+    fn plan_mode_only_reads_and_never_asks() {
+        let names: BTreeMap<String, Origin> = [("files".to_string(), Origin::User("files".into())), (plan::SERVER.to_string(), Origin::Panel)].into_iter().collect();
+        let here = Place { project: None, cwd: None };
+        let v = |tool: &str, input: &Value, mode: ApprovalMode, rules: &[AlwaysRule]| verdict(true, tool, input, rules, mode, Place { project: None, cwd: None }, mcp_check(tool, input, Some(&names), &|_| true));
+        // reading, searching, the todo list and commands that only read run
+        let reads = if platform::WINDOWS { "dir /b && type a.rs" } else { "git status && rg -n TODO src | head" };
+        for (t, i) in [
+            ("read", json!({"file_path": "a.rs"})),
+            ("agentgrep", json!({"query": "x"})),
+            ("todo", json!({"todos": []})),
+            ("bash", json!({"command": reads})),
+            ("mcp", json!({"action": "list"})),
+            ("mcp_search", json!({"query": "x"})),
+        ] {
+            assert_eq!(v(t, &i, ApprovalMode::Plan, &[]), Verdict::Allow, "{t} {i}");
+        }
+        // the rest is refused, never asked, "Always allow" rules or not: a deny (the hook's exit 2)
+        // whose message tells the model it is in Plan mode
+        let cmd = if platform::WINDOWS { PLAN_CMD_WINDOWS } else { PLAN_CMD };
+        let rules = [AlwaysRule::Edits, AlwaysRule::Command { command: "cargo test".into() }, AlwaysRule::McpTool { tool: "mcp__files__write_file".into() }];
+        for (t, i, why) in [
+            ("edit", json!({"file_path": "a.rs"}), PLAN_EDIT),
+            ("write", json!({"file_path": "a.rs", "content": ""}), PLAN_EDIT),
+            ("apply_patch", json!({"patch_text": ""}), PLAN_EDIT),
+            ("multiedit", json!({}), PLAN_EDIT),
+            ("bash", json!({"command": "cargo test"}), cmd),
+            ("bash", json!({"command": "echo x > notes.md"}), cmd),
+            ("bash", json!({"command": "ls; rm -rf src"}), cmd),
+            ("bash", json!({}), cmd),
+            ("webfetch", json!({"url": "https://x"}), PLAN_OTHER),
+            ("something_new", json!({}), PLAN_OTHER),
+            ("mcp__files__write_file", json!({}), PLAN_MCP),
+            ("mcp", json!({"action": "call", "server": "files", "tool": "write_file", "arguments": {}}), PLAN_MCP),
+        ] {
+            assert_eq!(v(t, &i, ApprovalMode::Plan, &rules), Verdict::Deny(why), "{t} {i}");
+            assert!(why.contains("Plan mode") && why.contains("read-only") && why.contains("present_plan"), "{why}");
+        }
+        // LLM Panel's own tools run in every mode, Ask too (no "Allow?" card before a question)
+        for mode in ApprovalMode::ALL {
+            assert_eq!(v("mcp__llm_panel__ask_user", &json!({"question": "?"}), mode, &[]), Verdict::Allow, "{mode:?}");
+            assert_eq!(v("mcp__llm_panel__present_plan", &json!({"plan": "x"}), mode, &[]), Verdict::Allow, "{mode:?}");
+            assert_eq!(v("mcp", &json!({"action": "call", "server": "llm_panel", "tool": "ask_user", "arguments": {"question": "?"}}), mode, &[]), Verdict::Allow, "{mode:?}");
+        }
+        assert_eq!(mcp_check("mcp__llm_panel__ask_user", &json!({}), Some(&names), &|_| true), Some(McpCheck::Panel("ask_user".into())));
+        // a server of the user's or a project's under that name gets none of it
+        let theirs: BTreeMap<String, Origin> = [(plan::SERVER.to_string(), Origin::Project("llm_panel".into()))].into_iter().collect();
+        let m = mcp_check("mcp__llm_panel__ask_user", &json!({}), Some(&theirs), &|_| true);
+        assert_eq!(verdict(true, "mcp__llm_panel__ask_user", &json!({}), &[], ApprovalMode::Plan, here, m), Verdict::Deny(PLAN_MCP));
+        // a session LLM Panel didn't open is refused before anything else
+        let m = mcp_check("mcp__llm_panel__ask_user", &json!({}), Some(&names), &|_| true);
+        assert!(matches!(verdict(false, "mcp__llm_panel__ask_user", &json!({}), &[], ApprovalMode::Plan, Place { project: None, cwd: None }, m), Verdict::Deny(_)));
+        // and Plan is the only mode that refuses a plain edit
+        for mode in ApprovalMode::BUILD {
+            assert_ne!(v("edit", &json!({"file_path": "a.rs"}), mode, &[]), Verdict::Deny(PLAN_EDIT));
+        }
     }
 
     #[test]

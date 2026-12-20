@@ -1,7 +1,8 @@
 //! The Code screen: pick a project folder, give the coding agent a task, watch each step, and
 //! approve edits and commands. This file only keeps state and draws; the agent loop runs in an
 //! engine (`agent.rs`) that takes [`Cmd`]s and reports back with [`Ev`]s, drained once per frame.
-use crate::agent::{self, AlwaysRule, ApprovalMode, Cmd, DownReason, Engine, Ev, HistoryMessage, HistoryTool, PermissionDecision, SessionInfo, StopReason, TodoItem};
+use crate::agent::{self, AlwaysRule, ApprovalMode, Cmd, DownReason, Engine, Ev, HistoryMessage, HistoryTool, PermissionDecision, QuestionKind, SessionInfo, StopReason, TodoItem};
+use crate::plan;
 use crate::review;
 use crate::md::Md;
 use crate::server::Status;
@@ -59,6 +60,9 @@ pub mod ic {
     pub const REVIEW: &str = "\u{E220}"; // eye
     pub const TURBO: &str = "\u{E2DE}"; // lightning
     pub const DELETED: &str = "\u{E234}"; // file-minus
+    pub const PLAN: &str = "\u{E31A}"; // map-trifold
+    pub const QUESTION: &str = "\u{E3E8}"; // question
+    pub const BUILD: &str = "\u{E80E}"; // hammer
 }
 
 /// What the screen needs from the rest of the app, each frame.
@@ -169,6 +173,20 @@ struct Step {
     todos: Option<Vec<TodoItem>>,
     /// It never got a result: the session was stopped or closed while it ran.
     unfinished: bool,
+    /// The question or plan this call (one of LLM Panel's own tools) waits on the user for.
+    ask: Option<Ask>,
+    /// What the user's answer told the agent, until the call's result says it.
+    reply: Option<String>,
+}
+
+/// A question or plan put to the user through LLM Panel's own tools, while it waits.
+#[derive(Clone, Debug, PartialEq)]
+struct Ask {
+    request_id: String,
+    kind: QuestionKind,
+    /// The question, or the plan (Markdown).
+    text: String,
+    options: Vec<String>,
 }
 
 impl Step {
@@ -193,6 +211,8 @@ impl Step {
             decision: None,
             todos: None,
             unfinished: false,
+            ask: None,
+            reply: None,
         }
     }
 
@@ -383,6 +403,14 @@ enum A {
     ToggleTerminal,
     /// Open the project in the system's terminal app.
     SystemTerminal,
+    /// The answer to the question of this step: its n-th option.
+    Choose(usize, usize),
+    /// The mode the plan card builds in.
+    BuildIn(ApprovalMode),
+    /// Approve the plan of this step and build it.
+    Build(usize),
+    /// Send the plan of this step back, with the composer's text as what to change.
+    KeepPlanning(usize),
 }
 
 pub struct CodeScreen {
@@ -488,6 +516,31 @@ pub struct CodeScreen {
     term_open: bool,
     /// The terminal's Run command per project folder.
     run_cmds: BTreeMap<String, String>,
+    /// The mode each project was in before Plan mode (where Shift+Tab goes back to, and what an
+    /// approved plan builds in unless the user picks another).
+    plan_from: BTreeMap<String, ApprovalMode>,
+    /// The mode picked on the plan card.
+    build_pick: Option<ApprovalMode>,
+    /// An approved plan waiting for Review mode's snapshot before the agent hears of it.
+    pending_build: Option<PendingBuild>,
+    /// A screenshot the test hook asked for mid-run (`CODE:SHOT:<png>`).
+    shot: Option<Shot>,
+}
+
+/// A test-hook screenshot: asked for at the next frame, done once the file is written.
+struct Shot {
+    path: String,
+    asked: bool,
+    done: Arc<AtomicBool>,
+}
+
+/// An approved plan that builds in Review mode, while the snapshot is taken.
+struct PendingBuild {
+    call_id: String,
+    /// The plan card, put back if the snapshot fails.
+    ask: Ask,
+    /// What the agent is told once the snapshot is there.
+    reply: String,
 }
 
 /// The card that asks about a project's own MCP servers.
@@ -605,6 +658,8 @@ enum Then {
     Mode(ApprovalMode),
     /// Nothing: a turn started without a message (a late steer).
     Nothing,
+    /// The approved plan, built in Review mode.
+    Build,
 }
 
 struct JobDone {
@@ -681,6 +736,7 @@ fn mode_text(m: ApprovalMode) -> (&'static str, &'static str) {
         ApprovalMode::Ask => ("Ask", "Asks before every edit and command."),
         ApprovalMode::Review => ("Review", "Commands and edits run without asking. Afterwards, accept or reject each changed file. Only changes inside the project can be rejected."),
         ApprovalMode::Turbo => ("Turbo", "Nothing asks, except sudo, git push, and deleting or editing outside the project."),
+        ApprovalMode::Plan => ("Plan", "Read-only. The agent looks around, asks you questions and proposes a plan. Nothing changes until you approve it."),
     }
 }
 
@@ -689,6 +745,8 @@ fn mode_look(m: ApprovalMode) -> (&'static str, Option<Color32>) {
         ApprovalMode::Ask => (ic::ASK_MODE, None),
         ApprovalMode::Review => (ic::REVIEW, Some(theme::LILAC)),
         ApprovalMode::Turbo => (ic::TURBO, Some(theme::WARN)),
+        // (green: read-only, nothing changes)
+        ApprovalMode::Plan => (ic::PLAN, Some(theme::OK)),
     }
 }
 
@@ -763,6 +821,10 @@ impl CodeScreen {
             term,
             term_open: false,
             run_cmds: runs.clone(),
+            plan_from: BTreeMap::new(),
+            build_pick: None,
+            pending_build: None,
+            shot: None,
         }
     }
 
@@ -1174,6 +1236,14 @@ impl CodeScreen {
         }
         self.input.clear();
         self.scroll_bottom = true;
+        // a question or a plan waits: what's typed answers it
+        if let Some((i, kind)) = self.open_question() {
+            match kind {
+                QuestionKind::Ask => self.answer_question(i, &text),
+                QuestionKind::Plan => self.keep_planning(i, &text),
+            }
+            return;
+        }
         if self.running {
             if let Some(sid) = &self.session {
                 self.send_cmd(Cmd::SoftInterrupt { session_id: sid.clone(), content: text.clone(), urgent: false });
@@ -1189,6 +1259,10 @@ impl CodeScreen {
         if !rejected.is_empty() {
             content.push_str(&rejected_note(&rejected));
             self.note(ic::UNDO, told_rejected(&rejected), theme::FAINT);
+        }
+        // in Plan mode the agent hears, with each task, that it only reads and plans
+        if self.mode() == ApprovalMode::Plan {
+            content = plan::with_note(&content);
         }
         // (jcode now closes the unfinished calls; the rows stay as they are)
         self.unfinished.clear();
@@ -1227,6 +1301,9 @@ impl CodeScreen {
         if !self.running {
             return;
         }
+        // an open question or plan goes at once (LLM Panel tells the agent the task was stopped)
+        self.close_asks();
+        self.pending_build = None;
         // still taking the snapshot: the message never goes
         if let Some(h) = self.held.take() {
             self.running = false;
@@ -1273,6 +1350,90 @@ impl CodeScreen {
             self.send_cmd(Cmd::PermissionResponse { session_id: sid, request_id: rid, decision: d });
         }
         self.focus_input = true;
+    }
+
+    /// The step whose question or plan waits for the user, if any (the one the keys and the
+    /// composer answer).
+    fn open_question(&self) -> Option<(usize, QuestionKind)> {
+        self.items.iter().enumerate().find_map(|(i, it)| match it {
+            Item::Step(s) => s.ask.as_ref().map(|a| (i, a.kind)),
+            _ => None,
+        })
+    }
+
+    fn close_asks(&mut self) {
+        for it in &mut self.items {
+            if let Item::Step(s) = it {
+                s.ask = None;
+            }
+        }
+    }
+
+    /// Answers the question of step `i` with its `n`-th option.
+    fn choose(&mut self, i: usize, n: usize) {
+        let pick = match self.items.get(i) {
+            Some(Item::Step(s)) => s.ask.as_ref().and_then(|a| a.options.get(n).cloned()),
+            _ => None,
+        };
+        if let Some(text) = pick {
+            self.answer_question(i, &text);
+        }
+    }
+
+    /// Answers the question of step `i` with `text`.
+    fn answer_question(&mut self, i: usize, text: &str) {
+        let Some(sid) = self.session.clone() else { return };
+        let Some(Item::Step(s)) = self.items.get_mut(i) else { return };
+        let Some(ask) = s.ask.take_if(|a| a.kind == QuestionKind::Ask) else { return };
+        let reply = plan::answered(text.trim());
+        s.reply = Some(reply.clone());
+        self.send_cmd(Cmd::AnswerQuestion { session_id: sid, request_id: ask.request_id, answer: reply });
+        self.focus_input = true;
+        self.scroll_bottom = true;
+    }
+
+    /// Approves the plan of step `i`: the project's mode becomes the one picked on the card, then
+    /// the agent hears it can build (in Review mode, once the snapshot is taken).
+    fn build(&mut self, i: usize) {
+        let Some(sid) = self.session.clone() else { return };
+        let mode = self.build_mode();
+        if self.pending_build.is_some() || (mode == ApprovalMode::Review && self.review.project.is_none()) {
+            return;
+        }
+        let Some(Item::Step(s)) = self.items.get_mut(i) else { return };
+        let Some(ask) = s.ask.take_if(|a| a.kind == QuestionKind::Plan) else { return };
+        let reply = plan::approved(mode);
+        s.reply = Some(reply.clone());
+        // the plan folds to its row; the build follows under it
+        s.open = false;
+        let call_id = s.call_id.clone();
+        self.build_pick = None;
+        self.focus_input = true;
+        self.scroll_bottom = true;
+        if mode == ApprovalMode::Review {
+            // the files as they are now, before the agent builds
+            self.pending_build = Some(PendingBuild { call_id, ask, reply });
+            self.queue_job(Job::Prepare(Then::Build));
+            return;
+        }
+        // (the gate's new mode goes first, so it's in place for the agent's next call)
+        self.set_approval_mode(mode);
+        self.send_cmd(Cmd::AnswerQuestion { session_id: sid, request_id: ask.request_id, answer: reply });
+    }
+
+    /// Sends the plan of step `i` back: the agent revises it as `feedback` says, or, with none,
+    /// waits for the user's next message.
+    fn keep_planning(&mut self, i: usize, feedback: &str) {
+        let Some(sid) = self.session.clone() else { return };
+        let Some(Item::Step(s)) = self.items.get_mut(i) else { return };
+        let Some(ask) = s.ask.take_if(|a| a.kind == QuestionKind::Plan) else { return };
+        let reply = plan::keep(Some(feedback));
+        s.reply = Some(reply.clone());
+        s.open = false;
+        self.build_pick = None;
+        self.send_cmd(Cmd::AnswerQuestion { session_id: sid, request_id: ask.request_id, answer: reply });
+        self.focus_input = true;
+        self.scroll_bottom = true;
     }
 
     fn compact(&mut self) {
@@ -1383,6 +1544,13 @@ impl CodeScreen {
                 A::McpAnswer(allow) => self.answer_mcp(allow),
                 A::ToggleMemory => self.out.push(Out::ToggleMemory),
                 A::EditMemory => self.out.push(Out::OpenMemory),
+                A::Choose(i, n) => self.choose(i, n),
+                A::BuildIn(m) => self.build_pick = Some(m),
+                A::Build(i) => self.build(i),
+                A::KeepPlanning(i) => {
+                    let text = std::mem::take(&mut self.input);
+                    self.keep_planning(i, &text);
+                }
             }
         }
     }
@@ -1393,11 +1561,15 @@ impl CodeScreen {
         self.project.as_ref().and_then(|p| self.modes.get(p)).copied().unwrap_or_default()
     }
 
-    fn set_approval_mode(&mut self, m: ApprovalMode) {
-        let Some(project) = self.project.clone() else { return };
+    /// Sets and saves the open project's mode; the mode it had, if it changed.
+    fn store_mode(&mut self, m: ApprovalMode) -> Option<ApprovalMode> {
+        let project = self.project.clone()?;
         let was = self.mode();
         if m == was {
-            return;
+            return None;
+        }
+        if m == ApprovalMode::Plan {
+            self.plan_from.insert(project.clone(), was);
         }
         if m == ApprovalMode::Ask {
             self.modes.remove(&project);
@@ -1405,6 +1577,32 @@ impl CodeScreen {
             self.modes.insert(project, m);
         }
         self.save_modes();
+        Some(was)
+    }
+
+    /// The mode the open project had before Plan mode (Ask if that isn't known).
+    fn mode_before_plan(&self) -> ApprovalMode {
+        self.project.as_ref().and_then(|p| self.plan_from.get(p)).copied().filter(|m| *m != ApprovalMode::Plan).unwrap_or_default()
+    }
+
+    /// The mode the plan card builds in.
+    fn build_mode(&self) -> ApprovalMode {
+        self.build_pick.unwrap_or_else(|| self.mode_before_plan())
+    }
+
+    /// Shift+Tab: Plan mode on, or back to the mode before it.
+    pub fn toggle_plan(&mut self) {
+        let to = if self.mode() == ApprovalMode::Plan { self.mode_before_plan() } else { ApprovalMode::Plan };
+        self.set_approval_mode(to);
+    }
+
+    /// Shift+Tab switches Plan mode: a project is open, and the MCP page isn't.
+    fn plan_key_ok(&self) -> bool {
+        self.project.is_some() && self.mcp_page.is_none()
+    }
+
+    fn set_approval_mode(&mut self, m: ApprovalMode) {
+        let Some(was) = self.store_mode(m) else { return };
         let Some(sid) = self.session.clone() else { return };
         if m == ApprovalMode::Review && self.running && self.held.is_none() {
             // the snapshot first: the gate hears of Review once it's taken
@@ -1547,6 +1745,29 @@ impl CodeScreen {
                     self.set_approval_mode(was);
                 }
                 self.out.push(Out::ToastErr(format!("Review mode couldn't take its snapshot. {e}")));
+            }
+            (Job::Prepare(Then::Build), Ok(())) => match self.pending_build.take() {
+                Some(b) => {
+                    self.store_mode(ApprovalMode::Review);
+                    if let Some(sid) = self.session.clone() {
+                        self.send_cmd(Cmd::SetApprovalMode { session_id: sid.clone(), mode: ApprovalMode::Review });
+                        self.arm_review();
+                        self.send_cmd(Cmd::AnswerQuestion { session_id: sid, request_id: b.ask.request_id, answer: b.reply });
+                    }
+                }
+                // stopped while it was taken
+                None => self.queue_job(Job::Disarm),
+            },
+            (Job::Prepare(Then::Build), Err(e)) => {
+                if let Some(b) = self.pending_build.take() {
+                    // the card comes back: build in another mode, or keep planning
+                    if let Some(s) = self.step_mut(&b.call_id) {
+                        s.ask = Some(b.ask);
+                        s.reply = None;
+                        s.open = true;
+                    }
+                }
+                self.out.push(Out::ToastErr(format!("Review mode couldn't take its snapshot, so the build didn't start. {e}")));
             }
             (Job::Prepare(Then::Nothing), Err(e)) => {
                 self.review.armed = false;
@@ -1712,7 +1933,7 @@ impl CodeScreen {
                         self.sync_effort(&sid);
                         // shown by its task until jcode names it (a name set here would stop jcode's)
                         if session.title.is_none() {
-                            let title = agent::title_of(&text);
+                            let title = agent::title_of(plan::strip_note(&text).unwrap_or(&text));
                             self.title = Some(title.clone());
                             if let Some(s) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
                                 s.title = Some(title);
@@ -1929,7 +2150,9 @@ impl CodeScreen {
                         s.push_output(&output);
                     }
                     s.request = None;
-                    s.open = s.open && s.state != StepState::Waiting;
+                    // (LLM Panel closed its question or plan, if it was still open)
+                    s.ask = None;
+                    s.open = s.open && s.state != StepState::Waiting && panel_kind(s).is_none();
                     s.secs = s.t0.map(|t| t.elapsed().as_secs_f64());
                     // refused while its card was still up (stopped, or LLM Panel said no for it)
                     if s.state == StepState::Waiting {
@@ -2003,6 +2226,42 @@ impl CodeScreen {
                     self.out.push(Out::Toast("The coding agent is waiting for your approval".into()));
                 }
             }
+            Ev::Question { request_id, call_id, kind, text, options, .. } => {
+                self.close_thinking(None);
+                let at = call_id
+                    .as_ref()
+                    .and_then(|c| self.items.iter().position(|it| matches!(it, Item::Step(s) if &s.call_id == c)))
+                    .or_else(|| self.items.iter().rposition(|it| matches!(it, Item::Step(s) if !s.finished() && s.ask.is_none() && panel_kind(s) == Some(kind))));
+                let i = match at {
+                    Some(i) => i,
+                    None => {
+                        self.turn_steps += 1;
+                        let tool = if kind == QuestionKind::Plan { plan::PLAN_TOOL } else { plan::ASK_TOOL };
+                        let name = format!("mcp__{}__{tool}", plan::SERVER);
+                        self.items.push(Item::Step(Box::new(Step::new(call_id.unwrap_or_else(|| request_id.clone()), name))));
+                        self.items.len() - 1
+                    }
+                };
+                if let Item::Step(s) = &mut self.items[i] {
+                    s.settle_input(project.as_deref());
+                    s.state = StepState::Running;
+                    s.t0.get_or_insert_with(Instant::now);
+                    s.open = true;
+                    s.ask = Some(Ask { request_id, kind, text, options });
+                }
+                if kind == QuestionKind::Plan {
+                    self.build_pick = None;
+                }
+                // (the keys answer while the composer is empty)
+                if self.input.trim().is_empty() {
+                    self.blur_input = true;
+                }
+                self.scroll_bottom = true;
+                if !self.visible {
+                    let what = if kind == QuestionKind::Plan { "The coding agent's plan is ready for you" } else { "The coding agent has a question for you" };
+                    self.out.push(Out::Toast(what.into()));
+                }
+            }
             Ev::TokenUsage { input, output, prompt_tokens, effective_budget, .. } => {
                 self.ctx_used = Some(prompt_tokens.unwrap_or(input) + output);
                 self.ctx_stale = false;
@@ -2025,8 +2284,10 @@ impl CodeScreen {
             Ev::TurnDone { success, .. } => {
                 self.close_thinking(None);
                 // anything still waiting or running won't finish now
+                self.pending_build = None;
                 for it in &mut self.items {
                     if let Item::Step(s) = it {
+                        s.ask = None;
                         if !s.finished() {
                             s.request = None;
                             s.state = if s.state == StepState::Waiting { StepState::Denied } else { StepState::Stopped };
@@ -2154,14 +2415,17 @@ impl CodeScreen {
         self.items.clear();
         for m in messages {
             match m.role.as_str() {
-                "user" if !m.content.trim().is_empty() => match m.content.split_once(REJECTED_TAG) {
-                    Some((text, rest)) => {
-                        let files: Vec<String> = rest.split_once(". Those files").map_or(rest, |(f, _)| f).split(", ").map(String::from).collect();
-                        self.items.push(Item::User { text: text.to_string(), steer: false, queued: false });
-                        self.note(ic::UNDO, told_rejected(&files), theme::FAINT);
+                "user" if !m.content.trim().is_empty() => {
+                    let content = plan::strip_note(&m.content).unwrap_or(&m.content);
+                    match content.split_once(REJECTED_TAG) {
+                        Some((text, rest)) => {
+                            let files: Vec<String> = rest.split_once(". Those files").map_or(rest, |(f, _)| f).split(", ").map(String::from).collect();
+                            self.items.push(Item::User { text: text.to_string(), steer: false, queued: false });
+                            self.note(ic::UNDO, told_rejected(&files), theme::FAINT);
+                        }
+                        None => self.items.push(Item::User { text: content.to_string(), steer: false, queued: false }),
                     }
-                    None => self.items.push(Item::User { text: m.content, steer: false, queued: false }),
-                },
+                }
                 "assistant" if !m.content.trim().is_empty() => self.items.push(Item::Text { text: m.content, id: None }),
                 "tool" => {
                     let Some(t) = m.tool else { continue };
@@ -2249,6 +2513,11 @@ impl CodeScreen {
             "UNTIL" => {
                 return match arg {
                     "approval" => self.waiting().is_some(),
+                    // a question card, or a plan card, is up
+                    "question" => self.open_question().is_some_and(|(_, k)| k == QuestionKind::Ask),
+                    "planready" => self.open_question().is_some_and(|(_, k)| k == QuestionKind::Plan),
+                    // either card, or the turn ended without one
+                    "card" => self.open_question().is_some() || (self.server.is_some() && !self.running),
                     "installed" => self.install.is_none() && self.server.is_some(),
                     "cmd" => self.items.iter().any(|it| matches!(it, Item::Step(s) if s.kind() == Kind::Run && s.state == StepState::Running)),
                     "plan" => self.items.iter().any(|it| matches!(it, Item::Step(s) if s.todos.is_some())),
@@ -2299,6 +2568,66 @@ impl CodeScreen {
                 }
                 return !self.running && self.waiting().is_none();
             }
+            // the question card: ANSWER:2 picks the second option, ANSWER:<words> answers in
+            // words; skipped if the turn ends without one
+            "ANSWER" => {
+                let Some((i, QuestionKind::Ask)) = self.open_question() else { return !self.running };
+                match arg.parse::<usize>() {
+                    Ok(n) if n >= 1 => self.choose(i, n - 1),
+                    _ => self.answer_question(i, arg),
+                }
+            }
+            // the plan card: BUILD (in the mode it shows) or BUILD:turbo, KEEPPLANNING:<what to change>
+            "BUILD" | "KEEPPLANNING" => {
+                let Some((i, QuestionKind::Plan)) = self.open_question() else { return !self.running };
+                if cmd == "KEEPPLANNING" {
+                    self.keep_planning(i, arg);
+                } else {
+                    if !arg.is_empty() {
+                        self.build_pick = Some(ApprovalMode::from_key(arg));
+                    }
+                    self.build(i);
+                }
+            }
+            "BUILDIN" => self.build_pick = Some(ApprovalMode::from_key(arg)),
+            // Plan mode on autopilot: each question gets its first option (or "Your call.") and
+            // approval cards are refused (in Turbo only risky calls ask). With a mode, each plan is
+            // built in it, until the turn ends; without one, until a plan card is up.
+            "PLANALL" => {
+                match self.open_question() {
+                    Some((i, QuestionKind::Ask)) => {
+                        let has_options = matches!(self.items.get(i), Some(Item::Step(s)) if s.ask.as_ref().is_some_and(|a| !a.options.is_empty()));
+                        if has_options {
+                            self.choose(i, 0);
+                        } else {
+                            self.answer_question(i, "Your call.");
+                        }
+                    }
+                    Some((i, QuestionKind::Plan)) if !arg.is_empty() => {
+                        self.build_pick = Some(ApprovalMode::from_key(arg));
+                        self.build(i);
+                    }
+                    _ => {}
+                }
+                if let Some(i) = self.waiting() {
+                    self.answer(i, PermissionDecision::Deny);
+                }
+                let plan_up = self.open_question().is_some_and(|(_, k)| k == QuestionKind::Plan);
+                let ended = !self.running && self.open_question().is_none() && self.waiting().is_none() && self.pending_build.is_none();
+                return ended || (arg.is_empty() && plan_up);
+            }
+            // a screenshot now, and the run goes on (LLM_PANEL_SHOT takes the last one)
+            "SHOT" => match &self.shot {
+                Some(s) if s.done.load(Ordering::Relaxed) => self.shot = None,
+                Some(_) => return false,
+                None => {
+                    self.shot = Some(Shot { path: arg.to_string(), asked: false, done: Arc::default() });
+                    return false;
+                }
+            },
+            "PLANKEY" => self.toggle_plan(),
+            // text in the composer, not sent
+            "TYPE" => self.input = arg.to_string(),
             "THINK" => {
                 let on = match arg {
                     "on" => true,
@@ -2422,26 +2751,76 @@ impl CodeScreen {
         self.review.running.is_none() && self.review.jobs.is_empty()
     }
 
-    /// Y / A / N answer an approval; Esc stops. Only while nothing has keyboard focus.
+    /// Y / A / N answer an approval, digits a question (its options), Y / N a plan (and 1 to 3 pick
+    /// the mode it's built in); Esc stops. Only while nothing has keyboard focus. Shift+Tab turns
+    /// Plan mode on and off wherever the keyboard is, but in the terminal.
     pub fn keys(&mut self, ctx: &egui::Context) {
-        if self.waiting().is_none() || ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.terminal_has_focus() {
+        if let Some(s) = self.shot.as_mut().filter(|s| !s.asked) {
+            s.asked = true;
+            let (path, done, ctx2) = (s.path.clone(), s.done.clone(), ctx.clone());
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                let [w, h] = img.size;
+                let buf: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                if let Some(im) = image::RgbaImage::from_raw(w as u32, h as u32, buf) {
+                    let _ = im.save(&path);
+                }
+                done.store(true, Ordering::Relaxed);
+                ctx2.request_repaint();
+            })));
+        }
+        let popup = egui::Popup::is_any_open(ctx);
+        if !popup && !self.terminal_has_focus() && self.plan_key_ok() && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
+            // (the key would also move the keyboard focus)
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            self.toggle_plan();
+        }
+        if ctx.egui_wants_keyboard_input() || popup || self.terminal_has_focus() {
             return;
         }
-        let pressed = ctx.input(|i| {
+        if self.waiting().is_some() {
+            let pressed = ctx.input(|i| {
+                if i.modifiers.any() {
+                    None
+                } else if i.key_pressed(Key::Y) {
+                    Some(PermissionDecision::Allow)
+                } else if i.key_pressed(Key::A) {
+                    Some(PermissionDecision::AllowAlways)
+                } else if i.key_pressed(Key::N) {
+                    Some(PermissionDecision::Deny)
+                } else {
+                    None
+                }
+            });
+            if let (Some(d), Some(i)) = (pressed, self.waiting()) {
+                self.answer(i, d);
+            }
+            return;
+        }
+        let Some((i, kind)) = self.open_question() else { return };
+        const DIGITS: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+        let (digit, yes, no) = ctx.input(|i| {
             if i.modifiers.any() {
-                None
-            } else if i.key_pressed(Key::Y) {
-                Some(PermissionDecision::Allow)
-            } else if i.key_pressed(Key::A) {
-                Some(PermissionDecision::AllowAlways)
-            } else if i.key_pressed(Key::N) {
-                Some(PermissionDecision::Deny)
+                (None, false, false)
             } else {
-                None
+                (DIGITS.iter().position(|k| i.key_pressed(*k)), i.key_pressed(Key::Y), i.key_pressed(Key::N))
             }
         });
-        if let (Some(d), Some(i)) = (pressed, self.waiting()) {
-            self.answer(i, d);
+        match kind {
+            QuestionKind::Ask => {
+                if let Some(n) = digit {
+                    self.choose(i, n);
+                }
+            }
+            QuestionKind::Plan => {
+                if let Some(m) = digit.and_then(|n| ApprovalMode::BUILD.get(n)) {
+                    self.build_pick = Some(*m);
+                }
+                if yes {
+                    self.build(i);
+                } else if no {
+                    self.keep_planning(i, "");
+                }
+            }
         }
     }
 }
@@ -3482,11 +3861,15 @@ impl CodeScreen {
     }
 
     /// `always`: Ask mode, where a card offers "Always allow".
-    fn keys_hint(ui: &mut Ui, small: f32, always: bool) {
-        let answers = if always { (&["Y", "A", "N"][..], "Allow · Always · Deny") } else { (&["Y", "N"][..], "Allow · Deny") };
+    fn keys_hint(ui: &mut Ui, small: f32, mode: ApprovalMode) {
+        let answers = match mode {
+            ApprovalMode::Ask => (&["Y", "A", "N"][..], "Allow · Always · Deny"),
+            ApprovalMode::Review | ApprovalMode::Turbo => (&["Y", "N"][..], "Allow · Deny"),
+            ApprovalMode::Plan => (&["Y", "N"][..], "Build it · Keep planning"),
+        };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(14.0, 6.0);
-            for (keys, lbl) in [(&["Enter"][..], "Send"), (&["Shift+Enter"], "New line"), (&["Esc"], "Stop"), answers] {
+            for (keys, lbl) in [(&["Enter"][..], "Send"), (&["Shift+Enter"], "New line"), (&["Esc"], "Stop"), answers, (&["Shift+Tab"], "Plan mode")] {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     for k in keys {
@@ -3605,7 +3988,7 @@ impl CodeScreen {
                 ui.spacing_mut().item_spacing.y = 8.0;
             }
             ui.add_space(20.0);
-            Self::keys_hint(ui, small, true);
+            Self::keys_hint(ui, small, ApprovalMode::Ask);
         });
     }
 
@@ -3647,6 +4030,7 @@ impl CodeScreen {
                     ApprovalMode::Ask => "Describe a task. You'll see each step and approve every edit and command.",
                     ApprovalMode::Review => "Describe a task. Edits and commands run without asking; then you accept or reject each changed file.",
                     ApprovalMode::Turbo => "Describe a task. Nothing asks, except sudo, git push, and changes outside the project.",
+                    ApprovalMode::Plan => "Describe a task. The agent looks around and asks what it needs to, then proposes a plan. Nothing changes until you approve it.",
                 };
                 ui.add(Label::new(RichText::new(t).size(ui_sz).color(theme::MUTED)).wrap().selectable(false));
             }
@@ -3683,7 +4067,7 @@ impl CodeScreen {
                 ui.add_space(2.0);
             }
             ui.add_space(16.0);
-            Self::keys_hint(ui, small, mode == ApprovalMode::Ask);
+            Self::keys_hint(ui, small, mode);
         });
     }
 
@@ -3735,6 +4119,7 @@ impl CodeScreen {
         } else {
             None
         };
+        let card = PlanCard { build: self.build_mode(), snapshot: self.pending_build.as_ref().map(|b| b.call_id.clone()) };
         let items = &self.items;
         let acts = &mut self.acts;
         egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).id_salt(("code-transcript", mock_name)).show(ui, |ui| {
@@ -3759,7 +4144,10 @@ impl CodeScreen {
                             Item::User { text, steer, queued } => user_bubble(ui, text, *steer, *queued, w, sizes),
                             Item::Thinking { text, secs, live, t0, open } => thinking(ui, i, text, *secs, *live, *t0, *open, sizes, acts),
                             Item::Text { text, .. } => md.show(ui, text, theme::TEXT),
-                            Item::Step(s) => step(ui, i, s, project.as_deref(), sizes, acts),
+                            Item::Step(s) => match panel_kind(s) {
+                                Some(kind) => panel_step(ui, i, s, kind, md, sizes, &card, acts),
+                                None => step(ui, i, s, project.as_deref(), sizes, acts),
+                            },
                             Item::Note { icon: ic_, text, color } => {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -3805,6 +4193,8 @@ impl CodeScreen {
         let running = self.running;
         let ready = self.project.is_some() && self.server.is_some();
         let mode = self.mode();
+        let question = self.open_question().map(|(_, k)| k);
+        let has_options = self.open_question().is_some_and(|(i, _)| matches!(&self.items[i], Item::Step(s) if s.ask.as_ref().is_some_and(|a| !a.options.is_empty())));
         ui.horizontal(|ui| {
             ui.add_space(pad);
             ui.vertical(|ui| {
@@ -3838,6 +4228,12 @@ impl CodeScreen {
                             "The agent needs the local model"
                         } else if !self.model_ok(env) {
                             "Start the model to give the agent a task"
+                        } else if question == Some(QuestionKind::Ask) && has_options {
+                            "Type your own answer, or pick one above"
+                        } else if question == Some(QuestionKind::Ask) {
+                            "Type your answer"
+                        } else if question == Some(QuestionKind::Plan) {
+                            "Say what to change in the plan, or build it as it is"
                         } else if running {
                             "Steer the agent: it reads this at its next step"
                         } else if self.mcp_ask.is_some() {
@@ -3887,10 +4283,11 @@ impl CodeScreen {
                                 self.mode_chip(ui, mode, env);
                             }
                             ui.add_space(4.0);
-                            let note = if running {
-                                format!("{}  Enter steers · Esc stops", ic::STEER)
-                            } else {
-                                "Enter to send · Shift+Enter for a new line".to_string()
+                            let note = match question {
+                                Some(QuestionKind::Ask) => format!("{}  Enter answers · Esc stops", ic::QUESTION),
+                                Some(QuestionKind::Plan) => format!("{}  Enter sends it back · Esc stops", ic::PLAN),
+                                None if running => format!("{}  Enter steers · Esc stops", ic::STEER),
+                                None => "Enter to send · Shift+Enter for a new line".to_string(),
                             };
                             ui.add(Label::new(RichText::new(note).size(small).color(theme::FAINT)).selectable(false));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3899,7 +4296,12 @@ impl CodeScreen {
                                     if send_btn(ui, true, true).on_hover_text("Stop (Esc)").clicked() {
                                         self.acts.push(A::Stop);
                                     }
-                                    if has_text && send_btn(ui, false, can).on_hover_text("Steer (Enter)").clicked() {
+                                    let what = match question {
+                                        Some(QuestionKind::Ask) => "Answer (Enter)",
+                                        Some(QuestionKind::Plan) => "Keep planning, with these changes (Enter)",
+                                        None => "Steer (Enter)",
+                                    };
+                                    if has_text && send_btn(ui, false, can).on_hover_text(what).clicked() {
                                         self.acts.push(A::Send);
                                     }
                                 } else if send_btn(ui, false, can && has_text).on_hover_text("Send (Enter)").clicked() {
@@ -3935,7 +4337,7 @@ impl CodeScreen {
         let y = rect.center().y;
         p.text(egui::pos2(rect.left() + 9.0, y), Align2::LEFT_CENTER, label, FontId::proportional(small), fg);
         p.text(egui::pos2(rect.right() - 9.0, y + 1.0), Align2::RIGHT_CENTER, icon::DOWN, FontId::proportional(small - 3.0), if tint.is_some() { fg } else { theme::FAINT });
-        let resp = resp.on_hover_text(format!("{name} mode: {line}"));
+        let resp = resp.on_hover_text(format!("{name} mode: {line}\nShift+Tab turns Plan mode on and off."));
         let mut pop = egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         if std::mem::take(&mut self.show_mode_menu) {
             pop = pop.open_memory(egui::SetOpenCommand::Bool(true));
@@ -3954,6 +4356,11 @@ impl CodeScreen {
             });
             ui.add_space(6.0);
             for m in ApprovalMode::ALL {
+                if m == ApprovalMode::Plan {
+                    ui.add_space(3.0);
+                    ui.separator();
+                    ui.add_space(3.0);
+                }
                 let (name, line) = mode_text(m);
                 let (glyph, tint) = mode_look(m);
                 let on = m == mode;
@@ -3972,6 +4379,14 @@ impl CodeScreen {
                 p.galley(egui::pos2(row.left() + 38.0, row.top() + 27.0), lg, theme::MUTED);
                 if on {
                     p.text(egui::pos2(row.right() - 16.0, row.top() + 17.0), Align2::CENTER_CENTER, icon::CHECK, FontId::proportional(14.0), theme::mix(theme::STRONG, col, 0.4));
+                }
+                if m == ApprovalMode::Plan {
+                    // its key, as a keycap
+                    let kg = p.layout_no_wrap("Shift+Tab".into(), FontId::proportional(small - 1.5), theme::FAINT);
+                    let right = row.right() - if on { 34.0 } else { 12.0 };
+                    let cap = egui::Rect::from_min_size(egui::pos2(right - kg.size().x - 12.0, row.top() + 8.0), vec2(kg.size().x + 12.0, 18.0));
+                    p.rect_stroke(cap, CornerRadius::same(5), Stroke::new(1.0, theme::BORDER_STRONG), StrokeKind::Inside);
+                    p.galley(cap.center() - kg.size() / 2.0, kg, theme::FAINT);
                 }
                 if r.clicked() {
                     self.acts.push(A::Mode(m));
@@ -4615,6 +5030,323 @@ fn checklist(ui: &mut Ui, todos: &[TodoItem], sizes: (f32, f32, f32)) {
                 rt = rt.strikethrough();
             }
             ui.add(Label::new(rt).wrap().selectable(true));
+        });
+    }
+}
+
+/// Which of LLM Panel's own tools a call is, if it is one (called by name, or through jcode's
+/// `mcp` tool).
+fn panel_kind(s: &Step) -> Option<QuestionKind> {
+    let tool = match s.name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
+        Some((server, tool)) if server == plan::SERVER => tool,
+        Some(_) => return None,
+        None if s.name == "mcp" && s.input["server"].as_str() == Some(plan::SERVER) => s.input["tool"].as_str()?,
+        None => return None,
+    };
+    match tool {
+        plan::ASK_TOOL => Some(QuestionKind::Ask),
+        plan::PLAN_TOOL => Some(QuestionKind::Plan),
+        _ => None,
+    }
+}
+
+/// A call's own arguments (jcode's `mcp` tool carries them in `arguments`).
+fn call_args(s: &Step) -> &Value {
+    if s.name == "mcp" { &s.input["arguments"] } else { &s.input }
+}
+
+/// What the agent was told: the call's result, or the user's answer while it's on its way.
+fn told(s: &Step) -> &str {
+    match s.output.trim() {
+        "" => s.reply.as_deref().unwrap_or(""),
+        out => out,
+    }
+}
+
+/// What the plan card needs from the screen.
+struct PlanCard {
+    /// The mode an approved plan is built in.
+    build: ApprovalMode,
+    /// The step whose approved plan waits for Review mode's snapshot.
+    snapshot: Option<String>,
+}
+
+/// One of LLM Panel's own tools. While it waits, a question is a card with its options and a plan
+/// is a card with Build it and Keep planning (what's typed in the composer answers either);
+/// afterwards, a row with what the user said.
+fn panel_step(ui: &mut Ui, i: usize, s: &Step, kind: QuestionKind, md: &mut Md, sizes: (f32, f32, f32), card: &PlanCard, acts: &mut Vec<A>) {
+    if s.ask.is_some() {
+        ui.add_space(6.0);
+    }
+    match (&s.ask, kind) {
+        (Some(ask), QuestionKind::Ask) => question_card(ui, i, ask, md, sizes, acts),
+        (Some(ask), QuestionKind::Plan) => plan_card(ui, i, ask, md, sizes, card.build, acts),
+        (None, QuestionKind::Ask) => answered_question(ui, s, sizes),
+        (None, QuestionKind::Plan) => answered_plan(ui, i, s, md, sizes, card.snapshot.as_deref() == Some(s.call_id.as_str()), acts),
+    }
+}
+
+/// The frame of the question and plan cards: the approval card's, in the accent.
+fn ask_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .fill(theme::SURFACE)
+        .stroke(Stroke::new(1.0, theme::mix(theme::BORDER_STRONG, theme::accent(), 0.5)))
+        .corner_radius(CornerRadius::same(theme::R_BOX))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 10.0;
+            add(ui);
+        });
+}
+
+/// A card's title line: its icon in the accent, then the title.
+fn ask_title(ui: &mut Ui, glyph: &str, title: &str, ui_sz: f32) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.add(Label::new(RichText::new(glyph).size(ui_sz + 2.0).color(theme::accent())).selectable(false));
+        ui.add(Label::new(RichText::new(title).font(theme::semibold(ui_sz + 0.5)).color(theme::STRONG)).selectable(false));
+    });
+}
+
+/// The agent's question: a button per option (with its number key); an answer in words goes in
+/// the composer.
+fn question_card(ui: &mut Ui, i: usize, ask: &Ask, md: &mut Md, sizes: (f32, f32, f32), acts: &mut Vec<A>) {
+    let (body, ui_sz, small) = sizes;
+    ask_frame(ui, |ui| {
+        ask_title(ui, ic::QUESTION, "The agent asks", ui_sz);
+        md.show(ui, &ask.text, theme::TEXT);
+        if !ask.options.is_empty() {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for (n, opt) in ask.options.iter().enumerate() {
+                if option_btn(ui, n + 1, opt, body - 0.5, small).clicked() {
+                    acts.push(A::Choose(i, n));
+                }
+            }
+            ui.add_space(2.0);
+        }
+        let hint = match ask.options.len() {
+            0 => "Type your answer below and press Enter.".to_string(),
+            1 => "Press 1, or type your own answer below.".to_string(),
+            2 => "Press 1 or 2, or type your own answer below.".to_string(),
+            n => format!("Press 1 to {n}, or type your own answer below."),
+        };
+        ui.add(Label::new(RichText::new(hint).size(small).color(theme::FAINT)).selectable(false));
+    });
+}
+
+/// An option of a question: its number key, then its text (wrapped).
+fn option_btn(ui: &mut Ui, n: usize, text: &str, size: f32, small: f32) -> egui::Response {
+    let w = ui.available_width();
+    let g = ui.painter().layout(text.to_string(), FontId::proportional(size), theme::TEXT, w - 58.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, (g.size().y + 18.0).max(38.0)), Sense::click());
+    let hot = resp.hovered();
+    let down = resp.is_pointer_button_down_on();
+    let tint = theme::accent();
+    let (fill, line) = if hot {
+        (theme::mix(theme::SURFACE, tint, if down { 0.10 } else { 0.16 }), theme::mix(theme::BORDER_STRONG, tint, 0.7))
+    } else {
+        (theme::RAISED, theme::BORDER_STRONG)
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(theme::R), fill);
+    p.rect_stroke(rect, CornerRadius::same(theme::R), Stroke::new(1.0, line), StrokeKind::Inside);
+    let cap = egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.top() + 19.0), vec2(22.0, 20.0));
+    p.rect_filled(cap, CornerRadius::same(5), if hot { theme::mix(theme::RAISED, tint, 0.3) } else { theme::SURFACE });
+    p.rect_stroke(cap, CornerRadius::same(5), Stroke::new(1.0, if hot { theme::mix(theme::BORDER_STRONG, tint, 0.6) } else { theme::BORDER_STRONG }), StrokeKind::Inside);
+    p.text(cap.center(), Align2::CENTER_CENTER, n.to_string(), FontId::monospace(small - 0.5), if hot { theme::STRONG } else { theme::MUTED });
+    let col = if hot { theme::STRONG } else { theme::TEXT };
+    p.galley(egui::pos2(rect.left() + 44.0, rect.top() + 9.0 + (rect.height() - 18.0 - g.size().y) / 2.0), g, col);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The agent's plan, with the mode to build it in, Build it and Keep planning.
+fn plan_card(ui: &mut Ui, i: usize, ask: &Ask, md: &mut Md, sizes: (f32, f32, f32), build: ApprovalMode, acts: &mut Vec<A>) {
+    let (_, ui_sz, small) = sizes;
+    ask_frame(ui, |ui| {
+        ask_title(ui, ic::PLAN, "The agent's plan", ui_sz);
+        Frame::new()
+            .fill(theme::mix(theme::BG, theme::SURFACE, 0.35))
+            .stroke(Stroke::new(1.0, theme::BORDER))
+            .corner_radius(CornerRadius::same(theme::R))
+            .inner_margin(Margin { left: 14, right: 14, top: 10, bottom: 10 })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                md.show(ui, &ask.text, theme::TEXT);
+            });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add(Label::new(RichText::new("Build in").size(small).color(theme::MUTED)).selectable(false));
+            ui.add_space(4.0);
+            for (n, m) in ApprovalMode::BUILD.into_iter().enumerate() {
+                let (name, line) = mode_text(m);
+                if mode_pill(ui, m, m == build, small).on_hover_text(format!("{name} mode: {line} (key {})", n + 1)).clicked() {
+                    acts.push(A::BuildIn(m));
+                }
+            }
+        });
+        ui.add(Label::new(RichText::new(mode_text(build).1).size(small).color(theme::FAINT)).wrap().selectable(false));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if choice_btn(ui, &format!("{}  Build it", ic::BUILD), "Y", true, ui_sz).on_hover_text(format!("Leave Plan mode and build this in {} mode", mode_text(build).0)).clicked() {
+                acts.push(A::Build(i));
+            }
+            if choice_btn(ui, "Keep planning", "N", false, ui_sz).on_hover_text("Send the plan back. What you type below goes with it; with nothing typed, the agent waits for your next message.").clicked() {
+                acts.push(A::KeepPlanning(i));
+            }
+            ui.add_space(4.0);
+            ui.add(Label::new(RichText::new("Or type what to change below.").size(small).color(theme::FAINT)).selectable(false));
+        });
+    });
+}
+
+/// A mode on the plan card: its icon and name, in its colour when picked.
+fn mode_pill(ui: &mut Ui, m: ApprovalMode, on: bool, small: f32) -> egui::Response {
+    let (glyph, tint) = mode_look(m);
+    let tint = tint.unwrap_or(theme::MUTED);
+    let label = format!("{glyph}  {}", mode_text(m).0);
+    let g = ui.painter().layout_no_wrap(label, FontId::proportional(small), theme::TEXT);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 26.0), Sense::click());
+    let hot = resp.hovered();
+    let (fill, line, fg) = if on {
+        (theme::mix(theme::SURFACE, tint, if hot { 0.30 } else { 0.22 }), theme::mix(theme::BORDER_STRONG, tint, 0.75), theme::mix(theme::STRONG, tint, 0.3))
+    } else {
+        (if hot { theme::HOVER } else { theme::RAISED }, theme::BORDER_STRONG, if hot { theme::TEXT } else { theme::MUTED })
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(13), fill);
+    p.rect_stroke(rect, CornerRadius::same(13), Stroke::new(1.0, line), StrokeKind::Inside);
+    p.galley_with_override_text_color(rect.center() - g.size() / 2.0, g, fg);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A line of Markdown as plain text: no heading, quote or list marker, emphasis or code ticks.
+fn plain_line(line: &str) -> String {
+    let l = line.trim().trim_start_matches(['#', '>', ' ']);
+    let l = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")).or_else(|| l.strip_prefix("+ ")).unwrap_or(l);
+    let l = match l.split_once(". ") {
+        Some((n, rest)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => rest,
+        _ => l,
+    };
+    l.replace("**", "").replace("__", "").replace('`', "").trim().to_string()
+}
+
+/// What a plan's row shows: its first line that says something, as plain text. Headings ("## Goal")
+/// and short labels ("Plan:") are passed over when a line with content follows.
+fn plan_gist(plan: &str) -> String {
+    let mut label = None;
+    for line in plan.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("```")) {
+        let text = plain_line(line);
+        let short_label = text.ends_with(':') && text.split_whitespace().count() <= 4;
+        if text.is_empty() || line.starts_with('#') || short_label {
+            label = label.or(Some(text).filter(|t| !t.is_empty()));
+            continue;
+        }
+        return text;
+    }
+    label.unwrap_or_default()
+}
+
+/// A question the user answered (or didn't): the question, then the answer under it.
+fn answered_question(ui: &mut Ui, s: &Step, sizes: (f32, f32, f32)) {
+    let (_, ui_sz, small) = sizes;
+    let question = call_args(s)["question"].as_str().unwrap_or("").trim();
+    let answer = plan::answer_in(told(s));
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let (r, _) = ui.allocate_exact_size(vec2(16.0, ui_sz + 6.0), Sense::hover());
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, ic::QUESTION, FontId::proportional(15.0), theme::MUTED);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.add_space(2.0);
+            ui.add(Label::new(RichText::new(question).size(ui_sz).color(theme::MUTED)).wrap().selectable(true));
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                match answer {
+                    Some(a) => {
+                        ui.add(Label::new(RichText::new(ic::STEER).size(small + 1.0).color(theme::accent())).selectable(false));
+                        ui.add(Label::new(RichText::new(a).size(ui_sz).color(theme::STRONG)).wrap().selectable(true));
+                    }
+                    None => {
+                        let what = if s.finished() { "Not answered" } else { "Waiting for an answer" };
+                        ui.add(Label::new(RichText::new(what).size(small).color(theme::FAINT)).selectable(false));
+                    }
+                }
+            });
+        });
+    });
+}
+
+/// A plan the user approved or sent back (or that was closed): a row that opens to the plan, with
+/// what the user said under it.
+fn answered_plan(ui: &mut Ui, i: usize, s: &Step, md: &mut Md, sizes: (f32, f32, f32), snapshot: bool, acts: &mut Vec<A>) {
+    let (_, ui_sz, small) = sizes;
+    let plan_text = call_args(s)["plan"].as_str().unwrap_or("").trim();
+    let result = told(s);
+    let first = plan_gist(plan_text);
+    let (status, col) = match plan::approved_in(result) {
+        Some(m) if snapshot => (format!("Approved · taking a snapshot for {}", mode_text(m).0), theme::FAINT),
+        Some(m) => (format!("Approved · built in {} mode", mode_text(m).0), theme::mix(theme::OK, theme::TEXT, 0.25)),
+        None if result.starts_with(plan::KEEP) => ("Sent back".to_string(), theme::MUTED),
+        None if result.starts_with(plan::NOT_PLANNING) => ("Not in Plan mode: not reviewed".to_string(), theme::FAINT),
+        None if s.finished() => ("Not answered".to_string(), theme::FAINT),
+        None => ("Waiting".to_string(), theme::FAINT),
+    };
+    let expandable = !plan_text.is_empty();
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), if expandable { Sense::click() } else { Sense::hover() });
+    let hot = expandable && resp.hovered();
+    if hot {
+        ui.painter().rect_filled(rect.expand2(vec2(6.0, 0.0)), CornerRadius::same(theme::R), theme::mix(theme::BG, theme::SURFACE, 0.75));
+    }
+    let p = ui.painter().clone();
+    let y = rect.center().y;
+    p.text(egui::pos2(rect.left() + 9.0, y), Align2::CENTER_CENTER, ic::PLAN, FontId::proportional(15.0), theme::MUTED);
+    let mut x_right = rect.right() - 4.0;
+    if expandable {
+        let g = p.layout_no_wrap((if s.open { icon::DOWN } else { icon::RIGHT }).to_string(), FontId::proportional(11.0), if hot { theme::TEXT } else { theme::FAINT });
+        x_right -= g.size().x;
+        p.galley(egui::pos2(x_right, y - g.size().y / 2.0), g, theme::FAINT);
+        x_right -= 10.0;
+    }
+    if snapshot {
+        x_right -= 14.0;
+        ui.put(egui::Rect::from_center_size(egui::pos2(x_right + 7.0, y), vec2(14.0, 14.0)), egui::Spinner::new().size(12.0).color(theme::MUTED));
+        x_right -= 8.0;
+    }
+    let sg = p.layout_no_wrap(status, FontId::proportional(small), col);
+    x_right -= sg.size().x;
+    p.galley(egui::pos2(x_right, y - sg.size().y / 2.0), sg, col);
+    let left = rect.left() + 26.0;
+    let vg = p.layout_no_wrap("Plan".to_string(), FontId::proportional(ui_sz), theme::MUTED);
+    let vw = vg.size().x;
+    p.galley(egui::pos2(left, y - vg.size().y / 2.0), vg, theme::MUTED);
+    if !first.is_empty() {
+        let room = (x_right - 12.0 - (left + vw + 8.0)).max(20.0);
+        let tg = theme::elided(ui, &first, FontId::proportional(ui_sz), theme::TEXT, room);
+        p.galley(egui::pos2(left + vw + 8.0, y - tg.size().y / 2.0), tg, theme::TEXT);
+    }
+    if expandable && resp.clicked() {
+        acts.push(A::Toggle(i));
+    }
+    if let Some(f) = plan::feedback_in(result) {
+        ui.horizontal_top(|ui| {
+            ui.add_space(26.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add(Label::new(RichText::new(ic::STEER).size(small + 1.0).color(theme::accent())).selectable(false));
+            ui.add(Label::new(RichText::new(f).size(ui_sz).color(theme::STRONG)).wrap().selectable(true));
+        });
+    }
+    if s.open && expandable {
+        Frame::new().inner_margin(Margin { left: 26, right: 0, top: 2, bottom: 6 }).show(ui, |ui| {
+            Frame::new()
+                .fill(theme::mix(theme::BG, theme::SURFACE, 0.35))
+                .stroke(Stroke::new(1.0, theme::BORDER))
+                .corner_radius(CornerRadius::same(theme::R))
+                .inner_margin(Margin { left: 14, right: 14, top: 10, bottom: 10 })
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    md.show(ui, plan_text, theme::TEXT);
+                });
         });
     }
 }
@@ -5362,6 +6094,200 @@ mod tests {
         assert!(!c.review.armed);
         let cmds = sent(&log, 1);
         assert!(!cmds.iter().any(|c| matches!(c, Cmd::SendMessage { .. })), "{cmds:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One of LLM Panel's own calls in session `s`, as jcode reports it, up to its question.
+    fn panel_call(c: &mut CodeScreen, call: &str, kind: QuestionKind, input: Value) {
+        let tool = if kind == QuestionKind::Plan { plan::PLAN_TOOL } else { plan::ASK_TOOL };
+        let name = format!("mcp__{}__{tool}", plan::SERVER);
+        c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: call.into(), name: name.clone() });
+        c.on_event(Ev::ToolInputDelta { session_id: "s".into(), call_id: call.into(), delta: input.to_string() });
+        c.on_event(Ev::ToolExec { session_id: "s".into(), call_id: call.into(), name });
+        let (text, options) = plan::read_input(tool, &input).unwrap();
+        c.on_event(Ev::Question { session_id: "s".into(), request_id: format!("q-{call}"), call_id: Some(call.into()), kind, text, options });
+    }
+
+    fn answer_cmd(call: &str, answer: String) -> Cmd {
+        Cmd::AnswerQuestion { session_id: "s".into(), request_id: format!("q-{call}"), answer }
+    }
+
+    #[test]
+    fn a_plan_row_shows_its_first_line_as_plain_text() {
+        assert_eq!(plain_line("**Goal:** add `Bucket::try_take_n(n)`, at once"), "Goal: add Bucket::try_take_n(n), at once");
+        assert_eq!(plain_line("## Steps"), "Steps");
+        assert_eq!(plain_line("1. Write it"), "Write it");
+        assert_eq!(plain_line("- **src/a.rs**: x"), "src/a.rs: x");
+        assert_eq!(plain_line("2.5 is the factor"), "2.5 is the factor");
+        // a heading or a label is passed over for the line under it
+        assert_eq!(plan_gist("## Goal\nAdd an all-or-nothing `try_take_n(n)`.\n\n## Changes"), "Add an all-or-nothing try_take_n(n).");
+        assert_eq!(plan_gist("Here's the plan:\n\n1. **Edit** `a.rs`"), "Edit a.rs");
+        assert_eq!(plan_gist("**Goal:** add `x`"), "Goal: add x");
+        assert_eq!(plan_gist("# Plan\n## Steps"), "Plan");
+        assert_eq!(plan_gist("```\ncode\n```"), "code");
+        assert_eq!(plan_gist(""), "");
+    }
+
+    #[test]
+    fn plan_mode_is_kept_per_project_and_shift_tab_goes_back() {
+        let saved = BTreeMap::from([("/p".to_string(), "plan".to_string())]);
+        let mut c = CodeScreen::new(egui::Context::default(), vec!["/p".into(), "/q".into()], &saved, &BTreeMap::new());
+        c.project = Some("/p".into());
+        assert_eq!(c.mode(), ApprovalMode::Plan);
+        // the mode before it isn't known after a restart: back to Ask
+        c.toggle_plan();
+        assert_eq!(c.mode(), ApprovalMode::Ask);
+        c.set_approval_mode(ApprovalMode::Turbo);
+        c.toggle_plan();
+        assert_eq!((c.mode(), c.build_mode()), (ApprovalMode::Plan, ApprovalMode::Turbo));
+        assert!(c.take_out().iter().any(|o| matches!(o, Out::Modes(m) if m.get("/p").map(String::as_str) == Some("plan"))));
+        // another project keeps its own mode
+        c.project = Some("/q".into());
+        assert_eq!(c.mode(), ApprovalMode::Ask);
+        c.project = Some("/p".into());
+        c.toggle_plan();
+        assert_eq!(c.mode(), ApprovalMode::Turbo);
+        // (not while the MCP page is open, where the key moves the focus)
+        assert!(c.plan_key_ok());
+    }
+
+    #[test]
+    fn messages_sent_in_plan_mode_carry_the_note_and_lose_it_on_resume() {
+        let (mut c, log) = recorded();
+        let env = test_env();
+        c.projects = vec!["/p".into()];
+        c.project = Some("/p".into());
+        c.session = Some("s".into());
+        c.set_approval_mode(ApprovalMode::Plan);
+        c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("user", "a"), msg("assistant", "b")] });
+        c.input = "Add a flag".into();
+        c.send(&env);
+        let cmds = sent(&log, 3);
+        assert_eq!(cmds.last(), Some(&Cmd::SendMessage { session_id: "s".into(), content: plan::with_note("Add a flag") }));
+        assert!(matches!(c.items.last(), Some(Item::User { text, .. }) if text == "Add a flag"));
+        // steering adds nothing
+        c.input = "only src/".into();
+        c.send(&env);
+        assert_eq!(sent(&log, 4).last(), Some(&Cmd::SoftInterrupt { session_id: "s".into(), content: "only src/".into(), urgent: false }));
+        // resumed, the user's words are shown alone
+        c.rebuild(vec![msg("user", &plan::with_note(&format!("fix it{}", rejected_note(&["a.py".into()])))), msg("assistant", "ok")]);
+        assert!(matches!(&c.items[0], Item::User { text, .. } if text == "fix it"));
+        assert!(matches!(&c.items[1], Item::Note { text, .. } if text == "Told the agent you rejected its changes to a.py."));
+    }
+
+    #[test]
+    fn questions_are_answered_from_the_card_or_the_composer() {
+        let (mut c, log) = recorded();
+        let env = test_env();
+        c.projects = vec!["/p".into()];
+        c.project = Some("/p".into());
+        c.session = Some("s".into());
+        c.running = true;
+        panel_call(&mut c, "c1", QuestionKind::Ask, json!({"question": "Which store?", "options": ["SQLite", "Postgres"]}));
+        assert_eq!(c.open_question(), Some((0, QuestionKind::Ask)));
+        assert_eq!(c.items.len(), 1, "the question is the call's own row");
+        c.acts.push(A::Choose(0, 1));
+        c.apply(&env);
+        assert_eq!(c.open_question(), None);
+        assert_eq!(sent(&log, 1).last(), Some(&answer_cmd("c1", plan::answered("Postgres"))));
+        let Item::Step(s) = &c.items[0] else { panic!() };
+        assert_eq!(plan::answer_in(told(s)), Some("Postgres"));
+        // answered in words: what's typed answers it, and doesn't steer
+        panel_call(&mut c, "c2", QuestionKind::Ask, json!({"question": "Anything else?"}));
+        c.input = "Keep the old API too".into();
+        c.send(&env);
+        assert_eq!(sent(&log, 2).last(), Some(&answer_cmd("c2", plan::answered("Keep the old API too"))));
+        assert!(!c.items.iter().any(|it| matches!(it, Item::User { .. })));
+        // the call's result arrives: the row keeps the answer
+        c.on_event(Ev::ToolDone { session_id: "s".into(), call_id: "c2".into(), name: String::new(), output: plan::answered("Keep the old API too"), error: None });
+        let Item::Step(s) = &c.items[1] else { panic!() };
+        assert_eq!((s.state, plan::answer_in(told(s))), (StepState::Done, Some("Keep the old API too")));
+        // Stop closes an open question at once
+        panel_call(&mut c, "c3", QuestionKind::Ask, json!({"question": "Sure?", "options": ["Yes"]}));
+        c.cancel();
+        assert_eq!(c.open_question(), None);
+        let cmds = sent(&log, 3);
+        assert_eq!(cmds.last(), Some(&Cmd::Cancel { session_id: "s".into() }));
+        // closed by LLM Panel (the turn ended): no card is left
+        c.running = true;
+        panel_call(&mut c, "c4", QuestionKind::Ask, json!({"question": "Again?"}));
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(false), stop_reason: None });
+        assert_eq!(c.open_question(), None);
+    }
+
+    #[test]
+    fn build_it_switches_the_mode_before_the_agent_hears() {
+        let (mut c, log) = recorded();
+        let env = test_env();
+        c.projects = vec!["/p".into()];
+        c.project = Some("/p".into());
+        c.session = Some("s".into());
+        c.set_approval_mode(ApprovalMode::Turbo);
+        c.toggle_plan();
+        c.running = true;
+        let plan_text = "## Goal\nAdd `try_take_n`.\n\n1. Write it\n2. Test it";
+        panel_call(&mut c, "c1", QuestionKind::Plan, json!({"plan": plan_text}));
+        assert_eq!(c.open_question(), Some((0, QuestionKind::Plan)));
+        // the card builds in the mode used before Plan unless another is picked
+        assert_eq!(c.build_mode(), ApprovalMode::Turbo);
+        c.acts.push(A::BuildIn(ApprovalMode::Ask));
+        c.acts.push(A::Build(0));
+        c.apply(&env);
+        let cmds = sent(&log, 4);
+        assert_eq!(
+            cmds[2..],
+            [Cmd::SetApprovalMode { session_id: "s".into(), mode: ApprovalMode::Ask }, answer_cmd("c1", plan::approved(ApprovalMode::Ask))]
+        );
+        assert_eq!(c.mode(), ApprovalMode::Ask);
+        let Item::Step(s) = &c.items[0] else { panic!() };
+        assert_eq!((plan::approved_in(told(s)), s.open), (Some(ApprovalMode::Ask), false));
+        // Keep planning takes what's typed with it
+        c.set_approval_mode(ApprovalMode::Plan);
+        panel_call(&mut c, "c2", QuestionKind::Plan, json!({"plan": plan_text}));
+        c.input = "Use a HashMap".into();
+        c.acts.push(A::KeepPlanning(1));
+        c.apply(&env);
+        assert_eq!(sent(&log, 6).last(), Some(&answer_cmd("c2", plan::keep(Some("Use a HashMap")))));
+        assert!(c.input.is_empty() && c.mode() == ApprovalMode::Plan);
+        let Item::Step(s) = &c.items[1] else { panic!() };
+        assert_eq!(plan::feedback_in(told(s)), Some("Use a HashMap"));
+        // with nothing typed, N sends it back to wait for the next message
+        panel_call(&mut c, "c3", QuestionKind::Plan, json!({"plan": plan_text}));
+        assert!(c.test_step("KEEPPLANNING:", &env));
+        assert_eq!(sent(&log, 7).last(), Some(&answer_cmd("c3", plan::keep(None))));
+    }
+
+    #[test]
+    fn a_plan_built_in_review_mode_waits_for_the_snapshot() {
+        let dir = project_dir("plan-review");
+        std::fs::write(Path::new(&dir).join("a.txt"), "one\n").unwrap();
+        let env = test_env();
+        let (mut c, log) = recorded();
+        c.projects = vec![dir.clone()];
+        c.open_project(dir.clone());
+        settle(&mut c);
+        c.session = Some("s".into());
+        c.set_approval_mode(ApprovalMode::Plan);
+        c.running = true;
+        panel_call(&mut c, "c1", QuestionKind::Plan, json!({"plan": "Change a.txt"}));
+        assert!(c.test_step("BUILD:review", &env));
+        assert!(c.pending_build.is_some() && c.open_question().is_none());
+        settle(&mut c);
+        let cmds = sent(&log, 3);
+        let at = |want: &dyn Fn(&Cmd) -> bool| cmds.iter().position(want).unwrap_or_else(|| panic!("{cmds:?}"));
+        let mode_at = at(&|c| *c == Cmd::SetApprovalMode { session_id: "s".into(), mode: ApprovalMode::Review });
+        let answer_at = at(&|c| *c == answer_cmd("c1", plan::approved(ApprovalMode::Review)));
+        assert!(mode_at < answer_at);
+        assert!(c.review.armed && c.mode() == ApprovalMode::Review && c.pending_build.is_none());
+        // a snapshot that can't be taken puts the card back
+        c.set_approval_mode(ApprovalMode::Plan);
+        panel_call(&mut c, "c2", QuestionKind::Plan, json!({"plan": "Change a.txt again"}));
+        c.review = Review { project: Some(format!("{dir}/gone")), ..Review::default() };
+        assert!(c.test_step("BUILD:review", &env));
+        settle(&mut c);
+        assert_eq!(c.open_question(), Some((1, QuestionKind::Plan)));
+        assert_eq!(c.mode(), ApprovalMode::Plan);
+        assert!(c.take_out().iter().any(|o| matches!(o, Out::ToastErr(e) if e.contains("didn't start"))));
         let _ = std::fs::remove_dir_all(dir);
     }
 

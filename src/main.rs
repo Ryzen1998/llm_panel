@@ -17,6 +17,7 @@ mod terminal;
 mod md;
 mod memory;
 mod memory_ui;
+mod plan;
 mod proto;
 mod review;
 mod search;
@@ -84,6 +85,10 @@ fn main() -> eframe::Result {
     // jcode's approval hook (hidden): checked first, so nothing else runs before it decides
     if args.first().map(String::as_str) == Some(jcode::GATE_ARG) {
         jcode::gate_main();
+    }
+    // LLM Panel's own MCP server for Code-screen sessions (hidden): ask_user and present_plan
+    if args.first().map(String::as_str) == Some(plan::MCP_ARG) {
+        plan::mcp_main();
     }
     if args.first().map(String::as_str) == Some(jcode::REAPER_ARG) {
         jcode::reaper_main(args.get(1).map(String::as_str).unwrap_or(""));
