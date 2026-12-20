@@ -407,7 +407,7 @@ project; ignore it here.
   (and `cargo xwin check --all-targets`; add `--workspace` for the viewer). Expect 0 warnings.
 - Windows tests under Wine: `cargo xwin test --no-run …`, then each test program in a Wine prefix of its own (never
   `~/.wine`) as `wine cmd /c "set HOME=<scratch folder>&& <program>.exe"`: Wine doesn't pass the Unix `HOME` on, and
-  without it the tests use `\tmp\local-llm`. Last run on `claude/screenshot-tool` (2026-12-20, not yet on main since the merges up to `408fbf6`): 175 unit tests, 10 gate,
+  without it the tests use `\tmp\local-llm`. Last run on `claude/screenshot-tool` (2026-12-20, not yet on main since the merges up to `1b51e16`): 175 unit tests, 10 gate,
   5 plan_mcp, 12 platform (plus the GDI screenshot by hand, `DISPLAY` on a private Xwayland), 2 boundary.
   `platform::sys::under_wine()` leaves out what Wine does differently (paths keep the case they were typed in; a
   socket's shutdown doesn't wake a blocked read; ACLs a Unix mode can't hold). The window opens under Wine on the private
@@ -513,7 +513,7 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
-- **2026-12-20, rewinding a first turn** (branch `claude/first-turn-rewind`): "Rewind last turn" on a session's first
+- **2026-12-20, rewinding a first turn** (`b159dde`): "Rewind last turn" on a session's first
   turn did nothing useful (jcode refuses `message_index` 0, so the message stayed in the session while its words and
   pictures went back to the composer, and sending again gave the agent the message twice). It now starts a new
   session with the message's words and pictures in the composer and leaves the old session as it was; Undo rewind
