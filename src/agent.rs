@@ -762,6 +762,12 @@ impl Emitter {
         self.repaint.request_repaint();
         ok
     }
+
+    /// One whose events go to `tx` (for tests).
+    #[cfg(test)]
+    pub fn to(tx: Sender<Ev>) -> Emitter {
+        Emitter { tx, repaint: egui::Context::default() }
+    }
 }
 
 // ======================================================================= choosing an engine
