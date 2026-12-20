@@ -288,23 +288,33 @@ pub fn signal(pid: i32, sig: Sig) {
 /// The same for a "process group": a program started with [`spawn_group`] or [`spawn_owned`]
 /// and everything it started. `Int` is a Ctrl+C on its console; `Term` and `Kill` end its job and
 /// its process tree.
+///
+/// The process and its tree are reached only while `pgid` is a process started from this one
+/// (running, or ended but still open): Windows gives a gone process's pid to the next one, so the
+/// pid alone may name another program by now. A job made here holds only what started in it, so
+/// it is ended either way.
 pub fn signal_group(pgid: i32, sig: Sig) {
     if pgid <= 0 || pgid as u32 == own_pid() {
         return;
     }
     let pid = pgid as u32;
+    let ours = started_here(pid);
     if sig == Sig::Int {
-        ctrl_c(pid);
+        if ours {
+            ctrl_c(pid);
+        }
         return;
     }
-    let tree = descendants(pgid);
+    let tree = if ours { descendants(pgid) } else { Vec::new() };
     {
         let jobs = JOBS.lock().unwrap_or_else(|e| e.into_inner());
         for (_, _, job) in jobs.iter().filter(|(p, _, _)| *p == pid) {
             end_job(job);
         }
     }
-    terminate(pid);
+    if ours {
+        terminate(pid);
+    }
     signal_all(&tree, Sig::Kill);
 }
 
@@ -381,23 +391,59 @@ pub fn same_process(pid: i32, start: u64) -> bool {
         && open(pid as u32, PROCESS_QUERY_LIMITED_INFORMATION).is_some_and(|h| still_active(h.0) && times(h.0).is_some_and(|t| t.0 == start))
 }
 
+/// The pid Windows recorded as `pid`'s parent, read from the process itself (so also for one that
+/// has ended but is still open somewhere).
+fn parent_of(pid: u32) -> Option<u32> {
+    let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    // SAFETY: a zeroed structure of the size the class expects
+    unsafe {
+        let mut pbi: PROCESS_BASIC_INFORMATION = std::mem::zeroed();
+        let st = NtQueryInformationProcess(h.0, ProcessBasicInformation, (&raw mut pbi).cast(), size_of::<PROCESS_BASIC_INFORMATION>() as u32, std::ptr::null_mut());
+        (st >= 0).then_some(pbi.InheritedFromUniqueProcessId as u32)
+    }
+}
+
+/// `pid` is a process started from this one, directly or by one of its children (running, or
+/// ended but still open). Every parent link must lead to a process that started no later than
+/// its child: a link to a pid that Windows has given to another program since doesn't count.
+fn started_here(pid: u32) -> bool {
+    let me = own_pid();
+    let (Some(my_start), Some(mut start)) = (start_time(me), start_time(pid)) else { return false };
+    let mut p = pid;
+    for _ in 0..64 {
+        let Some(parent) = parent_of(p) else { return false };
+        if parent == me {
+            return start >= my_start;
+        }
+        let Some(parent_start) = start_time(parent) else { return false };
+        if parent == p || start < parent_start {
+            return false;
+        }
+        (p, start) = (parent, parent_start);
+    }
+    false
+}
+
 /// All live descendants of `pid` as (pid, start time), found by following parent links (a child
 /// counts only if it started after its parent: a dead parent's pid may belong to someone else now).
+/// None once `pid` itself is gone: Windows keeps a dead parent's pid in its children and gives it
+/// to other processes, so whoever names that pid as its parent may be anyone's child.
 pub fn descendants(pid: i32) -> Vec<(i32, u64)> {
+    let Some(start) = start_time(pid as u32) else { return Vec::new() };
     let all = snapshot();
     let mut out: Vec<(i32, u64)> = Vec::new();
-    let mut todo = vec![(pid as u32, start_time(pid as u32))];
+    let mut todo = vec![(pid as u32, start)];
     while let Some((parent, parent_start)) = todo.pop() {
         for e in all.iter().filter(|e| e.ppid == parent && e.pid != pid as u32 && e.pid != 0) {
             if out.iter().any(|&(o, _)| o == e.pid as i32) {
                 continue;
             }
             let Some(st) = start_time(e.pid) else { continue };
-            if parent_start.is_some_and(|ps| st < ps) {
+            if st < parent_start {
                 continue;
             }
             out.push((e.pid as i32, st));
-            todo.push((e.pid, Some(st)));
+            todo.push((e.pid, st));
         }
     }
     out

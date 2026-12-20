@@ -178,6 +178,168 @@ fn closing_a_job_ends_what_it_holds() {
     }
 }
 
+/// Not a test on its own: starts a sleeping child, prints its pid and exits without waiting for
+/// it, so the child lives on and names a parent that is gone.
+#[cfg(windows)]
+#[test]
+fn orphan_maker_child() {
+    if std::env::var_os("LLM_PANEL_TEST_ORPHAN").is_none() {
+        return;
+    }
+    let kid = child_of_this_test("sleep_child", &[("LLM_PANEL_TEST_SLEEP", "1")]).env_remove("LLM_PANEL_TEST_ORPHAN").stdout(Stdio::null()).spawn().unwrap();
+    println!("pid {}", kid.id());
+}
+
+/// Starts `orphan_maker_child` and waits for it to end: (the maker, still open here, and the pid
+/// and start time of the child it left running).
+#[cfg(windows)]
+fn orphan() -> (std::process::Child, i32, u64) {
+    use std::io::{BufRead, BufReader};
+    let mut maker = child_of_this_test("orphan_maker_child", &[("LLM_PANEL_TEST_ORPHAN", "1")]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut out = BufReader::new(maker.stdout.take().unwrap());
+    let kid: i32 = loop {
+        let mut l = String::new();
+        assert!(out.read_line(&mut l).unwrap() > 0, "no pid printed");
+        if let Some(p) = l.trim().strip_prefix("pid ") {
+            break p.parse().unwrap();
+        }
+    };
+    // the child inherited the pipe too: the rest is read on the side, not waited for
+    std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+    let _ = maker.wait();
+    let (_, start) = platform::proc::stat(kid).expect("the child is running");
+    (maker, kid, start)
+}
+
+/// Windows keeps a gone process's pid in its children and gives it to other programs: the
+/// "group" of a pid whose process is gone reaches nobody, and a live process that wasn't started
+/// from here isn't ended through its pid (the stand-in for someone else's program is a child
+/// whose parent is gone). Run in a test process of its own, so no other test's child can be
+/// given the gone pid meanwhile.
+#[cfg(windows)]
+#[test]
+fn a_gone_programs_pid_reaches_nobody() {
+    use std::time::Instant;
+    if std::env::var_os("LLM_PANEL_TEST_GONE").is_none() {
+        let out = child_of_this_test("a_gone_programs_pid_reaches_nobody", &[("LLM_PANEL_TEST_GONE", "1")]).output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let (maker, kid, st) = orphan();
+    let gone = maker.id() as i32;
+    // the last handle to it here: once Windows lets go of it too, its pid is free
+    drop(maker);
+    let t0 = Instant::now();
+    let mut counted = true;
+    while t0.elapsed() < Duration::from_secs(5) {
+        counted = platform::proc::descendants(gone).iter().any(|&(p, _)| p == kid);
+        if !counted {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    platform::proc::signal_group(gone, Sig::Kill);
+    platform::proc::signal_group(kid, Sig::Term);
+    platform::proc::signal_group(kid, Sig::Kill);
+    std::thread::sleep(Duration::from_millis(300));
+    let still = platform::proc::same_process(kid, st);
+    platform::proc::signal_all(&[(kid, st)], Sig::Kill);
+    assert!(!counted, "a gone process's pid counted as a parent");
+    assert!(still, "signal_group ended a process that wasn't started from here");
+}
+
+/// A program started here that has ended but is still open here (LLM Panel's callers hold the
+/// child until they reap it) keeps its pid: what it left running is still ended with it.
+#[cfg(windows)]
+#[test]
+fn an_ended_program_still_open_here_takes_its_children_with_it() {
+    use std::time::Instant;
+    let (maker, kid, st) = orphan();
+    let leader = maker.id() as i32;
+    let found = platform::proc::descendants(leader).iter().any(|&(p, _)| p == kid);
+    platform::proc::signal_group(leader, Sig::Kill);
+    let t0 = Instant::now();
+    while platform::proc::same_process(kid, st) && t0.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let ended = !platform::proc::same_process(kid, st);
+    platform::proc::signal_all(&[(kid, st)], Sig::Kill);
+    drop(maker);
+    assert!(found, "the child of an ended program wasn't found");
+    assert!(ended, "the child of an ended program outlived signal_group");
+}
+
+/// The terminal command a launch button (Aider, OpenCode…) would run when only `installed` are
+/// there: (program, arguments, working folder). Nothing is started.
+#[cfg(unix)]
+fn terminal_for(installed: &[&str]) -> Result<(String, Vec<String>, Option<String>), String> {
+    let c = platform::desktop::terminal_command("/a dir", "Aider", std::path::Path::new("/opt/x/aider"), &["--model", "m b"], |b| {
+        installed.iter().any(|i| *i == b)
+    })?;
+    let args = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    Ok((c.get_program().to_string_lossy().into_owned(), args, c.get_current_dir().map(|d| d.to_string_lossy().into_owned())))
+}
+
+/// A current GNOME desktop (Fedora 41+, Ubuntu 25.10) may have only Ptyxis and xdg-terminal-exec:
+/// the launch buttons use them, keep the program and its arguments apart, and say plainly when
+/// no terminal app is there (no xterm to fall back on either).
+#[cfg(unix)]
+#[test]
+fn launch_buttons_find_the_terminal_the_desktop_has() {
+    let tail = ["/opt/x/aider", "--model", "m b"];
+    let (prog, args, _) = terminal_for(&["ptyxis", "xdg-terminal-exec"]).unwrap();
+    assert_eq!(prog, "ptyxis");
+    // an instance of its own: a running Ptyxis would give the program its environment, not ours
+    assert_eq!(args[..4], ["--standalone", "--new-window", "--working-directory=/a dir", "--"]);
+    assert_eq!(args[4..], tail);
+    let (prog, args, dir) = terminal_for(&["xdg-terminal-exec"]).unwrap();
+    assert_eq!((prog.as_str(), dir.as_deref()), ("xdg-terminal-exec", Some("/a dir")));
+    assert_eq!(args, tail);
+    let (prog, args, _) = terminal_for(&["foot", "xterm"]).unwrap();
+    assert_eq!(prog, "foot");
+    assert_eq!(args[..2], ["--working-directory=/a dir", "--title=Aider"]);
+    assert_eq!(args[2..], tail);
+    // the order stays: Konsole first, xterm last
+    assert_eq!(terminal_for(&["xterm", "ptyxis", "konsole"]).unwrap().0, "konsole");
+    let (prog, args, dir) = terminal_for(&["xterm"]).unwrap();
+    assert_eq!((prog.as_str(), dir.as_deref()), ("xterm", Some("/a dir")));
+    assert_eq!(args[..3], ["-T", "Aider", "-e"]);
+    let e = terminal_for(&[]).unwrap_err();
+    assert!(e.contains("no terminal app was found") && e.contains("Ptyxis") && e.contains("xdg-terminal-exec"), "{e}");
+}
+
+/// Not a test on its own: run by the test below with `PATH` set to a folder that holds only a fake
+/// `ptyxis` (so no real terminal can open).
+#[cfg(unix)]
+#[test]
+fn terminal_child() {
+    let Some(mark) = std::env::var_os("LLM_PANEL_TEST_TERMINAL") else { return };
+    let mark = std::path::PathBuf::from(mark);
+    assert_eq!(std::env::var_os("PATH").as_deref(), mark.parent().map(|d| d.as_os_str()), "PATH must hold only the fake terminal");
+    let mut c = platform::desktop::launch_in_terminal("/", "t", std::path::Path::new("/opt/x/aider"), &["a b"], "LLM_PANEL_TEST_KEY", "v 1")
+        .expect("the terminal on the PATH");
+    assert!(c.wait().unwrap().success());
+}
+
+/// The terminal is looked for on the `PATH`, started with the program's arguments as they are,
+/// and gets the extra environment variable.
+#[cfg(unix)]
+#[test]
+fn a_terminal_on_the_path_is_started() {
+    let d = std::env::temp_dir().join(format!("llm-panel-terminal-test-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let mark = d.join("ran");
+    let fake = d.join("ptyxis");
+    // shell builtins only: the PATH holds nothing else
+    std::fs::write(&fake, format!("#!/bin/sh\nprintf '%s\\n' \"$LLM_PANEL_TEST_KEY\" \"$@\" > '{}'\n", mark.display())).unwrap();
+    platform::fs::set_mode(&fake, 0o755).unwrap();
+    let out = child_of_this_test("terminal_child", &[("LLM_PANEL_TEST_TERMINAL", mark.to_str().unwrap())]).env("PATH", &d).output().unwrap();
+    let ran = std::fs::read_to_string(&mark).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(ran.lines().collect::<Vec<_>>(), ["v 1", "--standalone", "--new-window", "--working-directory=/", "--", "/opt/x/aider", "a b"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn runtime_dir_checks() {

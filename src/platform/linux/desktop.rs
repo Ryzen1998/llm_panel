@@ -23,16 +23,40 @@ pub fn alert(title: &str, body: &str) {
     let _ = Command::new("notify-send").args(["-a", "LLM Panel", title, body]).spawn();
 }
 
-/// Runs a command-line program in whichever terminal app is installed (Konsole, GNOME
-/// Console/Terminal, kitty…), in `dir`, with one extra environment variable.
+/// Runs a command-line program in whichever terminal app is installed (Konsole, Ptyxis, GNOME
+/// Console/Terminal, kitty…, or the one `xdg-terminal-exec` picks), in `dir`, with one extra
+/// environment variable.
 pub fn launch_in_terminal(dir: &str, title: &str, program: &Path, args: &[&str], env_key: &str, env_val: &str) -> Result<Child, String> {
     use std::os::unix::process::CommandExt;
-    let has = |bin: &str| {
-        Command::new("which").arg(bin).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
-    };
-    let mut cmd = if has("konsole") {
+    let mut cmd = terminal_command(dir, title, program, args, on_path)?;
+    cmd.env(env_key, env_val)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("Couldn't open terminal: {e}"))
+}
+
+/// `name` is on the `PATH` and executable.
+fn on_path(name: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(paths) = std::env::var_os("PATH") else { return false };
+    std::env::split_paths(&paths).any(|d| d.join(name).metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
+/// The command that runs `program` with `args` in the first terminal app that `has` says is
+/// installed, in `dir`, titled `title` where the app takes a title; `Err` says that none is.
+pub fn terminal_command(dir: &str, title: &str, program: &Path, args: &[&str], has: impl Fn(&str) -> bool) -> Result<Command, String> {
+    let cmd = if has("konsole") {
         let mut c = Command::new("konsole");
         c.args(["--workdir", dir, "-p", &format!("tabtitle={title}"), "-e"]).arg(program).args(args);
+        c
+    } else if has("ptyxis") {
+        // one Ptyxis serves every window and gives what it starts its own environment (seen with
+        // Ptyxis 50): an instance of its own keeps ours (the API key); the folder is spelled out
+        let mut c = Command::new("ptyxis");
+        c.args(["--standalone", "--new-window", &format!("--working-directory={dir}"), "--"]).arg(program).args(args);
         c
     } else if has("kgx") {
         let mut c = Command::new("kgx");
@@ -58,18 +82,27 @@ pub fn launch_in_terminal(dir: &str, title: &str, program: &Path, args: &[&str],
         let mut c = Command::new("wezterm");
         c.args(["start", "--cwd", dir, "--"]).arg(program).args(args);
         c
-    } else {
+    } else if has("foot") {
+        let mut c = Command::new("foot");
+        c.args([format!("--working-directory={dir}"), format!("--title={title}")]).arg(program).args(args);
+        c
+    } else if has("xdg-terminal-exec") {
+        // the desktop's own choice of terminal, started in `dir` (its options vary by version)
+        let mut c = Command::new("xdg-terminal-exec");
+        c.current_dir(dir).arg(program).args(args);
+        c
+    } else if has("xterm") {
         let mut c = Command::new("xterm");
         c.current_dir(dir).args(["-T", title, "-e"]).arg(program).args(args);
         c
+    } else {
+        return Err(format!(
+            "Couldn't open a terminal for {}: no terminal app was found. LLM Panel looks for Konsole, Ptyxis, GNOME Console and \
+             Terminal, kitty, Alacritty, Ghostty, WezTerm, foot, xdg-terminal-exec and xterm.",
+            program.display()
+        ));
     };
-    cmd.env(env_key, env_val)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map_err(|e| format!("Couldn't open terminal: {e}"))
+    Ok(cmd)
 }
 
 /// The desktop's colour emoji font, mapped (not read) into memory so only the pages of the emoji
