@@ -8,6 +8,7 @@ mod app;
 mod code;
 mod core;
 mod daemon;
+mod effort;
 mod guard;
 mod jcode;
 mod mcp;

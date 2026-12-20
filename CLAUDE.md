@@ -36,6 +36,7 @@ project; ignore it here.
 | `main.rs` | Entry. GUI by default; `tui`, `daemon`, `status`, `stop`, `install-service`, `setup` (`--ctx N`, `--no-opencode`, `--force`), `--help`, `--version`. The hidden `jcode-gate` / `jcode-reaper` / `jcode-mcp` are handled first. |
 | `app.rs` | The GUI: sidebar, chat, Compare, settings, model card, the Chat ⇄ Code switch (Ctrl+1 / Ctrl+2), test hooks. |
 | `api.rs` | OpenAI-compatible streaming (SSE), compaction summaries, titles. A reply cut off mid-stream is reported as an error. |
+| `effort.rs` | Thinking effort: the levels, what a request sends for each, the composers' Think pill and its menu. |
 | `md.rs` | Markdown → egui, with code cards. |
 | `store.rs` | Settings, chats, attachments (JSON, backward compatible). |
 | `server.rs` | Finds the model server through `/proc` (`-m serve.server`), starts it detached, stops it with signals, polls its state. |
@@ -72,6 +73,31 @@ project; ignore it here.
 - **Search:** the sidebar box uses `search.rs` (built on the first search, kept in step after); chats that hold the query
   only inside words come after the ranked ones. No model and no embeddings.
 - **Daemon:** `Cmd::Remember`, `Forget`, `SetMemory`, `Search` (→ `Ev::Found`); the TUI has them in its palette.
+
+## Thinking effort (Chat and Code)
+- **Levels:** Off, Low, High (default) and Max, picked from the Think pill in each composer ("Think · High", a menu
+  with a level meter per row). Chat and the Code screen keep their own level.
+- **They're the model's own levels, no budgets:** Qwen4's template knows off, low, high and xhigh (Basalt's
+  `serve/models/qwen4_encoding.py`). Basalt takes `reasoning_effort` `none`, `low`, `high` and `max` (→ xhigh). The
+  level goes into a system line at the top of the prompt ("Reasoning effort is set to low."), so a change rereads the
+  whole conversation once.
+- **Why there's no Medium:** Qwen4's template doesn't know it, and Basalt maps `medium` to `high`. A Medium made from a
+  thinking budget wouldn't work on the Code screen either: jcode can't send a budget per level (its `extra_body` is
+  fixed when it starts).
+- **Settings:** `thinking` + `think_effort` (Chat), `code_think` + `code_effort` (Code). Off turns the switch off and
+  keeps the level for next time; files from before the levels load at High. `Effort` reads any unknown value as High.
+- **Chat:** requests send `chat_template_kwargs.enable_thinking` and `reasoning_effort` (`api::thinking_fields`), only
+  to the local server. Compare's per-side Think uses Chat's level. The daemon and the TUI use the saved level.
+- **Code:** `Cmd::SetReasoningEffort` with the same values, before the first message of a session and later only when
+  the level changes. jcode's `create_session` can hand back a session it already has, at another level, so a new
+  session's level is never assumed. jcode (`supports_reasoning_effort = true`, its DeepSeek-style path) accepts
+  none/low/medium/high/max and puts the value in the request unchanged. No jcode patch.
+- **Checked (2026-12-20):** a stand-in server that logged each request saw Chat send none/low/high/max (with
+  `enable_thinking` false for Off) and LLM Panel's jcode build pass them on unchanged. With the model, one short question
+  per level in a fresh chat or session: thinking grew with the level, Chat 0 / 102 / 186 / 346 characters (5 / 57 / 91 /
+  130 tokens out), Code 0 / 101 / 173 / 296 (4 / 66 / 122 / 158). Only Off got the answer wrong. `server.log` prints
+  the same room-based "thinking budget" line for every thinking request and none for Off, so the level shows in `tg=`.
+  `/v1/models` lists `supported_efforts` max, high, low and none (default high).
 
 ## Code screen
 - **Engine:** jcode **v1.11.5** (MIT, github.com/1jehuang/jcode). In `~/local-llm/jcode/`, `dist/` holds the binary,
@@ -196,7 +222,7 @@ project; ignore it here.
   system prompt through `$JCODE_HOME/prompt-overlay.md`, rewritten at each start. jcode's own memory is off
   (`[features] memory = false`, `memory_sidecar_enabled = false`). The "…" menu has the switch and "Edit memory…".
 - **Features:** project picker, sessions (resume, rewind, undo rewind, compact), steering (Enter), Stop (Esc), the Think
-  chip, the approval modes, plan checklist, diffs with line numbers, context meter, "Not finished" calls on resume, and a
+  level chip, the approval modes, plan checklist, diffs with line numbers, context meter, "Not finished" calls on resume, and a
   clean stop when the model is stopped mid-task.
 - **jcode quirks:**
   - Replies can arrive out of order. rewind, attach and set_reasoning_effort hold back the session's next commands.
@@ -238,7 +264,7 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (148 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 12 in `tests/jcode_gate.rs`, 3 in
+  (158 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 12 in `tests/jcode_gate.rs`, 3 in
   `tests/plan_mcp.rs`, 8 in `tests/platform.rs` and 2 in `tests/platform_boundary.rs`).
 - Windows cross-build (cargo-xwin, MSVC; Microsoft's CRT and SDK are cached in `~/.cache/cargo-xwin`):
   `XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 CARGO_BUILD_RUSTC_WRAPPER= CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/ignore:4099" cargo xwin build --release --target x86_64-pc-windows-msvc`
@@ -262,6 +288,7 @@ project; ignore it here.
 - Memory and search steps: `REMEMBER:<n>` (message index, negative from the end), `FACT:<text>`, `ONELINE`,
   `SAVEFACT`, `UNDO`, `MEMORY`, `MEMTEXT:<text>` (`\n` for new lines), `MEMSAVE`, `MEMON`, `MEMOFF`, `NEW`, `CLOSE`,
   `SEARCH:<query>`, `OPENHIT` (opens the first result).
+- Think steps (no model needed): `THINK` (on / off), `THINK:<off|low|high|max>`, `THINKMENU` (opens the menu).
 - Code screen steps:
   - `CODE`, `CODE:PROJECT:<dir>`, `CODE:NEW`, `CODE:SESSION:<n>`;
   - `CODE:SEND:<text>`, `CODE:STEER:<text>`;
@@ -280,9 +307,11 @@ project; ignore it here.
     `CODE:MCPEDIT:<name|new>`, `CODE:MCPCHECK[:name]`, `CODE:MCPPASTE:<json>`, `CODE:MCPSEARCH:<query>`,
     `CODE:MCPINSTALL:<n>`, `CODE:MCPPROJECT:<name>:<on|off>`;
   - `CODE:MENU` (the "…" menu), `CODE:TERM`, `CODE:TERMTYPE:<text>` (`\n` is Enter), `CODE:TERMRUN`, `CODE:TERMASKRUN`;
-  - `CODE:THINK[:on|off]`, `CODE:INSTALL`, `CODE:WAIT:<ms>`;
+  - `CODE:THINK[:on|off|low|high|max]`, `CODE:THINKMENU`, `CODE:INSTALL`, `CODE:WAIT:<ms>`;
   - `CODE:COMPACT|REWIND|UNDO|STOP`, `CODE:STOPMODEL|STARTMODEL`;
   - `CODE:OPEN:…`, `CODE:SCROLL:…`.
+- A hidden Wayland window gets no frames, so `LLM_PANEL_SHOT` never fires (seen 2026-12-20). Use the private headless
+  display below; XWayland (`env -u WAYLAND_DISPLAY DISPLAY=:0`) draws the same pixels too, but on the user's screen.
 - Screenshots without the user's screen (a test window hidden behind other windows never draws): a private headless
   display, `dbus-run-session -- mutter --headless --no-x11 --virtual-monitor 1500x980 --wayland-display lp-test` with its
   own `XDG_RUNTIME_DIR` and `HOME`; run the test window with the same `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY=lp-test`.
@@ -323,6 +352,9 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-20, thinking effort** (`c35558b`, `5bdd3e8`): Think is a pill with a menu in both composers, Off · Low ·
+  High · Max (default High), sent as the model's own `reasoning_effort` levels; see "Thinking effort". Checked with the
+  model: thinking grows with the level on both screens.
 - **2026-12-20, Plan mode** (`93d1eb5`…`4dcb84b`): a fourth mode, read-only at the gate, with
   LLM Panel's own MCP server for questions and plans (`plan.rs`), the question and plan cards, Build it / Keep planning,
   Shift+Tab, and `guard/read_only.rs`. Tried on the real model: the agent asked through the card, its answer came back

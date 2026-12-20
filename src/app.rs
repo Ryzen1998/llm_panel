@@ -1,5 +1,6 @@
 use crate::api::{self, Event, Sampling, Stream};
 use crate::code::{self, CodeScreen};
+use crate::effort::{self, Effort};
 use crate::md::Md;
 use crate::platform::{self, Sig};
 use crate::memory_ui::{self, MemoryDo, MemoryView, Remember, RememberDo};
@@ -3414,10 +3415,11 @@ impl App {
                             if Self::icon_btn(ui, icon::CLIP, "Attach files, images or PDFs (or paste / drop them)").clicked() {
                                 self.acts.push(Act::Attach);
                             }
-                            let think = theme::flat_btn(ui, &format!("{}  Think", icon::BULB), ui_sz, 28.0, true, self.s.thinking)
-                                .on_hover_text("Let the model reason step by step before answering (slower, better for hard problems)");
-                            if think.clicked() {
-                                self.s.thinking = !self.s.thinking;
+                            let level = Effort::effective(self.s.thinking, self.s.think_effort);
+                            let tip = "Thinking effort: higher is slower, but better on hard problems";
+                            let about = "How long the model thinks before it answers.";
+                            if let Some(e) = effort::pill(ui, "chat", level, effort::Look::Flat, (ui_sz, small), tip, about) {
+                                e.pick(&mut self.s.thinking, &mut self.s.think_effort);
                                 self.save_settings();
                             }
                             let mem = theme::flat_btn(ui, &format!("{}  Memory", memory_ui::BRAIN), ui_sz, 28.0, true, self.s.memory).on_hover_text(
@@ -4912,7 +4914,7 @@ impl App {
             sidebar_open: self.s.sidebar_open,
             port: p.port,
             remote: p.is_remote,
-            think: self.s.code_think,
+            think: Effort::effective(self.s.code_think, self.s.code_effort),
             memory: self.s.memory,
         }
     }
@@ -4952,8 +4954,8 @@ impl App {
                     self.s.sidebar_open = true;
                     self.save_settings();
                 }
-                code::Out::Think(on) => {
-                    self.s.code_think = on;
+                code::Out::Think(e) => {
+                    e.pick(&mut self.s.code_think, &mut self.s.code_effort);
                     self.save_settings();
                 }
                 code::Out::Modes(m) => {
@@ -5115,6 +5117,17 @@ impl App {
                 if let Some(t) = self.test.as_mut() {
                     t.prompts.remove(0);
                 }
+            }
+            return;
+        }
+        // Chat's Think level and its menu, with or without the model
+        if let Some(p) = t.prompts.first().filter(|p| p.starts_with("THINK:") || *p == "THINKMENU").cloned() {
+            t.prompts.remove(0);
+            t.t_idle = None;
+            if p == "THINKMENU" {
+                effort::open_menu(ctx, "chat");
+            } else if let Some(e) = p.strip_prefix("THINK:").and_then(Effort::parse) {
+                e.pick(&mut self.s.thinking, &mut self.s.think_effort);
             }
             return;
         }

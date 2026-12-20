@@ -2,6 +2,7 @@
 //! approve edits and commands. This file only keeps state and draws; the agent loop runs in an
 //! engine (`agent.rs`) that takes [`Cmd`]s and reports back with [`Ev`]s, drained once per frame.
 use crate::agent::{self, AlwaysRule, ApprovalMode, Cmd, DownReason, Engine, Ev, HistoryMessage, HistoryTool, PermissionDecision, QuestionKind, SessionInfo, StopReason, TodoItem};
+use crate::effort::{self, Effort};
 use crate::plan;
 use crate::review;
 use crate::md::Md;
@@ -51,7 +52,6 @@ pub mod ic {
     pub const STEER: &str = "\u{E046}"; // arrow-elbow-down-right
     pub const PLUG: &str = "\u{E946}"; // plug
     pub const BUG: &str = "\u{E5F4}"; // bug
-    pub const THINK: &str = "\u{E2DC}"; // lightbulb
     pub const TODO_OPEN: &str = "\u{E18A}"; // circle
     pub const TODO_DROPPED: &str = "\u{E602}"; // circle-dashed
     pub const DOWNLOAD: &str = "\u{E20C}"; // download-simple
@@ -79,8 +79,8 @@ pub struct Env {
     pub port: u16,
     /// The active model profile is a remote server; the agent only runs on the local model.
     pub remote: bool,
-    /// Think on: the agent reasons before it acts.
-    pub think: bool,
+    /// How hard the agent reasons before it acts (Off while Think is off).
+    pub think: Effort,
     /// Memory on: new sessions get the memory note in their prompt (the Chat setting).
     pub memory: bool,
 }
@@ -93,8 +93,8 @@ pub enum Out {
     /// The recent-projects list changed: save it.
     Projects(Vec<String>),
     ShowSidebar,
-    /// The Think toggle changed: save it.
-    Think(bool),
+    /// The user picked a Think level: save it.
+    Think(Effort),
     /// The approval modes changed (project folder → mode): save them.
     Modes(BTreeMap<String, String>),
     /// Turn memory on or off (the Chat setting).
@@ -375,7 +375,7 @@ enum A {
     Retry,
     Send,
     Stop,
-    Think,
+    Think(Effort),
     Install,
     CancelInstall,
     /// Ask again before what this rule allows.
@@ -457,10 +457,10 @@ pub struct CodeScreen {
     loading: Option<Instant>,
     /// Messages in the session, as of the last history reply.
     msg_count: usize,
-    /// The Think setting (from the app, each frame).
-    think: bool,
-    /// The reasoning effort a session is known to have: (session, Think on).
-    effort: Option<(String, bool)>,
+    /// The Think level (from the app, each frame).
+    think: Effort,
+    /// The reasoning effort a session is known to have: (session, jcode's value).
+    effort: Option<(String, String)>,
     /// The model server's context size, shared with the engine.
     n_ctx: Arc<AtomicU64>,
     port: u16,
@@ -787,7 +787,7 @@ impl CodeScreen {
             hist: VecDeque::new(),
             loading: None,
             msg_count: 0,
-            think: true,
+            think: Effort::default(),
             effort: None,
             n_ctx: Arc::new(AtomicU64::new(0)),
             port: crate::server::PORT,
@@ -1177,14 +1177,14 @@ impl CodeScreen {
         self.send_cmd(Cmd::GetHistory { session_id: sid.to_string() });
     }
 
-    /// Before a message: give the session the reasoning effort the Think toggle asks for. A change
+    /// Before a message: give the session the reasoning effort the Think level asks for. A change
     /// in the middle of a session makes the server reread it once (a KV-cache miss).
     fn sync_effort(&mut self, sid: &str) {
-        let want = self.think;
-        let known = self.effort.as_ref().filter(|(s, _)| s == sid).map(|(_, on)| *on);
+        let want = self.think.api();
+        let known = self.effort.as_ref().filter(|(s, _)| s == sid).map(|(_, e)| e.as_str());
         if known != Some(want) {
-            self.send_cmd(Cmd::SetReasoningEffort { session_id: sid.to_string(), effort: if want { "high" } else { "none" }.to_string() });
-            self.effort = Some((sid.to_string(), want));
+            self.send_cmd(Cmd::SetReasoningEffort { session_id: sid.to_string(), effort: want.to_string() });
+            self.effort = Some((sid.to_string(), want.to_string()));
         }
     }
 
@@ -1494,9 +1494,9 @@ impl CodeScreen {
                 A::Retry => self.restart_engine(),
                 A::Send => self.send(env),
                 A::Stop => self.cancel(),
-                A::Think => {
-                    self.think = !self.think;
-                    self.out.push(Out::Think(self.think));
+                A::Think(e) => {
+                    self.think = e;
+                    self.out.push(Out::Think(e));
                 }
                 A::Install => self.start_install(),
                 A::CancelInstall => {
@@ -1928,8 +1928,9 @@ impl CodeScreen {
                         fresh = true;
                         // the gate's mode, before the first message
                         self.send_cmd(Cmd::SetApprovalMode { session_id: sid.clone(), mode: self.mode() });
-                        // a new session starts with Think on (jcode's settings)
-                        self.effort = Some((sid.clone(), true));
+                        // the Think level, before the first message: jcode can hand back a session it
+                        // already has (at another level) instead of a new one
+                        self.effort = None;
                         self.sync_effort(&sid);
                         // shown by its task until jcode names it (a name set here would stop jcode's)
                         if session.title.is_none() {
@@ -2066,7 +2067,7 @@ impl CodeScreen {
             Ev::ModelInfo { session_id, model, reasoning_effort, .. } => {
                 self.model = model;
                 if let Some(e) = reasoning_effort {
-                    self.effort = Some((session_id, e != "none"));
+                    self.effort = Some((session_id, e));
                 }
             }
             Ev::TextDelta { text, message_id, .. } => {
@@ -2629,16 +2630,18 @@ impl CodeScreen {
             // text in the composer, not sent
             "TYPE" => self.input = arg.to_string(),
             "THINK" => {
-                let on = match arg {
-                    "on" => true,
-                    "off" => false,
-                    _ => !self.think,
+                let e = match arg {
+                    "on" | "" if !self.think.thinks() => Effort::default(),
+                    "on" => self.think,
+                    "" => Effort::Off,
+                    level => Effort::parse(level).unwrap_or(self.think),
                 };
-                if on != self.think {
-                    self.think = on;
-                    self.out.push(Out::Think(on));
+                if e != self.think {
+                    self.think = e;
+                    self.out.push(Out::Think(e));
                 }
             }
+            "THINKMENU" => effort::open_menu(&self.ctx, "code"),
             "INSTALL" => self.start_install(),
             "PAUSE" => agent::MOCK_PAUSED.store(true, Ordering::Relaxed),
             "PLAY" => agent::MOCK_PAUSED.store(false, Ordering::Relaxed),
@@ -4270,14 +4273,11 @@ impl CodeScreen {
                         });
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            if think_chip(ui, self.think, small)
-                                .on_hover_text(
-                                    "Think: the agent reasons before it acts. Slower, but more reliable on harder tasks.\n\
-                                     Changing it during a session makes the next reply slower, because the model rereads the session.",
-                                )
-                                .clicked()
-                            {
-                                self.acts.push(A::Think);
+                            let tip = "Thinking effort: higher is slower, but more reliable on harder tasks.\n\
+                                       Changing it during a session makes the next reply slower, because the model rereads the session.";
+                            let about = "How long the agent thinks before it acts.";
+                            if let Some(e) = effort::pill(ui, "code", self.think, effort::Look::Chip, (env.sizes.1, small), tip, about) {
+                                self.acts.push(A::Think(e));
                             }
                             if ready {
                                 self.mode_chip(ui, mode, env);
@@ -4715,25 +4715,6 @@ fn review_row(ui: &mut Ui, i: usize, row: &Row, busy: bool, confirm: bool, sizes
         }
     });
     let _ = ui_sz;
-}
-
-/// The Think on / off chip of the composer.
-fn think_chip(ui: &mut Ui, on: bool, small: f32) -> egui::Response {
-    let text = format!("{}  Think", ic::THINK);
-    let g = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(small), theme::TEXT);
-    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 18.0, 24.0), Sense::click());
-    let hot = resp.hovered();
-    let acc = theme::accent();
-    let (fill, line, fg) = if on {
-        (theme::mix(theme::SURFACE, acc, if hot { 0.30 } else { 0.20 }), theme::mix(theme::BORDER_STRONG, acc, 0.6), theme::mix(theme::STRONG, acc, 0.35))
-    } else {
-        (if hot { theme::mix(theme::SURFACE, theme::BORDER_STRONG, 0.4) } else { theme::SURFACE }, theme::BORDER_STRONG, if hot { theme::TEXT } else { theme::FAINT })
-    };
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(12), fill);
-    p.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, line), StrokeKind::Inside);
-    p.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(small), fg);
-    resp
 }
 
 /// The square send / stop button of the composer (same as the chat's).
@@ -5749,7 +5730,7 @@ mod tests {
             sidebar_open: true,
             port: 8080,
             remote: false,
-            think: false,
+            think: Effort::Off,
             memory: false,
         };
         c.sync_env(&env);
@@ -5775,6 +5756,61 @@ mod tests {
         assert_eq!(c.n_ctx.load(Ordering::Relaxed), 262_144);
         // a remote profile can't run the agent
         assert!(!c.model_ok(&Env { remote: true, ..env }));
+    }
+
+    #[test]
+    fn each_think_level_reaches_jcode() {
+        let (mut c, log) = recorded();
+        let env = test_env();
+        // the reasoning efforts sent from the last message up to the one that says `text`
+        let efforts_before = |text: &str| -> Vec<String> {
+            let t0 = Instant::now();
+            loop {
+                let all = log.lock().unwrap().clone();
+                if let Some(end) = all.iter().position(|c| matches!(c, Cmd::SendMessage { content, .. } if content == text)) {
+                    let start = all[..end].iter().rposition(|c| matches!(c, Cmd::SendMessage { .. })).map_or(0, |i| i + 1);
+                    return all[start..end].iter().filter_map(|c| if let Cmd::SetReasoningEffort { effort, .. } = c { Some(effort.clone()) } else { None }).collect();
+                }
+                assert!(t0.elapsed() < Duration::from_secs(5), "{text:?} was never sent");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let say = |c: &mut CodeScreen, think: Effort, text: &str| {
+            c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+            c.sync_env(&Env { think, ..test_env() });
+            c.input = text.into();
+            c.send(&env);
+        };
+        c.sync_env(&env);
+        c.project = Some("/tmp".into());
+        c.input = "go".into();
+        c.send(&env);
+        let info = SessionInfo { session_id: "s".into(), title: None, working_dir: Some("/tmp".into()), status: "idle".into(), updated_at_ms: None };
+        c.on_event(Ev::Attached { session: info.clone() });
+        // a new session is told its level before its first message
+        assert_eq!(efforts_before("go"), ["high"]);
+        for (level, want) in [(Effort::Low, "low"), (Effort::Max, "max"), (Effort::Off, "none"), (Effort::High, "high")] {
+            say(&mut c, level, want);
+            assert_eq!(efforts_before(want), [want], "{level:?}");
+        }
+        // jcode's report of the level the session has changes nothing
+        c.on_event(Ev::ModelInfo { session_id: "s".into(), provider: None, model: None, reasoning_effort: Some("high".into()) });
+        say(&mut c, Effort::High, "same");
+        assert!(efforts_before("same").is_empty());
+        // a session resumed at another level is brought to this one
+        c.on_event(Ev::ModelInfo { session_id: "s".into(), provider: None, model: None, reasoning_effort: Some("low".into()) });
+        say(&mut c, Effort::High, "resumed");
+        assert_eq!(efforts_before("resumed"), ["high"]);
+        // jcode can hand back the session it already has (here at Low) for a new one: the level
+        // still goes before the first message (seen with the real jcode)
+        say(&mut c, Effort::Low, "at low");
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.new_session();
+        c.sync_env(&env);
+        c.input = "new".into();
+        c.send(&env);
+        c.on_event(Ev::Attached { session: info });
+        assert_eq!(efforts_before("new"), ["high"]);
     }
 
     fn tool_msg(id: &str, name: &str, input: Value, content: &str) -> HistoryMessage {
@@ -6387,7 +6423,7 @@ mod tests {
             sidebar_open: true,
             port: 8080,
             remote: false,
-            think: true,
+            think: Effort::High,
             memory: false,
         }
     }

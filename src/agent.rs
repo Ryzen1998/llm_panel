@@ -278,7 +278,7 @@ pub enum Cmd {
     Rewind { session_id: String, message_index: usize },
     /// Restore what the last `Rewind` removed.
     RewindUndo { session_id: String },
-    /// Think on (`high`) or off (`none`). Mid-session it costs one KV-cache miss.
+    /// The Think level: `none`, `low`, `high` or `max` (`effort::Effort::api`). Mid-session it costs one KV-cache miss.
     SetReasoningEffort { session_id: String, effort: String },
     /// Keep the session within this many tokens. Reply: `context_cap_changed`.
     SetContextCap { session_id: String, max_context_tokens: Option<usize> },
