@@ -92,7 +92,7 @@ LLM Panel also runs on **Windows 10 (1903+) and 11, x64**, with the same Chat, m
 2. Unzip it anywhere and run `llm-panel.exe`. It isn't signed, so SmartScreen warns: click **More info → Run anyway**.
 3. Click **Install & Set Up**. Everything goes in `%USERPROFILE%\local-llm`; no admin rights needed.
 
-To build the zip yourself, on Linux: `packaging/jcode/build-windows.sh`, then `XWIN_ACCEPT_LICENSE=1 packaging/windows/build-bundle.sh` (it writes `target/windows-bundle/llm-panel-windows-x64.zip`).
+To build the zip yourself, on Linux: `packaging/jcode/build-windows.sh`, then `XWIN_ACCEPT_LICENSE=1 packaging/windows/build-bundle.sh`. On Windows, with rustup, Git and Visual Studio Build Tools (the "Desktop development with C++" workload), in PowerShell in the repo folder: `powershell -NoProfile -ExecutionPolicy Bypass -File packaging\jcode\build-windows.ps1`, then `powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\build-bundle.ps1` (new: these two haven't run on a Windows PC yet). Either way it writes `target/windows-bundle/llm-panel-windows-x64.zip`.
 
 ---
 

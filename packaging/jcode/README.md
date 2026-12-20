@@ -49,6 +49,12 @@ The first run needs rustup's `x86_64-pc-windows-msvc` target and cargo-xwin, whi
 Microsoft's CRT and Windows SDK (Microsoft's licence: `XWIN_ACCEPT_LICENSE=1`). Its `target/` is a
 cache too (about 6 GB).
 
+On a Windows PC, `packaging\jcode\build-windows.ps1` (Windows PowerShell 5.1, with rustup, Git and
+Visual Studio Build Tools' C++ workload) builds the same thing with plain cargo, runs the checks on
+Windows itself, and leaves the same `out\` under `%USERPROFILE%\local-llm\jcode\build-windows\`;
+`packaging\windows\build-bundle.ps1` then makes the zip. `.github/workflows/windows.yml` runs both
+on GitHub's Windows runners.
+
 ## How it reaches LLM Panel
 
 `~/local-llm/build-bundle.sh` packs `out/` into the bundle as `llm-panel-rtx50/jcode/`, beside
