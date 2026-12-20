@@ -38,12 +38,12 @@ project; ignore it here.
 | `app.rs` | The GUI: sidebar, chat, Compare, settings, model card, the Chat ⇄ Code switch (Ctrl+1 / Ctrl+2), test hooks. |
 | `api.rs` | OpenAI-compatible streaming (SSE), compaction summaries, titles. A reply cut off mid-stream is reported as an error. |
 | `effort.rs` | Thinking effort: the levels, what a request sends for each, the composers' Think pill and its menu. |
-| `md.rs` | Markdown → egui, with code cards (HTML and SVG code blocks get an Open button). |
+| `md.rs` | Markdown → egui, with code cards (HTML and SVG code blocks get an Open button). Links in replies open with the system's default program: http, https and mailto only (`link_command` / `run_opener`). |
 | `artifact.rs` | Artifacts: the `<artifact>` block parser (also while it streams), versions, Markdown for Copy and Export. |
 | `artifact_ui.rs` | The artifact card in Chat, its code view, the Artifacts switch. |
 | `viewer.rs` | Starts and drives the viewer program over JSON lines; turns its failures into a message. |
 | `store.rs` | Settings, chats, attachments (JSON, backward compatible). |
-| `server.rs` | Finds the model server through `/proc` (`-m serve.server`), starts it detached, stops it with signals, polls its state. |
+| `server.rs` | Finds the model server through `/proc` (`-m serve.server`), starts it detached, stops it with signals, polls its state. A profile's own server (Start's "already running", Stop's target, the status) is the one whose command line names the profile's port, `--port N` or `--port=N` (`profile_server_pid`); the whole model file name decides only for a server that names no port. `find_pid` (port or model file) is setup's "any server running". |
 | `setup.rs` | First-run installer: uv, Basalt, CUDA 13 cuBLAS, the model, OpenCode, the desktop entry. |
 | `core.rs`, `daemon.rs`, `proto.rs` | Headless core, the daemon on a Unix socket, its line-JSON protocol. |
 | `tui.rs` | Terminal client of the daemon. |
@@ -187,17 +187,34 @@ project; ignore it here.
   - jcode runs the tool on exit 0 and blocks it on exit 2. **Any other outcome counts as allow**, so the gate exits 0
     only on an explicit allow and 2 on everything else.
   - The panel refuses to start jcode if the self-test fails. Never weaken this.
+  - The gate waits up to 24 h for an answer (`ANSWER_WAIT`), then says no itself: "Nobody answered the approval card
+    for a day, so this tool call was not run." jcode's own limit for the hook (`JCODE_HOOK_PRE_TOOL_TIMEOUT_MS`,
+    `HOOK_TIMEOUT_MS`) is a year, because jcode runs a call whose hook times out: keep the gate's limit far below
+    jcode's.
+  - **Backstop:** when jcode starts, the panel notes the gate file (identity, size, mtime, mode; not ctime, which a
+    rebuild's hard link moves) and looks at it every 250 ms (`GateMark`, `Live::check_gate`). If it's removed or
+    changed, the panel stops jcode ("The coding agent stopped", with the reason) and every waiting call gets a no. Try
+    again puts the gate back.
 - **Approval modes:** a chip next to Think picks one per project folder (`Settings::code_modes`; Ask when unset). A
   change applies from the next tool call. Read-only tools never ask, in any mode.
   - **Ask** (default): bash, edit, write, apply_patch, MCP tools and unknown tools ask.
-    - "Always allow" covers all edits, one exact command, or one MCP tool. It's kept per jcode session in
+    - "Always allow" covers edits in the project, one exact command, or one MCP tool. It's kept per jcode session in
       `~/local-llm/jcode/approvals.json`, which is ignored if others could write it.
+    - An edit outside the project or in LLM Panel's own folder asks with its reason (`guard::still_asks`) and no Always
+      allow, and Always allow on another card doesn't let it, or any waiting call that asked with a reason, through.
     - The rules are listed under the shield in the top bar, each removable. They apply only in Ask.
   - **Review:** nothing asks; the user reviews the changes when the task ends.
     - `review.rs` snapshots the project before each task, in `~/local-llm/code-review/<name>-<hash>/`.
     - When the task ends or stops, a panel lists the changed files with diffs, changes made by commands included.
       Accept / Reject work per file or for all.
-    - Reject puts the file back byte for byte, or deletes it if the agent created it. Git is never touched.
+    - Reject puts the file back byte for byte, or deletes it if the agent created it. Git is never touched. A folder
+      goes only if it's empty.
+    - A file there before the task but not watched (ignored by git, or in a `SKIP_DIRS` folder) is never taken for one
+      the agent created, even when the task makes git see it (`review::State::unwatched`, `skipped`). It isn't listed,
+      so a change the agent makes to it isn't either.
+    - Picking Review during a task takes the snapshot first, also while a new session's first message waits for its
+      session; the gate hears Review once it's taken. A task that already has its snapshot keeps it when Review is
+      picked again. A snapshot sends only its own message (`Then::Send(id)`).
     - The next message tells the agent which files were rejected. A review left open by a crash is finished when the
       project is reopened.
     - Files over 8 MiB (`COPY_CAP`) can't be rejected. Projects with more than 50,000 files can't use Review.
@@ -275,10 +292,22 @@ project; ignore it here.
     - `sudo`, `doas`, `pkexec`, `su` and `run0`;
     - `git push`;
     - recursive deletes outside the project, of the project itself, or of an unknown target;
-    - edits outside the project;
+    - edits outside the project (`link/..` counts where Linux puts it: after following the link; Windows keeps the
+      text-only `..`, as Win32 does);
+    - any command or edit that names a path in LLM Panel's own folder `~/local-llm` (the gate, jcode's settings,
+      `mcp.json`, `approvals.json`, Review's copies, the scripts and programs the panel runs), or runs there; a
+      redirection's file and the part after a word's `=` count (`guard::panel_risk`). A project kept in that folder
+      (`~/local-llm/panel-rs`) is the user's, but not one under `~/local-llm/jcode`. Words only: code inside
+      `python -c`, `node -e` or a script the agent wrote isn't read (the backstop covers the gate, not jcode's
+      `config.toml`);
     - any tool that isn't jcode's own file or command tool and isn't an MCP tool (MCP has its own policy, below).
 - **Clean-up:** `llm-panel jcode-reaper` kills the instance's processes when the panel quits or dies. jcode's daemon also
   exits ~2 s after the panel dies, because it runs in temporary-server mode with the panel as its owner.
+  - Apps the desktop's launcher started for the agent (GLib's, behind `xdg-open` and `gio open`; it sets
+    `GIO_LAUNCHED_DESKTOP_FILE`) are the user's: the reaper and the sweep of strays leave them. Not KDE's launcher, nor
+    a program started directly in the background; on Windows the job object still ends everything jcode started.
+    jcode and the MCP check start with a cleared environment, so their own processes never carry the variable. Tests
+    whose processes stand in for jcode's commands clear it (a test run from a desktop-launched app inherits it).
 - **MCP** (`mcp.rs`, `mcp_page.rs`; Code screen only):
   - Only servers set up in LLM Panel reach jcode: the user's list `~/local-llm/mcp.json` (Claude's `mcpServers` format;
     `"disabled": true` turns one off), plus a project's own servers the user allowed. `JCODE_DISABLE_CLAUDE_MCP=1` stays:
@@ -295,7 +324,9 @@ project; ignore it here.
   - **Gate policy** (`jcode::mcp_check`, decided before the modes' list): a tool of a server given to the session and on
     follows the mode (Ask: a card with Always allow per tool; Review and Turbo: runs). Tools of any other server, a
     server turned off, and managing servers through jcode's `mcp` tool are refused. `mcp` search/list run freely. A
-    call that names the tool as `mcp__<server>__<tool>` counts as `<tool>` (`mcp::call_tool`).
+    call that names the tool as `mcp__<server>__<tool>` counts as `<tool>` (`mcp::call_tool`). A tool name that fits
+    two server names (`mcp__llm_panel___x`: `llm_panel`'s `_x` or `llm_panel_`'s `x`) belongs to the longer name
+    (`mcp::tool_server`).
   - **The MCP page** ("…" menu → MCP servers…, or the plug in the top bar): Installed (switch, Check, edit, delete, Add
     server, Paste JSON, and This project), On this machine (other apps' settings, read only, to copy: Claude Desktop,
     Claude Code, Cursor, VS Code, OpenCode, Windsurf, Codex…), Catalog (the official MCP Registry, fetched only when the
@@ -332,6 +363,10 @@ project; ignore it here.
 - **Features:** project picker, sessions (resume, rewind, undo rewind, compact), steering (Enter), Stop (Esc), the Think
   level chip, the approval modes, plan checklist, diffs with line numbers, context meter, "Not finished" calls on resume,
   pictures in messages, and a clean stop when the model is stopped mid-task.
+  - Stop before the message reached the agent (Review's snapshot, or jcode making the session) puts its words, before
+    anything typed since, and its pictures back in the composer.
+  - Try again (after the coding agent stopped) puts the session shown back on once the new engine is up; with MCP
+    servers waiting for an answer, it leaves the screen instead.
 - **jcode quirks:**
   - One session per connection: jcode ties a harness connection to the first session created or attached on it, and
     a later `create_session` there hands that session back, even after `detach_session`. So the client opens a fresh
@@ -385,16 +420,26 @@ project; ignore it here.
   - Rewinding a session's first turn leaves the old session behind (jcode can't empty a session): sent again, the
     message makes a second session with a similar name in Resume session. The first turn's Always-allow rules stay
     with the old session.
+  - An approval card left open for more than 24 h stays on screen after the gate said no; answering it then does
+    nothing.
+  - In Ask, an exact Always-allow command rule still applies to a command that names `~/local-llm` (the user chose that
+    command).
 
 ## Build, test, install
 - Build: `cargo build --release` (LLM Panel only; `-p llm-panel-viewer` or `--workspace` for the viewer, which needs
   WebKitGTK 4.1's development files). Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (224 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 31 in `tests/jcode_gate.rs`, 23 in
-  `tests/plan_mcp.rs`, 29 in `tests/platform.rs` (one ignored: a real screenshot, below) and 2 in
+  (249 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 32 in `tests/jcode_gate.rs`, 23 in
+  `tests/plan_mcp.rs`, 32 in `tests/platform.rs` (one ignored: a real screenshot, below) and 2 in
   `tests/platform_boundary.rs`; the viewer's 13 with `-p llm-panel-viewer` or `--workspace`). The platform layer's own
   tests run in each test program that includes it.
+  - The two Code screen `try_again` tests only do something with `LLM_PANEL_CODE_MOCK=1` (without it they print "left
+    out" and pass, since Try again would start the real jcode): `LLM_PANEL_CODE_MOCK=1 cargo test --release try_again`
+    under the same fake HOME.
+  - Leave `TMPDIR` short or unset: with a long one, jcode's tests can collide (`AddrInUse`).
+  - Known flaky, rarely: `a_lock_keeps_its_file_readable` (a flock outlives its close while another thread starts a
+    process) and `llm_panels_build_of_jcode_replaces_another_once_and_only_whole` ("didn't answer --version").
 - A real screenshot, by hand, of a private display only (never the user's screen):
   `env -i HOME=… XDG_RUNTIME_DIR=… WAYLAND_DISPLAY=… DBUS_SESSION_BUS_ADDRESS=… LLM_PANEL_SHOT_TEST_OUT=/x/shot.png
   <tests/platform's program> --ignored --exact screenshot_of_the_display_the_environment_names --nocapture`
@@ -409,8 +454,12 @@ project; ignore it here.
   `~/.wine`) as `wine cmd /c "set HOME=<scratch folder>&& <program>.exe"`: Wine doesn't pass the Unix `HOME` on, and
   without it the tests use `\tmp\local-llm`. Last run on main `c8e7b4f` (v0.3.0, 2026-12-20, twice): 198 unit tests, 10 gate,
   5 plan_mcp, 12 platform (plus the GDI screenshot by hand, `DISPLAY` on a private Xwayland), 2 boundary, 13 viewer.
-  `platform::sys::under_wine()` leaves out what Wine does differently (paths keep the case they were typed in; a
-  socket's shutdown doesn't wake a blocked read; ACLs a Unix mode can't hold). The window opens under Wine on the private
+  The audit fixes merged after it ran there one branch at a time, not yet together (the platform fixes: 198 unit, 10
+  gate, 5 plan_mcp, 15 platform, 2 boundary, 13 viewer; agent safety: 205 unit, 10 gate, 5 plan_mcp).
+  `platform::sys::under_wine()` leaves out what Wine does differently (paths keep the case they were typed in; ACLs a
+  Unix mode can't hold). Shutting a socket down from another thread doesn't wake a read blocked on it on Windows or
+  under Wine, so nothing may count on that: `api.rs`'s requests run under `unless_cancelled`, which returns on Stop
+  without waiting for the read, and the cancel tests run under Wine too. The window opens under Wine on the private
   headless display (its Xwayland, software GL: `LIBGL_ALWAYS_SOFTWARE=1` and Mesa's EGL and GLX), with the test hooks
   (earlier tries found no OpenGL context). To send from it, use a remote profile: Wine can't see the model server's
   Linux process.
@@ -505,7 +554,9 @@ project; ignore it here.
   to main, manual runs), uploads the zip as a workflow artifact (never to a release), then runs
   `cargo test --workspace --release --target x86_64-pc-windows-msvc --no-fail-fast` with the zip's RUSTFLAGS and a
   scratch `HOME`; it caches cargo and jcode's `out\`. No test needs a GPU (only `server.rs` runs `nvidia-smi`, and it
-  has no tests). Written on Linux without PowerShell: unverified until the first CI run, which needs a push.
+  has no tests). Written on Linux without PowerShell. The first run (`ec83bbd`) built the zip with both scripts; its
+  test step failed on the two Stop tests in `api.rs` (a socket's shutdown doesn't wake a blocked read on Windows),
+  fixed by the chat and server fixes.
 
 ## Design
 A fixed Archcraft "Lilac & Rose" accent, `#e58fbd`, with Inter + JetBrains Mono, Phosphor icons and Noto Emoji (all in
@@ -523,10 +574,46 @@ Windows PC).
 - The gate fails closed on Windows too: a crash exits 2 (`exit_on_signals`) and the panel kills with exit code 2. A
   kill from elsewhere (Task Manager: code 1) still reads as "allow" to jcode.
 - jcode's command tool runs `cmd.exe /D /S /C` on Windows, so `guard.rs` reads cmd.exe and PowerShell lines there.
+- Windows has no process groups. `proc::signal_group(pid)` ends the jobs made for `pid`, and reaches the process and its
+  tree only while `pid` is a process started from LLM Panel (running, or ended but still open), checked by its recorded
+  parents and start times (`started_here`). `descendants(pid)` is empty once `pid` is gone. Windows reuses pids and
+  keeps a dead parent's pid in its children, so pass only your own children and keep the `Child` until it's reaped.
+- Linux launch buttons (OpenCode, Aider, Hermes, DeepSeek) use the first terminal app on the PATH: Konsole, Ptyxis,
+  GNOME Console, GNOME Terminal, kitty, Alacritty, Ghostty, WezTerm, foot, xdg-terminal-exec, then xterm. With none, an
+  error lists them (`desktop::terminal_command`, tested without starting anything). Ptyxis gets `--standalone`: a
+  running Ptyxis gives new windows its own environment, and the API key would be lost (Ptyxis 50.1). Ptyxis starts
+  programs through `systemd-run --scope`, so on a private D-Bus session every launch exits with status 1; put a
+  stand-in `systemd-run` first on the PATH to test it.
 - Hermes and DeepSeek Harness are hidden on Windows; OpenCode is found, not installed; `install-service` is an HKCU Run
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-20, audit fixes** (merged in `76ea4ad`, `e973814`, `015d4e2`, `05db390`, `2c10d34`): the 5 high and 12
+  medium findings of five audits; the 40 low ones are still open. All pass together on Linux (counts under "Build,
+  test, install") and the Windows build compiles with no warnings. Not tried in a real window; Windows only under Wine,
+  branch by branch, and in CI.
+  - **Code screen** (`4ff5b62`): Review's Reject deleted the user's files the snapshot didn't watch (ignored by git, or
+    in a `SKIP_DIRS` folder) once the task made git see them; the snapshot now records them. Stop during the
+    snapshot, then sending again, let the old snapshot send the new message and the agent's first changes went
+    unlisted. Review picked while a new session's first message waited took no snapshot. Try again dropped the
+    session, and a death mid-compaction kept the composer locked. Stop lost a message that hadn't gone yet.
+  - **Agent safety** (`e031988`): "Always allow" for edits covers the project only; any call that names LLM Panel's
+    own folder `~/local-llm` asks in Review and Turbo too; the panel stops jcode if the gate program is removed or
+    changed; a card nobody answers is a no after 24 h (jcode's hook limit is now a year); `link/..` counts where Linux
+    puts it; a project MCP server named `llm_panel_` can't pass as LLM Panel's own; quitting no longer kills apps the
+    agent opened through the desktop's launcher (Linux).
+  - **Chat and server** (`2c4dc4d`): Stop on a profile could stop another server with the same model file on another
+    port (now it's the server on the profile's port); a Send pressed while the model started went into whichever chat
+    was open by then (`QueuedSend` keeps the chat and the edited message, else a toast says nothing was sent); Stop
+    didn't stop a request on Windows while the server sent nothing (`unless_cancelled`; found by the first CI run).
+  - **Links and AltGr** (`aa214be`): clicking a link in a Chat reply did nothing (egui's `open_url` needs eframe's
+    `links` feature, which the build leaves out); http, https and mailto now open with the system's default program,
+    with no shell. On Windows the TUI types AltGr characters: crossterm reports AltGr as Ctrl+Alt, so a Ctrl+Alt key
+    whose character isn't an ASCII letter counts as text.
+  - **Platform** (`a7b6fa1`): on Windows, ending a group whose leader was gone could reach unrelated processes;
+    `signal_group` now reaches only processes started from LLM Panel, and `descendants` of a gone pid is empty. The
+    Linux launch buttons find Ptyxis (the user's desktop), foot and xdg-terminal-exec, and say when no terminal is
+    found.
 - **2026-12-20, building the Windows zip on Windows** (`85ae605`): PowerShell versions of the two Windows build scripts
   (`packaging/jcode/build-windows.ps1`, `packaging/windows/build-bundle.ps1`) build the zip on a Windows PC with plain
   cargo and Visual Studio Build Tools, no Linux needed, and `.github/workflows/windows.yml` builds it and runs the tests
@@ -630,4 +717,6 @@ Windows PC).
 - Don't merge into `main`, install into `~/local-llm/bin` or push unless the user asks.
 - Ask before downloading anything new.
 - Never read, fetch or copy `pi_agent_rust`: its licence bars Anthropic.
+- Don't use `ctx.open_url`: without eframe's `links` feature it does nothing. Open a URL as `md.rs` does
+  (`link_command` / `run_opener`).
 - The user wants short, plain explanations with one clear recommendation.
