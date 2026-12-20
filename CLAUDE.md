@@ -94,9 +94,10 @@ project; ignore it here.
 - **Chat:** requests send `chat_template_kwargs.enable_thinking` and `reasoning_effort` (`api::thinking_fields`), only
   to the local server. Compare's per-side Think uses Chat's level. The daemon and the TUI use the saved level.
 - **Code:** `Cmd::SetReasoningEffort` with the same values, before the first message of a session and later only when
-  the level changes. jcode's `create_session` can hand back a session it already has, at another level, so a new
-  session's level is never assumed. jcode (`supports_reasoning_effort = true`, its DeepSeek-style path) accepts
-  none/low/medium/high/max and puts the value in the request unchanged. No jcode patch.
+  the level changes. A session's level is never assumed: the first message after opening one, new or resumed, carries
+  it, even when it's jcode's default, and jcode's reports of the level count only after that (see "jcode quirks"). jcode
+  (`supports_reasoning_effort = true`, its DeepSeek-style path) accepts none/low/medium/high/max and puts the value in
+  the request unchanged. No jcode patch.
 - **Checked (2026-12-20):** a stand-in server that logged each request saw Chat send none/low/high/max (with
   `enable_thinking` false for Off) and LLM Panel's jcode build pass them on unchanged. With the model, one short question
   per level in a fresh chat or session: thinking grew with the level, Chat 0 / 102 / 186 / 346 characters (5 / 57 / 91 /
@@ -261,6 +262,13 @@ project; ignore it here.
   level chip, the approval modes, plan checklist, diffs with line numbers, context meter, "Not finished" calls on resume, and a
   clean stop when the model is stopped mid-task.
 - **jcode quirks:**
+  - One session per connection: jcode ties a harness connection to the first session created or attached on it, and
+    a later `create_session` there hands that session back, even after `detach_session`. So the client opens a fresh
+    connection for each new session (`Live::reconnect`, as jcode's own desktop does), closes the old one and drops
+    what it still sends. Resuming attaches on the current connection: jcode moves it to that session.
+  - While a resumed session is still loading, jcode answers its model catalog from the connection's provider, so it can
+    report the Think level of the session the connection had before as the resumed one's. So `CodeScreen::effort`
+    takes jcode's reports only for a session the screen has already given its level.
   - Replies can arrive out of order. rewind, attach and set_reasoning_effort hold back the session's next commands.
   - `cancel` doesn't kill running commands, so Stop also kills the daemon's non-gate children.
   - Rewind's `message_index` is the number of messages to keep.
@@ -301,7 +309,7 @@ project; ignore it here.
   WebKitGTK 4.1's development files). Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (176 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 12 in `tests/jcode_gate.rs`, 3 in
+  (178 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 12 in `tests/jcode_gate.rs`, 3 in
   `tests/plan_mcp.rs`, 9 in `tests/platform.rs` and 2 in `tests/platform_boundary.rs`; the viewer's 13 with
   `-p llm-panel-viewer` or `--workspace`).
 - Windows cross-build (cargo-xwin, MSVC; Microsoft's CRT and SDK are cached in `~/.cache/cargo-xwin`):
@@ -407,6 +415,13 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-20, New session fix** (`11f902a`): New session on the Code screen gave back the session just left (jcode
+  ties a connection to its first session), so "new" sessions were one and each answer saw the questions before it. A
+  new session now gets a connection of its own (`Live::reconnect`). And a resumed session always gets the Think level
+  before its first message: jcode could report the previous session's level for it, so it ran at its own. Checked
+  with jcode and a stand-in server (separate sessions, Plan and Turbo each in its own, resume keeps its history and
+  gets the level) and once with the real model: a new session no longer knew the first one's code word, the resumed
+  one did.
 - **2026-12-20, artifacts in Chat** (`6a85599`): the `<artifact>` block, cards, versions, the
   Artifacts switch, and the `llm-panel-viewer` program with offline libraries (see "Artifacts"). Both bundles carry
   the viewer. Tried end to end with the real model; on Windows cross-built, and run under Wine only up to its

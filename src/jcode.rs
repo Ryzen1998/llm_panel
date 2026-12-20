@@ -975,9 +975,10 @@ enum In {
     Cmd(Cmd),
     /// The screen let go of the engine.
     Gone,
-    Frame(Option<u64>, Ev),
-    /// jcode closed the connection.
-    Closed,
+    /// A frame from jcode, on the connection with this number.
+    Frame(u64, Option<u64>, Ev),
+    /// jcode closed the connection with this number.
+    Closed(u64),
     Ask(Ask),
     Question(QAsk),
 }
@@ -1377,7 +1378,16 @@ struct Live {
     out: Emitter,
     paths: Paths,
     inst: Instance,
+    /// The connection to jcode's API. jcode ties a connection to the first session created or
+    /// attached on it: a `create_session` there later hands that session back, even after a
+    /// `detach_session`. So a new session gets a fresh connection ([`Live::reconnect`]).
     sock: Stream,
+    /// Its number: frames from an earlier connection are dropped.
+    conn: u64,
+    /// A session was created or attached on it.
+    bound: bool,
+    /// Where the connections' readers send what they read.
+    tx: Sender<In>,
     next_id: u64,
     /// Requests this client sent on its own: their `ok` / `error` replies aren't the screen's.
     internal: HashSet<u64>,
@@ -1500,17 +1510,33 @@ impl Live {
         };
         let hook = format!("{} {GATE_ARG}", shell_quote(&gate));
         let inst = Instance::launch(paths, &hook, &gate).map_err(down)?;
-        let sock = Stream::connect(paths.api_sock()).map_err(|e| down(format!("Couldn't connect to jcode: {e}")))?;
-        {
-            let (r, log) = (sock.try_clone().map_err(|e| down(e.to_string()))?, log.clone());
-            let _ = std::thread::Builder::new().name("jcode-read".into()).spawn(move || read_frames(r, tx, log));
-        }
-        log.line("--", &format!("jcode started: bridge {}, context {ctx}", inst.bridge_pid()));
-        let mut live = Live {
+        let mut live = Live::new(out, paths.clone(), inst, always, tx, log).map_err(|e| down(format!("Couldn't connect to jcode: {e}")))?;
+        live.log.line("--", &format!("jcode started: bridge {}, context {ctx}", live.inst.bridge_pid()));
+        live.ctx_written = ctx;
+        live.n_ctx = c.n_ctx.clone();
+        live.gates_stop = gates_stop;
+        live.switch = switch;
+        live.memory = c.memory.clone();
+        live.gate = gate;
+        live.plan_sock = plan_sock;
+        live.plan_stop = plan_stop;
+        live.out.emit(Ev::JcodeBuild { project_switch: switch });
+        live.write(&hello_frame());
+        Ok(live)
+    }
+
+    /// A client connected to jcode's API, without what `start` sets up around it: no context cap,
+    /// no project switch, no memory note, no gate program, no plan socket.
+    fn new(out: Emitter, paths: Paths, inst: Instance, always: RuleBook, tx: Sender<In>, log: Log) -> std::io::Result<Live> {
+        let sock = open_api(&paths.api_sock(), 0, &tx, &log)?;
+        Ok(Live {
             out,
-            paths: paths.clone(),
+            paths,
             inst,
             sock,
+            conn: 0,
+            bound: false,
+            tx,
             next_id: 1,
             internal: HashSet::new(),
             owned: HashSet::new(),
@@ -1521,30 +1547,51 @@ impl Live {
             unmatched: vec![],
             always,
             n_req: 0,
-            ctx_written: ctx,
+            ctx_written: 0,
             capped: HashMap::new(),
-            n_ctx: c.n_ctx.clone(),
-            gates_stop,
+            n_ctx: Arc::default(),
+            gates_stop: Arc::default(),
             barriers: HashMap::new(),
             dead: false,
             log,
-            switch,
-            memory: c.memory.clone(),
+            switch: false,
+            memory: Arc::default(),
             session_dirs: HashMap::new(),
             given: HashMap::new(),
             preparing: vec![],
             tool_lists: HashMap::new(),
             tools_later: HashSet::new(),
-            gate,
-            plan_sock,
-            plan_stop,
+            gate: PathBuf::new(),
+            plan_sock: None,
+            plan_stop: Arc::default(),
             panel_calls: vec![],
             questions: HashMap::new(),
             n_q: 0,
+        })
+    }
+
+    /// Gives up this connection for a fresh one, before a new session is created: jcode would hand
+    /// the session it tied to this one back. The old connection closes (jcode keeps its sessions),
+    /// and what it still sends is dropped, so are the commands that waited for its replies.
+    fn reconnect(&mut self) -> bool {
+        let n = self.conn + 1;
+        let sock = match open_api(&self.paths.api_sock(), n, &self.tx, &self.log) {
+            Ok(s) => s,
+            Err(e) => {
+                self.log.line("--", &format!("couldn't open a new connection to jcode: {e}"));
+                self.on_closed();
+                return false;
+            }
         };
-        live.out.emit(Ev::JcodeBuild { project_switch: switch });
-        live.write(&hello_frame());
-        Ok(live)
+        let old = std::mem::replace(&mut self.sock, sock);
+        let _ = old.shutdown(std::net::Shutdown::Both);
+        self.conn = n;
+        self.bound = false;
+        self.barriers.clear();
+        self.preparing.clear();
+        self.log.line("--", &format!("connection {n}, for a new session"));
+        self.write(&hello_frame());
+        true
     }
 
     fn run(&mut self, rx: &Receiver<In>) {
@@ -1560,10 +1607,12 @@ impl Live {
                 .unwrap_or(Duration::from_secs(3600));
             match rx.recv_timeout(wait) {
                 Ok(In::Cmd(c)) => self.on_cmd(c),
-                Ok(In::Frame(r, ev)) => self.on_frame(r, ev),
+                Ok(In::Frame(n, r, ev)) if n == self.conn => self.on_frame(r, ev),
                 Ok(In::Ask(a)) => self.on_ask(a),
                 Ok(In::Question(q)) => self.on_question(q),
-                Ok(In::Closed) => self.on_closed(),
+                Ok(In::Closed(n)) if n == self.conn => self.on_closed(),
+                // from a connection given up for a new session
+                Ok(In::Frame(..) | In::Closed(_)) => {}
                 Ok(In::Gone) | Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -1674,6 +1723,10 @@ impl Live {
                 self.cap(&sid);
             }
             Cmd::CreateSession { working_dir } => {
+                // (jcode's own desktop opens a connection for each new session too)
+                if self.bound && !self.reconnect() {
+                    return;
+                }
                 let dir = working_dir.as_deref().filter(|d| !d.is_empty()).map(PathBuf::from);
                 if let Err(why) = self.prepare_session(None, dir.as_deref()) {
                     self.out.emit(Ev::Error { code: "mcp_blocked".into(), message: why });
@@ -1696,6 +1749,10 @@ impl Live {
             _ => {}
         }
         let id = self.send(&cmd, false);
+        // (resuming another session attaches it on the same connection: jcode switches it over)
+        if matches!(cmd, Cmd::CreateSession { .. } | Cmd::AttachSession { .. }) {
+            self.bound = true;
+        }
         if let Cmd::Rewind { session_id, .. } | Cmd::RewindUndo { session_id } | Cmd::AttachSession { session_id } | Cmd::SetReasoningEffort { session_id, .. } = &cmd {
             let b = Barrier { id, until: Instant::now() + Duration::from_secs(15), held: Default::default() };
             self.barriers.insert(session_id.clone(), b);
@@ -1776,6 +1833,8 @@ impl Live {
                 self.dead = true;
                 return;
             }
+            // the screen heard the first connection's hello: a later one is this client's business
+            Ev::HelloOk { .. } if self.conn > 0 => return,
             Ev::Sessions { sessions } => {
                 for s in sessions {
                     if let Some(d) = s.working_dir.as_ref().filter(|d| !d.is_empty()) {
@@ -2099,7 +2158,15 @@ fn tilde(p: &Path) -> String {
     crate::code::tilde(&p.to_string_lossy())
 }
 
-fn read_frames(sock: Stream, tx: Sender<In>, log: Log) {
+/// Connects to jcode's API. A thread of its own reads the connection's frames, numbered `n`.
+fn open_api(sock: &Path, n: u64, tx: &Sender<In>, log: &Log) -> std::io::Result<Stream> {
+    let s = Stream::connect(sock)?;
+    let (r, tx, log) = (s.try_clone()?, tx.clone(), log.clone());
+    std::thread::Builder::new().name("jcode-read".into()).spawn(move || read_frames(r, n, tx, log))?;
+    Ok(s)
+}
+
+fn read_frames(sock: Stream, n: u64, tx: Sender<In>, log: Log) {
     for line in BufReader::with_capacity(1 << 16, sock).split(b'\n') {
         let Ok(line) = line else { break };
         let line = String::from_utf8_lossy(&line);
@@ -2111,14 +2178,14 @@ fn read_frames(sock: Stream, tx: Sender<In>, log: Log) {
         }
         match server_frame(&line) {
             Ok((reply_to, ev)) => {
-                if tx.send(In::Frame(reply_to, ev)).is_err() {
+                if tx.send(In::Frame(n, reply_to, ev)).is_err() {
                     return;
                 }
             }
             Err(e) => log.line("!", &e),
         }
     }
-    let _ = tx.send(In::Closed);
+    let _ = tx.send(In::Closed(n));
 }
 
 /// Accepts gate connections and hands each request to the client loop.
@@ -2936,6 +3003,137 @@ mod tests {
         line.clear();
         BufReader::new(&b).read_line(&mut line).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["decision"], "allow");
+    }
+
+    /// jcode's API, as far as sessions go. Like jcode, it ties each connection to the first session
+    /// created or attached on it: a later `create_session` there gets that session back, detached
+    /// or not, and `attach_session` moves the connection to another. Notes each request as
+    /// (connection, request, session), and each connection's end as "closed".
+    fn jcode_like(listener: Listener, seen: Arc<Mutex<Vec<(usize, String, String)>>>) {
+        let made = Arc::new(AtomicU64::new(0));
+        for (n, conn) in listener.incoming().enumerate() {
+            let Ok(conn) = conn else { return };
+            let (seen, made) = (seen.clone(), made.clone());
+            std::thread::spawn(move || {
+                let mut out = conn.try_clone().unwrap();
+                let mut tied: Option<String> = None;
+                for line in BufReader::new(conn).lines() {
+                    let Ok(line) = line else { break };
+                    let v: Value = serde_json::from_str(&line).unwrap();
+                    let req = v["req"].as_str().unwrap_or_default().to_string();
+                    let mut reply = match req.as_str() {
+                        "hello" => json!({"ev": "hello_ok", "version": crate::agent::API_VERSION, "server": "jcode-like/1"}),
+                        "create_session" => {
+                            let s = tied.get_or_insert_with(|| format!("s{}", made.fetch_add(1, Ordering::Relaxed) + 1));
+                            json!({"ev": "attached", "session": {"session_id": s, "working_dir": v["working_dir"], "status": "idle"}})
+                        }
+                        "attach_session" => {
+                            tied = v["session_id"].as_str().map(String::from);
+                            json!({"ev": "attached", "session": {"session_id": tied, "status": "idle"}})
+                        }
+                        _ => json!({"ev": "ok"}),
+                    };
+                    let session = v["session_id"].as_str().or(tied.as_deref()).unwrap_or_default().to_string();
+                    seen.lock().unwrap().push((n, req, session));
+                    reply["v"] = json!(1);
+                    reply["reply_to"] = v["id"].clone();
+                    if writeln!(out, "{reply}").is_err() {
+                        break;
+                    }
+                }
+                seen.lock().unwrap().push((n, "closed".into(), String::new()));
+            });
+        }
+    }
+
+    #[test]
+    fn a_new_session_gets_a_connection_of_its_own() {
+        // seen with the real jcode: New session gave back the session just left, so four "new"
+        // sessions were one, each answer seeing the questions before it
+        let d = scratch("new-session");
+        let paths = Paths::at(d.join("jcode"));
+        private_dir(&paths.home).unwrap();
+        private_dir(&paths.socks).unwrap();
+        let listener = Listener::bind(paths.api_sock()).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        {
+            let seen = seen.clone();
+            std::thread::spawn(move || jcode_like(listener, seen));
+        }
+        let (tx, rx) = channel();
+        let (etx, erx) = channel();
+        let inst = Instance { paths: paths.clone(), bridge: None, daemon: None, reaper: None, owner: String::new() };
+        let always = RuleBook::load(paths.dir.join("approvals.json")).0;
+        let mut live = Live::new(Emitter::to(etx), paths.clone(), inst, always, tx.clone(), Log(None)).unwrap();
+        live.switch = true;
+        live.write(&hello_frame());
+        let client = std::thread::spawn(move || {
+            live.run(&rx);
+            live
+        });
+        let mut evs = vec![];
+        // the screen's next event that `want` picks
+        let mut next = |want: &dyn Fn(&Ev) -> bool| loop {
+            let ev = erx.recv_timeout(Duration::from_secs(5)).expect("the client stopped answering");
+            evs.push(ev.clone());
+            if want(&ev) {
+                return ev;
+            }
+        };
+        let cmd = |c: Cmd| tx.send(In::Cmd(c)).unwrap();
+        let ok = |e: &Ev| *e == Ev::Ok;
+        let attached = |e: &Ev| matches!(e, Ev::Attached { .. });
+        let sid = |e: Ev| if let Ev::Attached { session } = e { session.session_id } else { unreachable!() };
+        let proj = Some(d.to_string_lossy().into_owned());
+        next(&|e| matches!(e, Ev::HelloOk { .. }));
+        cmd(Cmd::CreateSession { working_dir: proj.clone() });
+        let s1 = sid(next(&attached));
+        cmd(Cmd::SendMessage { session_id: s1.clone(), content: "first".into() });
+        next(&ok);
+        // New session: the screen leaves s1, and creates a session for the next message
+        cmd(Cmd::DetachSession { session_id: s1.clone() });
+        next(&ok);
+        cmd(Cmd::CreateSession { working_dir: proj.clone() });
+        let s2 = sid(next(&attached));
+        assert_ne!(s2, s1, "New session gave back the session it left");
+        // the new session's approval mode and Think level, then its first message
+        cmd(Cmd::SetApprovalMode { session_id: s2.clone(), mode: ApprovalMode::Plan });
+        cmd(Cmd::SetReasoningEffort { session_id: s2.clone(), effort: "low".into() });
+        cmd(Cmd::SendMessage { session_id: s2.clone(), content: "second".into() });
+        next(&ok);
+        next(&ok);
+        // resuming s1 from the list attaches it on the same connection
+        cmd(Cmd::DetachSession { session_id: s2.clone() });
+        cmd(Cmd::AttachSession { session_id: s1.clone() });
+        assert_eq!(sid(next(&attached)), s1);
+        cmd(Cmd::DetachSession { session_id: s1.clone() });
+        cmd(Cmd::CreateSession { working_dir: proj });
+        let s3 = sid(next(&attached));
+        assert!(s3 != s1 && s3 != s2, "{s3}");
+        tx.send(In::Gone).unwrap();
+        let mut live = client.join().unwrap();
+        evs.extend(erx.try_iter());
+        // jcode heard each new session on a connection of its own, and the rest where it belongs
+        let t0 = Instant::now();
+        while seen.lock().unwrap().iter().filter(|(_, r, _)| r == "closed").count() < 2 && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let seen = seen.lock().unwrap().clone();
+        let on = |req: &str| -> Vec<(usize, String)> { seen.iter().filter(|(_, r, _)| r == req).map(|(n, _, s)| (*n, s.clone())).collect() };
+        assert_eq!(on("create_session"), [(0, s1.clone()), (1, s2.clone()), (2, s3.clone())]);
+        assert_eq!(on("hello").len(), 3);
+        assert_eq!(on("send_message"), [(0, s1.clone()), (1, s2.clone())]);
+        assert_eq!(on("set_reasoning_effort"), [(1, s2.clone())]);
+        assert_eq!(on("attach_session"), [(1, s1.clone())]);
+        assert_eq!(on("closed").iter().map(|(n, _)| *n).collect::<Vec<_>>(), [0, 1], "the connections given up are closed");
+        // the gate knows the new sessions (it refuses others) and holds s2 to Plan mode
+        assert!(live.owned.contains(&s2) && live.owned.contains(&s3));
+        assert_eq!(live.modes.get(&s2), Some(&ApprovalMode::Plan));
+        // the screen heard hello once, and nothing of the connections closing
+        assert_eq!(evs.iter().filter(|e| matches!(e, Ev::HelloOk { .. })).count(), 1);
+        assert!(!evs.iter().any(|e| matches!(e, Ev::EngineDown { .. } | Ev::Error { .. })), "{evs:?}");
+        live.shutdown();
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

@@ -459,7 +459,9 @@ pub struct CodeScreen {
     msg_count: usize,
     /// The Think level (from the app, each frame).
     think: Effort,
-    /// The reasoning effort a session is known to have: (session, jcode's value).
+    /// The reasoning effort a session is known to have: (session, jcode's value). Known only once
+    /// this screen has given the session its level: before that, jcode's reports can be another
+    /// session's (resuming, it can report the level of the session it had before).
     effort: Option<(String, String)>,
     /// The model server's context size, shared with the engine.
     n_ctx: Arc<AtomicU64>,
@@ -1124,6 +1126,8 @@ impl CodeScreen {
         self.running = false;
         self.compacting = false;
         self.title = None;
+        // the next session's level is never assumed: its first message carries the Think level
+        self.effort = None;
         self.ctx_used = None;
         self.ctx_stale = false;
         self.rules.clear();
@@ -1928,8 +1932,8 @@ impl CodeScreen {
                         fresh = true;
                         // the gate's mode, before the first message
                         self.send_cmd(Cmd::SetApprovalMode { session_id: sid.clone(), mode: self.mode() });
-                        // the Think level, before the first message: jcode can hand back a session it
-                        // already has (at another level) instead of a new one
+                        // the Think level, before the first message: never assumed to be the level
+                        // jcode starts a session at
                         self.effort = None;
                         self.sync_effort(&sid);
                         // shown by its task until jcode names it (a name set here would stop jcode's)
@@ -2066,7 +2070,9 @@ impl CodeScreen {
             }
             Ev::ModelInfo { session_id, model, reasoning_effort, .. } => {
                 self.model = model;
-                if let Some(e) = reasoning_effort {
+                if let Some(e) = reasoning_effort
+                    && self.effort.as_ref().is_some_and(|(s, _)| *s == session_id)
+                {
                     self.effort = Some((session_id, e));
                 }
             }
@@ -5758,23 +5764,30 @@ mod tests {
         assert!(!c.model_ok(&Env { remote: true, ..env }));
     }
 
+    /// The (session, reasoning effort) pairs sent from the last message up to the one that says
+    /// `text`, once that one is sent.
+    fn efforts_sent(log: &std::sync::Arc<std::sync::Mutex<Vec<Cmd>>>, text: &str) -> Vec<(String, String)> {
+        let t0 = Instant::now();
+        loop {
+            let all = log.lock().unwrap().clone();
+            if let Some(end) = all.iter().position(|c| matches!(c, Cmd::SendMessage { content, .. } if content == text)) {
+                let start = all[..end].iter().rposition(|c| matches!(c, Cmd::SendMessage { .. })).map_or(0, |i| i + 1);
+                return all[start..end]
+                    .iter()
+                    .filter_map(|c| if let Cmd::SetReasoningEffort { session_id, effort } = c { Some((session_id.clone(), effort.clone())) } else { None })
+                    .collect();
+            }
+            assert!(t0.elapsed() < Duration::from_secs(5), "{text:?} was never sent");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     #[test]
     fn each_think_level_reaches_jcode() {
         let (mut c, log) = recorded();
         let env = test_env();
         // the reasoning efforts sent from the last message up to the one that says `text`
-        let efforts_before = |text: &str| -> Vec<String> {
-            let t0 = Instant::now();
-            loop {
-                let all = log.lock().unwrap().clone();
-                if let Some(end) = all.iter().position(|c| matches!(c, Cmd::SendMessage { content, .. } if content == text)) {
-                    let start = all[..end].iter().rposition(|c| matches!(c, Cmd::SendMessage { .. })).map_or(0, |i| i + 1);
-                    return all[start..end].iter().filter_map(|c| if let Cmd::SetReasoningEffort { effort, .. } = c { Some(effort.clone()) } else { None }).collect();
-                }
-                assert!(t0.elapsed() < Duration::from_secs(5), "{text:?} was never sent");
-                std::thread::sleep(Duration::from_millis(2));
-            }
-        };
+        let efforts_before = |text: &str| -> Vec<String> { efforts_sent(&log, text).into_iter().map(|(_, e)| e).collect() };
         let say = |c: &mut CodeScreen, think: Effort, text: &str| {
             c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
             c.sync_env(&Env { think, ..test_env() });
@@ -5797,12 +5810,12 @@ mod tests {
         c.on_event(Ev::ModelInfo { session_id: "s".into(), provider: None, model: None, reasoning_effort: Some("high".into()) });
         say(&mut c, Effort::High, "same");
         assert!(efforts_before("same").is_empty());
-        // a session resumed at another level is brought to this one
+        // a session moved to another level from elsewhere is brought back to this one
         c.on_event(Ev::ModelInfo { session_id: "s".into(), provider: None, model: None, reasoning_effort: Some("low".into()) });
-        say(&mut c, Effort::High, "resumed");
-        assert_eq!(efforts_before("resumed"), ["high"]);
-        // jcode can hand back the session it already has (here at Low) for a new one: the level
-        // still goes before the first message (seen with the real jcode)
+        say(&mut c, Effort::High, "moved");
+        assert_eq!(efforts_before("moved"), ["high"]);
+        // a new session that comes back at another level (here Low, as when jcode handed back the
+        // session just left): the level still goes before the first message
         say(&mut c, Effort::Low, "at low");
         c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
         c.new_session();
@@ -5811,6 +5824,50 @@ mod tests {
         c.send(&env);
         c.on_event(Ev::Attached { session: info });
         assert_eq!(efforts_before("new"), ["high"]);
+    }
+
+    #[test]
+    fn a_resumed_session_is_told_the_think_level() {
+        // seen with the real jcode: resumed where a session at Max had been, jcode reported it at
+        // Max too (while loading it, it gives the last session's level), so Max was never sent and
+        // the session ran at its own level
+        let (mut c, log) = recorded();
+        let env = Env { think: Effort::Max, ..test_env() };
+        let dir = project_dir("resume-think");
+        let info = |id: &str| SessionInfo { session_id: id.into(), title: None, working_dir: Some(dir.clone()), status: "idle".into(), updated_at_ms: None };
+        let report = |c: &mut CodeScreen, sid: &str, effort: &str| {
+            c.on_event(Ev::ModelInfo { session_id: sid.into(), provider: None, model: None, reasoning_effort: Some(effort.into()) });
+        };
+        let say = |c: &mut CodeScreen, sid: &str, text: &str| {
+            c.on_event(Ev::TurnDone { session_id: sid.into(), success: Some(true), stop_reason: None });
+            c.input = text.into();
+            c.send(&env);
+        };
+        let pair = |sid: &str, effort: &str| (sid.to_string(), effort.to_string());
+        c.sync_env(&env);
+        c.project = Some(dir.clone());
+        c.input = "go".into();
+        c.send(&env);
+        c.on_event(Ev::Attached { session: info("a") });
+        report(&mut c, "a", "max");
+        assert_eq!(efforts_sent(&log, "go"), [pair("a", "max")]);
+        // resumed from the list, and reported at the last session's level
+        c.on_event(Ev::TurnDone { session_id: "a".into(), success: Some(true), stop_reason: None });
+        c.resume("b".into());
+        assert_eq!(c.session.as_deref(), Some("b"));
+        c.on_event(Ev::Attached { session: info("b") });
+        c.on_event(Ev::History { session_id: "b".into(), messages: vec![msg("user", "before"), msg("assistant", "ok")] });
+        report(&mut c, "b", "max");
+        say(&mut c, "b", "more");
+        assert_eq!(efforts_sent(&log, "more"), [pair("b", "max")]);
+        // from then on its reports count: at the level, nothing to send; moved elsewhere, sent again
+        report(&mut c, "b", "max");
+        say(&mut c, "b", "same");
+        assert!(efforts_sent(&log, "same").is_empty());
+        report(&mut c, "b", "low");
+        say(&mut c, "b", "again");
+        assert_eq!(efforts_sent(&log, "again"), [pair("b", "max")]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn tool_msg(id: &str, name: &str, input: Value, content: &str) -> HistoryMessage {
