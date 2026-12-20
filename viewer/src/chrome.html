@@ -74,9 +74,10 @@ header { height: 44px; flex: none; display: flex; align-items: center; gap: 8px;
 .tint:hover { background: color-mix(in srgb, var(--surface), var(--rose) 28%); border-color: color-mix(in srgb, var(--border-strong), var(--rose) 78%); }
 
 main { position: relative; flex: 1; min-height: 0; }
-iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; visibility: hidden; }
+iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
 iframe.dark { background: var(--bg); }
-iframe.shown { visibility: visible; }
+#cover { position: absolute; inset: 0; display: none; background: var(--bg); }
+#cover.on { display: block; }
 #codeview { position: absolute; inset: 0; overflow: auto; background: var(--code); display: none; user-select: text; -webkit-user-select: text; }
 #codeview.on { display: block; }
 #codeview pre { margin: 0; padding: 14px 0 40px; font: 13px/1.6 "JetBrains Mono", ui-monospace, monospace; color: var(--text); counter-reset: ln; tab-size: 4; }
@@ -132,6 +133,7 @@ iframe.shown { visibility: visible; }
 <main>
   <iframe id="frame" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock"
           allow="clipboard-write; fullscreen; autoplay" allowfullscreen></iframe>
+  <div id="cover" class="on"></div>
   <div id="codeview"><pre id="code"></pre></div>
   <div id="overlay"><span class="spin big"></span></div>
   <div id="empty"><div><i class="ph">&#xE626;</i>Open an artifact from the chat to see it here.</div></div>
@@ -206,18 +208,20 @@ function load(force) {
   if (!force && loaded === v.hash) return;
   clearReports();
   loaded = v.hash;
-  const frame = $("frame");
-  frame.classList.remove("shown");
+  // Cover the frame while the page loads, never hide it: WebKitGTK decides whether a frame can
+  // scroll when its page lays out, and a hidden frame can't. Showing it later doesn't change that,
+  // so the mouse wheel did nothing on a page until something changed its size.
+  $("cover").classList.add("on");
   clearTimeout(overlayTimer);
   overlayTimer = setTimeout(() => $("overlay").classList.add("on"), 120);
-  frame.src = FRAME + "/a/" + v.hash + "/" + (force ? "?r=" + (++reloads) : "");
+  $("frame").src = FRAME + "/a/" + v.hash + "/" + (force ? "?r=" + (++reloads) : "");
 }
 
 $("frame").addEventListener("load", () => {
   clearTimeout(overlayTimer);
   $("overlay").classList.remove("on");
   if (!loaded) return;
-  $("frame").classList.add("shown");
+  $("cover").classList.remove("on");
   const v = cur();
   if (v && v.kind === "svg") $("frame").contentWindow.postMessage({ lp: "bg", value: BGS[bg][0] }, "*");
   tell("loaded", { hash: loaded });

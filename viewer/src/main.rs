@@ -682,6 +682,26 @@ mod tests {
     }
 
     #[test]
+    fn the_artifact_frame_is_covered_while_it_loads_never_hidden() {
+        // WebKitGTK (2.54) settles whether a frame takes the mouse wheel when the frame's page lays
+        // out; a frame hidden from hit testing then counts as one that can't, and showing it later
+        // doesn't change that. A page laid out while hidden ignored the wheel until its size changed.
+        let style = CHROME_HTML.split("<style>").nth(1).and_then(|s| s.split("</style>").next()).unwrap_or_default();
+        assert!(style.contains("iframe"), "the frame's rules are in the chrome's style");
+        for rule in style.split('}') {
+            let Some((selector, body)) = rule.split_once('{') else { continue };
+            if !selector.contains("iframe") && !selector.contains("#frame") {
+                continue;
+            }
+            let body: String = body.to_ascii_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+            for hides in ["visibility:hidden", "visibility:collapse", "display:none", "pointer-events:none", "content-visibility:hidden"] {
+                assert!(!body.contains(hides), "`{}` hides the artifact frame ({hides}): cover it instead", selector.trim());
+            }
+        }
+        assert!(!CHROME_HTML.contains("frame\").style.") && !CHROME_HTML.contains("frame.style."), "no inline style hides the frame");
+    }
+
+    #[test]
     fn pages_and_sources_are_served_by_hash() {
         let mut st = State::default();
         st.set(&json!({"key": "c/x", "index": 5, "versions": [
