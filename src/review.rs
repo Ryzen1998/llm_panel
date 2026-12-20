@@ -67,6 +67,14 @@ struct State {
     /// A snapshot was taken (with none, there's nothing to compare with).
     prepared: bool,
     next_copy: u64,
+    /// The files there were then that weren't watched (ignored by git, say): never taken for new
+    /// files of the agent's when git starts to track them or stops ignoring them.
+    #[serde(default)]
+    unwatched: BTreeSet<String>,
+    /// The folders of [`SKIP_DIRS`] there were then: what git starts to track in them isn't the
+    /// agent's either (in a folder the agent made, it is).
+    #[serde(default)]
+    skipped: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,7 +152,7 @@ impl Store {
     /// Before a task: notes (and copies) the project's files, except those with changes still
     /// under review, which keep their older copy.
     pub fn prepare(&mut self) -> Result<(), String> {
-        let (files, dirs) = self.walk()?;
+        let (files, dirs, unwatched, mut skipped) = self.walk()?;
         let old = std::mem::take(&mut self.state.base);
         let mut base = BTreeMap::new();
         let mut used = 0;
@@ -180,6 +188,9 @@ impl Store {
         } else {
             self.state.dirs.extend(dirs.into_iter().filter(|d| !made.contains(d)));
         }
+        skipped.retain(|d| !made.contains(d));
+        self.state.unwatched = unwatched;
+        self.state.skipped = skipped;
         self.state.base = base;
         self.state.active = true;
         self.state.prepared = true;
@@ -201,7 +212,7 @@ impl Store {
         if !self.state.prepared {
             return Ok(());
         }
-        let (files, _) = self.walk()?;
+        let (files, ..) = self.walk()?;
         let mut pending = BTreeSet::new();
         for (rel, b) in &self.state.base {
             match std::fs::symlink_metadata(self.project.join(rel)) {
@@ -211,7 +222,10 @@ impl Store {
                 }
             }
         }
-        pending.extend(files.into_iter().filter(|r| !self.state.base.contains_key(r)));
+        // new files are the agent's, but not one that was there unwatched (Reject would delete it)
+        let st = &self.state;
+        let there = |r: &String| st.unwatched.contains(r) || ancestors(r).iter().any(|d| st.skipped.contains(d));
+        pending.extend(files.into_iter().filter(|r| !st.base.contains_key(r) && !there(r)));
         self.state.pending = pending;
         self.state.active = false;
         self.save()
@@ -357,19 +371,20 @@ impl Store {
 
     /// The files to watch and the folders there are, relative to the project. In a git work tree:
     /// the files git tracks, and the untracked ones it doesn't ignore. Otherwise every file. Never
-    /// symlinks, nor untracked files in [`SKIP_DIRS`] or in this store.
-    fn walk(&self) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
-        let mut dirs = BTreeSet::new();
+    /// symlinks, nor untracked files in [`SKIP_DIRS`] or in this store. Then the files there that
+    /// aren't watched (outside [`SKIP_DIRS`]), and the folders of [`SKIP_DIRS`] there are.
+    fn walk(&self) -> Result<(BTreeSet<String>, BTreeSet<String>, BTreeSet<String>, BTreeSet<String>), String> {
+        let (mut dirs, mut skip_dirs) = (BTreeSet::new(), BTreeSet::new());
         let mut found = vec![];
         let limit = MAX_FILES * 4;
-        walk_dir(&self.project, "", self.stores(), &mut found, &mut dirs, limit);
+        walk_dir(&self.project, "", self.stores(), &mut found, &mut dirs, &mut skip_dirs, limit);
         let files: BTreeSet<String> = match git_files(&self.project) {
             Some((tracked, others)) => {
                 let skipped = |r: &String| r.split('/').any(|c| SKIP_DIRS.contains(&c));
                 tracked.into_iter().chain(others.into_iter().filter(|r| !skipped(r))).filter(|r| self.is_file(r)).collect()
             }
             None if found.len() >= limit => return Err(too_many()),
-            None => found.into_iter().collect(),
+            None => found.iter().cloned().collect(),
         };
         if files.len() > MAX_FILES {
             return Err(too_many());
@@ -377,7 +392,8 @@ impl Store {
         for f in &files {
             dirs.extend(ancestors(f));
         }
-        Ok((files, dirs))
+        let unwatched = found.into_iter().filter(|f| !files.contains(f)).collect();
+        Ok((files, dirs, unwatched, skip_dirs))
     }
 
     fn is_file(&self, rel: &str) -> bool {
@@ -395,9 +411,9 @@ fn too_many() -> String {
     format!("This project has more than {MAX_FILES} files, too many to review. Use Ask or Turbo mode here.")
 }
 
-/// Every file and folder under `dir`, past [`SKIP_DIRS`], symlinks and the folder `skip`; at most
-/// `limit` files.
-fn walk_dir(dir: &Path, rel: &str, skip: &Path, files: &mut Vec<String>, dirs: &mut BTreeSet<String>, limit: usize) {
+/// Every file and folder under `dir`, past symlinks and the folder `skip`; at most `limit` files.
+/// The folders of [`SKIP_DIRS`] aren't looked into: they go in `skipped`.
+fn walk_dir(dir: &Path, rel: &str, skip: &Path, files: &mut Vec<String>, dirs: &mut BTreeSet<String>, skipped: &mut BTreeSet<String>, limit: usize) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         if files.len() >= limit {
@@ -408,9 +424,11 @@ fn walk_dir(dir: &Path, rel: &str, skip: &Path, files: &mut Vec<String>, dirs: &
         let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
         if ft.is_dir() {
             let p = e.path();
-            if !SKIP_DIRS.contains(&name.as_str()) && p != skip {
+            if SKIP_DIRS.contains(&name.as_str()) {
+                skipped.insert(r);
+            } else if p != skip {
                 dirs.insert(r.clone());
-                walk_dir(&p, &r, skip, files, dirs, limit);
+                walk_dir(&p, &r, skip, files, dirs, skipped, limit);
             }
         } else if ft.is_file() {
             files.push(r);
@@ -704,5 +722,78 @@ mod tests {
         assert_eq!(kinds(&s), vec![("a.txt".into(), ChangeKind::Modified)], "its own files aren't changes");
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(proj);
+    }
+
+    /// A file there before the task but not watched (ignored by git, or in a folder of
+    /// [`SKIP_DIRS`]) isn't taken for a new file of the agent's when the task makes git see it:
+    /// rejecting it would delete it. The agent's new files are still listed, in a skipped folder
+    /// it made too, and stay listed over the next task.
+    #[test]
+    fn files_there_unwatched_before_the_task_arent_the_agents() {
+        if platform::command("git").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
+            eprintln!("left out: git isn't installed");
+            return;
+        }
+        let git = |proj: &Path, args: &[&str]| {
+            let ok = platform::command("git").arg("-C").arg(proj).args(args).env("GIT_CONFIG_GLOBAL", if platform::WINDOWS { "NUL" } else { "/dev/null" }).env("GIT_CONFIG_NOSYSTEM", "1").stdout(Stdio::null()).stderr(Stdio::null()).status();
+            assert!(ok.is_ok_and(|s| s.success()), "git {args:?}");
+        };
+        let reject_all = |s: &mut Store| {
+            for c in s.changes() {
+                s.reject(&c.path).unwrap();
+            }
+        };
+
+        // the agent tidies .gitignore: the user's ignored files show up as untracked ones
+        let (root, proj) = (tmp("store7"), tmp("proj7"));
+        git(&proj, &["init", "-q"]);
+        write(&proj, ".gitignore", ".env\n*.db\n");
+        write(&proj, "main.py", "print(1)\n");
+        git(&proj, &["add", "."]);
+        git(&proj, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first"]);
+        write(&proj, ".env", "API_KEY=the-users\n");
+        write(&proj, "data.db", "the user's rows\n");
+        let mut s = Store::open_in(&root, &proj, true).unwrap().unwrap();
+        s.prepare().unwrap();
+        write(&proj, ".gitignore", "__pycache__/\n");
+        write(&proj, "new.py", "print(2)\n");
+        s.finish().unwrap();
+        assert_eq!(kinds(&s), vec![(".gitignore".into(), ChangeKind::Modified), ("new.py".into(), ChangeKind::Added)]);
+        reject_all(&mut s);
+        assert_eq!(std::fs::read_to_string(proj.join(".env")).unwrap(), "API_KEY=the-users\n");
+        assert_eq!(std::fs::read_to_string(proj.join("data.db")).unwrap(), "the user's rows\n");
+        assert!(!proj.join("new.py").exists());
+
+        // it deletes .git: every file git ignored is just a file now (moved away here: git's
+        // read-only files may not delete under Wine)
+        s.prepare().unwrap();
+        let gone = tmp("gone7");
+        std::fs::rename(proj.join(".git"), gone.join(".git")).unwrap();
+        s.finish().unwrap();
+        assert!(kinds(&s).is_empty(), "{:?}", kinds(&s));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&proj);
+        let _ = std::fs::remove_dir_all(&gone);
+
+        // a folder that wasn't a repository: `git init && git add -A` tracks node_modules too
+        let (root, proj) = (tmp("store8"), tmp("proj8"));
+        write(&proj, "index.js", "require('left-pad')\n");
+        write(&proj, "node_modules/left-pad/index.js", "module.exports = 1\n");
+        let mut s = Store::open_in(&root, &proj, true).unwrap().unwrap();
+        s.prepare().unwrap();
+        write(&proj, "dist/app.js", "built\n");
+        git(&proj, &["init", "-q"]);
+        git(&proj, &["add", "-A"]);
+        s.finish().unwrap();
+        assert_eq!(kinds(&s), vec![("dist/app.js".into(), ChangeKind::Added)], "only the folder the agent made");
+        // still listed after the next task
+        s.prepare().unwrap();
+        s.finish().unwrap();
+        assert_eq!(kinds(&s), vec![("dist/app.js".into(), ChangeKind::Added)]);
+        reject_all(&mut s);
+        assert!(!proj.join("dist").exists());
+        assert_eq!(std::fs::read_to_string(proj.join("node_modules/left-pad/index.js")).unwrap(), "module.exports = 1\n");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&proj);
     }
 }
