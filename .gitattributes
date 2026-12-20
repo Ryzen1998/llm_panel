@@ -1,6 +1,5 @@
 # Text files are checked out with LF line ends on every system, as they are stored. Git for
-# Windows' installer turns core.autocrlf on, which would check them out with CRLF there: the files
-# LLM Panel embeds (include_str!: the viewer's libraries and pages) would then differ from a Linux
-# checkout's, and so would jcode's patches, whose SHA-256 sums go in jcode's BUILD-INFO. Binary
-# files (fonts, pictures) are left as they are.
+# Windows' installer turns core.autocrlf on, which would check them out with CRLF there: jcode's
+# patches would then differ from a Linux checkout's, and their SHA-256 sums go in jcode's
+# BUILD-INFO. Binary files (fonts, pictures) are left as they are.
 * text=auto eol=lf
