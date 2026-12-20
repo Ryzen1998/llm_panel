@@ -271,6 +271,29 @@ enum Act {
     ToggleArtifacts,
 }
 
+/// Where Send was pressed while the local model was starting. What the composer holds is sent once
+/// the model is Ready, but only from there: another chat open by then (or another message being
+/// edited) would get it.
+#[derive(Debug)]
+struct QueuedSend {
+    chat: String,
+    edit: Option<usize>,
+}
+
+impl QueuedSend {
+    /// Why it can't be sent with chat `cur` open and message `edit` being edited, for a toast;
+    /// `None` when it can.
+    fn why_not_sent(&self, cur: &str, edit: Option<usize>) -> Option<&'static str> {
+        if self.chat != cur {
+            Some("The model is ready, but another chat is open now — your message wasn't sent (it's still in the box)")
+        } else if self.edit != edit {
+            Some("The model is ready, but you're not editing the same message any more — nothing was sent")
+        } else {
+            None
+        }
+    }
+}
+
 pub struct App {
     s: Settings,
     chats: Vec<Chat>,
@@ -314,7 +337,7 @@ pub struct App {
     seed_buf: String,
     dragging_chat: Option<String>,
     last_activity: Instant,
-    pending_send_after_start: bool,
+    pending_send_after_start: Option<QueuedSend>,
     at_files: Vec<(String, PathBuf)>,
     at_files_scanned: Option<Instant>,
     at_files_rx: Option<Receiver<Vec<(String, PathBuf)>>>,
@@ -719,7 +742,7 @@ impl App {
             seed_buf,
             dragging_chat: None,
             last_activity: Instant::now(),
-            pending_send_after_start: false,
+            pending_send_after_start: None,
             at_files: vec![],
             at_files_scanned: None,
             at_files_rx: None,
@@ -993,7 +1016,7 @@ impl App {
                 match self.server.start(self.ctx_sel) {
                     Ok(()) => {
                         self.last_activity = Instant::now();
-                        self.pending_send_after_start = true;
+                        self.pending_send_after_start = Some(QueuedSend { chat: self.cur.clone(), edit: self.edit_index });
                         self.toast("Starting model — will send when ready…");
                     }
                     // a server is already up or launching but the status hasn't caught up yet
@@ -1001,7 +1024,7 @@ impl App {
                     Err(e) => self.toast_err(e),
                 }
             } else if st == Status::Loading && self.s.auto_start {
-                self.pending_send_after_start = true;
+                self.pending_send_after_start = Some(QueuedSend { chat: self.cur.clone(), edit: self.edit_index });
                 self.toast("Model is loading — will send when ready…");
             } else {
                 self.toast_err("Start the model first");
@@ -1949,7 +1972,7 @@ impl App {
                     if let Some(c) = &self.compacting {
                         c.cancel.store(true, Ordering::Relaxed);
                     }
-                    self.pending_send_after_start = false;
+                    self.pending_send_after_start = None;
                     self.server.stop();
                 }
                 Act::SelectProfile(idx) => {
@@ -5862,15 +5885,19 @@ impl eframe::App for App {
         self.pump_code();
 
         // Auto-send queued prompt once auto-started local model becomes Ready
-        if self.pending_send_after_start {
+        if let Some(queued) = &self.pending_send_after_start {
             match self.server.info().status {
                 Status::Ready => {
-                    self.pending_send_after_start = false;
-                    self.send();
+                    let why_not = queued.why_not_sent(&self.cur, self.edit_index);
+                    self.pending_send_after_start = None;
+                    match why_not {
+                        None => self.send(),
+                        Some(why) => self.toast_err(why),
+                    }
                 }
                 // the launch is over (status stays Loading while the launched process lives)
                 Status::Stopped | Status::Crashed => {
-                    self.pending_send_after_start = false;
+                    self.pending_send_after_start = None;
                     self.toast_err("The model stopped before it was ready — your message wasn't sent (it's still in the box)");
                 }
                 _ => {}
@@ -6442,6 +6469,21 @@ fn rgba_of(img: &egui::ColorImage) -> Option<image::RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Send queued while the model starts goes out only from where it was pressed: once the model
+    /// is Ready, another open chat (or another message being edited) would have got it.
+    #[test]
+    fn a_send_queued_while_the_model_starts_stays_with_its_chat() {
+        let queued = QueuedSend { chat: "a".into(), edit: None };
+        assert_eq!(queued.why_not_sent("a", None), None);
+        assert!(queued.why_not_sent("b", None).is_some_and(|why| why.contains("another chat")));
+        assert!(queued.why_not_sent("a", Some(2)).is_some());
+        let editing = QueuedSend { chat: "a".into(), edit: Some(2) };
+        assert_eq!(editing.why_not_sent("a", Some(2)), None);
+        assert!(editing.why_not_sent("a", None).is_some());
+        assert!(editing.why_not_sent("a", Some(1)).is_some());
+        assert!(editing.why_not_sent("b", Some(2)).is_some());
+    }
 
     #[test]
     fn estimate_ignores_reasoning_and_empty_assistant_turns() {

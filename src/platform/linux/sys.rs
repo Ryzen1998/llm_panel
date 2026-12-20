@@ -27,8 +27,9 @@ pub fn ram_mib() -> Option<(u64, u64)> {
     Some((total.saturating_sub(available) / 1024, total / 1024))
 }
 
-/// Running under Wine (only Windows builds can be).
+/// Running under Wine (only Windows builds can be). For tests/platform.rs.
 #[cfg(test)]
+#[allow(dead_code)]
 pub fn under_wine() -> bool {
     false
 }
