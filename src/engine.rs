@@ -16,6 +16,7 @@ pub mod daemon;
 pub mod effort;
 pub mod guard;
 pub mod jcode;
+pub mod links;
 pub mod mcp;
 pub mod memory;
 pub mod plan;
