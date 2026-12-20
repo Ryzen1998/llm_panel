@@ -492,6 +492,20 @@ project; ignore it here.
   `target/windows-bundle/llm-panel-windows-x64.zip` (~63 MB: `llm-panel.exe`, `llm-panel-viewer.exe`, `README.txt`,
   `jcode\`). `LLM_PANEL_BUNDLE_OUT` picks another output; `LLM_PANEL_EXE` and `LLM_PANEL_VIEWER_EXE` pack exes built
   already.
+- Windows, built on Windows: `packaging/jcode/build-windows.ps1` and `packaging/windows/build-bundle.ps1` are the two
+  scripts for a Windows PC (Windows PowerShell 5.1, rustup's MSVC toolchain, Visual Studio Build Tools' C++ workload,
+  Git; `powershell -NoProfile -ExecutionPolicy Bypass -File …`): the same pinned jcode, patches, checks, `BUILD-INFO` (its
+  toolchain line names MSVC, not cargo-xwin) and zip, with plain `cargo build`. Where they differ: the rustc wrapper is
+  cleared with `--config "build.rustc-wrapper=''"` (PowerShell can't pass an empty variable), `AWS_LC_SYS_PREBUILT_NASM=1`
+  (Visual Studio has no NASM), the exes' import tables are read by the scripts (no llvm-objdump), jcode's checks run
+  natively with a scratch `JCODE_HOME`, and the bundle pins `CARGO_TARGET_DIR` to the repo's `target`. Keep both
+  scripts pure ASCII (5.1 reads a BOM-less script as ANSI).
+  `.gitattributes` keeps LF line ends in Windows checkouts (the viewer's embedded files, the patches' sums), and the
+  jcode clone gets `core.autocrlf=false`. `.github/workflows/windows.yml` runs both scripts on `windows-latest` (pushes
+  to main, manual runs), uploads the zip as a workflow artifact (never to a release), then runs
+  `cargo test --workspace --release --target x86_64-pc-windows-msvc --no-fail-fast` with the zip's RUSTFLAGS and a
+  scratch `HOME`; it caches cargo and jcode's `out\`. No test needs a GPU (only `server.rs` runs `nvidia-smi`, and it
+  has no tests). Written on Linux without PowerShell: unverified until the first CI run, which needs a push.
 
 ## Design
 A fixed Archcraft "Lilac & Rose" accent, `#e58fbd`, with Inter + JetBrains Mono, Phosphor icons and Noto Emoji (all in
@@ -513,6 +527,11 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-20, building the Windows zip on Windows** (`85ae605`): PowerShell versions of the two Windows build scripts
+  (`packaging/jcode/build-windows.ps1`, `packaging/windows/build-bundle.ps1`) build the zip on a Windows PC with plain
+  cargo and Visual Studio Build Tools, no Linux needed, and `.github/workflows/windows.yml` builds it and runs the tests
+  on GitHub's Windows runners (the zip is a workflow artifact). `.gitattributes` keeps LF line ends on Windows. Not run
+  yet: the first CI run is their first test (see "Build, test, install").
 - **2026-12-20, v0.3.0** (`c8e7b4f`, tag `v0.3.0`): the version goes to 0.3.0 for the first release with a Windows
   zip: the GitHub release carries `llm-panel-windows-x64.zip` (sha256 `acb3ec5b…`) beside the Linux bundle
   (`2fcd9cc2…`), and README's Windows section downloads it from the latest release instead of building it on Linux.

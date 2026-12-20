@@ -1,0 +1,152 @@
+# LLM Panel's Windows zip, built on Windows itself the way a Windows user builds it
+# (packaging/jcode/build-windows.ps1, then packaging/windows/build-bundle.ps1, in Windows
+# PowerShell 5.1), then the tests on Windows. The zip is a workflow artifact only: nothing goes on
+# a release.
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# one run at a time, the newest push waiting: a cancelled run would lose its caches (a cold run
+# spends most of its time on jcode)
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # aws-lc-sys (TLS, in LLM Panel and in jcode) assembles with NASM, which neither Visual Studio
+  # nor this runner has, so it uses the assembled objects it ships. The scripts set this
+  # themselves; set here too, the tests build aws-lc-sys the way the zip's build did.
+  AWS_LC_SYS_PREBUILT_NASM: "1"
+
+jobs:
+  windows:
+    name: Windows zip and tests
+    runs-on: windows-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Rust (latest stable)
+        id: rust
+        shell: pwsh
+        run: |
+          rustup update --no-self-update stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --version
+          cargo --version
+          # for the cache keys: what's built depends on the compiler
+          "rustc=$(((rustc --version) -replace '[^0-9A-Za-z.]+', '-').Trim('-'))" >> $env:GITHUB_OUTPUT
+
+      # jcode's build folder, named once for the scripts and the cache steps: the scripts' default
+      # follows HOME when it's set, while a cache path's ~ is always %USERPROFILE%
+      - name: jcode's build folder
+        shell: pwsh
+        run: |
+          "JCODE_BUILD_DIR=$(Join-Path $env:USERPROFILE 'local-llm\jcode\build-windows')" >> $env:GITHUB_ENV
+
+      - name: Restore cargo's cache
+        id: cargo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+            !target/windows-bundle/
+          key: cargo-windows-${{ steps.rust.outputs.rustc }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-windows-${{ steps.rust.outputs.rustc }}-
+
+      # jcode's build depends only on its script, the patches and the compiler: with the same
+      # ones, the last build's out\ is used (build-bundle.ps1 checks it against its BUILD-INFO).
+      - name: Restore jcode's build
+        id: jcode-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.JCODE_BUILD_DIR }}/out
+          key: jcode-windows-${{ steps.rust.outputs.rustc }}-${{ hashFiles('packaging/jcode/build-windows.ps1', 'packaging/jcode/*.patch') }}
+
+      - name: Build jcode (packaging\jcode\build-windows.ps1)
+        if: steps.jcode-cache.outputs.cache-hit != 'true'
+        shell: powershell
+        timeout-minutes: 150
+        env:
+          # jcode's own note: its largest crate peaks at about 1.6 GiB, so 4 jobs suit this 16 GB
+          # runner; the script's default (half the cores) keeps a desktop usable
+          CARGO_BUILD_JOBS: "4"
+        run: .\packaging\jcode\build-windows.ps1
+
+      - name: Save jcode's build
+        if: steps.jcode-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.JCODE_BUILD_DIR }}/out
+          key: ${{ steps.jcode-cache.outputs.cache-primary-key }}
+
+      - name: Build the zip (packaging\windows\build-bundle.ps1)
+        id: bundle
+        shell: powershell
+        timeout-minutes: 90
+        run: .\packaging\windows\build-bundle.ps1
+
+      # before the tests, so a test that fails still leaves a zip to try on a PC
+      - name: Upload the zip
+        uses: actions/upload-artifact@v7
+        with:
+          path: target/windows-bundle/llm-panel-windows-x64.zip
+          archive: false
+          if-no-files-found: error
+
+      # even when a build step failed: the tests don't need the zip, and every run should say all it can
+      - name: Test (cargo test --workspace --release)
+        if: (success() || failure()) && steps.rust.outcome == 'success'
+        shell: pwsh
+        timeout-minutes: 60
+        env:
+          # the zip's target and flags (build-bundle.ps1), so the tests reuse its build and run on
+          # programs built the way the shipped ones are (a static C runtime)
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/ignore:4099"
+          RUST_BACKTRACE: "1"
+        run: |
+          # A scratch HOME, as for the Wine runs in CLAUDE.md: LLM Panel's data folder is
+          # %HOME%\local-llm, so no test reaches a real profile's (cargo and rustup keep theirs)
+          $scratch = Join-Path $env:RUNNER_TEMP 'home'
+          New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+          if (-not $env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $env:USERPROFILE '.cargo' }
+          if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = Join-Path $env:USERPROFILE '.rustup' }
+          $env:HOME = $scratch
+          cargo test --workspace --release --target x86_64-pc-windows-msvc --no-fail-fast
+          exit $LASTEXITCODE
+
+      # after the tests, so their build is kept too; once the zip's build is done, even when a
+      # test failed (a cache missing LLM Panel's build would block a better one under its key)
+      - name: Save cargo's cache
+        if: (success() || failure()) && steps.bundle.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+            !target/windows-bundle/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+      - name: Disk space
+        if: always()
+        shell: pwsh
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize Name,
+            @{ n = 'Used (GB)'; e = { [math]::Round($_.Used / 1GB, 1) } },
+            @{ n = 'Free (GB)'; e = { [math]::Round($_.Free / 1GB, 1) } }
