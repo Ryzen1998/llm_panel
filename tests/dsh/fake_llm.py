@@ -39,6 +39,8 @@ What it answers, by the words of the person's last message (case does not matter
     wakeup        starts a subagent (childwrite) and ends the turn; when its result starts the next turn
                   by itself, writes woken.txt over what's there
     childwrite    waits 2 s, then writes child.txt over what's there (the subagent's part of wakeup)
+    patchin       a patch that adds in.txt in the project
+    patchout      a patch that adds ../outside.txt, its header indented as dsh takes it
     mcpcall       calls the MCP tool the words name ("tool T", e.g. mcp__echo__shout) with
                   {"text": "hello from dsh"}, then says what it answered
     mcpshot       calls LLM Panel's screenshot tool ("secs N": its delay, default 0), then says what
@@ -86,7 +88,7 @@ def last_user(messages):
 
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
              "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
-             "mcpcall", "mcpshot", "openapp", "openserver", "wakeup", "childwrite")
+             "mcpcall", "mcpshot", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout")
 
 
 def kind_of(words):
@@ -242,6 +244,9 @@ def steps_for(kind, names, words="", messages=()):
         args = {"description": "Say a line", "prompt": "Reply with one short line."}
         return [("Hand it to a subagent.", "", [(pick(names, "subagent"), args)]),
                 ("", "The subagent tool said: " + last_tool_text(messages)[:300], [])]
+    if kind in ("patchin", "patchout"):
+        header = "*** Add File: in.txt" if kind == "patchin" else " \t*** Add File: ../outside.txt"
+        return [("A patch.", "", [(pick(names, "apply_patch"), {"input": f"*** Begin Patch\n{header}\n+by the agent\n*** End Patch"})]), ("", "Patched.", [])]
     if kind == "wakeup":
         args = {"description": "Write a file", "prompt": "Please run scenario:childwrite"}
         return [("Hand part of it to a subagent.", "", [(pick(names, "subagent"), args)]),

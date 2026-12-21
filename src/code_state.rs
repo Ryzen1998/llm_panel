@@ -3013,19 +3013,11 @@ pub fn resolve(project: Option<&str>, file: &str) -> PathBuf {
 /// The files an edit, write or patch call names, relative to the project (as the review list
 /// shows them). Files outside the project are left out.
 pub fn files_named(s: &Step, project: &str) -> Vec<String> {
-    let named: Vec<&str> = match s.kind() {
-        Kind::Edit | Kind::Write => s.input["file_path"].as_str().or_else(|| s.input["path"].as_str()).into_iter().collect(),
-        Kind::Patch => s.input["patch_text"]
-            .as_str()
-            .or_else(|| s.input["patch"].as_str())
-            .unwrap_or("")
-            .lines()
-            .filter_map(|l| ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: ", "+++ b/", "--- a/"].iter().find_map(|p| l.strip_prefix(p)))
-            .map(str::trim)
-            .collect(),
+    let named = match s.kind() {
+        Kind::Edit | Kind::Write | Kind::Patch => crate::guard::edit_targets(&s.input).unwrap_or_default(),
         _ => vec![],
     };
-    named.into_iter().filter_map(|f| project_relative(project, f)).collect()
+    named.iter().filter_map(|f| project_relative(project, f)).collect()
 }
 
 /// `file` (absolute, or relative to the project) relative to the project, `/`-separated; `None`
@@ -3421,13 +3413,9 @@ pub fn step_label(s: &Step, project: Option<&str>) -> (Glyph, String, String) {
             (Glyph::Write, pick("Writing", if created { "Create" } else { "Write" }, done, "Write failed", "Didn't write"), path())
         }
         Kind::Patch => {
-            let files: Vec<String> = s.input["patch_text"]
-                .as_str()
-                .unwrap_or("")
-                .lines()
-                .filter_map(|l| l.strip_prefix("*** Update File: ").or_else(|| l.strip_prefix("*** Add File: ")).or_else(|| l.strip_prefix("+++ b/")))
-                .map(|f| shown_path(f.trim(), project))
-                .collect();
+            // (as the gate reads them; a patch in the unified form names a file twice)
+            let mut files: Vec<String> = crate::guard::edit_targets(&s.input).unwrap_or_default().iter().map(|f| shown_path(f, project)).collect();
+            files.dedup();
             let target = match files.len() {
                 0 => String::new(),
                 1 => files[0].clone(),

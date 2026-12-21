@@ -2974,13 +2974,21 @@ mod tests {
         assert_eq!(ask_mode(true, "read", &read, &[]), Verdict::Allow);
         assert_eq!(ask_mode(true, "agentgrep", &read, &[]), Verdict::Allow);
         assert_eq!(ask_mode(true, "todo", &json!({}), &[]), Verdict::Allow);
-        for t in ["bash", "edit", "write", "apply_patch", "webfetch", "something_new"] {
-            assert_eq!(ask_mode(true, t, &json!({}), &[]), Verdict::Ask(None), "{t}");
+        // (an edit names its file, here in the project)
+        let at = |rules: &[AlwaysRule], t: &str, input: Value| {
+            let proj = std::env::temp_dir();
+            verdict(true, t, &input, rules, ApprovalMode::Ask, Place { project: Some(&proj), cwd: None }, mcp_check(t, &input, None, &|_| true))
+        };
+        for t in ["bash", "edit", "write", "webfetch", "something_new"] {
+            assert_eq!(at(&[], t, read.clone()), Verdict::Ask(None), "{t}");
         }
+        let patch = json!({"patch_text": "*** Begin Patch\n*** Delete File: a.rs\n*** End Patch"});
+        assert_eq!(at(&[], "apply_patch", patch.clone()), Verdict::Ask(None));
         assert!(matches!(ask_mode(false, "read", &read, &[]), Verdict::Deny(_)), "other sessions are refused");
         let a: Vec<AlwaysRule> = [("edit", json!({"file_path": "x"})), ("bash", json!({"command": "cargo test"}))].iter().filter_map(|(t, i)| AlwaysRule::for_call(t, i)).collect();
-        assert_eq!(ask_mode(true, "write", &json!({}), &a), Verdict::Allow, "edits cover writes and patches");
-        assert_eq!(ask_mode(true, "apply_patch", &json!({}), &a), Verdict::Allow);
+        assert_eq!(at(&a, "write", read.clone()), Verdict::Allow, "edits cover writes and patches");
+        assert_eq!(at(&a, "apply_patch", patch), Verdict::Allow);
+        assert!(matches!(at(&a, "apply_patch", json!({})), Verdict::Ask(Some(_))), "not one whose files can't be read");
         assert_eq!(ask_mode(true, "bash", &json!({"command": "cargo test"}), &a), Verdict::Allow);
         assert_eq!(ask_mode(true, "bash", &json!({"command": "cargo test; rm -rf ."}), &a), Verdict::Ask(None), "only the exact command");
         assert_eq!(ask_mode(true, "webfetch", &json!({}), &a), Verdict::Ask(None));

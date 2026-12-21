@@ -2213,4 +2213,43 @@ mod backend {
         assert_eq!((read("child.txt").as_str(), read("woken.txt").as_str()), ("the user's text\n", "the user's text\n"));
         watch.quit(Duration::from_secs(30));
     }
+
+    /// Lets the turn run, answering each card with `d`; the cards it showed.
+    fn answer_all(a: &mut Agent, sid: &str, d: PermissionDecision) -> Vec<(String, Option<String>)> {
+        let from = a.evs.len();
+        loop {
+            let s2 = sid.to_string();
+            let e = a.until(60, move |e| matches!(e, Ev::PermissionRequest { .. }) || matches!(e, Ev::TurnDone { session_id, .. } if *session_id == s2));
+            let Ev::PermissionRequest { request_id, .. } = e else { break };
+            a.send(Cmd::PermissionResponse { session_id: sid.to_string(), request_id, decision: d });
+        }
+        cards(a.since(from))
+    }
+
+    /// A patch whose header is indented is one to dsh: outside the project it asks in every mode
+    /// that builds, "Always allow" for edits or not, and Plan refuses it.
+    #[test]
+    fn a_patch_outside_the_project_asks_however_its_header_is_written() {
+        if !enabled("a_patch_outside_the_project_asks_however_its_header_is_written") {
+            return;
+        }
+        let mut a = agent("backend-patch");
+        let out = a.project.parent().unwrap().join("outside.txt");
+        for mode in [ApprovalMode::Turbo, ApprovalMode::Ask, ApprovalMode::Plan, ApprovalMode::Review] {
+            let sid = a.session(mode);
+            if mode == ApprovalMode::Ask {
+                a.say_to(&sid, "Please run scenario:patchin");
+                assert_eq!(answer_all(&mut a, &sid, PermissionDecision::AllowAlways), [("apply_patch".to_string(), None)]);
+                assert_eq!(std::fs::read_to_string(a.project.join("in.txt")).unwrap(), "by the agent\n");
+            }
+            a.say_to(&sid, "Please run scenario:patchout");
+            let seen = answer_all(&mut a, &sid, PermissionDecision::Deny);
+            say(&format!("{}: {seen:?}, written: {}", mode.key(), out.exists()));
+            assert!(!out.exists(), "{}", mode.key());
+            match mode {
+                ApprovalMode::Plan => assert!(seen.is_empty()),
+                _ => assert!(seen.len() == 1 && seen[0].1.as_deref().is_some_and(|r| r.contains("outside the project")), "{seen:?}"),
+            }
+        }
+    }
 }
