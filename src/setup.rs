@@ -567,8 +567,8 @@ pub fn run_setup(
 ) -> Result<(ModelProfile, u64), String> {
     let check_cancel = || -> Result<(), String> { if cancel.load(Ordering::Relaxed) { Err(CANCELLED.into()) } else { Ok(()) } };
 
-    // 0. Self-install binary & desktop entry (the egui app: the program running is `llm-panel`;
-    // the Qt app, not shipping yet, leaves the installed one alone)
+    // 0. LocalLM's programs into ~/local-llm/bin, the link and the desktop entry (nothing to do
+    // when they run from there already)
     if install_self {
         self_install_panel(tx, ctx);
     }

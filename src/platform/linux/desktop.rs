@@ -157,7 +157,8 @@ fn desktop_entry(exe: &Path, icon: &Path) -> String {
 }
 
 /// A path as one word of an `Exec=` line: quoted (with `"`, `` ` ``, `$` and `\\` escaped) when it
-/// holds a space or another reserved character.
+/// holds a space or another reserved character; then every `\\` doubled, as a desktop entry's
+/// strings are unescaped before the line is split into words.
 fn exec_word(p: &Path) -> String {
     let s = p.to_string_lossy();
     if !s.chars().any(|c| " \t\n\"'\\><~|&;$*?#()`".contains(c)) {
@@ -171,7 +172,7 @@ fn exec_word(p: &Path) -> String {
         o.push(c);
     }
     o.push('"');
-    o
+    o.replace('\\', "\\\\")
 }
 
 /// Quote the executable of an `ExecStart=` line for systemd: double quotes with C-style escapes,
@@ -222,3 +223,44 @@ pub fn install_autostart(exe: &Path, locked_exit: i32) -> Result<Vec<String>, St
 
 /// Lets the running instance bring its window to the front. (Nothing to allow on Linux.)
 pub fn allow_raise() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The launcher: `locallm` on the PATH and in the menu (a path with a space quoted), and
+    /// LLM Panel's own link and entry gone when they started the program beside it; anyone
+    /// else's stay.
+    #[test]
+    fn the_launcher_replaces_llm_panels() {
+        let d = std::env::temp_dir().join(format!("lp-launcher-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let home = d.join("my home");
+        let bin = home.join("local-llm/bin");
+        let apps = home.join(".local/share/applications");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        std::os::unix::fs::symlink(bin.join("llm-panel"), home.join(".local/bin/llm-panel")).unwrap();
+        std::fs::write(apps.join("llm-panel.desktop"), format!("[Desktop Entry]\nName=LLM Panel\nExec={}\n", bin.join("llm-panel").display())).unwrap();
+        install_launcher(&home, &bin.join("locallm"), &home.join("local-llm/llm-panel.svg"));
+        assert_eq!(std::fs::read_link(home.join(".local/bin/locallm")).unwrap(), bin.join("locallm"));
+        assert!(!home.join(".local/bin/llm-panel").exists() && !apps.join("llm-panel.desktop").exists());
+        let entry = std::fs::read_to_string(apps.join("locallm.desktop")).unwrap();
+        assert!(entry.contains("\nName=LocalLM\n") && entry.contains("\nStartupWMClass=locallm\n"), "{entry}");
+        assert!(entry.contains(&format!("\nExec=\"{}\"\n", bin.join("locallm").display())), "{entry}");
+        // another program's entry of that name is the user's: it stays
+        std::fs::write(apps.join("llm-panel.desktop"), "[Desktop Entry]\nExec=/opt/other/llm-panel\n").unwrap();
+        install_launcher(&home, &bin.join("locallm"), &home.join("local-llm/llm-panel.svg"));
+        assert!(apps.join("llm-panel.desktop").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn exec_words_are_quoted_as_the_spec_says() {
+        assert_eq!(exec_word(Path::new("/home/me/local-llm/bin/locallm")), "/home/me/local-llm/bin/locallm");
+        assert_eq!(exec_word(Path::new("/home/a b/locallm")), "\"/home/a b/locallm\"");
+        // in the file: \\" (read as \", then as ")
+        assert_eq!(exec_word(Path::new("/x/a\"b")), "\"/x/a\\\\\"b\"");
+    }
+}
