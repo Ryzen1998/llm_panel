@@ -97,5 +97,26 @@ fn it_runs_the_window_beside_it() {
     assert_eq!(std::fs::read_to_string(&said).unwrap().trim(), "--app pomodoro-ab12");
     let (code, _, _) = run(&home.join(".local/bin/locallm"), &[], &home);
     assert_eq!((code, std::fs::read_to_string(&said).unwrap().trim()), (7, ""));
+    // ending the command, however it ends, ends the window
+    let pid_file = d.join("pid.txt");
+    std::fs::write(bin.join("locallm-app"), format!("#!/bin/sh\necho $$ > '{0}.new'\nmv '{0}.new' '{0}'\nexec sleep 60\n", pid_file.display())).unwrap();
+    let mut me = Command::new(bin.join("locallm")).env_clear().env("HOME", &home).env("PATH", "/usr/bin:/bin").spawn().unwrap();
+    let wait = |what: &str, ok: &dyn Fn() -> bool| {
+        for _ in 0..100 {
+            if ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{what}");
+    };
+    wait("the window starts", &|| pid_file.exists());
+    let window = std::fs::read_to_string(&pid_file).unwrap().trim().to_string();
+    me.kill().unwrap();
+    me.wait().unwrap();
+    // (gone, or a zombie whoever adopted it hasn't reaped)
+    wait("the window ends with the command", &|| {
+        std::fs::read_to_string(format!("/proc/{window}/stat")).map_or(true, |s| s.contains(") Z "))
+    });
     let _ = std::fs::remove_dir_all(&d);
 }

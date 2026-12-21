@@ -80,7 +80,8 @@ fn open_window(args: &[String]) -> i32 {
         platform::desktop::alert("LocalLM didn't open", &msg);
         return 1;
     };
-    let status = match platform::command(&app).args(args).status() {
+    // (whatever ends this program ends the window too: it's the one a launcher or `kill` sees)
+    let status = match platform::proc::spawn_owned(platform::command(&app).args(args)).and_then(|mut w| w.wait()) {
         Ok(s) => s,
         Err(e) => {
             let msg = format!("LocalLM's window didn't start: {e}");

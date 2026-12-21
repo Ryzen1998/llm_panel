@@ -2288,12 +2288,12 @@ mod tests {
         let two: BTreeMap<String, ()> = [("llm_panel".to_string(), ()), ("llm_panel_".to_string(), ())].into_iter().collect();
         assert_eq!(tool_server("mcp__llm_panel___x", &two), Some(("llm_panel_", "x")));
         assert_eq!(tool_server("mcp__llm_panel__x", &two), Some(("llm_panel", "x")));
-        // LLM Panel's own server keeps its name
+        // the app's own server keeps its name, whatever a user's is called
         let mut user = UserList::default();
-        user.put(None, Server::stdio("LocalLM", "x", &[]));
+        user.put(None, Server::stdio("LLM Panel", "x", &[]));
         let proj = ProjectServer { server: Server::stdio("llm_panel", "z", &[]), file: ".mcp.json".into(), fingerprint: "f".into() };
         let mut g = for_jcode(&user, &[&proj]);
-        assert_eq!(g.names.get("llm_panel_user"), Some(&Origin::User("LocalLM".into())));
+        assert_eq!(g.names.get("llm_panel_user"), Some(&Origin::User("LLM Panel".into())));
         assert_eq!(g.names.get("llm_panel_project"), Some(&Origin::Project("llm_panel".into())));
         let mut names = g.names.clone();
         add_panel(&mut g, &mut names, json!({"command": "llm-panel", "args": ["jcode-mcp"]}));
