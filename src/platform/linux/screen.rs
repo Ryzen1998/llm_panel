@@ -10,7 +10,7 @@
 //! The portal leaves a file (GNOME: `~/Pictures/Screenshot.png`); it's read and removed.
 
 #[path = "screen/dbus.rs"]
-mod dbus;
+pub(super) mod dbus;
 #[path = "screen/pixels.rs"]
 mod pixels;
 #[path = "screen/portal.rs"]

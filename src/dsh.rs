@@ -16,6 +16,7 @@ pub mod client;
 pub mod conv;
 pub mod gate;
 pub mod mcp;
+pub mod opened;
 pub mod policy;
 pub mod procs;
 pub mod run;

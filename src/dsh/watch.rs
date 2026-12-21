@@ -19,6 +19,7 @@
 //! "from last time", with Stop, and so is anything else carrying the Code screen's dsh marks.
 use super::client::{Client, Mux, StreamMsg};
 use super::mcp::Mcp;
+use super::opened::Apps;
 use super::procs::{self, Built, Inputs, Job, Kind, Proc, Row, Saved, Status, Targets, Terminal};
 use super::run::{self, Config, Instance};
 use crate::platform::{self, Sig};
@@ -84,15 +85,18 @@ pub struct Counts {
     pub leftover: usize,
     /// MCP servers running ([`Row::mcp_server`]): not in the counts above.
     pub servers: usize,
+    /// Apps the agent opened on the user's desktop that are still open ([`Row::desktop_app`]): not in
+    /// the counts above either.
+    pub apps: usize,
 }
 
 impl View {
     pub fn counts(&self) -> Counts {
         let mut c = Counts::default();
         for r in &self.rows {
-            if r.mcp_server().is_some() {
+            if r.mcp_server().is_some() || r.desktop_app() {
                 if r.status.live() {
-                    c.servers += 1;
+                    *(if r.desktop_app() { &mut c.apps } else { &mut c.servers }) += 1;
                 } else {
                     c.ended += 1;
                 }
@@ -139,10 +143,10 @@ impl View {
 }
 
 /// The rows that end when dsh dies by itself: everything it ran but its MCP servers (they're part
-/// of the agent and go without a row, as when dsh quits), rows already ended, and rows from last
+/// of the agent and go without a row, as when dsh quits), apps opened on the desktop, rows already ended, and rows from last
 /// time (an earlier dsh's, still with their Stop).
 pub fn ended_with_dsh(live: &[Row]) -> Vec<Row> {
-    live.iter().filter(|r| r.mcp_server().is_none() && !r.id.starts_with("last:") && r.status.live()).cloned().collect()
+    live.iter().filter(|r| r.mcp_server().is_none() && !r.desktop_app() && !r.id.starts_with("last:") && r.status.live()).cloned().collect()
 }
 
 /// Whether dsh should stop now: the screen is left, no task runs, nothing listed lives (ended
@@ -283,6 +287,9 @@ impl Engine {
             dirty: false,
             saved_text: String::new(),
             failed: None,
+            dsh_ms: 0,
+            apps: HashSet::new(),
+            moved: HashMap::new(),
         };
         let thread = std::thread::Builder::new().name("dsh-engine".into()).spawn(move || w.run(rx)).ok();
         Engine { tx, view, client, quitting, thread }
@@ -391,7 +398,9 @@ struct Session {
 /// marks is still found there.
 #[derive(Default)]
 struct Recorded {
-    pgids: HashSet<i32>,
+    /// Each group with the agent's processes (pid, start time) seen in it: it counts only while one
+    /// of them is in it still, since its number may be someone else's after.
+    pgids: HashMap<i32, Vec<(i32, u64)>>,
     cgroups: HashSet<String>,
 }
 
@@ -448,6 +457,13 @@ struct Worker {
     dirty: bool,
     saved_text: String,
     failed: Option<String>,
+    /// When the last dsh started, in ms since the epoch: this one, or the one whose processes are
+    /// left (0: not known).
+    dsh_ms: u64,
+    /// The processes of apps opened on the desktop, as last seen (from an earlier dsh too).
+    apps: HashSet<(i32, u64)>,
+    /// Those of them moved out of dsh's scopes, or tried (how often).
+    moved: HashMap<(i32, u64), u32>,
 }
 
 impl Worker {
@@ -527,7 +543,7 @@ impl Worker {
             Msg::Stop(id) => self.stop_row(&id),
             Msg::StopAll => {
                 let ids: Vec<String> =
-                    self.live_rows().iter().filter(|r| r.status == Status::Running && r.mcp_server().is_none()).map(|r| r.id.clone()).collect();
+                    self.live_rows().iter().filter(|r| r.status == Status::Running && r.mcp_server().is_none() && !r.desktop_app()).map(|r| r.id.clone()).collect();
                 for id in ids {
                     self.stop_row(&id);
                 }
@@ -621,8 +637,8 @@ impl Worker {
             self.scan();
             self.next_scan = self.something_runs().then(|| Instant::now() + SCAN_EVERY);
         }
-        let live = self.live_rows().iter().filter(|r| r.mcp_server().is_none()).count();
-        let stopping = self.stopping.keys().filter(|id| !id.starts_with("mcp:")).count();
+        let live = self.live_rows().iter().filter(|r| r.mcp_server().is_none() && !r.desktop_app()).count();
+        let stopping = self.stopping.keys().filter(|id| !id.starts_with("mcp:") && !id.starts_with("app:")).count();
         if self.dsh.is_some() && should_stop(self.screen_open, self.task_running(), live, stopping) {
             self.stop_dsh();
         }
@@ -652,6 +668,7 @@ impl Worker {
             Ok(inst) => {
                 let mux = inst.client.mux().ok();
                 let cgroup = platform::proc::cgroup(inst.pid);
+                self.dsh_ms = inst.started_ms;
                 *self.client.lock().unwrap_or_else(|e| e.into_inner()) = Some(inst.client.clone());
                 self.dsh = Some(LiveDsh { inst, mux, cgroup });
                 for s in self.sessions.values_mut() {
@@ -722,6 +739,8 @@ impl Worker {
     }
 
     fn drop_dsh(&mut self) {
+        // dsh ends its scopes whole as it exits
+        self.free_apps();
         *self.client.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(mut d) = self.dsh.take() {
             d.mux = None;
@@ -779,7 +798,7 @@ impl Worker {
         let kept = |p: &Proc| {
             keep.iter().any(|t| t.pids.contains(&(p.pid, p.start)) || t.pgids.contains(&p.pgid) || p.cgroup.as_ref().is_some_and(|c| t.cgroups.contains(c)))
         };
-        let left: Vec<Proc> = self.find(0, 0).into_iter().filter(|p| !kept(p)).collect();
+        let left: Vec<Proc> = self.find(0, 0).into_iter().filter(|p| p.app.is_none() && !kept(p)).collect();
         if left.is_empty() {
             return;
         }
@@ -795,20 +814,20 @@ impl Worker {
                 t.cgroups.push(cg.clone());
             }
         }
-        signal_targets(&t, Sig::Term, 0);
+        signal_targets(&t, Sig::Term, 0, self.dsh_ms);
         let end = Instant::now() + GRACE;
-        while Instant::now() < end && alive(&t) {
+        while Instant::now() < end && alive(&t, self.dsh_ms) {
             std::thread::sleep(Duration::from_millis(100));
         }
-        if alive(&t) {
-            signal_targets(&t, Sig::Kill, 0);
+        if alive(&t, self.dsh_ms) {
+            signal_targets(&t, Sig::Kill, 0, self.dsh_ms);
         }
     }
 
     fn quit(&mut self) {
         // everything listed: SIGTERM at once (dsh's own Stop for commands is slower than its exit)
         let mut all = Targets::default();
-        for t in self.built.targets.values().chain(self.last_time.iter().map(|(_, t)| t)).chain(self.stopping.values().map(|s| &s.targets)) {
+        for t in self.built.targets.values().chain(self.last_time.iter().map(|(_, t)| t)).chain(self.stopping.values().map(|s| &s.targets)).filter(|t| !t.app) {
             for p in &t.pids {
                 if !all.pids.contains(p) {
                     all.pids.push(*p);
@@ -826,15 +845,16 @@ impl Worker {
             }
         }
         let dsh_pid = self.dsh.as_ref().map_or(0, |d| d.inst.pid);
-        signal_targets(&all, Sig::Term, dsh_pid);
+        self.free_apps();
+        signal_targets(&all, Sig::Term, dsh_pid, self.dsh_ms);
         self.drop_dsh();
         self.sweep();
-        if alive(&all) {
+        if alive(&all, self.dsh_ms) {
             let end = Instant::now() + GRACE;
-            while Instant::now() < end && alive(&all) {
+            while Instant::now() < end && alive(&all, self.dsh_ms) {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            signal_targets(&all, Sig::Kill, 0);
+            signal_targets(&all, Sig::Kill, 0, self.dsh_ms);
         }
         self.last_time.clear();
         self.stopping.clear();
@@ -846,6 +866,38 @@ impl Worker {
             v.task_running = false;
             v.port = 0;
         });
+    }
+
+    /// Moves apps opened on the desktop out of dsh's scopes, into scopes of their own: dsh ends a
+    /// scope whole, when its command is stopped and all of them when it exits. (Where the user has
+    /// no service manager there are no scopes, and nothing to move.)
+    fn free_apps(&mut self) {
+        let mut apps = Apps::new(self.dsh_ms);
+        let mut scopes: HashSet<String> = self.recorded.cgroups.clone();
+        scopes.extend(self.built.targets.values().flat_map(|t| t.cgroups.iter().cloned()));
+        // (a command's scope may be younger than the last scan)
+        if let Some(d) = &self.dsh {
+            scopes.extend(platform::proc::all_facts().iter().filter_map(|f| platform::proc::cgroup(f.pid)).filter(|c| procs::is_dsh_scope(c) && procs::scope_owner(c) == Some(d.inst.pid)));
+        }
+        let mut by_app: HashMap<i32, Vec<i32>> = HashMap::new();
+        for scope in scopes {
+            for pid in platform::proc::cgroup_pids(&scope) {
+                let (Some(app), Some((_, start))) = (apps.of(pid), platform::proc::stat(pid)) else { continue };
+                let tries = self.moved.entry((pid, start)).or_default();
+                if *tries < 3 {
+                    *tries += 1;
+                    by_app.entry(app).or_default().push(pid);
+                }
+            }
+        }
+        for (app, pids) in by_app {
+            let unit = format!("app-llm-panel-opened-{app}-{:08x}.scope", fastrand::u32(..));
+            if let Err(e) = platform::proc::own_scope(&pids, &unit)
+                && debug()
+            {
+                eprintln!("dsh-engine: {pids:?} couldn't be moved to {unit}: {e}");
+            }
+        }
     }
 
     // ------------------------------------------------------------------ scan
@@ -868,6 +920,14 @@ impl Worker {
                 }
             }
         }
+        let groups: HashSet<i32> = self
+            .recorded
+            .pgids
+            .iter()
+            .filter(|(g, m)| facts.iter().any(|f| f.pgid == **g && m.contains(&(f.pid, f.start))))
+            .map(|(g, _)| *g)
+            .collect();
+        let mut apps = Apps::new(self.dsh_ms);
         let scope_pids: HashSet<i32> = self.recorded.cgroups.iter().flat_map(|c| platform::proc::cgroup_pids(c)).collect();
         let mut out = Vec::new();
         for f in &facts {
@@ -875,13 +935,13 @@ impl Worker {
                 continue;
             }
             let in_tree = tree.contains(&f.pid);
-            let in_group = self.recorded.pgids.contains(&f.pgid) || scope_pids.contains(&f.pid);
-            if !in_tree && !in_group && f.start_ms + 1000 < since_ms {
+            let in_group = groups.contains(&f.pgid) || scope_pids.contains(&f.pid);
+            if !in_tree && !in_group && f.start_ms + 1000 < since_ms && !self.apps.contains(&(f.pid, f.start)) {
                 continue;
             }
             let Some(env) = platform::proc::env_values(f.pid, &["DSH_SHELL", "DSH_SESSION_ID", "DSH_PROFILE_DIR", run::MARK_ENV, super::mcp::MARK_ENV]) else {
                 if in_tree || in_group {
-                    out.push(self.proc_of(f, None, false, None, None));
+                    out.push(Proc { app: apps.of(f.pid), ..self.proc_of(f, None, false, None, None) });
                 }
                 continue;
             };
@@ -898,7 +958,7 @@ impl Worker {
             let terminal = if env[0].is_none() { env[1].clone() } else { None };
             // an MCP server dsh runs carries its name (and never dsh's own marks)
             let mcp = if agent { None } else { env[4].clone() };
-            out.push(self.proc_of(f, cgroup, agent, terminal, mcp));
+            out.push(Proc { app: apps.of(f.pid), ..self.proc_of(f, cgroup, agent, terminal, mcp) });
         }
         out
     }
@@ -918,6 +978,7 @@ impl Worker {
             agent,
             terminal_session: session,
             mcp,
+            app: None,
         }
     }
 
@@ -936,21 +997,35 @@ impl Worker {
         // listed again as strays
         if dsh_pid > 0 && self.dsh.as_ref().is_some_and(|d| !d.inst.running()) {
             self.died();
-            return;
+            // (an app it opened is still there)
+            return self.scan();
+        }
+        self.apps = found.iter().filter(|p| p.app.is_some()).map(|p| (p.pid, p.start)).collect();
+        if !self.apps.is_empty() {
+            self.free_apps();
+            self.moved.retain(|p, _| self.apps.contains(p));
+            for (_, t) in &mut self.last_time {
+                t.pids.retain(|p| !self.apps.contains(p));
+            }
         }
         // what started before this dsh is from last time (listed apart)
         let last_pids: HashSet<i32> = self.last_time.iter().flat_map(|(_, t)| t.pids.iter().map(|p| p.0)).collect();
         let mut current: Vec<Proc> = Vec::new();
-        // a group is followed only while it has members (its number is then nobody else's)
-        let seen_groups: HashSet<i32> = found.iter().map(|p| p.pgid).collect();
-        self.recorded.pgids.retain(|g| seen_groups.contains(g));
+        // a group is followed only while a process seen in it is in it (its number is then nobody else's)
+        self.recorded.pgids.retain(|g, members| {
+            members.retain(|&(p, s)| group_of(p, s) == Some(*g));
+            !members.is_empty()
+        });
         for p in found {
             if last_pids.contains(&p.pid) {
                 continue;
             }
-            if p.agent {
+            if p.agent && p.app.is_none() {
                 if p.pgid > 0 && p.pgid != dsh_pid {
-                    self.recorded.pgids.insert(p.pgid);
+                    let members = self.recorded.pgids.entry(p.pgid).or_default();
+                    if !members.contains(&(p.pid, p.start)) {
+                        members.push((p.pid, p.start));
+                    }
                 }
                 if let Some(cg) = &p.cgroup
                     && procs::is_dsh_scope(cg)
@@ -969,7 +1044,7 @@ impl Worker {
         }
         // an agent process not listed yet (younger than a second, or its job on its way) is
         // looked at again
-        self.agent_seen = current.iter().any(|p| p.agent);
+        self.agent_seen = current.iter().any(|p| p.agent && p.app.is_none());
         let mut pids: Vec<i32> = current.iter().map(|p| p.pid).collect();
         pids.extend(last_pids.iter().copied());
         let ports = platform::proc::listening_ports(&pids);
@@ -1004,7 +1079,7 @@ impl Worker {
         let done: Vec<String> = self
             .stopping
             .iter()
-            .filter(|(id, s)| !alive(&s.targets) && (s.steps.iter().all(|(_, st)| *st != Step::Term) || !self.built.rows.iter().any(|r| &r.id == *id)))
+            .filter(|(id, s)| !alive(&s.targets, self.dsh_ms) && (s.steps.iter().all(|(_, st)| *st != Step::Term) || !self.built.rows.iter().any(|r| &r.id == *id)))
             .map(|(id, _)| id.clone())
             .collect();
         for id in done {
@@ -1183,7 +1258,7 @@ impl Worker {
             targets.insert(r.id.clone(), t.clone());
         }
         let (pid, start) = self.dsh.as_ref().map_or((0, 0), |d| (d.inst.pid, d.inst.start));
-        let saved = procs::save(platform::proc::boot_id(), pid, start, &self.live_rows(), &targets);
+        let saved = procs::save(platform::proc::boot_id(), pid, start, self.dsh_ms, &self.live_rows(), &targets);
         let text = serde_json::to_string_pretty(&saved).unwrap_or_default();
         if text != self.saved_text {
             let _ = crate::store::write_atomic(&self.setup.state_file, text.as_bytes());
@@ -1203,6 +1278,9 @@ impl Worker {
             && platform::proc::same_process(saved.dsh_pid, saved.dsh_start)
             && platform::proc::env_values(saved.dsh_pid, &[run::MARK_ENV]).is_some_and(|e| e[0].as_deref().is_some_and(|m| same_path(m, &self.setup.home)));
         if old_dsh {
+            self.dsh_ms = saved.dsh_ms;
+            self.recorded.cgroups.extend(saved.rows.iter().flat_map(|r| r.cgroups.iter().filter(|c| procs::is_dsh_scope(c)).cloned()));
+            self.free_apps();
             platform::proc::signal(saved.dsh_pid, if platform::WINDOWS { Sig::Int } else { Sig::Term });
             let end = Instant::now() + Duration::from_secs(5);
             while Instant::now() < end && platform::proc::same_process(saved.dsh_pid, saved.dsh_start) {
@@ -1212,14 +1290,29 @@ impl Worker {
                 platform::proc::signal(saved.dsh_pid, Sig::Kill);
             }
         }
-        let mut rows = procs::from_last_time(&saved, boot.as_deref(), platform::proc::same_process);
+        if self.dsh_ms == 0 && saved.boot == boot {
+            self.dsh_ms = saved.dsh_ms;
+        }
+        let mut rows = procs::from_last_time(&saved, boot.as_deref(), group_of);
+        let mut apps = Apps::new(self.dsh_ms);
+        for (_, t) in &mut rows {
+            t.pids.retain(|&(p, _)| apps.of(p).is_none());
+        }
+        rows.retain(|(_, t)| !t.pids.is_empty());
         for (_, t) in &rows {
-            self.recorded.pgids.extend(t.pgids.iter().copied());
+            for &(p, s) in &t.pids {
+                if let Some(g) = group_of(p, s).filter(|g| t.pgids.contains(g)) {
+                    self.recorded.pgids.entry(g).or_default().push((p, s));
+                }
+            }
             self.recorded.cgroups.extend(t.cgroups.iter().cloned());
         }
         let known: HashSet<i32> = rows.iter().flat_map(|(_, t)| t.pids.iter().map(|p| p.0)).collect();
         // marked processes the file didn't name (it may be older, or gone)
-        let marked: Vec<Proc> = self.find(0, 0).into_iter().filter(|p| p.agent && !known.contains(&p.pid)).collect();
+        let (opened, found): (Vec<Proc>, Vec<Proc>) = self.find(0, 0).into_iter().partition(|p| p.app.is_some());
+        // (apps an earlier dsh opened stay the user's, each with its row)
+        self.apps = opened.iter().map(|p| (p.pid, p.start)).collect();
+        let marked: Vec<Proc> = found.into_iter().filter(|p| p.agent && !known.contains(&p.pid)).collect();
         let (projects, ports) = (HashMap::new(), HashMap::new());
         let b = procs::build(&Inputs {
             dsh_pid: 0,
@@ -1252,6 +1345,10 @@ impl Worker {
         let rows = self.live_rows();
         let Some(row) = rows.iter().find(|r| r.id == id) else { return };
         self.user_stopped.insert(id.to_string());
+        if !row.desktop_app() {
+            // (dsh ends a command's scope whole)
+            self.free_apps();
+        }
         let targets = self
             .built
             .targets
@@ -1282,7 +1379,8 @@ impl Worker {
                             platform::proc::signal(p, Sig::Int);
                         }
                     } else {
-                        platform::proc::signal_group(*pgid, Sig::Int);
+                        let t = Targets { pgids: vec![*pgid], pids: pids.clone(), ..Default::default() };
+                        signal_groups(&t, Sig::Int, dsh_pid, &mut Apps::new(self.dsh_ms));
                     }
                 }
                 vec![
@@ -1293,11 +1391,12 @@ impl Worker {
             }
             _ => now_then_kill(),
         };
+        let since = self.dsh_ms;
         let mut st = Stopping { targets, since: Instant::now(), steps };
         // a step due now runs now
         while st.steps.first().is_some_and(|(at, _)| at.is_zero()) {
             let (_, step) = st.steps.remove(0);
-            run_step(&step, &st.targets, self.dsh.as_ref(), dsh_pid);
+            run_step(&step, &st.targets, self.dsh.as_ref(), dsh_pid, since);
         }
         self.stopping.insert(id.to_string(), st);
         self.dirty = true;
@@ -1306,18 +1405,19 @@ impl Worker {
     }
 
     fn advance_stop(&mut self, id: &str) {
+        let since = self.dsh_ms;
         let dsh_pid = self.dsh.as_ref().map_or(0, |d| d.inst.pid);
         let Some(st) = self.stopping.get_mut(id) else { return };
         let now = Instant::now();
         while st.steps.first().is_some_and(|(at, _)| now >= st.since + *at) {
             let (_, step) = st.steps.remove(0);
             // nothing left to signal: skip what is only signals
-            if matches!(step, Step::Term | Step::Kill) && !alive(&st.targets) {
+            if matches!(step, Step::Term | Step::Kill) && !alive(&st.targets, since) {
                 continue;
             }
-            run_step(&step, &st.targets, self.dsh.as_ref(), dsh_pid);
+            run_step(&step, &st.targets, self.dsh.as_ref(), dsh_pid, since);
         }
-        if st.steps.is_empty() && !alive(&st.targets) {
+        if st.steps.is_empty() && !alive(&st.targets, since) {
             self.stopping.remove(id);
             self.end_stopped(id);
         }
@@ -1347,52 +1447,82 @@ fn same_path(a: &str, b: &std::path::Path) -> bool {
     PathBuf::from(a) == b
 }
 
-fn run_step(step: &Step, t: &Targets, dsh: Option<&LiveDsh>, dsh_pid: i32) {
+/// The process group a process is in, if it still is the same one.
+fn group_of(pid: i32, start: u64) -> Option<i32> {
+    platform::proc::facts_of(pid).filter(|f| f.start == start).map(|f| f.pgid)
+}
+
+fn run_step(step: &Step, t: &Targets, dsh: Option<&LiveDsh>, dsh_pid: i32, since_ms: u64) {
     match step {
         Step::Close(session, term) => {
             if let Some(d) = dsh {
                 let _ = d.inst.client.close_terminal(session, term);
             }
         }
-        Step::Term => signal_targets(t, Sig::Term, dsh_pid),
-        Step::Kill => signal_targets(t, Sig::Kill, dsh_pid),
+        Step::Term => signal_targets(t, Sig::Term, dsh_pid, since_ms),
+        Step::Kill => signal_targets(t, Sig::Kill, dsh_pid, since_ms),
     }
 }
 
-/// Any of the targets still runs.
-fn alive(t: &Targets) -> bool {
-    t.pids.iter().any(|&(p, s)| platform::proc::same_process(p, s)) || t.cgroups.iter().any(|c| !platform::proc::cgroup_pids(c).is_empty())
+/// Any of the targets still runs. An app opened on the desktop from the same scope doesn't count
+/// (see [`signal_targets`]).
+fn alive(t: &Targets, since_ms: u64) -> bool {
+    let mut apps = Apps::new(since_ms);
+    let mut counts = |p: i32| t.app || apps.of(p).is_none();
+    t.pids.iter().any(|&(p, s)| platform::proc::same_process(p, s) && counts(p)) || t.cgroups.iter().any(|c| platform::proc::cgroup_pids(c).into_iter().any(&mut counts))
 }
 
 /// Signals the targets: each scope's processes (SIGKILL: the whole scope at once), each process
 /// group while one of the recorded processes is in it, and each recorded process that is still
-/// the same one. Never dsh itself or this process.
-fn signal_targets(t: &Targets, sig: Sig, dsh_pid: i32) {
+/// the same one. Never dsh itself or this process; nor an app opened on the desktop ([`Apps`]; since
+/// `since_ms`), unless it's the target: then the rest of its scope and group is signalled one by one.
+fn signal_targets(t: &Targets, sig: Sig, dsh_pid: i32, since_ms: u64) {
     let me = std::process::id() as i32;
+    let mut apps = Apps::new(since_ms);
     for cg in &t.cgroups {
-        if sig == Sig::Kill && platform::proc::cgroup_kill(cg) {
-            continue;
-        }
-        for pid in platform::proc::cgroup_pids(cg) {
-            if pid != me && pid != dsh_pid && pid > 1 {
+        // (killed one by one, a process can start another meanwhile: looked at again)
+        for _ in 0..if sig == Sig::Kill { 5 } else { 1 } {
+            let all = platform::proc::cgroup_pids(cg);
+            let theirs: Vec<i32> = all.iter().copied().filter(|&p| p != me && p != dsh_pid && p > 1 && apps.of(p).is_none()).collect();
+            if theirs.is_empty() || (sig == Sig::Kill && !all.iter().any(|&p| apps.of(p).is_some()) && platform::proc::cgroup_kill(cg)) {
+                break;
+            }
+            for pid in theirs {
                 platform::proc::signal(pid, sig);
+            }
+            if sig == Sig::Kill {
+                std::thread::sleep(Duration::from_millis(10));
             }
         }
     }
-    let live: Vec<(i32, u64)> = t.pids.iter().copied().filter(|&(p, s)| p != me && p != dsh_pid && platform::proc::same_process(p, s)).collect();
-    for &g in &t.pgids {
-        let ours = live.iter().any(|&(p, _)| platform::proc::facts_of(p).is_some_and(|f| f.pgid == g));
-        if ours && g != dsh_pid && g > 1 {
-            platform::proc::signal_group(g, sig);
-        }
-    }
-    for &(p, s) in &live {
-        if platform::proc::same_process(p, s) {
+    signal_groups(t, sig, dsh_pid, &mut apps);
+    for &(p, s) in &t.pids {
+        if p != me && p != dsh_pid && platform::proc::same_process(p, s) && (t.app || apps.of(p).is_none()) {
             if sig == Sig::Kill && platform::WINDOWS {
                 platform::proc::kill_tree(p);
             } else {
                 platform::proc::signal(p, sig);
             }
+        }
+    }
+}
+
+/// The groups of [`signal_targets`]: each only while one of the recorded processes is in it.
+fn signal_groups(t: &Targets, sig: Sig, dsh_pid: i32, apps: &mut Apps) {
+    let me = std::process::id() as i32;
+    for &g in &t.pgids {
+        if g <= 1 || g == dsh_pid || !t.pids.iter().any(|&(p, s)| p != me && p != dsh_pid && group_of(p, s) == Some(g)) {
+            continue;
+        }
+        let members: Vec<platform::proc::Facts> = platform::proc::all_facts().into_iter().filter(|f| f.pgid == g).collect();
+        if members.iter().any(|f| apps.of(f.pid).is_some()) {
+            for f in members {
+                if f.pid != me && f.pid != dsh_pid && apps.of(f.pid).is_none() && platform::proc::same_process(f.pid, f.start) {
+                    platform::proc::signal(f.pid, sig);
+                }
+            }
+        } else {
+            platform::proc::signal_group(g, sig);
         }
     }
 }
@@ -1426,7 +1556,7 @@ mod tests {
         v.rows.push(row("c", Kind::Background, Status::Exited(Some(1))));
         v.rows.push(row("d", Kind::Background, Status::Failed));
         v.rows.push(row("e", Kind::Terminal, Status::Stopped));
-        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 3, failed: 2, leftover: 1, servers: 0 }, "exit 1 and never started");
+        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 3, failed: 2, leftover: 1, servers: 0, apps: 0 }, "exit 1 and never started");
         assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");
         assert!(v.clear_ended_shown());
         // MCP servers: listed, counted apart, never in the quit prompt or Stop all
@@ -1436,7 +1566,7 @@ mod tests {
         assert_eq!(v.rows[5].mcp_server(), Some("files"));
         assert_eq!(v.rows[7].mcp_server(), Some("old"));
         assert_eq!(v.rows[0].mcp_server(), None);
-        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 4, failed: 2, leftover: 1, servers: 2 });
+        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 4, failed: 2, leftover: 1, servers: 2, apps: 0 });
         assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");
         assert!(!v.stop_all_shown());
     }
@@ -1470,5 +1600,229 @@ mod tests {
         // an MCP server that ended badly is a server, not a failed process
         let v = View { rows: vec![row("mcp:x:1", Status::Exited(Some(1)))], ..Default::default() };
         assert_eq!((v.counts().failed, v.counts().ended), (0, 1));
+    }
+}
+
+/// Audit repros (procs area): what the sweep at dsh's death, Stop all and quit would act on.
+/// Every process here is this test's own; nothing is signalled but by `Drop` (its own children).
+#[cfg(all(test, target_os = "linux"))]
+mod audit_procs {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+
+    struct Kid(Child);
+    impl Kid {
+        fn pid(&self) -> i32 {
+            self.0.id() as i32
+        }
+    }
+    impl Drop for Kid {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// A `sleep` with a distinctive argv, in a process group of its own, with exactly `env`.
+    fn sleeper(tag: &str, env: &[(&str, String)]) -> Kid {
+        sleeper_in(0, tag, env)
+    }
+
+    fn worker(home: &std::path::Path) -> Worker {
+        let (tx, _rx) = channel();
+        Worker {
+            setup: Setup {
+                config: Box::new(|| Err("no dsh in this test".into())),
+                home: home.to_path_buf(),
+                state_file: home.join("code-processes.json"),
+                repaint: Repaint::default(),
+                mcp: None,
+            },
+            tx,
+            view: Arc::new(Mutex::new(View::default())),
+            client: Arc::new(Mutex::new(None)),
+            quitting: Arc::new(AtomicBool::new(false)),
+            dsh: None,
+            screen_open: false,
+            sessions: HashMap::new(),
+            last_time: Vec::new(),
+            last_time_loaded: false,
+            stopping: HashMap::new(),
+            ended: Vec::new(),
+            shown_live: HashMap::new(),
+            user_stopped: HashSet::new(),
+            dismissed: HashSet::new(),
+            recent_job_ends: HashMap::new(),
+            built: Built::default(),
+            recorded: Recorded::default(),
+            agent_seen: false,
+            next_scan: None,
+            dirty: false,
+            saved_text: String::new(),
+            failed: None,
+            dsh_ms: 0,
+            apps: HashSet::new(),
+            moved: HashMap::new(),
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("lp-audit-procs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// `sleeper` in `group` (0: its own).
+    fn sleeper_in(group: i32, tag: &str, env: &[(&str, String)]) -> Kid {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "exec sleep 600", tag]).env_clear().env("PATH", "/usr/bin:/bin");
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(group);
+        let k = Kid(c.spawn().unwrap());
+        // until its environment is the exec'd one
+        std::thread::sleep(Duration::from_millis(300));
+        k
+    }
+
+    impl Kid {
+        fn runs(&mut self) -> bool {
+            self.0.try_wait().unwrap().is_none()
+        }
+
+        fn ends(&mut self) -> bool {
+            for _ in 0..50 {
+                if !self.runs() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            false
+        }
+    }
+
+    /// dsh's marks on what the agent runs, and GLib's on what its launcher starts.
+    fn marks(home: &std::path::Path, desktop_file: Option<&str>) -> Vec<(&'static str, String)> {
+        let mut v = vec![
+            ("DSH_SHELL", "/bin/bash".to_string()),
+            ("DSH_SESSION_ID", "sess-1".to_string()),
+            ("DSH_PROFILE_DIR", home.join("profiles/web").to_string_lossy().into_owned()),
+        ];
+        v.extend(desktop_file.map(|f| ("GIO_LAUNCHED_DESKTOP_FILE", f.to_string())));
+        v
+    }
+
+    /// Some app installed here (its file is only named, never opened).
+    fn installed_app() -> Option<String> {
+        let mut all: Vec<_> = std::fs::read_dir("/usr/share/applications").ok()?.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "desktop")).collect();
+        all.sort();
+        let first = all.first().map(|p| p.to_string_lossy().into_owned());
+        if first.is_none() {
+            println!("left out: no app is installed here");
+        }
+        first
+    }
+
+    /// The agent opened a page with `xdg-open` / `gio open`: GLib started the user's browser
+    /// (GIO_LAUNCHED_DESKTOP_FILE), in the command's own process group, and it inherited dsh's marks.
+    /// It's listed, and only its own Stop ends it: not the command's Stop, Stop all, dsh's end or
+    /// quitting. The agent's own commands still end.
+    #[test]
+    fn a_desktop_app_the_agent_opened_isnt_swept() {
+        let Some(app) = installed_app() else { return };
+        let home = scratch("desktop");
+        let mut command = sleeper("lp-audit-command", &marks(&home, None));
+        let mut browser = sleeper_in(command.pid(), "lp-audit-browser", &marks(&home, Some(&app)));
+        let mut other = sleeper("lp-audit-server", &marks(&home, None));
+        let mut w = worker(&home);
+        let found: HashMap<i32, Option<i32>> = w.find(0, 0).iter().map(|p| (p.pid, p.app)).collect();
+        assert_eq!(found, HashMap::from([(command.pid(), None), (browser.pid(), Some(browser.pid())), (other.pid(), None)]));
+        // the group's Stop, as the row of the command that opened it has it
+        let start = platform::proc::stat(command.pid()).unwrap().1;
+        let t = Targets { pids: vec![(command.pid(), start)], pgids: vec![command.pid()], ..Default::default() };
+        signal_targets(&t, Sig::Term, 0, 0);
+        assert!(command.ends());
+        assert!(browser.runs(), "the command's Stop ended the browser in its group");
+        // what's left when dsh went
+        w.sweep();
+        assert!(other.ends(), "the agent's own server isn't swept");
+        assert!(browser.runs(), "the sweep ended the browser");
+        // listed, not counted as the agent's, left by Stop all
+        w.handle(Msg::Open);
+        w.scan();
+        w.publish();
+        let (rows, counts) = { let v = w.view.lock().unwrap(); (v.rows.clone(), v.counts()) };
+        let id = format!("app:{}", browser.pid());
+        assert!(rows.iter().any(|r| r.id == id && r.desktop_app()), "{rows:?}");
+        assert_eq!((counts.apps, counts.running), (1, 0));
+        w.handle(Msg::StopAll);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(browser.runs(), "Stop all ended the browser");
+        // its own Stop
+        w.stop_row(&id);
+        assert!(browser.ends(), "the app's own Stop didn't end it");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Quitting leaves an app, too; and a command that only says it's an app (a desktop file that
+    /// isn't an installed one) ends like any other.
+    #[test]
+    fn quitting_leaves_an_opened_app_but_not_one_that_only_says_so() {
+        let Some(app) = installed_app() else { return };
+        let home = scratch("quit");
+        let made_up = home.join("mine.desktop");
+        std::fs::write(&made_up, "[Desktop Entry]\n").unwrap();
+        let mut browser = sleeper("lp-audit-browser2", &marks(&home, Some(&app)));
+        let mut fake = sleeper("lp-audit-fake", &marks(&home, Some(&made_up.to_string_lossy())));
+        let mut w = worker(&home);
+        w.scan();
+        w.quit();
+        assert!(fake.ends(), "a made-up desktop file kept a command running");
+        assert!(browser.runs(), "quitting ended the browser");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Rows from last time keep every process group they were saved with while any one of their
+    /// processes still runs. A group number whose members are all gone can belong to someone else
+    /// by now (pid reuse; here: a stranger's group stands in for it). After loading, the stranger
+    /// is in `find(0, 0)`, which is exactly what `sweep()` (stop_dsh, quit) signals, and each scan
+    /// keeps its group recorded because the stranger itself is "seen" in it.
+    #[test]
+    fn a_saved_group_number_now_someone_elses_isnt_swept() {
+        let home = scratch("pgid");
+        let mut agent = sleeper("lp-audit-leftover", &[("DSH_SHELL", "/bin/bash".into()), ("DSH_PROFILE_DIR", home.join("p").to_string_lossy().into_owned())]);
+        let mut stranger = sleeper("lp-audit-stranger", &[]);
+        let start = platform::proc::stat(agent.pid()).unwrap().1;
+        let saved = Saved {
+            boot: platform::proc::boot_id(),
+            dsh_pid: 0,
+            dsh_start: 0,
+            dsh_ms: 0,
+            rows: vec![procs::SavedRow {
+                id: "term:s:t1".into(),
+                kind: Kind::Terminal,
+                label: "npm run dev".into(),
+                project: "/p".into(),
+                started_ms: 1,
+                pids: vec![(agent.pid(), start)],
+                // the terminal's shell group (still alive) and a job's group, gone since; its number reused
+                pgids: vec![agent.pid(), stranger.pid()],
+                cgroups: vec![],
+            }],
+        };
+        std::fs::write(home.join("code-processes.json"), serde_json::to_vec(&saved).unwrap()).unwrap();
+        let mut w = worker(&home);
+        w.load_last_time();
+        w.scan();
+        w.scan();
+        let found: Vec<i32> = w.find(0, 0).iter().map(|p| p.pid).collect();
+        w.quit();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(agent.ends() && stranger.runs(), "quitting ends what's left, and nobody else's group");
+        assert!(found.contains(&agent.pid()), "the leftover is found (control): {found:?}");
+        assert!(!found.contains(&stranger.pid()), "a process merely holding a saved group number would be swept at quit: {found:?}");
     }
 }

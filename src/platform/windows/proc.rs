@@ -797,6 +797,11 @@ pub fn cgroup_kill(_path: &str) -> bool {
     false
 }
 
+/// Windows has no control groups to move a process between.
+pub fn own_scope(_pids: &[i32], _unit: &str) -> Result<(), String> {
+    Err("there are no scopes on Windows".into())
+}
+
 /// Ends a process and everything it started at once (`taskkill /T /F`).
 pub fn kill_tree(pid: i32) {
     if pid <= 0 || pid as u32 == own_pid() {

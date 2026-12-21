@@ -394,6 +394,32 @@ pub fn cgroup_kill(path: &str) -> bool {
     !path.trim_matches('/').is_empty() && std::fs::write(file, b"1").is_ok()
 }
 
+/// Moves processes of this user into a systemd scope of their own (`unit`, a `.scope` name), through
+/// the user's service manager: what ends the group they were in no longer reaches them.
+pub fn own_scope(pids: &[i32], unit: &str) -> Result<(), String> {
+    use super::screen::dbus::{Bus, Value};
+    let property = |name: &str, v: Value| Value::Struct(vec![Value::Str(name.into()), Value::Variant(Box::new(v))]);
+    let list = Value::Array("u".into(), pids.iter().filter_map(|&p| u32::try_from(p).ok()).map(Value::U32).collect());
+    let args = [
+        Value::Str(unit.into()),
+        Value::Str("fail".into()),
+        Value::Array("(sv)".into(), vec![property("PIDs", list), property("CollectMode", Value::Str("inactive-or-failed".into()))]),
+        Value::Array("(sa(sv))".into(), vec![]),
+    ];
+    let mut bus = Bus::session(&|k| std::env::var(k).ok())?;
+    let wait = std::time::Duration::from_secs(3);
+    bus.call("org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "StartTransientUnit", &args, wait).map_err(|e| e.to_string())?;
+    // the answer comes before the move: wait for it, a second at most
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while pids.iter().any(|&p| cgroup(p).is_some_and(|c| !c.ends_with(&format!("/{unit}")))) {
+        if std::time::Instant::now() > end {
+            return Err(format!("{unit} started, but not every process is in it"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Ok(())
+}
+
 /// Ends a process and everything it started at once (SIGKILL to each, children first).
 pub fn kill_tree(pid: i32) {
     let mut all = descendants(pid);

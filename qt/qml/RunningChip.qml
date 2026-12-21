@@ -14,7 +14,7 @@ AbstractButton {
     property bool open: false
     readonly property bool lit: hovered || down || open || visualFocus
 
-    visible: watch.alive > 0 || watch.failed > 0 || open
+    visible: watch.alive > 0 || watch.failed > 0 || watch.apps > 0 || open
     implicitWidth: said.implicitWidth
     implicitHeight: Math.round(18 * Theme.zoom)
     padding: 0

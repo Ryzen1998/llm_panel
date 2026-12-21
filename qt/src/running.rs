@@ -128,6 +128,7 @@ fn kind_word(r: &Row) -> &'static str {
         Kind::Terminal => "terminal",
         Kind::Process => "process",
         Kind::Leftover => "leftover",
+        Kind::Desktop => "desktop",
     }
 }
 

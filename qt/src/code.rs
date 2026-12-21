@@ -746,7 +746,8 @@ fn procs(watch: &watch::Engine, v: &mut View) {
     v.procs_seq = view.seq;
     let counts = view.counts();
     {
-        let live = || view.rows.iter().filter(|r| r.status.live());
+        // (an app the agent opened on the desktop stays when LLM Panel quits)
+        let live = || view.rows.iter().filter(|r| r.status.live() && !r.desktop_app());
         let processes: Vec<Value> = live().filter(|r| r.mcp_server().is_none()).map(crate::running::row_json).collect();
         let mut servers: Vec<&str> = live().filter_map(|r| r.mcp_server()).collect();
         servers.dedup();

@@ -392,6 +392,80 @@ fn quitting_stops_everything() {
     assert!(!port_open(18809) && !port_open(18810));
 }
 
+/// The stand-in app `scenario:openapp` opens: a `sleep`, started by GLib's launcher from a desktop
+/// file in the test's own HOME, as `xdg-open` starts the user's browser.
+const APP: &str = "sleep 613.7";
+
+fn stand_in_app() -> bool {
+    if !Path::new("/usr/bin/gio").is_file() {
+        eprintln!("left out: no gio here");
+        return false;
+    }
+    let dir = PathBuf::from(std::env::var("HOME").unwrap()).join(".local/share/applications");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("lp-test-app.desktop"), format!("[Desktop Entry]\nType=Application\nName=Test app\nExec={APP}\n")).unwrap();
+    // it must be older than dsh to count as the user's
+    std::thread::sleep(Duration::from_millis(1100));
+    true
+}
+
+/// The stand-in apps of `home`'s dsh that run.
+fn apps_open(home: &Path) -> Vec<String> {
+    left_behind(home, None).into_iter().filter(|l| l.ends_with(APP)).collect()
+}
+
+/// An app the agent opened on the desktop is the user's: Stop all, stopping the command that opened
+/// it and quitting leave it, though it carries dsh's marks and started in the command's scope (which
+/// dsh ends whole). It's listed, with a Stop of its own, and the agent's own server still ends.
+#[test]
+fn an_app_opened_on_the_desktop_stays() {
+    if !enabled("an_app_opened_on_the_desktop_stays") || !stand_in_app() {
+        return;
+    }
+    let rig = rig("opened");
+    let s = rig.task(Some("danger-full-access"), "Please run scenario:openapp");
+    rig.idle(&s);
+    let app = rig.row(20, |r| r.desktop_app()).unwrap_or_else(|| panic!("the app isn't listed: {:?}", rig.engine.view().rows));
+    say(&format!("app: {app:?}"));
+    assert!(app.label.contains(APP), "{app:?}");
+    // its own Stop ends it
+    rig.engine.stop(&app.id);
+    assert!(wait(10, || apps_open(&rig.home).is_empty()), "its own Stop left it: {:?}", apps_open(&rig.home));
+
+    let s = rig.task(Some("danger-full-access"), "Please run scenario:openserver port 18811");
+    rig.idle(&s);
+    assert!(rig.row(40, |r| r.ports.contains(&18811) && r.kind == Kind::Background).is_some(), "{:?}", rig.engine.view().rows);
+    let app = rig.row(20, |r| r.desktop_app() && r.status.live()).expect("the second app is listed");
+    let counts = rig.engine.view().counts();
+    assert_eq!((counts.running, counts.apps), (1, 1), "{:?}", rig.engine.view().rows);
+    rig.engine.stop_all();
+    assert!(wait(15, || !port_open(18811)), "Stop all left the agent's server");
+    std::thread::sleep(Duration::from_secs(2));
+    let after_stop = apps_open(&rig.home);
+    say(&format!("after Stop all: {after_stop:?}"));
+    if scope_mode() {
+        assert_eq!(after_stop.len(), 1, "Stop all ended the app");
+        assert!(rig.row(5, |r| r.id == app.id && r.status.live()).is_some());
+    } else if after_stop.is_empty() {
+        // (the same limit as at the end)
+        let s = rig.task(Some("danger-full-access"), "Please run scenario:openapp");
+        rig.idle(&s);
+        assert!(rig.row(20, |r| r.desktop_app() && r.status.live()).is_some());
+    }
+    rig.engine.quit(Duration::from_secs(30));
+    std::thread::sleep(Duration::from_secs(1));
+    let left = left_behind(&rig.home, None);
+    // (this test's own stand-in: ended here)
+    for l in &left {
+        if let Some(pid) = l.split(' ').next().and_then(|p| p.parse().ok()).filter(|_| l.ends_with(APP)) {
+            platform::proc::signal(pid, platform::Sig::Term);
+        }
+    }
+    // (without a user service manager dsh ends each command's process group whole as it exits, and an
+    // app can't be taken out of a group from outside: a limit)
+    assert!(left.iter().all(|l| l.ends_with(APP)) && (left.len() == 1 || !scope_mode()), "only the app stays after quitting: {left:?}");
+}
+
 #[test]
 fn stop_all_stops_every_row() {
     if !enabled("stop_all_stops_every_row") {

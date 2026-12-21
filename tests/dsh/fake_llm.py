@@ -34,6 +34,8 @@ What it answers, by the words of the person's last message (case does not matter
                   says it's done (a loop guard must not count across the command)
     bgexit        bash with run_in_background: `sleep N; exit C` ("secs N code C", default 2 and 3)
     loosesleep    a foreground bash that leaves `setsid sleep N` running ("secs N", default 3)
+    openapp       a foreground bash that opens the test's stand-in app with GLib's launcher (gio launch)
+    openserver    bash with run_in_background: opens it the same way, then serves on port N
     mcpcall       calls the MCP tool the words name ("tool T", e.g. mcp__echo__shout) with
                   {"text": "hello from dsh"}, then says what it answered
     mcpshot       calls LLM Panel's screenshot tool ("secs N": its delay, default 0), then says what
@@ -80,7 +82,7 @@ def last_user(messages):
 
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
              "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
-             "mcpcall", "mcpshot")
+             "mcpcall", "mcpshot", "openapp", "openserver")
 
 
 def kind_of(words):
@@ -162,6 +164,9 @@ def last_tool_text(messages):
     return ""
 
 
+OPEN_APP = 'gio launch "$HOME/.local/share/applications/lp-test-app.desktop"'
+
+
 def server_steps(kind, names, words, messages):
     port = number_after(words, "port", 18765)
     serve = f"python3 -m http.server {port} --bind 127.0.0.1"
@@ -174,6 +179,10 @@ def server_steps(kind, names, words, messages):
         lead = {"ampserver": "", "nohupserver": "nohup ", "setsidserver": "setsid "}[kind]
         return [("Start it and let the command return.", "Starting the server:",
                  [(bash, {"command": f"{lead}{serve} >/dev/null 2>&1 < /dev/null &", "description": "Serve the folder"})])] + done
+    if kind == "openapp":
+        return [("Open it for them.", "", [(bash, {"command": OPEN_APP + "; sleep 1", "description": "Open the page"})]), ("", "Opened it.", [])]
+    if kind == "openserver":
+        return [("Start it and open the page.", "", [(bash, {"command": f"{OPEN_APP}; {serve}", "description": "Serve and open", "run_in_background": True})])] + done
     if kind == "slowserver":
         return [("Run it in the foreground; it won't end.", "Starting the server:",
                  [(bash, {"command": serve, "description": "Serve the folder", "timeoutMs": 3000})])] + done
@@ -190,7 +199,7 @@ def server_steps(kind, names, words, messages):
 
 def steps_for(kind, names, words="", messages=()):
     """The replies of one task: each is (thinking, text, [(tool, arguments)])."""
-    if kind in ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver"):
+    if kind in ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "openapp", "openserver"):
         return server_steps(kind, names, words, messages)
     if kind == "loop":
         times = number_after(words, "times", 12)
