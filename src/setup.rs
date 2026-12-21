@@ -36,6 +36,7 @@ pub fn merge_setup_profile(profiles: &mut Vec<ModelProfile>, new: ModelProfile) 
         Some(pos) => {
             let p = &mut profiles[pos];
             p.is_remote = false;
+            p.vendor = Default::default();
             p.use_script = new.use_script;
             p.model = new.model;
             p.default_ctx = new.default_ctx;
@@ -700,10 +701,8 @@ pub fn run_setup(
         mmproj: String::new(),
         use_script: true,
         port: server::PORT,
-        base_url: String::new(),
-        api_key: String::new(),
         default_ctx: ctx_size,
-        extra_args: String::new(),
+        ..Default::default()
     };
     Ok((profile, ctx_size))
 }
@@ -768,7 +767,8 @@ fn write_basalt_configs(ctx_size: u64, ple_io: &str, ram_reserve_mib: u64, resid
 
 /// Adds/updates the `basalt` provider in `~/.config/opencode/opencode.json`, keeping everything else.
 /// If the existing file can't be read as a JSON object (e.g. it has comments), it is left untouched
-/// and an error is returned — never replaced with a fresh config.
+/// and an error is returned — never replaced with a fresh config. A real key isn't written there:
+/// OpenCode reads it from the environment it's started with (`{env:…}` in its config).
 pub fn merge_opencode_config(base_url: &str, api_key: &str, model_id: &str, model_name: &str, ctx_size: u64) -> Result<(), String> {
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
     let cfg_dir = home.join(".config/opencode");
@@ -792,6 +792,7 @@ pub fn merge_opencode_config(base_url: &str, api_key: &str, model_id: &str, mode
         Err(e) => return Err(format!("Couldn't read {}: {e}", cfg_path.display())),
     };
 
+    let api_key = if matches!(api_key.trim(), "" | "local" | "none") { api_key } else { "{env:OPENAI_API_KEY}" };
     let obj = root.as_object_mut().unwrap();
     obj.entry("$schema")
         .or_insert_with(|| serde_json::json!("https://opencode.ai/config.json"));

@@ -1,0 +1,260 @@
+//! Chat's requests to DeepSeek, OpenAI and Anthropic, their model lists and Check, against
+//! `tests/dsh/fake_vendors.py`: scripted stand-ins on 127.0.0.1 that refuse what the companies'
+//! documentation says the real ones refuse. Nothing here reaches a company.
+#![cfg(target_os = "linux")]
+use llm_panel_engine::api::{self, Event, Sampling};
+use llm_panel_engine::effort::Effort;
+use llm_panel_engine::repaint::Repaint;
+use llm_panel_engine::store::{ModelProfile, Settings};
+use llm_panel_engine::vendor::api::{Trouble, check, list};
+use llm_panel_engine::vendor::{Think, Vendor};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+const COMPANIES: [Vendor; 3] = Vendor::COMPANIES;
+
+struct Fake {
+    child: Child,
+    port: u16,
+    log: PathBuf,
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.log);
+    }
+}
+
+impl Fake {
+    fn start(name: &str) -> Fake {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let log = std::env::temp_dir().join(format!("locallm-vendors-{}-{name}.jsonl", std::process::id()));
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/dsh/fake_vendors.py");
+        let child = Command::new("python3").arg("-B").arg(script).arg(port.to_string()).arg(&log).stdout(Stdio::null()).spawn().expect("python3 runs the scripted companies");
+        let t0 = Instant::now();
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(t0.elapsed() < Duration::from_secs(20), "the scripted companies didn't start");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        Fake { child, port, log }
+    }
+
+    fn profile(&self, v: Vendor, model: &str, key: &str) -> ModelProfile {
+        let at = match v {
+            Vendor::OpenAI => "/openai/v1",
+            Vendor::DeepSeek => "/deepseek",
+            _ => "",
+        };
+        let base_url = format!("http://127.0.0.1:{}{at}", self.port);
+        ModelProfile { id: "t".into(), is_remote: true, vendor: v, model: model.into(), base_url, api_key: key.into(), ..Default::default() }
+    }
+
+    /// The bodies of the requests it took, and what it refused.
+    fn seen(&self) -> (Vec<Value>, Vec<String>) {
+        let text = std::fs::read_to_string(&self.log).unwrap_or_default();
+        let all: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let refused = all.iter().filter_map(|v| v["refused"].as_str().map(String::from)).collect();
+        (all.into_iter().filter(|v| v["body"].is_object()).map(|mut v| v["body"].take()).collect(), refused)
+    }
+}
+
+/// A finished reply: the thinking, the text, the tokens in and out, and how it ended.
+struct Reply {
+    thought: String,
+    text: String,
+    usage: (u64, u64),
+    end: Result<(), String>,
+}
+
+fn reply(p: ModelProfile, messages: Vec<Value>, s: Sampling) -> Reply {
+    let stream = api::stream_reply(p, messages, s, Repaint::default());
+    let mut r = Reply { thought: String::new(), text: String::new(), usage: (0, 0), end: Ok(()) };
+    loop {
+        match stream.rx.recv_timeout(Duration::from_secs(20)).expect("the reply ends") {
+            Event::Reasoning(t) => r.thought.push_str(&t),
+            Event::Content(t) => r.text.push_str(&t),
+            Event::Usage { prompt, completion } => r.usage = (prompt, completion),
+            Event::Speed(_) => {}
+            Event::Done(end) => {
+                r.end = end;
+                return r;
+            }
+        }
+    }
+}
+
+fn user(text: &str) -> Vec<Value> {
+    vec![json!({"role": "user", "content": text})]
+}
+
+/// The user's own settings from the local model, all of them away from their defaults.
+fn sampling(e: Effort) -> Sampling {
+    let mut s = Sampling::from_settings(&Settings::default());
+    (s.temperature, s.top_p, s.min_p, s.repeat_penalty, s.seed) = (0.7, 0.9, 0.05, 1.1, Some(7));
+    (s.thinking, s.effort) = (e.thinks(), e);
+    s
+}
+
+/// Every model of the table, at every level, with settings the local model takes and the
+/// companies refuse, a system prompt, an earlier exchange and a picture.
+#[test]
+fn every_model_takes_every_level() {
+    let fake = Fake::start("levels");
+    let picture = json!([{"type": "text", "text": "What is this?"}, {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,/9j/4AAQ"}}]);
+    let one = |v: Vendor, m: llm_panel_engine::vendor::Model| {
+        let mut tried = 0;
+        let p = fake.profile(v, &m.id, "good-key-1");
+        for e in Effort::ALL {
+            let mut msgs = vec![
+                json!({"role": "system", "content": "Be brief."}),
+                json!({"role": "user", "content": "Hello"}),
+                json!({"role": "assistant", "content": "Hi."}),
+            ];
+            msgs.push(json!({"role": "user", "content": if m.pictures { picture.clone() } else { json!("And now?") }}));
+            let r = reply(p.clone(), msgs, sampling(e));
+            // the stand-ins know the documentation's models, not all of the table's
+            if r.end.as_ref().is_err_and(|e| e.contains("has no model called")) {
+                continue;
+            }
+            assert_eq!(r.end, Ok(()), "{} at {e:?}", m.id);
+            assert!(!r.text.is_empty() && r.usage.0 > 0 && r.usage.1 > 0, "{} at {e:?}: {:?}", m.id, r.usage);
+            assert_eq!(!r.thought.trim().is_empty(), m.level(e).is_some_and(Effort::thinks), "{} at {e:?} thought {:?}", m.id, r.thought);
+            tried += 1;
+        }
+        tried
+    };
+    let tried: usize = std::thread::scope(|s| {
+        let all: Vec<_> = COMPANIES.into_iter().flat_map(|v| v.models().into_iter().map(move |m| (v, m))).collect();
+        let runs: Vec<_> = all.into_iter().map(|(v, m)| s.spawn(|| one(v, m))).collect();
+        runs.into_iter().map(|r| r.join().unwrap()).sum()
+    });
+    assert!(tried >= 80, "{tried}");
+    let (bodies, _) = fake.seen();
+    assert!(bodies.iter().all(|b| b.get("min_p").is_none() && b.get("repeat_penalty").is_none() && b.get("chat_template_kwargs").is_none()));
+    // Anthropic's cache is asked for, and OpenAI keeps nothing
+    let of = |w: &str| bodies.iter().filter(|b| b["model"].as_str().is_some_and(|m| m.starts_with(w))).cloned().collect::<Vec<_>>();
+    assert!(of("claude").iter().all(|b| b["cache_control"]["type"] == "ephemeral" && b["max_tokens"].is_u64()));
+    assert!(of("gpt").iter().all(|b| b["store"] == false));
+}
+
+#[test]
+fn titles_facts_and_summaries_work_on_each() {
+    let fake = Fake::start("short");
+    for (v, m) in [(Vendor::Anthropic, "claude-opus-5-6"), (Vendor::Anthropic, "claude-haiku-4-5"), (Vendor::OpenAI, "gpt-6.1-sol"), (Vendor::DeepSeek, "deepseek-flash")] {
+        let p = fake.profile(v, m, "good-key-1");
+        let off = || Arc::new(AtomicBool::new(false));
+        let wait = Duration::from_secs(20);
+        let (_, title) = api::generate_title(p.clone(), "c".into(), "Hello".into(), "Hi".into(), Repaint::default()).recv_timeout(wait).unwrap();
+        assert!(title.is_ok_and(|t| !t.is_empty()), "{m}");
+        assert!(api::one_line_fact(p.clone(), "I like tea".into(), true, off(), Repaint::default()).recv_timeout(wait).unwrap().is_ok(), "{m}");
+        // a chat to compact ends with the model's reply
+        let mut chat = user("Hello");
+        chat.push(json!({"role": "assistant", "content": "Hi."}));
+        let (text, tokens) = api::compact(p, chat, off(), Repaint::default()).recv_timeout(wait).unwrap().unwrap();
+        assert!(!text.is_empty() && tokens > 0, "{m}");
+    }
+    assert_eq!(fake.seen().1, Vec::<String>::new());
+}
+
+#[test]
+fn check_says_what_is_wrong() {
+    let fake = Fake::start("check");
+    for v in COMPANIES {
+        let model = v.models()[0].id.clone();
+        let at = |m: &str, k: &str| check(&fake.profile(v, m, k));
+        assert!(at(&model, "good-key-1").is_ok_and(|s| s.contains(v.name())), "{v:?} {:?}", at(&model, "good-key-1"));
+        for (m, key, want) in [
+            (model.as_str(), "sk-secret-wrong", Trouble::Key),
+            (&model, "", Trouble::Key),
+            (&model, "sk-secret-nocredit", Trouble::Credit),
+            (&model, "sk-secret-limited", Trouble::Busy),
+            (&model, "sk-secret-busy", Trouble::Busy),
+            ("no-such-model", "good-key-1", Trouble::Model),
+        ] {
+            let (kind, said) = at(m, key).unwrap_err();
+            assert_eq!(kind, want, "{v:?} {m} {key}: {said}");
+            assert!(!said.contains("sk-secret") && said.contains(v.name()), "{said}");
+            // a reply says the same
+            let r = reply(fake.profile(v, m, key), user("Hello"), sampling(Effort::High));
+            assert!(r.end.as_ref().is_err_and(|e| !e.contains("sk-secret") && e.contains(v.name())), "{:?}", r.end);
+        }
+        // nothing listens there
+        let mut p = fake.profile(v, &model, "good-key-1");
+        p.base_url = "http://127.0.0.1:9".into();
+        assert_eq!(check(&p).unwrap_err().0, Trouble::Network);
+        assert!(reply(p, user("Hello"), sampling(Effort::High)).end.is_err_and(|e| e.contains("internet connection")));
+    }
+}
+
+/// A key goes to its company only: an answer that sends the request elsewhere isn't followed.
+#[test]
+fn a_key_never_follows_a_redirect() {
+    use std::io::{Read, Write};
+    let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    elsewhere.set_nonblocking(true).unwrap();
+    let to = elsewhere.local_addr().unwrap();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+            let mut buf = [0u8; 65536];
+            while s.read(&mut buf).is_ok_and(|n| n > 0) {}
+            let _ = write!(s, "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{to}/v1/messages\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    for v in COMPANIES {
+        let p = ModelProfile { is_remote: true, vendor: v, model: v.models()[0].id.clone(), base_url: format!("http://127.0.0.1:{port}"), api_key: "sk-secret".into(), ..Default::default() };
+        assert!(check(&p).is_err() && list(&p).is_err());
+        assert!(reply(p, user("Hello"), sampling(Effort::High)).end.is_err());
+    }
+    assert!(elsewhere.accept().is_err(), "the request went on to the other address");
+}
+
+#[test]
+fn lists_hold_the_models_that_chat() {
+    let fake = Fake::start("lists");
+    // (Anthropic's comes in two pages)
+    let claude = list(&fake.profile(Vendor::Anthropic, "", "good-key-1")).unwrap();
+    assert!(claude.len() > 10, "{}", claude.len());
+    let nova = claude.iter().find(|m| m.id == "claude-nova-6").expect("the second page's last");
+    assert_eq!((nova.name.as_str(), nova.context, nova.max_out, nova.think, nova.pictures), ("Claude Nova 6", 1_000_000, 128_000, Think::Adaptive, true));
+    assert_eq!(nova.levels, [Effort::Low, Effort::High, Effort::Max]);
+    // picked from the list, it works as the list says
+    let mut p = fake.profile(Vendor::Anthropic, "claude-nova-6", "good-key-1");
+    p.listed = Some(nova.clone());
+    assert_eq!(reply(p.clone(), user("Hello"), sampling(Effort::Max)).end, Ok(()));
+    assert!(check(&p).is_ok());
+
+    let gpt: Vec<String> = list(&fake.profile(Vendor::OpenAI, "", "good-key-1")).unwrap().into_iter().map(|m| m.id).collect();
+    assert!(gpt.contains(&"gpt-7-nova".to_string()) && gpt.contains(&"o3".to_string()), "{gpt:?}");
+    assert!(gpt.iter().all(|m| !["image", "embedding", "whisper", "tts", "realtime"].iter().any(|w| m.contains(w))), "{gpt:?}");
+    assert!(!list(&fake.profile(Vendor::DeepSeek, "", "good-key-1")).unwrap().is_empty());
+    for v in COMPANIES {
+        assert_eq!(list(&fake.profile(v, "", "sk-secret-wrong")).unwrap_err().0, Trouble::Key);
+    }
+}
+
+#[test]
+fn a_broken_or_refused_reply_is_an_error() {
+    let fake = Fake::start("broken");
+    for v in COMPANIES {
+        let p = fake.profile(v, &v.models()[0].id, "good-key-1");
+        let r = reply(p.clone(), user("[[drop]] hello"), sampling(Effort::High));
+        assert!(r.end.as_ref().is_err_and(|e| e.contains("connection lost")), "{v:?} {:?}", r.end);
+        assert!(reply(p, user("[[fail]]"), sampling(Effort::High)).end.is_err_and(|e| e.contains(v.name())));
+    }
+    let p = fake.profile(Vendor::Anthropic, "claude-opus-5-6", "good-key-1");
+    assert!(reply(p, user("[[refused]]"), sampling(Effort::High)).end.is_err_and(|e| e.contains("declined")));
+    // a picture for a model that can't see
+    if let Some((v, m)) = COMPANIES.into_iter().find_map(|v| v.models().into_iter().find(|m| !m.pictures).map(|m| (v, m))) {
+        let msg = vec![json!({"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]})];
+        assert!(reply(fake.profile(v, &m.id, "good-key-1"), msg, sampling(Effort::High)).end.is_err_and(|e| e.contains("pictures")));
+    }
+}

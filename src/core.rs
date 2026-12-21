@@ -213,6 +213,7 @@ impl Core {
         }
         self.s.profiles = profiles;
         self.s.active_profile = active;
+        crate::keys::settle(&mut self.s);
         if *self.s.profile() != before {
             self.server.set_profile(self.s.profile().clone());
         }

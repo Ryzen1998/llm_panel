@@ -636,11 +636,13 @@ impl App {
         self.note_save(r)
     }
     fn save_settings(&mut self) -> bool {
+        llm_panel_engine::keys::settle(&mut self.s);
         let r = self.s.save();
         self.note_save(r)
     }
     /// `save_settings` for an explicit Save / Done: always reports a failure.
     fn save_settings_explicit(&mut self) -> bool {
+        llm_panel_engine::keys::settle(&mut self.s);
         let r = self.s.save();
         self.note_save_explicit(r)
     }

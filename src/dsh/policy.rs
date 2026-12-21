@@ -125,6 +125,10 @@ pub fn verdict(c: &Call) -> Verdict {
     let (tool, input) = as_jcode(c.tool, c.input);
     let (tool, input) = (tool.as_str(), &input);
     let mode = c.mode;
+    // the user's API keys: before anything that would let it run
+    if crate::keys::named_by(tool, input, c.project, c.cwd) {
+        return Verdict::Deny(crate::keys::DENIED.into());
+    }
     if FREE.contains(&tool) || (c.tool == "str_replace_editor" && input["command"] == "view") {
         return Verdict::Allow;
     }
@@ -245,6 +249,21 @@ mod tests {
             assert_eq!(v("read_mcp_resource", json!({"server": "mine", "uri": "x://a"}), m, &[]), Verdict::Allow);
             assert!(matches!(v("read_mcp_resource", json!({"server": "theirs", "uri": "x://a"}), m, &[]), Verdict::Deny(_)));
             assert!(matches!(v("list_mcp_resource_templates", json!({"server": "nobody"}), m, &[]), Verdict::Deny(_)));
+        }
+        // the API keys' file: never, whatever the mode or a rule says
+        let keys = crate::keys::path().to_string_lossy().into_owned();
+        let cat = AlwaysRule::Command { command: format!("cat {keys}") };
+        for m in ApprovalMode::ALL {
+            for (tool, input) in [
+                ("read", json!({"file_path": keys})),
+                ("edit", json!({"file_path": keys})),
+                ("bash", json!({"command": format!("cat {keys}")})),
+                ("terminal_send", json!({"text": format!("cat {keys}\n")})),
+                ("mcp__files__read", json!({"path": keys})),
+                ("mcp__llm_panel__screenshot", json!({"path": keys})),
+            ] {
+                assert_eq!(v(tool, input, m, &[AlwaysRule::Edits, cat.clone()]), Verdict::Deny(crate::keys::DENIED.into()), "{tool} in {m:?}");
+            }
         }
         assert_eq!(v("mcp__mine__x", json!({}), Ask, &[]), Verdict::Ask(None));
         assert_eq!(v("mcp__mine__x", json!({}), Turbo, &[]), Verdict::Allow);

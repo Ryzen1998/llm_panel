@@ -932,6 +932,138 @@ fn panel_risk(words: &[String], project: Option<&Path>, cwd: Option<&Path>, reso
     })
 }
 
+/// Whether a call names one of the files `is` knows (given real), or searches or copies a folder in
+/// a way that takes in `file` (which has a hidden name in its folder). Words only, as the rest of
+/// this file: what a script does when it runs isn't read.
+pub(crate) fn reaches(tool: &str, input: &Value, project: Option<&Path>, cwd: Option<&Path>, is: &dyn Fn(&Path) -> bool, file: &Path) -> bool {
+    let cwd = cwd.or(project).map(Path::to_path_buf);
+    if tool == "bash" {
+        let line = input["command"].as_str().unwrap_or_default();
+        let dir = input["workdir"].as_str().or_else(|| input["cwd"].as_str());
+        let cwd = dir.map_or(cwd.clone(), |d| resolve(d, cwd.as_deref()));
+        return line_reaches(line, cwd, is, file, 0);
+    }
+    if tool == "grep" {
+        let at = input["path"].as_str().map_or(cwd.clone(), |p| resolve(p, cwd.as_deref()));
+        let glob = input["include"].as_str().or_else(|| input["glob"].as_str());
+        if let (Some(at), Some(glob)) = (at, glob)
+            && real(file).starts_with(real(&at))
+            && glob_takes(glob.rsplit('/').next().unwrap_or(glob), file, false)
+        {
+            return true;
+        }
+    }
+    let named = |s: &str| !s.is_empty() && s.len() < 4096 && resolve(s, cwd.as_deref()).is_some_and(|p| is(&real(&p)));
+    fn any(v: &Value, f: &dyn Fn(&str) -> bool) -> bool {
+        match v {
+            Value::String(s) => f(s) || f(s.strip_prefix("file://").unwrap_or_default()),
+            Value::Array(a) => a.iter().any(|v| any(v, f)),
+            Value::Object(o) => o.values().any(|v| any(v, f)),
+            _ => false,
+        }
+    }
+    any(input, &named) || edit_targets(input).iter().any(|t| named(t))
+}
+
+/// `glob` (one path component) can match `file`'s name. Braces and classes count as anything. A
+/// shell's leading `*` or `?` passes hidden names by (`shell`).
+fn glob_takes(glob: &str, file: &Path, shell: bool) -> bool {
+    let name: Vec<char> = file.file_name().map(|n| n.to_string_lossy().chars().collect()).unwrap_or_default();
+    let mut pat: Vec<char> = Vec::new();
+    let mut end = None;
+    for c in glob.chars() {
+        match (end, c) {
+            (Some(e), c) if c == e => end = None,
+            (Some(_), _) => {}
+            (None, '{') => (end, _) = (Some('}'), pat.push('*')),
+            (None, '[') => (end, _) = (Some(']'), pat.push('?')),
+            (None, c) => pat.push(c),
+        }
+    }
+    if shell && name.first() == Some(&'.') && matches!(pat.first(), Some('*' | '?')) && !glob.starts_with('{') {
+        return false;
+    }
+    fn fits(p: &[char], n: &[char]) -> bool {
+        match (p.first(), n.first()) {
+            (None, None) => true,
+            (Some('*'), _) => fits(&p[1..], n) || (!n.is_empty() && fits(p, &n[1..])),
+            (Some('?'), Some(_)) => fits(&p[1..], &n[1..]),
+            (Some(a), Some(b)) if a == b => fits(&p[1..], &n[1..]),
+            _ => false,
+        }
+    }
+    fits(&pat, &name)
+}
+
+/// [`reaches`] for a command line; `cwd` follows its `cd`s.
+fn line_reaches(line: &str, mut cwd: Option<PathBuf>, is: &dyn Fn(&Path) -> bool, file: &Path, depth: u32) -> bool {
+    if depth > 4 {
+        return false; // `still_asks` asks for these
+    }
+    // the path anywhere in it, inside code given to a program too
+    let tail: Vec<String> = file.components().rev().take(2).map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    if line.contains(&format!("{}/{}", tail[1], tail[0])) {
+        return true;
+    }
+    for words in shell_commands(line, depth) {
+        for w in words.iter().flat_map(|w| [Some(w.as_str()), w.split_once('=').map(|(_, v)| v), w.split_once('@').map(|(_, v)| v)]).flatten().filter(|w| !w.is_empty()) {
+            if resolve(w, cwd.as_deref()).is_some_and(|p| is(&real(&p))) {
+                return true;
+            }
+            let (dir, name) = w.rsplit_once('/').unwrap_or((".", w));
+            if w.contains(['*', '?', '[', '{']) && glob_takes(name, file, true) {
+                // a wildcard in the folder's part could be any folder
+                let here = dir.contains(['*', '?', '[', '{']) || resolve(if dir.is_empty() { "/" } else { dir }, cwd.as_deref()).is_some_and(|d| real(file).parent() == Some(&real(&d)));
+                if here {
+                    return true;
+                }
+            }
+        }
+        if is_redirect(&words) {
+            continue;
+        }
+        let (prog, args, _) = unwrap(&words);
+        let Some(prog) = prog else { continue };
+        let short = |c: char| args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(c));
+        let long = |l: &str| args.iter().any(|a| a.starts_with(l));
+        let whole = match prog.rsplit('/').next().unwrap_or(prog) {
+            "bash" | "sh" | "zsh" | "dash" | "ksh" | "mksh" | "fish" => {
+                if shell_script(args).is_some_and(|s| line_reaches(s, cwd.clone(), is, file, depth + 1)) {
+                    return true;
+                }
+                false
+            }
+            "eval" => {
+                if line_reaches(&args.join(" "), cwd.clone(), is, file, depth + 1) {
+                    return true;
+                }
+                false
+            }
+            "cd" | "pushd" => {
+                cwd = change_dir(args, cwd.as_deref());
+                false
+            }
+            "grep" | "egrep" | "fgrep" => short('r') || short('R') || long("--recursive") || long("--dereference-recursive") || long("--directories"),
+            "rg" => long("--hidden") || short('.') || short('u') || long("--unrestricted") || short('g') || long("--glob") || long("--iglob"),
+            "ag" | "ack" => true,
+            "cp" | "scp" => short('r') || short('R') || short('a') || long("--recursive") || long("--archive"),
+            "tar" | "bsdtar" | "rsync" | "zip" | "7z" | "mv" => true,
+            _ => false,
+        };
+        if whole {
+            // tar's -C and the folder it runs in count too
+            let mut roots: Vec<PathBuf> = args.iter().filter(|a| !a.starts_with('-')).filter_map(|a| resolve(a, cwd.as_deref())).collect();
+            if roots.iter().all(|r| !r.exists()) || prog.ends_with("tar") {
+                roots.extend(cwd.clone());
+            }
+            if roots.iter().any(|r| real(file).starts_with(real(r))) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// A redirection's file as the splitters give it (`>` and the file), not a command.
 fn is_redirect(words: &[String]) -> bool {
     words.first().is_some_and(|w| w == ">")

@@ -3,6 +3,7 @@
 use crate::effort::Effort;
 use crate::repaint::Repaint;
 use crate::store::{Chat, Message, ModelProfile, Settings};
+use crate::vendor::{Vendor, api as company};
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader};
 use std::sync::Arc;
@@ -150,7 +151,17 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 pub const CANCELLED: &str = "cancelled";
 
 fn agent() -> ureq::Agent {
+    agent_with(10)
+}
+
+/// For a company's API (`vendor::api`): no redirects, so a key never follows one elsewhere.
+pub fn agent_for_companies() -> ureq::Agent {
+    agent_with(0)
+}
+
+fn agent_with(redirects: u32) -> ureq::Agent {
     ureq::Agent::config_builder()
+        .max_redirects(redirects)
         .http_status_as_error(false)
         .timeout_resolve(Some(RESOLVE_TIMEOUT))
         .timeout_connect(Some(CONNECT_TIMEOUT))
@@ -163,7 +174,7 @@ fn agent() -> ureq::Agent {
 }
 
 /// Readable text for a failed request; timeouts say which wait ran out.
-fn error_msg(e: &ureq::Error) -> String {
+pub fn error_msg(e: &ureq::Error) -> String {
     use ureq::Timeout as T;
     match e {
         ureq::Error::Timeout(T::Resolve | T::Connect) => {
@@ -200,7 +211,10 @@ struct CancelAgent {
 
 impl CancelAgent {
     fn new(cancel: &Arc<AtomicBool>) -> Self {
-        let agent = agent();
+        Self::with(agent(), cancel)
+    }
+
+    fn with(agent: ureq::Agent, cancel: &Arc<AtomicBool>) -> Self {
         let done = Arc::new(AtomicBool::new(false));
         let (a2, c2, d2) = (agent.clone(), cancel.clone(), done.clone());
         std::thread::spawn(move || {
@@ -263,6 +277,17 @@ pub fn stream_reply(profile: ModelProfile, messages: Vec<Value>, sampling: Sampl
     let cancel = Arc::new(AtomicBool::new(false));
     let c2 = cancel.clone();
     std::thread::spawn(move || {
+        if let Some(v) = profile.company() {
+            let (tx2, c3, repaint2) = (tx.clone(), c2.clone(), repaint.clone());
+            let r = unless_cancelled(&c2, move || company_stream(v, &profile, &messages, &sampling, &tx2, &c3, &repaint2));
+            let r = match r {
+                Some(r) if !c2.load(Ordering::Relaxed) => r,
+                _ => Ok(()),
+            };
+            let _ = tx.send(Event::Done(r));
+            repaint.request_repaint();
+            return;
+        }
         let mut obj = Map::new();
         obj.insert("model".into(), json!(profile.api_model_id()));
         obj.insert("messages".into(), json!(messages));
@@ -302,6 +327,84 @@ pub fn stream_reply(profile: ModelProfile, messages: Vec<Value>, sampling: Sampl
     Stream { rx, cancel }
 }
 
+/// A reply from DeepSeek, OpenAI or Anthropic, in the company's own protocol (`vendor::api`).
+fn company_stream(
+    v: Vendor,
+    p: &ModelProfile,
+    messages: &[Value],
+    sampling: &Sampling,
+    tx: &Sender<Event>,
+    cancel: &Arc<AtomicBool>,
+    repaint: &Repaint,
+) -> Result<(), String> {
+    let mut call = company::reply(v, p, messages, sampling)?;
+    let hide = |e: String| crate::keys::scrub(&e, &p.api_key);
+    let agent = CancelAgent::with(agent_for_companies(), cancel);
+    let mut again = true;
+    let resp = loop {
+        let mut req = agent.agent.post(&call.url).header("Content-Type", "application/json");
+        for (k, x) in &call.headers {
+            req = req.header(*k, x);
+        }
+        let mut resp = req.send(call.body.to_string()).map_err(|e| hide(company::unreachable(v, &error_msg(&e))))?;
+        let code = resp.status().as_u16();
+        if code == 200 {
+            break resp;
+        }
+        let text = resp.body_mut().read_to_string().unwrap_or_default();
+        let body = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({"error": {"message": text.chars().take(200).collect::<String>()}}));
+        // OpenAI gives summaries of the thinking only to accounts it has verified: without one, then
+        if again && code == 400 && body["error"].to_string().contains("summar") && call.body["reasoning"].get("summary").is_some() {
+            again = false;
+            call.body["reasoning"].as_object_mut().map(|r| r.remove("summary"));
+            continue;
+        }
+        return Err(hide(company::explain(v, &p.model, code, &body)));
+    };
+    let reader = BufReader::new(resp.into_body().into_reader());
+    if v == Vendor::DeepSeek {
+        return read_stream(reader, tx, cancel, repaint).map_err(hide);
+    }
+    let mut prompt = 0;
+    read_events(reader, cancel, |e| {
+        let mut out = Vec::new();
+        let done = company::read(v, e, &mut prompt, &mut out);
+        for ev in out {
+            let _ = tx.send(ev);
+        }
+        repaint.request_repaint();
+        done
+    })
+    .map_err(hide)
+}
+
+/// Each event of a stream of server-sent events, until `each` says the reply is whole.
+fn read_events(mut reader: impl BufRead, cancel: &AtomicBool, mut each: impl FnMut(&Value) -> Result<bool, String>) -> Result<(), String> {
+    let mut line = String::new();
+    while !cancel.load(Ordering::Relaxed) {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => return Err("connection lost before the reply was finished".into()),
+            Ok(_) => {}
+            Err(e) if is_timeout(&e) => return Err(timeout_msg()),
+            Err(e) => return Err(format!("connection lost: {e}")),
+        }
+        if let Some(v) = line.trim().strip_prefix("data:").and_then(|d| serde_json::from_str::<Value>(d.trim()).ok())
+            && each(&v)?
+        {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// A short whole answer from a company's model: its text and tokens.
+fn company_short(v: Vendor, p: &ModelProfile, messages: &Value, max: u64, agent: &ureq::Agent) -> Result<(String, Option<u64>), String> {
+    let call = company::short(v, p, messages.as_array().map(Vec::as_slice).unwrap_or_default(), max)?;
+    let a = company::ask(agent, v, p, &call).map_err(|(_, e)| e)?;
+    Ok(company::whole(v, &a))
+}
+
 fn run_stream(
     url: &str,
     api_key: &str,
@@ -324,8 +427,13 @@ fn run_stream(
             .ok()
             .and_then(|v| v["error"]["message"].as_str().map(String::from))
             .unwrap_or(s);
-        return Err(format!("HTTP {code}: {}", msg.chars().take(300).collect::<String>()));
+        return Err(crate::keys::scrub(&format!("HTTP {code}: {}", msg.chars().take(300).collect::<String>()), api_key));
     }
+    read_stream(reader, tx, cancel, repaint).map_err(|e| crate::keys::scrub(&e, api_key))
+}
+
+/// A chat completions stream.
+fn read_stream(mut reader: impl BufRead, tx: &Sender<Event>, cancel: &AtomicBool, repaint: &Repaint) -> Result<(), String> {
     let mut line = String::new();
     // set once the model says why it stopped: the reply is whole even if `[DONE]` never comes
     let mut finished = false;
@@ -407,6 +515,14 @@ pub fn compact(
         let url = profile.completions_url();
         let c2 = cancel.clone();
         let r = unless_cancelled(&cancel, move || -> Result<(String, u64), String> {
+            if let Some(v) = profile.company() {
+                let agent = CancelAgent::with(agent_for_companies(), &c2);
+                let (text, toks) = company_short(v, &profile, &body["messages"], 4096, &agent.agent)?;
+                let text = text.trim().to_string();
+                let n = text.len() as u64 / 3;
+                // (tokens of thinking aren't part of the summary)
+                return if text.is_empty() { Err("the model returned an empty summary".into()) } else { Ok((text, toks.map_or(n, |t| t.min(n.max(1))))) };
+            }
             let agent = CancelAgent::new(&c2);
             let mut resp = post(&agent.agent, &url, &profile.api_key, &body).map_err(|e| error_msg(&e))?;
             let code = resp.status().as_u16();
@@ -473,6 +589,11 @@ pub fn one_line_fact(
         let url = profile.completions_url();
         let c2 = cancel.clone();
         let r = unless_cancelled(&cancel, move || -> Result<String, String> {
+            if let Some(v) = profile.company() {
+                let agent = CancelAgent::with(agent_for_companies(), &c2);
+                let (raw, _) = company_short(v, &profile, &body["messages"], 200, &agent.agent)?;
+                return clean_fact(&raw).ok_or_else(|| "the model returned nothing".to_string());
+            }
             let agent = CancelAgent::new(&c2);
             let mut resp = post(&agent.agent, &url, &profile.api_key, &body).map_err(|e| error_msg(&e))?;
             let code = resp.status().as_u16();
@@ -541,16 +662,21 @@ pub fn generate_title(
         let body = Value::Object(obj);
         let url = profile.completions_url();
         let r = (|| {
-            let mut resp = post(&agent(), &url, &profile.api_key, &body).map_err(|e| error_msg(&e))?;
-            let code = resp.status().as_u16();
-            let s = resp.body_mut().read_to_string().map_err(|e| error_msg(&e))?;
-            let v: Value = serde_json::from_str(&s)
-                .map_err(|_| format!("HTTP {code}: {}", s.chars().take(200).collect::<String>()))?;
-            if code != 200 {
-                return Err(format!("HTTP {code}: {}", v["error"]["message"].as_str().unwrap_or("error")));
-            }
-            let raw = v["choices"][0]["message"]["content"].as_str().unwrap_or("").trim();
+            let raw = if let Some(v) = profile.company() {
+                company_short(v, &profile, &body["messages"], 60, &agent_for_companies())?.0
+            } else {
+                let mut resp = post(&agent(), &url, &profile.api_key, &body).map_err(|e| error_msg(&e))?;
+                let code = resp.status().as_u16();
+                let s = resp.body_mut().read_to_string().map_err(|e| error_msg(&e))?;
+                let v: Value = serde_json::from_str(&s)
+                    .map_err(|_| format!("HTTP {code}: {}", s.chars().take(200).collect::<String>()))?;
+                if code != 200 {
+                    return Err(format!("HTTP {code}: {}", v["error"]["message"].as_str().unwrap_or("error")));
+                }
+                v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string()
+            };
             let title = raw
+                .trim()
                 .lines()
                 .next()
                 .unwrap_or("")

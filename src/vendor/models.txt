@@ -1,0 +1,56 @@
+# id|name|context|most tokens out|pictures|Think levels (o off, l low, h high, m max)|the top level's name|how it thinks|takes temperature|in dsh's catalog
+# DeepSeek, OpenAI and Anthropic models: from pi-ai 1.10.0's provider data (dsh's catalog), checked against the
+# companies' documentation on 2026-12-22. `think`: adaptive (Claude 4.6 on), budget (older Claude), effort, none.
+# Read by src/vendor.rs. The first model of each company is the one offered first.
+[deepseek]
+deepseek-flash|DeepSeek V4.1 Flash|1000000|384000|y|olhm|max|effort|y|y
+deepseek-v4-pro|DeepSeek V4 Pro|1000000|384000|n|ohm|max|effort|y|y
+[openai]
+gpt-6.3-astra|GPT-6.3 Astra|272000|128000|y|lhm|max|effort|n|y
+gpt-6.2-sol|GPT-6.2 Sol|272000|128000|y|lhm|max|effort|n|y
+gpt-6.1-terra|GPT-6.1 Terra|272000|128000|y|olhm|max|effort|n|y
+gpt-6-luna|GPT-6 Luna|272000|128000|y|olhm|max|effort|n|y
+o3-pro|o3-pro|200000|100000|y|lh||effort|n|y
+o3|o3|200000|100000|y|lh||effort|n|y
+gpt-6.2-astra|GPT-6.2 Astra|272000|128000|y|lhm|max|effort|n|y
+gpt-6.1-sol|GPT-6.1 Sol|272000|128000|y|lhm|max|effort|n|y
+gpt-6-sol|GPT-6 Sol|272000|128000|y|olhm|max|effort|n|y
+gpt-6-astra|GPT-6 Astra|272000|128000|y|lhm|max|effort|n|y
+gpt-5.6-terra|GPT-5.6 Terra|272000|128000|y|olhm|max|effort|n|y
+gpt-5.6-sol|GPT-5.6 Sol|272000|128000|y|olhm|max|effort|n|y
+gpt-5.6-luna|GPT-5.6 Luna|272000|128000|y|olhm|max|effort|n|y
+gpt-5.5-pro|GPT-5.5 Pro|1050000|128000|y|hm|xhigh|effort|n|y
+gpt-5.5|GPT-5.5|272000|128000|y|olhm|xhigh|effort|n|y
+gpt-5.4-pro|GPT-5.4 Pro|1050000|128000|y|hm|xhigh|effort|n|y
+gpt-5.4-nano|GPT-5.4 nano|400000|128000|y|olhm|xhigh|effort|n|y
+gpt-5.4-mini|GPT-5.4 mini|400000|128000|y|olhm|xhigh|effort|n|y
+gpt-5.4|GPT-5.4|272000|128000|y|olhm|xhigh|effort|n|y
+gpt-5.3-codex|GPT-5.3 Codex|400000|128000|y|olhm|xhigh|effort|n|y
+gpt-5.2-pro|GPT-5.2 Pro|400000|128000|y|hm|xhigh|effort|n|y
+gpt-5.2|GPT-5.2|400000|128000|y|olhm|xhigh|effort|n|y
+gpt-5.1|GPT-5.1|400000|128000|y|olh||effort|n|y
+gpt-5-pro|GPT-5 Pro|400000|128000|y|h||effort|n|y
+gpt-5-nano|GPT-5 Nano|400000|128000|y|lh||effort|n|y
+gpt-5-mini|GPT-5 Mini|400000|128000|y|lh||effort|n|y
+gpt-5|GPT-5|400000|128000|y|lh||effort|n|y
+gpt-4o-mini|GPT-4o mini|128000|16384|y|||none|y|y
+gpt-4o|GPT-4o|128000|16384|y|||none|y|y
+gpt-4.1-mini|GPT-4.1 mini|1047576|32768|y|||none|y|y
+gpt-4.1|GPT-4.1|1047576|32768|y|||none|y|y
+[anthropic]
+claude-opus-5-6|Claude Opus 5.6|1000000|128000|y|lhm|max|adaptive|n|n
+claude-sonnet-5-6|Claude Sonnet 5.6|1000000|128000|y|lhm|max|adaptive|n|n
+claude-fable-5-2|Claude Fable 5.2|1000000|128000|y|lhm|max|adaptive|n|y
+claude-haiku-5-5|Claude Haiku 5.5|1000000|128000|y|olhm|max|adaptive|n|y
+claude-sonnet-5-5|Claude Sonnet 5.5|1000000|128000|y|lhm|max|adaptive|n|y
+claude-sonnet-5|Claude Sonnet 5|1000000|128000|y|olhm|max|adaptive|n|y
+claude-sonnet-4-6|Claude Sonnet 4.6|1000000|128000|y|olhm|max|adaptive|y|y
+claude-opus-5-5|Claude Opus 5.5|1000000|128000|y|lhm|max|adaptive|n|y
+claude-opus-5|Claude Opus 5|1000000|128000|y|olhm|max|adaptive|n|y
+claude-opus-4-8|Claude Opus 4.8|1000000|128000|y|olhm|max|adaptive|n|y
+claude-opus-4-7|Claude Opus 4.7|1000000|128000|y|olhm|max|adaptive|n|y
+claude-opus-4-6|Claude Opus 4.6|1000000|128000|y|olhm|max|adaptive|y|y
+claude-opus-4-5|Claude Opus 4.5|200000|64000|y|olh||budget|y|y
+claude-haiku-4-5|Claude Haiku 4.5|200000|64000|y|olh||budget|y|y
+claude-fable-5-1|Claude Fable 5.1|1000000|128000|y|lhm|max|adaptive|n|y
+claude-fable-5|Claude Fable 5|1000000|128000|y|lhm|max|adaptive|n|y

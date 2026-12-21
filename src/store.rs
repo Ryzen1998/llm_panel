@@ -1,5 +1,6 @@
 //! Settings, chats and attachments — backward-compatible with existing JSON files.
 use crate::effort::Effort;
+use crate::vendor::Vendor;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
@@ -96,10 +97,15 @@ pub fn default_presets() -> Vec<PromptPreset> {
     ]
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(default)]
 pub struct ModelProfile {
+    /// Names the profile for good (its key, and the Plan and Build choices): see `keys::ensure_ids`.
+    pub id: String,
     pub name: String,
+    /// Who runs the model, for a remote profile.
+    #[serde(skip_serializing_if = "Vendor::is_other")]
+    pub vendor: Vendor,
     pub is_remote: bool,
     /// Local: filename or path to GGUF. Remote: model ID sent in the API request.
     pub model: String,
@@ -111,7 +117,12 @@ pub struct ModelProfile {
     pub port: u16,
     /// Remote only: OpenAI-compatible base URL, e.g. `http://127.0.0.1:11434/v1`.
     pub base_url: String,
-    /// Remote only: optional Bearer API key.
+    /// What the company's own list said about the model when it was picked (`vendor`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listed: Option<crate::vendor::Model>,
+    /// Remote only: optional API key. Kept in its own file (`keys`), never written here; read here
+    /// from settings saved before there was one.
+    #[serde(skip_serializing)]
     pub api_key: String,
     /// Context length for remote endpoints (or default for custom local models).
     pub default_ctx: u64,
@@ -122,13 +133,16 @@ pub struct ModelProfile {
 impl Default for ModelProfile {
     fn default() -> Self {
         Self {
+            id: String::new(),
             name: crate::server::MODEL_NAME.into(),
+            vendor: Vendor::Other,
             is_remote: false,
             model: crate::server::MODEL_FILE.into(),
             mmproj: String::new(),
             use_script: true,
             port: crate::server::PORT,
             base_url: String::new(),
+            listed: None,
             api_key: String::new(),
             default_ctx: 131072,
             extra_args: String::new(),
@@ -136,12 +150,28 @@ impl Default for ModelProfile {
     }
 }
 
+impl std::fmt::Debug for ModelProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let key = if self.api_key.is_empty() { "none" } else { "set" };
+        f.debug_struct("ModelProfile")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("vendor", &self.vendor)
+            .field("is_remote", &self.is_remote)
+            .field("model", &self.model)
+            .field("base_url", &self.base_url)
+            .field("port", &self.port)
+            .field("key", &key)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ModelProfile {
     pub fn completions_url(&self) -> String {
         if self.is_remote {
-            let base = self.base_url.trim_end_matches('/');
+            let base = self.address();
             if base.ends_with("/chat/completions") {
-                base.to_string()
+                base
             } else if base.ends_with("/v1") {
                 format!("{base}/chat/completions")
             } else {
@@ -229,6 +259,9 @@ pub struct Settings {
     /// so the next `save()` can't destroy it. Never serialized.
     #[serde(skip)]
     pub load_error: Option<String>,
+    /// The API keys these settings were given (see `keys::sync`). Never serialized.
+    #[serde(skip)]
+    pub keys_seen: crate::keys::Seen,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -272,13 +305,14 @@ impl Default for Settings {
             memory: true,
             artifacts: true,
             load_error: None,
+            keys_seen: Default::default(),
             extra: Default::default(),
         }
     }
 }
 
 impl Settings {
-    fn path() -> PathBuf {
+    pub(crate) fn path() -> PathBuf {
         root().join("panel-state.json")
     }
     /// Loads settings, falling back to defaults. A file that exists but can't be read or parsed is
@@ -318,6 +352,7 @@ impl Settings {
         if s.presets.is_empty() {
             s.presets = default_presets();
         }
+        crate::keys::fill(&mut s);
         s
     }
     /// Copies an unreadable settings file to `panel-state.json.corrupt-<timestamp>`, reusing an
@@ -331,11 +366,14 @@ impl Settings {
             }
         }
         let backup = root().join(format!("panel-state.json.corrupt-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
-        std::fs::write(&backup, &bytes)?;
+        // it may hold keys from before they had a file of their own
+        crate::mcp::write_private(&backup, &bytes).map_err(std::io::Error::other)?;
         Ok(backup)
     }
-    /// Atomically writes `panel-state.json` (temp file + fsync + rename).
+    /// Atomically writes `panel-state.json` (temp file + fsync + rename), after any API key changed
+    /// in these settings went into the keys' file.
     pub fn save(&self) -> Result<(), String> {
+        crate::keys::sync(self).map_err(|e| format!("Couldn't save settings: {e}"))?;
         let json = serde_json::to_string_pretty(self).map_err(|e| format!("Couldn't save settings: {e}"))?;
         write_atomic(&Self::path(), json.as_bytes()).map_err(|e| format!("Couldn't save settings: {e}"))
     }
