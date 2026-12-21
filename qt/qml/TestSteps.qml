@@ -514,11 +514,7 @@ Item {
             break;
         case "quitchoice":
             log("quit prompt: " + arg);
-            t.quitPrompt.close();
-            if (arg === "leave")
-                t.quitPrompt.leaveRequested();
-            else if (arg === "stop")
-                t.quitPrompt.stopRequested();
+            t.quitPrompt.answer(arg);
             break;
         case "mcp":
             t.win.openSettings("mcp");

@@ -13,7 +13,6 @@ Pictures, in design/system/:
     running-states.png   what a still picture can't show, top to bottom: the pointer on Stop, on an
                          address (with its tip), on a command that didn't fit (the tip has all of
                          it), on the time; the keyboard on an address and on Stop; a row stopping
-    running-quit.png     the quit prompt with two running, and the one that names four of seven
 
 With no screen Qt draws with its software renderer, which doesn't clip an icon (QtQuick.Shapes)
 to a list's edge: the icons of a row scrolled out of a list show through. --display draws as the
@@ -210,7 +209,6 @@ def run(display: bool) -> int:
               {"running": 0, "stopping": 0, "ended": 1, "failed": 1, "leftover": 0})
         check("one ended with no exit code known: ended, not failed", counts(named("unknownWatch")),
               {"running": 0, "stopping": 0, "ended": 1, "failed": 0, "leftover": 0})
-        check("the quit prompt names four of seven", len(many_watch.property("firstAlive").toVariant()), 4)
 
         print("sizes")
         code_rows = rows(code)
@@ -262,8 +260,6 @@ def run(display: bool) -> int:
         check("an address that is no web page is no link, and a click asks for nothing",
               (socket.property("link"), socket.property("url"), win.property("opened")), (False, "", "nothing asked"))
         away()
-        quit_rows = inside(named("quit").property("contentItem"), "Place")
-        check("the quit prompt's address is not a link", [p.property("link") for p in quit_rows], [False])
 
         print("the pointer")
         check("Stop at rest", (colour(stop.property("fill")), colour(stop.property("square"))),
@@ -351,54 +347,6 @@ def run(display: bool) -> int:
         crops.insert(len(crops), crops.pop(crops_stopping))
         stack(crops, "running-states")
 
-        print("the quit prompt")
-        quit_shots = []
-
-        def dialog(what, popup):
-            """The picture of an open prompt, with some of the dimmed window around it."""
-            box, image, m = popup.property("background"), grab(), 28
-            k = image.devicePixelRatio()
-            at = box.mapToScene(QPointF(0, 0))
-            quit_shots.append((what, image.copy(QRect(round((at.x() - m) * k), round((at.y() - m) * k),
-                                                      round((box.width() + 2 * m) * k), round((box.height() + 2 * m) * k)))))
-
-        def buttons(popup):
-            return {b.property("text"): b for b in inside(popup.property("contentItem"), "PushButton")}
-
-        def sentence(popup):
-            """The prompt's line about what runs, without its markup."""
-            lines = [re.sub(r"<[^>]+>", "", t.property("text")) for t in inside(popup.property("contentItem"), "QQuickText")]
-            return [line for line in lines if "quitting stops" in line and "running" in line]
-
-        quit_two = named("quit")
-        quit_two.open()
-        wait(300)
-        check("it says how many, in the engine's words", sentence(quit_two), ["2 processes are running; quitting stops them."])
-        check("it says what the button does", sorted(buttons(quit_two)), ["Keep running", "Quit and stop them"])
-        check("it is 460 px wide", quit_two.property("width"), 460.0 * theme("zoom"))
-        dialog("Two running", quit_two)
-        if win.isActive():
-            check("Keep running has the keyboard", buttons(quit_two)["Keep running"].property("activeFocus"), True)
-            QTest.keyClick(win, Qt.Key.Key_Return)
-            wait(250)
-            check("Enter keeps everything running", (quit_two.property("visible"), counts(two_watch)["running"]), (False, 2))
-            quit_two.open()
-            wait(250)
-            QTest.keyClick(win, Qt.Key.Key_Escape)
-            wait(250)
-            check("so does Esc", quit_two.property("visible"), False)
-        else:
-            quit_two.close()
-            wait(250)
-        quit_many = named("quitMany")
-        quit_many.open()
-        wait(300)
-        dialog("Seven running in the middle of a task: four are named", quit_many)
-        click(buttons(quit_many)["Quit and stop them"])
-        wait(250)
-        check("the red button asks to quit", (win.property("quits"), quit_many.property("visible")), (1, False))
-        stack(quit_shots, "running-quit")
-
         print("the status bar's item and its popover")
         two_pop, two_chip = named("twoPop"), inside(named("twoBar"), "RunningChip")[0]
         check("the item shows while two run", (two_chip.isVisible(), two_chip.property("open")), (True, True))
@@ -412,11 +360,6 @@ def run(display: bool) -> int:
         check("nothing is left; the popover stays open and its item with it",
               (counts(two_watch), two_pop.property("visible"), two_chip.isVisible()),
               ({"running": 0, "stopping": 0, "ended": 0, "failed": 0, "leftover": 0}, True, True))
-        quit_two.open()
-        wait(300)
-        check("with nothing left the prompt's button says Quit", sorted(buttons(quit_two)), ["Keep running", "Quit"])
-        quit_two.close()
-        wait(250)
         many_pop, many_chip = named("manyPop"), inside(named("manyBar"), "RunningChip")[0]
         click(many_chip)
         wait(250)

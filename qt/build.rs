@@ -46,7 +46,7 @@ fn main() {
     // The design gallery's stand-in for that list is design/system/RunningStandIn.qml.
     for f in [
         "CountPill", "RunningWatch", "RunningStop", "RunningRow", "RunningList", "RunningPane", "RunningChip",
-        "RunningPopover", "RunningQuitPrompt",
+        "RunningPopover",
     ] {
         qml.push(format!("qml/{f}.qml").into());
     }

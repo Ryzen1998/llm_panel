@@ -729,8 +729,9 @@ impl Session {
     pub fn running(&mut self) -> Value {
         let local = self.state.as_ref().filter(|s| !s.is_remote && s.status.running()).map(|s| s.profile.clone());
         let items = tools::running(local.as_deref(), &mut self.opened, self.test);
-        let generating = self.state.as_ref().is_some_and(|s| s.live_chat.is_some());
-        json!({"items": items, "generating": generating})
+        let live = self.state.as_ref().and_then(|s| s.live_chat.clone());
+        let chat = live.as_deref().and_then(|id| self.chats.iter().find(|c| c.id == id)).map(|c| c.title.clone()).unwrap_or_default();
+        json!({"items": items, "generating": live.is_some(), "replyChat": chat})
     }
 
     /// The memory note, as typed (the core tidies it).
@@ -1950,7 +1951,7 @@ mod tests {
             assert!(toasts(&t).last().is_some_and(|m| m.starts_with("OpenCode opened")), "{:?}", toasts(&t));
             let recent = t.s.tools()["recent"].clone();
             assert_eq!(recent, json!([{"label": "~/proj", "path": proj.canonicalize().unwrap().to_string_lossy()}]));
-            assert_eq!(t.s.running(), json!({"items": ["OpenCode — proj"], "generating": false}));
+            assert_eq!(t.s.running(), json!({"items": ["OpenCode — proj"], "generating": false, "replyChat": ""}));
             let pid = t.s.opened[0].1.id() as i32;
 
             // a project whose folder is gone: said, and dropped from the list

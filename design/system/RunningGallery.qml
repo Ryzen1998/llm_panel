@@ -16,7 +16,6 @@ Window {
     // for qt_running.py
     readonly property QtObject tokens: Theme
     property string opened: ""
-    property int quits: 0
     readonly property var spans: [0, 8, 42, 59, 60, 185, 724, 3599, 3600, 7380, 7620, 86399, 86400, 273600].map(s => codeWatch.span(s * 1000))
     readonly property string startedToday: codeWatch.startedAt(t0 - 724000)
     readonly property string startedBefore: codeWatch.startedAt(t0 - 86400000)
@@ -748,22 +747,5 @@ Window {
         onStopAllRequested: manyRows.stopAll()
         onDismissRequested: key => manyRows.dismiss(key)
         onOpenRequested: url => win.opened = url
-    }
-
-    RunningQuitPrompt {
-        id: quit
-
-        objectName: "quit"
-        watch: twoWatch
-        onQuitRequested: win.quits++
-    }
-
-    RunningQuitPrompt {
-        id: quitMany
-
-        objectName: "quitMany"
-        watch: manyWatch
-        reasons: ["The agent is in the middle of a task; quitting stops it."]
-        onQuitRequested: win.quits++
     }
 }

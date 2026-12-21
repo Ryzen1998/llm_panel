@@ -159,7 +159,7 @@ pub enum Msg {
     TermRun(String),
     TermStop,
     /// Stops what runs (`stop`) or leaves it, then answers.
-    Quit { stop: bool, done: Sender<()> },
+    Quit { done: Sender<()> },
 }
 
 pub enum RunAct {
@@ -212,7 +212,9 @@ pub fn dsh_probe(origin: &llm_panel_engine::mcp::Origin) -> Option<llm_panel_eng
     })
 }
 /// The quit prompt's line and names, kept current by the Code thread.
-static QUIT: std::sync::Mutex<(String, Vec<String>)> = std::sync::Mutex::new((String::new(), Vec::new()));
+/// What the quit prompt lists of the agent's (`quit_info`): its live processes with the Running
+/// list's roles (MCP servers' rows left out), the MCP servers' names, and the engine's note.
+static QUIT: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
 
 pub fn send(m: Msg) {
     HUB.get_or_init(|| {
@@ -237,12 +239,13 @@ pub fn status(st: &Shown) {
     }
 }
 
-/// At exit: stops the agent, and what it runs if the quit prompt said so.
-pub fn shutdown(stop: bool) {
+/// At exit, whatever the quit prompt's answer: stops the agent and everything it started (its
+/// processes, terminals and MCP servers end with it), waiting up to 20 s.
+pub fn shutdown() {
     if let Some(h) = HUB.get() {
         let (tx, rx) = channel();
-        if h.tx.send(Msg::Quit { stop, done: tx }).is_ok() {
-            let _ = rx.recv_timeout(Duration::from_secs(if stop { 25 } else { 5 }));
+        if h.tx.send(Msg::Quit { done: tx }).is_ok() {
+            let _ = rx.recv_timeout(Duration::from_secs(25));
         }
     }
 }
@@ -365,12 +368,10 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
         };
         let env = env(&v, &st);
         for m in first.into_iter().chain(std::iter::from_fn(|| rx.try_recv().ok())) {
-            if let Msg::Quit { stop, done } = m {
+            if let Msg::Quit { done } = m {
                 v.console.stop();
                 st.shutdown();
-                if stop {
-                    watch.quit(Duration::from_secs(20));
-                }
+                watch.quit(Duration::from_secs(20));
                 let _ = done.send(());
                 return;
             }
@@ -745,8 +746,12 @@ fn procs(watch: &watch::Engine, v: &mut View) {
     v.procs_seq = view.seq;
     let counts = view.counts();
     {
-        let names: Vec<String> = view.rows.iter().filter(|r| r.status.live() && r.mcp_server().is_none()).map(|r| r.label.clone()).collect();
-        *QUIT.lock().unwrap_or_else(|e| e.into_inner()) = (view.quit_note().unwrap_or_default(), names);
+        let live = || view.rows.iter().filter(|r| r.status.live());
+        let processes: Vec<Value> = live().filter(|r| r.mcp_server().is_none()).map(crate::running::row_json).collect();
+        let mut servers: Vec<&str> = live().filter_map(|r| r.mcp_server()).collect();
+        servers.dedup();
+        *QUIT.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(json!({"note": view.quit_note().unwrap_or_default(), "processes": processes, "servers": servers}));
     }
     if let Some(t) = &v.procs {
         let rows = view.rows.clone();
@@ -1187,8 +1192,8 @@ impl qobject::Code {
     }
 
     fn quit_info(&self) -> QString {
-        let (note, names) = QUIT.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        QString::from(json!({"note": note, "names": names}).to_string().as_str())
+        let q = QUIT.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| json!({"note": "", "processes": [], "servers": []}));
+        QString::from(q.to_string().as_str())
     }
 }
 

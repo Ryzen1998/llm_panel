@@ -126,6 +126,7 @@ pub fn serve_as_model() -> i32 {
             loop {
                 std::thread::sleep(Duration::from_millis(250));
                 if std::os::unix::process::parent_id() != parent {
+                    std::thread::sleep(linger());
                     std::process::exit(0);
                 }
             }
@@ -157,7 +158,15 @@ pub fn stand_in_tool() -> i32 {
             std::thread::sleep(Duration::from_millis(250));
         }
     }
+    std::thread::sleep(linger());
     0
+}
+
+/// Under test, how long a stand-in (a tool, the scripted model server) outlives the app that
+/// started it: `LLM_PANEL_QT_STANDIN_LINGER` seconds, 30 at most, so a test can see that "Leave
+/// them and quit" left it running; none by default.
+fn linger() -> Duration {
+    Duration::from_secs(std::env::var("LLM_PANEL_QT_STANDIN_LINGER").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(30))
 }
 
 /// Under test with `LLM_PANEL_QT_FAKE_TOOLS=1`: the four tools look installed in the fake home,

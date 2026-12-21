@@ -206,15 +206,26 @@ ApplicationWindow {
     onClosing: close => {
         if (quitting)
             return;
+        // what can keep running (the local model, the tools), a reply on its way
         const r = JSON.parse(Backend.running());
-        // the coding agent's processes, and what it says of them
+        // the coding agent's: its processes (rows from last time too), MCP servers, a task
         const c = JSON.parse(Code.quitInfo());
-        r.agent = c.names || [];
-        r.note = c.note || "";
-        if (r.items.length === 0 && !r.generating && r.note === "" && r.agent.length === 0)
+        const st = JSON.parse(Code.state || "{}");
+        const ask = {
+            processes: c.processes || [],
+            servers: c.servers || [],
+            task: st.running === true,
+            taskTitle: st.title || "",
+            taskProject: st.project || "",
+            generating: r.generating === true,
+            replyChat: r.replyChat || "",
+            keeps: r.items || []
+        };
+        // MCP servers alone don't ask: they end with the agent, as they would anyway
+        if (ask.processes.length === 0 && !ask.task && !ask.generating && ask.keeps.length === 0)
             return;
         close.accepted = false;
-        quitPrompt.ask(r);
+        quitPrompt.ask(ask);
     }
 
     // Quits, stopping what runs first (`stopAll`) or leaving it.
@@ -1004,8 +1015,13 @@ ApplicationWindow {
     QuitPrompt {
         id: quitPrompt
 
-        onLeaveRequested: win.quitNow(false)
-        onStopRequested: win.quitNow(true)
+        watch: running
+        // either way the coding agent stops at exit (main.rs, code::shutdown) with what it started;
+        // "stop" also stops the model server and the tools (Backend.stopAllOnQuit)
+        onAnswered: choice => {
+            if (choice !== "cancel")
+                win.quitNow(choice === "stop");
+        }
     }
 
     FileDialog {

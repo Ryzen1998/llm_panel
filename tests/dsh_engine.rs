@@ -1588,6 +1588,53 @@ mod backend {
         assert!(!text.contains("There is no tool") && !text.contains(plan::UNMATCHED), "{text}");
     }
 
+    /// Quitting ends the agent's MCP servers with dsh, whatever the quit prompt's answer: the
+    /// window's quit runs `Engine::quit` either way, and "Leave them and quit" never names them.
+    #[test]
+    fn mcp_servers_end_when_dsh_quits() {
+        if !enabled("mcp_servers_end_when_dsh_quits") {
+            return;
+        }
+        let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
+        assert!(
+            home.to_string_lossy().contains("/target/dsh-engine-test"),
+            "this test writes LLM Panel's MCP files: run it with tests/dsh/run-engine-tests.sh (a fake HOME)"
+        );
+        let echo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/dsh/mcp_echo.py");
+        let dir = base().join("backend-mcp-quit");
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("echo.jsonl");
+        let entry = serde_json::json!({"command": "/usr/bin/python3", "args": ["-I", echo, log]});
+        let root = llm_panel_engine::store::root();
+        std::fs::create_dir_all(&root).unwrap();
+        let _files = McpFiles(vec![root.join("mcp.json")]);
+        std::fs::write(root.join("mcp.json"), serde_json::json!({"mcpServers": {"echo": entry}}).to_string()).unwrap();
+
+        let mut a = agent("backend-mcp-quit");
+        let sid = a.session(ApprovalMode::Turbo);
+        a.until(90, move |e| matches!(e, Ev::McpReady { session_id, .. } if *session_id == sid));
+        assert!(wait(20, || mcp_rows(&a).iter().any(|(n, r)| n == "echo" && r.status.live())), "{:#?}", a.watch.view().rows);
+        // this test's echo server (its log's path is in its command line): only looked at
+        let log_s = log.to_string_lossy().into_owned();
+        let pids: Vec<i32> = platform::proc::pids()
+            .into_iter()
+            .filter(|&p| {
+                platform::proc::env_value(p, "LLM_PANEL_MCP_SERVER").as_deref() == Some("echo")
+                    && platform::proc::cmdline(p).is_some_and(|c| String::from_utf8_lossy(&c).contains(&log_s))
+            })
+            .collect();
+        assert!(!pids.is_empty(), "the echo server's process");
+        // MCP servers alone: the quit prompt doesn't ask for them
+        assert!(a.watch.view().quit_note().is_none());
+        let at = Instant::now();
+        a.watch.quit(Duration::from_secs(30));
+        let gone = wait(10, || pids.iter().all(|p| !platform::proc::alive(*p)));
+        say(&format!("mcp servers after quit: gone {gone} in {:.1}s", at.elapsed().as_secs_f64()));
+        assert!(gone, "the echo server outlived dsh: {pids:?}");
+        let dsh_home = dir.join("dsh-code");
+        assert!(wait(10, || left_behind(&dsh_home, None).is_empty()), "{:?}", left_behind(&dsh_home, None));
+    }
+
     /// The memory note: dsh's first request of a session carries it (as a note from LLM Panel's
     /// `AGENTS.md`); the user's own `~/.agents/AGENTS.md` (another app's) doesn't come in.
     #[test]

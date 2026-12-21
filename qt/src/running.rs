@@ -108,6 +108,15 @@ impl cxx_qt::Initialize for qobject::ProcessListModel {
     }
 }
 
+/// A row as the quit prompt reads it: the Running list's roles.
+pub fn row_json(r: &Row) -> serde_json::Value {
+    serde_json::json!({
+        "key": r.id, "kind": kind_word(r), "label": r.label, "project": r.project, "status": r.status.word(),
+        "exitCode": r.status.exit_code().unwrap_or(-1), "startedMs": r.started_ms as f64, "endedMs": r.ended_ms as f64,
+        "addresses": r.addresses().join(" "),
+    })
+}
+
 /// The QML's word for a row's kind: an MCP server's row is a "process" too.
 fn kind_word(r: &Row) -> &'static str {
     match r.kind {

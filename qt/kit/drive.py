@@ -32,6 +32,8 @@ Artifacts (Qt WebEngine):
   wheelcheck NAME          one wheel notch over the page; did it scroll? (screenshots before and after)
   sandbox NAME             Chromium's sandbox in each process under the app
   gpucheck NAME            no process under the app (or mutter) has the NVIDIA GPU open
+  standins [TAG]           logs how many of the test home's stand-in tools and scripted model servers run
+  portcheck PORT           logs whether something listens on 127.0.0.1:PORT
   canary HOME [PAGE]       a listener (TCP and UDP) and a chat in HOME with an artifact that tries to reach it
                            (canary.html, or PAGE; PORT in it becomes the port)
   canaryreport             what reached the listener
@@ -481,6 +483,28 @@ def run(step):
             app.kill()
             app.wait()
         log("app exited", app.returncode)
+    elif cmd == "standins":
+        # the app's stand-ins still running (tools, the scripted model server): this test home's
+        home, kinds = os.environ["HOME"], []
+        for pid in os.listdir("/proc"):
+            try:
+                env = open("/proc/%s/environ" % pid, "rb").read().split(b"\0")
+            except (OSError, ValueError):
+                continue
+            if ("HOME=" + home).encode() not in env:
+                continue
+            if any(e.startswith(b"LLM_PANEL_QT_TOOL=") for e in env):
+                kinds.append("tool")
+            elif b"LLM_PANEL_QT_SERVE=1" in env:
+                kinds.append("server")
+        log("standins %s: %d tools, %d servers" % (args[0] if args else "", kinds.count("tool"), kinds.count("server")))
+    elif cmd == "portcheck":
+        # whether something listens on 127.0.0.1:PORT
+        try:
+            socket.create_connection(("127.0.0.1", int(args[0])), 1).close()
+            log("port %s open" % args[0])
+        except OSError:
+            log("port %s closed" % args[0])
     elif cmd == "waitexit":
         try:
             app.wait(float(args[0]) if args else 15)

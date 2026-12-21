@@ -64,7 +64,7 @@ processes whose `XDG_RUNTIME_DIR` is `$T/run`).
 
 The Running list isn't in the window yet, so its pieces have a gallery of their own,
 `design/system/RunningGallery.qml`, and a script that drives it and takes its pictures
-(`design/system/running.png`, `running-states.png`, `running-quit.png`):
+(`design/system/running.png`, `running-states.png`; the quit prompt is `system/quit.png`):
 
 ```sh
 python3 design/src/qt_running.py             # no screen at all: Qt's offscreen platform

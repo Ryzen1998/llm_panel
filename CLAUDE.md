@@ -421,7 +421,7 @@ project; ignore it here.
   (328 unit tests: 42 in the app, one of them ignored (the terminal's memory use, run by hand), and 286 in
   the engine, three of them ignored (among them `dsh::tests::write_a_launch`, under Platform); plus 36 in
   `tests/jcode_gate.rs`, 27 in `tests/plan_mcp.rs`, 36 in `tests/platform.rs` (one ignored: a real screenshot,
-  below), 2 in `tests/platform_boundary.rs` and 28 in `tests/dsh_engine.rs` (two ignored; the real dsh, run in the
+  below), 2 in `tests/platform_boundary.rs` and 29 in `tests/dsh_engine.rs` (two ignored; the real dsh, run in the
   jail by `tests/dsh/run-engine-tests.sh`); the Qt app's 70, 24 of them its chat backend's (`qt/src/session.rs`,
   each in a child process)). Without `--workspace` the engine's and the Qt app's don't run.
   Keep `XDG_RUNTIME_DIR` short (the Qt app's session tests put sockets under it, and a socket's path is limited to
@@ -575,8 +575,7 @@ dsh starts only when the Code screen opens.
   Running tabs. A Write step's diff is from an empty file when dsh had written it already (`diff_for`).
   - Running (`running.rs`, `ProcessListModel`; `RunningPane`, `RunningChip`, `RunningPopover`): every process dsh
     starts, its time (a 1 s clock while any run), Stop and Stop all; the status bar's "N running"; rows from last time
-    (after a crash) with their own Stop. dsh's processes are its children and end with it: the quit prompt shows them in
-    a well of their own under the engine's `quit_note()`, never among what "Leave them and quit" leaves.
+    (after a crash) with their own Stop. dsh's processes are its children and end with it (see Quitting below).
   - Settings › Code agent (`SettingsCode.qml`, `agent_prefs.rs`, `AgentPrefs`): General (the engine, Thinking effort,
     memory, screenshots' folder, the projects' modes and run commands, the shell and system terminal) and Limits
     (`AgentSettings`, rows from the running dsh's `settings::read`, saved with `save` / `reset`, conflicts reloaded;
@@ -692,12 +691,17 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   the model in use as the egui app does: OpenCode's config merged, dsh with the patch that holds the model and then
   job 1's privacy layer (`dsh::launch_patch`, `launch_env`), Aider with its model metadata. `PopupMenu.openOver` keeps
   a menu over a button at the window's foot as it grows.
-  - Quitting (`QuitPrompt.qml`, from the window's `onClosing`) asks while something LLM Panel started runs or a reply
-    is on its way: Cancel (it has the keyboard), "Leave them and quit" (egui's "Keep running"), "Stop them and quit"
-    (the tools by their process groups, the coding agents and the Hermes dashboard by what they run, the model
-    through `Core::shutdown(true)`, which gives it time to exit). Drawn as the design's quit prompt; the Code screen's
-    `RunningQuitPrompt` (merged from `claude/qt-redesign`, not mounted) may take it over later; for now the prompt adds
-    the Code screen's note and dsh's processes (above).
+  - Quitting (`QuitPrompt.qml`, the window's only quit prompt, from `claude/quit-design-bc3284`; SPEC section 9 "The
+    quit prompt") asks from `onClosing` when the coding agent has processes (rows from last time too) or a task, a
+    reply is on its way, or something can keep running (the local model, launched tools). MCP servers alone don't
+    ask. Two groups: "Stops when LLM Panel quits" (the task, `Code.quitInfo()`'s processes and MCP servers, the
+    reply) and "Can keep running" (`Backend.running()`'s items). Cancel (it has the keyboard), "Leave them and quit"
+    (only when something can be left), "Stop them and quit" (the tools by their process groups, the coding agents and
+    the Hermes dashboard by what they run, the model through `Core::shutdown(true)`). Either answer ends dsh with
+    `Engine::quit(20 s)` after the window closes (`code::shutdown`), and with it everything it started, MCP servers
+    included (`tests/dsh_engine.rs`' `mcp_servers_end_when_dsh_quits`). `RunningQuitPrompt` is gone.
+    Under test `LLM_PANEL_QT_STANDIN_LINGER=N` (30 at most) keeps the stand-in tools and scripted model server N s
+    after the app exits, so `code-quit.txt` can see "Leave" left them (drive.py's `standins` and `portcheck`).
 - Single window, shared with the egui app: `daemon::start_window` and `serve_raises` take the lock
   (`~/local-llm/llm-panel.lock`) and the socket (`$XDG_RUNTIME_DIR/llm-panel.sock`, or `LLM_PANEL_SOCK`). A second
   launch of either app asks the open window forward and exits; the socket goes when the window closes. With

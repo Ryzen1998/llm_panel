@@ -25,7 +25,7 @@ Start with **[system/SPEC.md](system/SPEC.md)**: the rules, the screen list and 
 | Every screen, 48 pictures | `screens/`; all of them on one sheet in `screens/overview.png` |
 | The QML (module `LlmPanel`) | `../qt/qml/`: `Theme.qml`, `Icons.qml`, the kit and the app's own files (spec, section 9) |
 | The kit drawn by Qt itself | `system/gallery.png`, from `system/Gallery.qml` |
-| The Running list drawn by Qt itself | `system/running.png`, `running-states.png`, `running-quit.png`, from `system/RunningGallery.qml` |
+| The Running list drawn by Qt itself | `system/running.png`, `running-states.png`, from `system/RunningGallery.qml` |
 | The coding agent's settings drawn by Qt itself | `system/settings.png`, `settings-states.png`, `settings-tab.png`, from `system/SettingsGallery.qml` |
 | The real app beside the design | `qt/compare/` (design on the left, Qt on the right), `qt/shots/` (every state), `qt/README.md` |
 | Code colours for syntect | `../qt/src/graphite.tmTheme` |

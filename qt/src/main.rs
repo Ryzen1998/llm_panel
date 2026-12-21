@@ -92,8 +92,8 @@ fn main() {
     #[cfg(feature = "webengine")]
     artifacts::before_qt(artifacts::Net::Pane);
     let code = start::ffi::run();
-    // the coding agent ends; what it started stops too if the quit prompt said so
-    code::shutdown(hub::stopping_all());
+    // the coding agent ends, and what it started with it, whatever the quit prompt said
+    code::shutdown();
     // a reply still streaming is saved as far as it came
     hub::shutdown();
     drop(window);
