@@ -22,6 +22,12 @@ Popup {
             "hint": "Ctrl N"
         },
         {
+            "key": "temp",
+            "icon": "message-square",
+            "text": qsTr("Temporary chat"),
+            "hint": "Ctrl Shift N"
+        },
+        {
             "key": "find",
             "icon": "search",
             "text": qsTr("Search in this chat"),

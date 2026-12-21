@@ -25,6 +25,7 @@ ApplicationWindow {
     // the Code screen's pane (changes, terminal, running) is open
     property bool codePane: false
     readonly property alias code: codeScreen
+    readonly property alias instructionsDialog: instructionsDialog
     readonly property bool narrow: width <= Math.round(1000 * Theme.zoom)
     // the pane takes all the room beside the sidebar
     property bool paneWide: false
@@ -113,6 +114,26 @@ ApplicationWindow {
         composer.focusInput();
     }
 
+    // A temporary chat (Ctrl+Shift+N): not saved, listed or searched until Save; leaving it drops
+    // it and stops its reply.
+    function newTempChat() {
+        closeSettings();
+        if (screen !== "chat")
+            showScreen("chat");
+        pendingMsg = -1;
+        messages.newTempChat();
+        composer.focusInput();
+    }
+
+    // Ctrl+Shift+C: the last reply, as its Copy gives it
+    function copyLastReply() {
+        const m = messages.lastReply();
+        if (m < 0)
+            return;
+        Tools.copy(messages.copyText(m));
+        toast.show(qsTr("Copied the last reply"));
+    }
+
     // Opens a chat, and shows message `msg` of it (-1: its end), lit for a moment: the row of it
     // that has `words`, else its first.
     function openChat(id: string, msg: int, words: string) {
@@ -145,6 +166,9 @@ ApplicationWindow {
     function chatMenuAt(fromHeader: bool) {
         if (!chatMenu.prepare(messages.chatId, true))
             return;
+        chatMenu.temporary = messages.temporary;
+        chatMenu.hasMessages = messages.messages > 0;
+        chatMenu.presets = settings.presets || [];
         chatMenu.fromList = false;
         if (fromHeader)
             chatMenu.openUnder(chatHeader.menuButton, true);
@@ -363,6 +387,17 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: "Ctrl+Shift+N"
+        onActivated: win.newTempChat()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Shift+C"
+        enabled: win.screen === "chat" && !settingsPage.visible
+        onActivated: win.copyLastReply()
+    }
+
+    Shortcut {
         sequence: "Ctrl+K"
         onActivated: cmdPalette.show()
     }
@@ -525,9 +560,17 @@ ApplicationWindow {
                     id: chatHeader
 
                     width: parent.width
-                    title: win.messages.title !== "" ? win.messages.title : qsTr("New chat")
+                    title: win.messages.temporary ? qsTr("Temporary chat") : win.messages.title !== "" ? win.messages.title : qsTr("New chat")
                     // a saved chat: a new one has no menu and nothing to search
                     open: win.messages.messages > 0 && win.messages.chatId !== ""
+                    hasMessages: win.messages.messages > 0
+                    listed: open && !win.messages.temporary
+                    temporary: win.messages.temporary
+                    custom: win.messages.instructions.trim() !== ""
+                    meterOpen: meterMenu.opened
+                    onSaveRequested: win.messages.saveChat()
+                    onInstructionsRequested: instructionsDialog.edit(win.messages.instructions)
+                    onMeterClicked: meterMenu.openUnder(chatHeader.meterButton, true)
                     used: win.messages.chatTokens
                     total: Backend.contextTokens
                     totalText: Backend.contextSize
@@ -587,6 +630,8 @@ ApplicationWindow {
                             s = qsTr("%1 is stopping.").arg(name);
                         else
                             s = qsTr("%1 isn't running: sending a message starts it.").arg(name);
+                        if (win.messages.temporary)
+                            s = qsTr("A temporary chat: nothing is saved, listed or searched unless you press Save.") + " " + s;
                         return win.local ? s + " " + qsTr("It runs on this machine: nothing you write leaves it.") : s;
                     }
                     onPicked: words => {
@@ -788,6 +833,52 @@ ApplicationWindow {
         }
         onTitleRequested: win.messages.genTitle()
         onExportRequested: title => exportDialog.open()
+        onTempRequested: win.newTempChat()
+        onSaveRequested: win.messages.saveChat()
+        onInstructionsRequested: instructionsDialog.edit(win.messages.instructions)
+        onPresetPicked: (name, prompt) => win.messages.setInstructions(prompt)
+    }
+
+    // the chat's own instructions (the chat's menu, the header's "instructions")
+    InstructionsDialog {
+        id: instructionsDialog
+
+        objectName: "instructions-dialog"
+        onSaved: text => win.messages.setInstructions(text)
+    }
+
+    // the context meter's menu: Compact
+    PopupMenu {
+        id: meterMenu
+
+        objectName: "meter-menu"
+        minWidth: Math.round(240 * Theme.zoom)
+
+        Text {
+            leftPadding: Theme.space8
+            topPadding: Theme.space4
+            bottomPadding: Theme.space4
+            text: qsTr("Context · %1 of %2").arg(chatHeader.amount(win.messages.chatTokens)).arg(Backend.contextSize)
+            color: Theme.textFaint
+            font.family: Theme.monoFamily
+            font.pixelSize: Theme.monoSizeCaps
+            font.capitalization: Font.AllUppercase
+            font.letterSpacing: Theme.capsTracking
+            font.wordSpacing: Theme.monoWordSpacing
+        }
+
+        MenuRow {
+            objectName: "compact-row"
+            iconName: "layers"
+            text: win.messages.compacting ? qsTr("Compacting…") : qsTr("Compact the chat")
+            note: qsTr("summarise what came before")
+            enabled: win.messages.messages > 0 && !win.messages.streaming && Backend.serverState === "ready"
+            onClicked: {
+                meterMenu.close();
+                chatView.follow = true;
+                win.messages.compact();
+            }
+        }
     }
 
     // Think: how hard the model thinks before it answers
@@ -905,6 +996,9 @@ ApplicationWindow {
                 break;
             case "sidebar":
                 win.sidebarFolded = !win.sidebarFolded;
+                break;
+            case "temp":
+                win.newTempChat();
                 break;
             case "mcp":
                 win.openSettings("mcp");

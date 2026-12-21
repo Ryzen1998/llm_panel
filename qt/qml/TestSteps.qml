@@ -50,6 +50,9 @@ import LlmPanel
 //   runningpop (the status bar's Running popover)  codeall:allow|deny (answers every approval card
 //   until the turn ends)  codeattach:PATH (a picture, as the paperclip's dialog gives it)
 //   runningstop (the Running list's Stop all); codewait also takes none (nothing runs), failed=N (that many ended badly), pics=N
+//   temp (a temporary chat)  savechat  chatstate (logs the chat's temporary, title, messages, listed,
+//   instructions)  instructions (its dialog)  instructionstext:TEXT  instructionssave  preset:NAME
+//   metermenu (the context meter's menu)  copylast (Ctrl+Shift+C)
 // spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
 // comes late is a real drop and not a frame there was nothing new to draw.
 Item {
@@ -918,6 +921,42 @@ Item {
         case "runningpop":
             t.statusBar.runningClicked(t.statusBar.runningChip);
             wait = 200;
+            break;
+        // the parity work's: a temporary chat, Save, the chat's instructions, the meter's menu,
+        // Ctrl+Shift+C
+        case "temp":
+            t.win.newTempChat();
+            wait = 200;
+            break;
+        case "savechat":
+            t.win.messages.saveChat();
+            wait = 200;
+            break;
+        case "chatstate":
+            log("chatstate temporary=" + t.win.messages.temporary + " title=" + t.win.messages.title + " messages=" + t.win.messages.messages + " listed=" + (t.win.chats.rowOf(t.win.messages.chatId) >= 0) + " instructions=" + JSON.stringify(t.win.messages.instructions));
+            break;
+        case "instructions":
+            t.chatHeader.instructionsRequested();
+            wait = 200;
+            break;
+        case "instructionstext":
+            t.win.instructionsDialog.text = arg;
+            break;
+        case "instructionssave":
+            t.win.instructionsDialog.act();
+            wait = 300;
+            break;
+        case "preset":
+            t.chatMenu.presetPicked(arg, (t.win.settings.presets || []).find(p => p.name === arg).prompt);
+            wait = 300;
+            break;
+        case "metermenu":
+            t.chatHeader.meterClicked();
+            wait = 200;
+            break;
+        case "copylast":
+            t.win.copyLastReply();
+            log("copylast msg=" + t.win.messages.lastReply() + " " + JSON.stringify(t.win.messages.copyText(t.win.messages.lastReply()).slice(0, 60)));
             break;
         default:
             log("unknown step " + s);

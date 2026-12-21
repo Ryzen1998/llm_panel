@@ -39,6 +39,7 @@ pub enum Msg {
     /// The view's next update has all its rows (it missed one).
     Resync(u64),
     NewChat { view: u64, cmd: u64 },
+    NewTempChat { view: u64, cmd: u64 },
     Send { view: u64, text: String, atts: Vec<Attachment>, edit: Option<usize>, cmd: u64 },
     Act { view: u64, cmd: u64, act: Act },
     Think(String),
@@ -255,6 +256,7 @@ impl Qt {
             }
             Msg::Resync(view) => s.resync(view),
             Msg::NewChat { view, cmd } => s.new_chat(view, cmd),
+            Msg::NewTempChat { view, cmd } => s.new_temp_chat(view, cmd),
             Msg::Send { view, text, atts, edit, cmd } => s.send(view, text, atts, edit, cmd),
             Msg::Act { view, cmd, act } => s.act(view, cmd, act),
             Msg::Think(level) => s.set_think(&level),

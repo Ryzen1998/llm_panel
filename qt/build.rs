@@ -57,6 +57,12 @@ fn main() {
         qml.push(format!("qml/{f}.qml").into());
     }
 
+    // What the egui app had that the Qt app gained later (the parity work): a chat's instructions
+    // and the like.
+    for f in ["InstructionsDialog"] {
+        qml.push(format!("qml/{f}.qml").into());
+    }
+
     let mut files = vec!["src/start.rs", "src/app.rs", "src/chats.rs", "src/messages.rs", "src/apps.rs", "src/app_window.rs", "src/mcp_page.rs", "src/setup_page.rs", "src/code.rs", "src/running.rs", "src/agent_prefs.rs"];
     if webengine {
         files.push("src/artifacts.rs");

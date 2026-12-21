@@ -163,6 +163,8 @@ pub struct ViewUpdate {
     pub title: String,
     /// The chat's own instructions (its system prompt), "" for none.
     pub system: String,
+    /// A temporary chat: not saved, listed or searched until it is kept (`Act::Save`).
+    pub temporary: bool,
     pub messages: usize,
     pub chat_tokens: u64,
     /// The rows from `start` on are `rows`; those before stay as they are.
@@ -207,6 +209,8 @@ pub enum Act {
     Instructions(String),
     GenTitle,
     Export(String, bool),
+    /// Keeps the view's temporary chat: saved and listed from now on.
+    Save,
     /// The held message back to the composer, unsent.
     Unhold,
     /// Folds a folder of the list, or unfolds it.
@@ -264,6 +268,7 @@ struct Meta {
     chat_id: String,
     title: String,
     system: String,
+    temporary: bool,
     messages: usize,
     chat_tokens: u64,
     streaming: bool,
@@ -488,6 +493,20 @@ impl Session {
         self.absorb();
     }
 
+    /// A temporary chat in the view: never saved unless kept (`Act::Save`); opening another chat
+    /// or starting a new one drops it, and stops its reply.
+    pub fn new_temp_chat(&mut self, view: u64, cmd: u64) {
+        self.give_back_held(view, "Not sent: you started a temporary chat");
+        let Some(v) = self.views.get_mut(&view) else { return };
+        v.cmd = cmd;
+        v.status.clear();
+        v.force_reset = true;
+        v.touched = true;
+        self.focus = Some(view);
+        self.core.handle(view, Cmd::NewTempChat);
+        self.absorb();
+    }
+
     /// Sends a message to the view's chat (starting one if it has none): `edit` sends it in place
     /// of that message instead, as a new version. While a reply (a compaction, a send waiting for
     /// the model) is on its way in that chat, the message is held and goes out when it ends.
@@ -551,6 +570,7 @@ impl Session {
             Act::Instructions(text) => chat.map(|chat_id| Cmd::SetInstructions { chat_id, text }),
             Act::GenTitle => chat.map(|chat_id| Cmd::GenTitle { chat_id }),
             Act::Export(path, overwrite) => chat.map(|chat_id| Cmd::Export { chat_id, path, overwrite }),
+            Act::Save => chat.map(|chat_id| Cmd::SaveChat { chat_id }),
             Act::SuggestFact(idx) => {
                 self.suggest_fact(view, idx);
                 None
@@ -1175,6 +1195,7 @@ impl Session {
             cmd: v.cmd,
             title: chat.map(|c| c.title.clone()).unwrap_or_default(),
             system: chat.map(|c| c.system.clone()).unwrap_or_default(),
+            temporary: chat.is_some_and(|c| c.temporary),
             messages: msgs.len(),
             chat_tokens: chat.map(|c| c.ctx_tokens).unwrap_or(0),
             chat_id,
@@ -1199,6 +1220,7 @@ impl Session {
             reset,
             title: meta.title,
             system: meta.system,
+            temporary: meta.temporary,
             messages: meta.messages,
             chat_tokens: meta.chat_tokens,
             chat_id: meta.chat_id,
@@ -1751,6 +1773,70 @@ mod tests {
             assert_eq!(reqs.len(), 1);
             assert!(request_text(&reqs[0]).contains("Artifacts: for something the user will look at"));
             assert_eq!(reqs[0]["model"], "scripted");
+        });
+    }
+
+    /// The chats folder's files.
+    fn saved_files() -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(store::chat_dir()).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_temporary_chat_reaches_the_chats_folder_only_once_saved() {
+        isolated("a_temporary_chat_reaches_the_chats_folder_only_once_saved", || {
+            let mut t = T::new();
+            let c = t.cmd();
+            t.s.new_temp_chat(1, c);
+            t.pump();
+            assert!(t.chat().temporary);
+            t.send("[[short]] the word is periwinkle");
+            assert_eq!(t.done(), "");
+            let id = t.chat().id;
+            assert_eq!(t.chat().messages.len(), 2);
+            assert!(t.chat().temporary);
+            // not on disk, not in the list, not found
+            assert_eq!(saved_files(), Vec::<String>::new(), "nothing in the chats folder");
+            assert!(t.s.list().0.iter().all(|i| i.id != id), "not in the list");
+            t.act(Act::Core(Cmd::Search { query: "periwinkle".into() }));
+            assert!(t.other.iter().any(|o| matches!(o, Out::Found { query, hits } if query == "periwinkle" && hits.is_empty())), "not found");
+            // Save: on disk, listed, found
+            t.act(Act::Save);
+            assert!(!t.chat().temporary);
+            assert_eq!(saved_files(), vec![format!("{id}.json")]);
+            assert_eq!(t.saved().messages.len(), 2);
+            t.until("the list to have it", |t| t.s.list().0.iter().any(|i| i.id == id));
+            t.other.clear();
+            t.act(Act::Core(Cmd::Search { query: "periwinkle".into() }));
+            assert!(t.other.iter().any(|o| matches!(o, Out::Found { hits, .. } if hits.iter().any(|h| h.id == id))), "found once saved");
+
+            // another, left mid-reply: the reply stops and nothing is written
+            let c = t.cmd();
+            t.s.new_temp_chat(1, c);
+            t.pump();
+            let temp = t.chat().id;
+            t.send("[[slow]] tell me a long story");
+            t.until("some of the reply", |t| t.s.views[&1].chat.as_ref().is_some_and(|c| c.messages.last().is_some_and(|m| m.content.len() > 8)));
+            let c = t.cmd();
+            t.s.new_chat(1, c);
+            t.pump();
+            assert_ne!(t.chat().id, temp);
+            assert!(t.s.core.live_chat().is_none(), "its reply stopped");
+            t.until("the status to settle", |t| !t.last_status().busy);
+            std::thread::sleep(Duration::from_millis(400));
+            t.s.tick();
+            assert_eq!(saved_files(), vec![format!("{id}.json")], "the left one was never written");
+            assert!(t.s.list().0.iter().all(|i| i.id != temp));
+            // the window closing drops one too
+            let c = t.cmd();
+            t.s.new_temp_chat(1, c);
+            t.pump();
+            t.send("[[short]] one more");
+            assert_eq!(t.done(), "");
+            t.s.detach(1);
+            t.s.shutdown(false);
+            assert_eq!(saved_files(), vec![format!("{id}.json")], "closing never writes it");
         });
     }
 

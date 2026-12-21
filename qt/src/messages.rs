@@ -48,6 +48,8 @@ pub mod qobject {
         #[qproperty(QString, status, READ, NOTIFY)]
         #[qproperty(QString, chat_id, READ, NOTIFY)]
         #[qproperty(QString, instructions, READ, NOTIFY)]
+        // a temporary chat: not saved, listed or searched until `saveChat`
+        #[qproperty(bool, temporary, READ, NOTIFY)]
         #[qproperty(i32, chat_tokens, READ, NOTIFY)]
         #[qproperty(bool, compacting, READ, NOTIFY)]
         #[qproperty(QString, attachments, READ, NOTIFY)]
@@ -102,6 +104,13 @@ pub mod qobject {
         /// A new, empty chat (it is saved once it has a message).
         #[qinvokable]
         fn new_chat(self: Pin<&mut MessageModel>);
+        /// A temporary chat: never written to disk until `saveChat`; opening another chat or
+        /// starting a new one drops it, and stops its reply.
+        #[qinvokable]
+        fn new_temp_chat(self: Pin<&mut MessageModel>);
+        /// Keeps the temporary chat: saved and listed from now on.
+        #[qinvokable]
+        fn save_chat(self: Pin<&mut MessageModel>);
         /// Sends a message with the attachments added so far (starting a chat if none is shown).
         /// During a reply it is held, and goes out when the reply ends (`held`).
         #[qinvokable]
@@ -119,6 +128,9 @@ pub mod qobject {
         /// The versions of the artifact with this id, in order: JSON `[{"row", "version"}]`.
         #[qinvokable]
         fn artifact_versions(self: &MessageModel, id: &QString) -> QString;
+        /// The last reply (the message of the last row that isn't the user's), or -1.
+        #[qinvokable]
+        fn last_reply(self: &MessageModel) -> i32;
         /// The first row of message `msg`, or -1.
         #[qinvokable]
         fn first_row(self: &MessageModel, msg: i32) -> i32;
@@ -236,6 +248,7 @@ pub struct MessageRust {
     status: QString,
     chat_id: QString,
     instructions: QString,
+    temporary: bool,
     chat_tokens: i32,
     compacting: bool,
     attachments: QString,
@@ -267,6 +280,7 @@ impl Default for MessageRust {
             status: QString::default(),
             chat_id: QString::default(),
             instructions: QString::default(),
+            temporary: false,
             chat_tokens: 0,
             compacting: false,
             attachments: QString::from("[]"),
@@ -454,6 +468,17 @@ impl qobject::MessageModel {
         hub().send(Msg::NewChat { view: self.view, cmd });
     }
 
+    fn new_temp_chat(mut self: Pin<&mut Self>) {
+        let cmd = self.as_mut().next_cmd();
+        hub().send(Msg::NewTempChat { view: self.view, cmd });
+    }
+
+    fn save_chat(self: Pin<&mut Self>) {
+        if self.temporary {
+            self.act(Act::Save, false);
+        }
+    }
+
     fn send(self: Pin<&mut Self>, text: &QString) {
         self.send_as(text.to_string(), None);
     }
@@ -523,6 +548,10 @@ impl qobject::MessageModel {
             .map(|(i, r)| json!({"row": i, "version": r.art_version}))
             .collect();
         QString::from(json!(v).to_string().as_str())
+    }
+
+    fn last_reply(&self) -> i32 {
+        self.rows.iter().rev().find(|r| r.kind != RowKind::User).map(|r| r.msg as i32).unwrap_or(-1)
     }
 
     fn first_row(&self, msg: i32) -> i32 {
@@ -767,6 +796,10 @@ impl qobject::MessageModel {
         self.as_mut().put_title(&u.title);
         self.as_mut().put_chat_id(&u.chat_id);
         self.as_mut().put_instructions(&u.system);
+        if self.temporary != u.temporary {
+            self.as_mut().rust_mut().temporary = u.temporary;
+            self.as_mut().temporary_changed();
+        }
         self.as_mut().put_messages(u.messages as i32);
         self.as_mut().put_chat_tokens(u.chat_tokens.min(i32::MAX as u64) as i32);
         self.as_mut().put_compacting(u.compacting);

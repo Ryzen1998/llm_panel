@@ -1,0 +1,61 @@
+# Temporary chats and a chat's own instructions (the parity work): Ctrl+Shift+N, a reply, the
+# header's "not saved" and Save, leaving one mid-reply, the instructions dialog, a preset, the
+# context meter's menu, Ctrl+Shift+C. Run on a demo home (screenshots: SHOTS).
+start
+mark loaded
+app open:Fix the borrow checker error
+app wait:400
+locate 700 300
+key ctrl+shift+n
+app wait:400
+app chatstate
+app shot:SHOTS/temp-01-empty.png
+app send:[[short]] Remember the word periwinkle
+app waitreply
+app wait:300
+app chatstate
+app shot:SHOTS/temp-02-reply.png
+app chatmenu
+app wait:200
+app shot:SHOTS/temp-03-menu.png
+app closeall
+app palette:periwinkle
+app wait:800
+app shot:SHOTS/temp-04-not-found.png
+app closeall
+app savechat
+app wait:400
+app chatstate
+app shot:SHOTS/temp-05-saved.png
+# another, left mid-reply
+app temp
+app send:[[slow]] Tell me a long story
+app wait:1200
+app newchat
+app wait:600
+app chatstate
+app shot:SHOTS/temp-06-left.png
+# instructions, a preset, the meter's menu, Ctrl+Shift+C
+app open:Fix the borrow checker error
+app wait:400
+app instructions
+app instructionstext:Answer in one short paragraph.
+app wait:200
+app shot:SHOTS/instructions-01-dialog.png
+app instructionssave
+app wait:300
+app chatstate
+app shot:SHOTS/instructions-02-tag.png
+app chatmenu
+app wait:200
+app shot:SHOTS/instructions-03-menu.png
+app closeall
+app metermenu
+app wait:200
+app shot:SHOTS/meter-01-menu.png
+app closeall
+key ctrl+shift+c
+app wait:200
+app copylast
+mark done
+quit
