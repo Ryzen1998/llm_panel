@@ -129,7 +129,7 @@ pub const FIELDS: &[Field] = &[
         section: Section::SubagentModels,
         key: "defaultModel",
         label: "Subagents' model",
-        hint: "The model a subagent gets when the agent doesn't choose one. None: the same model as the agent that started it.",
+        hint: "The model a subagent gets when the agent doesn't choose one.",
         kind: Kind::Model,
         unit: None,
     },
@@ -153,7 +153,7 @@ pub const FIELDS: &[Field] = &[
         section: Section::Shell,
         key: "timeoutMs",
         label: "Command time limit",
-        hint: "How long a command may run before the agent stops waiting for it. The command isn't stopped: it moves to the background, where it shows in the list of running processes.",
+        hint: "How long a command may run before the agent stops waiting for it. The command isn't stopped: it moves to the background, where it shows in the Running list.",
         kind: Kind::Whole,
         unit: Some("ms"),
     },
@@ -404,8 +404,12 @@ fn provider_name(id: &str) -> String {
 pub struct ModelChoice {
     pub provider: String,
     pub model: String,
-    /// "<provider's name>: <model's name>".
+    /// The model's own name, as dsh's catalog gives it ("Qwen4 35B Unbound": LLM Panel's model
+    /// layer names it as the profile names it); its id when it has none. The list shows it, with
+    /// `model` beside it.
     pub name: String,
+    /// The provider's name ("LLM Panel (Qwen4 35B Unbound)"); its id when it has none.
+    pub provider_name: String,
 }
 
 impl ModelChoice {
@@ -426,7 +430,7 @@ impl ModelChoice {
             for m in g.get("models").and_then(Value::as_array).into_iter().flatten() {
                 let Some(model) = m.get("id").and_then(Value::as_str) else { continue };
                 let name = m.get("name").and_then(Value::as_str).unwrap_or(model);
-                out.push(ModelChoice { provider: provider.into(), model: model.into(), name: format!("{group}: {name}") });
+                out.push(ModelChoice { provider: provider.into(), model: model.into(), name: name.into(), provider_name: group.into() });
             }
         }
         out
@@ -667,8 +671,9 @@ mod tests {
         let search = s.get(Section::Web, "searchProvider").unwrap();
         assert_eq!(check(search, &json!("deepseek-search-api"), Some(&providers), None), Err("No search provider is installed here.".into()));
 
-        let models = ModelChoice::from_catalog(&json!({"groups": [{"id": "llamacpp", "name": "LLM Panel (Local)", "models": [{"id": "qwen4-unbound", "name": "Local"}]}]}));
-        assert_eq!(models[0].name, "LLM Panel (Local): Local");
+        let models = ModelChoice::from_catalog(&json!({"groups": [{"id": "llamacpp", "name": "LLM Panel (Qwen4 35B Unbound)", "models": [{"id": "qwen4-unbound", "name": "Qwen4 35B Unbound"}, {"id": "bare"}]}]}));
+        assert_eq!((models[0].name.as_str(), models[0].model.as_str(), models[0].provider_name.as_str()), ("Qwen4 35B Unbound", "qwen4-unbound", "LLM Panel (Qwen4 35B Unbound)"));
+        assert_eq!(models[1].name, "bare", "a model with no name of its own goes by its id");
         let state = SectionState::from_view(Section::SubagentModels, None);
         let default = state.get("defaultModel").unwrap();
         assert_eq!(check(default, &json!({"provider": "llamacpp", "model": "qwen4-unbound"}), None, Some(&models)), Ok(models[0].route()));

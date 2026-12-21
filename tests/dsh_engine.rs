@@ -681,6 +681,9 @@ fn settings_change_live_and_last() {
     let models = ModelChoice::read(&rig.client).expect("models");
     say(&format!("models: {models:?}"));
     assert_eq!(models.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(), ["qwen4-unbound", "qwen4-other"]);
+    // the list reads as names: each model's own, the id beside it
+    assert_eq!(models.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Scripted", "Other"]);
+    assert!(models.iter().all(|m| m.provider_name == "LLM Panel (Scripted)"), "{models:?}");
 
     // the command time limit, without a restart: a command past it moves to the background
     let shell = s.section(Section::Shell);

@@ -103,7 +103,10 @@ pub struct Row {
     pub kind: Kind,
     /// The command (its first line), or the terminal's.
     pub label: String,
-    /// The project folder.
+    /// The project folder, a whole path (the row shows its last part): the session's for a job;
+    /// for a terminal, a process or an MCP server, the project of dsh's sessions that holds the
+    /// folder it runs in (a server started in `web/` is the project's), else that folder. Empty
+    /// when it can't be known (a process whose folder can't be read).
     pub project: String,
     pub status: Status,
     /// Milliseconds since the Unix epoch.
@@ -381,6 +384,22 @@ pub struct Inputs<'a> {
 }
 
 /// The rows of the list from dsh's jobs and terminals and a scan.
+/// The project a folder belongs to: the longest of `projects` that holds it (whole components),
+/// else the folder itself. A folder removed since ("… (deleted)", as Linux shows it) counts by its
+/// old path.
+pub fn project_holding<'a>(folder: &str, projects: impl IntoIterator<Item = &'a String>) -> String {
+    let folder = folder.strip_suffix(" (deleted)").unwrap_or(folder);
+    if folder.is_empty() {
+        return String::new();
+    }
+    projects
+        .into_iter()
+        .filter(|p| !p.is_empty() && std::path::Path::new(folder).starts_with(p.as_str()))
+        .max_by_key(|p| p.len())
+        .cloned()
+        .unwrap_or_else(|| folder.to_string())
+}
+
 pub fn build(i: &Inputs) -> Built {
     let procs = i.procs;
     let mut children: HashMap<i32, Vec<usize>> = HashMap::new();
@@ -429,6 +448,7 @@ pub fn build(i: &Inputs) -> Built {
 
     let mut built = Built::default();
     let project_of = |session: &str| i.projects.get(session).cloned().unwrap_or_default();
+    let holding = |folder: &str| project_holding(folder, i.projects.values());
     let targets_of = |members: &[usize]| {
         let mut t = Targets::default();
         for &m in members {
@@ -487,7 +507,7 @@ pub fn build(i: &Inputs) -> Built {
                 status: status_of(&id, false),
                 kind: Kind::Terminal,
                 label,
-                project: if t.cwd.is_empty() { project_of(&t.session) } else { t.cwd.clone() },
+                project: if t.cwd.is_empty() { project_of(&t.session) } else { holding(&t.cwd) },
                 started_ms,
                 ended_ms: 0,
                 ports: ports_of(&members),
@@ -515,7 +535,7 @@ pub fn build(i: &Inputs) -> Built {
             status: status_of(&id, false),
             kind: Kind::Process,
             label: i.servers.get(&name).filter(|l| !l.is_empty()).cloned().unwrap_or_else(|| procs[first].cmd.clone()),
-            project: procs[first].cwd.clone(),
+            project: holding(&procs[first].cwd),
             started_ms: procs[first].start_ms,
             ended_ms: 0,
             ports: ports_of(&members),
@@ -609,7 +629,7 @@ pub fn build(i: &Inputs) -> Built {
             status: status_of(&id, false),
             kind: Kind::Process,
             label: procs[first].cmd.clone(),
-            project: procs[first].cwd.clone(),
+            project: holding(&procs[first].cwd),
             started_ms: procs[first].start_ms,
             ended_ms: 0,
             ports,
@@ -761,7 +781,7 @@ mod tests {
             // an MCP server: dsh's plumbing
             p(400, 100, 100, 5_000, "node mcp-server.js"),
             // a server that left the tree (setsid, its job long done)
-            agent(p(500, 1, 500, 30_000, "python3 -m http.server 8003")),
+            agent(Proc { cwd: "/proj/web".into(), ..p(500, 1, 500, 30_000, "python3 -m http.server 8003") }),
             // and two of a nohup'd group
             agent(p(600, 1, 590, 31_000, "nohup python3 -m http.server 8004")),
             agent(p(601, 600, 590, 31_500, "python3 worker.py")),
@@ -790,6 +810,8 @@ mod tests {
         );
         assert_eq!(b.rows[1].started_ms, 20_000);
         assert_eq!(b.rows[0].addresses(), vec!["localhost:8001"]);
+        // every row's project is the project folder, a server started in a subfolder too
+        assert!(b.rows.iter().all(|r| r.project == "/proj"), "{:?}", b.rows.iter().map(|r| &r.project).collect::<Vec<_>>());
         let t = &b.targets["job:s1:bash-1"];
         assert_eq!(t.pgids, vec![200]);
         assert_eq!(t.pids.len(), 3);
@@ -849,6 +871,17 @@ mod tests {
         let b = build(&inputs(&procs, &jobs, &[], &ports, &stopping, &projects));
         let got: Vec<(&str, Vec<u16>)> = b.rows.iter().map(|r| (r.id.as_str(), r.ports.clone())).collect();
         assert_eq!(got, vec![("job:s1:a", vec![9001]), ("job:s1:b", vec![9002])]);
+    }
+
+    #[test]
+    fn a_folder_belongs_to_the_project_that_holds_it() {
+        let projects = ["/home/a/proj".to_string(), "/home/a/proj/sub".to_string(), "/home/a/pro".to_string()];
+        assert_eq!(project_holding("/home/a/proj/web", &projects), "/home/a/proj");
+        assert_eq!(project_holding("/home/a/proj/sub/x", &projects), "/home/a/proj/sub", "the nearest project");
+        assert_eq!(project_holding("/home/a/proj2", &projects), "/home/a/proj2", "whole components only");
+        assert_eq!(project_holding("/home/a/proj/web (deleted)", &projects), "/home/a/proj");
+        assert_eq!(project_holding("/tmp", &projects), "/tmp");
+        assert_eq!(project_holding("", &projects), "");
     }
 
     #[test]
