@@ -3,11 +3,11 @@
 {% import "g/_convo.j2" as c %}
 {% import "g/_running.j2" as r %}
 {% import "shared/_data.j2" as d %}
-{# Code: the agent left a server and the tests running. The pane's Running tab lists every process it started, in this
-   project and in others: what it is, its address, how long it has run, and Stop. The status bar carries the count on
+{# Code: the agent left a server and the tests running. The pane's Running tab lists every process it started that runs now, in
+   this project and in others: what it is, its address, how long it has run, and Stop. The status bar carries the count on
    every screen. #}
 {% block side %}{{ p.sidebar("code", "ready", live="") }}{% endblock %}
-{% block status %}{{ p.statusbar("turbo", engine="dsh 0.3.0-rc.2", tail=r.sbi(6)) }}{% endblock %}
+{% block status %}{{ p.statusbar("turbo", engine="dsh 0.3.0-rc.2", tail=r.sbi(5)) }}{% endblock %}
 {% block panes %}
 <section class="pane">
   {{ p.pane_h_code(0, used="24.1K", pct=12, compact=true) }}
@@ -44,14 +44,12 @@
   <div class="dock">{{ p.composer_code("idle", "Turbo") }}</div>
 </section>
 {% block runpane %}
-{% call r.pane("running", 6) %}
-{{ r.tool(6, 1) }}
+{% call r.pane("running", 5) %}
+{{ r.tool(5) }}
 <div class="rlist">
   {{ r.row("npm run dev", "2h 03m", project="fieldnotes", addrs=["localhost:3000"]) }}
   {{ r.row("zsh", "41m 12s", kind="terminal") }}
-  {{ r.row("uvx mcp-server-fetch", "41m 10s", kind="process") }}
-  {{ r.row("cargo doc --no-deps", "38s", state="exited", code=0) }}
-  {{ r.row("python3 -m http.server 8000 --bind 127.0.0.1 --directory target/doc", "26m 40s", state="stopping") }}
+  {{ r.row("python3 -m http.server 8000 --bind 127.0.0.1 --directory target/doc", "26m 40s", kind="process", state="stopping") }}
   {{ r.row("npm run dev --prefix site", "12m 04s", addrs=["localhost:5173"]) }}
   {{ r.row('cargo watch -x "test --test bucket"', "12m 01s") }}
   {{ r.foot() }}

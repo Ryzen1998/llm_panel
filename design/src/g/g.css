@@ -747,9 +747,8 @@ svg.i{width:14px;height:14px;stroke-width:1.75}
 .setup .foot .meta{margin-left:6px}
 .setup .slog{margin-top:14px;height:98px}
 .sstep .cb{margin:0 1px}
-/* ---- the Running list: what the coding agent started and is still alive ------- */
+/* ---- the Running list: what the coding agent started and runs now ------------- */
 .cnt.ok{background:var(--okSoft);color:var(--ok)}
-.cnt.bad{background:var(--badSoft);color:var(--bad)}
 .rrow{display:flex;align-items:center;gap:9px;min-height:44px;padding:5px 8px 5px 12px;border-bottom:1px solid var(--line);min-width:0;position:relative}
 .rrow .st{width:14px;height:17px;display:grid;place-items:center;flex:none;align-self:flex-start}
 .rrow .what{flex:1;min-width:0}
@@ -763,11 +762,8 @@ svg.i{width:14px;height:14px;stroke-width:1.75}
 .rrow .addr.is-focus{box-shadow:0 0 0 2px var(--focusRing)}
 .rrow .t{font:400 11px/14px var(--mono);color:var(--textDim);min-width:50px;text-align:right;flex:none;word-spacing:-2.4px}
 .rrow .act{width:57px;display:flex;justify-content:flex-end;flex:none}
-.rrow .act .ib{width:22px;height:22px}
 .rrow.is-hover{background:var(--hoverTint)}
 .rrow.stopping .lab{color:var(--textDim)}
-.rrow.ended .lab{color:var(--textMuted)}
-.rrow.ended .t{color:var(--textFaint)}
 /* Stop, beside one thing that runs: quiet until the pointer is on it, as on the model card */
 .rstop{height:22px;padding:0 8px;border-radius:5px;border:1px solid var(--lineStrong);background:var(--bg3);display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text);flex:none;white-space:nowrap}
 .rstop i{width:7px;height:7px;border-radius:1.5px;background:var(--textDim);flex:none}
@@ -783,7 +779,7 @@ svg.i{width:14px;height:14px;stroke-width:1.75}
 .rempty b{color:var(--text);font-weight:600;margin:12px 0 4px}
 .rempty p{max-width:330px;font-size:12px;line-height:17px}
 /* the same list as a popover, over the status bar's item */
-.pop.procs{width:440px}
+.pop.procs{width:460px}
 .pop.procs .pop-h{gap:8px;padding-right:5px}
 .pop.procs .rrow{padding-right:5px}
 .pop.procs .rrow:last-child{border-bottom:0}

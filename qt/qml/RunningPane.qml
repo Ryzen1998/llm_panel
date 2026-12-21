@@ -2,27 +2,21 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import LlmPanel
 
-// The Running tab of the Code screen's pane: every process the coding agent started, in this project
-// or another. A tool row counts them, with Stop all and Clear ended; a note after a crash; then the
-// rows. With nothing listed it says what will be.
+// The Running tab of the Code screen's pane: every process the coding agent started that runs now,
+// in this project or another. A tool row counts them, with Stop all; a note after LLM Panel didn't
+// shut down cleanly; then the rows. With nothing listed it says what will be.
 Item {
     id: pane
 
     required property RunningWatch watch
-    readonly property bool listed: watch.listed > 0
+    readonly property bool listed: watch.count > 0
 
     signal stopRequested(key: string)
-    // every one that runs
+    // every one that isn't being stopped yet
     signal stopAllRequested
-    // those still running from last time
-    signal stopLeftoverRequested
-    signal dismissRequested(key: string)
-    // every ended row leaves the list
-    signal clearEndedRequested
     signal openRequested(url: string)
 
     component Sum: Text {
-        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
         color: Theme.textMuted
         font.family: Theme.monoFamily
         font.pixelSize: Theme.monoSizeSmall
@@ -42,45 +36,21 @@ Item {
             width: parent.width
             height: Theme.barHeight
 
-            Row {
+            Sum {
                 x: Theme.space10
                 height: parent.height - 1
-                spacing: Theme.space8
-
-                Sum {
-                    text: pane.watch.alive > 0 ? qsTr("%1 running").arg(pane.watch.alive) : qsTr("nothing running")
-                    color: pane.watch.alive > 0 ? Theme.text : Theme.textMuted
-                }
-
-                Sum {
-                    visible: pane.watch.ended > 0
-                    text: qsTr("%1 ended").arg(pane.watch.ended)
-                }
+                verticalAlignment: Text.AlignVCenter
+                text: qsTr("%1 running").arg(pane.watch.count)
+                color: Theme.text
             }
 
-            Row {
+            RunningStop {
                 anchors.right: parent.right
                 anchors.rightMargin: Theme.space8
-                height: parent.height - 1
-                spacing: Theme.space6
-
-                PushButton {
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: pane.watch.ended > 0
-                    kind: "ghost"
-                    size: "sm"
-                    text: qsTr("Clear ended")
-                    Keys.onReturnPressed: click()
-                    Keys.onEnterPressed: click()
-                    onClicked: pane.clearEndedRequested()
-                }
-
-                RunningStop {
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: pane.watch.running > 1
-                    text: qsTr("Stop all")
-                    onClicked: pane.stopAllRequested()
-                }
+                y: Math.round((parent.height - 1 - height) / 2)
+                visible: pane.watch.stoppable > 1
+                text: qsTr("Stop all")
+                onClicked: pane.stopAllRequested()
             }
 
             Rectangle {
@@ -91,11 +61,11 @@ Item {
             }
         }
 
-        // after a crash: what is still running from last time, and one button for all of it
+        // why rows from last time are here
         Rectangle {
             width: parent.width
             height: said.height + 2 * Math.round(7 * Theme.zoom) + 1
-            visible: pane.watch.leftover > 0
+            visible: pane.watch.fromLastTime > 0
             color: Theme.tint(Theme.warn, 0.05)
 
             Icon {
@@ -111,27 +81,14 @@ Item {
 
                 x: Theme.space12 + Math.round(13 * Theme.zoom) + Theme.space8
                 y: Math.round(7 * Theme.zoom)
-                width: stopThem.x - x - Theme.space8
-                text: pane.watch.leftover === 1 ? qsTr("LLM Panel didn't shut down cleanly last time, so 1 process it had started is still running.") : qsTr("LLM Panel didn't shut down cleanly last time, so %1 processes it had started are still running.").arg(pane.watch.leftover)
+                width: parent.width - x - Theme.space12
+                text: pane.watch.fromLastTime === 1 ? qsTr("LLM Panel didn't shut down cleanly last time, so 1 process it had started is still running.") : qsTr("LLM Panel didn't shut down cleanly last time, so %1 processes it had started are still running.").arg(pane.watch.fromLastTime)
                 wrapMode: Text.WordWrap
                 lineHeight: Math.round(17 * Theme.zoom)
                 lineHeightMode: Text.FixedHeight
                 color: Theme.warn
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeSmall
-            }
-
-            PushButton {
-                id: stopThem
-
-                anchors.right: parent.right
-                anchors.rightMargin: Theme.space10
-                y: Math.round(4 * Theme.zoom)
-                size: "sm"
-                text: pane.watch.leftover === 1 ? qsTr("Stop it") : qsTr("Stop them")
-                Keys.onReturnPressed: click()
-                Keys.onEnterPressed: click()
-                onClicked: pane.stopLeftoverRequested()
             }
 
             Rectangle {
@@ -152,7 +109,6 @@ Item {
         visible: pane.listed
         watch: pane.watch
         onStopRequested: key => pane.stopRequested(key)
-        onDismissRequested: key => pane.dismissRequested(key)
         onOpenRequested: url => pane.openRequested(url)
 
         // what the list is, under its last row
@@ -222,7 +178,7 @@ Item {
         Text {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
-            text: qsTr("Servers and commands the agent starts in the background are listed here, with their address, how long they have run and a Stop button.")
+            text: qsTr("Servers and commands the agent starts are listed here while they run, with their address, how long they have run and a Stop button.")
             wrapMode: Text.WordWrap
             lineHeight: Math.round(17 * Theme.zoom)
             lineHeightMode: Text.FixedHeight
