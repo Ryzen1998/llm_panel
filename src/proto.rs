@@ -11,6 +11,11 @@ use serde_json::Value;
 pub enum Cmd {
     OpenChat { id: String },
     NewChat,
+    /// A temporary chat: never written to disk, not listed or searched, until `SaveChat`. It goes
+    /// (and its reply stops) when its client opens another chat, starts a new one, or leaves.
+    NewTempChat,
+    /// Keep a temporary chat: from now on it is saved and listed like any other.
+    SaveChat { chat_id: String },
     /// `files` are absolute paths on the daemon's machine. `edit` branches at that message index instead of appending.
     Send { chat_id: String, text: String, files: Vec<String>, edit: Option<usize> },
     Stop,

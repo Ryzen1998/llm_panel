@@ -104,6 +104,8 @@ pub struct Core {
     loading: Option<(PendingSend, Receiver<Result<Vec<Attachment>, String>>)>,
     /// The fresh empty chat each client got from `NewChat`.
     fresh: HashMap<u64, String>,
+    /// The temporary chat each client has open (`NewTempChat`), until it saves it or leaves it.
+    temps: HashMap<u64, String>,
     connected: HashSet<u64>,
     out: Vec<(Option<u64>, Ev)>,
     last_state: Option<StateView>,
@@ -156,6 +158,7 @@ impl Core {
             queued: None,
             loading: None,
             fresh: HashMap::new(),
+            temps: HashMap::new(),
             connected: HashSet::new(),
             out: vec![],
             last_state: None,
@@ -310,7 +313,8 @@ impl Core {
     fn forget_orphan(&mut self, chat_id: &str) {
         let targeted = self.queued.as_ref().is_some_and(|(p, _)| p.chat_id == chat_id)
             || self.loading.as_ref().is_some_and(|(p, _)| p.chat_id == chat_id)
-            || self.fresh.values().any(|f| f == chat_id);
+            || self.fresh.values().any(|f| f == chat_id)
+            || self.temps.values().any(|f| f == chat_id);
         if let Some(ci) = self.idx(chat_id).filter(|&ci| self.chats[ci].messages.is_empty() && !targeted) {
             self.chats.remove(ci);
         }
@@ -396,7 +400,7 @@ impl Core {
             chats: self
                 .chats
                 .iter()
-                .filter(|c| !c.messages.is_empty())
+                .filter(|c| !c.messages.is_empty() && !c.temporary)
                 .map(|c| ChatMeta {
                     id: c.id.clone(),
                     title: c.title.clone(),
@@ -426,6 +430,40 @@ impl Core {
     pub fn gone(&mut self, client: u64) {
         self.connected.remove(&client);
         self.drop_fresh(client, None);
+        self.drop_temp(client, None);
+    }
+
+    /// The client left its temporary chat (unless it is `keep`): the chat goes, unsaved, and
+    /// whatever was on its way in it stops.
+    fn drop_temp(&mut self, client: u64, keep: Option<&str>) {
+        let Some(id) = self.temps.get(&client).cloned() else { return };
+        if keep == Some(id.as_str()) {
+            return;
+        }
+        self.temps.remove(&client);
+        if self.temps.values().any(|t| *t == id) {
+            return;
+        }
+        if self.live.as_ref().is_some_and(|l| l.chat_id == id) {
+            if let Some(l) = self.live.take() {
+                l.stream.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        if self.compacting.as_ref().is_some_and(|c| c.chat_id == id) {
+            self.cancel_compact();
+        }
+        if self.queued.as_ref().is_some_and(|(p, _)| p.chat_id == id) {
+            let (p, _) = self.queued.take().unwrap();
+            self.reject(p, "You left the temporary chat — message not sent");
+        }
+        if self.loading.as_ref().is_some_and(|(p, _)| p.chat_id == id) {
+            let (p, _) = self.loading.take().unwrap();
+            self.reject(p, "You left the temporary chat — message not sent");
+        }
+        if let Some(ci) = self.idx(&id).filter(|&ci| self.chats[ci].temporary) {
+            self.chats.remove(ci);
+        }
+        self.list_dirty = true;
     }
 
     /// Forget the empty chat `NewChat` gave this client, unless it is `keep` or has been used.
@@ -459,7 +497,8 @@ impl Core {
             | Cmd::GenTitle { chat_id }
             | Cmd::Remember { chat_id, .. }
             | Cmd::Forget { chat_id, .. }
-            | Cmd::Export { chat_id, .. } => Some(chat_id),
+            | Cmd::Export { chat_id, .. }
+            | Cmd::SaveChat { chat_id } => Some(chat_id),
             // `send` answers with `SendRejected` as well
             _ => None,
         };
@@ -473,12 +512,14 @@ impl Core {
         match cmd {
             Cmd::OpenChat { id } => {
                 self.drop_fresh(client, Some(&id));
+                self.drop_temp(client, Some(&id));
                 if let Some(ci) = self.idx(&id) {
                     let ev = self.chat_ev(ci);
                     self.out.push((Some(client), ev));
                 }
             }
             Cmd::NewChat => {
+                self.drop_temp(client, None);
                 let reuse = self.fresh.get(&client).and_then(|id| self.idx(id)).filter(|&ci| self.chats[ci].messages.is_empty());
                 let ci = match reuse {
                     Some(ci) => ci,
@@ -492,6 +533,41 @@ impl Core {
                 self.out.push((Some(client), Ev::Created { id: self.chats[ci].id.clone() }));
                 let ev = self.chat_ev(ci);
                 self.out.push((Some(client), ev));
+            }
+            Cmd::NewTempChat => {
+                self.drop_fresh(client, None);
+                self.drop_temp(client, None);
+                let mut c = Chat::default();
+                c.title = "Temporary chat".into();
+                c.temporary = true;
+                let id = c.id.clone();
+                self.temps.insert(client, id.clone());
+                self.chats.insert(0, c);
+                self.out.push((Some(client), Ev::Created { id }));
+                let ev = self.chat_ev(0);
+                self.out.push((Some(client), ev));
+            }
+            Cmd::SaveChat { chat_id } => {
+                if let Some(ci) = self.idx(&chat_id).filter(|&ci| self.chats[ci].temporary) {
+                    if self.chats[ci].messages.is_empty() {
+                        self.err(client, "Nothing to save yet");
+                        return;
+                    }
+                    self.chats[ci].temporary = false;
+                    match self.chats[ci].save() {
+                        Ok(()) => {
+                            self.temps.retain(|_, t| *t != chat_id);
+                            self.changed(ci);
+                            self.resort();
+                            self.note(client, "Chat saved");
+                        }
+                        Err(e) => {
+                            // not on disk: it stays temporary rather than pretend it's saved
+                            self.chats[ci].temporary = true;
+                            self.err(client, e);
+                        }
+                    }
+                }
             }
             Cmd::Send { chat_id, text, files, edit } => self.send(PendingSend { client, chat_id, text, files, atts: vec![], edit }),
             Cmd::Stop => {
@@ -707,6 +783,8 @@ impl Core {
             Cmd::Search { query } => {
                 let hits = search::find(&mut self.index, &self.chats, &query, 40)
                     .into_iter()
+                    // a temporary chat is never found
+                    .filter(|h| !self.chats[h.chat].temporary)
                     .map(|h| {
                         let c = &self.chats[h.chat];
                         FoundChat { id: c.id.clone(), title: c.title.clone(), idx: h.snip.msg, snippet: h.snip.text }
