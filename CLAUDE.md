@@ -111,6 +111,23 @@ project; ignore it here.
   the same room-based "thinking budget" line for every thinking request and none for Off, so the level shows in `tg=`.
   `/v1/models` lists `supported_efforts` max, high, low and none (default high).
 
+## Compaction (Chat)
+- The summary's request starts exactly as the last reply's did (`api::summary_ask`, `api::Asked`): the same system
+  message (memory note and artifact rule in it), thinking level and messages, then the reply's answer and
+  `COMPACT_PROMPT`. So Basalt's prompt cache, which matches from the first token on, covers the whole chat. Keep it so:
+  anything put into a reply's request goes into the summary's too (`Core::reply_extra`; the egui app's
+  `request_reply_for` and `start_compact`).
+- What the last reply was asked with is kept in memory per chat (`asked`). A local model's summary uses that system
+  message and level even if the note, the instructions or Think changed since; a remote one, another profile, a chat
+  compacted since or one not asked since the start gets the settings of now.
+- The memory note stays out of the summary by a line in `COMPACT_PROMPT` ("Leave out the rest of the system message…"),
+  no longer by leaving it out of the request. The same line has an earlier summary carried over.
+- The thinking is capped at 256 tokens (`SUMMARY_THINKING`, Basalt's `reasoning_budget_tokens`, which doesn't change the
+  prompt) on top of the summary's own 4,096; it's dropped from the summary and its token count. A refused (HTTP 400) or
+  empty summary is asked for once more with the bare system message and thinking off.
+- Check: `api::tests::a_summary_starts_with_the_last_replys_whole_prompt` renders both prompts as Qwen4's template does
+  (15 cases); with `LP_PROMPT_BODIES=<dir>` it also writes the bodies, for Basalt's own encoder.
+
 ## Old artifacts (Chat)
 - Artifacts (pages, small apps and charts in a viewer window of their own) were removed on 2026-12-21 (`4313c0a`): the
   user found them a headache (the viewer's mouse wheel kept failing on the first turn). No viewer program, cards,
@@ -418,11 +435,11 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (345 unit tests: 42 in the app, one of them ignored (the terminal's memory use, run by hand), and 303 in
+  (350 unit tests: 42 in the app, one of them ignored (the terminal's memory use, run by hand), and 308 in
   the engine, three of them ignored (among them `dsh::tests::write_a_launch`, under Platform); plus 36 in
   `tests/jcode_gate.rs`, 27 in `tests/plan_mcp.rs`, 36 in `tests/platform.rs` (one ignored: a real screenshot,
-  below), 2 in `tests/platform_boundary.rs` and 31 in `tests/dsh_engine.rs` (two ignored; the real dsh, run in the
-  jail by `tests/dsh/run-engine-tests.sh`); the Qt app's 70, 24 of them its chat backend's (`qt/src/session.rs`,
+  below), 2 in `tests/platform_boundary.rs` and 32 in `tests/dsh_engine.rs` (two ignored; the real dsh, run in the
+  jail by `tests/dsh/run-engine-tests.sh`); the Qt app's 77 (one ignored, a timing), 25 of them its chat backend's (`qt/src/session.rs`,
   each in a child process)). Without `--workspace` the engine's and the Qt app's don't run.
   Keep `XDG_RUNTIME_DIR` short (the Qt app's session tests put sockets under it, and a socket's path is limited to
   about 100 bytes: under a worktree's `target/` the window test fails with "the first window opens"). The
@@ -573,6 +590,10 @@ dsh starts only when the Code screen opens.
   changed files with Accept / Reject, a project's own MCP servers asked first, compact, rewind and undo, Think and the
   modes, pictures by paste, the paperclip and a drop, the pane's Changes, Terminal (its own PTY, `Console`) and
   Running tabs. A Write step's diff is from an empty file when dsh had written it already (`diff_for`).
+  - The tools the gate always refuses (`policy::REFUSED`: `plugin_manager`, `plugin_market`, `cordis_inspect`,
+    `schedule_create`, `schedule_edit`) aren't offered to the model: `gate.mjs` calls dsh's `tools.restrict({deny})` on
+    each agent as it's created (`agent/created`; subagents and resumed sessions too), with the list from the patch's
+    `hide`. Their plugins stay on (dsh needs `plugin-manager`), and a call to one still gets the gate's no.
   - Running (`running.rs`, `ProcessListModel`; `RunningPane`, `RunningChip`, `RunningPopover`): every process dsh
     starts, its time (a 1 s clock while any run), Stop and Stop all; the status bar's "N running"; rows from last time
     (after a crash) with their own Stop. dsh's processes are its children and end with it (see Quitting below).
@@ -619,6 +640,12 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   the last update (an ack, given up after 1 s). Updates carry a sequence number and the command they answer: the
   window drops stale ones and asks for a resync on a gap; one that changes nothing it shows is never sent. `streaming`
   turns on as soon as a send leaves, and a refused send gives its text (`sendRejected`) and attachments back.
+  - Code colours: `markdown::Highlighter` keeps syntect's state after a block's last finished line, so an update of a
+    streaming reply colours only the lines that came since (`rows::Colours`, one per code block); one that doesn't
+    continue the text before it starts over. A reply's last update carries the colours too, and `Row::keep_colours`
+    hands them to a row that replaces one with the same code. The window's thread (`MessageModel::data`) colours only
+    rows never coloured before: an opened chat's, as they're first shown. One very long line is done again whole at
+    each update. `what_streaming_code_costs` (ignored) times it.
   - It follows the owner's settings, like egui: the profile they point at; a local model with `auto_start` on is
     started by a send (the owner kept egui's way), and `idle_unload_mins` stops it. A stopped model's note says to
     press Start, under the chats. With `notify_done` on, a reply that ends while the window isn't in front is told
@@ -793,8 +820,9 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (70): `code.rs`'s 3, `agent_prefs.rs`'s 1, `mcp_page.rs`'s 3 (arguments, the editor, the rows' icons), `setup_page.rs`'s 2 (steps on the
-    design's rows, times and sizes); `session.rs`'s 24 run each in a child process with its own home (`target/qt-test/session/`) and
+  - Unit tests (77): `code.rs`'s 3, `agent_prefs.rs`'s 1, `mcp_page.rs`'s 3 (arguments, the editor, the rows' icons), `setup_page.rs`'s 2 (steps on the
+    design's rows, times and sizes); `rows.rs`'s 6 (streaming code's colours against a colouring from the start, the lines coloured, kept colours);
+    `session.rs`'s 25 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
     send while busy, a 400-message chat streaming only its last rows, one window at a time; the scripted model
@@ -872,6 +900,13 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, chat speed** (branch `claude/chat-speed`, not merged): four things that did work twice. A compaction's
+  request now starts with the last reply's whole prompt (it shared 46 characters before), so the model server reads
+  only the last answer and the question for the summary (see "Compaction"). A streaming code block colours only its
+  new lines (20 KB of code: 34.9 → 0.11 ms an update), and a finished reply keeps those colours, so the window's thread
+  doesn't colour it again (30 ms for 20 KB). Four tools the agent may never use are no longer described to it (39.1 →
+  31.5 KB of tool descriptions). Not tried with the real model: whether the memory note stays out of a summary, and the
+  cache hit in `server.log`.
 - **2026-12-21, Code screen resume fixes** (branch `claude/code-resume-fixes-54ae54`, not merged): opening an older
   session failed with "Couldn't set the sandbox: permission: no live session" (dsh sets a preset only on a live
   session; the panel now resumes it first, and request ids no longer repeat from one start to the next, which made

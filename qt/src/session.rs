@@ -2201,12 +2201,13 @@ mod tests {
             assert_eq!(t.done(), "");
             assert!(coloured(&t, 0) > 0, "the scripted reply has code");
             assert!(t.s.views[&1].colours.is_empty(), "nothing kept after it");
-            // the next one too, and one stopped in its code
-            t.send("[[slow]] hello again");
-            t.until("some of it", |t| t.s.core.live_chat().is_some() && t.win().rows.last().is_some_and(|r| r.msg == 3 && !r.block.html.is_empty()));
+            // one stopped in its code
+            t.send("hello again");
+            t.until("some code", |t| t.win().rows.iter().any(|r| r.msg == 3 && r.kind == RowKind::Block(Kind::Code)));
+            assert!(t.win().streaming);
             t.act(Act::Stop);
             t.done();
-            coloured(&t, 2);
+            assert!(coloured(&t, 2) > 0);
             t.send("and again");
             assert_eq!(t.done(), "");
             assert!(coloured(&t, 4) > 0);

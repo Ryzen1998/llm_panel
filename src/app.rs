@@ -901,6 +901,7 @@ impl App {
         let start = self.chats[ci].compact.as_ref().map(|c| c.upto).unwrap_or(0).min(msg_count - 1);
         let memory = memory::for_prompt(&self.s);
         let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..msg_count - 1], memory.as_deref());
+        self.asked.retain(|id, _| self.chats.iter().any(|c| c.id == *id));
         self.asked.insert(chat_id.clone(), api::Asked::new(&profile, &self.chats[ci], &msgs, &sampling));
         let stream = api::stream_reply(profile, msgs, sampling, crate::waker(&self.ctx));
         if thinking && self.s.show_thinking {

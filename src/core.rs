@@ -989,6 +989,7 @@ impl Core {
         let n = self.chats[ci].messages.len();
         let start = self.chats[ci].compact.as_ref().map(|c| c.upto).unwrap_or(0).min(n - 1);
         let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..n - 1], self.reply_extra().as_deref());
+        self.asked.retain(|id, _| self.chats.iter().any(|c| c.id == *id));
         self.asked.insert(chat_id.clone(), api::Asked::new(&profile, &self.chats[ci], &msgs, &sampling));
         let stream = api::stream_reply(profile, msgs, sampling, self.ctx.clone());
         self.live = Some(Live { chat_id, stream, t0: Instant::now(), t_answer: None, usage: None, speed: None });

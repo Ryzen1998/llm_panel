@@ -502,17 +502,17 @@ impl Highlighter {
             Some((hs, ps)) => HighlightLines::from_state(theme, hs, ps),
             None => HighlightLines::new(syntax, theme),
         };
-        let mut line = |h: &mut HighlightLines, line: &str, out: &mut String| {
-            #[cfg(test)]
-            {
-                self.lines += 1;
-            }
+        let line = |h: &mut HighlightLines, line: &str, out: &mut String| {
             match h.highlight_line(line, ss).ok().and_then(|r| styled_line_to_highlighted_html(&r, IncludeBackground::No).ok()) {
                 Some(s) => out.push_str(&s),
                 None => out.push_str(&esc(line)),
             }
         };
         let (new, last) = code[self.done.len()..].split_at(code[self.done.len()..].rfind('\n').map_or(0, |i| i + 1));
+        #[cfg(test)]
+        {
+            self.lines += LinesWithEndings::from(new).count() + LinesWithEndings::from(last).count();
+        }
         for l in LinesWithEndings::from(new) {
             line(&mut h, l, &mut self.html);
         }
