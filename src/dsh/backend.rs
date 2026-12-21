@@ -25,6 +25,7 @@ use super::conv::{self, Conv};
 use super::gate::{self, Gate};
 use super::mcp::Mcp;
 use super::policy::{self, Verdict};
+use super::typed::Line;
 use super::watch::{self, DshState};
 use crate::agent::{
     ApprovalMode, Backend, Cmd, DownReason, Emitter, Ev, HistoryMessage, HistoryTool, Image, Link, PermissionDecision, QuestionKind, SessionInfo, StopReason,
@@ -296,6 +297,8 @@ struct Worker {
     waiting: HashMap<String, Waiting>,
     /// Calls that wait for Review mode's snapshot.
     early: Vec<Early>,
+    /// What each of the agent's terminals may hold on its line.
+    lines: HashMap<String, Line>,
     asking: HashMap<String, Asking>,
     rules: RuleBook,
     rewinds: Rewinds,
@@ -342,6 +345,7 @@ impl Worker {
             parents: HashMap::new(),
             waiting: HashMap::new(),
             early: Vec::new(),
+            lines: HashMap::new(),
             asking: HashMap::new(),
             rules,
             rewinds: Rewinds::load(&rewinds_path),
@@ -493,6 +497,7 @@ impl Worker {
 
     fn up(&mut self, client: Client, no: u64) {
         self.gate_no = Some(no);
+        self.lines.clear();
         self.mux = client.mux().ok();
         self.catalog = client.call("models/catalog", json!({}), CALL).ok().and_then(|v| inner(v).ok());
         self.client = Some(client);
@@ -1171,6 +1176,11 @@ impl Worker {
         // the loop guard: a call that worked ends a streak
         let mut stuck = None;
         for (tool, err, input) in &noted.ended {
+            if tool == "terminal_send"
+                && let Some(l) = self.lines.get_mut(&s(input, "sessionId"))
+            {
+                l.ended(err.is_none());
+            }
             let Some(err) = err else {
                 sess.failing = None;
                 continue;
@@ -1350,6 +1360,9 @@ impl Worker {
             self.panel_calls.retain(|p| p.at.elapsed() < Duration::from_secs(600));
             self.panel_calls.push(PanelCall { session: session.to_string(), call_id, input: input.clone(), at: Instant::now() });
         }
+        if tool == "terminal_send" {
+            self.lines.entry(s(input, "sessionId")).or_default().sent(input["text"].as_str().unwrap_or_default(), policy::submits(input));
+        }
     }
 
     /// A call of LLM Panel's own MCP server: a screenshot the gate let through is taken on a thread
@@ -1489,6 +1502,7 @@ impl Worker {
         let rules = self.rules.rules(&sid);
         let servers = self.mcp.servers();
         let on = |g: &policy::Given| crate::mcp::on_now(&g.origin, g.project.as_deref());
+        let line = self.lines.get(&s(&input, "sessionId")).filter(|_| tool == "terminal_send").cloned().unwrap_or_default();
         let verdict = policy::verdict(&policy::Call {
             tool: &tool,
             input: &input,
@@ -1496,6 +1510,7 @@ impl Worker {
             rules: &rules,
             project: sess.project.as_deref(),
             cwd: cwd.as_deref(),
+            line: &line,
             servers: &servers,
             on: &on,
         });

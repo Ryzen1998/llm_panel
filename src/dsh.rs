@@ -21,6 +21,7 @@ pub mod policy;
 pub mod procs;
 pub mod run;
 pub mod settings;
+pub mod typed;
 pub mod watch;
 
 /// The variable dsh reads the model server's key from (`apiKeyEnv` in the patch).

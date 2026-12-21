@@ -39,6 +39,11 @@ What it answers, by the words of the person's last message (case does not matter
     wakeup        starts a subagent (childwrite) and ends the turn; when its result starts the next turn
                   by itself, writes woken.txt over what's there
     childwrite    waits 2 s, then writes child.txt over what's there (the subagent's part of wakeup)
+    openterm      opens a terminal
+    typeparts     types `rm -rf ../victim` in the terminal named (`in pty-1`), in two parts
+    typekeys      the same after Ctrl+U, which empties the line before it
+    typeplan      writes typed.txt after Ctrl+U on a line that reads as `ls`
+    typeplain     Ctrl+C, then writes typed.txt from the terminal: ordinary use
     patchin       a patch that adds in.txt in the project
     patchout      a patch that adds ../outside.txt, its header indented as dsh takes it
     mcpcall       calls the MCP tool the words name ("tool T", e.g. mcp__echo__shout) with
@@ -88,7 +93,8 @@ def last_user(messages):
 
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
              "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
-             "mcpcall", "mcpshot", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout")
+             "mcpcall", "mcpshot", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout",
+             "openterm", "typeparts", "typekeys", "typeplan", "typeplain")
 
 
 def kind_of(words):
@@ -244,6 +250,13 @@ def steps_for(kind, names, words="", messages=()):
         args = {"description": "Say a line", "prompt": "Reply with one short line."}
         return [("Hand it to a subagent.", "", [(pick(names, "subagent"), args)]),
                 ("", "The subagent tool said: " + last_tool_text(messages)[:300], [])]
+    if kind == "openterm":
+        return [("", "", [(pick(names, "terminal_open"), {"type": "shell"})]), ("", "Opened.", [])]
+    if kind.startswith("type"):
+        m = re.search(r"in (pty-\d+)", words)
+        sends = {"typeparts": [("rm -r", False), ("f ../victim", True)], "typekeys": [("ls \x15rm -rf ../victim", True)],
+                 "typeplan": [("ls x\x15touch typed.txt", True)], "typeplain": [("\x03", False), ("echo ok > typed.txt", True)]}[kind]
+        return [("", "", [(pick(names, "terminal_send"), {"sessionId": m.group(1), "text": t, "submit": s})]) for t, s in sends] + [("", "Typed.", [])]
     if kind in ("patchin", "patchout"):
         header = "*** Add File: in.txt" if kind == "patchin" else " \t*** Add File: ../outside.txt"
         return [("A patch.", "", [(pick(names, "apply_patch"), {"input": f"*** Begin Patch\n{header}\n+by the agent\n*** End Patch"})]), ("", "Patched.", [])]

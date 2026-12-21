@@ -56,6 +56,17 @@ pub fn still_asks(tool: &str, input: &Value, project: Option<&Path>, cwd: Option
     })
 }
 
+/// Why opening a terminal in `dir` asks: what's typed there later has its paths from there.
+pub fn terminal_folder(dir: &str, project: Option<&Path>, cwd: Option<&Path>) -> Option<String> {
+    let project = project.map(real);
+    let p = resolve(dir, cwd.or(project.as_deref())).map(|p| real(&p));
+    if p.as_deref().is_some_and(|p| panel_owns(p, project.as_deref())) {
+        return Some(format!("it opens a terminal in {dir}, LLM Panel's own folder"));
+    }
+    let inside = p.zip(project).is_some_and(|(p, root)| p.starts_with(root));
+    (!inside).then(|| format!("it opens a terminal in {dir}, outside the project"))
+}
+
 /// The files an edit, write or patch call changes, as written in it. dsh's patch (`input`) is read
 /// exactly as dsh reads it ([`patch_files`]), or not at all.
 pub fn edit_targets(input: &Value) -> Result<Vec<String>, String> {
@@ -215,6 +226,10 @@ fn command_risk(line: &str, project: Option<&Path>, mut cwd: Option<PathBuf>, de
             "eval" => command_risk(&args.join(" "), project, cwd.clone(), depth + 1),
             "cd" | "pushd" => {
                 cwd = change_dir(args, cwd.as_deref());
+                None
+            }
+            "popd" => {
+                cwd = None;
                 None
             }
             _ => None,
@@ -1148,6 +1163,14 @@ fn shell_commands(line: &str, depth: u32) -> Vec<Vec<String>> {
     let mut i = 0;
     while i < c.len() {
         match c[i] {
+            // bash's $'…', where a backslash escapes, and $"…", a plain "…"
+            '$' if c.get(i + 1) == Some(&'\'') => {
+                w.in_word = true;
+                let end = ansi_end(&c, i + 2);
+                w.word.push_str(&ansi_text(&c[(i + 2).min(end)..end]));
+                i = end;
+            }
+            '$' if c.get(i + 1) == Some(&'"') => {}
             '\'' => {
                 w.in_word = true;
                 i += 1;
@@ -1264,6 +1287,55 @@ fn shell_commands(line: &str, depth: u32) -> Vec<Vec<String>> {
     out
 }
 
+/// Where the `$'…'` whose text starts at `i` ends (its quote), or the end of the line.
+fn ansi_end(c: &[char], mut i: usize) -> usize {
+    while i < c.len() && c[i] != '\'' {
+        i += if c[i] == '\\' { 2 } else { 1 };
+    }
+    i.min(c.len())
+}
+
+/// What bash makes of the text in `$'…'`.
+fn ansi_text(c: &[char]) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        let x = c[i];
+        i += 1;
+        if x != '\\' || i == c.len() {
+            out.push(x);
+            continue;
+        }
+        // up to `most` digits of a character's number
+        let number = |from: usize, most: usize, radix: u32| {
+            let digits: String = c[from..].iter().take(most).take_while(|d| d.is_digit(radix)).collect();
+            (digits.len(), u32::from_str_radix(&digits, radix).ok().and_then(char::from_u32))
+        };
+        let e = c[i];
+        let (digits, made) = match e {
+            'x' => number(i + 1, 2, 16),
+            'u' => number(i + 1, 4, 16),
+            'U' => number(i + 1, 8, 16),
+            '0'..='7' => number(i, 3, 8),
+            _ => (0, None),
+        };
+        if let Some(m) = made {
+            out.push(m);
+            i += digits + usize::from(!e.is_ascii_digit());
+            continue;
+        }
+        out.push(match e {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'a' | 'b' | 'e' | 'E' | 'f' | 'v' => ' ',
+            e => e,
+        });
+        i += 1;
+    }
+    out
+}
+
 /// Where `$(` opened at `start - 2` closes (its `)`), or the end of the line.
 fn closing(c: &[char], start: usize) -> usize {
     let mut depth = 1;
@@ -1271,6 +1343,7 @@ fn closing(c: &[char], start: usize) -> usize {
     while i < c.len() {
         match c[i] {
             '\\' => i += 1,
+            '$' if c.get(i + 1) == Some(&'\'') => i = ansi_end(c, i + 2),
             '\'' => {
                 i += 1;
                 while i < c.len() && c[i] != '\'' {
@@ -1622,6 +1695,19 @@ mod tests {
         assert!(cases.len() >= 400 && cases.iter().any(|c| c.1.is_none()));
         for (patch, files) in cases {
             assert_eq!(patch_files(&patch).ok(), files, "{patch:?}");
+        }
+    }
+
+    /// bash's `$'…'` ends at its own quote, not at an escaped one, and says what its escapes say.
+    #[test]
+    fn bashs_other_quotes_hide_nothing() {
+        let p = Path::new("/p");
+        let asks = |l: &str| still_asks("bash", &json!({ "command": l }), Some(p), None).is_some();
+        for l in [r"echo $'\''; sudo ls '#'", r"$'\x73udo' ls", r"$'\163udo' ls", r"$'s\u0075do' ls", "$\"sudo\" ls", r"echo $(echo $'\''; sudo ls '#')", r"rm -rf $'/var/x'"] {
+            assert!(asks(l), "{l}");
+        }
+        for l in [r"echo $'it\'s; sudo ls'", "echo $\"a; sudo b\"", r"rm -rf $'x\ty'", "echo $'open", "echo $'"] {
+            assert!(!asks(l), "{l}");
         }
     }
 

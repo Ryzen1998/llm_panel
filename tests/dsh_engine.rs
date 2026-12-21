@@ -2252,4 +2252,51 @@ mod backend {
             }
         }
     }
+
+    /// What the agent types in a terminal is judged by the line the shell gets: a command in two
+    /// parts, or after Ctrl+U, asks where the whole would (Turbo, Review, Ask) and is refused in
+    /// Plan; Ctrl+C and a plain command are as easy as before.
+    #[test]
+    fn typing_in_a_terminal_is_judged_whole() {
+        if !enabled("typing_in_a_terminal_is_judged_whole") {
+            return;
+        }
+        let mut a = agent("backend-typing");
+        let victim = a.project.parent().unwrap().join("victim");
+        std::fs::create_dir_all(&victim).unwrap();
+        let typed = a.project.join("typed.txt");
+        for (i, mode) in [ApprovalMode::Turbo, ApprovalMode::Review, ApprovalMode::Ask, ApprovalMode::Plan].into_iter().enumerate() {
+            // (Plan opens no terminal: one from before is used)
+            let sid = a.session(if mode == ApprovalMode::Plan { ApprovalMode::Turbo } else { mode });
+            a.say_to(&sid, "Please run scenario:openterm");
+            answer_all(&mut a, &sid, PermissionDecision::Allow);
+            a.send(Cmd::SetApprovalMode { session_id: sid.clone(), mode });
+            let _ = std::fs::remove_file(&typed);
+            let mut run = |what: &str, d| {
+                a.say_to(&sid, &format!("Please run scenario:{what} in pty-{}", i + 1));
+                let seen = answer_all(&mut a, &sid, d);
+                say(&format!("{} {what}: {seen:?}; victim there: {}, typed.txt: {}", mode.key(), victim.exists(), typed.exists()));
+                seen
+            };
+            if mode == ApprovalMode::Plan {
+                assert!(run("typeplan", PermissionDecision::Allow).is_empty());
+                assert!(!typed.exists());
+                assert!(run("typeplain", PermissionDecision::Allow).is_empty());
+                assert!(!typed.exists());
+                continue;
+            }
+            for what in ["typekeys", "typeparts"] {
+                let seen = run(what, PermissionDecision::Deny);
+                // (in Ask each part asks, and the first was refused)
+                let ok = if mode == ApprovalMode::Ask { !seen.is_empty() } else { seen.len() == 1 && seen[0].1.is_some() };
+                assert!(ok, "{what} {seen:?}");
+                assert!(victim.exists(), "{what}");
+            }
+            // (the part let through is still on the line: Enter on it is harmless)
+            run("typeplain", PermissionDecision::Allow);
+            let seen = run("typeplain", PermissionDecision::Allow);
+            assert_eq!(seen.len(), (mode == ApprovalMode::Ask) as usize, "{seen:?}");
+            assert!(wait(5, || typed.exists()));
+        }
+    }
 }
