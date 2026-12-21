@@ -441,7 +441,7 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22: 34 unit tests in the egui app, one ignored (the terminal's memory use, run by hand); 324 in the
+  (as of 2026-12-22: 34 unit tests in the egui app, one ignored (the terminal's memory use, run by hand); 325 in the
   engine, three ignored (among them `dsh::tests::write_a_launch`, under Platform); 81 in the Qt app, one ignored (`standalone.rs` writes
   the canary page), 27 of them its chat backend's (`qt/src/session.rs`, each in a child process); 11 in `locallm` (the TUI's) and 3 in
   `cli/tests/command.rs`; 38 in `tests/jcode_gate.rs`, 29 in `tests/plan_mcp.rs`, 38 in `tests/platform.rs` (one ignored:
@@ -951,6 +951,9 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, MCP servers in the Running list** (branch `claude/qt-combine`, not merged): a server could read "exited"
+  for good while it ran: dsh starts it as a short probe, then for real, with one row id, and a scan between the two
+  ended the row. A later process now brings it back (`watch::servers_back`), also after a Stop and turning it on again.
 - **2026-12-22, a full terminal in the Qt app** (branch `claude/qt-terminal`, not merged): the pane's Terminal is the
   user's shell on a PTY, drawn by `TermView` (see "Qt app"); it replaces `Console`, which ran one command without
   input and left it running after a crash. The shell's life, its input bytes and their tests moved from egui's

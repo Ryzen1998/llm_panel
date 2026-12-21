@@ -1110,6 +1110,7 @@ impl Worker {
     }
 
     fn publish(&mut self) {
+        servers_back(&self.built.rows, &mut self.ended);
         let live = self.live_rows();
         let live_ids: HashSet<String> = live.iter().map(|r| r.id.clone()).collect();
         // what was live and isn't any more has ended
@@ -1397,6 +1398,21 @@ fn signal_targets(t: &Targets, sig: Sig, dsh_pid: i32) {
     }
 }
 
+/// An MCP server's row has the same id each time dsh starts it (it starts one as a short probe
+/// first, and again when it's turned back on): one that ended and has a later process runs again.
+/// An end nobody asked for is dropped (a scan fell between two processes); a Stop stays listed,
+/// under an id of its own.
+fn servers_back(built: &[Row], ended: &mut Vec<Row>) {
+    ended.retain_mut(|e| {
+        let back = e.mcp_server().is_some() && built.iter().any(|r| r.id == e.id && r.started_ms > e.started_ms);
+        if back && e.status != Status::Exited(None) {
+            e.id = format!("{}~{}", e.id, e.ended_ms);
+            return true;
+        }
+        !back
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1439,6 +1455,25 @@ mod tests {
         assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 4, failed: 2, leftover: 1, servers: 2 });
         assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");
         assert!(!v.stop_all_shown());
+    }
+
+    /// A scan between an MCP server's probe and its real process finds neither, so its row ends;
+    /// the next one must list it as running again. One the user stopped stays listed beside it.
+    #[test]
+    fn an_mcp_server_started_again_is_running_again() {
+        let row = |id: &str, status, started_ms, ended_ms| Row { id: id.into(), kind: Kind::Process, label: String::new(), project: String::new(), status, started_ms, ended_ms, ports: vec![] };
+        let ids = |v: &[Row]| v.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+        let built = [row("mcp:echo:900", Status::Running, 2000, 0), row("other:77", Status::Running, 2000, 0)];
+        let mut ended = vec![row("mcp:echo:900", Status::Exited(None), 1000, 1500)];
+        servers_back(&built, &mut ended);
+        assert!(ended.is_empty(), "the probe's end: {ended:?}");
+        let mut ended = vec![row("mcp:echo:900", Status::Stopped, 1000, 1500)];
+        servers_back(&built, &mut ended);
+        assert_eq!(ids(&ended), ["mcp:echo:900~1500"]);
+        // the same process still in the scan it ended in, another server, and rows that aren't servers
+        let mut ended = vec![row("mcp:echo:900", Status::Stopped, 2000, 2500), row("mcp:docs:900", Status::Exited(None), 1000, 1500), row("other:77", Status::Exited(None), 1000, 1500)];
+        servers_back(&built, &mut ended);
+        assert_eq!(ids(&ended), ["mcp:echo:900", "mcp:docs:900", "other:77"]);
     }
 
     /// dsh died by itself: its commands, terminals and processes end with it (as stopped), not

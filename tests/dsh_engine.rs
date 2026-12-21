@@ -1468,7 +1468,12 @@ mod backend {
         assert_eq!(given.keys().map(String::as_str).collect::<Vec<_>>(), ["echo", "llm_panel", "projecho"]);
 
         // the Running list: a process row per server, not counted as running
-        assert!(wait(20, || mcp_rows(&a).len() == 2), "{:#?}", a.watch.view().rows);
+        // (a scan between dsh's probe of a server and its real start lists it as ended for a moment)
+        let up = |a: &Agent| {
+            let rows = mcp_rows(a);
+            rows.len() == 2 && rows.iter().all(|(_, r)| r.status == Status::Running)
+        };
+        assert!(wait(20, || up(&a)), "{:#?}", a.watch.view().rows);
         for (name, r) in mcp_rows(&a) {
             say(&format!("row {name}: {} {:?} in {}", r.label, r.status, r.project));
             assert_eq!((r.kind, r.status), (Kind::Process, Status::Running), "{r:?}");
