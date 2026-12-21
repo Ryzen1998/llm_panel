@@ -1,4 +1,4 @@
-//! `llm-panel-qt --demo-data`: writes made-up chats into the store, for trying the app and for its
+//! `locallm-app --demo-data`: writes made-up chats into the store, for trying the app and for its
 //! test runs. Only under a fake HOME: it refuses unless `LLM_PANEL_QT_DEMO=1`, HOME isn't the
 //! account's real home, and the store has no chats yet. It writes settings too, with a model that
 //! is no real server's and nothing started or stopped by itself, so a window in that home never
@@ -12,7 +12,7 @@ pub fn run() -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("llm-panel-qt --demo-data: {e}");
+            eprintln!("locallm-app --demo-data: {e}");
             2
         }
     }
@@ -258,7 +258,7 @@ fn artifact_blocks() -> Vec<String> {
         })
         .collect();
     let markdown = format!(
-        "<artifact id=\"readme\" type=\"markdown\" title=\"README\">\n# LLM Panel\n\nA desktop app for a local model.\n\n| Part | Language \
+        "<artifact id=\"readme\" type=\"markdown\" title=\"README\">\n# LocalLM\n\nA desktop app for a local model.\n\n| Part | Language \
          |\n|:--|:--|\n| Engine | Rust |\n| Screens | QML |\n\n```rust\nfn main() {{\n    println!(\"hello\");\n}}\n```\n\n{sections}</artifact>"
     );
     let svg = "<artifact id=\"badge\" type=\"svg\" title=\"Badge\">\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"240\" height=\"60\" \

@@ -229,7 +229,7 @@ impl Mcp {
 /// The patch with these entries.
 fn text(entries: &Map<String, Value>) -> String {
     // JSON is YAML: no quoting rules of YAML's own to get wrong
-    format!("# Written by LLM Panel: the Code screen's MCP servers. Changes here are overwritten.\n- id: {ROW}\n  config: {}\n", json!({ "servers": entries }))
+    format!("# Written by LocalLM: the Code screen's MCP servers. Changes here are overwritten.\n- id: {ROW}\n  config: {}\n", json!({ "servers": entries }))
 }
 
 /// LLM Panel's own server's entry.
@@ -313,7 +313,7 @@ pub fn expand(s: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<String, S
         };
         let ok = var.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
         if !ok || default.is_some_and(|d| d.contains("${")) {
-            return Err(format!("it uses ${{{inner}}}, which LLM Panel can't fill in"));
+            return Err(format!("it uses ${{{inner}}}, which LocalLM can't fill in"));
         }
         match env(var).filter(|v| !v.is_empty()) {
             Some(v) => out.push_str(&v),

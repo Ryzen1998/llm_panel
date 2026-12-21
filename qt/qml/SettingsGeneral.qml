@@ -35,7 +35,7 @@ SettingsSheet {
 
     SettingSection {
         title: qsTr("General")
-        caption: qsTr("how LLM Panel looks and behaves")
+        caption: qsTr("how LocalLM looks and behaves")
         first: true
 
         SettingRow {
@@ -75,7 +75,7 @@ SettingsSheet {
 
         SettingRow {
             label: qsTr("Tell me when a reply is done")
-            desc: qsTr("A desktop notification, only while LLM Panel isn't in front.")
+            desc: qsTr("A desktop notification, only while LocalLM isn't in front.")
             words: qsTr("notify notification")
 
             Toggle {

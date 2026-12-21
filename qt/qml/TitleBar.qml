@@ -51,7 +51,7 @@ Rectangle {
 
         Text {
             anchors.verticalCenter: parent.verticalCenter
-            text: "LLM Panel"
+            text: "LocalLM"
             color: bar.active ? Theme.textDim : Theme.textFaint
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize

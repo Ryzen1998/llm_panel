@@ -671,8 +671,8 @@ mod tests {
         let search = s.get(Section::Web, "searchProvider").unwrap();
         assert_eq!(check(search, &json!("deepseek-search-api"), Some(&providers), None), Err("No search provider is installed here.".into()));
 
-        let models = ModelChoice::from_catalog(&json!({"groups": [{"id": "llamacpp", "name": "LLM Panel (Qwen4 35B Unbound)", "models": [{"id": "qwen4-unbound", "name": "Qwen4 35B Unbound"}, {"id": "bare"}]}]}));
-        assert_eq!((models[0].name.as_str(), models[0].model.as_str(), models[0].provider_name.as_str()), ("Qwen4 35B Unbound", "qwen4-unbound", "LLM Panel (Qwen4 35B Unbound)"));
+        let models = ModelChoice::from_catalog(&json!({"groups": [{"id": "llamacpp", "name": "LocalLM (Qwen4 35B Unbound)", "models": [{"id": "qwen4-unbound", "name": "Qwen4 35B Unbound"}, {"id": "bare"}]}]}));
+        assert_eq!((models[0].name.as_str(), models[0].model.as_str(), models[0].provider_name.as_str()), ("Qwen4 35B Unbound", "qwen4-unbound", "LocalLM (Qwen4 35B Unbound)"));
         assert_eq!(models[1].name, "bare", "a model with no name of its own goes by its id");
         let state = SectionState::from_view(Section::SubagentModels, None);
         let default = state.get("defaultModel").unwrap();

@@ -583,7 +583,7 @@ pub fn save_user(list: &UserList) -> Result<(), String> {
 /// or a single entry (named `fallback`). JSON with comments is fine.
 pub fn from_snippet(text: &str, fallback: &str) -> Result<Vec<Server>, String> {
     let clean = strip_jsonc(text);
-    let v: Value = serde_json::from_str(clean.trim()).or_else(|_| serde_json::from_str(&format!("{{{}}}", clean.trim().trim_end_matches(',')))).map_err(|e| format!("That isn't JSON LLM Panel can read ({}).", plain_json_error(&e)))?;
+    let v: Value = serde_json::from_str(clean.trim()).or_else(|_| serde_json::from_str(&format!("{{{}}}", clean.trim().trim_end_matches(',')))).map_err(|e| format!("That isn't JSON LocalLM can read ({}).", plain_json_error(&e)))?;
     let o = v.as_object().ok_or("Paste a JSON object.")?;
     let servers = o.get("mcpServers").or_else(|| o.get("servers")).or_else(|| o.get("mcp").and_then(|m| m.get("servers")));
     let entry_like = |x: &Value| x.get("command").is_some() || x.get("url").is_some() || x.get("type").is_some();
@@ -1197,7 +1197,7 @@ fn entries(v: &Value, read: fn(&str, &Value) -> Option<Server>) -> Vec<FoundServ
                 notes.push("has a VS Code input variable (${input:…}): fill in the value after adding it".into());
             }
             if server.extra.contains_key("envFile") {
-                notes.push("reads an env file, which LLM Panel doesn't: add the values to its environment".into());
+                notes.push("reads an env file, which LocalLM doesn't: add the values to its environment".into());
             }
             FoundServer { server, notes }
         })
@@ -1457,10 +1457,10 @@ impl Way {
     /// Why LLM Panel can't add it this way yet, if it can't.
     pub fn unsupported(&self) -> Option<String> {
         match self {
-            Way::Package { transport, .. } if transport != "stdio" => Some("It runs as a local web server, which LLM Panel doesn't set up yet.".into()),
+            Way::Package { transport, .. } if transport != "stdio" => Some("It runs as a local web server, which LocalLM doesn't set up yet.".into()),
             Way::Package { registry, .. } if registry == "nuget" => Some(".NET packages (dnx) aren't supported yet.".into()),
-            Way::Package { runtime, .. } if !["npx", "uvx", "docker"].contains(&runtime.as_str()) => Some(format!("It needs {runtime}, which LLM Panel doesn't run yet.")),
-            Way::Remote { url, .. } if url.contains('{') => Some("Its address has parts to fill in, which LLM Panel doesn't support yet.".into()),
+            Way::Package { runtime, .. } if !["npx", "uvx", "docker"].contains(&runtime.as_str()) => Some(format!("It needs {runtime}, which LocalLM doesn't run yet.")),
+            Way::Remote { url, .. } if url.contains('{') => Some("Its address has parts to fill in, which LocalLM doesn't support yet.".into()),
             _ => None,
         }
     }
@@ -2290,10 +2290,10 @@ mod tests {
         assert_eq!(tool_server("mcp__llm_panel__x", &two), Some(("llm_panel", "x")));
         // LLM Panel's own server keeps its name
         let mut user = UserList::default();
-        user.put(None, Server::stdio("LLM Panel", "x", &[]));
+        user.put(None, Server::stdio("LocalLM", "x", &[]));
         let proj = ProjectServer { server: Server::stdio("llm_panel", "z", &[]), file: ".mcp.json".into(), fingerprint: "f".into() };
         let mut g = for_jcode(&user, &[&proj]);
-        assert_eq!(g.names.get("llm_panel_user"), Some(&Origin::User("LLM Panel".into())));
+        assert_eq!(g.names.get("llm_panel_user"), Some(&Origin::User("LocalLM".into())));
         assert_eq!(g.names.get("llm_panel_project"), Some(&Origin::Project("llm_panel".into())));
         let mut names = g.names.clone();
         add_panel(&mut g, &mut names, json!({"command": "llm-panel", "args": ["jcode-mcp"]}));
@@ -2617,7 +2617,7 @@ for line in sys.stdin:
     #[test]
     fn a_reference_that_cant_be_filled_in_is_said_and_urls_join() {
         let r = probe_for(&Server { env: [("K".to_string(), "${credential:gh}".to_string())].into(), ..Server::stdio("x", "llm-panel-no-such-program", &[]) }, 30);
-        assert_eq!(r.message, "It can't start: it uses ${credential:gh}, which LLM Panel can't fill in.");
+        assert_eq!(r.message, "It can't start: it uses ${credential:gh}, which LocalLM can't fill in.");
         assert_eq!(join_url("http://h:1/sse?x=1", "/messages?s=2"), Some("http://h:1/messages?s=2".into()));
         assert_eq!(join_url("http://h:1/a/sse", "msg"), Some("http://h:1/a/msg".into()));
         assert_eq!(join_url("http://h:1", "msg"), Some("http://h:1/msg".into()));

@@ -250,9 +250,12 @@ pub fn shutdown() {
     }
 }
 
-/// The program, for LLM Panel's own MCP server (`<program> jcode-mcp`).
+/// The program for LocalLM's own MCP server (`<program> jcode-mcp`): the `locallm` command beside
+/// this program (no Qt, so it starts in a few milliseconds), else this program, which runs it too.
 fn program() -> PathBuf {
-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("llm-panel-qt"))
+    llm_panel_engine::programs::beside_me(llm_panel_engine::programs::COMMAND)
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_else(|| PathBuf::from(llm_panel_engine::programs::APP))
 }
 
 /// Under test (`LLM_PANEL_QT_FAKE`), the Code screen's dsh: the program `LLM_PANEL_DSH_PROGRAM`
@@ -860,7 +863,13 @@ fn step_json(i: usize, s: &Step, project: Option<&str>) -> Value {
             tone = "warn";
         }
         StepState::Denied => {
-            right = if s.decision == Some(PermissionDecision::Deny) { "denied".into() } else { "not run".into() };
+            right = if s.decision == Some(PermissionDecision::Deny) {
+                "denied".into()
+            } else if s.refused_in_plan() {
+                "refused · Plan mode".into()
+            } else {
+                "not run".into()
+            };
             tone = "faint";
         }
         StepState::Stopped => {
@@ -1300,7 +1309,7 @@ impl agent::Backend for NoGate {
     }
 
     fn run(self: Box<Self>, link: agent::Link) {
-        link.emit(agent::Ev::EngineDown { reason: DownReason::Unreachable, message: format!("LLM Panel couldn't open the coding agent's gate ({}), so the coding agent wasn't started.", self.0) });
+        link.emit(agent::Ev::EngineDown { reason: DownReason::Unreachable, message: format!("LocalLM couldn't open the coding agent's gate ({}), so the coding agent wasn't started.", self.0) });
     }
 }
 

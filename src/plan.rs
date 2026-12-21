@@ -42,11 +42,11 @@ const OPTION_CAP: usize = 300;
 // ======================================================================= what the agent is told
 
 /// Where the note after a message sent in Plan mode starts (it runs to the end of the message).
-const NOTE_TAG: &str = "\n\n[LLM Panel: Plan mode is on.";
+const NOTE_TAG: &str = "\n\n[LocalLM: Plan mode is on.";
 
 /// The note after each message sent in Plan mode (after it, so a title made from the message's
 /// start is the user's words).
-pub const NOTE: &str = "[LLM Panel: Plan mode is on. It is read-only: you can read files, search and run read-only commands, but edits, writes and other commands are blocked until the user approves a plan. Explore the code to understand the task. If something is unclear or there is a real choice to make, ask the user with the ask_user tool. When you know what to do, call present_plan with a concrete plan: what you will change, in which files, and how you will check that it works. Do not build anything yet.]";
+pub const NOTE: &str = "[LocalLM: Plan mode is on. It is read-only: you can read files, search and run read-only commands, but edits, writes and other commands are blocked until the user approves a plan. Explore the code to understand the task. If something is unclear or there is a real choice to make, ask the user with the ask_user tool. When you know what to do, call present_plan with a concrete plan: what you will change, in which files, and how you will check that it works. Do not build anything yet.]";
 
 /// A message as sent in Plan mode.
 pub fn with_note(text: &str) -> String {
@@ -90,7 +90,7 @@ pub fn approved(mode: ApprovalMode) -> String {
         ApprovalMode::Turbo | ApprovalMode::Plan => "edits and commands run without asking",
     };
     format!(
-        "{APPROVED} LLM Panel has left Plan mode and is now in {} mode: {how}. Build it now, following the plan step by step. Keep your todo list up to date, and say what you did when you are done.",
+        "{APPROVED} LocalLM has left Plan mode and is now in {} mode: {how}. Build it now, following the plan step by step. Keep your todo list up to date, and say what you did when you are done.",
         mode_name(mode)
     )
 }
@@ -120,17 +120,17 @@ pub fn feedback_in(result: &str) -> Option<&str> {
 }
 
 /// `present_plan` outside Plan mode.
-pub const NOT_PLANNING: &str = "LLM Panel is not in Plan mode, so the plan needs no approval: carry on with the task.";
+pub const NOT_PLANNING: &str = "LocalLM is not in Plan mode, so the plan needs no approval: carry on with the task.";
 /// The user stopped the task while the question was open.
 pub const STOPPED: &str = "The user stopped the task before answering.";
 /// The turn ended, or the call was closed, while the question was open.
 pub const ENDED: &str = "The question was closed before the user answered.";
 /// LLM Panel quit while the question was open.
-pub const CLOSED: &str = "LLM Panel closed before the user answered.";
+pub const CLOSED: &str = "LocalLM closed before the user answered.";
 /// A request the panel can't place.
-pub const UNMATCHED: &str = "LLM Panel couldn't match this call to one it let through, so the user wasn't asked.";
+pub const UNMATCHED: &str = "LocalLM couldn't match this call to one it let through, so the user wasn't asked.";
 /// No panel to ask.
-const GONE: &str = "LLM Panel isn't answering, so the user couldn't be asked. Carry on without the answer, or ask in your reply.";
+const GONE: &str = "LocalLM isn't answering, so the user couldn't be asked. Carry on without the answer, or ask in your reply.";
 
 // ======================================================================= the tools
 
@@ -179,7 +179,7 @@ fn tools() -> Value {
         },
         {
             "name": SHOT_TOOL,
-            "description": "Take a screenshot of the user's whole screen (every monitor) and save it as a PNG file. Use it when the user asks you to look at, check or show something on their screen or in an app they have open (a browser page, a window, an error), or when you need to see how something you built looks on their desktop. It works on Linux (Wayland and X11) and Windows: don't write your own screenshot code or install screenshot programs. LLM Panel's own window is usually in front when you call it: if the user wants another app on the screenshot, ask them to bring it to the front and pass delay_seconds (5 is usually enough). The result gives the saved file and a smaller copy: call the read tool on the smaller copy to see the picture.",
+            "description": "Take a screenshot of the user's whole screen (every monitor) and save it as a PNG file. Use it when the user asks you to look at, check or show something on their screen or in an app they have open (a browser page, a window, an error), or when you need to see how something you built looks on their desktop. It works on Linux (Wayland and X11) and Windows: don't write your own screenshot code or install screenshot programs. LocalLM's own window is usually in front when you call it: if the user wants another app on the screenshot, ask them to bring it to the front and pass delay_seconds (5 is usually enough). The result gives the saved file and a smaller copy: call the read tool on the smaller copy to see the picture.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -346,11 +346,11 @@ mod tests {
     #[test]
     fn the_note_comes_off_again() {
         let sent = with_note("Add a --verbose flag");
-        assert!(sent.starts_with("Add a --verbose flag\n\n[LLM Panel: Plan mode is on.") && sent.ends_with(']'));
+        assert!(sent.starts_with("Add a --verbose flag\n\n[LocalLM: Plan mode is on.") && sent.ends_with(']'));
         assert_eq!(strip_note(&sent), Some("Add a --verbose flag"));
         assert_eq!(strip_note("Add a --verbose flag"), None);
         // a note of an earlier wording still comes off, and only the last one
-        assert_eq!(strip_note("hi\n\n[LLM Panel: Plan mode is on. Older words.]"), Some("hi"));
+        assert_eq!(strip_note("hi\n\n[LocalLM: Plan mode is on. Older words.]"), Some("hi"));
         let quoted = format!("Why does it say {NOTE_TAG:?}?");
         assert_eq!(strip_note(&with_note(&quoted)), Some(quoted.as_str()));
     }

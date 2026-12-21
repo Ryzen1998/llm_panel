@@ -225,7 +225,7 @@ impl Instance {
                     return Ok(inst);
                 }
                 Err(e) if e.code == "io" && inst.running() && Instant::now() < end && !cancel.load(std::sync::atomic::Ordering::Relaxed) => {
-                    push(&inst.log, format!("(LLM Panel) signing in failed, trying again: {e}"));
+                    push(&inst.log, format!("(LocalLM) signing in failed, trying again: {e}"));
                     std::thread::sleep(Duration::from_millis(250));
                 }
                 Err(e) => {

@@ -31,7 +31,7 @@ const LINE_CAP: u64 = 64 << 20;
 /// How long a connection has to say hello.
 const HELLO_WAIT: Duration = Duration::from_secs(10);
 /// The answer when no Code screen listens.
-pub const NO_SCREEN: &str = "LLM Panel's Code screen isn't open, so this tool call was not run.";
+pub const NO_SCREEN: &str = "LocalLM's Code screen isn't open, so this tool call was not run.";
 
 /// What the gate tells the backend, with the connection's number.
 #[derive(Debug)]
@@ -62,7 +62,7 @@ impl std::fmt::Debug for PanelAsk {
 }
 
 /// The answer to LLM Panel's own MCP server when no Code screen listens.
-pub const NO_SCREEN_PANEL: &str = "LLM Panel's Code screen isn't open, so this call was not answered.";
+pub const NO_SCREEN_PANEL: &str = "LocalLM's Code screen isn't open, so this call was not answered.";
 
 struct Inner {
     nonce: String,

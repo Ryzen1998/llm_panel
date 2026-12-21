@@ -548,7 +548,7 @@ fn a_crash_leaves_rows_from_last_time() {
     }
     let note = engine.view().leftover_note().expect("the note after a crash");
     say(&format!("note: {note}"));
-    assert!(note.starts_with("LLM Panel didn't shut down cleanly last time, so "), "{note}");
+    assert!(note.starts_with("LocalLM didn't shut down cleanly last time, so "), "{note}");
     engine.stop_leftover();
     assert!(wait(20, || engine.view().counts().alive == 0), "{:?}", engine.view().rows);
     assert!(engine.view().rows.iter().all(|r| r.status == Status::Stopped), "{:?}", engine.view().rows);
@@ -683,7 +683,7 @@ fn settings_change_live_and_last() {
     assert_eq!(models.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(), ["qwen4-unbound", "qwen4-other"]);
     // the list reads as names: each model's own, the id beside it
     assert_eq!(models.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Scripted", "Other"]);
-    assert!(models.iter().all(|m| m.provider_name == "LLM Panel (Scripted)"), "{models:?}");
+    assert!(models.iter().all(|m| m.provider_name == "LocalLM (Scripted)"), "{models:?}");
 
     // the command time limit, without a restart: a command past it moves to the background
     let shell = s.section(Section::Shell);
@@ -1433,7 +1433,7 @@ mod backend {
         let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
         assert!(
             home.to_string_lossy().contains("/target/dsh-engine-test"),
-            "this test writes LLM Panel's MCP files: run it with tests/dsh/run-engine-tests.sh (a fake HOME)"
+            "this test writes LocalLM's MCP files: run it with tests/dsh/run-engine-tests.sh (a fake HOME)"
         );
         let echo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/dsh/mcp_echo.py");
         let dir = base().join("backend-mcp");
@@ -1598,7 +1598,7 @@ mod backend {
         let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
         assert!(
             home.to_string_lossy().contains("/target/dsh-engine-test"),
-            "this test writes LLM Panel's MCP files: run it with tests/dsh/run-engine-tests.sh (a fake HOME)"
+            "this test writes LocalLM's MCP files: run it with tests/dsh/run-engine-tests.sh (a fake HOME)"
         );
         let echo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/dsh/mcp_echo.py");
         let dir = base().join("backend-mcp-quit");

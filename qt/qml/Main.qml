@@ -166,7 +166,7 @@ ApplicationWindow {
     minimumWidth: Math.round(760 * Theme.zoom)
     minimumHeight: Math.round(520 * Theme.zoom)
     visible: true
-    title: messages.title !== "" ? messages.title + " — LLM Panel" : "LLM Panel"
+    title: messages.title !== "" ? messages.title + " — LocalLM" : "LocalLM"
     color: Theme.bg1
     flags: Qt.Window | Qt.FramelessWindowHint
     font.family: Theme.fontFamily

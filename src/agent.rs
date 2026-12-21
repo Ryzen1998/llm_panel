@@ -1129,7 +1129,7 @@ pub fn write_demo_project(dir: &Path) -> Result<(), String> {
         }
         std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))
     };
-    write(DEMO_MARKER, "Demo project written by LLM Panel's scripted coding engine. Safe to delete.\n")?;
+    write(DEMO_MARKER, "Demo project written by LocalLM's scripted coding engine. Safe to delete.\n")?;
     for (rel, text) in DEMO_FILES {
         write(rel, text)?;
     }
@@ -1560,7 +1560,7 @@ impl Mock {
         let s = &self.sessions[self.cur];
         if gated && s.mode == ApprovalMode::Plan && !(name == "bash" && crate::guard::read_only_command(&input, Some(Path::new(&self.dir())), None)) {
             self.open_call = None;
-            let msg = "Blocked: LLM Panel is in Plan mode, which is read-only. Don't retry this; call present_plan when your plan is ready.";
+            let msg = "Blocked: LocalLM is in Plan mode, which is read-only. Don't retry this; call present_plan when your plan is ready.";
             self.sessions[self.cur].history.push(HistoryMessage::new("tool", msg, Some(HistoryTool { id: call_id.clone(), name: name.into(), input, background: None })));
             self.emit(link, Ev::ToolDone { session_id: sid, call_id, name: name.into(), output: String::new(), error: Some(msg.into()) })?;
             return Ok(false);

@@ -79,7 +79,7 @@ Popup {
         if (both)
             return "";
         if (canLeave)
-            return keepCount === 1 ? qsTr("%1 LLM Panel started is running: stop it, or leave it running?").arg(strong(qsTr("1 program"))) : qsTr("%1 LLM Panel started are running: stop them, or leave them running?").arg(strong(qsTr("%1 programs").arg(keepCount)));
+            return keepCount === 1 ? qsTr("%1 LocalLM started is running: stop it, or leave it running?").arg(strong(qsTr("1 program"))) : qsTr("%1 LocalLM started are running: stop them, or leave them running?").arg(strong(qsTr("%1 programs").arg(keepCount)));
         if (processCount > 0)
             return processCount === 1 ? qsTr("%1; quitting stops it.").arg(strong(qsTr("1 process is running"))) : qsTr("%1; quitting stops them.").arg(strong(qsTr("%1 processes are running").arg(processCount)));
         if (task)
@@ -312,7 +312,7 @@ Popup {
             Text {
                 x: Theme.space16
                 anchors.verticalCenter: parent.verticalCenter
-                text: qsTr("Quit LLM Panel?")
+                text: qsTr("Quit LocalLM?")
                 color: Theme.text
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize
@@ -382,7 +382,7 @@ Popup {
                     Caps {
                         objectName: "stopsLabel"
                         visible: prompt.both
-                        text: qsTr("Stops when LLM Panel quits")
+                        text: qsTr("Stops when LocalLM quits")
                     }
 
                     Well {

@@ -193,7 +193,7 @@ DialogPopup {
         width: d.bodyWidth
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
-        text: d.form.publisher ? qsTr("From the MCP Registry, published by %1. LLM Panel hasn't checked what it does.").arg(d.form.publisher) : qsTr("From the MCP Registry. LLM Panel hasn't checked what it does.")
+        text: d.form.publisher ? qsTr("From the MCP Registry, published by %1. LocalLM hasn't checked what it does.").arg(d.form.publisher) : qsTr("From the MCP Registry. LocalLM hasn't checked what it does.")
         color: Theme.textMuted
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSizeSmall

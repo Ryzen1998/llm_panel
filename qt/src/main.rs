@@ -35,7 +35,7 @@ fn main() {
         // LLM Panel's own MCP server, as the Code screen's coding agent runs it
         Some(a) if a == llm_panel_engine::plan::MCP_ARG => llm_panel_engine::plan::mcp_main(),
         Some("--version") => {
-            println!("llm-panel-qt {}", env!("CARGO_PKG_VERSION"));
+            println!("locallm-app {}", env!("CARGO_PKG_VERSION"));
             return;
         }
         Some("--demo-data") => std::process::exit(demo::run()),
@@ -48,7 +48,7 @@ fn main() {
     // under test, Start runs this program as the scripted model server (`fake_server.rs`)
     if std::env::var_os("LLM_PANEL_QT_SERVE").is_some() {
         if std::env::var_os("LLM_PANEL_QT_FAKE").is_none() || demo::not_real_home().is_err() {
-            eprintln!("llm-panel-qt: refusing: the scripted model server runs only under test, in a fake home");
+            eprintln!("locallm-app: refusing: the scripted model server runs only under test, in a fake home");
             std::process::exit(2);
         }
         std::process::exit(fake_server::serve_as_model());
@@ -56,13 +56,13 @@ fn main() {
     // under test, a tool the Tools menu opens is this program, standing in for it
     if std::env::var_os("LLM_PANEL_QT_TOOL").is_some() {
         if std::env::var_os("LLM_PANEL_QT_FAKE").is_none() || demo::not_real_home().is_err() {
-            eprintln!("llm-panel-qt: refusing: a tool's stand-in runs only under test, in a fake home");
+            eprintln!("locallm-app: refusing: a tool's stand-in runs only under test, in a fake home");
             std::process::exit(2);
         }
         std::process::exit(fake_server::stand_in_tool());
     }
     if let Err(e) = check_test_setup() {
-        eprintln!("llm-panel-qt: {e}");
+        eprintln!("locallm-app: {e}");
         std::process::exit(2);
     }
     // one window on the chats and settings, of either app: the egui app's lock and socket. A
@@ -70,8 +70,8 @@ fn main() {
     let (window, listener) = match daemon::start_window() {
         daemon::WindowStart::Raised => return,
         daemon::WindowStart::Refused(msg) => {
-            eprintln!("llm-panel-qt: {msg}");
-            platform::desktop::alert("LLM Panel didn't open", &msg);
+            eprintln!("locallm-app: {msg}");
+            platform::desktop::alert("LocalLM didn't open", &msg);
             std::process::exit(1);
         }
         daemon::WindowStart::Open(lock, listener) => (lock, listener),

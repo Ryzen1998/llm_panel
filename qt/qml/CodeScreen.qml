@@ -448,7 +448,7 @@ Item {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            text: !scr.st.down ? "" : scr.st.down.reason === "notInstalled" ? qsTr("The Code screen's agent is DeepSeek Harness, which isn't installed in LLM Panel's folder yet (%1). It runs on your model, on this computer.").arg("~/local-llm/dsh") : scr.st.down.text
+            text: !scr.st.down ? "" : scr.st.down.reason === "notInstalled" ? qsTr("The Code screen's agent is DeepSeek Harness, which isn't installed in LocalLM's folder yet (%1). It runs on your model, on this computer.").arg("~/local-llm/dsh") : scr.st.down.text
             color: Theme.textMuted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize

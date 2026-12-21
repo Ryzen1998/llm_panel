@@ -114,7 +114,7 @@ fn request(get: &dyn Fn(&str) -> Option<String>, own: &str, cancel: &AtomicBool,
             Err(match (before[0], before.get(1).copied().flatten()) {
                 _ if now => Error::Refused { undo: None },
                 (Some(false), _) => Error::Refused { undo: Some(reset_command(ids[0])) },
-                (Some(true), _) => Error::Failed("the portal said no without asking, though it keeps a yes for LLM Panel".into()),
+                (Some(true), _) => Error::Failed("the portal said no without asking, though it keeps a yes for LocalLM".into()),
                 (None, Some(false)) => Error::Refused { undo: Some(reset_command("")) },
                 (None, _) => Error::Unasked,
             })

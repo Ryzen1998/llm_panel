@@ -1,5 +1,6 @@
 //! `llm-panel daemon`: the app without a window. It owns the model server, chats and streaming,
 //! and serves any number of clients (the TUI) over a Unix socket, so closing a terminal only detaches.
+use crate::programs::CLI;
 use crate::core::Core;
 use crate::proto::{Cmd, Ev};
 use crate::store::root;
@@ -211,13 +212,13 @@ fn lock_message(e: LockErr) -> String {
         LockErr::Io(m) => m,
         LockErr::Held => match holder() {
             Some(h) if h.role == "daemon" => format!(
-                "the daemon (pid {}) is running but not answering on {} — run `llm-panel stop` to stop it, then try again",
+                "the daemon (pid {}) is running but not answering on {} — run `{CLI} stop` to stop it, then try again",
                 h.pid,
                 h.sock.unwrap_or_else(sock_path).display()
             ),
-            Some(h) if h.role == "setup" => format!("`llm-panel setup` is running (pid {}) — wait for it to finish", h.pid),
-            Some(_) => "the LLM Panel window is open — close it first (the GUI and the daemon can't run together)".into(),
-            None => "another LLM Panel process is starting up — try again in a moment".into(),
+            Some(h) if h.role == "setup" => format!("`{CLI} setup` is running (pid {}) — wait for it to finish", h.pid),
+            Some(_) => "the LocalLM window is open — close it first (the GUI and the daemon can't run together)".into(),
+            None => "another LocalLM process is starting up — try again in a moment".into(),
         },
     }
 }
@@ -227,11 +228,11 @@ pub fn window_lock_message(e: LockErr) -> String {
     match e {
         LockErr::Io(m) => m,
         LockErr::Held => match holder() {
-            Some(h) if h.role == "setup" => format!("`llm-panel setup` is running (pid {}) — wait for it to finish.", h.pid),
-            Some(h) if h.role == "window" => format!("LLM Panel is already open (pid {}).", h.pid),
-            None => "Another LLM Panel process is starting up — try again in a moment.".into(),
+            Some(h) if h.role == "setup" => format!("`{CLI} setup` is running (pid {}) — wait for it to finish.", h.pid),
+            Some(h) if h.role == "window" => format!("LocalLM is already open (pid {}).", h.pid),
+            None => "Another LocalLM process is starting up — try again in a moment.".into(),
             Some(_) => {
-                "The headless daemon is running. Use `llm-panel tui` in a terminal, or run `llm-panel stop` first to use the desktop app.".into()
+                format!("The headless daemon is running. Use `{CLI} tui` in a terminal, or run `{CLI} stop` first to use the desktop app.")
             }
         },
     }
@@ -273,7 +274,7 @@ fn locked_exit(msg: &str) -> ! {
 pub fn run() -> Result<(), String> {
     let sock = sock_path();
     if is_running() {
-        locked_exit("the daemon is already running (attach with `llm-panel tui`)");
+        locked_exit(&format!("the daemon is already running (attach with `{CLI} tui`)"));
     }
     let mut lock = match try_lock() {
         Ok(l) => l,
@@ -288,7 +289,7 @@ pub fn run() -> Result<(), String> {
     // a client that goes away must not kill us on the next write; systemctl stop, logout, Ctrl-C:
     // shut down cleanly (save the chat being answered) instead of dying
     platform::signals::catch_stop_requests();
-    println!("llm-panel daemon {} listening on {}", env!("CARGO_PKG_VERSION"), sock.display());
+    println!("{CLI} daemon {} listening on {}", env!("CARGO_PKG_VERSION"), sock.display());
 
     let (tx, rx) = channel::<Input>();
     std::thread::spawn(move || {

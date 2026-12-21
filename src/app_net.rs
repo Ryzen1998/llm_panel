@@ -209,9 +209,9 @@ fn serve(s: &Shared, mut client: TcpStream) {
     let refuse = |client: &mut TcpStream, target: &str, why: Why| {
         (s.on_event)(&Event::Refused { target: target.to_string(), why });
         let (status, body) = match why {
-            Why::Local => ("403 Forbidden", "LLM Panel: apps can't reach this computer or the local network.\n"),
-            Why::Off => ("403 Forbidden", "LLM Panel: this app's internet is off.\n"),
-            Why::NotTunnel => ("405 Method Not Allowed", "LLM Panel: apps reach the internet over https and wss only.\n"),
+            Why::Local => ("403 Forbidden", "LocalLM: apps can't reach this computer or the local network.\n"),
+            Why::Off => ("403 Forbidden", "LocalLM: this app's internet is off.\n"),
+            Why::NotTunnel => ("405 Method Not Allowed", "LocalLM: apps reach the internet over https and wss only.\n"),
             Why::Malformed => ("400 Bad Request", ""),
         };
         answer(client, status, body);
@@ -245,7 +245,7 @@ fn serve(s: &Shared, mut client: TcpStream) {
     };
     if ips.is_empty() {
         (s.on_event)(&Event::Failed { target: target.to_string() });
-        return answer(&mut client, "502 Bad Gateway", &format!("LLM Panel: couldn't find {target}.\n"));
+        return answer(&mut client, "502 Bad Gateway", &format!("LocalLM: couldn't find {target}.\n"));
     }
     // every address, before connecting to any
     if !(s.rules.allow)(&ips) {
@@ -266,7 +266,7 @@ fn serve(s: &Shared, mut client: TcpStream) {
     let Some(mut upstream) = upstream else {
         (s.on_event)(&Event::Failed { target: target.to_string() });
         let status = if timed_out { "504 Gateway Timeout" } else { "502 Bad Gateway" };
-        return answer(&mut client, status, &format!("LLM Panel: couldn't reach {target}.\n"));
+        return answer(&mut client, status, &format!("LocalLM: couldn't reach {target}.\n"));
     };
     let to = upstream.peer_addr().unwrap_or_else(|_| SocketAddr::new(ips[0], port));
     let id = s.next.fetch_add(1, SeqCst);

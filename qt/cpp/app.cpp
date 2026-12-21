@@ -81,12 +81,13 @@ void setLook()
 std::int32_t run()
 {
     static int argc = 1;
-    static char name[] = "llm-panel-qt";
+    // (X11 takes the window's class from it: StartupWMClass=locallm)
+    static char name[] = "locallm";
     static char *argv[] = {name, nullptr};
 
-    QGuiApplication::setApplicationName(QStringLiteral("LLM Panel"));
+    QGuiApplication::setApplicationName(QStringLiteral("LocalLM"));
     // the Wayland app id: the desktop file and the icon GNOME shows
-    QGuiApplication::setDesktopFileName(QStringLiteral("llm-panel-qt"));
+    QGuiApplication::setDesktopFileName(QStringLiteral("locallm"));
 #ifdef LP_WEBENGINE
     registerArtifactSchemes();
     QtWebEngineQuick::initialize();

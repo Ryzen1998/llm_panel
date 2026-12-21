@@ -1,4 +1,4 @@
-//! An installed app's own process (`llm-panel-qt --app <id>`, CLAUDE.md "Artifact apps"): the one
+//! An installed app's own process (`locallm-app --app <id>`, CLAUDE.md "Artifact apps"): the one
 //! artifact the app was made from, in a window under the app's own name and icon, with its own web
 //! profile (what its pages save stays in `apps/<id>/web`). No chat, no model, no main window's
 //! lock: only the app's own (one window per app, `artifact_apps::hold`).
@@ -183,16 +183,16 @@ pub fn ask(id: &str, line: &str) -> Option<String> {
     Some(out.trim().to_string())
 }
 
-/// `llm-panel-qt --app <id>`: the app's window, until it closes; the exit code.
+/// `locallm-app --app <id>`: the app's window, until it closes; the exit code.
 pub fn run(id: &str) -> i32 {
     platform::user::init_home();
     let fail = |msg: &str| {
-        eprintln!("llm-panel-qt --app {id}: {msg}");
+        eprintln!("locallm-app --app {id}: {msg}");
         platform::desktop::alert("The app didn't open", msg);
         1
     };
     if !cfg!(feature = "webengine") {
-        return fail("This build of LLM Panel has no Qt WebEngine, which apps run in.");
+        return fail("This build of LocalLM has no Qt WebEngine, which apps run in.");
     }
     let testing = std::env::var_os("LLM_PANEL_QT_STEPS").is_some();
     if testing && let Err(e) = crate::demo::not_real_home() {
@@ -224,13 +224,13 @@ pub fn run(id: &str) -> i32 {
     if platform::WINDOWS
         && let Err(e) = platform::launcher::set_app_id(&artifact_apps::windows_app_id(id))
     {
-        eprintln!("llm-panel-qt --app {id}: the taskbar won't group it as its own app: {e}");
+        eprintln!("locallm-app --app {id}: the taskbar won't group it as its own app: {e}");
     }
     let sock = sock_path(id);
     let _ = std::fs::remove_file(&sock);
     match platform::ipc::Listener::bind(&sock) {
         Ok(l) => serve(l),
-        Err(e) => eprintln!("llm-panel-qt --app {id}: no socket, so a second launch can't bring it forward: {e}"),
+        Err(e) => eprintln!("locallm-app --app {id}: no socket, so a second launch can't bring it forward: {e}"),
     }
 
     #[cfg(feature = "webengine")]
@@ -240,7 +240,7 @@ pub fn run(id: &str) -> i32 {
             match app_net::start(on_proxy_event) {
                 Ok(p) => Some(p),
                 Err(e) => {
-                    eprintln!("llm-panel-qt --app {id}: the internet proxy didn't start, so the app runs without: {e}");
+                    eprintln!("locallm-app --app {id}: the internet proxy didn't start, so the app runs without: {e}");
                     None
                 }
             }
@@ -285,7 +285,7 @@ pub fn run(id: &str) -> i32 {
             Err(e) => fail(&format!("It couldn't be removed: {e}")),
         },
         Exit::Restart => {
-            let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("llm-panel-qt"));
+            let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("locallm-app"));
             match std::process::Command::new(me).arg("--app").arg(id).spawn() {
                 Ok(_) => 0,
                 Err(e) => fail(&format!("It didn't start again: {e}")),
@@ -474,7 +474,7 @@ impl qobject::AppHost {
         let cx = ctx();
         match artifact_apps::set_internet(&cx.places, &cx.id, on) {
             Ok(m) => self.as_mut().apply_internet(m.internet),
-            Err(e) => eprintln!("llm-panel-qt --app {}: the switch wasn't saved: {e}", cx.id),
+            Err(e) => eprintln!("locallm-app --app {}: the switch wasn't saved: {e}", cx.id),
         }
     }
 

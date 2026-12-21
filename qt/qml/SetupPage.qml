@@ -146,7 +146,7 @@ Rectangle {
                     spacing: Theme.space4
 
                     Text {
-                        text: page.phase === "done" ? qsTr("LLM Panel is ready") : qsTr("Set up LLM Panel")
+                        text: page.phase === "done" ? qsTr("LocalLM is ready") : qsTr("Set up LocalLM")
                         color: Theme.text
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSizeDisplay

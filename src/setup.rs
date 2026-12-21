@@ -3,6 +3,7 @@
 //! CUDA 13 cuBLAS (no sudo needed), Qwen4-35B-A3B-Unbound-NVFP4.basalt (~34.4 GB),
 //! and OpenCode wired directly to Basalt. The wizard's state and the install are here; the egui
 //! app draws it (`setup_ui.rs`).
+use crate::programs::{self, CLI};
 use crate::platform::{self, Sig};
 use crate::repaint::Repaint;
 use crate::server;
@@ -269,40 +270,69 @@ fn send_log(tx: &Sender<SetupEvent>, ctx: &Repaint, msg: impl Into<String>) {
 
 fn self_install_panel(tx: &Sender<SetupEvent>, ctx: &Repaint) {
     let dest = root();
-    let bin_dir = dest.join("bin");
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    let _ = std::fs::create_dir_all(&bin_dir);
-
-    let target_bin = bin_dir.join(format!("llm-panel{}", std::env::consts::EXE_SUFFIX));
-    if let Ok(exe) = std::env::current_exe() {
-        if exe != target_bin {
-            if std::fs::copy(&exe, &target_bin).is_ok() {
-                let _ = platform::fs::set_mode(&target_bin, 0o755);
-                send_log(tx, ctx, format!("Installed binary to {}", target_bin.display()));
-            }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe = platform::fs::canonicalize(&exe).unwrap_or(exe);
+    match install_programs(&exe, &programs::bin_dir()) {
+        Ok(lines) => lines.into_iter().for_each(|l| send_log(tx, ctx, l)),
+        Err(e) => {
+            send_log(tx, ctx, e);
+            return;
         }
-        // Copy bundled icon if sitting beside the launched binary
-        if let Some(parent) = exe.parent() {
-            for cand in [parent.join("llm-panel.svg"), parent.join("../llm-panel.svg")] {
-                if cand.is_file() && !dest.join("llm-panel.svg").is_file() {
-                    let _ = std::fs::copy(&cand, dest.join("llm-panel.svg"));
-                }
-            }
-        }
-        // LLM Panel's build of jcode, when the bundle has it beside the launched binary: it goes
-        // beside the installed one, where the Code screen looks for it
-        if let Some(src) = exe.parent().map(|p| p.join("jcode")).filter(|d| d.join("BUILD-INFO").is_file()) {
-            let dst = bin_dir.join("jcode");
-            let same = platform::fs::canonicalize(&src).ok().zip(platform::fs::canonicalize(&dst).ok()).is_some_and(|(a, b)| a == b);
-            if !same {
-                match copy_files(&src, &dst) {
-                    Ok(n) => send_log(tx, ctx, format!("Copied LLM Panel's build of jcode ({n} files) to {}", dst.display())),
-                    Err(e) => send_log(tx, ctx, format!("Couldn't copy LLM Panel's build of jcode: {e}")),
-                }
+    }
+    // the bundled icon, if it sits beside the launched program
+    if let Some(parent) = exe.parent() {
+        for cand in [parent.join("llm-panel.svg"), parent.join("../llm-panel.svg")] {
+            if cand.is_file() && !dest.join("llm-panel.svg").is_file() {
+                let _ = std::fs::copy(&cand, dest.join("llm-panel.svg"));
             }
         }
     }
-    platform::desktop::install_launcher(&home, &target_bin, &dest.join("llm-panel.svg"));
+    let command = if platform::WINDOWS { programs::installed("llm-panel") } else { programs::installed(programs::COMMAND) };
+    platform::desktop::install_launcher(&home, &command, &dest.join("llm-panel.svg"));
+}
+
+/// Copies LocalLM's programs from `exe`'s folder into `bin`, each through a new file renamed into
+/// place (a running copy keeps running). Linux: the command `locallm` and the window
+/// `locallm-app`, which needs system Qt 6 (said here when a library is missing). Windows, until
+/// its own step: the egui app `llm-panel.exe` and LocalLM's build of jcode beside it. What to log.
+pub fn install_programs(exe: &std::path::Path, bin: &std::path::Path) -> Result<Vec<String>, String> {
+    std::fs::create_dir_all(bin).map_err(|e| format!("Couldn't create {}: {e}", bin.display()))?;
+    let from = exe.parent().ok_or("LocalLM's own folder wasn't found")?;
+    let same = |a: &std::path::Path, b: &std::path::Path| platform::fs::canonicalize(a).ok().zip(platform::fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b);
+    let mut log = Vec::new();
+    let names: &[&str] = if platform::WINDOWS { &["llm-panel"] } else { &[programs::COMMAND, programs::APP] };
+    for name in names {
+        let file = programs::file_name(name);
+        let src = from.join(&file);
+        let dst = bin.join(&file);
+        if !src.is_file() {
+            return Err(format!("{file} wasn't found beside {}, so LocalLM wasn't installed", exe.display()));
+        }
+        if !same(&src, &dst) {
+            copy_file(&src, &dst)?;
+            let _ = platform::fs::set_mode(&dst, 0o755);
+            log.push(format!("Installed {file} to {}", dst.display()));
+        }
+    }
+    if !platform::WINDOWS {
+        let missing = platform::sys::missing_libraries(&bin.join(programs::APP));
+        if !missing.is_empty() {
+            log.push(programs::missing_message(&missing));
+        }
+    }
+    // LocalLM's build of jcode (Windows, the egui app's Code screen), when the bundle has it beside
+    // the launched program: it goes beside the installed one, where the Code screen looks for it
+    if let Some(src) = Some(from.join("jcode")).filter(|d| platform::WINDOWS && d.join("BUILD-INFO").is_file()) {
+        let dst = bin.join("jcode");
+        if !same(&src, &dst) {
+            match copy_files(&src, &dst) {
+                Ok(n) => log.push(format!("Copied LocalLM's build of jcode ({n} files) to {}", dst.display())),
+                Err(e) => log.push(format!("Couldn't copy LocalLM's build of jcode: {e}")),
+            }
+        }
+    }
+    Ok(log)
 }
 
 /// Copies the files directly in `src` into `dst`, each to a new file renamed into place, so a
@@ -364,7 +394,7 @@ fn basalt_complete() -> bool {
 /// Setup changes files in `basalt/` (engine, libraries, config) only while no model server runs.
 fn ensure_model_stopped() -> Result<(), String> {
     match server::find_pid(server::PORT, MODEL_NAME) {
-        Some(_) => Err("The model server is running — stop the model first (Stop in LLM Panel), then run setup again. \
+        Some(_) => Err("The model server is running — stop the model first (Stop in LocalLM), then run setup again. \
              Setup doesn't change the Basalt engine while it is in use."
             .into()),
         None => Ok(()),
@@ -718,7 +748,7 @@ fn write_basalt_configs(ctx_size: u64, ple_io: &str, ram_reserve_mib: u64, resid
     if platform::WINDOWS {
         // LLM Panel starts basalt.exe itself, with this config; the script is for starting it by hand
         let script = format!(
-            "@echo off\r\nrem Starts the local model by hand (LLM Panel starts it the same way): OpenAI API at http://127.0.0.1:%PORT%/v1\r\nrem The settings are in basalt\\basalt_config.json. Context size: set CTX=131072, then run this.\r\nsetlocal\r\nset \"DIR=%~dp0\"\r\nif not defined CTX set \"CTX={ctx_size}\"\r\nif not defined PORT set \"PORT={port}\"\r\ncd /d \"%DIR%basalt\"\r\n\"%DIR%basalt\\bin\\basalt.exe\" serve --config \"%DIR%basalt\\basalt_config.json\" --max-context %CTX% --port %PORT% %*\r\n",
+            "@echo off\r\nrem Starts the local model by hand (LocalLM starts it the same way): OpenAI API at http://127.0.0.1:%PORT%/v1\r\nrem The settings are in basalt\\basalt_config.json. Context size: set CTX=131072, then run this.\r\nsetlocal\r\nset \"DIR=%~dp0\"\r\nif not defined CTX set \"CTX={ctx_size}\"\r\nif not defined PORT set \"PORT={port}\"\r\ncd /d \"%DIR%basalt\"\r\n\"%DIR%basalt\\bin\\basalt.exe\" serve --config \"%DIR%basalt\\basalt_config.json\" --max-context %CTX% --port %PORT% %*\r\n",
             port = server::PORT
         );
         let script_path = start_script();
@@ -961,7 +991,7 @@ fn download_model(
         .map_err(|e| format!("Couldn't create the download lock file: {e}"))?;
     // released when `lock` is dropped
     if !matches!(platform::fs::try_lock(&lock, true), Ok(true)) {
-        return Err("The model is already being downloaded by another LLM Panel window or `llm-panel setup` — let that finish, or close it and retry.".into());
+        return Err(format!("The model is already being downloaded by another LocalLM window or `{CLI} setup` — let that finish, or close it and retry."));
     }
     let size = |p: &PathBuf| p.metadata().map(|m| m.len()).ok();
     let part_started_for = std::fs::read_to_string(&part_record).ok().and_then(|s| s.trim().parse::<u64>().ok());
@@ -983,7 +1013,7 @@ fn download_model(
         Some(n) => {
             return Err(format!(
                 "{} already exists but is {n} bytes, not the {expected} bytes of the model. It may be an unfinished download \
-                 from an older LLM Panel — delete or move it away, then retry setup.",
+                 from an older LocalLM — delete or move it away, then retry setup.",
                 dest.display()
             ));
         }
@@ -1053,9 +1083,9 @@ pub fn download_detail(cur: u64, expected: u64, mbps: f64) -> String {
 /// `llm-panel setup`: the same install as the GUI wizard, with progress printed to the terminal.
 pub fn run_cli(args: &[String]) -> Result<(), String> {
     // the GUI and the daemon keep settings in memory and would overwrite what setup saves
-    let _lock = crate::daemon::take_lock().ok_or(
-        "LLM Panel is running (the window or the daemon) — close the window or run `llm-panel stop` first, then run setup again",
-    )?;
+    let _lock = crate::daemon::take_lock().ok_or_else(|| {
+        format!("LocalLM is running (the window or the daemon) — close the window or run `{CLI} stop` first, then run setup again")
+    })?;
     let wiz = SetupWizard::new();
     let mut ctx_size = wiz.ctx_size;
     let mut install_opencode = true;
@@ -1127,7 +1157,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
                 s.active_profile = merge_setup_profile(&mut s.profiles, profile);
                 s.ctx = ctx_size;
                 s.save()?;
-                println!("Setup complete. Start chatting with: llm-panel tui");
+                println!("Setup complete. Start chatting with: {CLI} tui");
                 return Ok(());
             }
         }

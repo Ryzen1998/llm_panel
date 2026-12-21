@@ -151,7 +151,7 @@ DialogPopup {
     Text {
         visible: d.phase !== "done"
         width: d.bodyWidth
-        text: qsTr("It opens in its own window from %1, even when LLM Panel is closed, and keeps its own saved data.").arg(d.menuWords)
+        text: qsTr("It opens in its own window from %1, even when LocalLM is closed, and keeps its own saved data.").arg(d.menuWords)
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: Theme.textMuted
@@ -227,7 +227,7 @@ DialogPopup {
             x: doneTitle.x
             y: doneTitle.y + doneTitle.implicitHeight + Theme.space4
             width: parent.width - x
-            text: (d.desktop ? qsTr("Find it in %1 and on your desktop.") : qsTr("Find it in %1.")).arg(d.menuWords) + " " + qsTr("It runs on its own, without LLM Panel or the model.")
+            text: (d.desktop ? qsTr("Find it in %1 and on your desktop.") : qsTr("Find it in %1.")).arg(d.menuWords) + " " + qsTr("It runs on its own, without LocalLM or the model.")
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.textDim

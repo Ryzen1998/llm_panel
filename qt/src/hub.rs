@@ -151,12 +151,12 @@ fn settings() -> Settings {
     // whatever a test starts, it is the scripted model server
     let exe = std::env::current_exe().map(|e| fake_server::shell_word(&e.to_string_lossy())).unwrap_or_default();
     if let Err(e) = fake_server::install_launchers(&exe) {
-        eprintln!("llm-panel-qt: couldn't write the test launchers: {e}");
+        eprintln!("locallm-app: couldn't write the test launchers: {e}");
     }
     if std::env::var_os("LLM_PANEL_QT_FAKE_TOOLS").is_some()
         && let Err(e) = fake_server::install_tool_stubs()
     {
-        eprintln!("llm-panel-qt: couldn't write the test tools: {e}");
+        eprintln!("locallm-app: couldn't write the test tools: {e}");
     }
     s.profiles = test;
     s.active_profile = 0;

@@ -44,7 +44,7 @@ pub const SELF: u64 = 0;
 /// The Qt app's rule for artifacts, in the system prompt while the Artifacts switch is on. (The
 /// egui app's, from before it dropped artifacts, with the pane in place of the viewer.)
 pub const ARTIFACT_RULE: &str = "Artifacts: for something the user will look at, run or keep (a web page, a small \
-app or game, a chart, a diagram, an SVG image, a long document), write an artifact. LLM Panel shows it as a card in the \
+app or game, a chart, a diagram, an SVG image, a long document), write an artifact. LocalLM shows it as a card in the \
 chat that opens in a pane beside it. Reply normally, without one, for explanations, short code snippets and conversation.
 
 Write it on its own lines, like this:
@@ -852,7 +852,7 @@ impl Session {
             self.core.wait_model_gone();
             if !stopped.is_empty() {
                 let names: Vec<&str> = stopped.iter().filter_map(Value::as_str).collect();
-                self.out.push(Out::Notify { title: "LLM Panel closed".into(), body: format!("Gracefully stopped: {}", names.join(", ")) });
+                self.out.push(Out::Notify { title: "LocalLM closed".into(), body: format!("Gracefully stopped: {}", names.join(", ")) });
             }
         }
         self.absorb();
@@ -1979,7 +1979,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
             let told: Vec<(String, String)> = t.other.iter().filter_map(|o| if let Out::Notify { title, body } = o { Some((title.clone(), body.clone())) } else { None }).collect();
-            assert_eq!(told, [("LLM Panel closed".to_string(), "Gracefully stopped: OpenCode — proj, Aider — gone".to_string())]);
+            assert_eq!(told, [("LocalLM closed".to_string(), "Gracefully stopped: OpenCode — proj, Aider — gone".to_string())]);
         });
     }
 
@@ -2428,7 +2428,7 @@ mod tests {
             // without its socket, the lock still keeps a second window out
             std::fs::remove_file(daemon::window_sock_path()).unwrap();
             match daemon::start_window() {
-                daemon::WindowStart::Refused(msg) => assert!(msg.starts_with("LLM Panel is already open"), "{msg}"),
+                daemon::WindowStart::Refused(msg) => assert!(msg.starts_with("LocalLM is already open"), "{msg}"),
                 _ => panic!("the lock keeps a second window out"),
             }
             drop(lock);
