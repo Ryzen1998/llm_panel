@@ -607,27 +607,6 @@ fn reap(mut child: std::process::Child) {
     });
 }
 
-/// Quote `s` as a YAML double-quoted scalar.
-fn yaml_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 || c == '\u{7f}' || c == '\u{85}' || c == '\u{2028}' || c == '\u{2029}' => {
-                out.push_str(&format!("\\u{:04x}", c as u32))
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 use platform::desktop::launch_in_terminal;
 
 pub(crate) fn notify_desktop(title: &str, body: &str) {
@@ -1496,7 +1475,7 @@ impl App {
             return;
         }
         let dir = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-        match launch_in_terminal(&dir, "Hermes Agent", &hermes_bin(), &[], "OPENAI_API_KEY", "local") {
+        match launch_in_terminal(&dir, "Hermes Agent", &hermes_bin(), &[], &[("OPENAI_API_KEY", "local")]) {
             Ok(child) => self.spawned_tools.push(("Hermes TUI".into(), child)),
             Err(e) => self.toast_err(e),
         }
@@ -1567,7 +1546,7 @@ impl App {
             self.toast_err(e);
         }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        match launch_in_terminal(&dir, &format!("OpenCode — {name}"), &opencode_bin, &[], "OPENAI_API_KEY", api_key) {
+        match launch_in_terminal(&dir, &format!("OpenCode — {name}"), &opencode_bin, &[], &[("OPENAI_API_KEY", api_key)]) {
             Ok(child) => self.spawned_tools.push((format!("OpenCode — {name}"), child)),
             Err(e) => {
                 self.toast_err(e);
@@ -1601,30 +1580,17 @@ impl App {
         let dir = platform::fs::canonicalize(&path).map(|p| p.to_string_lossy().into_owned()).unwrap_or(dir);
         let n = self.n_ctx();
         let prof = self.s.profile().clone();
-        let model_id = prof.api_model_id().to_string();
-        let base_url = if prof.is_remote {
-            prof.base_url.trim_end_matches('/').to_string()
-        } else {
-            format!("http://127.0.0.1:{}/v1", prof.port)
-        };
+        // the profile's model, then the privacy layer: rewritten at every launch
         let patch = store::root().join("dsh-patch.yml");
-        let yaml = format!(
-            "- id: llm-pi-ai\n  config:\n    providers:\n      llamacpp:\n        displayName: {}\n        baseURL: {}\n        api: \"openai-completions\"\n        apiKeyEnv: \"LLAMACPP_API_KEY\"\n        models:\n          - id: {}\n            name: {}\n            contextWindow: {}\n            maxTokens: 16384\n\n- id: agent-default-model\n  config:\n    provider: \"llamacpp\"\n    model: {}\n",
-            yaml_str(&format!("LLM Panel ({})", prof.name)),
-            yaml_str(&base_url),
-            yaml_str(&model_id),
-            yaml_str(&prof.name),
-            n,
-            yaml_str(&model_id)
-        );
+        let yaml = crate::dsh::launch_patch(&prof, n);
         if let Err(e) = store::write_atomic(&patch, yaml.as_bytes()) {
             self.toast_err(format!("Couldn't write {}: {e}", patch.display()));
             return;
         }
         let patch_str = patch.to_string_lossy().into_owned();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let api_key = if prof.api_key.trim().is_empty() { "local" } else { prof.api_key.trim() };
-        match launch_in_terminal(&dir, &format!("DeepSeek Harness — {name}"), &dsh_bin, &["web", "--patch", &patch_str], "LLAMACPP_API_KEY", api_key) {
+        let env = crate::dsh::launch_env(&prof);
+        match launch_in_terminal(&dir, &format!("DeepSeek Harness — {name}"), &dsh_bin, &["web", "--patch", &patch_str], &env) {
             Ok(child) => self.spawned_tools.push((format!("DeepSeek Harness — {name}"), child)),
             Err(e) => {
                 self.toast_err(e);
@@ -1685,7 +1651,7 @@ impl App {
             "--no-show-model-warnings",
             "--no-check-update",
         ];
-        match launch_in_terminal(&dir, &format!("Aider — {name}"), &aider, &aider_args, "OPENAI_API_KEY", api_key) {
+        match launch_in_terminal(&dir, &format!("Aider — {name}"), &aider, &aider_args, &[("OPENAI_API_KEY", api_key)]) {
             Ok(child) => self.spawned_tools.push((format!("Aider — {name}"), child)),
             Err(e) => {
                 self.toast_err(e);
@@ -6219,14 +6185,6 @@ mod tests {
         assert_eq!(estimate_chat_tokens(&s, &chat), base + 4 + 10);
         chat.messages.push(Message { role: "assistant".into(), reasoning: "z".repeat(9000), ..Default::default() });
         assert_eq!(estimate_chat_tokens(&s, &chat), base + 4 + 10);
-    }
-
-    #[test]
-    fn yaml_quoting() {
-        assert_eq!(yaml_str("plain"), "\"plain\"");
-        assert_eq!(yaml_str(r#"a "b" \c"#), r#""a \"b\" \\c""#);
-        assert_eq!(yaml_str("l1\nl2\t\u{1}"), "\"l1\\nl2\\t\\u0001\"");
-        assert_eq!(yaml_str("qwen3:32b #x"), "\"qwen3:32b #x\"");
     }
 
     #[test]

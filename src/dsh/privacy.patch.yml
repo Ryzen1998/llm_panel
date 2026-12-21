@@ -1,0 +1,79 @@
+# LLM Panel's privacy layer for DeepSeek Harness, written after the model layer into
+# ~/local-llm/dsh-patch.yml at every launch (`dsh::launch_patch`). It comes after the user's own
+# settings, so it wins over them. Only dsh's own settings: no file of dsh's is changed.
+# Nothing here goes to DeepSeek. The agent's web_fetch, which reads pages directly, stays.
+
+# --- Telemetry ---------------------------------------------------------------------------------
+# dsh's default (FEEDBACK_ONLY) uploads the session to dsh-otel-collector.deepseeksvc.com after a
+# thumbs up or down (seen in a test). The row off is what dsh's own DSH_TELEMETRY_DISABLED does.
+- id: session-telemetry-otel
+  disabled: true
+# Product analytics and their exporter (dsh turns them on only in its desktop app).
+- id: desktop-product-telemetry
+  disabled: true
+- id: product-analytics
+  disabled: true
+
+# --- Feedback ----------------------------------------------------------------------------------
+# The thumbs under a reply and their form ("will include the current conversation log"), and
+# /feedback. With telemetry off they would only write to the session's own log.
+- id: ui-message-feedback
+  disabled: true
+- id: command-feedback
+  disabled: true
+
+# --- Session logs sent to DeepSeek -------------------------------------------------------------
+# The session log attached to requests to DeepSeek's API, and its switch in Settings.
+- id: session-log-deepseek
+  config:
+    enabled: false
+- id: ui-settings-session-log
+  disabled: true
+
+# --- DeepSeek's account, sign-in and models ----------------------------------------------------
+# The account and sign-in (harness.deepseek.com, platform.deepseek.com), DeepSeek's own models
+# (API key or account), account notices and chat import. The local model comes from the layer
+# before this one.
+- id: deepseek-account
+  disabled: true
+- id: deepseek-auth
+  disabled: true
+- id: llm-deepseek
+  disabled: true
+- id: llm-deepseek-account
+  disabled: true
+- id: ui-settings-account
+  disabled: true
+- id: ui-account-notifications
+  disabled: true
+- id: deepseek-chat-import
+  disabled: true
+
+# --- DeepSeek's web search and speech ----------------------------------------------------------
+# web_search through DeepSeek's API (api.deepseek.com/v1/tools). web-fetch-http stays.
+- id: web-search-deepseek
+  disabled: true
+- id: web-deepseek-api
+  disabled: true
+# (DeepSeek's cloud speech, for the experimental voice input and read aloud, needs deepseek-auth,
+# which is off above. Its rows exist only once turned on, and a row this file names must exist.)
+
+# --- Plugin market, recommendations, downloaded skills, update checks --------------------------
+# The Plugins page installs plugins and checks npm for their updates; the market (custom plugin
+# indexes, a tab of that page) and DeepSeek's experimental cloud features are turned on there.
+# dsh itself has no update check. `plugin-manager` stays: every agent preset waits for it, and no
+# session starts without it (its agent tool installs only when asked; the market's tool is off in
+# dsh's own presets).
+- id: ui-plugin-manager
+  disabled: true
+- id: plugin-recommendations
+  disabled: true
+- id: client-ui-plugin-recommendations
+  disabled: true
+- id: creation-recommendations
+  disabled: true
+- id: client-ui-creation-recommendations
+  disabled: true
+# Skills that CLI app plugins download from their vendors' GitHub repositories.
+- id: upstream-skills
+  disabled: true
