@@ -18,6 +18,8 @@ import LlmPanel
 //   listmenu:ROW  thinkmenu  remember:MSG  closeall  hot:MSG (the pointer on message MSG)
 //   thought:MSG (its reasoning opened or closed)  folder:NAME (folded or unfolded)  pin
 //   move:FOLDER (the chat in the window; "" takes it out)  attach:PATH  retry:MSG  rename:TITLE
+//   startmodel  stopmodel  serverwait:STATE (until the server is in it, up to 30 s)  modelmenu
+//   ctxmenu  ctx:TOKENS  profile:N  serverlog (the log, at its end)
 // spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
 // comes late is a real drop and not a frame there was nothing new to draw.
 Item {
@@ -35,9 +37,13 @@ Item {
     required property var thinkMenu
     required property var rememberDialog
     required property Item chatHeader
+    required property Item sidebar
+    required property var serverLog
     property var steps: []
     property int at: 0
     property bool firstFrame: false
+    // when a step that waits for something began (0: none is waiting)
+    property double waitingSince: 0
 
     function log(s) {
         Backend.log("qt: " + s);
@@ -269,6 +275,9 @@ Item {
         case "closeall":
             t.chatMenu.close();
             t.thinkMenu.close();
+            t.sidebar.modelMenu.close();
+            t.sidebar.contextMenu.close();
+            t.serverLog.close();
             t.commandPalette.close();
             t.rememberDialog.close();
             t.findBar.hide();
@@ -297,6 +306,38 @@ Item {
             break;
         case "rename":
             t.win.chats.rename(t.win.messages.chatId, arg);
+            break;
+        case "startmodel":
+            Backend.startModel();
+            break;
+        case "stopmodel":
+            Backend.stopModel();
+            break;
+        case "serverwait":
+            if (Backend.serverState !== arg && Date.now() - (waitingSince || Date.now()) < 30000) {
+                if (!waitingSince)
+                    waitingSince = Date.now();
+                at--;
+                wait = 100;
+                break;
+            }
+            log("server " + Backend.serverState + (Backend.serverState === arg ? "" : " (waited for " + arg + ")") + " after " + Math.round((Date.now() - (waitingSince || Date.now())) / 100) / 10 + " s");
+            waitingSince = 0;
+            break;
+        case "modelmenu":
+            t.sidebar.modelMenu.openUnder(t.sidebar.modelCard.nameItem);
+            break;
+        case "ctxmenu":
+            t.sidebar.contextMenu.openUnder(t.sidebar.modelCard.contextItem);
+            break;
+        case "ctx":
+            Backend.setContext(parseInt(arg));
+            break;
+        case "profile":
+            Backend.selectProfile(parseInt(arg));
+            break;
+        case "serverlog":
+            t.serverLog.show();
             break;
         case "quit":
             log("quit");

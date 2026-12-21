@@ -3,14 +3,18 @@
 //! thread (`CxxQtThread::queue`). It starts with the first QObject that needs it.
 //!
 //! Which server it talks to: the one the user's settings point at. Under test
-//! (`LLM_PANEL_QT_FAKE`, in a fake home: `main.rs` checks) the profile is replaced in memory by the
-//! scripted server inside this process (`1`), or by a stopped local model on a dead port (`down`),
-//! with auto-start and idle unload off, so a test never reaches a real model server.
+//! (`LLM_PANEL_QT_FAKE`, in a fake home: `main.rs` checks) the profiles are replaced in memory by
+//! the scripted server inside this process (`1`); a local model that Start runs as the scripted
+//! model server on a port of its own, then that in-process one (`local`); or a local model that
+//! can't start (`down`, port 9). Auto-start and idle unload are off, Start runs only the scripted
+//! server (`fake_server::install_launchers`), and Stop signals only the process it started, so a
+//! test never reaches a real model server.
 use crate::app::qobject::Backend;
 use crate::chats::qobject::ChatListModel;
+use crate::fake_server;
 use crate::markdown::Look;
 use crate::messages::qobject::MessageModel;
-use crate::session::{ARTIFACT_RULE, Act, ChatItem, Out, Session, ViewUpdate};
+use crate::session::{ARTIFACT_RULE, Act, ChatItem, Out, ServerAct, Session, ViewUpdate};
 use cxx_qt::CxxQtThread;
 use llm_panel_engine::repaint::Repaint;
 use llm_panel_engine::store::{Attachment, ModelProfile, Settings};
@@ -37,6 +41,14 @@ pub enum Msg {
     Act { view: u64, cmd: u64, act: Act },
     Think(String),
     Setting(String, Value),
+    /// Start, Stop, a profile or a context size for the model server.
+    Server(ServerAct),
+    /// The profiles (with their keys, for the editor) and the one in use.
+    Profiles(Sender<(Vec<ModelProfile>, usize)>),
+    /// New profiles and the one in use; the answer says why not, if they weren't taken.
+    SetProfiles { profiles: Vec<ModelProfile>, active: usize, reply: Sender<Result<(), String>> },
+    /// The memory note's new text.
+    SetMemory(String),
     Toast(String, bool),
     ListNow(Sender<(Vec<ChatItem>, Vec<String>)>),
     /// Message `msg` of the view's chat as the user copies it ("" if there is none).
@@ -91,21 +103,32 @@ impl Hub {
     }
 }
 
+/// Under test (`LLM_PANEL_QT_FAKE`): the app is a test window.
+pub fn testing() -> bool {
+    std::env::var_os("LLM_PANEL_QT_FAKE").is_some()
+}
+
 /// The settings the session starts with: the user's, or under test those of a test server.
 fn settings() -> Settings {
     let mut s = Settings::load();
     let test = match std::env::var("LLM_PANEL_QT_FAKE").as_deref() {
-        Ok("1") => crate::fake_server::profile(),
-        Ok("down") => ModelProfile {
+        Ok("1") => vec![fake_server::profile()],
+        Ok("local") => vec![fake_server::local_profile(), fake_server::profile()],
+        Ok("down") => vec![ModelProfile {
             name: "Stopped model (test)".into(),
             model: "stopped-test".into(),
-            use_script: false,
+            use_script: true,
             port: 9,
             ..Default::default()
-        },
+        }],
         _ => return s,
     };
-    s.profiles = vec![test];
+    // whatever a test starts, it is the scripted model server
+    let exe = std::env::current_exe().map(|e| fake_server::shell_word(&e.to_string_lossy())).unwrap_or_default();
+    if let Err(e) = fake_server::install_launchers(&exe) {
+        eprintln!("llm-panel-qt: couldn't write the test launchers: {e}");
+    }
+    s.profiles = test;
     s.active_profile = 0;
     s.auto_start = false;
     s.idle_unload_mins = 0;
@@ -119,6 +142,9 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
     });
     let rule = cfg!(feature = "webengine").then(|| ARTIFACT_RULE.to_string());
     let mut s = Session::new(settings(), repaint, rule);
+    if testing() {
+        s.own_server_only();
+    }
     let mut qt = Qt::default();
     loop {
         let wait = if s.busy() { Duration::from_millis(15) } else { Duration::from_millis(250) };
@@ -201,6 +227,14 @@ impl Qt {
             Msg::Act { view, cmd, act } => s.act(view, cmd, act),
             Msg::Think(level) => s.set_think(&level),
             Msg::Setting(k, v) => s.set_setting(&k, v),
+            Msg::Server(act) => s.server(act),
+            Msg::Profiles(reply) => {
+                let _ = reply.send(s.profiles());
+            }
+            Msg::SetProfiles { profiles, active, reply } => {
+                let _ = reply.send(s.set_profiles(profiles, active));
+            }
+            Msg::SetMemory(text) => s.set_memory_text(text),
             Msg::Toast(text, err) => self.dispatch_outs(vec![Out::Toast { text, err }], s),
             Msg::ListNow(reply) => {
                 let _ = reply.send(s.list());

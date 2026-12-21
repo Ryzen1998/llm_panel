@@ -11,6 +11,8 @@ Popup {
 
     default property alias rows: col.data
     property int minWidth: Math.round(190 * Theme.zoom)
+    // opens with the current choice (the ticked row) lit, as the arrow keys would leave it
+    property bool startAtTicked: false
 
     // Opens it at (px, py) of `item`, kept inside the window.
     function openAt(item, px, py) {
@@ -50,7 +52,14 @@ Popup {
     padding: Theme.space4
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    onOpened: col.forceActiveFocus()
+    onOpened: {
+        // (the column first: a row that kept the focus from the last time would get it back
+        // without the keyboard's reason, and not light up)
+        col.forceActiveFocus();
+        const at = startAtTicked ? rowList().find(r => r.ticked) : undefined;
+        if (at)
+            at.forceActiveFocus(Qt.TabFocusReason);
+    }
 
     background: Floating {
         level: "popup"

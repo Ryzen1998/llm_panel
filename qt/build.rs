@@ -19,7 +19,7 @@ fn main() {
         "Main", "TitleBar", "WindowButton", "ResizeEdges", "Sidebar", "SidebarTabs", "ModelCard", "StatusBar", "Toast",
         // Chat
         "ChatList", "ChatHeader", "ChatView", "EmptyChat", "BlockFrame", "UserBlock", "TextBlock", "CodeBlock",
-        "ArtifactCard", "Composer", "ChatMenu", "CommandPalette", "FindBar", "TestSteps",
+        "ArtifactCard", "Composer", "ChatMenu", "CommandPalette", "FindBar", "TestSteps", "ServerLog",
     ] {
         qml.push(format!("qml/{f}.qml").into());
     }

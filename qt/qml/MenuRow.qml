@@ -11,6 +11,8 @@ AbstractButton {
     // the icon turned (a chevron pointing back is chevron-right turned 180)
     property real iconTurn: 0
     property string hint: ""
+    // a word or two at the right, in mono ("local", "max")
+    property string note: ""
     // the current choice of a group gets a tick; its siblings set `tickSpace` so the labels line up
     property bool ticked: false
     property bool tickSpace: false
@@ -19,7 +21,7 @@ AbstractButton {
     readonly property color ink: !enabled ? Theme.textFaint : danger ? Theme.bad : lit ? Theme.text : Theme.textDim
 
     implicitHeight: Math.round(26 * Theme.zoom)
-    implicitWidth: row.implicitWidth + 2 * Theme.space8 + (hint !== "" ? key.implicitWidth + Theme.space16 : 0)
+    implicitWidth: row.implicitWidth + 2 * Theme.space8 + (hint !== "" ? key.implicitWidth + Theme.space16 : 0) + (note !== "" ? noteText.implicitWidth + Theme.space20 : 0)
     hoverEnabled: true
 
     background: Rectangle {
@@ -65,6 +67,20 @@ AbstractButton {
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize
             }
+        }
+
+        Text {
+            id: noteText
+
+            anchors.right: key.visible ? key.left : parent.right
+            anchors.rightMargin: Theme.space8
+            anchors.verticalCenter: parent.verticalCenter
+            visible: r.note !== ""
+            text: r.note
+            color: r.enabled ? Theme.textMuted : Theme.textFaint
+            font.family: Theme.monoFamily
+            font.pixelSize: Theme.monoSizeSmall
+            font.wordSpacing: Theme.monoWordSpacing
         }
 
         Kbd {

@@ -16,7 +16,7 @@ use llm_panel_engine::effort::Effort;
 use llm_panel_engine::old_artifacts;
 use llm_panel_engine::proto::{ChatMeta, Cmd, Ev, FoundChat, StateView};
 use llm_panel_engine::repaint::Repaint;
-use llm_panel_engine::server::Status as Server;
+use llm_panel_engine::server::{self, Status as Server};
 use llm_panel_engine::store::{self, Attachment, Chat, ModelProfile, Settings};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -125,6 +125,27 @@ pub struct Status {
     pub think_secs: i64,
     /// Show thinking: a reply's reasoning shows while the model thinks.
     pub show_thinking: bool,
+    /// The engine that serves the profile in use: "Basalt", "llama.cpp", "remote".
+    pub engine: String,
+    /// The profiles, for the model menu and Settings: JSON `[{name, remote, where, active, …}]`.
+    pub profiles: String,
+    /// The profile in use is an endpoint elsewhere: nothing here to start or stop.
+    pub remote: bool,
+    /// The context size picked for the local model, in tokens (the server's own may differ).
+    pub context_choice: u64,
+    /// The settings a window shows (not the profiles): JSON.
+    pub settings: String,
+}
+
+/// What the model card asks of the model server.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ServerAct {
+    Start,
+    Stop,
+    /// Use the profile at this index.
+    Profile(usize),
+    /// This context size; picked while the local model runs, it stops and starts again with it.
+    Context(u64),
 }
 
 /// A view's chat as it changed, for its `MessageModel`.
@@ -311,6 +332,12 @@ pub struct Session {
     core: Core,
     repaint: Repaint,
     profiles: Vec<ModelProfile>,
+    /// Each profile's engine (`server::engine_name`), worked out when the profiles change.
+    engines: Vec<String>,
+    /// A context size picked while the model ran: once it has stopped, it starts with this.
+    reload: Option<u64>,
+    /// Under test (`own_server_only`): no local profile may use the owner's server's port.
+    test: bool,
     has_rule: bool,
     look: Look,
     views: BTreeMap<u64, View>,
@@ -335,6 +362,7 @@ impl Session {
     /// (call `tick` then). `rule`: the artifact rule, for a window that can show artifacts.
     pub fn new(settings: Settings, repaint: Repaint, rule: Option<String>) -> Session {
         let profiles = settings.profiles.clone();
+        let engines = profiles.iter().map(server::engine_name).collect();
         let has_rule = rule.is_some();
         let mut core = Core::with(settings, repaint.clone());
         core.set_artifacts_rule(rule);
@@ -343,6 +371,9 @@ impl Session {
             core,
             repaint,
             profiles,
+            engines,
+            reload: None,
+            test: false,
             has_rule,
             look: Look::default(),
             views: BTreeMap::new(),
@@ -558,6 +589,71 @@ impl Session {
         self.absorb();
     }
 
+    /// Under test: the model server is only ever stopped by the pid of the one this session
+    /// started (`Core::own_server_only`).
+    pub fn own_server_only(&mut self) {
+        self.core.own_server_only();
+        self.test = true;
+    }
+
+    /// The profiles, keys and all, and the one in use.
+    pub fn profiles(&self) -> (Vec<ModelProfile>, usize) {
+        (self.profiles.clone(), self.state.as_ref().map(|s| s.active_profile).unwrap_or(0))
+    }
+
+    /// New profiles and the one in use (Settings, Models). Refused while the local model runs and
+    /// the one in use would change, and under test for a local profile on the owner's server's port.
+    pub fn set_profiles(&mut self, profiles: Vec<ModelProfile>, active: usize) -> Result<(), String> {
+        if self.test && profiles.iter().any(|p| !p.is_remote && p.port == server::PORT) {
+            return Err(format!("Under test, no local profile may use port {}: it's the model server's", server::PORT));
+        }
+        self.core.set_profiles(profiles.clone(), active)?;
+        self.engines = profiles.iter().map(server::engine_name).collect();
+        self.profiles = profiles;
+        // (the state that names them, and the one in use, comes with the core's next look)
+        self.core.tick();
+        self.absorb();
+        Ok(())
+    }
+
+    /// The memory note, as typed (the core tidies it).
+    pub fn set_memory_text(&mut self, text: String) {
+        self.core.handle(SELF, Cmd::SetMemory { text });
+        self.absorb();
+    }
+
+    pub fn server(&mut self, act: ServerAct) {
+        match act {
+            ServerAct::Start => self.core.handle(SELF, Cmd::StartModel),
+            ServerAct::Stop => {
+                self.reload = None;
+                self.core.handle(SELF, Cmd::StopModel);
+            }
+            ServerAct::Profile(idx) => self.core.handle(SELF, Cmd::SelectProfile { idx }),
+            ServerAct::Context(ctx) => {
+                let st = self.state.as_ref();
+                let up = st.is_some_and(|s| !s.is_remote && matches!(s.status, Server::Ready | Server::Loading));
+                if !up {
+                    self.core.handle(SELF, Cmd::SetCtx { ctx });
+                } else if st.is_some_and(|s| s.ctx_sel != ctx) {
+                    self.reload = Some(ctx);
+                    self.core.handle(SELF, Cmd::StopModel);
+                }
+            }
+        }
+        self.absorb();
+    }
+
+    /// A reload waiting for the model to stop: now that it has, it starts with the new size.
+    fn reload_now(&mut self) -> bool {
+        let stopped = self.state.as_ref().is_some_and(|s| matches!(s.status, Server::Stopped | Server::Crashed));
+        let Some(ctx) = self.reload.filter(|_| stopped) else { return false };
+        self.reload = None;
+        self.core.handle(SELF, Cmd::SetCtx { ctx });
+        self.core.handle(SELF, Cmd::StartModel);
+        true
+    }
+
     /// Message `msg` of the view's chat as the user would copy it: a reply as Markdown, its
     /// artifacts as code blocks (as the egui app copies them); `None` if there is no such message.
     pub fn message_text(&self, view: u64, msg: usize) -> Option<String> {
@@ -700,7 +796,7 @@ impl Session {
                     self.out.push(Out::Toast { text, err });
                 }
                 Ev::SendRejected { text, attachments, reason, .. } => {
-                    // refused because the model isn't running: say what to do, as this app can't start it yet
+                    // refused because the model isn't running: say what to do
                     let reason = match self.state.as_ref().map(|s| &s.status) {
                         Some(Server::Stopped | Server::Crashed) => Some(self.server_note()).filter(|n| !n.is_empty()).unwrap_or(reason),
                         _ => reason,
@@ -727,6 +823,9 @@ impl Session {
                 Ev::Found { query, hits } => self.out.push(Out::Found { query, hits }),
                 Ev::Log { .. } | Ev::Bye => {}
             }
+        }
+        if self.reload_now() {
+            self.absorb_events();
         }
     }
 
@@ -1028,7 +1127,14 @@ impl Session {
             model_id: profile.api_model_id().to_string(),
             server_address: address(&profile),
             context_tokens: st.n_ctx,
-            context_size: if st.n_ctx > 0 { store::fmt_k(st.n_ctx) } else { String::new() },
+            // a local model that isn't up starts with the size picked for it
+            context_size: if !st.is_remote && st.status != Server::Ready && st.ctx_sel > 0 {
+                store::fmt_k(st.ctx_sel)
+            } else if st.n_ctx > 0 {
+                store::fmt_k(st.n_ctx)
+            } else {
+                String::new()
+            },
             ram_used,
             ram_total,
             vram_used,
@@ -1050,7 +1156,36 @@ impl Session {
             },
             think_secs: self.live.as_ref().filter(|l| l.answered == 0 && l.thought > 0).map(|l| l.t0.elapsed().as_secs() as i64).unwrap_or(-1),
             show_thinking: flag("show_thinking", false),
+            engine: self.engines.get(st.active_profile).cloned().unwrap_or_default(),
+            profiles: self.profiles_json(st.active_profile),
+            remote: st.is_remote,
+            context_choice: st.ctx_sel,
+            settings: st.settings.to_string(),
         }
+    }
+
+    /// The profiles as the model menu and Settings list them (no API keys).
+    fn profiles_json(&self, active: usize) -> String {
+        let list: Vec<Value> = self
+            .profiles
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                json!({
+                    "name": p.name,
+                    "remote": p.is_remote,
+                    // the menu's hint: "local", or the host of an endpoint elsewhere
+                    "where": if p.is_remote { address(p).split(':').next().unwrap_or_default().to_string() } else { "local".into() },
+                    "address": address(p),
+                    "url": if p.is_remote { p.base_url.clone() } else { String::new() },
+                    "model": p.api_model_id(),
+                    "file": if p.is_remote { String::new() } else { p.model.clone() },
+                    "engine": self.engines.get(i).cloned().unwrap_or_default(),
+                    "active": i == active,
+                })
+            })
+            .collect();
+        Value::Array(list).to_string()
     }
 
     /// The reply's speed as the server reports it, else an estimate from its length ("~"), as the
@@ -1084,25 +1219,21 @@ impl Session {
         self.last_speed.map(|t| format!("last reply {}", rows::speed(t))).unwrap_or_default()
     }
 
-    /// What to do about the model server while it isn't ready ("" when it is). Until this app has
-    /// its own server controls, a stopped server is started from the egui app.
+    /// What to do about the model server while it isn't ready ("" when it is).
     fn server_note(&self) -> String {
         let Some(st) = &self.state else { return String::new() };
         let auto = st.settings.get("auto_start").and_then(Value::as_bool).unwrap_or(true);
-        let what = match st.status {
+        let (what, again) = match st.status {
             Server::Ready => return String::new(),
             Server::Loading => return "The model is loading…".into(),
             Server::Stopping => return "The model server is stopping…".into(),
-            Server::Crashed => "The model server stopped unexpectedly",
-            Server::Stopped => "The model server isn't running",
+            Server::Crashed => ("The model server stopped unexpectedly (Ctrl+L shows its log)", " again"),
+            Server::Stopped => ("The model server isn't running", ""),
         };
         if auto && !st.is_remote {
-            format!("{what}: sending a message starts it.")
+            format!("{what}: sending a message starts it{again}.")
         } else {
-            format!(
-                "{what}. This app can't start it yet: start it from LLM Panel (close this window first) and leave it \
-                 running when you quit there."
-            )
+            format!("{what}: press Start, under the chats.")
         }
     }
 }
@@ -1231,6 +1362,7 @@ mod tests {
             .env_remove("LLM_PANEL_SOCK")
             .env_remove("LLM_PANEL_SHOT")
             .env_remove("LLM_PANEL_QT_FAKE_MS")
+            .env("LLM_PANEL_QT_FAKE_LOAD_MS", "300")
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&home);
@@ -1541,6 +1673,132 @@ mod tests {
         });
     }
 
+    /// What Start runs in a test's home: this test binary, as the scripted model server.
+    fn install_test_launchers() {
+        let exe = fake_server::shell_word(&std::env::current_exe().unwrap().to_string_lossy());
+        fake_server::install_launchers(&format!("{exe} --exact session::tests::scripted_model_server --nocapture --test-threads=1 --")).unwrap();
+    }
+
+    /// Not a test: the scripted model server, when a launcher runs this binary as one.
+    #[test]
+    fn scripted_model_server() {
+        if std::env::var_os("LLM_PANEL_QT_SERVE").is_some() {
+            std::process::exit(fake_server::serve_as_model());
+        }
+    }
+
+    /// The pid the scripted model server gives in its log ("… pid 1234 …").
+    fn logged_pid() -> u32 {
+        let log = server::tail_log(50);
+        let at = log.rfind("(pid ").expect("the scripted server's pid in its log") + 5;
+        log[at..].split(')').next().unwrap().parse().unwrap()
+    }
+
+    fn running(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| !r.trim_start().starts_with('Z')))
+    }
+
+    #[test]
+    fn start_and_stop_act_only_on_the_server_this_session_started() {
+        isolated("start_and_stop_act_only_on_the_server_this_session_started", || {
+            install_test_launchers();
+            let mut s = settings();
+            let prof = fake_server::local_profile();
+            let port = prof.port;
+            s.profiles = vec![prof];
+            let mut t = T::with(s);
+            t.s.own_server_only();
+            t.until("stopped", |t| t.status.last().is_some_and(|s| s.server_state == "stopped"));
+            assert_eq!((t.last_status().engine.as_str(), t.last_status().context_size.as_str()), ("Basalt", "128K"));
+            assert!(!t.last_status().remote);
+
+            // Start: the scripted server loads, then is ready with the context it was given
+            t.s.server(ServerAct::Start);
+            t.until("loading", |t| t.last_status().server_state == "loading");
+            t.until("ready", |t| t.last_status().server_state == "ready");
+            assert_eq!(t.last_status().context_tokens, 131072);
+            let pid = logged_pid();
+            assert!(running(pid));
+
+            // another context size while it runs: it stops and starts again with it
+            t.s.server(ServerAct::Context(65536));
+            t.until("stopping", |t| t.last_status().server_state == "stopping");
+            t.until("ready again", |t| t.last_status().server_state == "ready" && t.last_status().context_tokens == 65536);
+            assert_eq!(t.last_status().context_choice, 65536);
+            assert!(!running(pid), "the first server is gone");
+            let pid = logged_pid();
+
+            // Stop: the server this session started, by its pid
+            t.s.server(ServerAct::Stop);
+            t.until("stopped", |t| t.last_status().server_state == "stopped");
+            assert!(!running(pid));
+
+            // a context the server has no memory for: it doesn't start, and the log says why
+            t.s.server(ServerAct::Context(262144));
+            t.s.server(ServerAct::Start);
+            t.until("failed", |t| t.last_status().server_state == "failed");
+            assert!(server::tail_log(20).contains("not enough memory"));
+            assert!(t.last_status().server_note.contains("Ctrl+L shows its log"), "{:?}", t.last_status());
+
+            // a server this session didn't start, on the profile's port: Stop leaves it alone
+            let mut other = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "session::tests::scripted_model_server", "--nocapture", "--test-threads=1", "--", "-m", "serve.server"])
+                .args(["--port", &port.to_string(), "--ctx", "32768"])
+                .env("LLM_PANEL_QT_SERVE", "1")
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            t.until("the other server, ready", |t| t.last_status().server_state == "ready" && t.last_status().context_tokens == 32768);
+            t.s.server(ServerAct::Stop);
+            let t0 = Instant::now();
+            t.until("two polls", |_| t0.elapsed() > Duration::from_secs(4));
+            assert!(other.try_wait().unwrap().is_none(), "a server this session didn't start is never signalled");
+            assert_eq!(t.last_status().server_state, "ready");
+            other.kill().unwrap();
+            other.wait().unwrap();
+            t.until("stopped", |t| t.last_status().server_state == "stopped");
+        });
+    }
+
+    #[test]
+    fn sending_starts_the_local_model_when_auto_start_is_on() {
+        isolated("sending_starts_the_local_model_when_auto_start_is_on", || {
+            install_test_launchers();
+            let mut s = settings();
+            s.profiles = vec![fake_server::local_profile()];
+            s.auto_start = true;
+            let mut t = T::with(s);
+            t.s.own_server_only();
+            t.until("stopped", |t| t.status.last().is_some_and(|s| s.server_state == "stopped"));
+            assert!(t.last_status().can_send, "sending starts it");
+            assert_eq!(t.last_status().server_note, "The model server isn't running: sending a message starts it.");
+            t.send("[[short]] hello");
+            t.until("loading", |t| t.last_status().server_state == "loading");
+            assert_eq!(t.done(), "", "the message went out once the model was ready");
+            assert_eq!(t.last_status().server_state, "ready");
+            assert_eq!(t.chat().messages.len(), 2);
+            t.s.server(ServerAct::Stop);
+            t.until("stopped", |t| t.last_status().server_state == "stopped");
+        });
+    }
+
+    #[test]
+    fn a_profile_on_the_model_servers_port_is_refused_under_test() {
+        isolated("a_profile_on_the_model_servers_port_is_refused_under_test", || {
+            let mut t = T::new();
+            t.s.own_server_only();
+            let (mut profiles, _) = t.s.profiles();
+            profiles.push(ModelProfile { name: "Local".into(), use_script: false, ..Default::default() });
+            let e = t.s.set_profiles(profiles.clone(), 0).unwrap_err();
+            assert!(e.contains("port 8080"), "{e}");
+            profiles[1].port = fake_server::free_port();
+            t.s.set_profiles(profiles, 1).unwrap();
+            t.until("the new profile in use", |t| t.status.last().is_some_and(|s| s.model_name == "Local" && s.engine == "llama.cpp"));
+            let names: Vec<String> = serde_json::from_str::<Vec<Value>>(&t.last_status().profiles).unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect();
+            assert_eq!(names, ["Scripted replies", "Local"]);
+        });
+    }
+
     #[test]
     fn a_stopped_server_says_so_and_gives_the_message_back() {
         isolated("a_stopped_server_says_so_and_gives_the_message_back", || {
@@ -1550,10 +1808,10 @@ mod tests {
             let mut t = T::with(s);
             t.until("the server's state", |t| t.status.last().is_some_and(|s| s.server_state == "stopped"));
             let st = t.last_status().clone();
-            assert!(st.server_note.starts_with("The model server isn't running. This app can't start it yet"), "{st:?}");
+            assert_eq!(st.server_note, "The model server isn't running: press Start, under the chats.", "{st:?}");
             assert_eq!(st.server_address, "127.0.0.1:9");
             assert_eq!(st.model_name, "Stopped model");
-            assert!(!st.can_send, "nothing can start it here");
+            assert!(!st.can_send, "auto-start is off: Start is the way");
             assert_eq!(t.win().status, st.server_note, "an idle view shows the note");
             let file = Attachment { name: "notes.txt".into(), kind: "text".into(), text: "some notes".into(), ..Default::default() };
             // (refused at once: the answer comes with the send)

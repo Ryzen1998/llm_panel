@@ -269,6 +269,11 @@ ApplicationWindow {
         onActivated: Placeholders.todo(qsTr("Settings"))
     }
 
+    Shortcut {
+        sequence: "Ctrl+L"
+        onActivated: serverLog.opened ? serverLog.close() : serverLog.show()
+    }
+
     // Ctrl+1 is Chat, the only screen there is yet
     Shortcut {
         sequence: "Ctrl+2"
@@ -311,6 +316,9 @@ ApplicationWindow {
             folded: win.sidebarFolded || win.narrow
             onNewChat: win.newChat()
             onSearchClicked: cmdPalette.show()
+            onSettingsClicked: page => Placeholders.todo(qsTr("Settings"))
+            onToolsClicked: button => Placeholders.todo(qsTr("Tools"))
+            onLogClicked: serverLog.show()
             onFoldClicked: {
                 if (win.narrow && !win.sidebarFolded)
                     toast.show(qsTr("The window is too narrow for the sidebar: widen it to bring the sidebar back."));
@@ -519,7 +527,7 @@ ApplicationWindow {
                 model: Backend.modelId
                 server: Backend.serverState
                 address: Backend.serverAddress
-                engine: Placeholders.engine
+                engine: Backend.engine
                 streaming: win.messages.streaming
                 status: win.messages.status
                 speed: win.messages.streaming ? Backend.liveSpeed : win.messages.messages > 0 ? Backend.lastSpeed : ""
@@ -686,6 +694,10 @@ ApplicationWindow {
         }
     }
 
+    ServerLog {
+        id: serverLog
+    }
+
     AskDialog {
         id: rememberDialog
 
@@ -782,6 +794,8 @@ ApplicationWindow {
         thinkMenu: thinkMenu
         rememberDialog: rememberDialog
         chatHeader: chatHeader
+        sidebar: sidebar
+        serverLog: serverLog
         z: 70
     }
 }

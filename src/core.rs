@@ -8,7 +8,7 @@ use crate::repaint::Repaint;
 use crate::proto::{ChatMeta, Cmd, Ev, FoundChat, StateView};
 use crate::{memory, search};
 use crate::server::{self, CTX_CHOICES, Server, Status};
-use crate::store::{self, Attachment, Chat, Compact, Message, Settings};
+use crate::store::{self, Attachment, Chat, Compact, Message, ModelProfile, Settings};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -50,7 +50,7 @@ struct PendingSend {
 }
 
 /// Settings a client may change with `Cmd::SetSetting`.
-const SETTABLE: [&str; 19] = [
+const SETTABLE: [&str; 22] = [
     "memory",
     "temperature",
     "top_p",
@@ -71,6 +71,10 @@ const SETTABLE: [&str; 19] = [
     "artifacts",
     // the sidebar's folded folders (the egui app saves them itself)
     "collapsed_folders",
+    // the window's own: the text size, the send key, the prompt presets
+    "text_size",
+    "enter_sends",
+    "presets",
 ];
 
 /// How long a queued send tolerates a Stopped/Crashed status right after launching the model:
@@ -155,6 +159,33 @@ impl Core {
             index: search::Index::default(),
             artifacts_rule: None,
         }
+    }
+
+    /// Under test: the model server is stopped only by the pid of the process this core launched,
+    /// never one found by its port or model file (`Server::own_only`).
+    pub fn own_server_only(&mut self) {
+        self.server.own_only();
+    }
+
+    /// The model profiles and the one in use, from an in-process client's Settings: the protocol
+    /// doesn't carry profiles, which can hold API keys. While the local model runs, the profile in
+    /// use may not change and another may not be chosen (Stop first, as the egui app has it).
+    pub fn set_profiles(&mut self, profiles: Vec<ModelProfile>, active: usize) -> Result<(), String> {
+        if profiles.is_empty() {
+            return Err("Keep at least one model profile".into());
+        }
+        let active = active.min(profiles.len() - 1);
+        let before = self.s.profile().clone();
+        if !before.is_remote && self.server.info().status.running() && profiles[active] != before {
+            return Err("Stop the model before changing the profile in use or choosing another".into());
+        }
+        self.s.profiles = profiles;
+        self.s.active_profile = active;
+        if *self.s.profile() != before {
+            self.server.set_profile(self.s.profile().clone());
+        }
+        self.save_settings();
+        Ok(())
     }
 
     /// A client that shows artifacts gives its rule for the model here; replies get it while the
@@ -627,6 +658,7 @@ impl Core {
                         s.min_p = s.min_p.clamp(0.0, 1.0);
                         s.repeat_penalty = s.repeat_penalty.clamp(1.0, 2.0);
                         s.compact_at = s.compact_at.clamp(50, 95);
+                        s.text_size = s.text_size.clamp(12.0, 19.0);
                         // not serialised: carry it over so later clients still hear about it
                         s.load_error = self.s.load_error.take();
                         self.s = s;

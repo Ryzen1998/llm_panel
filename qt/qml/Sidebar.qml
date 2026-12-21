@@ -4,7 +4,8 @@ import LlmPanel
 
 // The sidebar: Chat | Code, New chat, the saved chats, the model, and a foot row with Settings,
 // Tools and the server's log. Folded, it is a rail of icons (Ctrl+B, or by itself in a narrow
-// window).
+// window). The model card's name opens the model menu (the profiles, and Models and endpoints),
+// its context the context menu.
 Rectangle {
     id: side
 
@@ -13,10 +14,20 @@ Rectangle {
     // the chat in the window ("" for a new one)
     property string currentId: ""
     readonly property alias chatList: list
+    readonly property alias modelCard: card
+    readonly property alias modelMenu: modelMenu
+    readonly property alias contextMenu: contextMenu
+    readonly property alias toolsButton: toolsButton
+    readonly property var profiles: JSON.parse(Backend.profiles)
+    readonly property var contextChoices: JSON.parse(Backend.contextChoices())
 
     signal newChat
     signal foldClicked
     signal searchClicked
+    // a page of Settings ("" for the first)
+    signal settingsClicked(string page)
+    signal toolsClicked(Item button)
+    signal logClicked
 
     implicitWidth: folded ? Theme.railWidth : Theme.sidebarWidth
     color: Theme.bg0
@@ -125,9 +136,16 @@ Rectangle {
             ramTotal: Backend.ramTotal
             vramUsed: Backend.vramUsed
             vramTotal: Backend.vramTotal
-            onPowerClicked: Placeholders.todo(qsTr("Starting and stopping the model"))
-            onNameClicked: Placeholders.todo(qsTr("Model profiles"))
-            onContextClicked: Placeholders.todo(qsTr("The context size"))
+            remote: Backend.remote
+            onPowerClicked: {
+                if (running)
+                    Backend.stopModel();
+                else
+                    Backend.startModel();
+            }
+            onNameClicked: modelMenu.openUnder(card.nameItem)
+            onContextClicked: contextMenu.openUnder(card.contextItem)
+            onLogClicked: side.logClicked()
         }
 
         Item {
@@ -152,16 +170,18 @@ Rectangle {
                     iconName: "settings"
                     text: qsTr("Settings")
                     hint: "Ctrl ,"
-                    onClicked: Placeholders.todo(qsTr("Settings"))
+                    onClicked: side.settingsClicked("")
                 }
 
                 IconButton {
+                    id: toolsButton
+
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.round(26 * Theme.zoom)
                     height: width
                     iconName: "wrench"
                     text: qsTr("Tools")
-                    onClicked: Placeholders.todo(qsTr("Tools"))
+                    onClicked: side.toolsClicked(toolsButton)
                 }
 
                 IconButton {
@@ -170,7 +190,8 @@ Rectangle {
                     height: width
                     iconName: "scroll-text"
                     text: qsTr("The server's log")
-                    onClicked: Placeholders.todo(qsTr("The server's log"))
+                    hint: "Ctrl L"
+                    onClicked: side.logClicked()
                 }
             }
 
@@ -248,15 +269,17 @@ Rectangle {
             iconName: "settings"
             text: qsTr("Settings")
             hint: "Ctrl ,"
-            onClicked: Placeholders.todo(qsTr("Settings"))
+            onClicked: side.settingsClicked("")
         }
 
         IconButton {
+            id: railTools
+
             anchors.horizontalCenter: parent.horizontalCenter
             size: "lg"
             iconName: "wrench"
             text: qsTr("Tools")
-            onClicked: Placeholders.todo(qsTr("Tools"))
+            onClicked: side.toolsClicked(railTools)
         }
 
         IconButton {
@@ -264,7 +287,8 @@ Rectangle {
             size: "lg"
             iconName: "scroll-text"
             text: qsTr("The server's log")
-            onClicked: Placeholders.todo(qsTr("The server's log"))
+            hint: "Ctrl L"
+            onClicked: side.logClicked()
         }
 
         IconButton {
@@ -282,5 +306,86 @@ Rectangle {
         width: 1
         height: parent.height
         color: Theme.line
+    }
+
+    component Caption: Text {
+        leftPadding: Theme.space8
+        topPadding: Theme.space4
+        bottomPadding: Theme.space4
+        color: Theme.textFaint
+        font.family: Theme.monoFamily
+        font.pixelSize: Theme.monoSizeCaps
+        font.capitalization: Font.AllUppercase
+        font.letterSpacing: Theme.capsTracking
+        font.wordSpacing: Theme.monoWordSpacing
+    }
+
+    // the profiles, the one in use ticked; a local one is "local", a remote one its host
+    PopupMenu {
+        id: modelMenu
+
+        minWidth: Math.round(240 * Theme.zoom)
+        startAtTicked: true
+
+        Repeater {
+            model: side.profiles
+
+            MenuRow {
+                required property var modelData
+                required property int index
+
+                text: modelData.name
+                note: modelData.where
+                ticked: modelData.active
+                tickSpace: true
+                onClicked: {
+                    modelMenu.close();
+                    if (!modelData.active)
+                        Backend.selectProfile(index);
+                }
+            }
+        }
+
+        MenuRule {}
+
+        MenuRow {
+            iconName: "settings"
+            text: qsTr("Models and endpoints…")
+            onClicked: {
+                modelMenu.close();
+                side.settingsClicked("model");
+            }
+        }
+    }
+
+    // the context sizes, largest first; picked while the model runs, it reloads with it
+    PopupMenu {
+        id: contextMenu
+
+        readonly property bool running: Backend.serverState === "ready" || Backend.serverState === "loading"
+
+        minWidth: Math.round(220 * Theme.zoom)
+        startAtTicked: true
+
+        Caption {
+            text: contextMenu.running ? qsTr("Context · reloads the model") : qsTr("Context · for the next start")
+        }
+
+        Repeater {
+            model: side.contextChoices
+
+            MenuRow {
+                required property var modelData
+
+                text: modelData.label
+                note: modelData.hint
+                ticked: Backend.contextChoice === modelData.tokens
+                tickSpace: true
+                onClicked: {
+                    contextMenu.close();
+                    Backend.setContext(modelData.tokens);
+                }
+            }
+        }
     }
 }

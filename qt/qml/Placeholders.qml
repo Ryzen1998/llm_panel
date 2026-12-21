@@ -7,10 +7,6 @@ import QtQuick
 QtObject {
     id: p
 
-    // The engine and its version (egui: the server's /props). The backend doesn't ask the server
-    // for it yet: that comes with the model's own controls.
-    readonly property string engine: "Basalt 0.8.0"
-
     // A control that is drawn but not wired yet says so; Main shows it as a toast.
     signal notWired(string what)
 

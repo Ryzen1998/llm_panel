@@ -3,11 +3,14 @@
 //! composer's Think, memory and Artifacts chips), which the chat thread keeps current
 //! (`session::Status`). The status names are the design's (`Placeholders.qml`).
 use crate::hub::{Msg, hub};
-use crate::session::Status;
-use llm_panel_engine::memory;
+use crate::session::{ServerAct, Status};
+use llm_panel_engine::store::ModelProfile;
+use llm_panel_engine::{memory, server};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
+use serde_json::{Value, json};
 use std::pin::Pin;
+use std::time::Duration;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -63,6 +66,17 @@ pub mod qobject {
         #[qproperty(i32, think_secs, READ, NOTIFY)]
         // Show thinking (a setting): a reply's reasoning shows while the model thinks.
         #[qproperty(bool, show_thinking, READ, NOTIFY)]
+        // The engine serving the profile in use: "Basalt", "llama.cpp", "remote".
+        #[qproperty(QString, engine, READ, NOTIFY)]
+        // The profiles, for the model menu and Settings: JSON `[{name, remote, where, address,
+        // url, model, file, engine, active}]` (no keys).
+        #[qproperty(QString, profiles, READ, NOTIFY)]
+        // The profile in use is an endpoint elsewhere: nothing here to start or stop.
+        #[qproperty(bool, remote, READ, NOTIFY)]
+        // The context size picked for the local model, in tokens.
+        #[qproperty(i32, context_choice, READ, NOTIFY)]
+        // The settings (not the profiles), as JSON.
+        #[qproperty(QString, settings, READ, NOTIFY)]
         type Backend = super::BackendRust;
     }
 
@@ -112,6 +126,43 @@ pub mod qobject {
         /// The memory note's size, for Remember this: "15 facts, 431 of 2,048 tokens".
         #[qinvokable]
         fn memory_note(self: &Backend) -> QString;
+        /// Starts the local model (with the context size picked).
+        #[qinvokable]
+        fn start_model(self: &Backend);
+        /// Stops the local model (one this app's server started or found on the profile's port).
+        #[qinvokable]
+        fn stop_model(self: &Backend);
+        /// Uses the profile at this index (not while the local model runs).
+        #[qinvokable]
+        fn select_profile(self: &Backend, index: i32);
+        /// This context size for the local model; while it runs, it reloads with it.
+        #[qinvokable]
+        fn set_context(self: &Backend, tokens: i32);
+        /// The context sizes: JSON `[{tokens, label, hint}]`, largest first.
+        #[qinvokable]
+        fn context_choices(self: &Backend) -> QString;
+        /// The end of the model server's log.
+        #[qinvokable]
+        fn server_log(self: &Backend) -> QString;
+        /// Where the log is kept ("~/local-llm/server.log").
+        #[qinvokable]
+        fn server_log_file(self: &Backend) -> QString;
+        /// Changes a setting: `value` is JSON (`true`, `0.7`, `"text"`).
+        #[qinvokable]
+        fn set_setting(self: &Backend, key: &QString, value: &QString);
+        /// The profiles with every field (keys too), for the editor: JSON `{active, profiles}`.
+        #[qinvokable]
+        fn profile_list(self: &Backend) -> QString;
+        /// Saves the profiles (JSON, as `profileList` gives them) and the one in use; "" when they
+        /// were taken, else why not.
+        #[qinvokable]
+        fn save_profiles(self: &Backend, profiles: &QString, active: i32) -> QString;
+        /// The memory note's text.
+        #[qinvokable]
+        fn memory_text(self: &Backend) -> QString;
+        /// Saves the memory note's text.
+        #[qinvokable]
+        fn set_memory_text(self: &Backend, text: &QString);
         /// Something to tell the user for a moment ("Conversation compacted", an error).
         #[qsignal]
         fn toast(self: Pin<&mut Backend>, text: QString, error: bool);
@@ -146,6 +197,11 @@ pub struct BackendRust {
     can_send: bool,
     think_secs: i32,
     show_thinking: bool,
+    engine: QString,
+    profiles: QString,
+    remote: bool,
+    context_choice: i32,
+    settings: QString,
 }
 
 impl Default for BackendRust {
@@ -178,6 +234,11 @@ impl Default for BackendRust {
             can_send: true,
             think_secs: -1,
             show_thinking: false,
+            engine: QString::default(),
+            profiles: QString::from("[]"),
+            remote: false,
+            context_choice: 0,
+            settings: QString::from("{}"),
         }
     }
 }
@@ -292,6 +353,73 @@ impl qobject::Backend {
         QString::from(note_size(&memory::fit(&text)).as_str())
     }
 
+    fn start_model(&self) {
+        hub().send(Msg::Server(ServerAct::Start));
+    }
+
+    fn stop_model(&self) {
+        hub().send(Msg::Server(ServerAct::Stop));
+    }
+
+    fn select_profile(&self, index: i32) {
+        if let Ok(i) = usize::try_from(index) {
+            hub().send(Msg::Server(ServerAct::Profile(i)));
+        }
+    }
+
+    fn set_context(&self, tokens: i32) {
+        if let Ok(t) = u64::try_from(tokens) {
+            hub().send(Msg::Server(ServerAct::Context(t)));
+        }
+    }
+
+    fn context_choices(&self) -> QString {
+        let list: Vec<Value> = server::CTX_CHOICES.iter().rev().map(|&(tokens, label, hint)| json!({"tokens": tokens, "label": label, "hint": hint})).collect();
+        QString::from(Value::Array(list).to_string().as_str())
+    }
+
+    fn server_log(&self) -> QString {
+        QString::from(server::tail_log(400).as_str())
+    }
+
+    fn server_log_file(&self) -> QString {
+        QString::from(tilde(&server::log_file()).as_str())
+    }
+
+    fn set_setting(&self, key: &QString, value: &QString) {
+        match serde_json::from_str::<Value>(&value.to_string()) {
+            Ok(v) => hub().send(Msg::Setting(key.to_string(), v)),
+            Err(e) => eprintln!("llm-panel-qt: setting {key}: not JSON ({e})"),
+        }
+    }
+
+    fn profile_list(&self) -> QString {
+        let (profiles, active) = hub().ask(Msg::Profiles, Duration::from_secs(2)).unwrap_or_default();
+        QString::from(json!({"active": active, "profiles": profiles}).to_string().as_str())
+    }
+
+    fn save_profiles(&self, profiles: &QString, active: i32) -> QString {
+        let profiles: Vec<ModelProfile> = match serde_json::from_str(&profiles.to_string()) {
+            Ok(p) => p,
+            Err(e) => return QString::from(format!("Couldn't read the profiles: {e}").as_str()),
+        };
+        let active = usize::try_from(active).unwrap_or(0);
+        let r = hub().ask(|reply| Msg::SetProfiles { profiles, active, reply }, Duration::from_secs(5));
+        QString::from(match r {
+            Some(Ok(())) => String::new(),
+            Some(Err(e)) => e,
+            None => "The chat thread didn't answer".into(),
+        }.as_str())
+    }
+
+    fn memory_text(&self) -> QString {
+        QString::from(memory::read().unwrap_or_default().as_str())
+    }
+
+    fn set_memory_text(&self, text: &QString) {
+        hub().send(Msg::SetMemory(text.to_string()));
+    }
+
     /// From the chat thread: the status as it is now.
     pub fn set_status(mut self: Pin<&mut Self>, st: Status) {
         if self.testing && (self.server_state.to_string() != st.server_state || self.server_note.to_string() != st.server_note) {
@@ -322,6 +450,11 @@ impl qobject::Backend {
         put!(self, can_send, can_send_changed, st.can_send);
         put!(self, think_secs, think_secs_changed, st.think_secs.clamp(-1, i32::MAX as i64) as i32);
         put!(self, show_thinking, show_thinking_changed, st.show_thinking);
+        put!(self, engine, engine_changed, q(&st.engine));
+        put!(self, profiles, profiles_changed, q(&st.profiles));
+        put!(self, remote, remote_changed, st.remote);
+        put!(self, context_choice, context_choice_changed, st.context_choice.min(i32::MAX as u64) as i32);
+        put!(self, settings, settings_changed, q(&st.settings));
     }
 
     /// From the chat thread: a toast.
@@ -335,6 +468,15 @@ impl qobject::Backend {
     fn highlight(&self, code: &QString, lang: &QString) -> QString {
         let look = crate::markdown::Look::default();
         QString::from(crate::markdown::highlight(&code.to_string(), &lang.to_string(), &look).as_str())
+    }
+}
+
+/// A path as the user knows it: the home folder as "~".
+pub fn tilde(p: &std::path::Path) -> String {
+    let p = p.to_string_lossy().into_owned();
+    match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() && p.starts_with(&h) && p[h.len()..].starts_with(['/', '\\']) => format!("~{}", &p[h.len()..]),
+        _ => p,
     }
 }
 

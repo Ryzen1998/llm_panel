@@ -32,6 +32,14 @@ fn main() {
     }
     // the data folder is `$HOME/local-llm` (on Windows `HOME` becomes `%USERPROFILE%` if unset)
     platform::user::init_home();
+    // under test, Start runs this program as the scripted model server (`fake_server.rs`)
+    if std::env::var_os("LLM_PANEL_QT_SERVE").is_some() {
+        if std::env::var_os("LLM_PANEL_QT_FAKE").is_none() || demo::not_real_home().is_err() {
+            eprintln!("llm-panel-qt: refusing: the scripted model server runs only under test, in a fake home");
+            std::process::exit(2);
+        }
+        std::process::exit(fake_server::serve_as_model());
+    }
     if let Err(e) = check_test_setup() {
         eprintln!("llm-panel-qt: {e}");
         std::process::exit(2);
