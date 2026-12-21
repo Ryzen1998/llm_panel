@@ -678,7 +678,8 @@ versions.
 > the install dialog, the update offer under an artifact's latest row (Update, Undo), Settings › Apps
 > (Open, Update, the Internet switch, the "…" menu, Remove), and an installed app's own window
 > (`llm-panel-qt --app <id>`, `AppMain`: its title bar, menu, About, the Internet switch, the banners,
-> Remove). The pane's link and refused-load rows are still the pane's own, not `ArtifactBanner`.
+> Remove). The pane's link and refused-load rows are `ArtifactBanner`s too (small fixes), as in an
+> app's window: an address wraps rather than being cut, and what the page reported is shown escaped.
 > **Status (MCP page and setup wizard):** wired now: Settings › MCP servers (the three tabs,
 > Check, the editor, Paste JSON, Install from the catalog, the project's own servers and their
 > answers) and the setup wizard (at the first run and from Settings › Setup wizard…, every state

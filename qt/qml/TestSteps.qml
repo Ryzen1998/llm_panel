@@ -8,6 +8,7 @@ import LlmPanel
 //   wait:MS  open:ROW|TITLE  send:TEXT  stop  waitreply  end  top  scrollup:MS:PX  frames  stats
 //   shot:PATH  art:N  closeart  max  normal  size  log:TEXT  proxy  spin:1|0  quit
 //   card:N (where artifact N's Open button is)  where (the artifact's page and its link button)
+//   artlink:URL  artproblem:TEXT (the pane's two banners, as if its page had reported them)
 //   focus (which item has the keyboard focus)  hover (where the pointer is, found without a click)
 //   resize:WxH (not under the smallest size)  newchat  type:TEXT (composer text, not sent)
 //   fold:1|0 (the sidebar)  code:N (artifact N's source)  wide:1|0 (the pane)  toast:TEXT
@@ -210,6 +211,13 @@ Item {
             break;
         case "focus":
             log("focus active=" + t.win.active + " item=" + t.win.activeFocusItem);
+            break;
+        case "artlink":
+            // the banner a page's link asks for, as if the page had reported it
+            t.artifactPane.item.link = arg;
+            break;
+        case "artproblem":
+            t.artifactPane.item.problem = arg;
             break;
         case "closeart":
             t.win.artifact = null;

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtWebEngine
 import LlmPanel
+import "AppText.js" as AppText
 
 // An artifact beside the chat (feature `webengine`), with the viewer's isolation (CLAUDE.md,
 // "Artifacts (Chat)"): its page comes from memory on LLM Panel's own schemes, the profile keeps
@@ -397,141 +398,40 @@ Rectangle {
         }
 
         // a link the page asked to open: where it goes, and the only way it opens
-        Rectangle {
-            visible: pane.link !== ""
+        ArtifactBanner {
             width: parent.width
-            height: Math.round(31 * Theme.zoom) + 1
-            color: Theme.tint(Theme.warn, 0.05)
-
-            Icon {
-                id: linkIcon
-
-                x: Theme.space12
-                y: Math.round(9 * Theme.zoom)
-                name: "external-link"
-                size: Math.round(13 * Theme.zoom)
-                color: Theme.warn
-            }
-
-            Text {
-                id: linkLabel
-
-                anchors.left: linkIcon.right
-                anchors.leftMargin: Theme.space8
-                height: parent.height - 1
-                verticalAlignment: Text.AlignVCenter
-                text: qsTr("This page wants to open")
-                color: Theme.warn
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeSmall
-            }
-
-            // the start of the address (its site) stays in view
-            Text {
-                anchors.left: linkLabel.right
-                anchors.leftMargin: Theme.space6
-                anchors.right: linkButtons.left
-                anchors.rightMargin: Theme.space10
-                height: parent.height - 1
-                verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideRight
-                text: pane.link
-                color: Theme.text
-                font.family: Theme.monoFamily
-                font.pixelSize: Theme.monoSizeSmall
-            }
-
-            Row {
-                id: linkButtons
-
-                anchors.right: parent.right
-                anchors.rightMargin: Theme.space10
-                height: parent.height - 1
-                spacing: Theme.space6
-
+            visible: pane.link !== ""
+            iconName: "external-link"
+            text: qsTr("This page wants to open %1").arg(AppText.mono(pane.link, Theme.monoFamily, Theme.text))
+            buttons: [
                 PushButton {
                     objectName: "openLink"
-                    anchors.verticalCenter: parent.verticalCenter
                     size: "sm"
                     text: qsTr("Open in browser")
                     onClicked: {
                         Backend.openLink(pane.link);
                         pane.link = "";
                     }
-                }
-
+                },
                 PushButton {
-                    anchors.verticalCenter: parent.verticalCenter
                     size: "sm"
                     kind: "ghost"
                     text: qsTr("Dismiss")
                     onClicked: pane.link = ""
                 }
-            }
-
-            Rectangle {
-                anchors.bottom: parent.bottom
-                width: parent.width
-                height: 1
-                color: Theme.line
-            }
+            ]
         }
 
-        // what went wrong in the artifact, or why it isn't shown
-        Rectangle {
-            visible: pane.problem !== ""
+        // what went wrong in the artifact, or why it isn't shown: why nothing is shown stays, what a
+        // page reported can be put away. The page's words are shown escaped.
+        ArtifactBanner {
+            objectName: "artifactProblem"
             width: parent.width
-            height: problemText.height + 2 * Math.round(7 * Theme.zoom) + 1
-            color: Theme.tint(Theme.bad, 0.06)
-
-            Icon {
-                id: problemIcon
-
-                x: Theme.space12
-                y: Math.round(9 * Theme.zoom)
-                name: "circle-alert"
-                size: Math.round(13 * Theme.zoom)
-                color: Theme.bad
-            }
-
-            Text {
-                id: problemText
-
-                anchors.left: problemIcon.right
-                anchors.leftMargin: Theme.space8
-                anchors.right: problemClose.left
-                anchors.rightMargin: Theme.space8
-                y: Math.round(7 * Theme.zoom)
-                wrapMode: Text.Wrap
-                lineHeight: Math.round(17 * Theme.zoom)
-                lineHeightMode: Text.FixedHeight
-                text: pane.problem
-                color: Theme.bad
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeSmall
-            }
-
-            // why nothing is shown stays; what a page reported can be put away
-            IconButton {
-                id: problemClose
-
-                visible: web.safe
-                anchors.right: parent.right
-                anchors.rightMargin: Theme.space8
-                y: Math.round(4 * Theme.zoom)
-                size: "sm"
-                iconSize: Theme.iconSm
-                iconName: "x"
-                text: qsTr("Dismiss")
-                onClicked: pane.problem = ""
-            }
-
-            Rectangle {
-                anchors.bottom: parent.bottom
-                width: parent.width
-                height: 1
-                color: Theme.line
-            }
+            visible: pane.problem !== ""
+            tone: "bad"
+            text: AppText.esc(pane.problem)
+            closable: web.safe
+            onClosed: pane.problem = ""
         }
     }
 

@@ -1,0 +1,20 @@
+# The artifact pane's two banners (ArtifactBanner): a link the page asks to open, and a load it may
+# not make; both as if the page had reported them (artlink, artproblem). Screenshots: SHOTS.
+start
+mark loaded
+app open:Artifacts: one of each kind
+app wait:600
+app art:0
+app wait:1200
+app artlink:https://example.com/a/very/long/path/that/goes/on/and/on?with=query&and=more
+app wait:300
+app shot:SHOTS/artifact-banner-link.png
+app artlink:
+app artproblem:The artifact tried to load https://cdn.example.com/lib.js, which artifacts can't: they have no access to the internet.
+app wait:300
+app shot:SHOTS/artifact-banner-problem.png
+app artlink:mailto:<b>you</b>@example.com
+app wait:300
+app shot:SHOTS/artifact-banner-both.png
+mark done
+quit
