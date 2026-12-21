@@ -15,6 +15,8 @@ Rectangle {
     // what the reply's end said: "Done in 3.2 s", "Stopped", or what went wrong
     property string status
     property string speed
+    // how long the model has been thinking, in seconds (-1 when it isn't)
+    property int thinkSecs: -1
     property string think
     property bool memory: true
     // the right side's items drop from the left as the bar gets short
@@ -53,7 +55,7 @@ Rectangle {
 
             StatusDot {
                 anchors.verticalCenter: parent.verticalCenter
-                tone: bar.server === "ready" ? "ok" : bar.server === "loading" ? "busy" : bar.server === "failed" ? "bad" : ""
+                tone: bar.server === "ready" ? "ok" : bar.server === "loading" || bar.server === "stopping" ? "busy" : bar.server === "failed" ? "bad" : ""
             }
 
             Lit {
@@ -73,8 +75,8 @@ Rectangle {
 
         Dim {
             visible: bar.server !== "ready"
-            text: bar.server === "loading" ? qsTr("loading") : bar.server === "failed" ? qsTr("didn't start") : qsTr("stopped")
-            color: bar.server === "loading" ? Theme.warn : bar.server === "failed" ? Theme.bad : Theme.textMuted
+            text: bar.server === "loading" ? qsTr("loading") : bar.server === "stopping" ? qsTr("stopping") : bar.server === "failed" ? qsTr("didn't start") : qsTr("stopped")
+            color: bar.server === "loading" || bar.server === "stopping" ? Theme.warn : bar.server === "failed" ? Theme.bad : Theme.textMuted
         }
     }
 
@@ -91,16 +93,16 @@ Rectangle {
         }
 
         Row {
-            visible: bar.speed !== ""
+            visible: bar.thinkSecs >= 0 || bar.speed !== ""
             height: parent.height
             spacing: Theme.space6
 
             Dim {
-                text: bar.streaming ? qsTr("generating") : qsTr("last reply")
+                text: bar.thinkSecs >= 0 ? qsTr("thinking") : bar.streaming ? qsTr("generating") : qsTr("last reply")
             }
 
             Lit {
-                text: bar.speed
+                text: bar.thinkSecs >= 0 ? qsTr("%1 s").arg(bar.thinkSecs) : bar.speed
             }
         }
 

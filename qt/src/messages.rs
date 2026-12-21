@@ -112,6 +112,10 @@ pub mod qobject {
         /// Message `msg` as the user copies it: a reply as Markdown, its artifacts as code.
         #[qinvokable]
         fn copy_text(self: &MessageModel, msg: i32) -> QString;
+        /// What Remember this starts from: the words of message `msg` (its prose: not its code or an
+        /// artifact's source) made one line, cut as the egui app cuts it.
+        #[qinvokable]
+        fn draft_fact(self: &MessageModel, msg: i32) -> QString;
         /// The versions of the artifact with this id, in order: JSON `[{"row", "version"}]`.
         #[qinvokable]
         fn artifact_versions(self: &MessageModel, id: &QString) -> QString;
@@ -163,6 +167,9 @@ pub mod qobject {
         fn paste_attachments(self: Pin<&mut MessageModel>) -> bool;
         #[qinvokable]
         fn remove_attachment(self: Pin<&mut MessageModel>, index: i32);
+        /// A picture added so far, as a data URL for its thumbnail ("" for a file).
+        #[qinvokable]
+        fn attachment_preview(self: &MessageModel, index: i32) -> QString;
         #[qinvokable]
         fn clear_attachments(self: Pin<&mut MessageModel>);
         /// The colours and fonts of the rich text, as JSON from `Theme.qml`.
@@ -205,7 +212,6 @@ const MSG: i32 = 264;
 const TITLE: i32 = 265;
 const STATE: i32 = 266;
 const LINES: i32 = 267;
-const FOOTER: i32 = 268;
 const REASONING: i32 = 269;
 const THINK_SECS: i32 = 270;
 const THINKING: i32 = 271;
@@ -218,6 +224,8 @@ const ERROR: i32 = 277;
 const STOPPED: i32 = 278;
 const COMPACTED: i32 = 279;
 const ART_ID: i32 = 280;
+/// Remember this starts from at most this much of the message (as in the egui app).
+const DRAFT_CHARS: usize = 280;
 const ART_VERSION: i32 = 281;
 const ART_VERSIONS: i32 = 282;
 
@@ -363,7 +371,6 @@ impl qobject::MessageModel {
             TITLE => s(&r.block.title),
             STATE => s(r.block.state),
             LINES => QVariant::from(&(r.block.code.lines().count() as i32)),
-            FOOTER => s(&r.footer),
             REASONING => s(&h.reasoning),
             THINK_SECS => QVariant::from(&h.think_secs.unwrap_or(-1.0)),
             THINKING => QVariant::from(&h.thinking),
@@ -397,7 +404,6 @@ impl qobject::MessageModel {
             (TITLE, "title"),
             (STATE, "artState"),
             (LINES, "lines"),
-            (FOOTER, "footer"),
             (REASONING, "reasoning"),
             (THINK_SECS, "thinkSecs"),
             (THINKING, "thinking"),
@@ -481,6 +487,14 @@ impl qobject::MessageModel {
         hub().send(Msg::Send { view: self.view, text, atts, edit, cmd });
     }
 
+    fn attachment_preview(&self, index: i32) -> QString {
+        let a = usize::try_from(index).ok().and_then(|i| self.pending.get(i));
+        match a {
+            Some(a) if a.kind == "image" && !a.data.is_empty() => QString::from(format!("data:image/jpeg;base64,{}", a.data).as_str()),
+            _ => QString::default(),
+        }
+    }
+
     fn unhold(self: Pin<&mut Self>) {
         self.act(Act::Unhold, false);
     }
@@ -490,6 +504,13 @@ impl qobject::MessageModel {
         let view = self.view;
         let text = hub().ask(|reply| Msg::Text { view, msg, reply }, Duration::from_secs(2)).unwrap_or_default();
         QString::from(text.as_str())
+    }
+
+    fn draft_fact(&self, msg: i32) -> QString {
+        let Ok(m) = usize::try_from(msg) else { return QString::default() };
+        // a message of nothing but code: all of it, as the egui app drafts
+        let text = draft_words(&self.rows, m).unwrap_or_else(|| self.copy_text(msg).to_string());
+        QString::from(llm_panel_engine::memory::draft_from(&text, DRAFT_CHARS).as_str())
     }
 
     fn artifact_versions(&self, id: &QString) -> QString {
@@ -935,14 +956,56 @@ fn plain(html: &str) -> String {
             _ => {}
         }
     }
-    let out = out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ");
+    words(&out)
+}
+
+/// The words of a row as they read: as `plain`, but a tag inside a line (bold, a link, inline code)
+/// leaves no space, so "<b>50 minutes</b>," reads "50 minutes,".
+fn prose(html: &str) -> String {
+    const BLOCK: &[&str] = &[
+        "p", "br", "li", "ul", "ol", "td", "th", "tr", "table", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "div", "pre", "hr",
+    ];
+    let mut out = String::with_capacity(html.len());
+    let mut tag: Option<String> = None;
+    for c in html.chars() {
+        match tag.as_mut() {
+            None if c == '<' => tag = Some(String::new()),
+            None => out.push(c),
+            Some(t) if c == '>' => {
+                let name: String = t.trim_start_matches('/').chars().take_while(char::is_ascii_alphanumeric).collect();
+                if BLOCK.contains(&name.to_ascii_lowercase().as_str()) {
+                    out.push(' ');
+                }
+                tag = None;
+            }
+            Some(t) => t.push(c),
+        }
+    }
+    words(&out)
+}
+
+/// The entities `markdown.rs` writes decoded, and the whitespace made single spaces.
+fn words(text: &str) -> String {
+    let out = text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ");
     let out = out.replace("&amp;", "&");
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// What Remember this drafts from: the words of message `msg` a person reads (its prose, lists,
+/// quotes and tables), not its code or an artifact's source; `None` when it has none.
+fn draft_words(rows: &[Row], msg: usize) -> Option<String> {
+    let text: Vec<String> = rows
+        .iter()
+        .filter(|r| r.msg == msg && matches!(r.kind, RowKind::User | RowKind::Block(Kind::Text)))
+        .map(|r| prose(&r.block.html))
+        .filter(|w| !w.is_empty())
+        .collect();
+    (!text.is_empty()).then(|| text.join(" "))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{find_rows, plain};
+    use super::{draft_words, find_rows, plain, prose};
     use crate::markdown::{Look, blocks};
     use crate::rows::rows_of;
     use llm_panel_engine::store::Message;
@@ -972,5 +1035,25 @@ mod tests {
         assert_eq!(find_rows(&rows, "style"), [2]);
         assert!(find_rows(&rows, "  ").is_empty());
         assert_eq!(blocks("x", false, &look).len(), 1);
+    }
+
+    #[test]
+    fn remember_drafts_from_the_prose() {
+        assert_eq!(prose("<p>Now <b>50 minutes</b>, <a href=\"x\">see</a> <code>tick()</code>.</p><ul><li>one</li><li>two</li></ul>"), "Now 50 minutes, see tick(). one two");
+        let look = Look::default();
+        let reply = Message {
+            role: "assistant".into(),
+            content: "Done: **50 minutes** now.\n\n<artifact id=\"t\" type=\"html\" title=\"Timer\">\n<p>const LONG = 30;</p>\n</artifact>\n\n```js\nconst FOCUS = 50;\n```\n\n- Keep the *deadline*.".into(),
+            ..Default::default()
+        };
+        let mut rows = rows_of(&Message::user("Make it 50 &amp; <b>drain</b>".into(), vec![]), 0, false, false, &look);
+        rows.extend(rows_of(&reply, 1, false, false, &look));
+        rows.extend(rows_of(&Message { role: "assistant".into(), content: "```sh\nls\n```".into(), ..Default::default() }, 2, false, false, &look));
+        assert_eq!(draft_words(&rows, 1).as_deref(), Some("Done: 50 minutes now. Keep the deadline."));
+        // a user's message is its own words, tags and all
+        assert_eq!(draft_words(&rows, 0).as_deref(), Some("Make it 50 &amp; <b>drain</b>"));
+        // nothing but code: no words of its own (the caller drafts from the whole message)
+        assert_eq!(draft_words(&rows, 2), None);
+        assert_eq!(draft_words(&rows, 9), None);
     }
 }

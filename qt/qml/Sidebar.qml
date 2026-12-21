@@ -10,10 +10,13 @@ Rectangle {
 
     required property ChatListModel model
     property bool folded: false
+    // the chat in the window ("" for a new one)
+    property string currentId: ""
     readonly property alias chatList: list
 
     signal newChat
     signal foldClicked
+    signal searchClicked
 
     implicitWidth: folded ? Theme.railWidth : Theme.sidebarWidth
     color: Theme.bg0
@@ -107,6 +110,7 @@ Rectangle {
             width: parent.width
             height: card.y - y
             model: side.model
+            currentId: side.currentId
         }
 
         ModelCard {
@@ -114,13 +118,13 @@ Rectangle {
 
             y: foot.y - height
             width: parent.width
-            name: Placeholders.modelName
-            server: Placeholders.serverState
-            context: Placeholders.contextSize
-            ramUsed: Placeholders.ramUsed
-            ramTotal: Placeholders.ramTotal
-            vramUsed: Placeholders.vramUsed
-            vramTotal: Placeholders.vramTotal
+            name: Backend.modelName
+            server: Backend.serverState
+            context: Backend.contextSize
+            ramUsed: Backend.ramUsed
+            ramTotal: Backend.ramTotal
+            vramUsed: Backend.vramUsed
+            vramTotal: Backend.vramTotal
             onPowerClicked: Placeholders.todo(qsTr("Starting and stopping the model"))
             onNameClicked: Placeholders.todo(qsTr("Model profiles"))
             onContextClicked: Placeholders.todo(qsTr("The context size"))
@@ -216,7 +220,7 @@ Rectangle {
             iconName: "search"
             text: qsTr("Search chats")
             hint: "Ctrl K"
-            onClicked: Placeholders.todo(qsTr("Search and commands"))
+            onClicked: side.searchClicked()
         }
     }
 
@@ -232,7 +236,7 @@ Rectangle {
 
             StatusDot {
                 anchors.centerIn: parent
-                tone: Placeholders.serverState === "ready" ? "ok" : Placeholders.serverState === "loading" ? "busy" : Placeholders.serverState === "failed" ? "bad" : ""
+                tone: Backend.serverState === "ready" ? "ok" : Backend.serverState === "loading" || Backend.serverState === "stopping" ? "busy" : Backend.serverState === "failed" ? "bad" : ""
             }
         }
 

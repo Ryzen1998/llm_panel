@@ -78,6 +78,10 @@ pub mod qobject {
         /// The row of the first chat with this title, or -1.
         #[qinvokable]
         fn find(self: &ChatListModel, title: &QString) -> i32;
+        /// What the chat's menu needs of a chat in the list: JSON `{"title", "pinned", "folder"}`,
+        /// or "" when it isn't listed (a new chat, not saved yet).
+        #[qinvokable]
+        fn chat(self: &ChatListModel, id: &QString) -> QString;
         /// The row of the chat with this id, or -1.
         #[qinvokable]
         fn row_of(self: &ChatListModel, id: &QString) -> i32;
@@ -101,8 +105,9 @@ pub mod qobject {
         /// Searches the chats' titles and messages; the answer comes as `found`.
         #[qinvokable]
         fn search(self: &ChatListModel, query: &QString);
-        /// Search results as JSON: `[{"id", "title", "msg" (-1 for the title), "snippet", "when"}]`;
-        /// `snippet` is rich text with the words searched for in `<b>`.
+        /// Search results as JSON: `[{"id", "title", "msg" (-1 for the title), "snippet", "text",
+        /// "when"}]`; `snippet` is rich text with the words searched for in `<b>`, `text` its plain
+        /// words (rich text can't elide: the window measures these to cut the snippet).
         #[qsignal]
         fn found(self: Pin<&mut ChatListModel>, query: QString, results: QString);
     }
@@ -172,7 +177,8 @@ impl qobject::ChatListModel {
             (FOLDER, "folder"),
             (KIND, "kind"),
             (WHEN, "when"),
-            (LIVE, "live"),
+            // (not "live": the sidebar's row has a `live` of its own)
+            (LIVE, "replying"),
             (COUNT, "count"),
             (COLLAPSED, "collapsed"),
         ] {
@@ -231,6 +237,8 @@ impl qobject::ChatListModel {
                     "title": h.title,
                     "msg": h.idx.map(|i| i as i64).unwrap_or(-1),
                     "snippet": marked(&h.snippet, &query),
+                    // one letter for one, so that it lines up with `snippet`'s
+                    "text": h.snippet.replace(['\n', '\r', '\t'], " "),
                     "when": when(&h.id),
                 })
             })
@@ -252,7 +260,15 @@ impl qobject::ChatListModel {
 
     fn find(&self, title: &QString) -> i32 {
         let t = title.to_string();
-        self.items.iter().position(|it| it.title == t).map(|i| i as i32).unwrap_or(-1)
+        self.items.iter().position(|it| it.kind == "chat" && it.title == t).map(|i| i as i32).unwrap_or(-1)
+    }
+
+    fn chat(&self, id: &QString) -> QString {
+        let id = id.to_string();
+        match self.items.iter().find(|it| it.kind == "chat" && it.id == id) {
+            Some(it) => QString::from(json!({"title": it.title, "pinned": it.pinned, "folder": it.folder}).to_string().as_str()),
+            None => QString::default(),
+        }
     }
 
     fn row_of(&self, id: &QString) -> i32 {

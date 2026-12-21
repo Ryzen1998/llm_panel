@@ -13,12 +13,13 @@ fn main() {
     for f in [
         // the kit (design/system/SPEC.md)
         "Icon", "Spinner", "FocusRing", "Kbd", "Tag", "StatusDot", "Tip", "Floating", "PushButton", "IconButton", "Chip",
-        "Field", "Toggle", "Check", "Radio", "Segmented", "Meter", "MenuRow", "ListRow", "Mark", "Scroller",
+        "Field", "Toggle", "Check", "Radio", "Segmented", "Meter", "MenuRow", "MenuRule", "PopupMenu", "AskDialog",
+        "ListRow", "Mark", "Scroller",
         // the window
         "Main", "TitleBar", "WindowButton", "ResizeEdges", "Sidebar", "SidebarTabs", "ModelCard", "StatusBar", "Toast",
         // Chat
         "ChatList", "ChatHeader", "ChatView", "EmptyChat", "BlockFrame", "UserBlock", "TextBlock", "CodeBlock",
-        "ArtifactCard", "Composer", "TestSteps",
+        "ArtifactCard", "Composer", "ChatMenu", "CommandPalette", "FindBar", "TestSteps",
     ] {
         qml.push(format!("qml/{f}.qml").into());
     }

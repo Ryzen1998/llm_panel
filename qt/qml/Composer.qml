@@ -3,12 +3,17 @@ import QtQuick.Controls.Basic
 import LlmPanel
 
 // Where a message is written: Enter sends, Shift+Enter starts a new line; Send becomes Stop while a
-// reply streams. Under the text, one row of controls: attach, the Think level, Memory, Artifacts.
-// Disabled (the model is stopped), it sinks to the canvas colour and says why in `placeholder`.
-// It doesn't empty itself: whoever takes the words of `send` calls clear().
+// reply streams, and a message written then waits for the reply to end (`held`, shown over the
+// text, with a way to take it back). Over the text, the files and pictures added to the next
+// message (the paperclip, a drop, or Ctrl+V of a picture or files). Under it, one row of controls:
+// attach, the Think level, Memory, Artifacts. Disabled (the model is stopped and nothing here can
+// start it), it sinks to the canvas colour and says why in `placeholder`. It doesn't empty itself:
+// whoever takes the words of `send` calls clear().
 Rectangle {
     id: c
 
+    // the chat's MessageModel: what is attached, what is held
+    required property MessageModel model
     property bool streaming: false
     // the foundation's line under the box; Graphite says this in the status bar, so it isn't drawn here
     property string status: ""
@@ -17,6 +22,15 @@ Rectangle {
     property bool memory: true
     property bool artifacts: true
     property alias text: input.text
+    readonly property alias thinkChip: think
+    readonly property var files: {
+        try {
+            return JSON.parse(model.attachments);
+        } catch (e) {
+            return [];
+        }
+    }
+    readonly property bool hasFiles: files.length > 0 || model.attaching
 
     // the words to send; whoever takes them calls clear()
     signal send(string text)
@@ -28,7 +42,7 @@ Rectangle {
 
     function submit() {
         const t = input.text.trim();
-        if (t === "" || streaming || !enabled)
+        if ((t === "" && files.length === 0) || !enabled || model.attaching)
             return;
         send(t);
     }
@@ -42,8 +56,26 @@ Rectangle {
         input.cursorPosition = input.length;
     }
 
+    // Puts words back (a message that wasn't sent): before what was typed since, if anything.
+    function restore(words: string) {
+        if (words === "")
+            return;
+        input.text = input.text.trim() === "" ? words : words + "\n\n" + input.text;
+        focusInput();
+    }
+
     implicitHeight: box.height + Math.round(22 * Theme.zoom)
     color: Theme.bg
+
+    DropArea {
+        anchors.fill: parent
+        onDropped: drop => {
+            if (drop.hasUrls) {
+                c.model.attach(drop.urls.map(u => u.toString()).join("\n"));
+                drop.accept();
+            }
+        }
+    }
 
     Rectangle {
         id: box
@@ -51,16 +83,189 @@ Rectangle {
         x: Math.round((c.width - width) / 2)
         y: Math.round(10 * Theme.zoom)
         width: Math.max(200, Math.min(Theme.contentWidth, c.width - 2 * Theme.pagePadding))
-        height: Math.min(Math.round(200 * Theme.zoom), Math.max(Math.round(42 * Theme.zoom), input.implicitHeight)) + tools.height + 2
+        height: topBox.height + Math.min(Math.round(200 * Theme.zoom), Math.max(Math.round(42 * Theme.zoom), input.implicitHeight)) + tools.height + 2
         radius: Theme.radiusLg
         color: c.enabled ? Theme.bg2 : Theme.bg1
         border.color: input.activeFocus ? Theme.accentLine : Theme.lineStrong
 
-        ScrollView {
+        // the message waiting for the reply, then the files for the next one
+        Column {
+            id: topBox
+
             x: 1
             y: 1
             width: parent.width - 2
-            height: parent.height - tools.height - 2
+            topPadding: c.model.held !== "" || c.hasFiles ? Theme.space8 : 0
+
+            Item {
+                visible: c.model.held !== ""
+                width: parent.width
+                height: Theme.control
+
+                Icon {
+                    id: waitIcon
+
+                    x: Theme.space12
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "message-square"
+                    size: Theme.iconSm
+                    color: Theme.accent
+                }
+
+                Text {
+                    anchors.left: waitIcon.right
+                    anchors.leftMargin: Theme.space8
+                    anchors.right: takeBack.left
+                    anchors.rightMargin: Theme.space8
+                    anchors.verticalCenter: parent.verticalCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: qsTr("Sent when this reply ends: %1").arg(c.model.held.replace(/\s+/g, " "))
+                    color: Theme.textDim
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                }
+
+                PushButton {
+                    id: takeBack
+
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.space8
+                    anchors.verticalCenter: parent.verticalCenter
+                    size: "sm"
+                    kind: "ghost"
+                    iconName: "undo-2"
+                    text: qsTr("Take it back")
+                    onClicked: c.model.unhold()
+                }
+            }
+
+            Flow {
+                visible: c.hasFiles
+                x: Theme.space12
+                width: parent.width - 2 * Theme.space12
+                spacing: Theme.space8
+
+                Repeater {
+                    model: c.files
+
+                    Item {
+                        id: chip
+
+                        required property int index
+                        required property var modelData
+                        readonly property bool picture: modelData.kind === "image"
+                        readonly property string thumb: picture ? c.model.attachmentPreview(index) : ""
+
+                        width: picture ? height : fileRow.implicitWidth + 2 * Theme.space10
+                        height: Math.round(44 * Theme.zoom)
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: Theme.radius
+                            color: Theme.bg3
+                            border.color: Theme.lineStrong
+                            clip: true
+
+                            Image {
+                                visible: chip.picture
+                                anchors.fill: parent
+                                anchors.margins: 1
+                                source: chip.thumb
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                                sourceSize.width: Math.round(88 * Theme.zoom)
+                            }
+
+                            Row {
+                                id: fileRow
+
+                                visible: !chip.picture
+                                x: Theme.space10
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: Theme.space8
+
+                                Icon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name: "file-text"
+                                    size: Theme.iconSm
+                                }
+
+                                Column {
+                                    anchors.verticalCenter: parent.verticalCenter
+
+                                    Text {
+                                        text: chip.modelData.name
+                                        color: Theme.text
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSizeSmall
+                                    }
+
+                                    Text {
+                                        visible: text !== ""
+                                        text: chip.modelData.kind === "pdf" ? "PDF" : Prose.size(chip.modelData.size)
+                                        color: Theme.textMuted
+                                        font.family: Theme.monoFamily
+                                        font.pixelSize: Theme.monoSizeSmall
+                                        font.wordSpacing: Theme.monoWordSpacing
+                                    }
+                                }
+                            }
+                        }
+
+                        // the corner's ×
+                        AbstractButton {
+                            id: dropButton
+
+                            x: parent.width - width / 2 - Theme.space2
+                            y: -height / 2 + Theme.space2
+                            implicitWidth: Math.round(16 * Theme.zoom)
+                            implicitHeight: implicitWidth
+                            hoverEnabled: true
+                            focusPolicy: Qt.TabFocus
+                            Accessible.name: qsTr("Take %1 off").arg(chip.modelData.name)
+                            onClicked: c.model.removeAttachment(chip.index)
+
+                            background: Rectangle {
+                                radius: width / 2
+                                color: dropButton.hovered ? Theme.bg5 : Theme.bg4
+                                border.color: dropButton.visualFocus ? Theme.accent : Theme.lineStrong
+                            }
+
+                            contentItem: Item {
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: "x"
+                                    size: Math.round(10 * Theme.zoom)
+                                    color: dropButton.hovered ? Theme.text : Theme.textDim
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // a file being read
+                Rectangle {
+                    visible: c.model.attaching
+                    width: height
+                    height: Math.round(44 * Theme.zoom)
+                    radius: Theme.radius
+                    color: Theme.bg3
+                    border.color: Theme.lineStrong
+
+                    Spinner {
+                        anchors.centerIn: parent
+                        size: Theme.icon
+                    }
+                }
+            }
+        }
+
+        ScrollView {
+            x: 1
+            y: topBox.y + topBox.height
+            width: parent.width - 2
+            height: parent.height - y - tools.height - 1
 
             TextArea {
                 id: input
@@ -120,6 +325,10 @@ Rectangle {
                     } else if (event.key === Qt.Key_Escape && c.streaming) {
                         c.stop();
                         event.accepted = true;
+                    } else if (event.matches(StandardKey.Paste)) {
+                        // a picture or files on the clipboard are attached; text is pasted as usual
+                        if (c.model.pasteAttachments())
+                            event.accepted = true;
                     } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
                         // Tab goes on to the next control, as in every other field, and types nothing
                         const back = event.key === Qt.Key_Backtab;
@@ -152,7 +361,7 @@ Rectangle {
                 // In a narrow conversation the two switches give way, Artifacts first: the status
                 // bar says what they are set to. Think and Send always stay.
                 readonly property real room: tools.width - (c.streaming ? stopButton.width : sendButton.width) - 3 * Theme.space6
-                readonly property real least: clip.width + spacing + think.implicitWidth
+                readonly property real least: clipButton.width + spacing + think.implicitWidth
                 readonly property int switches: least + 2 * spacing + memoryChip.implicitWidth + artifactsChip.implicitWidth <= room ? 2 : least + spacing + memoryChip.implicitWidth <= room ? 1 : 0
 
                 x: Theme.space6
@@ -160,7 +369,7 @@ Rectangle {
                 spacing: Theme.space6
 
                 IconButton {
-                    id: clip
+                    id: clipButton
 
                     iconName: "paperclip"
                     text: qsTr("Attach a file or picture")
@@ -208,7 +417,7 @@ Rectangle {
                 kind: "primary"
                 text: qsTr("Send")
                 hintIcon: "corner-down-left"
-                enabled: c.enabled && input.text.trim() !== ""
+                enabled: c.enabled && !c.model.attaching && (input.text.trim() !== "" || c.files.length > 0)
                 onClicked: c.submit()
             }
 

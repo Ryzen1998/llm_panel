@@ -29,7 +29,8 @@ pub struct Head {
     /// (from 0).
     pub versions: usize,
     pub version: usize,
-    /// The message's attachments as JSON, `[{"name": …, "kind": "text"|"pdf"|"image"}]`.
+    /// The message's attachments as JSON, `[{"name": …, "kind": "text"|"pdf"|"image", "size": bytes}]`
+    /// (`size` 0 when unknown).
     pub files: String,
     /// The facts saved from it with Remember this, as JSON, `["…"]`.
     pub remembered: String,
@@ -47,7 +48,6 @@ pub struct Row {
     pub first: bool,
     pub last: bool,
     pub streaming: bool,
-    pub footer: String,
     pub head: Arc<Head>,
     /// An artifact's version (from 1) and how many the chat has of it; 0 for other rows. The
     /// session sets them, as they depend on the whole chat.
@@ -63,14 +63,18 @@ impl Row {
         self.kind == o.kind
             && self.block == o.block
             && (self.msg, self.first, self.last, self.streaming) == (o.msg, o.first, o.last, o.streaming)
-            && self.footer == o.footer
             && self.head == o.head
             && (self.art_version, self.art_versions) == (o.art_version, o.art_versions)
     }
 }
 
 fn head_of(m: &Message, streaming: bool, compacted: bool) -> Head {
-    let files: Vec<_> = m.attachments.iter().map(|a| json!({"name": a.name, "kind": a.kind})).collect();
+    // a text file's size (the chat thread drops pictures' bytes, and a PDF keeps only its text)
+    let files: Vec<_> = m
+        .attachments
+        .iter()
+        .map(|a| json!({"name": a.name, "kind": a.kind, "size": if a.kind == "text" { a.text.len() } else { 0 }}))
+        .collect();
     Head {
         reasoning: m.reasoning.clone(),
         think_secs: m.think_secs,
@@ -113,7 +117,6 @@ pub fn rows_of(m: &Message, msg: usize, streaming: bool, compacted: bool, look: 
         first: false,
         last: false,
         streaming,
-        footer: String::new(),
         head: head.clone(),
         art_version: 0,
         art_versions: 0,
@@ -133,27 +136,7 @@ pub fn rows_of(m: &Message, msg: usize, streaming: bool, compacted: bool, look: 
     rows[0].first = true;
     let last = rows.len() - 1;
     rows[last].last = true;
-    if m.role != "user" {
-        rows[last].footer = footer(m, streaming);
-    }
     rows
-}
-
-fn footer(m: &Message, streaming: bool) -> String {
-    if streaming {
-        return String::new();
-    }
-    let mut parts = Vec::new();
-    if let Some(t) = m.tps {
-        parts.push(format!("{t:.1} tok/s"));
-    }
-    if m.stopped {
-        parts.push("Stopped".to_string());
-    }
-    if let Some(e) = &m.error {
-        parts.push(e.clone());
-    }
-    parts.join(" · ")
 }
 
 /// The colouring of a streaming reply's code blocks, kept between renders: only a block that

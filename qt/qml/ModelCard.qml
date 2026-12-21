@@ -85,7 +85,7 @@ Item {
             id: led
 
             y: Math.round((Theme.controlSm - height) / 2)
-            tone: card.server === "ready" ? "ok" : card.server === "loading" ? "busy" : card.server === "failed" ? "bad" : ""
+            tone: card.server === "ready" ? "ok" : card.server === "loading" || card.server === "stopping" ? "busy" : card.server === "failed" ? "bad" : ""
         }
 
         Text {
@@ -196,8 +196,9 @@ Item {
 
             Caps {
                 anchors.verticalCenter: parent.verticalCenter
-                text: card.server === "ready" ? qsTr("Ready · %1 context").arg(card.context) : card.server === "loading" ? qsTr("Loading") : card.server === "failed" ? qsTr("Didn't start · see log") : qsTr("Stopped · %1 context").arg(card.context)
-                color: card.server === "loading" ? Theme.warn : card.server === "failed" ? Theme.bad : Theme.textMuted
+                // (the context is known once the server says it)
+                text: card.server === "ready" ? (card.context !== "" ? qsTr("Ready · %1 context").arg(card.context) : qsTr("Ready")) : card.server === "loading" ? qsTr("Loading") : card.server === "stopping" ? qsTr("Stopping") : card.server === "failed" ? qsTr("Didn't start · see log") : card.context !== "" ? qsTr("Stopped · %1 context").arg(card.context) : qsTr("Stopped")
+                color: card.server === "loading" || card.server === "stopping" ? Theme.warn : card.server === "failed" ? Theme.bad : Theme.textMuted
 
                 TapHandler {
                     onTapped: card.contextClicked()

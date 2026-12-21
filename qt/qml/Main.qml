@@ -1,26 +1,36 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 import LlmPanel
 
 // The window: our own title bar (no system frame), the sidebar, the chat with its header and
-// composer, an artifact beside the chat when one is open, and the status bar.
+// composer, an artifact beside the chat when one is open, and the status bar. Over them: the
+// chat's menu, the Think menu, Search in this chat, the command palette and the dialogs.
 ApplicationWindow {
     id: win
 
     readonly property bool maximized: visibility === Window.Maximized || visibility === Window.FullScreen
     readonly property alias chats: chatsModel
     readonly property alias messages: messagesModel
-    // the artifact beside the chat: {kind, title, source, url}, or null
+    // the artifact beside the chat: {kind, title, source, id, version, versions, row, chat, url, code}, or null
     property var artifact: null
     // the one shown last, for Ctrl+\ to bring back
     property var lastArtifact: null
-    // a saved chat is open; a new chat has nothing to send to in this build
-    property bool chatOpen: false
+    // the versions of the artifact in the pane, in this chat: [{row, version}]
+    property var artVersions: []
     // the sidebar is a rail: the user folded it, or the window is narrow
     property bool sidebarFolded: false
     readonly property bool narrow: width <= Math.round(1000 * Theme.zoom)
     // the pane takes all the room beside the sidebar
     property bool paneWide: false
+    // a message to show once its chat is open (a search result), or -1, and that chat
+    property int pendingMsg: -1
+    property string pendingChat: ""
+    property string pendingWords: ""
+    // the message Remember this is for
+    property int rememberMsg: -1
+    // the server is on this machine
+    readonly property bool local: /^(127\.|localhost|\[::1\])/.test(Backend.serverAddress)
 
     function toggleMaximized() {
         if (maximized)
@@ -40,16 +50,69 @@ ApplicationWindow {
         const a = JSON.parse(json);
         a.url = Backend.showArtifact(a.kind, a.title, a.source);
         a.code = code;
+        a.chat = messages.chatId;
         artifact = a;
         lastArtifact = a;
         chatView.openRow = row;
+        refreshVersions();
+    }
+
+    // The versions of the artifact in the pane, while its chat is the one in the window.
+    function refreshVersions() {
+        const a = artifact;
+        artVersions = a !== null && a.id && a.chat === messages.chatId ? JSON.parse(messages.artifactVersions(a.id)) : [];
     }
 
     function newChat() {
-        sidebar.chatList.current = -1;
-        chatOpen = false;
-        messages.load("");
+        pendingMsg = -1;
+        messages.newChat();
         composer.focusInput();
+    }
+
+    // Opens a chat, and shows message `msg` of it (-1: its end), lit for a moment: the row of it
+    // that has `words`, else its first.
+    function openChat(id: string, msg: int, words: string) {
+        pendingMsg = msg;
+        pendingChat = id;
+        pendingWords = words;
+        if (id !== messages.chatId)
+            messages.open(id);
+        showPending();
+        composer.focusInput();
+    }
+
+    // (the chat's rows may come after `open` returns: then the next reset shows it)
+    function showPending() {
+        if (pendingMsg < 0 || messages.chatId !== pendingChat)
+            return;
+        const first = messages.firstRow(pendingMsg);
+        const next = messages.firstRow(pendingMsg + 1);
+        pendingMsg = -1;
+        if (first < 0)
+            return;
+        const hit = pendingWords === "" ? undefined : JSON.parse(messages.find(pendingWords)).find(r => r >= first && (next < 0 || r < next));
+        const row = hit === undefined ? first : hit;
+        chatView.jumpTo(row);
+        chatView.findRow = row;
+        unlight.restart();
+    }
+
+    function chatMenuAt(fromHeader: bool) {
+        if (!chatMenu.prepare(messages.chatId, true))
+            return;
+        chatMenu.fromList = false;
+        if (fromHeader)
+            chatMenu.openUnder(chatHeader.menuButton, true);
+        else
+            chatMenu.openAt(chatHeader, Theme.space16, chatHeader.height - Theme.space4);
+    }
+
+    function remember(msg: int) {
+        rememberMsg = msg;
+        rememberDialog.value = messages.draftFact(msg);
+        rememberDialog.extraBusy = false;
+        rememberDialog.caption = qsTr("Saved to your memory note and used in every chat and coding session. %1.").arg(Backend.memoryNote()) + (Backend.memory ? "" : " " + qsTr("Memory is off now: turn it on in the composer to use it."));
+        rememberDialog.ask();
     }
 
     width: 1280
@@ -91,8 +154,9 @@ ApplicationWindow {
     Component.onCompleted: {
         messages.setLook(Prose.look);
         chats.reload();
-        if (chats.count > 0)
-            sidebar.chatList.select(0);
+        const first = sidebar.chatList.firstChat();
+        if (first >= 0)
+            sidebar.chatList.select(first);
         composer.focusInput();
     }
 
@@ -108,9 +172,46 @@ ApplicationWindow {
         // the artifact in the pane is not one of another chat's rows
         function onModelReset() {
             chatView.openRow = -1;
+            findBar.hide();
+            win.refreshVersions();
+            Qt.callLater(win.showPending);
+        }
+
+        // a new version of the artifact in the pane, or one gone
+        function onRowsInserted() {
+            if (win.artifact !== null)
+                win.refreshVersions();
+        }
+
+        function onRowsRemoved() {
+            if (win.artifact !== null)
+                win.refreshVersions();
+        }
+
+        // a message that wasn't sent comes back to the composer, and says why
+        function onSendRejected(text, reason) {
+            composer.restore(text);
+            if (reason !== "")
+                toast.show(reason);
+        }
+
+        function onFactSuggested(msg, fact) {
+            if (msg !== win.rememberMsg)
+                return;
+            rememberDialog.extraBusy = false;
+            if (fact !== "")
+                rememberDialog.value = fact;
         }
 
         target: win.messages
+    }
+
+    Connections {
+        function onToast(text, error) {
+            toast.show(text, error);
+        }
+
+        target: Backend
     }
 
     Connections {
@@ -119,6 +220,15 @@ ApplicationWindow {
         }
 
         target: Placeholders
+    }
+
+    // a search result's message is lit for a moment
+    Timer {
+        id: unlight
+
+        interval: 2000
+        onTriggered: if (!findBar.visible)
+            chatView.findRow = -1
     }
 
     Shortcut {
@@ -133,7 +243,30 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+K"
-        onActivated: Placeholders.todo(qsTr("Search and commands"))
+        onActivated: cmdPalette.show()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+F"
+        onActivated: if (win.messages.messages > 0)
+            findBar.show()
+    }
+
+    // a chat's row in the sidebar when it has the focus, else the chat in the window
+    Shortcut {
+        sequence: "F2"
+        onActivated: {
+            const it = win.activeFocusItem;
+            if (it && it.isFolder === false && it.chatId)
+                sidebar.chatList.rename(it.chatId);
+            else
+                chatHeader.rename();
+        }
+    }
+
+    Shortcut {
+        sequence: "Ctrl+,"
+        onActivated: Placeholders.todo(qsTr("Settings"))
     }
 
     // Ctrl+1 is Chat, the only screen there is yet
@@ -164,7 +297,7 @@ ApplicationWindow {
             width: parent.width
             window: win
             title: win.messages.title
-            onSearchRequested: Placeholders.todo(qsTr("Search and commands"))
+            onSearchRequested: cmdPalette.show()
         }
 
         Sidebar {
@@ -174,8 +307,10 @@ ApplicationWindow {
             width: implicitWidth
             height: parent.height - y
             model: win.chats
+            currentId: win.messages.chatId
             folded: win.sidebarFolded || win.narrow
             onNewChat: win.newChat()
+            onSearchClicked: cmdPalette.show()
             onFoldClicked: {
                 if (win.narrow && !win.sidebarFolded)
                     toast.show(qsTr("The window is too narrow for the sidebar: widen it to bring the sidebar back."));
@@ -186,9 +321,16 @@ ApplicationWindow {
 
         Connections {
             function onOpened(path) {
-                win.chatOpen = true;
+                win.pendingMsg = -1;
                 win.messages.load(path);
                 composer.focusInput();
+            }
+
+            function onMenuRequested(id, row, x, y) {
+                if (!chatMenu.prepare(id, id === win.messages.chatId))
+                    return;
+                chatMenu.fromList = true;
+                chatMenu.openAt(row, x, y);
             }
 
             target: sidebar.chatList
@@ -213,14 +355,16 @@ ApplicationWindow {
                     id: chatHeader
 
                     width: parent.width
-                    title: win.chatOpen ? win.messages.title : qsTr("New chat")
-                    open: win.chatOpen
-                    used: win.messages.messages > 0 ? Placeholders.chatTokens : 0
-                    total: Placeholders.contextTokens
-                    totalText: Placeholders.contextSize
-                    onSearchRequested: Placeholders.todo(qsTr("Search in this chat"))
-                    onMenuRequested: Placeholders.todo(qsTr("The chat's menu"))
-                    onTitleClicked: Placeholders.todo(qsTr("The chat's menu"))
+                    title: win.messages.title !== "" ? win.messages.title : qsTr("New chat")
+                    // a saved chat: a new one has no menu and nothing to search
+                    open: win.messages.messages > 0 && win.messages.chatId !== ""
+                    used: win.messages.chatTokens
+                    total: Backend.contextTokens
+                    totalText: Backend.contextSize
+                    onSearchRequested: findBar.show()
+                    onMenuRequested: win.chatMenuAt(true)
+                    onTitleClicked: win.chatMenuAt(false)
+                    onRenamed: title => win.chats.rename(win.messages.chatId, title)
                 }
 
                 ChatView {
@@ -233,6 +377,26 @@ ApplicationWindow {
                     model: win.messages
                     onOpenArtifact: row => win.openArtifact(row)
                     onOpenArtifactCode: row => win.openArtifact(row, true)
+                    onAction: (what, msg, extra) => {
+                        switch (what) {
+                        case "copy":
+                            Tools.copy(win.messages.copyText(msg));
+                            break;
+                        case "remember":
+                            win.remember(msg);
+                            break;
+                        case "retry":
+                            chatView.follow = true;
+                            win.messages.retry(msg);
+                            break;
+                        case "branch":
+                            win.messages.switchBranch(msg, extra);
+                            break;
+                        case "forget":
+                            win.messages.forget(msg, extra);
+                            break;
+                        }
+                    }
                 }
 
                 EmptyChat {
@@ -240,12 +404,36 @@ ApplicationWindow {
                     width: parent.width
                     height: composer.y - y
                     visible: !chatView.visible
-                    model: Placeholders.modelName
-                    context: Placeholders.contextSize
+                    line: {
+                        if (!Backend.canSend)
+                            return Backend.serverNote;
+                        const name = Backend.modelName !== "" ? Backend.modelName : qsTr("The model");
+                        let s;
+                        if (Backend.serverState === "ready")
+                            s = Backend.contextSize !== "" ? qsTr("%1 is ready, with a %2 context.").arg(name).arg(Backend.contextSize) : qsTr("%1 is ready.").arg(name);
+                        else if (Backend.serverState === "loading")
+                            s = qsTr("%1 is loading.").arg(name);
+                        else if (Backend.serverState === "stopping")
+                            s = qsTr("%1 is stopping.").arg(name);
+                        else
+                            s = qsTr("%1 isn't running: sending a message starts it.").arg(name);
+                        return win.local ? s + " " + qsTr("It runs on this machine: nothing you write leaves it.") : s;
+                    }
                     onPicked: words => {
                         composer.text = words;
                         composer.focusInput();
                     }
+                }
+
+                FindBar {
+                    id: findBar
+
+                    model: win.messages
+                    view: chatView
+                    x: parent.width - width - Theme.space16
+                    y: chatHeader.height + Theme.space8
+                    z: 4
+                    onClosed: composer.focusInput()
                 }
 
                 Composer {
@@ -253,27 +441,31 @@ ApplicationWindow {
 
                     y: parent.height - height
                     width: parent.width
+                    model: win.messages
+                    // with the model stopped and nothing here to start it, it sinks and says why
+                    enabled: Backend.canSend
                     streaming: win.messages.streaming
                     status: win.messages.status
-                    // the design sends it by itself when the reply ends; until the backend can hold a message, the user sends it
-                    placeholder: streaming ? qsTr("Write the next message: send it when this reply ends") : qsTr("Message %1").arg(Placeholders.modelShort)
-                    thinkLevel: Placeholders.thinkLevel
-                    memory: Placeholders.memory
-                    artifacts: Placeholders.artifacts
+                    placeholder: !Backend.canSend ? Backend.serverNote : streaming ? qsTr("Write the next message: it is sent when this reply ends") : qsTr("Message %1").arg(Backend.modelShort)
+                    thinkLevel: Backend.thinkLevel
+                    memory: Backend.memory
+                    artifacts: Backend.artifacts
                     onSend: text => {
-                        if (!win.chatOpen) {
-                            toast.show(qsTr("A new chat can't be sent from this build yet: open a saved chat."));
-                            return;
-                        }
                         composer.clear();
                         chatView.follow = true;
                         win.messages.send(text);
                     }
                     onStop: win.messages.stop()
-                    onAttachRequested: Placeholders.todo(qsTr("Attaching files and pictures"))
-                    onThinkMenuRequested: Placeholders.todo(qsTr("The Think level"))
-                    onMemoryClicked: Placeholders.todo(qsTr("The memory switch"))
-                    onArtifactsClicked: Placeholders.todo(qsTr("The artifacts switch"))
+                    onAttachRequested: attachDialog.open()
+                    onThinkMenuRequested: thinkMenu.openUnder(composer.thinkChip)
+                    onMemoryClicked: Backend.setMemory(!Backend.memory)
+                    onArtifactsClicked: Backend.setArtifacts(!Backend.artifacts)
+                }
+
+                Binding {
+                    target: composer.thinkChip
+                    property: "open"
+                    value: thinkMenu.opened
                 }
 
                 Toast {
@@ -306,6 +498,7 @@ ApplicationWindow {
                     source: "ArtifactPane.qml"
                     onLoaded: {
                         item.artifact = Qt.binding(() => win.artifact);
+                        item.versions = Qt.binding(() => win.artVersions);
                         item.wide = Qt.binding(() => win.paneWide);
                         item.closed.connect(() => {
                             win.lastArtifact = null;
@@ -313,6 +506,7 @@ ApplicationWindow {
                         });
                         item.hideClicked.connect(() => win.artifact = null);
                         item.wideClicked.connect(() => win.paneWide = !win.paneWide);
+                        item.versionPicked.connect(row => win.openArtifact(row, item.showCode));
                     }
                 }
             }
@@ -322,17 +516,241 @@ ApplicationWindow {
 
                 y: parent.height - height
                 width: parent.width
-                model: Placeholders.modelId
-                server: Placeholders.serverState
-                address: Placeholders.serverAddress
+                model: Backend.modelId
+                server: Backend.serverState
+                address: Backend.serverAddress
                 engine: Placeholders.engine
                 streaming: win.messages.streaming
                 status: win.messages.status
-                speed: win.messages.streaming ? Placeholders.liveSpeed : win.messages.messages > 0 ? Placeholders.lastSpeed : ""
-                think: Placeholders.thinkLevel
-                memory: Placeholders.memory
+                speed: win.messages.streaming ? Backend.liveSpeed : win.messages.messages > 0 ? Backend.lastSpeed : ""
+                thinkSecs: Backend.thinkSecs
+                think: Backend.thinkLevel
+                memory: Backend.memory
             }
         }
+    }
+
+    ChatMenu {
+        id: chatMenu
+
+        // opened from the sidebar (Rename happens in the row), else from the chat's header
+        property bool fromList: false
+
+        chats: win.chats
+        onRenameRequested: id => {
+            if (fromList && !sidebar.folded && win.chats.rowOf(id) >= 0)
+                sidebar.chatList.rename(id);
+            else if (id === win.messages.chatId)
+                chatHeader.rename();
+        }
+        onDeleteRequested: (id, title) => {
+            deleteDialog.chatId = id;
+            deleteDialog.text = qsTr("“%1” and all its messages are deleted. This can't be undone.").arg(title);
+            deleteDialog.ask();
+        }
+        onNewFolderRequested: id => {
+            folderDialog.chatId = id;
+            folderDialog.value = "";
+            folderDialog.ask();
+        }
+        onTitleRequested: win.messages.genTitle()
+        onExportRequested: title => exportDialog.open()
+    }
+
+    // Think: how hard the model thinks before it answers
+    PopupMenu {
+        id: thinkMenu
+
+        minWidth: Math.round(220 * Theme.zoom)
+
+        Text {
+            leftPadding: Theme.space8
+            topPadding: Theme.space4
+            bottomPadding: Theme.space4
+            text: qsTr("Thinking effort")
+            color: Theme.textFaint
+            font.family: Theme.monoFamily
+            font.pixelSize: Theme.monoSizeCaps
+            font.capitalization: Font.AllUppercase
+            font.letterSpacing: Theme.capsTracking
+            font.wordSpacing: Theme.monoWordSpacing
+        }
+
+        Repeater {
+            model: [
+                {
+                    "level": "Off",
+                    "name": qsTr("Off"),
+                    "note": qsTr("answers at once"),
+                    "bars": 0
+                },
+                {
+                    "level": "Low",
+                    "name": qsTr("Low"),
+                    "note": "",
+                    "bars": 1
+                },
+                {
+                    "level": "High",
+                    "name": qsTr("High"),
+                    "note": qsTr("default"),
+                    "bars": 3
+                },
+                {
+                    "level": "Max",
+                    "name": qsTr("Max"),
+                    "note": qsTr("slowest"),
+                    "bars": 4
+                }
+            ]
+
+            MenuRow {
+                id: level
+
+                required property var modelData
+
+                text: modelData.name
+                ticked: Backend.thinkLevel === modelData.level
+                tickSpace: true
+                onClicked: {
+                    thinkMenu.close();
+                    Backend.setThink(modelData.level);
+                }
+
+                Row {
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.space8
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.space8
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: level.modelData.note
+                        color: Theme.textMuted
+                        font.family: Theme.monoFamily
+                        font.pixelSize: Theme.monoSizeSmall
+                        font.wordSpacing: Theme.monoWordSpacing
+                    }
+
+                    // four bars, as many lit as the effort is high
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 2
+
+                        Repeater {
+                            model: 4
+
+                            Rectangle {
+                                required property int index
+
+                                anchors.bottom: parent.bottom
+                                width: 2
+                                height: Math.round((4 + 2 * index) * Theme.zoom)
+                                radius: 1
+                                color: index < level.modelData.bars ? Theme.accent : Theme.bg5
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    CommandPalette {
+        id: cmdPalette
+
+        chats: win.chats
+        onChatPicked: (id, msg, query) => win.openChat(id, msg, query)
+        onCommandPicked: key => {
+            switch (key) {
+            case "new":
+                win.newChat();
+                break;
+            case "find":
+                if (win.messages.messages > 0)
+                    findBar.show();
+                break;
+            case "sidebar":
+                win.sidebarFolded = !win.sidebarFolded;
+                break;
+            case "compare":
+                Placeholders.todo(qsTr("Comparing two models"));
+                break;
+            case "mcp":
+                Placeholders.todo(qsTr("MCP servers"));
+                break;
+            case "settings":
+                Placeholders.todo(qsTr("Settings"));
+                break;
+            }
+        }
+    }
+
+    AskDialog {
+        id: rememberDialog
+
+        title: qsTr("Remember this")
+        iconName: "bookmark-plus"
+        asks: true
+        selects: false
+        okText: qsTr("Remember")
+        extraText: qsTr("Make it one line")
+        extraIcon: "wand-sparkles"
+        onExtra: {
+            extraBusy = true;
+            win.messages.suggestFact(win.rememberMsg);
+        }
+        onAccepted: value => win.messages.remember(win.rememberMsg, value)
+    }
+
+    AskDialog {
+        id: deleteDialog
+
+        property string chatId
+
+        title: qsTr("Delete this chat?")
+        iconName: "trash-2"
+        okText: qsTr("Delete")
+        cancelText: qsTr("Keep it")
+        danger: true
+        onAccepted: {
+            const open = chatId === win.messages.chatId;
+            win.chats.remove(chatId);
+            if (open)
+                win.newChat();
+        }
+    }
+
+    AskDialog {
+        id: folderDialog
+
+        property string chatId
+
+        title: qsTr("New folder")
+        iconName: "folder"
+        asks: true
+        placeholder: qsTr("The folder's name")
+        okText: qsTr("Move it there")
+        onAccepted: value => win.chats.moveToFolder(chatId, value)
+    }
+
+    FileDialog {
+        id: attachDialog
+
+        title: qsTr("Attach files or pictures")
+        fileMode: FileDialog.OpenFiles
+        onAccepted: win.messages.attach(Array.from(selectedFiles).map(u => u.toString()).join("\n"))
+    }
+
+    FileDialog {
+        id: exportDialog
+
+        title: qsTr("Export the chat as Markdown")
+        fileMode: FileDialog.SaveFile
+        nameFilters: [qsTr("Markdown (*.md)")]
+        defaultSuffix: "md"
+        // (the dialog has asked about a file that is there already)
+        onAccepted: win.messages.exportChat(selectedFile.toString(), true)
     }
 
     // the window's edge (none when maximised)
@@ -358,6 +776,12 @@ ApplicationWindow {
         artifactPane: artifactPane
         composer: composer
         toast: toast
+        commandPalette: cmdPalette
+        findBar: findBar
+        chatMenu: chatMenu
+        thinkMenu: thinkMenu
+        rememberDialog: rememberDialog
+        chatHeader: chatHeader
         z: 70
     }
 }

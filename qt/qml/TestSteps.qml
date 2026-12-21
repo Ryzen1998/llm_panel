@@ -13,6 +13,11 @@ import LlmPanel
 //   fold:1|0 (the sidebar)  code:N (artifact N's source)  wide:1|0 (the pane)  toast:TEXT
 //   theme:NAME=VALUE (a Theme value, e.g. zoom=1.25)
 //   rect:TEXT[:N] (where the Nth button named TEXT is: a button's name is its text or tooltip)
+//   submit:TEXT (typed and sent from the composer)  held (the message waiting for the reply)
+//   palette:QUERY  pick:N (the palette's Nth entry)  find:TEXT  findnext  chatmenu  folders
+//   listmenu:ROW  thinkmenu  remember:MSG  closeall  hot:MSG (the pointer on message MSG)
+//   thought:MSG (its reasoning opened or closed)  folder:NAME (folded or unfolded)  pin
+//   move:FOLDER (the chat in the window; "" takes it out)  attach:PATH  retry:MSG  rename:TITLE
 // spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
 // comes late is a real drop and not a frame there was nothing new to draw.
 Item {
@@ -24,6 +29,12 @@ Item {
     required property Loader artifactPane
     required property Item composer
     required property Item toast
+    required property var commandPalette
+    required property var findBar
+    required property var chatMenu
+    required property var thinkMenu
+    required property var rememberDialog
+    required property Item chatHeader
     property var steps: []
     property int at: 0
     property bool firstFrame: false
@@ -142,7 +153,9 @@ Item {
             {
                 const cut = arg.lastIndexOf(":");
                 const nth = cut < 0 ? NaN : parseInt(arg.slice(cut + 1));
-                const found = buttons(t.win.contentItem, isNaN(nth) ? arg : arg.slice(0, cut), []);
+                const name = isNaN(nth) ? arg : arg.slice(0, cut);
+                // the window, then its menus and dialogs
+                const found = buttons(Overlay.overlay, name, buttons(t.win.contentItem, name, []));
                 log("rect " + rect(found[isNaN(nth) ? 0 : nth]) + " of " + found.length);
                 break;
             }
@@ -209,6 +222,81 @@ Item {
             break;
         case "proxy":
             log("proxy-hits " + Backend.proxyHits());
+            break;
+        case "submit":
+            t.composer.text = arg;
+            t.composer.submit();
+            break;
+        case "held":
+            log("held " + JSON.stringify(t.win.messages.held));
+            break;
+        case "palette":
+            t.commandPalette.show();
+            t.commandPalette.type(arg);
+            wait = 400;
+            break;
+        case "pick":
+            t.commandPalette.pick(parseInt(arg));
+            wait = 300;
+            break;
+        case "find":
+            t.findBar.show();
+            t.findBar.type(arg);
+            log("find " + t.findBar.rows.length + " at " + t.findBar.at + " row " + t.chatView.findRow);
+            break;
+        case "findnext":
+            t.findBar.step(1);
+            log("find at " + t.findBar.at + " row " + t.chatView.findRow);
+            break;
+        case "chatmenu":
+            t.win.chatMenuAt(true);
+            break;
+        case "folders":
+            t.chatMenu.page = "folders";
+            break;
+        case "listmenu":
+            {
+                const row = parseInt(arg);
+                t.chatList.menuRequested(t.win.chats.chatId(row), t.chatList, Math.round(120 * Theme.zoom), Math.round((row + 1.5) * Theme.rowHeight));
+                break;
+            }
+        case "thinkmenu":
+            t.thinkMenu.openUnder(t.composer.thinkChip);
+            break;
+        case "remember":
+            t.win.remember(parseInt(arg));
+            break;
+        case "closeall":
+            t.chatMenu.close();
+            t.thinkMenu.close();
+            t.commandPalette.close();
+            t.rememberDialog.close();
+            t.findBar.hide();
+            break;
+        case "hot":
+            t.chatView.hoveredMsg = parseInt(arg);
+            break;
+        case "thought":
+            t.chatView.toggleThought(parseInt(arg), false);
+            break;
+        case "folder":
+            t.win.chats.toggleFolder(arg);
+            break;
+        case "pin":
+            t.win.chats.togglePin(t.win.messages.chatId);
+            break;
+        case "move":
+            t.win.chats.moveToFolder(t.win.messages.chatId, arg);
+            break;
+        case "attach":
+            t.win.messages.attach(arg);
+            break;
+        case "retry":
+            t.chatView.follow = true;
+            t.win.messages.retry(parseInt(arg));
+            break;
+        case "rename":
+            t.win.chats.rename(t.win.messages.chatId, arg);
             break;
         case "quit":
             log("quit");

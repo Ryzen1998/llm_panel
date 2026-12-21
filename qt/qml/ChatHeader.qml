@@ -1,12 +1,16 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import LlmPanel
 
 // The chat pane's header: the chat's title, then how much of the context it has used, Search in
-// this chat and the chat's menu.
+// this chat and the chat's menu. The title is renamed in place (`rename()`): Enter keeps the new
+// name, Esc puts the old one back.
 Rectangle {
     id: head
 
     property string title
+    readonly property alias menuButton: more
+    readonly property bool renaming: field.visible
     // a saved chat is open (a new one has no menu on its title and nothing to search)
     property bool open: true
     // tokens the chat has used, and the context's size
@@ -20,6 +24,25 @@ Rectangle {
     signal searchRequested
     signal menuRequested
     signal titleClicked
+    signal renamed(string title)
+
+    function rename() {
+        if (!open)
+            return;
+        field.text = title;
+        field.visible = true;
+        field.forceActiveFocus();
+        field.selectAll();
+    }
+
+    function finish(keep: bool) {
+        if (!field.visible)
+            return;
+        field.visible = false;
+        const t = field.text.trim();
+        if (keep && t !== "" && t !== title)
+            renamed(t);
+    }
 
     function amount(n: int): string {
         return n < 1000 ? String(n) : (n / 1000).toFixed(1) + "K";
@@ -29,13 +52,14 @@ Rectangle {
     color: Theme.bg1
 
     Text {
-        id: name
+        id: titleText
 
         x: Theme.space16
         height: parent.height - 1
         width: Math.min(implicitWidth, tools.x - x - Theme.space10 - (chevron.visible ? chevron.width + Theme.space6 : 0))
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
+        visible: !field.visible
         text: head.title
         color: Theme.text
         font.family: Theme.fontFamily
@@ -45,14 +69,31 @@ Rectangle {
         TapHandler {
             enabled: head.open
             onTapped: head.titleClicked()
+            onDoubleTapped: head.rename()
         }
+    }
+
+    Field {
+        id: field
+
+        visible: false
+        x: Theme.space10
+        anchors.verticalCenter: titleText.verticalCenter
+        width: Math.max(Math.round(200 * Theme.zoom), Math.min(titleText.implicitWidth + 2 * Theme.space10, tools.x - x - Theme.space10))
+        font.weight: Theme.weightStrong
+        font.pixelSize: Theme.fontSize
+        Accessible.name: qsTr("The chat's name")
+        onAccepted: head.finish(true)
+        onActiveFocusChanged: if (!activeFocus)
+            head.finish(true)
+        Keys.onEscapePressed: head.finish(false)
     }
 
     Icon {
         id: chevron
 
-        visible: head.open
-        anchors.left: name.right
+        visible: head.open && !field.visible
+        anchors.left: titleText.right
         anchors.leftMargin: Theme.space6
         y: Math.round((head.height - 1 - height) / 2)
         name: "chevron-down"
@@ -96,7 +137,7 @@ Rectangle {
                 }
 
                 Text {
-                    visible: !head.tight
+                    visible: !head.tight && head.totalText !== ""
                     text: " / " + head.totalText
                     color: Theme.textMuted
                     font.family: Theme.monoFamily
@@ -116,9 +157,12 @@ Rectangle {
         }
 
         IconButton {
+            id: more
+
             anchors.verticalCenter: parent.verticalCenter
             iconName: "ellipsis"
             text: qsTr("More")
+            enabled: head.open
             onClicked: head.menuRequested()
         }
     }

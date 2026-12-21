@@ -123,6 +123,8 @@ pub struct Status {
     pub can_send: bool,
     /// How long the reply streaming now has been thinking, in seconds (-1 when it isn't).
     pub think_secs: i64,
+    /// Show thinking: a reply's reasoning shows while the model thinks.
+    pub show_thinking: bool,
 }
 
 /// A view's chat as it changed, for its `MessageModel`.
@@ -1047,6 +1049,7 @@ impl Session {
                 Server::Stopped | Server::Crashed => !st.is_remote && st.settings.get("auto_start").and_then(Value::as_bool).unwrap_or(true),
             },
             think_secs: self.live.as_ref().filter(|l| l.answered == 0 && l.thought > 0).map(|l| l.t0.elapsed().as_secs() as i64).unwrap_or(-1),
+            show_thinking: flag("show_thinking", false),
         }
     }
 

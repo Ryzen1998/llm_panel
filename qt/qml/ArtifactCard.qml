@@ -2,10 +2,12 @@ import QtQuick
 import QtQuick.Controls.Basic
 import LlmPanel
 
-// An artifact in a reply, as one row: what kind it is, its title, then Open (it shows beside the
-// chat) and Code. While it is being written the row says so and a thin bar runs along its bottom
-// edge. One that a stopped or cut-off reply left unfinished says that, and offers only its code.
-// The one that is open in the pane has an accent outline and bar.
+// An artifact in a reply, as one row: what kind it is, its title, which version it is ("v2 of 2":
+// the blocks of a chat with the same id are versions of one artifact), then Open (it shows beside
+// the chat) and Code. An earlier version is quieter. While it is being written the row says so,
+// counts its lines, and a thin bar runs along its bottom edge. One that a stopped or cut-off reply
+// left unfinished says that, and offers only its code. The one that is open in the pane has an
+// accent outline and bar.
 BlockFrame {
     id: b
 
@@ -13,6 +15,9 @@ BlockFrame {
     required property string lang
     required property string artState
     required property int lines
+    required property int artVersion
+    required property int artVersions
+    readonly property bool older: artVersions > 0 && artVersion < artVersions
     // this is the artifact the pane shows (the list says so)
     property bool shown: false
     readonly property bool writing: artState !== "done" && streaming
@@ -75,7 +80,7 @@ BlockFrame {
             x: Theme.space12 + 1
             anchors.verticalCenter: parent.verticalCenter
             name: b.kindIcon
-            color: Theme.accent
+            color: b.older ? Theme.textMuted : Theme.accent
         }
 
         Text {
@@ -87,7 +92,7 @@ BlockFrame {
             width: Math.min(implicitWidth, Math.max(40, tail.x - x - meta.implicitWidth - 2 * Theme.space10))
             elide: Text.ElideRight
             text: b.title !== "" ? b.title : b.kindName
-            color: Theme.text
+            color: b.older ? Theme.textDim : Theme.text
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize
             font.weight: Theme.weightStrong
@@ -102,7 +107,11 @@ BlockFrame {
             anchors.rightMargin: Theme.space10
             anchors.verticalCenter: parent.verticalCenter
             elide: Text.ElideRight
-            text: [b.kindName, b.writing ? qsTr("writing") : b.unfinished ? qsTr("unfinished") : "", b.lines === 1 ? qsTr("1 line") : qsTr("%1 lines").arg(b.lines)].filter(part => part !== "").join(" · ")
+            text: {
+                const n = b.lines === 1 ? qsTr("1 line") : qsTr("%1 lines").arg(b.lines);
+                const v = b.artVersions > 0 ? qsTr("v%1 of %2").arg(b.artVersion).arg(b.artVersions) : n;
+                return (b.writing ? [b.kindName, qsTr("writing"), n] : b.unfinished ? [b.kindName, qsTr("unfinished"), n] : [b.kindName, v]).join(" · ");
+            }
             color: Theme.textMuted
             font.family: Theme.monoFamily
             font.pixelSize: Theme.monoSizeSmall

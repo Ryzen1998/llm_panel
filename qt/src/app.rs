@@ -4,6 +4,7 @@
 //! (`session::Status`). The status names are the design's (`Placeholders.qml`).
 use crate::hub::{Msg, hub};
 use crate::session::Status;
+use llm_panel_engine::memory;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use std::pin::Pin;
@@ -60,6 +61,8 @@ pub mod qobject {
         #[qproperty(bool, can_send, READ, NOTIFY)]
         // How long the reply streaming now has been thinking, in seconds (-1 when it isn't).
         #[qproperty(i32, think_secs, READ, NOTIFY)]
+        // Show thinking (a setting): a reply's reasoning shows while the model thinks.
+        #[qproperty(bool, show_thinking, READ, NOTIFY)]
         type Backend = super::BackendRust;
     }
 
@@ -106,6 +109,9 @@ pub mod qobject {
         /// Whether replies get the artifact rule (the model writes artifacts only while it's on).
         #[qinvokable]
         fn set_artifacts(self: &Backend, on: bool);
+        /// The memory note's size, for Remember this: "15 facts, 431 of 2,048 tokens".
+        #[qinvokable]
+        fn memory_note(self: &Backend) -> QString;
         /// Something to tell the user for a moment ("Conversation compacted", an error).
         #[qsignal]
         fn toast(self: Pin<&mut Backend>, text: QString, error: bool);
@@ -139,6 +145,7 @@ pub struct BackendRust {
     busy: bool,
     can_send: bool,
     think_secs: i32,
+    show_thinking: bool,
 }
 
 impl Default for BackendRust {
@@ -170,6 +177,7 @@ impl Default for BackendRust {
             busy: false,
             can_send: true,
             think_secs: -1,
+            show_thinking: false,
         }
     }
 }
@@ -279,6 +287,11 @@ impl qobject::Backend {
         hub().send(Msg::Setting("artifacts".into(), on.into()));
     }
 
+    fn memory_note(&self) -> QString {
+        let text = memory::read().unwrap_or_default();
+        QString::from(note_size(&memory::fit(&text)).as_str())
+    }
+
     /// From the chat thread: the status as it is now.
     pub fn set_status(mut self: Pin<&mut Self>, st: Status) {
         if self.testing && (self.server_state.to_string() != st.server_state || self.server_note.to_string() != st.server_note) {
@@ -308,6 +321,7 @@ impl qobject::Backend {
         put!(self, busy, busy_changed, st.busy);
         put!(self, can_send, can_send_changed, st.can_send);
         put!(self, think_secs, think_secs_changed, st.think_secs.clamp(-1, i32::MAX as i64) as i32);
+        put!(self, show_thinking, show_thinking_changed, st.show_thinking);
     }
 
     /// From the chat thread: a toast.
@@ -321,5 +335,39 @@ impl qobject::Backend {
     fn highlight(&self, code: &QString, lang: &QString) -> QString {
         let look = crate::markdown::Look::default();
         QString::from(crate::markdown::highlight(&code.to_string(), &lang.to_string(), &look).as_str())
+    }
+}
+
+/// "15 facts, 431 of 2,048 tokens"
+fn note_size(fit: &memory::Fit) -> String {
+    let facts = if fit.facts == 1 { "1 fact".to_string() } else { format!("{} facts", fit.facts) };
+    format!("{facts}, {} of {} tokens", grouped(fit.tokens), grouped(memory::BUDGET_TOKENS))
+}
+
+/// 2048 → "2,048"
+fn grouped(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{grouped, note_size};
+    use llm_panel_engine::memory;
+
+    #[test]
+    fn the_notes_size_reads_as_the_design_writes_it() {
+        assert_eq!((grouped(7), grouped(431), grouped(2048), grouped(1234567)), ("7".into(), "431".into(), "2,048".into(), "1,234,567".into()));
+        let fit = memory::fit("- Likes tea.\n- Builds with --release.\n");
+        assert_eq!(fit.facts, 2);
+        assert_eq!(note_size(&fit), format!("2 facts, {} of 2,048 tokens", fit.tokens));
+        assert!(note_size(&memory::fit("- One.")).starts_with("1 fact,"));
     }
 }

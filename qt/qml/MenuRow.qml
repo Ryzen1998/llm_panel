@@ -8,6 +8,8 @@ AbstractButton {
     id: r
 
     property string iconName: ""
+    // the icon turned (a chevron pointing back is chevron-right turned 180)
+    property real iconTurn: 0
     property string hint: ""
     // the current choice of a group gets a tick; its siblings set `tickSpace` so the labels line up
     property bool ticked: false
@@ -51,6 +53,7 @@ AbstractButton {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: r.iconName !== ""
                 name: r.iconName
+                rotation: r.iconTurn
                 size: Math.round(13 * Theme.zoom)
                 color: !r.enabled ? Theme.bg5 : r.danger ? Theme.bad : r.lit ? Theme.textDim : Theme.textMuted
             }
