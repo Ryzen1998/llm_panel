@@ -246,13 +246,19 @@ Rectangle {
             Repeater {
                 model: c.kind === "mcp" ? c.mcp.servers : []
 
-                Row {
+                // the name, what it runs (cut in the middle when long), the file that names it
+                Item {
+                    id: srv
+
                     required property var modelData
 
-                    spacing: Theme.space8
+                    width: parent.width
+                    height: srvName.implicitHeight
 
                     Text {
-                        text: parent.modelData.name
+                        id: srvName
+
+                        text: srv.modelData.name
                         color: Theme.text
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSize
@@ -260,14 +266,22 @@ Rectangle {
                     }
 
                     Text {
-                        text: parent.modelData.target
+                        x: srvName.width + Theme.space8
+                        width: parent.width - x - srvFile.width - Theme.space8
+                        anchors.baseline: srvName.baseline
+                        text: srv.modelData.target
+                        elide: Text.ElideMiddle
                         color: Theme.textCode
                         font.family: Theme.monoFamily
                         font.pixelSize: Theme.monoSizeSmall
                     }
 
                     Text {
-                        text: parent.modelData.file
+                        id: srvFile
+
+                        anchors.right: parent.right
+                        anchors.baseline: srvName.baseline
+                        text: srv.modelData.file
                         color: Theme.textFaint
                         font.family: Theme.monoFamily
                         font.pixelSize: Theme.monoSizeSmall

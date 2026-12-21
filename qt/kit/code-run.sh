@@ -33,6 +33,12 @@ if [ "${CODE_MCP_ECHO:-}" = 1 ]; then
 else
   rm -f "$HOME/local-llm/mcp.json"
 fi
+# a second project with its own MCP server (code-more.txt): the screen asks before it starts
+W="$HOME/proj/withmcp"
+mkdir -p "$W"
+printf '{"mcpServers":{"echo":{"command":"python3","args":["-I","%s/tests/dsh/mcp_echo.py"]}}}\n' "$REPO" > "$W/.mcp.json"
+[ -e "$W/README.md" ] || printf '# with an MCP server\n' > "$W/README.md"
+rm -f "$HOME/local-llm/mcp-projects.json"
 # a repository of its own: inside the worktree's ignored target/, git would call every file ignored
 [ -d "$P/.git" ] || git -C "$P" init -q
 python3 -I "$REPO/tests/dsh/fake_llm.py" "$PORT" "$T/llm.jsonl" > "$T/fake_llm.out" 2>&1 &

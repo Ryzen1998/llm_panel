@@ -1,0 +1,39 @@
+# More Code screen states (run with code-run.sh): a project with its own MCP server asks first
+# (Allow it), then its tool in a session; compact on a finished session.
+start
+mark loaded
+app wait:600
+app resize:1440x900
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/withmcp"}
+app codewait:mcpask
+app wait:400
+app shot:SHOTS/qt-code-screen/code-mcp-ask.png
+app codestate
+app codeact:mcpAllow
+app codewait:ready
+app wait:3000
+app codeact:newSession
+app codeact:mode:{"mode":"turbo"}
+# dsh reloads its servers ~2 s after the session is made (with its first message): one message first
+app codesend:Say hello
+app codewait:idle
+app wait:4000
+app codesend:scenario:mcpcall tool mcp__echo__shout
+app codewait:idle
+app wait:400
+app shot:SHOTS/qt-code-screen/code-mcp-call.png
+app codestate
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:newSession
+app codeact:mode:{"mode":"turbo"}
+app codesend:Write a greeting program, please
+app codewait:idle
+app codeact:compact
+app wait:4000
+app shot:SHOTS/qt-code-screen/code-compact.png
+app codestate
+app log:SCENARIODONE
+waitfor SCENARIODONE 60
+quit
