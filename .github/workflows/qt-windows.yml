@@ -67,8 +67,8 @@ jobs:
         run: |
           $out = 'target\qt-windows'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
-          Copy-Item target\release\llm-panel-qt.exe $out
-          windeployqt --release --qmldir qt\qml --no-translations --no-system-d3d-compiler --no-opengl-sw "$out\llm-panel-qt.exe"
+          Copy-Item target\release\locallm-app.exe $out
+          windeployqt --release --qmldir qt\qml --no-translations --no-system-d3d-compiler --no-opengl-sw "$out\locallm-app.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "{0:N1} MB" -f ((Get-ChildItem -Recurse $out | Measure-Object Length -Sum).Sum / 1MB)
 

@@ -1,12 +1,12 @@
-# LLM Panel redesign
+# LocalLM's design
 
-The new look for the Qt Quick version of LLM Panel. Nothing here carries over the egui look.
+The look of LocalLM's Qt Quick window (LLM Panel until December 2026; some pictures still carry that name). Nothing here carries over the egui look.
 
 - **Step 1** drew three directions (A Hearth, B Graphite, C Aurora). The owner picked **B · Graphite**.
 - **Step 2**, this folder's main content, turns Graphite into the design system: the tokens as a `Theme.qml`
   singleton, every component with its states, every screen, and a QML kit that fits the Qt foundation
   (`claude/qt-foundation`).
-- **Step 3** put Graphite into the Qt app (`qt/`, the program `llm-panel-qt`): the kit moved into the app's QML
+- **Step 3** put Graphite into the Qt app (`qt/`, the program `locallm-app`): the kit moved into the app's QML
   module `qt/qml/`, and everything the app has today was restyled: the window, the sidebar, Chat, the composer,
   the artifact rows and the artifact pane. `qt/` shows it in the real app, next to the design's pictures.
 - **The Running list** came after: the Code screen will run on DeepSeek Harness, and every server or command the
