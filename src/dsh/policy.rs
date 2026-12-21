@@ -5,8 +5,9 @@
 use crate::agent::{AlwaysRule, ApprovalMode};
 use crate::platform;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::path::Path;
+
+pub use super::mcp::{Given, Servers};
 
 /// The gate's answer before the user is asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,9 +17,6 @@ pub enum Verdict {
     /// Ask the user; with the reason when the session's mode would have let it run.
     Ask(Option<String>),
 }
-
-/// The MCP servers dsh was given: by name, whether each is on. LLM Panel's own is [`crate::plan::SERVER`].
-pub type Servers = BTreeMap<String, bool>;
 
 /// Tools that read, show the user something, or keep the agent's own lists and helpers: they
 /// never ask, in any mode. (Subagents' and goals' calls come through the gate themselves.)
@@ -68,6 +66,10 @@ const NO_SCHEDULES: &str = "Scheduled tasks don't run in LLM Panel: nothing runs
 pub const NOT_OWNED: &str = "LLM Panel only approves tool calls of sessions open on its Code screen.";
 const MCP_UNKNOWN: &str = "This MCP tool isn't from a server the user set up in LLM Panel, so it was not run.";
 const MCP_OFF: &str = "The user turned this MCP server off in LLM Panel, so its tools don't run.";
+const MCP_STOPPED: &str = "The user stopped this MCP server in LLM Panel's list of running processes, so its tools don't run until the coding agent starts again. Do the task without it.";
+const MCP_ELSEWHERE: &str = "This MCP server is another project's own, so its tools don't run in this project.";
+/// dsh's tools that list or read an MCP server's resources (`server` names it): they only read.
+const MCP_RESOURCES: &[&str] = &["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
 
 // Plan mode's refusals: the model reads them as the tool's error, so they say why and what to do
 // instead, and not to try again.
@@ -101,6 +103,22 @@ pub struct Call<'a> {
     pub project: Option<&'a Path>,
     pub cwd: Option<&'a Path>,
     pub servers: &'a Servers,
+    /// Whether a server given to dsh is still on, as LLM Panel's files say now
+    /// ([`crate::mcp::on_now`]): turned off on the MCP page, it's refused at once.
+    pub on: &'a dyn Fn(&Given) -> bool,
+}
+
+/// Why a server's tools can't run for this call, if they can't.
+fn refused(c: &Call, g: &Given) -> Option<&'static str> {
+    if g.stopped {
+        Some(MCP_STOPPED)
+    } else if g.project.is_some() && g.project.as_deref() != c.project {
+        Some(MCP_ELSEWHERE)
+    } else if !(c.on)(g) {
+        Some(MCP_OFF)
+    } else {
+        None
+    }
 }
 
 pub fn verdict(c: &Call) -> Verdict {
@@ -115,21 +133,29 @@ pub fn verdict(c: &Call) -> Verdict {
     }
     let covered = || c.rules.iter().any(|r| r.covers(tool, input));
     if let Some(rest) = tool.strip_prefix("mcp__") {
+        // a name that fits two servers' (`a__b__c`: `a`'s `b__c` or `a__b`'s `c`) is the longer's
         let server = c.servers.keys().filter(|s| rest.starts_with(&format!("{s}__"))).max_by_key(|s| s.len());
-        return match server {
+        return match server.map(|s| (s, &c.servers[s])) {
             None => Verdict::Deny(MCP_UNKNOWN.into()),
             // LLM Panel's own: the screenshot shows the agent the user's screen, so Ask asks
-            Some(s) if s == crate::plan::SERVER => match mode {
+            Some((s, _)) if s == crate::plan::SERVER => match mode {
                 ApprovalMode::Ask if !covered() => Verdict::Ask(None),
                 _ => Verdict::Allow,
             },
-            Some(s) if !c.servers[s] => Verdict::Deny(MCP_OFF.into()),
-            Some(_) => match mode {
-                ApprovalMode::Plan => Verdict::Deny(PLAN_MCP.into()),
-                ApprovalMode::Ask if covered() => Verdict::Allow,
-                ApprovalMode::Ask => Verdict::Ask(None),
-                ApprovalMode::Review | ApprovalMode::Turbo => Verdict::Allow,
+            Some((_, g)) => match (refused(c, g), mode) {
+                (Some(why), _) => Verdict::Deny(why.into()),
+                (None, ApprovalMode::Plan) => Verdict::Deny(PLAN_MCP.into()),
+                (None, ApprovalMode::Ask) if covered() => Verdict::Allow,
+                (None, ApprovalMode::Ask) => Verdict::Ask(None),
+                (None, ApprovalMode::Review | ApprovalMode::Turbo) => Verdict::Allow,
             },
+        };
+    }
+    if MCP_RESOURCES.contains(&tool) {
+        // reading a server's resources is reading, in any mode, from a server that runs here
+        return match c.servers.get(input["server"].as_str().unwrap_or_default()) {
+            None => Verdict::Deny(MCP_UNKNOWN.into()),
+            Some(g) => refused(c, g).map_or(Verdict::Allow, |why| Verdict::Deny(why.into())),
         };
     }
     let edit = crate::agent::EDIT_TOOLS.contains(&tool);
@@ -188,12 +214,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lp-policy-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         let proj = dir.as_path();
+        use crate::mcp::Origin;
+        let given = |origin: Origin, project: Option<&Path>, stopped: bool| Given { origin, project: project.map(Path::to_path_buf), target: String::new(), stopped };
         let mut servers = Servers::new();
-        servers.insert("files".into(), true);
-        servers.insert("off".into(), false);
-        servers.insert(crate::plan::SERVER.into(), true);
+        servers.insert("files".into(), given(Origin::User("files".into()), None, false));
+        servers.insert("off".into(), given(Origin::User("off".into()), None, false));
+        servers.insert("halted".into(), given(Origin::User("halted".into()), None, true));
+        servers.insert("mine".into(), given(Origin::Project("mine".into()), Some(proj), false));
+        servers.insert("theirs".into(), given(Origin::Project("theirs".into()), Some(Path::new("/elsewhere")), false));
+        servers.insert(crate::plan::SERVER.into(), given(Origin::Panel, None, false));
+        let on = |g: &Given| g.origin != Origin::User("off".into());
         let v = |tool: &str, input: Value, mode: ApprovalMode, rules: &[AlwaysRule]| {
-            verdict(&Call { tool, input: &input, mode, rules, project: Some(proj), cwd: Some(proj), servers: &servers })
+            verdict(&Call { tool, input: &input, mode, rules, project: Some(proj), cwd: Some(proj), servers: &servers, on: &on })
         };
         use ApprovalMode::*;
         let inside = json!({"file_path": proj.join("src/a.rs").to_string_lossy()});
@@ -205,8 +237,17 @@ mod tests {
             assert!(matches!(v("plugin_manager", json!({}), m, &[]), Verdict::Deny(_)));
             assert!(matches!(v("schedule_create", json!({}), m, &[]), Verdict::Deny(_)));
             assert!(matches!(v("mcp__nobody__x", json!({}), m, &[]), Verdict::Deny(_)));
-            assert!(matches!(v("mcp__off__x", json!({}), m, &[]), Verdict::Deny(_)));
+            assert!(matches!(v("mcp__off__x", json!({}), m, &[]), Verdict::Deny(w) if w == MCP_OFF));
+            assert!(matches!(v("mcp__halted__x", json!({}), m, &[]), Verdict::Deny(w) if w == MCP_STOPPED));
+            assert!(matches!(v("mcp__theirs__x", json!({}), m, &[]), Verdict::Deny(w) if w == MCP_ELSEWHERE));
+            // resources: read freely from a server that runs here, never from one that doesn't
+            assert_eq!(v("list_mcp_resources", json!({"server": "files"}), m, &[]), Verdict::Allow);
+            assert_eq!(v("read_mcp_resource", json!({"server": "mine", "uri": "x://a"}), m, &[]), Verdict::Allow);
+            assert!(matches!(v("read_mcp_resource", json!({"server": "theirs", "uri": "x://a"}), m, &[]), Verdict::Deny(_)));
+            assert!(matches!(v("list_mcp_resource_templates", json!({"server": "nobody"}), m, &[]), Verdict::Deny(_)));
         }
+        assert_eq!(v("mcp__mine__x", json!({}), Ask, &[]), Verdict::Ask(None));
+        assert_eq!(v("mcp__mine__x", json!({}), Turbo, &[]), Verdict::Allow);
         // Ask: edits and commands ask; Always allow covers edits inside the project only
         assert_eq!(v("edit", inside.clone(), Ask, &[]), Verdict::Ask(None));
         assert_eq!(v("edit", inside.clone(), Ask, &[AlwaysRule::Edits]), Verdict::Allow);

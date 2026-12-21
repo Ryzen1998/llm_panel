@@ -23,6 +23,8 @@ use llm_panel_engine::{daemon, platform};
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        // LLM Panel's own MCP server, as the Code screen's coding agent runs it
+        Some(a) if a == llm_panel_engine::plan::MCP_ARG => llm_panel_engine::plan::mcp_main(),
         Some("--version") => {
             println!("llm-panel-qt {}", env!("CARGO_PKG_VERSION"));
             return;

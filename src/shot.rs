@@ -123,6 +123,12 @@ pub fn take(input: &Value, cancel: &AtomicBool, call: Option<&str>) -> (String, 
     }
 }
 
+/// The answer for DeepSeek Harness's agent, whose `read` reads text: it sees a picture with
+/// `read_image`.
+pub fn for_dsh(text: &str) -> String {
+    text.replace("To see it, call the read tool on the small copy.", "To see it, call read_image on the small copy.")
+}
+
 /// What the agent is told when the screenshot couldn't be taken.
 pub fn not_taken(e: &ShotError) -> String {
     match e {

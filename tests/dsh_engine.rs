@@ -118,6 +118,7 @@ fn engine_at_with(dir: &Path, tweak: fn(&mut Config)) -> Engine {
         home,
         state_file: dir.join("code-processes.json"),
         repaint: Repaint::default(),
+        mcp: None,
     })
 }
 
@@ -846,14 +847,15 @@ mod backend {
     use llm_panel_engine::agent::{self, ApprovalMode, Cmd, DownReason, Ev, PermissionDecision, QuestionKind, StopReason};
     use llm_panel_engine::dsh::backend::Dsh;
     use llm_panel_engine::dsh::gate::Gate;
-    use llm_panel_engine::dsh::policy::Servers;
+    use llm_panel_engine::dsh::mcp::{Mcp, Panel};
     use llm_panel_engine::plan;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     /// The screen's side: the dsh backend behind `agent::Engine`, as the Code screen runs it.
     pub struct Agent {
         pub watch: Arc<Engine>,
         pub gate: Arc<Gate>,
+        pub mcp: Arc<Mcp>,
         pub eng: agent::Engine,
         pub project: PathBuf,
         /// Every event so far, and how far [`Agent::until`] has read.
@@ -882,6 +884,11 @@ mod backend {
     }
 
     pub fn start(name: &str, after_patch: fn(&Path), remote: bool) -> Agent {
+        start_with(name, after_patch, remote, |_| {})
+    }
+
+    /// The same, with `tweak` applied to dsh's launch.
+    pub fn start_with(name: &str, after_patch: fn(&Path), remote: bool, tweak: fn(&mut Config)) -> Agent {
         say(&format!("{name}: the backend, {}", if scope_mode() { "scope mode" } else { "in the jail" }));
         let dir = base().join(name);
         let home = dir.join("dsh-code");
@@ -893,21 +900,30 @@ mod backend {
         let g = gate.clone();
         let plugin_dir = home.join("llm-panel-gate");
         let cfg_home = home.clone();
+        // LLM Panel's own MCP server: this build's llm-panel
+        let panel = Panel { program: PathBuf::from(env!("CARGO_BIN_EXE_llm-panel")), socket: gate.panel_address() };
+        let mcp = Arc::new(Mcp::new(&home, Some(panel)));
         let setup = Setup {
-            config: Box::new(move || Ok(if remote { config_for(&remote_profile(), &cfg_home) } else { config(&cfg_home) })),
+            config: Box::new(move || {
+                let mut cfg = if remote { config_for(&remote_profile(), &cfg_home) } else { config(&cfg_home) };
+                tweak(&mut cfg);
+                Ok(cfg)
+            }),
             home: home.clone(),
             state_file: dir.join("code-processes.json"),
             repaint: Repaint::default(),
+            mcp: None,
         }
         .with_patch(move || {
             let p = g.patch()?;
             after_patch(&plugin_dir);
             Ok(p)
-        });
+        })
+        .with_mcp(mcp.clone());
         let watch = Arc::new(Engine::new(setup));
-        let dsh = Dsh::new(watch.clone(), gate.clone(), home.join("approvals.json"), Arc::new(Mutex::new(Servers::new())));
+        let dsh = Dsh::new(watch.clone(), gate.clone(), home.join("approvals.json"), mcp.clone());
         let eng = agent::Engine::start(Box::new(dsh), Repaint::default());
-        Agent { watch, gate, eng, project, evs: Vec::new(), at: 0 }
+        Agent { watch, gate, mcp, eng, project, evs: Vec::new(), at: 0 }
     }
 
     impl Agent {
@@ -1366,5 +1382,195 @@ mod backend {
         assert!(matches!(done, Ev::TurnDone { success: Some(true), .. }), "{done:?}");
         assert_eq!(tool_dones(&evs).iter().filter(|d| d.1.is_some()).count(), 4);
         assert!(said(&evs).contains("Done with the flaky fetches"));
+    }
+
+    /// LLM Panel's MCP files for one test, in the fake HOME's LLM Panel folder: the user's list and
+    /// the answers about projects' servers. They go when dropped (the other tests run without).
+    struct McpFiles(Vec<PathBuf>);
+
+    impl Drop for McpFiles {
+        fn drop(&mut self) {
+            for p in &self.0 {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+
+    /// The MCP rows of the Running list (server name, row).
+    fn mcp_rows(a: &Agent) -> Vec<(String, Row)> {
+        a.watch.view().rows.into_iter().filter_map(|r| r.mcp_server().map(|n| (n.to_string(), r.clone()))).collect()
+    }
+
+    /// The calls the echo server answered (its log), from line `from`.
+    fn echo_calls(log: &Path, from: usize) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(log).unwrap_or_default().lines().skip(from).filter_map(|l| serde_json::from_str(l).ok()).collect()
+    }
+
+    /// MCP: the user's servers and a project's allowed one reach dsh's mcp-manager, run in the
+    /// project's folder and are listed as processes (not counted as running); their tools ask in
+    /// Ask and run in Turbo; Stop turns a server off and dsh doesn't start it again; a session in
+    /// another project gets that project's servers only. LLM Panel's own server takes the
+    /// screenshot tool's calls to the panel (in the jail only, where no desktop can be reached).
+    #[test]
+    fn mcp_servers_reach_the_agent() {
+        if !enabled("mcp_servers_reach_the_agent") {
+            return;
+        }
+        let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
+        assert!(
+            home.to_string_lossy().contains("/target/dsh-engine-test"),
+            "this test writes LLM Panel's MCP files: run it with tests/dsh/run-engine-tests.sh (a fake HOME)"
+        );
+        let echo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/dsh/mcp_echo.py");
+        let dir = base().join("backend-mcp");
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("echo.jsonl");
+        let entry = serde_json::json!({"command": "/usr/bin/python3", "args": ["-I", echo, log]});
+        let root = llm_panel_engine::store::root();
+        std::fs::create_dir_all(&root).unwrap();
+        let _files = McpFiles(vec![root.join("mcp.json"), llm_panel_engine::mcp::answers_path()]);
+        let mut quiet = entry.clone();
+        quiet["disabled"] = true.into();
+        std::fs::write(root.join("mcp.json"), serde_json::json!({"mcpServers": {"echo": entry, "quiet": quiet}}).to_string()).unwrap();
+
+        let mut a = agent("backend-mcp");
+        // the project's own server, allowed as the screen's card does it
+        std::fs::write(a.project.join(".mcp.json"), serde_json::json!({"mcpServers": {"projecho": entry}}).to_string()).unwrap();
+        let (mut answers, _) = llm_panel_engine::mcp::load_answers();
+        let st = llm_panel_engine::mcp::ProjectState::load(&a.project, &answers);
+        assert_eq!(st.rows.len(), 1, "the project's server");
+        for (ps, _) in &st.rows {
+            answers.set(&a.project, ps, true);
+        }
+        llm_panel_engine::mcp::save_answers(&answers).unwrap();
+
+        let sid = a.session(ApprovalMode::Ask);
+        let sid2 = sid.clone();
+        let ready = a.until(90, move |e| matches!(e, Ev::McpReady { session_id, tool_count: 2, .. } if *session_id == sid2));
+        say(&format!("mcp: {ready:?}"));
+        let Ev::McpReady { failed_servers, .. } = ready else { unreachable!() };
+        assert!(failed_servers.is_empty(), "{failed_servers:?}");
+        let given = a.mcp.servers();
+        assert_eq!(given.keys().map(String::as_str).collect::<Vec<_>>(), ["echo", "llm_panel", "projecho"]);
+
+        // the Running list: a process row per server, not counted as running
+        assert!(wait(20, || mcp_rows(&a).len() == 2), "{:#?}", a.watch.view().rows);
+        for (name, r) in mcp_rows(&a) {
+            say(&format!("row {name}: {} {:?} in {}", r.label, r.status, r.project));
+            assert_eq!((r.kind, r.status), (Kind::Process, Status::Running), "{r:?}");
+            assert!(r.label.contains("mcp_echo.py"), "{r:?}");
+            assert_eq!(Path::new(&r.project), a.project.as_path(), "{r:?}");
+        }
+        let c = a.watch.view().counts();
+        assert_eq!((c.servers, c.alive), (2, 0), "{c:?}");
+        assert!(a.watch.view().quit_note().is_none());
+
+        // Ask: the server's tool asks first, then runs in the project's folder
+        let from = (a.evs.len(), log_lines(), echo_calls(&log, 0).len());
+        a.say_to(&sid, "Please run scenario:mcpcall tool mcp__echo__shout");
+        let card = a.until(60, |e| matches!(e, Ev::PermissionRequest { .. }));
+        let Ev::PermissionRequest { request_id, tool_name, .. } = card else { unreachable!() };
+        assert_eq!(tool_name, "mcp__echo__shout");
+        a.send(Cmd::PermissionResponse { session_id: sid.clone(), request_id, decision: PermissionDecision::Allow });
+        a.turn_done(&sid, 60);
+        let evs = a.since(from.0).to_vec();
+        assert!(said(&evs).contains("HELLO FROM DSH (server=echo"), "{}", said(&evs));
+        let calls = echo_calls(&log, from.2);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!((calls[0]["server"].as_str(), calls[0]["cwd"].as_str()), (Some("echo"), a.project.to_str()));
+        // the model was offered both servers' tools and the screenshot, never ask_user or present_plan
+        let offered: Vec<String> = requests_since(from.1)
+            .iter()
+            .filter_map(|r| r.pointer("/body/tools").and_then(|t| t.as_array()).cloned())
+            .flatten()
+            .filter_map(|t| t.pointer("/function/name").and_then(|n| n.as_str()).map(String::from))
+            .filter(|n| n.starts_with("mcp__"))
+            .collect();
+        for t in ["mcp__echo__shout", "mcp__projecho__shout", "mcp__llm_panel__screenshot"] {
+            assert!(offered.iter().any(|o| o == t), "{t} not offered: {offered:?}");
+        }
+        assert!(!offered.iter().any(|o| o.contains("ask_user") || o.contains("present_plan") || o.contains("quiet")), "{offered:?}");
+
+        // Turbo: no card
+        a.send(Cmd::SetApprovalMode { session_id: sid.clone(), mode: ApprovalMode::Turbo });
+        let from = (a.evs.len(), echo_calls(&log, 0).len());
+        a.say_to(&sid, "Please run scenario:mcpcall tool mcp__projecho__shout");
+        a.turn_done(&sid, 60);
+        let evs = a.since(from.0).to_vec();
+        assert!(cards(&evs).is_empty(), "{:?}", cards(&evs));
+        assert!(said(&evs).contains("HELLO FROM DSH (server=projecho"), "{}", said(&evs));
+        assert_eq!(echo_calls(&log, from.1).len(), 1);
+
+        // Stop on the echo row: it ends as stopped, dsh doesn't start it again, its tool fails
+        let (_, row) = mcp_rows(&a).into_iter().find(|(n, _)| n == "echo").expect("the echo row");
+        // this test's echo server (its log's path is in its command line): only looked at
+        let log_s = log.to_string_lossy().into_owned();
+        let pids: Vec<i32> = platform::proc::pids()
+            .into_iter()
+            .filter(|&p| {
+                platform::proc::env_value(p, "LLM_PANEL_MCP_SERVER").as_deref() == Some("echo")
+                    && platform::proc::cmdline(p).is_some_and(|c| String::from_utf8_lossy(&c).contains(&log_s))
+            })
+            .collect();
+        assert!(!pids.is_empty(), "the echo server's process");
+        let at = Instant::now();
+        a.watch.stop(&row.id);
+        let sid2 = sid.clone();
+        a.until(60, move |e| matches!(e, Ev::McpReady { session_id, tool_count: 1, .. } if *session_id == sid2));
+        let stopped = wait(30, || a.watch.view().rows.iter().any(|r| r.id == row.id && r.status == Status::Stopped));
+        say(&format!("echo stopped in {:.1}s: {stopped}", at.elapsed().as_secs_f64()));
+        assert!(stopped, "{:#?}", a.watch.view().rows);
+        assert!(pids.iter().all(|p| !platform::proc::alive(*p)), "the server's processes are gone");
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!mcp_rows(&a).iter().any(|(n, r)| n == "echo" && r.status.live()), "dsh started it again: {:#?}", a.watch.view().rows);
+        let from = (a.evs.len(), echo_calls(&log, 0).len());
+        a.say_to(&sid, "Please run scenario:mcpcall tool mcp__echo__shout");
+        a.turn_done(&sid, 60);
+        let evs = a.since(from.0).to_vec();
+        let done = tool_dones(&evs);
+        say(&format!("after Stop: {done:?} / {}", said(&evs)));
+        assert!(done.iter().any(|d| d.0 == "mcp__echo__shout" && d.1.is_some()) || !said(&evs).contains("HELLO"), "{done:?}");
+        assert!(echo_calls(&log, from.1).is_empty(), "the stopped server was called");
+
+        // another project: only its servers (none of its own), so projecho goes, quietly
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        a.send(Cmd::CreateSession { working_dir: Some(other.to_string_lossy().into_owned()) });
+        let Ev::Attached { session } = a.until(30, |e| matches!(e, Ev::Attached { .. })) else { unreachable!() };
+        let sid3 = session.session_id.clone();
+        a.send(Cmd::SetApprovalMode { session_id: sid3.clone(), mode: ApprovalMode::Turbo });
+        let s3 = sid3.clone();
+        // projecho gone; echo stays stopped (until dsh starts again): no tools
+        a.until(90, move |e| matches!(e, Ev::McpReady { session_id, tool_count: 0, .. } if *session_id == s3));
+        assert!(a.mcp.servers()["echo"].stopped);
+        assert!(!a.mcp.servers().contains_key("projecho"));
+        assert!(wait(20, || !mcp_rows(&a).iter().any(|(n, r)| n == "projecho" && r.status.live())), "{:#?}", a.watch.view().rows);
+        assert!(!a.watch.view().rows.iter().any(|r| r.mcp_server() == Some("projecho") && !r.status.live()), "a server closed for another project isn't an end to show");
+        let from = (a.evs.len(), echo_calls(&log, 0).len());
+        a.say_to(&sid3, "Please run scenario:mcpcall tool mcp__projecho__shout");
+        a.turn_done(&sid3, 60);
+        let evs = a.since(from.0).to_vec();
+        assert!(!said(&evs).contains("HELLO"), "{}", said(&evs));
+        assert!(echo_calls(&log, from.1).is_empty(), "another project's server was called");
+
+        // LLM Panel's own server: the screenshot reaches the panel and its answer comes back. Only
+        // where no desktop can be reached (the jail: no display, no session bus)
+        let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+        let no_desktop = !scope_mode()
+            && ["DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY"].iter().all(|k| std::env::var_os(k).is_none())
+            && runtime.contains("/target/dsh-engine-test")
+            && !Path::new(&runtime).join("bus").exists();
+        if !no_desktop {
+            say("screenshot: left out (a desktop could be reachable here)");
+            return;
+        }
+        let from = a.evs.len();
+        a.say_to(&sid3, "Please run scenario:mcpshot");
+        a.turn_done(&sid3, 90);
+        let evs = a.since(from).to_vec();
+        let text = said(&evs);
+        say(&format!("screenshot: {text}"));
+        assert!(text.contains("The screenshot tool said:") && text.contains("session bus"), "{text}");
+        assert!(!text.contains("There is no tool") && !text.contains(plan::UNMATCHED), "{text}");
     }
 }

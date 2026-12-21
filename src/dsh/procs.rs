@@ -115,6 +115,13 @@ pub struct Row {
 }
 
 impl Row {
+    /// For an MCP server's row (`mcp:<name>:<dsh's pid>`): the server's name in dsh. Such a row
+    /// doesn't keep dsh up and isn't counted for the quit prompt or stopped by Stop all: the server
+    /// is part of the coding agent, and ends with it.
+    pub fn mcp_server(&self) -> Option<&str> {
+        self.id.strip_prefix("mcp:")?.split(':').next()
+    }
+
     /// The addresses to open: `localhost:<port>`.
     pub fn addresses(&self) -> Vec<String> {
         self.ports.iter().map(|p| format!("localhost:{p}")).collect()
@@ -284,6 +291,8 @@ pub struct Proc {
     /// The session of a terminal's process: `DSH_SESSION_ID` without `DSH_SHELL` (dsh's commands
     /// carry both).
     pub terminal_session: Option<String>,
+    /// The MCP server it runs (or a process of): its name in dsh ([`super::mcp::MARK_ENV`]).
+    pub mcp: Option<String>,
 }
 
 /// A command line for the list: the arguments with spaces, the first line only.
@@ -366,6 +375,8 @@ pub struct Inputs<'a> {
     pub ports: &'a HashMap<i32, Vec<u16>>,
     /// Rows whose Stop was pressed.
     pub stopping: &'a HashSet<String>,
+    /// The MCP servers' labels (what they run, secrets masked), by their names in dsh.
+    pub servers: &'a HashMap<String, String>,
     pub now_ms: u64,
 }
 
@@ -396,6 +407,7 @@ pub fn build(i: &Inputs) -> Built {
     enum Spawn {
         Command(Vec<usize>),
         Terminal(String, Vec<usize>),
+        Server(String, Vec<usize>),
     }
     let mut spawns: Vec<(usize, Spawn)> = Vec::new();
     let mut claimed: HashSet<usize> = HashSet::new();
@@ -405,6 +417,8 @@ pub fn build(i: &Inputs) -> Built {
         let members = subtree(root);
         if let Some(sess) = members.iter().find_map(|&m| procs[m].terminal_session.clone()) {
             spawns.push((root, Spawn::Terminal(sess, members)));
+        } else if let Some(name) = members.iter().find_map(|&m| procs[m].mcp.clone()) {
+            spawns.push((root, Spawn::Server(name, members)));
         } else if members.iter().any(|&m| procs[m].agent) {
             spawns.push((root, Spawn::Command(members)));
         } else {
@@ -480,6 +494,33 @@ pub fn build(i: &Inputs) -> Built {
                 id,
             });
         }
+    }
+
+    // MCP servers dsh runs: a row each, its negotiation probe (if one still runs) with it
+    let mut servers: Vec<(String, Vec<usize>)> = Vec::new();
+    for (_, sp) in &spawns {
+        if let Spawn::Server(name, members) = sp {
+            claimed.extend(members.iter().copied());
+            match servers.iter_mut().find(|(n, _)| n == name) {
+                Some((_, m)) => m.extend(members.iter().copied()),
+                None => servers.push((name.clone(), members.clone())),
+            }
+        }
+    }
+    for (name, members) in servers {
+        let first = *members.iter().min_by_key(|&&m| (procs[m].start_ms, procs[m].pid)).expect("a server has a process");
+        let id = format!("mcp:{name}:{}", i.dsh_pid);
+        built.targets.insert(id.clone(), targets_of(&members));
+        built.rows.push(Row {
+            status: status_of(&id, false),
+            kind: Kind::Process,
+            label: i.servers.get(&name).filter(|l| !l.is_empty()).cloned().unwrap_or_else(|| procs[first].cmd.clone()),
+            project: procs[first].cwd.clone(),
+            started_ms: procs[first].start_ms,
+            ended_ms: 0,
+            ports: ports_of(&members),
+            id,
+        });
     }
 
     // commands: each live command job matched to the spawn that runs it, by its command in the
@@ -702,7 +743,8 @@ mod tests {
     }
 
     fn inputs<'a>(procs: &'a [Proc], jobs: &'a [Job], terminals: &'a [Terminal], ports: &'a HashMap<i32, Vec<u16>>, stopping: &'a HashSet<String>, projects: &'a HashMap<String, String>) -> Inputs<'a> {
-        Inputs { dsh_pid: 100, dsh_cgroup: Some("/app.slice/panel.scope"), procs, jobs, terminals, projects, ports, stopping, now_ms: 60_000 }
+        static NO_SERVERS: std::sync::LazyLock<HashMap<String, String>> = std::sync::LazyLock::new(HashMap::new);
+        Inputs { dsh_pid: 100, dsh_cgroup: Some("/app.slice/panel.scope"), procs, jobs, terminals, projects, ports, stopping, servers: &NO_SERVERS, now_ms: 60_000 }
     }
 
     #[test]

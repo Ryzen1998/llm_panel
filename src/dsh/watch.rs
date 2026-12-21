@@ -18,6 +18,7 @@
 //! in LLM Panel's data folder; when the screen next opens, those still running are listed as
 //! "from last time", with Stop, and so is anything else carrying the Code screen's dsh marks.
 use super::client::{Client, Mux, StreamMsg};
+use super::mcp::Mcp;
 use super::procs::{self, Built, Inputs, Job, Kind, Proc, Row, Saved, Status, Targets, Terminal};
 use super::run::{self, Config, Instance};
 use crate::platform::{self, Sig};
@@ -34,6 +35,9 @@ use std::time::{Duration, Instant};
 pub const SCAN_EVERY: Duration = Duration::from_secs(2);
 /// How long a stopped process gets before SIGKILL.
 pub const GRACE: Duration = Duration::from_secs(3);
+/// How long dsh gets to close an MCP server after its patch changed (dsh reads a patch file about
+/// 2 s after it changes, and closes a server within 4 s) before the server is signalled.
+const MCP_GRACE: Duration = Duration::from_secs(10);
 /// How long after a command ended by itself dsh may still drop its job (a foreground call that
 /// took its result): until then its ended row can go again.
 const FOREGROUND_GRACE: Duration = Duration::from_secs(3);
@@ -74,12 +78,22 @@ pub struct Counts {
     pub failed: usize,
     /// Rows from last time still alive.
     pub leftover: usize,
+    /// MCP servers running ([`Row::mcp_server`]): not in the counts above.
+    pub servers: usize,
 }
 
 impl View {
     pub fn counts(&self) -> Counts {
         let mut c = Counts::default();
         for r in &self.rows {
+            if r.mcp_server().is_some() {
+                if r.status.live() {
+                    c.servers += 1;
+                } else {
+                    c.ended += 1;
+                }
+                continue;
+            }
             match r.status {
                 Status::Running => c.running += 1,
                 Status::Stopping => c.stopping += 1,
@@ -134,6 +148,8 @@ pub struct Setup {
     /// The crash-safety file.
     pub state_file: PathBuf,
     pub repaint: Repaint,
+    /// dsh's MCP servers ([`Setup::with_mcp`]): their rows' labels, and their Stop.
+    pub mcp: Option<Arc<Mcp>>,
 }
 
 impl Setup {
@@ -148,6 +164,12 @@ impl Setup {
         self
     }
 
+    /// dsh gets `mcp`'s servers (a patch made at each start); their rows' Stop turns them off.
+    pub fn with_mcp(mut self, mcp: Arc<Mcp>) -> Setup {
+        self.mcp = Some(mcp.clone());
+        self.with_patch(move || mcp.patch())
+    }
+
     /// The Code screen's: LLM Panel's settings and data folder.
     pub fn for_panel(repaint: Repaint) -> Setup {
         Setup {
@@ -160,6 +182,7 @@ impl Setup {
             home: super::code_home(),
             state_file: crate::store::root().join("code-processes.json"),
             repaint,
+            mcp: None,
         }
     }
 }
@@ -189,6 +212,7 @@ enum Msg {
     StopDsh(String),
     Quit(Sender<()>),
     Stream(Key, StreamMsg),
+    Rescan,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -278,6 +302,12 @@ impl Engine {
     /// Stop the rows from last time (the crash note's "Stop them").
     pub fn stop_leftover(&self) {
         let _ = self.tx.send(Msg::StopLeftover);
+    }
+
+    /// Look at the processes again soon: dsh said its MCP servers changed (they are looked for
+    /// only then, and while something else runs).
+    pub fn rescan(&self) {
+        let _ = self.tx.send(Msg::Rescan);
     }
 
     /// Take an ended row off the list.
@@ -438,7 +468,7 @@ impl Worker {
 
     fn something_runs(&self) -> bool {
         self.sessions.values().any(|s| s.running)
-            || !self.built.rows.is_empty()
+            || self.built.rows.iter().any(|r| r.mcp_server().is_none())
             || !self.last_time.is_empty()
             || !self.stopping.is_empty()
             || self.agent_seen
@@ -482,7 +512,8 @@ impl Worker {
             }
             Msg::Stop(id) => self.stop_row(&id),
             Msg::StopAll => {
-                let ids: Vec<String> = self.live_rows().iter().filter(|r| r.status == Status::Running).map(|r| r.id.clone()).collect();
+                let ids: Vec<String> =
+                    self.live_rows().iter().filter(|r| r.status == Status::Running && r.mcp_server().is_none()).map(|r| r.id.clone()).collect();
                 for id in ids {
                     self.stop_row(&id);
                 }
@@ -509,6 +540,7 @@ impl Worker {
                 }
                 self.dirty = true;
             }
+            Msg::Rescan => self.dirty = true,
             Msg::StopDsh(why) => {
                 if self.dsh.is_some() {
                     self.stop_dsh();
@@ -581,7 +613,9 @@ impl Worker {
             self.scan();
             self.next_scan = self.something_runs().then(|| Instant::now() + SCAN_EVERY);
         }
-        if self.dsh.is_some() && should_stop(self.screen_open, self.task_running(), self.live_rows().len(), self.stopping.len()) {
+        let live = self.live_rows().iter().filter(|r| r.mcp_server().is_none()).count();
+        let stopping = self.stopping.keys().filter(|id| !id.starts_with("mcp:")).count();
+        if self.dsh.is_some() && should_stop(self.screen_open, self.task_running(), live, stopping) {
             self.stop_dsh();
         }
         self.publish();
@@ -804,9 +838,9 @@ impl Worker {
             if !in_tree && !in_group && f.start_ms + 1000 < since_ms {
                 continue;
             }
-            let Some(env) = platform::proc::env_values(f.pid, &["DSH_SHELL", "DSH_SESSION_ID", "DSH_PROFILE_DIR", run::MARK_ENV]) else {
+            let Some(env) = platform::proc::env_values(f.pid, &["DSH_SHELL", "DSH_SESSION_ID", "DSH_PROFILE_DIR", run::MARK_ENV, super::mcp::MARK_ENV]) else {
                 if in_tree || in_group {
-                    out.push(self.proc_of(f, None, false, None));
+                    out.push(self.proc_of(f, None, false, None, None));
                 }
                 continue;
             };
@@ -821,12 +855,14 @@ impl Worker {
             // carry dsh's own environment and DSH_SESSION_ID
             let agent = env[0].is_some() || env[1].is_some();
             let terminal = if env[0].is_none() { env[1].clone() } else { None };
-            out.push(self.proc_of(f, cgroup, agent, terminal));
+            // an MCP server dsh runs carries its name (and never dsh's own marks)
+            let mcp = if agent { None } else { env[4].clone() };
+            out.push(self.proc_of(f, cgroup, agent, terminal, mcp));
         }
         out
     }
 
-    fn proc_of(&self, f: &platform::proc::Facts, cgroup: Option<String>, agent: bool, session: Option<String>) -> Proc {
+    fn proc_of(&self, f: &platform::proc::Facts, cgroup: Option<String>, agent: bool, session: Option<String>, mcp: Option<String>) -> Proc {
         Proc {
             pid: f.pid,
             ppid: f.ppid,
@@ -840,6 +876,7 @@ impl Worker {
             cgroup: cgroup.or_else(|| platform::proc::cgroup(f.pid)),
             agent,
             terminal_session: session,
+            mcp,
         }
     }
 
@@ -893,6 +930,7 @@ impl Worker {
         let terminals: Vec<Terminal> = self.sessions.values().flat_map(|s| s.terminals.iter().cloned()).collect();
         let projects: HashMap<String, String> = self.sessions.iter().map(|(k, s)| (k.clone(), s.project.clone())).collect();
         let stopping: HashSet<String> = self.stopping.keys().cloned().collect();
+        let servers: HashMap<String, String> = self.setup.mcp.as_ref().map(|m| m.servers().into_iter().map(|(n, g)| (n, g.target)).collect()).unwrap_or_default();
         self.built = procs::build(&Inputs {
             dsh_pid,
             dsh_cgroup: dsh_cgroup.as_deref(),
@@ -902,6 +940,7 @@ impl Worker {
             projects: &projects,
             ports: &ports,
             stopping: &stopping,
+            servers: &servers,
             now_ms: run::now_ms(),
         });
         // rows from last time: still running?
@@ -957,6 +996,15 @@ impl Worker {
         }
         let now = run::now_ms();
         let by_user = self.user_stopped.remove(&row.id);
+        // an MCP server closed with dsh, or because dsh isn't given it any more (another project):
+        // nothing to show
+        if status.is_none()
+            && !by_user
+            && let Some(name) = row.mcp_server()
+            && (self.dsh.is_none() || self.setup.mcp.as_ref().is_none_or(|m| m.servers().get(name).is_none_or(|g| g.stopped)))
+        {
+            return;
+        }
         let parts: Vec<&str> = row.id.splitn(3, ':').collect();
         let (status, ended_ms, by_itself) = match (status, by_user) {
             (Some(s), _) => (s, now, false),
@@ -1133,6 +1181,7 @@ impl Worker {
             projects: &projects,
             ports: &ports,
             stopping: &HashSet::new(),
+            servers: &HashMap::new(),
             now_ms: run::now_ms(),
         });
         for mut r in b.rows {
@@ -1168,6 +1217,12 @@ impl Worker {
                 let killed = self.dsh.as_ref().is_some_and(|d| d.inst.client.kill_job(session, job).is_ok());
                 if killed { vec![(GRACE, Step::Term), (GRACE * 2, Step::Kill)] } else { now_then_kill() }
             }
+            // an MCP server: dsh closes it once its patch turns it off (stdin, SIGTERM 2 s later,
+            // SIGKILL 2 s after that); a signal alone would only make dsh start it again
+            (Kind::Process, Status::Running | Status::Stopping, ["mcp", name, _]) => match self.setup.mcp.as_ref().map(|m| m.stop(name)) {
+                Some(Ok(true)) => vec![(MCP_GRACE, Step::Term), (MCP_GRACE + GRACE, Step::Kill)],
+                _ => now_then_kill(),
+            },
             (Kind::Terminal, Status::Running | Status::Stopping, ["term", session, term]) => {
                 // a Ctrl+C to what runs in the terminal's front, then dsh closes it
                 if let Some((pgid, pids)) = self.built.front.get(id)
@@ -1322,8 +1377,18 @@ mod tests {
         v.rows.push(row("c", Kind::Background, Status::Exited(Some(1))));
         v.rows.push(row("d", Kind::Background, Status::Failed));
         v.rows.push(row("e", Kind::Terminal, Status::Stopped));
-        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 3, failed: 1, leftover: 1 });
+        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 3, failed: 1, leftover: 1, servers: 0 });
         assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");
         assert!(v.clear_ended_shown());
+        // MCP servers: listed, counted apart, never in the quit prompt or Stop all
+        v.rows.push(row("mcp:files:900", Kind::Process, Status::Running));
+        v.rows.push(row("mcp:docs:900", Kind::Process, Status::Running));
+        v.rows.push(row("mcp:old:800~5", Kind::Process, Status::Stopped));
+        assert_eq!(v.rows[5].mcp_server(), Some("files"));
+        assert_eq!(v.rows[7].mcp_server(), Some("old"));
+        assert_eq!(v.rows[0].mcp_server(), None);
+        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 4, failed: 1, leftover: 1, servers: 2 });
+        assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");
+        assert!(!v.stop_all_shown());
     }
 }

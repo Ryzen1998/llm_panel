@@ -12,19 +12,27 @@
 //!   decides every call in each mode, as jcode's does.
 //! - **Fails closed:** without the gate's hello nothing is sent; if its connection goes, dsh is
 //!   stopped and the screen hears that the engine stopped ([`Ev::EngineDown`]).
+//! - **MCP:** before a session is made or opened, dsh's servers are set for its project
+//!   ([`super::mcp`]); their state comes from `mcpManager/watch` ([`Ev::McpReady`]). LLM Panel's
+//!   own server's screenshot calls come on the gate's panel socket, matched to the calls the gate
+//!   let through.
 use super::client::{CallError, Client, Mux, StreamMsg, inner};
 use super::conv::{self, Conv};
 use super::gate::{self, Gate};
+use super::mcp::Mcp;
 use super::policy::{self, Verdict};
 use super::watch::{self, DshState};
 use crate::agent::{
     ApprovalMode, Backend, Cmd, DownReason, Emitter, Ev, HistoryTool, Image, Link, PermissionDecision, QuestionKind, SessionInfo, StopReason,
 };
 use crate::jcode::RuleBook;
+use crate::mcp::Origin;
 use crate::plan;
+use crate::platform::ipc::Stream;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -59,6 +67,11 @@ pub fn preset(mode: ApprovalMode) -> &'static str {
     }
 }
 
+/// The screenshot tool of LLM Panel's own MCP server, as dsh names it.
+fn shot_tool() -> String {
+    format!("mcp__{}__{}", plan::SERVER, plan::SHOT_TOOL)
+}
+
 /// The Think level as dsh's model entry names it (the screen sends jcode's names).
 pub fn dsh_effort(effort: &str) -> &str {
     match effort {
@@ -79,14 +92,15 @@ pub struct Dsh {
     gate: Arc<Gate>,
     /// Where the Always-allow rules are kept.
     rules: PathBuf,
-    /// The MCP servers dsh was given (name, on).
-    servers: Arc<Mutex<policy::Servers>>,
+    /// dsh's MCP servers.
+    mcp: Arc<Mcp>,
 }
 
 impl Dsh {
-    /// The Running list's engine must start dsh with `gate`'s patch ([`watch::Setup::with_patch`]).
-    pub fn new(watch: Arc<watch::Engine>, gate: Arc<Gate>, rules: PathBuf, servers: Arc<Mutex<policy::Servers>>) -> Dsh {
-        Dsh { watch, gate, rules, servers }
+    /// The Running list's engine must start dsh with `gate`'s patch ([`watch::Setup::with_patch`])
+    /// and `mcp`'s ([`watch::Setup::with_mcp`]).
+    pub fn new(watch: Arc<watch::Engine>, gate: Arc<Gate>, rules: PathBuf, mcp: Arc<Mcp>) -> Dsh {
+        Dsh { watch, gate, rules, mcp }
     }
 }
 
@@ -119,6 +133,8 @@ enum In {
     /// A frame of a session's follow stream (the follow's number, [`Sess::follow`]).
     Frame(String, u64, StreamMsg),
     Gate(u64, gate::Msg),
+    /// A frame of dsh's `mcpManager/watch` stream (its number).
+    Servers(u64, StreamMsg),
     /// A call made off the loop finished.
     Done(Box<dyn FnOnce(&mut Worker) + Send>),
 }
@@ -160,6 +176,22 @@ struct Waiting {
     reason: Option<String>,
     /// A sandbox escalation (no Always allow).
     escalation: bool,
+    call_id: Option<String>,
+}
+
+/// A call of LLM Panel's own MCP server the gate let through, until the server asks for it.
+struct PanelCall {
+    session: String,
+    call_id: Option<String>,
+    input: Value,
+    at: Instant,
+}
+
+/// A screenshot being taken: its answer goes on `conn` (taken by whoever answers first).
+struct Shooting {
+    session: String,
+    cancel: Arc<AtomicBool>,
+    conn: Arc<Mutex<Option<Stream>>>,
 }
 
 /// A question (or a plan) the user is asked.
@@ -191,7 +223,14 @@ struct Worker {
     waiting: HashMap<String, Waiting>,
     asking: HashMap<String, Asking>,
     rules: RuleBook,
-    servers: Arc<Mutex<policy::Servers>>,
+    mcp: Arc<Mcp>,
+    panel_calls: Vec<PanelCall>,
+    shots: Vec<Shooting>,
+    /// dsh's `mcpManager/watch` stream (its number and the mux's id), and when to open it again.
+    servers_watch: Option<(u64, String)>,
+    servers_retry: Option<Instant>,
+    /// The servers' state when they last settled: the tools they offer and those that failed.
+    mcp_ready: Option<(usize, Vec<String>)>,
     /// dsh's model catalog, read once up.
     catalog: Option<Value>,
     n: u64,
@@ -224,7 +263,12 @@ impl Worker {
             waiting: HashMap::new(),
             asking: HashMap::new(),
             rules,
-            servers: d.servers,
+            mcp: d.mcp,
+            panel_calls: Vec::new(),
+            shots: Vec::new(),
+            servers_watch: None,
+            servers_retry: None,
+            mcp_ready: None,
             catalog: None,
             n: 0,
             log,
@@ -267,11 +311,15 @@ impl Worker {
         for (_, a) in std::mem::take(&mut self.asking) {
             self.gate.send(a.gate, &json!({"id": a.id, "dismissed": true}));
         }
+        self.close_shots(|_| true, crate::shot::CLOSED);
         if let Some(m) = self.mux.take() {
             for sess in self.sessions.values_mut() {
                 if let Some((_, id)) = sess.follow.take() {
                     m.cancel(&id);
                 }
+            }
+            if let Some((_, id)) = self.servers_watch.take() {
+                m.cancel(&id);
             }
         }
         self.watch.left();
@@ -286,6 +334,7 @@ impl Worker {
             },
             In::Frame(sid, no, m) => self.frame(&sid, no, m),
             In::Gate(no, m) => self.gate_msg(no, m),
+            In::Servers(no, m) => self.servers_frame(no, m),
             In::Done(f) => f(self),
             In::Gone => {}
         }
@@ -342,6 +391,12 @@ impl Worker {
                             sess.refollow = Some(now);
                         }
                     }
+                    if self.servers_watch.take().is_some() {
+                        self.servers_retry = Some(now);
+                    }
+                }
+                if self.servers_retry.is_some_and(|t| now >= t) {
+                    self.watch_servers();
                 }
                 let due: Vec<String> = self.sessions.iter().filter(|(_, x)| x.refollow.is_some_and(|t| now >= t)).map(|(k, _)| k.clone()).collect();
                 for sid in due {
@@ -359,6 +414,7 @@ impl Worker {
         self.client = Some(client);
         self.phase = Phase::Up;
         self.say("up");
+        self.watch_servers();
         self.out.emit(Ev::HelloOk { version: crate::agent::API_VERSION, server: "dsh".into(), capabilities: vec![] });
         while let Some(c) = self.held.pop_front() {
             self.command(c);
@@ -460,6 +516,7 @@ impl Worker {
         let Some(dir) = working_dir.filter(|d| Path::new(d).is_absolute()) else {
             return self.error("A new session needs the project's folder.");
         };
+        self.prepare_mcp(Path::new(&dir));
         let client = self.client.clone();
         let made = client.as_ref().ok_or_else(|| not_running()).and_then(|c| {
             let ws = c.workspace(Path::new(&dir))?;
@@ -475,7 +532,8 @@ impl Worker {
         self.watch.track(&sid, &dir);
         self.sync_preset(&sid);
         self.follow(&sid);
-        self.out.emit(Ev::Attached { session: SessionInfo { session_id: sid, title: None, working_dir: Some(dir), status: "idle".into(), updated_at_ms: Some(now_ms()) } });
+        self.out.emit(Ev::Attached { session: SessionInfo { session_id: sid.clone(), title: None, working_dir: Some(dir), status: "idle".into(), updated_at_ms: Some(now_ms()) } });
+        self.mcp_ready_to(&sid);
     }
 
     fn attach(&mut self, sid: &str) {
@@ -486,6 +544,9 @@ impl Worker {
         let Some(info) = info else {
             return self.error(format!("DeepSeek Harness has no session {sid}."));
         };
+        if let Some(d) = &info.working_dir {
+            self.prepare_mcp(Path::new(d));
+        }
         let sess = self.sessions.entry(sid.to_string()).or_default();
         if let Some(d) = &info.working_dir {
             sess.project = Some(PathBuf::from(d));
@@ -494,6 +555,7 @@ impl Worker {
         self.sync_preset(sid);
         self.follow(sid);
         self.out.emit(Ev::Attached { session: info });
+        self.mcp_ready_to(sid);
     }
 
     /// Opens the session's follow stream (its frames come back as [`In::Frame`]).
@@ -605,6 +667,8 @@ impl Worker {
                 self.gate.send(a.gate, &json!({"id": a.id, "dismissed": true}));
             }
         }
+        self.close_shots(|x| x.session == sid, crate::shot::STOPPED);
+        self.panel_calls.retain(|p| p.session != sid);
         if let Err(e) = self.call("session/cancel", json!({"request": {"sessionId": sid}})) {
             self.error(format!("Couldn't stop the task: {e}"));
         }
@@ -797,6 +861,10 @@ impl Worker {
         if let Some((tool, n)) = stuck {
             self.stuck(sid, &tool, n);
         }
+        if ended {
+            self.close_shots(|x| x.session == sid, crate::shot::ENDED);
+            self.panel_calls.retain(|p| p.session != sid);
+        }
         if ended && let Some(x) = self.sessions.get_mut(sid) {
             x.failing = None;
             x.queued = 0;
@@ -833,6 +901,154 @@ impl Worker {
         }
     }
 
+    // ------------------------------------------------------------------ MCP
+
+    /// dsh's servers for the project of a session the screen makes or opens. Their state is told
+    /// again once dsh has taken the change in.
+    fn prepare_mcp(&mut self, dir: &Path) {
+        match self.mcp.prepare(Some(dir)) {
+            Ok(true) => {
+                self.say(&format!("mcp: servers set for {}", dir.display()));
+                self.mcp_ready = None;
+            }
+            Ok(false) => {}
+            Err(e) => eprintln!("dsh: couldn't set the MCP servers: {e}"),
+        }
+    }
+
+    /// Opens dsh's `mcpManager/watch` stream (its frames come back as [`In::Servers`]).
+    fn watch_servers(&mut self) {
+        self.servers_retry = None;
+        let Some(m) = &self.mux else { return };
+        self.n += 1;
+        let no = self.n;
+        let tx = self.tx.clone();
+        match m.open_with("mcpManager/watch", json!({}), move |msg| tx.send(In::Servers(no, msg)).is_ok()) {
+            Ok(id) => self.servers_watch = Some((no, id)),
+            Err(e) => {
+                self.say(&format!("mcpManager/watch: {e}"));
+                self.servers_retry = Some(Instant::now() + Duration::from_secs(2));
+            }
+        }
+    }
+
+    /// The servers' state, the whole list each time: once none of ours is still starting, the
+    /// screen hears how many tools they offer and which failed ([`Ev::McpReady`]).
+    fn servers_frame(&mut self, no: u64, m: StreamMsg) {
+        if self.servers_watch.as_ref().map(|w| w.0) != Some(no) {
+            return;
+        }
+        let list = match m {
+            StreamMsg::Item(v) => {
+                self.watch.rescan();
+                v
+            }
+            StreamMsg::Error(_) | StreamMsg::End => {
+                self.servers_watch = None;
+                self.servers_retry = Some(Instant::now() + Duration::from_secs(2));
+                return;
+            }
+        };
+        let given = self.mcp.servers();
+        let mut settled = true;
+        let mut tools = 0;
+        let mut failed: Vec<String> = self.mcp.left_out().into_iter().map(|(n, _)| n).collect();
+        let mut listed = Vec::new();
+        for s in list.as_array().into_iter().flatten() {
+            let name = s["name"].as_str().unwrap_or_default();
+            let Some(g) = given.get(name) else { continue };
+            listed.push(name.to_string());
+            let state = s.pointer("/status/state").and_then(Value::as_str).unwrap_or_default();
+            if self.log {
+                eprintln!("[dsh-backend] mcp {name}: {}", s["status"]);
+            }
+            match state {
+                "connected" if name != plan::SERVER => tools += s.pointer("/status/toolCount").and_then(Value::as_u64).unwrap_or(0) as usize,
+                "connected" | "disabled" | "closed" => {}
+                "connecting" | "reconnecting" => settled = false,
+                // failed, or waiting for a credential or a sign-in
+                _ if name == plan::SERVER => eprintln!("dsh: LLM Panel's own MCP server didn't start ({}): no screenshots", s["status"]),
+                _ => failed.push(match &g.origin {
+                    Origin::User(n) | Origin::Project(n) => n.clone(),
+                    Origin::Panel => name.to_string(),
+                }),
+            }
+        }
+        // a server given a moment ago that dsh hasn't taken in yet
+        if given.iter().any(|(n, g)| !g.stopped && !listed.contains(n)) {
+            settled = false;
+        }
+        if !settled {
+            return;
+        }
+        failed.sort();
+        let now = Some((tools, failed));
+        if self.mcp_ready != now {
+            self.mcp_ready = now;
+            let open: Vec<String> = self.sessions.keys().cloned().collect();
+            for sid in open {
+                self.mcp_ready_to(&sid);
+            }
+        }
+    }
+
+    /// Tells the screen the servers' state for a session, once they settled.
+    fn mcp_ready_to(&self, sid: &str) {
+        if let Some((tool_count, failed_servers)) = &self.mcp_ready {
+            self.out.emit(Ev::McpReady { session_id: sid.to_string(), tool_count: *tool_count, failed_servers: failed_servers.clone() });
+        }
+    }
+
+    /// A call the gate let through: a screenshot is kept until LLM Panel's own server asks for it.
+    fn let_through(&mut self, session: &str, tool: &str, call_id: Option<String>, input: &Value) {
+        if tool == shot_tool() {
+            self.panel_calls.retain(|p| p.at.elapsed() < Duration::from_secs(600));
+            self.panel_calls.push(PanelCall { session: session.to_string(), call_id, input: input.clone(), at: Instant::now() });
+        }
+    }
+
+    /// A call of LLM Panel's own MCP server: a screenshot the gate let through is taken on a thread
+    /// of its own (the desktop may ask the user first) and answered when it's done, or when its
+    /// turn ends or is stopped first. Anything else is refused.
+    fn on_panel(&mut self, ask: gate::PanelAsk) {
+        if ask.tool != plan::SHOT_TOOL {
+            plan::reply(&ask.conn, &format!("There is no tool called {} here.", ask.tool), true);
+            return;
+        }
+        let at = (0..self.panel_calls.len()).find(|&i| plan::same_args(&self.panel_calls[i].input, &ask.input)).or_else(|| (self.panel_calls.len() == 1).then_some(0));
+        let Some(i) = at else {
+            self.say("screenshot: no call the gate let through matches: refused");
+            plan::reply(&ask.conn, plan::UNMATCHED, true);
+            return;
+        };
+        let p = self.panel_calls.remove(i);
+        self.say(&format!("screenshot on {:?} of {}", p.call_id, p.session));
+        self.shots.retain(|x| x.conn.lock().is_ok_and(|c| c.is_some()));
+        let (cancel, conn) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Some(ask.conn))));
+        self.shots.push(Shooting { session: p.session, cancel: cancel.clone(), conn: conn.clone() });
+        let input = ask.input;
+        let _ = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
+            let (text, error) = crate::shot::take(&input, &cancel, p.call_id.as_deref());
+            if let Some(c) = conn.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                plan::reply(&c, &crate::shot::for_dsh(&text), error);
+            }
+        });
+    }
+
+    /// Ends the screenshots `pick` selects that are still being taken: their calls end with `why`.
+    fn close_shots(&mut self, pick: impl Fn(&Shooting) -> bool, why: &str) {
+        self.shots.retain(|x| {
+            let mut conn = x.conn.lock().unwrap_or_else(|e| e.into_inner());
+            if conn.is_some() && pick(x) {
+                x.cancel.store(true, Ordering::Relaxed);
+                if let Some(c) = conn.take() {
+                    plan::reply(&c, why, true);
+                }
+            }
+            conn.is_some()
+        });
+    }
+
     // ------------------------------------------------------------------ the gate
 
     fn gate_msg(&mut self, no: u64, m: gate::Msg) {
@@ -854,6 +1070,7 @@ impl Worker {
                     }
                 }
             }
+            gate::Msg::Panel(ask) => self.on_panel(ask),
             gate::Msg::Req(v) => {
                 if self.gate_no != Some(no) || self.phase != Phase::Up {
                     if let Some(a) = gate::refusal(&v, gate::NO_SCREEN) {
@@ -907,27 +1124,38 @@ impl Worker {
         let sess = &self.sessions[&sid];
         let cwd = v["cwd"].as_str().filter(|d| Path::new(d).is_absolute()).map(PathBuf::from);
         let rules = self.rules.rules(&sid);
-        let servers = self.servers.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let verdict = policy::verdict(&policy::Call { tool: &tool, input: &input, mode: sess.mode, rules: &rules, project: sess.project.as_deref(), cwd: cwd.as_deref(), servers: &servers });
+        let servers = self.mcp.servers();
+        let on = |g: &policy::Given| crate::mcp::on_now(&g.origin, g.project.as_deref());
+        let verdict = policy::verdict(&policy::Call {
+            tool: &tool,
+            input: &input,
+            mode: sess.mode,
+            rules: &rules,
+            project: sess.project.as_deref(),
+            cwd: cwd.as_deref(),
+            servers: &servers,
+            on: &on,
+        });
+        let call_id = v["callId"].as_str().map(str::to_string);
         match verdict {
             Verdict::Allow => {
                 self.say(&format!("allow {tool}"));
+                self.let_through(&sid, &tool, call_id, &input);
                 self.gate.send(no, &json!({"id": id, "allow": true}));
             }
             Verdict::Deny(why) => deny(self, &why),
             Verdict::Ask(reason) => {
-                let call_id = v["callId"].as_str().map(str::to_string);
                 let ev = Ev::PermissionRequest {
                     session_id: sid.clone(),
                     request_id: id.clone(),
                     tool_name: conv::screen_tool(&tool).to_string(),
                     description: input["description"].as_str().unwrap_or_default().to_string(),
-                    call_id,
+                    call_id: call_id.clone(),
                     input: Some(conv::screen_args(&tool, input.clone())),
                     reason: reason.clone(),
                 };
                 if self.out.emit(ev) {
-                    self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input, reason, escalation: false });
+                    self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input, reason, escalation: false, call_id });
                 } else {
                     deny(self, CLOSED);
                 }
@@ -950,17 +1178,18 @@ impl Worker {
         let tool = s(v, "toolName");
         let why = v["reason"].as_str().filter(|r| !r.is_empty()).unwrap_or("the command needs more than the sandbox allows");
         let reason = format!("it asks to go beyond the sandbox ({why})");
+        let call_id = v["callId"].as_str().map(str::to_string);
         let ev = Ev::PermissionRequest {
             session_id: sid.clone(),
             request_id: id.clone(),
             tool_name: conv::screen_tool(&tool).to_string(),
             description: String::new(),
-            call_id: v["callId"].as_str().map(str::to_string),
+            call_id: call_id.clone(),
             input: None,
             reason: Some(reason.clone()),
         };
         if self.out.emit(ev) {
-            self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input: Value::Null, reason: Some(reason), escalation: true });
+            self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input: Value::Null, reason: Some(reason), escalation: true, call_id });
         } else {
             self.gate.send(no, &json!({"id": id, "allow": false}));
         }
@@ -969,6 +1198,9 @@ impl Worker {
     fn decide(&mut self, request_id: &str, d: PermissionDecision) {
         let Some(w) = self.waiting.remove(request_id) else { return };
         self.say(&format!("{request_id} {d:?}"));
+        if d != PermissionDecision::Deny && !w.escalation {
+            self.let_through(&w.session, &w.tool, w.call_id.clone(), &w.input);
+        }
         let allow = |w: &Waiting, gate: &Gate| gate.send(w.gate, &json!({"id": w.id, "allow": true}));
         match d {
             PermissionDecision::Deny => {
@@ -999,6 +1231,7 @@ impl Worker {
                     .collect();
                 for k in covered {
                     if let Some(x) = self.waiting.remove(&k) {
+                        self.let_through(&x.session, &x.tool, x.call_id.clone(), &x.input);
                         allow(&x, &self.gate);
                     }
                 }

@@ -42,7 +42,27 @@ pub enum Msg {
     Req(Value),
     /// Its connection closed: the plugin now says no to everything.
     Closed,
+    /// A call of LLM Panel's own MCP server, on the panel socket (the number is 0).
+    Panel(PanelAsk),
 }
+
+/// A call of LLM Panel's own MCP server (`llm-panel jcode-mcp`, which dsh runs): answered with
+/// [`crate::plan::reply`] on `conn`. It says only which tool and with what; the backend matches it
+/// to a call the gate let through.
+pub struct PanelAsk {
+    pub conn: Stream,
+    pub tool: String,
+    pub input: Value,
+}
+
+impl std::fmt::Debug for PanelAsk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PanelAsk").field("tool", &self.tool).field("input", &self.input).finish()
+    }
+}
+
+/// The answer to LLM Panel's own MCP server when no Code screen listens.
+pub const NO_SCREEN_PANEL: &str = "LLM Panel's Code screen isn't open, so this call was not answered.";
 
 struct Inner {
     nonce: String,
@@ -61,6 +81,8 @@ pub type Sink = Box<dyn Fn(u64, Msg) -> bool + Send>;
 pub struct Gate {
     dir: PathBuf,
     sock: PathBuf,
+    /// Beside it: where LLM Panel's own MCP server's calls come.
+    panel_sock: PathBuf,
     /// A folder made for the socket only (a short path), removed with the gate.
     sock_dir: Option<PathBuf>,
     inner: Arc<Mutex<Inner>>,
@@ -101,8 +123,9 @@ impl Gate {
         private_dir(&dir)?;
         // a Unix socket's path must be short: the home folder if it fits, else a fresh private
         // folder in the runtime folder or the temporary one
+        // (the panel's socket beside it has the longer name)
         let preferred = dir.join("gate.sock");
-        let (sock, sock_dir) = if platform::ipc::path_fits(&preferred) {
+        let (sock, sock_dir) = if platform::ipc::path_fits(&dir.join("panel.sock")) {
             (preferred, None)
         } else {
             let uid = platform::user::id();
@@ -110,7 +133,7 @@ impl Gate {
             let mut found = None;
             for base in bases.into_iter().flatten() {
                 let d = base.join(format!("lp-dsh-{uid}-{:08x}", fastrand::u32(..)));
-                if !platform::ipc::path_fits(&d.join("gate.sock")) {
+                if !platform::ipc::path_fits(&d.join("panel.sock")) {
                     continue;
                 }
                 // made new here, so no one else's
@@ -124,14 +147,27 @@ impl Gate {
         };
         let _ = std::fs::remove_file(&sock);
         let listener = Listener::bind(&sock).map_err(|e| format!("couldn't open the gate's socket: {e}"))?;
+        let panel_sock = sock.with_file_name("panel.sock");
+        let _ = std::fs::remove_file(&panel_sock);
+        let panel = Listener::bind(&panel_sock).map_err(|e| format!("couldn't open the panel's socket: {e}"))?;
         let inner = Arc::new(Mutex::new(Inner { nonce: nonce(), used: false, no: 0, conn: None, sink: None }));
         let stop = Arc::new(AtomicBool::new(false));
-        let gate = Arc::new(Gate { dir, sock, sock_dir, inner: inner.clone(), stop: stop.clone() });
+        let gate = Arc::new(Gate { dir, sock, panel_sock, sock_dir, inner: inner.clone(), stop: stop.clone() });
+        let (inner2, stop2) = (inner.clone(), stop.clone());
         std::thread::Builder::new()
             .name("dsh-gate".into())
             .spawn(move || accept(listener, inner, stop))
             .map_err(|e| format!("couldn't start the gate: {e}"))?;
+        std::thread::Builder::new()
+            .name("dsh-panel".into())
+            .spawn(move || accept_panel(panel, inner2, stop2))
+            .map_err(|e| format!("couldn't start the gate: {e}"))?;
         Ok(gate)
+    }
+
+    /// Where LLM Panel's own MCP server sends its calls ([`crate::plan::SOCK_ENV`]).
+    pub fn panel_address(&self) -> String {
+        if platform::WINDOWS { platform::pipe_name(&self.panel_sock) } else { self.panel_sock.to_string_lossy().into_owned() }
     }
 
     /// The address the plugin connects to: the socket's path, or on Windows the pipe it names.
@@ -204,9 +240,11 @@ impl Drop for Gate {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         self.close();
-        // wake the accepting thread
+        // wake the accepting threads
         let _ = Stream::connect(&self.sock);
+        let _ = Stream::connect(&self.panel_sock);
         let _ = std::fs::remove_file(&self.sock);
+        let _ = std::fs::remove_file(&self.panel_sock);
         if let Some(d) = &self.sock_dir {
             let _ = std::fs::remove_dir(d);
         }
@@ -276,6 +314,27 @@ fn serve(conn: Stream, inner: Arc<Mutex<Inner>>) {
     }
     if let Some(sink) = &i.sink {
         sink(no, Msg::Closed);
+    }
+}
+
+/// LLM Panel's own MCP server's calls: one request per connection, passed on to the backend.
+fn accept_panel(listener: Listener, inner: Arc<Mutex<Inner>>, stop: Arc<AtomicBool>) {
+    for conn in listener.incoming() {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(conn) = conn else { continue };
+        let inner = inner.clone();
+        let _ = std::thread::Builder::new().name("dsh-panel-conn".into()).spawn(move || {
+            let Some((tool, input)) = crate::plan::read_request(&conn) else { return };
+            let delivered = match (&lock(&inner).sink, conn.try_clone()) {
+                (Some(sink), Ok(c)) => sink(0, Msg::Panel(PanelAsk { conn: c, tool, input })),
+                _ => false,
+            };
+            if !delivered {
+                crate::plan::reply(&conn, NO_SCREEN_PANEL, true);
+            }
+        });
     }
 }
 

@@ -34,6 +34,10 @@ What it answers, by the words of the person's last message (case does not matter
                   says it's done (a loop guard must not count across the command)
     bgexit        bash with run_in_background: `sleep N; exit C` ("secs N code C", default 2 and 3)
     loosesleep    a foreground bash that leaves `setsid sleep N` running ("secs N", default 3)
+    mcpcall       calls the MCP tool the words name ("tool T", e.g. mcp__echo__shout) with
+                  {"text": "hello from dsh"}, then says what it answered
+    mcpshot       calls LLM Panel's screenshot tool ("secs N": its delay, default 0), then says what
+                  it answered
   anything else: a short answer in Markdown
 A request for a session title gets a title. Replies stream as server-sent events, as a llama.cpp
 or Basalt server streams them, with a little thinking first.
@@ -75,7 +79,8 @@ def last_user(messages):
 
 
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
-             "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky")
+             "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
+             "mcpcall", "mcpshot")
 
 
 def kind_of(words):
@@ -224,6 +229,15 @@ def steps_for(kind, names, words="", messages=()):
         args = {"description": "Say a line", "prompt": "Reply with one short line."}
         return [("Hand it to a subagent.", "", [(pick(names, "subagent"), args)]),
                 ("", "The subagent tool said: " + last_tool_text(messages)[:300], [])]
+    if kind == "mcpcall":
+        m = re.search(r"tool\s+([A-Za-z0-9_-]+)", words)
+        tool = m.group(1) if m else "mcp__echo__shout"
+        return [("Call the server's tool.", "", [(tool, {"text": "hello from dsh"})]),
+                ("", "The MCP tool said: " + last_tool_text(messages)[:400], [])]
+    if kind == "mcpshot":
+        secs = number_after(words, "secs", 0)
+        return [("Take a screenshot.", "", [(pick(names, "mcp__llm_panel__screenshot"), {"delay_seconds": secs})]),
+                ("", "The screenshot tool said: " + last_tool_text(messages)[:600], [])]
     if kind == "flaky":
         fetch = (pick(names, "web_fetch"), {"url": "http://127.0.0.1:9/refused"})
         ok = (pick(names, "bash"), {"command": "echo fine", "description": "Something that works"})
