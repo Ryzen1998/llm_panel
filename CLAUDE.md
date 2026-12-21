@@ -62,6 +62,7 @@ project; ignore it here.
 | `plan.rs` | Plan mode apart from the gate: LLM Panel's own MCP server (`ask_user`, `present_plan`, `screenshot`), the texts the agent gets back, the note on messages sent in Plan mode. |
 | `shot.rs` | The Code agent's `screenshot` tool: the delay, taking it (`platform::screen`), saving the full size and a small copy, the texts the agent gets back. |
 | `review.rs` | Review mode's snapshot store: the snapshot before a task, the changed files, Accept / Reject, recovery. |
+| `dsh.rs` | DeepSeek Harness as the launcher button starts it: the patch rewritten at each launch (the profile's model, then `dsh/privacy.patch.yml`) and its environment (`PRIVACY_ENV`). |
 | `platform/` | All OS code: `mod.rs` picks `linux/*.rs` or `windows/*.rs` for each area (ipc, proc, fs, signals, user, sys, desktop, term, screen). `linux/screen/`: Wayland screen copy, X11, the desktop portal and the small D-Bus client it uses. |
 | `qt/` | `llm-panel-qt`, the Qt Quick app being built to replace the egui one (see "Qt app"). |
 | `tests/jcode_gate.rs` | The gate's exit codes and the reaper, run as jcode runs them (Linux and Windows). |
@@ -414,10 +415,10 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (246 unit tests: 96 in the app, one of them ignored (the terminal's memory use, run by hand), and 150 in
-  the engine; plus 32 in `tests/jcode_gate.rs`, 23 in `tests/plan_mcp.rs`, 32 in `tests/platform.rs` (one ignored: a real
-  screenshot, below) and 2 in `tests/platform_boundary.rs`; the Qt app's 39: 10 its artifact pages' tests
-  (`qt/src/pages.rs`, `assets.rs`) and 14 its chat backend's (`qt/src/session.rs`)). Without `--workspace` the engine's 150 and the Qt app's don't run. The
+  (251 unit tests: 95 in the app, one of them ignored (the terminal's memory use, run by hand), and 156 in
+  the engine, one of them ignored (`dsh::tests::write_a_launch`, under Platform); plus 32 in `tests/jcode_gate.rs`, 23 in `tests/plan_mcp.rs`, 32 in `tests/platform.rs` (one ignored: a real
+  screenshot, below) and 2 in `tests/platform_boundary.rs`; the Qt app's 47, 14 of them its chat backend's
+  (`qt/src/session.rs`, each in a child process)). Without `--workspace` the engine's 156 and the Qt app's don't run. The
   platform layer's own tests run in each test program that includes it. The Qt app needs Qt 6's development files
   (qt6-base, qt6-declarative, and for its default build qt6-webengine with qt6-webchannel and qt6-positioning).
   - The two Code screen `try_again` tests only do something with `LLM_PANEL_CODE_MOCK=1` (without it they print "left
@@ -704,6 +705,12 @@ Windows PC).
   running Ptyxis gives new windows its own environment, and the API key would be lost (Ptyxis 50.1). Ptyxis starts
   programs through `systemd-run --scope`, so on a private D-Bus session every launch exits with status 1; put a
   stand-in `systemd-run` first on the PATH to test it.
+- **DeepSeek Harness button:** `dsh web --patch ~/local-llm/dsh-patch.yml` in a terminal. The patch is the active
+  profile's model, then `src/dsh/privacy.patch.yml`, which turns off everything that reaches DeepSeek: telemetry, the
+  thumbs and /feedback, session-log uploads, the account and DeepSeek's models, DeepSeek web search, the Plugins page
+  (installs, npm update checks, the market), recommendations and upstream skills. `web_fetch` stays. Every row the
+  layer names must exist in dsh's web profile (dsh warns about one it can't find), and `plugin-manager` must stay on.
+  `dsh::tests::write_a_launch` (ignored) writes the exact patch and environment for a check in a network jail.
 - Hermes and DeepSeek Harness are hidden on Windows; OpenCode is found, not installed; `install-service` is an HKCU Run
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
@@ -730,6 +737,12 @@ Windows PC).
   (egui 139 ms), 229 MB PSS idle (egui 113 MB), and 437–488 MB with an artifact open (egui and its viewer 474–487 MB).
   Since merged with main after the artifact removal: the egui app has none, and the viewer's page code and libraries
   the Qt app used moved into `qt/` (`src/pages.rs`, `src/assets.rs`, `src/helper.js`, `src/react-boot.js`, `vendor/`).
+- **2026-12-21, DeepSeek Harness privacy** (`a3efdb6`, merged in `f1e6dea`): stock dsh uploaded the conversation to
+  `dsh-otel-collector.deepseeksvc.com` after a thumbs up or down (seen in a network jail). The button now starts it
+  with the privacy layer and `PRIVACY_ENV` (see Platform). In the jail, with the button's exact patch, only the
+  agent's own `web_fetch` and `curl` went out; the old settings reached the collector 11 s after the feedback. dsh's
+  Plugins page is gone, and with it the settings on it (web search and fetch, subagent, agent loop, shell); values
+  saved before still apply.
 - **2026-12-21, artifacts removed** (`4313c0a`, merged in `e012247`): the user asked for the feature to go (the viewer's wheel still failed
   for them on the first turn). Gone: `llm-panel-viewer` (`viewer/`), the cards, the Artifacts switch, the prompt rule,
   the Open button on code blocks, the Wayland activation tokens (`platform::desktop::Activator`, and the
