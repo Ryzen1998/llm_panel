@@ -19,6 +19,7 @@ GROUPS = [
     ("Code", ["code-empty", "code-install", "code-mcp", "code-ask", "code-mode-menu", "code-review",
               "code-review-reject", "code-turbo", "code-turbo-asks", "code-plan-question", "code-plan", "code-error"]),
     ("What the agent left running", ["code-running", "chat-running", "quit-running", "code-running-narrow"]),
+    ("Quitting", ["quit-both", "quit-agent", "quit-many", "quit-reply", "quit-last-time"]),
     ("MCP servers", ["mcp", "mcp-machine", "mcp-catalog", "mcp-install", "mcp-edit", "mcp-paste"]),
     ("Settings", ["settings-general", "settings-chat", "settings-model", "settings-code", "settings-code-limits", "settings-memory",
                   "settings-shortcuts", "settings-about"]),

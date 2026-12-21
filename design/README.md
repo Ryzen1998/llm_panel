@@ -22,7 +22,7 @@ Start with **[system/SPEC.md](system/SPEC.md)**: the rules, the screen list and 
 | The rules | `system/SPEC.md` |
 | Every value (159 tokens) | `system/TOKENS.md`, generated from `system/tokens.toml` |
 | Every component and state, 10 sheets | `components/`: `foundations`, `buttons`, `inputs`, `overlays`, `lists`, `messages`, `gates`, `chrome`, `running`, `settings` |
-| Every screen, 48 pictures | `screens/`; all of them on one sheet in `screens/overview.png` |
+| Every screen, 53 pictures | `screens/`; all of them on one sheet in `screens/overview.png` |
 | The QML (module `LlmPanel`) | `../qt/qml/`: `Theme.qml`, `Icons.qml`, the kit and the app's own files (spec, section 9) |
 | The kit drawn by Qt itself | `system/gallery.png`, from `system/Gallery.qml` |
 | The Running list drawn by Qt itself | `system/running.png`, `running-states.png`, from `system/RunningGallery.qml` |

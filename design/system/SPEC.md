@@ -9,7 +9,7 @@ screen), and the same thing in QML in the app itself, [`qt/qml/`](../../qt/qml) 
 |---|---|
 | The values, one source | `system/tokens.toml` → `python3 src/tokens.py` → `qt/qml/Theme.qml`, `qt/src/graphite.tmTheme`, `TOKENS.md`, the mockups' CSS |
 | Components and their states | `components/*.png`: foundations, buttons, inputs, overlays, lists, messages, gates, chrome, running, settings |
-| Screens | `screens/*.png` (48), all on `screens/overview.png` |
+| Screens | `screens/*.png` (53), all on `screens/overview.png` |
 | The QML | `qt/qml/` (module `LlmPanel`: the kit and the app's files); the kit alone is shown by `system/Gallery.qml` → `system/gallery.png`, the Running list by `system/RunningGallery.qml` → `system/running.png`, the agent's settings by `system/SettingsGallery.qml` → `system/settings.png` |
 | The app beside the design | `qt/compare/*.png`, `qt/shots/*.png` (the real program's screenshots) |
 | Fonts | Inter 400 and 600 and Adwaita Mono 400, in `assets/` |
@@ -388,7 +388,7 @@ a time. Section 7 says why they are a tab, section 8 has the words, section 9 wh
 
 ## 7. Screens
 
-All 48 are on `screens/overview.png`. 1440 × 900 unless said.
+All 53 are on `screens/overview.png`. 1440 × 900 unless said.
 
 | File | What it shows |
 |---|---|
