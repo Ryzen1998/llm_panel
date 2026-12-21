@@ -10,6 +10,7 @@
 //!
 //! An engine is a [`Backend`] running on its own thread: [`crate::jcode::Client`] runs jcode, and
 //! [`Mock`] is a scripted run for development and screenshots. [`backend`] picks one.
+use crate::repaint::Repaint;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -689,7 +690,7 @@ pub struct Engine {
 
 impl Engine {
     /// Runs `backend` on its own thread.
-    pub fn start(backend: Box<dyn Backend>, repaint: egui::Context) -> Engine {
+    pub fn start(backend: Box<dyn Backend>, repaint: Repaint) -> Engine {
         let (tx, cmds) = channel();
         let (out, rx) = channel();
         let name = backend.name();
@@ -812,7 +813,7 @@ impl Link {
 #[derive(Clone)]
 pub struct Emitter {
     tx: Sender<Ev>,
-    repaint: egui::Context,
+    repaint: Repaint,
 }
 
 impl Emitter {
@@ -825,7 +826,7 @@ impl Emitter {
     /// One whose events go to `tx` (for tests).
     #[cfg(test)]
     pub fn to(tx: Sender<Ev>) -> Emitter {
-        Emitter { tx, repaint: egui::Context::default() }
+        Emitter { tx, repaint: Repaint::default() }
     }
 }
 
@@ -1964,7 +1965,7 @@ mod tests {
 
     #[test]
     fn mock_runs_a_turn_and_honours_deny() {
-        let engine = Engine::start(Box::new(Mock { speed: 50.0, ..Mock::new(None) }), egui::Context::default());
+        let engine = Engine::start(Box::new(Mock { speed: 50.0, ..Mock::new(None) }), Repaint::default());
         let mut engine = engine;
         // events polled but not yet looked at: one poll can bring several
         let mut queue = std::collections::VecDeque::new();
@@ -2007,7 +2008,7 @@ mod tests {
     /// The mock follows jcode's rules where the screen depends on them.
     #[test]
     fn mock_follows_jcodes_rules() {
-        let mut engine = Engine::start(Box::new(Mock { speed: 50.0, ..Mock::new(None) }), egui::Context::default());
+        let mut engine = Engine::start(Box::new(Mock { speed: 50.0, ..Mock::new(None) }), Repaint::default());
         let mut queue = std::collections::VecDeque::new();
         let mut next = |e: &mut Engine, want: &dyn Fn(&Ev) -> bool| -> Ev {
             let t = Instant::now();
@@ -2082,7 +2083,7 @@ mod tests {
     /// In Turbo mode the demo's edits and commands run without a card.
     #[test]
     fn mock_turbo_runs_without_asking() {
-        let mut engine = Engine::start(Box::new(Mock { speed: 50.0, ..Mock::new(None) }), egui::Context::default());
+        let mut engine = Engine::start(Box::new(Mock { speed: 50.0, ..Mock::new(None) }), Repaint::default());
         let t = Instant::now();
         let mut evs = std::collections::VecDeque::new();
         let mut next = |e: &mut Engine| -> Ev {

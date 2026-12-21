@@ -1,0 +1,261 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import LlmPanel
+
+// Test only: runs the steps in LLM_PANEL_QT_STEPS (";"-separated), then any that come on stdin
+// (one per line), and logs to stdout, for the screenshots and numbers taken on a private display.
+// Does nothing without LLM_PANEL_QT_STEPS.
+//   wait:MS  open:ROW|TITLE  send:TEXT  stop  waitreply  end  top  scrollup:MS:PX  frames  stats
+//   shot:PATH  art:N  closeart  max  normal  size  log:TEXT  proxy  spin:1|0  quit
+//   card:N (where artifact N's Open button is)  where (the artifact's page and its link button)
+//   focus (which item has the keyboard focus)  hover (where the pointer is, found without a click)
+// spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
+// comes late is a real drop and not a frame there was nothing new to draw.
+Item {
+    id: t
+
+    required property ApplicationWindow win
+    required property Item chatList
+    required property ListView chatView
+    required property Loader artifactPane
+    property var steps: []
+    property int at: 0
+    property bool firstFrame: false
+
+    function log(s) {
+        Backend.log("qt: " + s);
+    }
+
+    // the first item under `item` with this objectName
+    function named(item, name) {
+        if (!item)
+            return null;
+        if (item.objectName === name)
+            return item;
+        for (let i = 0; i < item.children.length; i++) {
+            const found = named(item.children[i], name);
+            if (found)
+                return found;
+        }
+        return null;
+    }
+
+    // "x,y,w,h" of an item in the window, or "none"
+    function rect(item) {
+        if (!item || !item.visible)
+            return "none";
+        const p = item.mapToItem(null, 0, 0);
+        return Math.round(p.x) + "," + Math.round(p.y) + "," + Math.round(item.width) + "," + Math.round(item.height);
+    }
+
+    function next() {
+        if (at >= steps.length)
+            return;
+        const s = steps[at++];
+        const i = s.indexOf(":");
+        const cmd = i < 0 ? s : s.slice(0, i);
+        const arg = i < 0 ? "" : s.slice(i + 1);
+        let wait = 1;
+        switch (cmd) {
+        case "wait":
+            wait = parseInt(arg);
+            break;
+        case "open":
+            {
+                const row = /^\d+$/.test(arg) ? parseInt(arg) : t.win.chats.find(arg);
+                t.chatList.select(row);
+                log("opened " + row + " rows=" + t.chatView.count + " messages=" + t.win.messages.messages);
+                break;
+            }
+        case "send":
+            t.chatView.follow = true;
+            t.win.messages.send(arg);
+            break;
+        case "stop":
+            t.win.messages.stop();
+            break;
+        case "waitreply":
+            if (t.win.messages.streaming) {
+                at--;
+                wait = 50;
+            } else {
+                log("reply " + t.win.messages.status);
+            }
+            break;
+        case "end":
+            t.chatView.positionViewAtEnd();
+            break;
+        case "top":
+            t.chatView.positionViewAtBeginning();
+            break;
+        case "scrollup":
+            {
+                const [ms, px] = arg.split(":").map(Number);
+                scroll.from = t.chatView.contentY;
+                scroll.to = t.chatView.contentY - px;
+                scroll.duration = ms;
+                t.chatView.follow = false;
+                scroll.start();
+                break;
+            }
+        case "frames":
+            Tools.resetFrames();
+            break;
+        case "stats":
+            log("frames " + Tools.frameStats() + " | " + t.win.messages.renderStats());
+            break;
+        case "shot":
+            log("shot " + arg + " " + Tools.grab(t.win, arg));
+            break;
+        case "art":
+            t.win.openArtifact(t.win.messages.artifactRow(parseInt(arg)));
+            log("artifact " + (t.win.artifact ? t.win.artifact.kind + " " + t.win.artifact.url : "none"));
+            break;
+        case "card":
+            {
+                const row = t.win.messages.artifactRow(parseInt(arg));
+                t.chatView.follow = false;
+                t.chatView.positionViewAtIndex(row, ListView.Center);
+                log("card " + arg + " " + rect(named(t.chatView.itemAtIndex(row), "open")));
+                break;
+            }
+        case "where":
+            log("where web " + rect(named(t.artifactPane.item, "artifactWeb")) + " link " + rect(named(t.artifactPane.item, "openLink")));
+            break;
+        case "hover":
+            log("hover " + Math.round(hover.point.position.x) + "," + Math.round(hover.point.position.y) + " size " + t.win.width + "x" + t.win.height);
+            break;
+        case "focus":
+            log("focus active=" + t.win.active + " item=" + t.win.activeFocusItem);
+            break;
+        case "closeart":
+            t.win.artifact = null;
+            break;
+        case "max":
+            t.win.showMaximized();
+            break;
+        case "normal":
+            t.win.showNormal();
+            break;
+        case "size":
+            log("size " + t.win.width + "x" + t.win.height + " visibility=" + t.win.visibility);
+            break;
+        case "log":
+            log(arg);
+            break;
+        case "spin":
+            spinner.visible = arg === "1";
+            break;
+        case "proxy":
+            log("proxy-hits " + Backend.proxyHits());
+            break;
+        case "quit":
+            log("quit");
+            Tools.quit(0);
+            return;
+        default:
+            log("unknown step " + s);
+        }
+        timer.interval = Math.max(1, wait);
+        timer.start();
+    }
+
+    Component.onCompleted: {
+        if (!Backend.testing)
+            return;
+        Tools.watchFrames(t.win);
+        steps = Backend.env("LLM_PANEL_QT_STEPS").split(";").map(s => s.trim()).filter(s => s !== "");
+        log("ready steps=" + steps.length);
+        Backend.listen();
+        timer.start();
+    }
+
+    Rectangle {
+        id: spinner
+
+        visible: false
+        width: 6
+        height: 6
+        x: 2
+        y: t.win.height - 8
+        color: Theme.textDim
+        RotationAnimation on rotation {
+            running: spinner.visible
+            loops: Animation.Infinite
+            from: 0
+            to: 360
+            duration: 1000
+        }
+    }
+
+    Connections {
+        function onStep(line) {
+            t.steps.push(line);
+            if (!timer.running)
+                timer.start();
+        }
+
+        enabled: Backend.testing
+        target: Backend
+    }
+
+    Timer {
+        id: timer
+
+        interval: 1
+        onTriggered: t.next()
+    }
+
+    NumberAnimation {
+        id: scroll
+
+        target: t.chatView
+        property: "contentY"
+        easing.type: Easing.Linear
+        onFinished: t.log("scrolled to " + Math.round(t.chatView.contentY))
+    }
+
+    Connections {
+        function onFrameSwapped() {
+            if (!t.firstFrame) {
+                t.firstFrame = true;
+                t.log("first-frame");
+            }
+        }
+
+        enabled: Backend.testing && !t.firstFrame
+        target: t.win
+    }
+
+    // where the pointer is, for the checks that may not click (the first wheel over an artifact)
+    HoverHandler {
+        id: hover
+
+        enabled: Backend.testing
+    }
+
+    // where presses land in the window, for the move and resize checks
+    PointHandler {
+        enabled: Backend.testing
+        acceptedButtons: Qt.LeftButton
+        onActiveChanged: if (active)
+            t.log("press " + Math.round(point.position.x) + "," + Math.round(point.position.y) + " size " + t.win.width + "x" + t.win.height)
+    }
+
+    Connections {
+        function onVisibilityChanged() {
+            t.log("visibility " + t.win.visibility + " size " + t.win.width + "x" + t.win.height);
+        }
+
+        function onWidthChanged() {
+            t.log("width " + t.win.width);
+        }
+
+        function onHeightChanged() {
+            t.log("height " + t.win.height);
+        }
+
+        enabled: Backend.testing
+        target: t.win
+    }
+}

@@ -1,0 +1,35 @@
+[package]
+name = "llm-panel-qt"
+version = "0.3.0"
+edition = "2024"
+description = "LLM Panel in Qt Quick: the foundation for moving the screens from egui to Qt Quick"
+
+[[bin]]
+name = "llm-panel-qt"
+path = "src/main.rs"
+
+[features]
+# Artifacts inside the window, through Qt WebEngine (Arch: qt6-webengine), on by default. Without it
+# (--no-default-features) the app builds and runs with the chat only, an artifact's Open says
+# what's missing, and it starts faster and smaller (WebEngine is loaded at start-up when linked).
+default = ["webengine"]
+webengine = []
+
+[dependencies]
+llm-panel-engine = { path = "../engine" }
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+fastrand = "2"
+# a reply's Markdown, made into Qt rich text and code blocks (the egui app's versions); the "html"
+# feature is for the viewer's page builder, reused for artifacts
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+cxx-qt-build = "0.10"

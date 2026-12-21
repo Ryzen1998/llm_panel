@@ -1,0 +1,10 @@
+<!DOCTYPE RCC>
+<!-- Files the app carries inside its binary (qrc:/lp/…): the egui app's fonts and icon. -->
+<RCC version="1.0">
+  <qresource prefix="/lp">
+    <file alias="fonts/Inter-Regular.ttf">../assets/Inter-Regular.ttf</file>
+    <file alias="fonts/Inter-SemiBold.ttf">../assets/Inter-SemiBold.ttf</file>
+    <file alias="fonts/JetBrainsMono.ttf">../assets/JetBrainsMono.ttf</file>
+    <file alias="icon.png">../assets/icon.png</file>
+  </qresource>
+</RCC>

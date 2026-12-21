@@ -2,7 +2,11 @@ use crate::api::{self, Event, Sampling, Stream};
 use crate::artifact::{self, Artifact, Kind};
 use crate::artifact_ui::{self, CardAct};
 use crate::code::{self, CodeScreen};
-use crate::effort::{self, Effort};
+use crate::api::estimate_chat_tokens;
+use crate::apps::{aider_pids, dsh_pids, hermes_bin, hermes_dashboard_pids, hermes_in_use, hermes_installed, hermes_running, notify_desktop, opencode_pids};
+use crate::effort::Effort;
+use crate::effort_ui;
+use crate::setup_ui::SetupWizardUi;
 use crate::md::Md;
 use crate::platform::{self, Sig};
 use crate::memory_ui::{self, MemoryDo, MemoryView, Remember, RememberDo};
@@ -407,29 +411,6 @@ struct TestHook {
     paste_frames: (u32, Duration),
 }
 
-pub(crate) fn estimate_chat_tokens(s: &Settings, chat: &Chat) -> u64 {
-    let mut chars: u64 = s.system.trim().len() as u64 + chat.system.trim().len() as u64;
-    if s.artifacts {
-        chars += api::ARTIFACTS_PROMPT.len() as u64;
-    }
-    if let Some(c) = &chat.compact {
-        chars += c.summary.len() as u64;
-    }
-    let start = chat.compact.as_ref().map(|c| c.upto).unwrap_or(0).min(chat.messages.len());
-    let mut toks: u64 = chars / 3 + memory::prompt_tokens(s);
-    for m in &chat.messages[start..] {
-        // mirrors `api::api_messages`: reasoning is never sent, and empty assistant turns are skipped
-        if m.role == "assistant" && m.content.is_empty() {
-            continue;
-        }
-        toks += 4 + m.content.len() as u64 / 3;
-        for a in &m.attachments {
-            toks += a.approx_tokens();
-        }
-    }
-    toks
-}
-
 /// A chat's date in search results: the time today, else the day (with the year when it isn't this one).
 fn short_date(today: chrono::NaiveDate, ts: f64) -> String {
     let Some(then) = chrono::DateTime::from_timestamp(ts as i64, 0).map(|d| d.with_timezone(&chrono::Local)) else { return String::new() };
@@ -547,103 +528,6 @@ fn detect_tailscale_ip() -> Option<String> {
     if ip.is_empty() { None } else { Some(ip) }
 }
 
-fn hermes_bin() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/bin/hermes")
-}
-
-fn hermes_installed() -> bool {
-    hermes_bin().is_file()
-}
-
-/// The Hermes dashboard is running (what the panel starts and stops on :9119).
-pub(crate) fn hermes_running() -> bool {
-    !hermes_dashboard_pids().is_empty()
-}
-
-/// Hermes is using the model: the dashboard, or a `hermes gateway` (started elsewhere, e.g. by
-/// systemd). Only for the idle-unload exemption — never used to decide what to stop.
-pub(crate) fn hermes_in_use() -> bool {
-    !find_user_procs(|comm, argv| is_hermes_dashboard(comm, argv) || is_hermes_gateway(comm, argv)).is_empty()
-}
-
-/// A Hermes process. The installed launcher runs `python3 -I -c '<script>' <args>` and Hermes names
-/// its process `hermes` (so `comm` is `hermes`); other layouts run `hermes …` or `python …/hermes …`.
-fn is_hermes_proc(comm: &[u8], argv: &[&[u8]]) -> bool {
-    comm == b"hermes" || argv.iter().take(2).any(|a| arg_basename(a) == b"hermes")
-}
-
-/// The Hermes dashboard server (`hermes dashboard …`), not the short-lived `hermes dashboard --stop`.
-fn is_hermes_dashboard(comm: &[u8], argv: &[&[u8]]) -> bool {
-    is_hermes_proc(comm, argv) && argv.iter().any(|a| *a == b"dashboard") && !argv.iter().any(|a| *a == b"--stop")
-}
-
-/// The Hermes messaging gateway (`hermes gateway …`).
-fn is_hermes_gateway(comm: &[u8], argv: &[&[u8]]) -> bool {
-    is_hermes_proc(comm, argv) && argv.iter().any(|a| *a == b"gateway")
-}
-
-fn hermes_dashboard_pids() -> Vec<i32> {
-    find_user_procs(is_hermes_dashboard)
-}
-
-/// File-name part of an argv entry (`/usr/bin/foo` → `foo`).
-fn arg_basename(a: &[u8]) -> &[u8] {
-    a.rsplit(|&b| b == b'/').next().unwrap_or(a)
-}
-
-/// Whether `argv` has `flag` immediately followed by exactly `value`.
-fn has_flag_value(argv: &[&[u8]], flag: &str, value: &str) -> bool {
-    argv.windows(2).any(|w| w[0] == flag.as_bytes() && w[1] == value.as_bytes())
-}
-
-/// The process is the tool `name` itself: run directly (`name …`) or as a script by an interpreter
-/// (`python …/name …`, `node …/name …`) — not a terminal emulator whose argv merely contains it
-/// (`konsole … -e …/name …`).
-fn runs_tool(argv: &[&[u8]], name: &str) -> bool {
-    argv.iter().take(2).any(|a| arg_basename(a) == name.as_bytes())
-}
-
-/// `argv` is a DeepSeek Harness launched by the panel (`node …/dsh … --patch <patch>`).
-fn is_panel_dsh(argv: &[&[u8]], patch: &str) -> bool {
-    runs_tool(argv, "dsh") && has_flag_value(argv, "--patch", patch)
-}
-
-/// `argv` is an Aider launched by the panel (`python …/aider … --model-metadata-file <meta>`).
-fn is_panel_aider(argv: &[&[u8]], meta: &str) -> bool {
-    runs_tool(argv, "aider") && has_flag_value(argv, "--model-metadata-file", meta)
-}
-
-/// `argv` is OpenCode's background service (`opencode serve --service`), which stays up without
-/// anyone using the model.
-fn is_opencode_service(argv: &[&[u8]]) -> bool {
-    argv.iter().any(|a| *a == b"serve") && argv.iter().any(|a| *a == b"--service")
-}
-
-/// DeepSeek Harness instances launched by the panel (`dsh … --patch <root>/dsh-patch.yml`).
-pub(crate) fn dsh_pids() -> Vec<i32> {
-    let patch = store::root().join("dsh-patch.yml").to_string_lossy().into_owned();
-    find_user_pids(|argv| is_panel_dsh(argv, &patch))
-}
-
-/// Aider instances launched by the panel (`aider … --model-metadata-file <root>/aider-model.json`).
-pub(crate) fn aider_pids() -> Vec<i32> {
-    let meta = store::root().join("aider-model.json").to_string_lossy().into_owned();
-    find_user_pids(|argv| is_panel_aider(argv, &meta))
-}
-
-/// Interactive OpenCode sessions: the executable (or the script run by an interpreter) is named
-/// `opencode`, excluding its background service (`opencode serve --service`), which runs without a
-/// user and isn't something the panel started.
-pub(crate) fn opencode_pids() -> Vec<i32> {
-    find_user_pids(|argv| runs_tool(argv, "opencode") && !is_opencode_service(argv))
-}
-
-/// PIDs of the current user's processes (other than this one) whose argv satisfies `pred`.
-pub(crate) fn find_user_pids(pred: impl Fn(&[&[u8]]) -> bool) -> Vec<i32> {
-    find_user_procs(|_, argv| pred(argv))
-}
-
-use platform::proc::find_user_procs;
 
 /// Wait for a spawned child on a short-lived thread so it doesn't linger as a zombie.
 fn reap(mut child: std::process::Child) {
@@ -675,10 +559,6 @@ fn yaml_str(s: &str) -> String {
 
 use platform::desktop::launch_in_terminal;
 
-pub(crate) fn notify_desktop(title: &str, body: &str) {
-    platform::desktop::notify(title, body);
-}
-
 impl App {
     pub fn new(cc: &eframe::CreationContext, raise: Arc<AtomicBool>) -> Self {
         let s = Settings::load();
@@ -700,7 +580,7 @@ impl App {
             Dialog::None
         };
         App {
-            server: Server::new(cc.egui_ctx.clone(), profile, ctx_sel),
+            server: Server::new(crate::waker(&cc.egui_ctx), profile, ctx_sel),
             md: Md::new(s.text_size),
             applied_size: s.text_size,
             last_win_size: s.win_size,
@@ -1085,7 +965,7 @@ impl App {
         let start = self.chats[ci].compact.as_ref().map(|c| c.upto).unwrap_or(0).min(msg_count - 1);
         let memory = memory::for_prompt(&self.s);
         let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..msg_count - 1], memory.as_deref(), self.s.artifacts);
-        let stream = api::stream_reply(profile, msgs, sampling, self.ctx.clone());
+        let stream = api::stream_reply(profile, msgs, sampling, crate::waker(&self.ctx));
         if thinking && self.s.show_thinking {
             self.open_thoughts.insert((chat_id.clone(), msg_count - 1));
         }
@@ -1181,7 +1061,7 @@ impl App {
             self.note_save(save_r);
             self.resort();
             if let Some((cid, u, a)) = auto_title_pair {
-                self.title_rx = Some(api::generate_title(self.s.profile().clone(), cid, u, a, self.ctx.clone()));
+                self.title_rx = Some(api::generate_title(self.s.profile().clone(), cid, u, a, crate::waker(&self.ctx)));
             }
             if self.s.notify_done {
                 let focused = self.ctx.input(|i| i.viewport().focused.unwrap_or(true));
@@ -1207,7 +1087,7 @@ impl App {
         // (the summary is of the conversation: the memory note stays out of it)
         let msgs = api::api_messages(&self.s, &chat, &chat.messages[start..upto], None, false);
         let cancel = Arc::new(AtomicBool::new(false));
-        let rx = api::compact(self.s.profile().clone(), msgs, cancel.clone(), self.ctx.clone());
+        let rx = api::compact(self.s.profile().clone(), msgs, cancel.clone(), crate::waker(&self.ctx));
         self.compacting = Some(Compacting { chat_id: chat.id, upto, then_reply, t0: Instant::now(), rx, cancel });
     }
 
@@ -1268,7 +1148,7 @@ impl App {
             return;
         }
         self.toast("Generating title…");
-        self.title_rx = Some(api::generate_title(self.s.profile().clone(), id, u, a, self.ctx.clone()));
+        self.title_rx = Some(api::generate_title(self.s.profile().clone(), id, u, a, crate::waker(&self.ctx)));
     }
 
     // ------------------------------------------------------------ files
@@ -3786,7 +3666,7 @@ impl App {
                             let level = Effort::effective(self.s.thinking, self.s.think_effort);
                             let tip = "Thinking effort: higher is slower, but better on hard problems";
                             let about = "How long the model thinks before it answers.";
-                            if let Some(e) = effort::pill(ui, "chat", level, effort::Look::Flat, (ui_sz, small), tip, about) {
+                            if let Some(e) = effort_ui::pill(ui, "chat", level, effort_ui::Look::Flat, (ui_sz, small), tip, about) {
                                 e.pick(&mut self.s.thinking, &mut self.s.think_effort);
                                 self.save_settings();
                             }
@@ -4768,7 +4648,7 @@ impl App {
                             close = true;
                         }
                         if start {
-                            wiz.start(ctx.clone());
+                            wiz.start(crate::waker(ctx));
                         }
                     });
                     if !wiz.running && r.should_close() {
@@ -4820,7 +4700,7 @@ impl App {
                     RememberDo::Close => close = true,
                     RememberDo::OneLine => {
                         let cancel = Arc::new(AtomicBool::new(false));
-                        let rx = api::one_line_fact(self.s.profile().clone(), d.source.clone(), d.from_user, cancel.clone(), ctx.clone());
+                        let rx = api::one_line_fact(self.s.profile().clone(), d.source.clone(), d.from_user, cancel.clone(), crate::waker(ctx));
                         d.start_writing(rx, cancel);
                     }
                     RememberDo::Nothing => close |= r.should_close(),
@@ -4994,7 +4874,7 @@ impl App {
             msgs.push(serde_json::json!({"role": "system", "content": self.s.system.trim()}));
         }
         msgs.push(serde_json::json!({"role": "user", "content": prompt}));
-        let stream = api::stream_reply(prof, msgs, sampling, self.ctx.clone());
+        let stream = api::stream_reply(prof, msgs, sampling, crate::waker(&self.ctx));
         let s = &mut cmp.sides[side_idx];
         s.content.clear();
         s.reasoning.clear();
@@ -5682,7 +5562,7 @@ impl App {
                 "ONELINE" => {
                     if let Dialog::Remember(d) = &mut self.dialog {
                         let cancel = Arc::new(AtomicBool::new(false));
-                        let rx = api::one_line_fact(self.s.profile().clone(), d.source.clone(), d.from_user, cancel.clone(), self.ctx.clone());
+                        let rx = api::one_line_fact(self.s.profile().clone(), d.source.clone(), d.from_user, cancel.clone(), crate::waker(&self.ctx));
                         d.start_writing(rx, cancel);
                     }
                 }
@@ -5756,7 +5636,7 @@ impl App {
             t.prompts.remove(0);
             t.t_idle = None;
             if p == "THINKMENU" {
-                effort::open_menu(ctx, "chat");
+                effort_ui::open_menu(ctx, "chat");
             } else if let Some(e) = p.strip_prefix("THINK:").and_then(Effort::parse) {
                 e.pick(&mut self.s.thinking, &mut self.s.think_effort);
             }
@@ -6507,69 +6387,6 @@ mod tests {
         assert_eq!(yaml_str(r#"a "b" \c"#), r#""a \"b\" \\c""#);
         assert_eq!(yaml_str("l1\nl2\t\u{1}"), "\"l1\\nl2\\t\\u0001\"");
         assert_eq!(yaml_str("qwen3:32b #x"), "\"qwen3:32b #x\"");
-    }
-
-    #[test]
-    fn argv_matching() {
-        // OpenCode: interactive sessions count, the background service doesn't
-        let oc_tui: Vec<&[u8]> = vec![b"opencode"];
-        let oc_node: Vec<&[u8]> = vec![b"/usr/bin/node", b"/home/u/.local/bin/opencode", b"run"];
-        let oc_svc: Vec<&[u8]> = vec![b"/home/u/.opencode/bin/opencode", b"serve", b"--service"];
-        let oc_pty: Vec<&[u8]> = vec![b"/home/u/.cache/opencode/bin/opencode-pty/0.6/opencode-pty", b"daemon"];
-        assert!(runs_tool(&oc_tui, "opencode") && !is_opencode_service(&oc_tui));
-        assert!(runs_tool(&oc_node, "opencode") && !is_opencode_service(&oc_node));
-        assert!(runs_tool(&oc_svc, "opencode") && is_opencode_service(&oc_svc));
-        assert!(!runs_tool(&oc_pty, "opencode"));
-
-        // DeepSeek Harness: `node …/.bin/dsh web --patch <file>`, not an editor or the terminal that launched it
-        let patch = "/r/dsh-patch.yml";
-        let dsh: Vec<&[u8]> = vec![b"node", b"/r/dsh/node_modules/.bin/dsh", b"web", b"--patch", b"/r/dsh-patch.yml"];
-        let dsh_direct: Vec<&[u8]> = vec![b"/r/dsh/node_modules/.bin/dsh", b"web", b"--patch", b"/r/dsh-patch.yml"];
-        assert!(is_panel_dsh(&dsh, patch) && is_panel_dsh(&dsh_direct, patch));
-        assert!(!is_panel_dsh(&dsh, "/r/dsh-patch.yml.bak"));
-        let vim: Vec<&[u8]> = vec![b"vim", b"/r/dsh-patch.yml"];
-        assert!(!is_panel_dsh(&vim, patch));
-        let konsole: Vec<&[u8]> = vec![
-            b"konsole", b"--workdir", b"/p", b"-p", b"tabtitle=DeepSeek Harness", b"-e",
-            b"/r/dsh/node_modules/.bin/dsh", b"web", b"--patch", b"/r/dsh-patch.yml",
-        ];
-        let kitty: Vec<&[u8]> = vec![b"kitty", b"--directory", b"/p", b"--title", b"t", b"/r/dsh/node_modules/.bin/dsh", b"web", b"--patch", b"/r/dsh-patch.yml"];
-        assert!(!is_panel_dsh(&konsole, patch) && !is_panel_dsh(&kitty, patch));
-
-        // Aider: `~/.local/bin/aider` is a uv script, so the process is `python …/aider …`
-        let meta = "/r/aider-model.json";
-        let aider: Vec<&[u8]> = vec![
-            b"/home/u/.local/share/uv/tools/aider-chat/bin/python", b"/home/u/.local/bin/aider",
-            b"--model", b"openai/local", b"--model-metadata-file", b"/r/aider-model.json",
-        ];
-        let aider_plain: Vec<&[u8]> = vec![b"aider", b"--model-metadata-file", b"/r/aider-model.json"];
-        assert!(is_panel_aider(&aider, meta) && is_panel_aider(&aider_plain, meta));
-        let term: Vec<&[u8]> = vec![b"/usr/bin/konsole", b"-e", b"/home/u/.local/bin/aider", b"--model-metadata-file", b"/r/aider-model.json"];
-        assert!(!is_panel_aider(&term, meta));
-        let other_aider: Vec<&[u8]> = vec![b"aider", b"--model-metadata-file", b"/elsewhere/aider-model.json"];
-        assert!(!is_panel_aider(&other_aider, meta));
-
-        // Hermes: the installed launcher runs `python3 -I -c '<script>' …` and names the process `hermes`
-        let script: &[u8] = b"import os, re, sys\nsys.path.insert(0, '/home/u/.hermes/hermes-agent')\n# dashboard gateway hermes\n";
-        let py: &[u8] = b"/home/u/.hermes/tools/python-3.14/bin/python3";
-        let dash: Vec<&[u8]> = vec![py, b"-I", b"-c", script, b"dashboard", b"--port", b"9119", b"--host", b"127.0.0.1", b"--no-open", b"--skip-build"];
-        let gateway: Vec<&[u8]> = vec![py, b"-I", b"-c", script, b"gateway", b"run"];
-        let stopper: Vec<&[u8]> = vec![py, b"-I", b"-c", script, b"dashboard", b"--stop"];
-        let tui: Vec<&[u8]> = vec![py, b"-I", b"-c", script];
-        assert!(is_hermes_dashboard(b"hermes", &dash));
-        assert!(!is_hermes_dashboard(b"hermes", &gateway) && is_hermes_gateway(b"hermes", &gateway));
-        assert!(!is_hermes_gateway(b"hermes", &dash));
-        assert!(!is_hermes_dashboard(b"hermes", &stopper));
-        assert!(!is_hermes_dashboard(b"hermes", &tui) && !is_hermes_gateway(b"hermes", &tui));
-        // some other python3 whose argv happens to say `dashboard` is not Hermes
-        let other_py: Vec<&[u8]> = vec![py, b"-I", b"-c", b"print(1)", b"dashboard"];
-        assert!(!is_hermes_dashboard(b"python3", &other_py));
-        // other install layouts: `hermes dashboard`, `python …/hermes dashboard` (comm is then the interpreter)
-        let venv: Vec<&[u8]> = vec![b"/home/u/.hermes/venv/bin/python", b"/home/u/.local/bin/hermes", b"dashboard", b"--port", b"9119"];
-        let direct: Vec<&[u8]> = vec![b"hermes", b"dashboard"];
-        assert!(is_hermes_dashboard(b"python", &venv) && is_hermes_dashboard(b"hermes", &direct));
-        let notes: Vec<&[u8]> = vec![b"less", b"hermes-dashboard-notes.txt"];
-        assert!(!is_hermes_dashboard(b"less", &notes));
     }
 
     #[test]

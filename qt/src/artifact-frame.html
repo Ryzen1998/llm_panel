@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- The page around an artifact in LLM Panel's window (Qt WebEngine), from the viewer's chrome.html:
+     the artifact runs in the same sandboxed frame on its own origin (lpart://). Its helper script
+     reports errors, blocked requests and link clicks here; this page passes them on as console
+     lines that the window only shows (an external link opens only from the window's own button,
+     on the user's click). Nothing here can reach the app. The frame can't be sent anywhere but
+     lpart: (this page's frame-src): the browser stops that before any request, and puts its
+     error page in the artifact's place, which the window explains. -->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: __BG__; }
+  /* white behind web pages and React (as on the web, and in the viewer), dark behind the others */
+  iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: __FRAME_BG__; }
+  /* covers the frame while its page loads; the frame itself is never hidden */
+  #cover { position: absolute; inset: 0; background: __BG__; }
+</style>
+</head>
+<body>
+<iframe id="frame" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock"
+        allow="clipboard-write; fullscreen; autoplay" allowfullscreen src="__SRC__"></iframe>
+<div id="cover"></div>
+<script>
+"use strict";
+const frame = document.getElementById("frame");
+frame.addEventListener("load", () => {
+  const c = document.getElementById("cover");
+  if (c) c.remove();
+  console.log("lp:" + JSON.stringify({ t: "loaded" }));
+});
+document.addEventListener("securitypolicyviolation", (e) => {
+  if (e.effectiveDirective === "frame-src")
+    console.log("lp:" + JSON.stringify({ t: "left", uri: String(e.blockedURI || "").slice(0, 500) }));
+});
+window.addEventListener("message", (e) => {
+  if (e.source !== frame.contentWindow || !e.data || e.data.lp !== 1) return;
+  const d = e.data;
+  let m = null;
+  if (d.t === "error") m = { t: "error", message: String(d.message || "").slice(0, 2000), where: String(d.where || "").slice(0, 100) };
+  else if (d.t === "blocked") m = { t: "blocked", uri: String(d.uri || "").slice(0, 500) };
+  else if (d.t === "link") m = { t: "link", url: String(d.url || "").slice(0, 2000) };
+  if (m) console.log("lp:" + JSON.stringify(m));
+});
+</script>
+</body>
+</html>

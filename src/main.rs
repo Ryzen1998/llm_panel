@@ -2,35 +2,28 @@
 // subcommands a console
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
-mod agent;
-mod api;
+// the screens (egui); everything else is the engine's (`llm_panel_engine`, listed in src/engine.rs)
 mod app;
-mod artifact;
 mod artifact_ui;
 mod code;
-mod core;
-mod daemon;
-mod effort;
-mod guard;
-mod jcode;
-mod mcp;
+mod effort_ui;
 mod mcp_page;
-mod platform;
-mod terminal;
 mod md;
-mod memory;
 mod memory_ui;
-mod plan;
-mod proto;
-mod review;
-mod search;
-mod server;
-mod setup;
-mod shot;
-mod store;
+mod setup_ui;
+mod terminal;
 mod theme;
 mod tui;
 mod viewer;
+
+// the engine's modules, under the names the screens have always used (`crate::store` and so on)
+use llm_panel_engine::{agent, api, apps, artifact, daemon, effort, jcode, links, mcp, memory, plan, platform, proto, repaint, review, search, server, setup, shot, store};
+
+/// What the engine calls when something changed: a repaint of this window.
+fn waker(ctx: &egui::Context) -> repaint::Repaint {
+    let ctx = ctx.clone();
+    repaint::Repaint::new(move || ctx.request_repaint())
+}
 
 use std::io::{Read, Write};
 use platform::ipc::{Listener, Stream};

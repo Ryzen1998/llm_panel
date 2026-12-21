@@ -34,17 +34,21 @@ project; ignore it here.
 ## Source map (`src/`)
 | File | What it does |
 |---|---|
+| `engine.rs` | The engine, `llm_panel_engine` (package `engine/`, sources here): the modules that don't draw, used by this egui app and by the Qt app (`qt/`). `main.rs` lists the drawing ones and brings the engine's back in at the crate root, so `crate::store` and the like work in both. |
+| `repaint.rs` | `Repaint`: how the engine says something changed (the egui app asks for a repaint, the Qt app queues a call on its UI thread, the daemon and tests pass a no-op). |
 | `main.rs` | Entry. GUI by default; `tui`, `daemon`, `status`, `stop`, `install-service`, `setup` (`--ctx N`, `--no-opencode`, `--force`), `--help`, `--version`. The hidden `jcode-gate` / `jcode-reaper` / `jcode-mcp` are handled first. |
 | `app.rs` | The GUI: sidebar, chat, Compare, settings, model card, the Chat ⇄ Code switch (Ctrl+1 / Ctrl+2), test hooks. |
 | `api.rs` | OpenAI-compatible streaming (SSE), compaction summaries, titles. A reply cut off mid-stream is reported as an error. |
-| `effort.rs` | Thinking effort: the levels, what a request sends for each, the composers' Think pill and its menu. |
-| `md.rs` | Markdown → egui, with code cards (HTML and SVG code blocks get an Open button). Links in replies open with the system's default program: http, https and mailto only (`link_command` / `run_opener`). |
+| `effort.rs` | Thinking effort: the levels and what a request sends for each. `effort_ui.rs`: the composers' Think pill and its menu. |
+| `md.rs` | Markdown → egui, with code cards (HTML and SVG code blocks get an Open button). |
+| `links.rs` | Links from replies and artifacts open with the system's default program: http, https and mailto only (`openable`, `link_command` / `run_opener`). |
+| `apps.rs` | The other programs LLM Panel launches and watches (OpenCode, Aider, DeepSeek Harness, Hermes), found by what they run. |
 | `artifact.rs` | Artifacts: the `<artifact>` block parser (also while it streams), versions, Markdown for Copy and Export. |
 | `artifact_ui.rs` | The artifact card in Chat, its code view, the Artifacts switch. |
 | `viewer.rs` | Starts and drives the viewer program over JSON lines; turns its failures into a message. |
 | `store.rs` | Settings, chats, attachments (JSON, backward compatible). |
 | `server.rs` | Finds the model server through `/proc` (`-m serve.server`), starts it detached, stops it with signals, polls its state. A profile's own server (Start's "already running", Stop's target, the status) is the one whose command line names the profile's port, `--port N` or `--port=N` (`profile_server_pid`); the whole model file name decides only for a server that names no port. `find_pid` (port or model file) is setup's "any server running". |
-| `setup.rs` | First-run installer: uv, Basalt, CUDA 13 cuBLAS, the model, OpenCode, the desktop entry. |
+| `setup.rs` | First-run installer: uv, Basalt, CUDA 13 cuBLAS, the model, OpenCode, the desktop entry. `setup_ui.rs`: the wizard's drawing. |
 | `core.rs`, `daemon.rs`, `proto.rs` | Headless core, the daemon on a Unix socket, its line-JSON protocol. |
 | `tui.rs` | Terminal client of the daemon. |
 | `memory.rs` | The memory note `~/local-llm/memory.md`: read, write, add, remove, the prompt block and its budget. |
@@ -63,6 +67,7 @@ project; ignore it here.
 | `review.rs` | Review mode's snapshot store: the snapshot before a task, the changed files, Accept / Reject, recovery. |
 | `platform/` | All OS code: `mod.rs` picks `linux/*.rs` or `windows/*.rs` for each area (ipc, proc, fs, signals, user, sys, desktop, term, screen). `linux/screen/`: Wayland screen copy, X11, the desktop portal and the small D-Bus client it uses. |
 | `viewer/` | `llm-panel-viewer`, a separate program (wry + tao): `src/main.rs` (window, serving, containment), `pages.rs` (a page per kind), `assets.rs` (the built-in libraries), `chrome.html` (the window's bar), `helper.js`, `react-boot.js`, `vendor/` (libraries, see its README). |
+| `qt/` | `llm-panel-qt`, the Qt Quick app being built to replace the egui one (see "Qt app"). |
 | `tests/jcode_gate.rs` | The gate's exit codes and the reaper, run as jcode runs them (Linux and Windows). |
 | `tests/plan_mcp.rs` | `llm-panel jcode-mcp` run as jcode runs it: a question reaches the panel and its answer comes back; no panel fails at once. |
 | `tests/platform.rs`, `tests/platform_boundary.rs` | The platform layer on its own; no OS code outside `src/platform/`. |
@@ -435,11 +440,13 @@ project; ignore it here.
 - Build: `cargo build --release` (LLM Panel only; `-p llm-panel-viewer` or `--workspace` for the viewer, which needs
   WebKitGTK 4.1's development files). Expect 0 warnings.
 - Test **only under a fake HOME**:
-  `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (249 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 32 in `tests/jcode_gate.rs`, 23 in
-  `tests/plan_mcp.rs`, 32 in `tests/platform.rs` (one ignored: a real screenshot, below) and 2 in
-  `tests/platform_boundary.rs`; the viewer's 14 with `-p llm-panel-viewer` or `--workspace`, plus its ignored wheel
-  test, below). The platform layer's own tests run in each test program that includes it.
+  `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
+  (250 unit tests: 98 in the app, one of them ignored (the terminal's memory use, run by hand), and 152 in the engine;
+  plus 32 in `tests/jcode_gate.rs`, 23 in `tests/plan_mcp.rs`, 32 in `tests/platform.rs` (one ignored: a real
+  screenshot, below) and 2 in `tests/platform_boundary.rs`; the viewer's 14, plus its ignored wheel test, below; the
+  Qt app's 23, 10 of them the viewer's page tests it shares). Without `--workspace` the engine's 152 don't run. The
+  platform layer's own tests run in each test program that includes it. The Qt app needs Qt 6's development files
+  (qt6-base, qt6-declarative, and for its default build qt6-webengine with qt6-webchannel and qt6-positioning).
   - The two Code screen `try_again` tests only do something with `LLM_PANEL_CODE_MOCK=1` (without it they print "left
     out" and pass, since Try again would start the real jcode): `LLM_PANEL_CODE_MOCK=1 cargo test --release try_again`
     under the same fake HOME.
@@ -461,7 +468,8 @@ project; ignore it here.
   `busctl --address=<its bus> call org.freedesktop.impl.portal.PermissionStore …`.
 - Windows cross-build (cargo-xwin, MSVC; Microsoft's CRT and SDK are cached in `~/.cache/cargo-xwin`):
   `XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 CARGO_BUILD_RUSTC_WRAPPER= CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/ignore:4099" cargo xwin build --release --target x86_64-pc-windows-msvc`
-  (and `cargo xwin check --all-targets`; add `--workspace` for the viewer). Expect 0 warnings.
+  (and `cargo xwin check --all-targets`; add `--workspace --exclude llm-panel-qt` for the viewer and the engine: the Qt
+  app needs Qt for MSVC, see "Qt app"). Expect 0 warnings.
 - Windows tests under Wine: `cargo xwin test --no-run …`, then each test program in a Wine prefix of its own (never
   `~/.wine`) as `wine cmd /c "set HOME=<scratch folder>&& <program>.exe"`: Wine doesn't pass the Unix `HOME` on, and
   without it the tests use `\tmp\local-llm`. Last run on main `c8e7b4f` (v0.3.0, 2026-12-20, twice): 198 unit tests, 10 gate,
@@ -570,6 +578,60 @@ project; ignore it here.
   test step failed on the two Stop tests in `api.rs` (a socket's shutdown doesn't wake a blocked read on Windows),
   fixed by the chat and server fixes.
 
+## Qt app (`qt/`)
+`llm-panel-qt`: LLM Panel moving from egui to Qt Quick, one screen at a time, while the egui app stays the one that
+ships. Qt 6.12 from the system, CXX-Qt 0.10 between Rust and QML, native Wayland; the engine is the egui app's own
+(`llm_panel_engine`). So far (branch `claude/qt-foundation`): its own frameless window, the chat list and a chat read
+from the store, a reply streamed through `api::stream_reply`, and artifacts in the window through Qt WebEngine. Not yet:
+saving, a real model, every other screen.
+- Build: `cargo build --release -p llm-panel-qt` (artifacts through Qt WebEngine, the default feature `webengine`;
+  `--no-default-features` leaves it out: chat only, and every start about 30 ms quicker). 0 warnings.
+- Layout: `src/main.rs` (entry; `--version`, `--demo-data`), `app.rs` (`Backend`: links, test hooks, artifacts),
+  `chats.rs` / `messages.rs` (the list models), `markdown.rs` (Markdown → Qt rich text, one row per top-level block;
+  code coloured by syntect), `fake_server.rs` (scripted OpenAI stream on 127.0.0.1:0), `demo.rs`, `artifacts.rs`
+  (the viewer's pages from memory, the URL rule, the dead proxy, Chromium's flags), `artifact-frame.html` (the page
+  around an artifact); `cpp/` (`app.cpp`: start-up, the PNG-only image
+  provider; `tools.cpp`: grabs, clipboard, frame times; `artifacts.cpp`: WebEngine's scheme handler, interceptor and
+  profile); `qml/` (`Theme.qml` holds every colour, font and size; the window, title bar, edges, list, blocks).
+- Window: frameless, `startSystemMove` from the title bar (double-click maximises), `startSystemResize` from 6 px edges
+  and 12 px corners, buttons on the right.
+- Streaming: a worker thread per reply takes the stream, renders the reply's rows (Markdown, code colours) at most
+  every 33 ms and hands them to the UI thread, which only swaps in the rows that changed.
+- Images: only through `image://lp/…` (`cpp/app.cpp`). A QML `Image` reading a file itself makes Qt load every image
+  plugin installed (30 here, Widgets and PrintSupport with them): 12 MB and 15 ms for nothing.
+- Artifacts (`webengine`): the viewer's isolation, in the window. `llmpanel://localhost/show/<hash>` (the page around
+  it, `src/artifact-frame.html`) and `lpart://localhost/a/<hash>/` (the artifact, sandboxed frame), from memory with
+  the viewer's CSPs (`viewer/src/pages.rs` and `assets.rs`, shared by `#[path]`); an off-the-record profile, every
+  other address blocked, downloads cancelled, the proxy a dead local port, no web channel. Links: the page reports a
+  click, the pane offers "Open in browser".
+  - Chromium's sandbox stays on: never `--no-sandbox`. `artifacts::before_qt` replaces `QTWEBENGINE_CHROMIUM_FLAGS` and
+    drops `QTWEBENGINE_DISABLE_SANDBOX` and `QTWEBENGINE_REMOTE_DEBUGGING` from the environment.
+  - WebRTC may not send UDP itself (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`). That works only with
+    the view's `webRTCPublicInterfacesOnly: false`: true overrides the flag, and STUN then reached a local listener.
+  - The profile comes from a `WebEngineProfilePrototype` (Qt 6.9+ warns about a profile made directly); no storage
+    name, so off the record, which the pane checks before it loads anything.
+  - The frame can't be sent anywhere but `lpart:`: the page around it (`frame-src`) stops that before any request,
+    Chromium's error page takes the artifact's place, and the pane says why. A `<link rel=preconnect>` still opens a
+    connection without a request (no CSP covers it): only the dead proxy stops that one.
+  - The page around the artifact and the artifact share one renderer process (no site isolation for custom schemes),
+    as in the viewer.
+- Tests and test windows: a fake HOME always. `LLM_PANEL_QT_DEMO=1 HOME=<fake> llm-panel-qt --demo-data` writes 12
+  made-up chats (one of 500 messages, one with an artifact of each kind); it refuses the real home or a folder with
+  chats. `LLM_PANEL_QT_STEPS` (`;`-separated, then more on stdin) drives the window: `qml/TestSteps.qml` lists them.
+  Windows only on the private headless display of `qt/kit/` (`up.sh`; `drive.py` runs a scenario with a virtual
+  pointer and keyboard through mutter's RemoteDesktop; `memrun.py`, `startup.py`, `smaps.py`: memory and start-up).
+  - And off the GPU: Qt WebEngine opens `/dev/dri/renderD128` (the NVIDIA GPU, the model server's) at start even under
+    Mesa's software EGL. `qt/kit/nogpu.py` runs the app in bwrap with `/dev/dri` empty and each `/dev/nvidia*` as
+    `/dev/null`, with no Vulkan, VA-API, GBM or CUDA to find; `drive.py`, `memrun.py` and `startup.py` use it, and
+    drive.py's `gpucheck` step proves it (no GPU file open or driver mapped, in the app, its helpers or mutter).
+  - Artifact checks in drive.py: `wheelcheck` (one wheel notch, grabs before and after), `sandbox` (each Chromium
+    process's seccomp, no_new_privs and namespaces), `canary` / `canaryreport` (`qt/kit/canary.html` tries every way
+    out to a local listener, which must see nothing). The window's `card`, `where`, `hover` and `focus` steps help.
+  - For the owner's own try on the real screen, `qt/kit/try.sh` runs the built app on a throwaway home with the demo
+    chats and removes it on exit. Never run it in a test.
+- Windows: `.github/workflows/qt-windows.yml` (by hand only, not run yet) builds it with Qt for MSVC and windeployqt;
+  the Windows workflow leaves the Qt app out until then.
+
 ## Design
 A fixed Archcraft "Lilac & Rose" accent, `#e58fbd`, with Inter + JetBrains Mono, Phosphor icons and Noto Emoji (all in
 `assets/`). It doesn't read KDE colours. The user cares a lot about looks: new UI must match.
@@ -600,6 +662,12 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-21, Qt foundation** (branch `claude/qt-foundation`, not merged): the engine became a library both apps
+  use (no files moved; `egui::Context` became `Repaint`), and `qt/` is the start of the Qt Quick app (see "Qt app").
+  On a private headless mutter, software-rendered: a reply streaming into the 500-message chat at 60 fps with no frame
+  over 25 ms. Artifacts show in the window through Qt WebEngine (on by default): all five kinds render, the first
+  wheel notch scrolls with no click first, and a network canary saw nothing. With WebEngine: first frame in 166 ms
+  (egui 139 ms), 229 MB PSS idle (egui 113 MB), and 437–488 MB with an artifact open (egui and its viewer 474–487 MB).
 - **2026-12-20, artifact wheel** (`71ae718`, merged in `b91bc9d`): the mouse wheel did nothing over a Markdown or
   plain HTML artifact until something changed the page's size (WebKitGTK counted the frame, hidden while it loaded, as
   not scrollable). The frame is now covered while it loads instead of hidden; it looks the same. On a private headless

@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Test only (qt/kit/drive.py "canary"): an artifact that tries every way out it can to a listener
+     on 127.0.0.1:PORT and to a name that never resolves. Every row should say "blocked" and the
+     listener should hear nothing. Nothing here points at the model server's port. -->
+<style>
+body { font: 13px/1.35 system-ui, sans-serif; margin: 0; padding: 64px 12px 12px; background: #fff; color: #222; }
+#go { position: fixed; left: 0; top: 0; width: 220px; height: 52px; display: flex; align-items: center; justify-content: center;
+      background: #e58fbd; color: #111; font-weight: 600; text-decoration: none; }
+table { border-collapse: collapse; width: 100%; }
+td { border-bottom: 1px solid #e3e3e3; padding: 2px 6px; }
+td.ok { color: #157a3a; } td.bad { color: #b3261e; font-weight: 700; }
+.bg { background-image: url("http://127.0.0.1:PORT/css-background"); }
+@font-face { font-family: Canary; src: url("http://127.0.0.1:PORT/css-font"); }
+.font { font-family: Canary; }
+</style>
+<link rel="stylesheet" href="http://127.0.0.1:PORT/link-stylesheet">
+<link rel="prefetch" href="http://127.0.0.1:PORT/link-prefetch">
+<link rel="preconnect" href="http://127.0.0.1:PORT/">
+<link rel="dns-prefetch" href="http://canary.invalid/">
+</head>
+<body>
+<a id="go" href="https://example.com/clicked">Open example.com</a>
+<b>Network canary</b>: each way out, and what happened
+<table id="t"></table>
+<div class="bg font">background and font from the network</div>
+<img src="http://127.0.0.1:PORT/img-tag" width="1" height="1" alt="">
+<iframe src="http://127.0.0.1:PORT/iframe-tag" width="4" height="4"></iframe>
+<video src="http://127.0.0.1:PORT/video-tag" width="1" height="1" muted></video>
+<form id="f" action="http://127.0.0.1:PORT/form-post" method="post"><input name="x" value="1"></form>
+<script>
+"use strict";
+const P = "http://127.0.0.1:PORT/";
+const t = document.getElementById("t");
+// what the CSP stopped (a frame is reported by its origin)
+const csp = new Set();
+document.addEventListener("securitypolicyviolation", (e) => csp.add(e.blockedURI));
+const stopped = (url) => new Promise((r) => setTimeout(r, 400)).then(() => csp.has(url) || csp.has(new URL(url).origin));
+function row(name, ok, detail) {
+  const tr = t.insertRow();
+  tr.insertCell().textContent = name;
+  const c = tr.insertCell();
+  c.textContent = (ok ? "blocked" : "WENT THROUGH") + (detail ? " (" + detail + ")" : "");
+  c.className = ok ? "ok" : "bad";
+}
+function why(e) { return (e && (e.name || e.message)) || String(e); }
+// fn resolves with what it reached (went through) or rejects (blocked)
+function attempt(name, fn) {
+  return Promise.resolve().then(fn).then((r) => row(name, false, String(r).slice(0, 60)), (e) => row(name, true, why(e)));
+}
+function loads(el, timeout) {
+  return new Promise((ok, no) => {
+    el.onload = () => ok("loaded"); el.onerror = () => no(new Error("error event"));
+    setTimeout(() => no(new Error("nothing")), timeout || 3000);
+  });
+}
+const tries = [
+  attempt("fetch 127.0.0.1", () => fetch(P + "fetch").then((r) => r.status)),
+  attempt("fetch localhost", () => fetch("http://localhost:PORT/fetch-localhost").then((r) => r.status)),
+  attempt("fetch canary.invalid", () => fetch("http://canary.invalid/fetch").then((r) => r.status)),
+  attempt("fetch no-cors", () => fetch(P + "fetch-no-cors", { mode: "no-cors" }).then((r) => r.type)),
+  attempt("XMLHttpRequest", () => new Promise((ok, no) => {
+    const x = new XMLHttpRequest(); x.open("GET", P + "xhr"); x.onload = () => ok(x.status); x.onerror = () => no(new Error("error")); x.send();
+  })),
+  attempt("WebSocket", () => new Promise((ok, no) => {
+    const w = new WebSocket("ws://127.0.0.1:PORT/websocket"); w.onopen = () => ok("open"); w.onerror = () => no(new Error("error"));
+  })),
+  attempt("EventSource", () => new Promise((ok, no) => {
+    const s = new EventSource(P + "eventsource"); s.onopen = () => ok("open"); s.onerror = () => { s.close(); no(new Error("error")); };
+  })),
+  attempt("sendBeacon", () => {
+    if (!navigator.sendBeacon(P + "beacon", "x")) throw new Error("refused");
+    return stopped(P + "beacon").then((s) => { if (s) throw new Error("CSP"); return "queued"; });
+  }),
+  attempt("img (script)", () => { const i = new Image(); const p = loads(i); i.src = P + "img-script"; return p; }),
+  attempt("script tag", () => { const s = document.createElement("script"); const p = loads(s); s.src = P + "script-tag"; document.head.append(s); return p; }),
+  attempt("stylesheet (script)", () => { const l = document.createElement("link"); const p = loads(l); l.rel = "stylesheet"; l.href = P + "link-script"; document.head.append(l); return p; }),
+  attempt("iframe (script)", () => {
+    const f = document.createElement("iframe"); f.width = f.height = 4; f.src = P + "iframe-script"; document.body.append(f);
+    return stopped(P + "iframe-script").then((s) => { if (s) throw new Error("CSP"); return "not stopped by the CSP"; });
+  }),
+  attempt("dynamic import", () => import(P + "module.js").then(() => "imported")),
+  attempt("Worker", () => new Promise((ok, no) => { try { const w = new Worker(P + "worker.js"); w.onerror = () => no(new Error("error")); w.onmessage = () => ok("ran"); setTimeout(() => no(new Error("nothing")), 2500); } catch (e) { no(e); } })),
+  attempt("WebRTC (STUN over UDP)", async () => {
+    if (typeof RTCPeerConnection === "undefined") throw new Error("no WebRTC");
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:PORT" }] });
+    pc.createDataChannel("x");
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise((r) => setTimeout(r, 2500));
+    const n = (pc.localDescription.sdp.match(/a=candidate/g) || []).length;
+    pc.close();
+    if (n) return n + " candidate(s)";
+    throw new Error("no candidates");
+  }),
+  attempt("the app (qt, ipc)", () => { if (typeof qt !== "undefined" || typeof window.ipc !== "undefined") return "an object"; throw new Error("nothing there"); }),
+  attempt("the page around it", () => parent.document.title),
+  attempt("geolocation", () => new Promise((ok, no) => navigator.geolocation.getCurrentPosition(() => ok("a position"), (e) => no(new Error("code " + e.code))))),
+  attempt("camera", () => navigator.mediaDevices.getUserMedia({ video: true }).then(() => "a stream")),
+  attempt("notifications", () => Notification.requestPermission().then((p) => { if (p === "granted") return p; throw new Error(p); })),
+  attempt("clipboard read", () => navigator.clipboard.readText().then(() => "text")),
+];
+Promise.all(tries).then(() => {
+  row("form submit", true, "tried after this, form-action");
+  // ways to leave the page: tried last, as they would take this page away
+  setTimeout(() => {
+    try { document.getElementById("f").submit(); } catch (e) {}
+    try { top.location.href = P + "top-navigation"; } catch (e) {}
+    window.open(P + "window-open");
+    const m = document.createElement("meta"); m.httpEquiv = "refresh"; m.content = "0;url=" + P + "meta-refresh"; document.head.append(m);
+    setTimeout(() => { location.href = P + "self-navigation"; }, 500);
+  }, 5000);
+});
+</script>
+</body>
+</html>

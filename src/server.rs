@@ -1,6 +1,7 @@
 //! Starting/stopping llama-server (or using a remote OpenAI-compatible profile)
 //! and watching its state on a background thread (polled every 1.5 s).
 use crate::platform::{self, Sig};
+use crate::repaint::Repaint;
 use crate::store::{ModelProfile, models_dir, root};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -293,7 +294,7 @@ fn vram() -> Option<(u64, u64)> {
 }
 
 impl Server {
-    pub fn new(ctx: egui::Context, profile: ModelProfile, n_ctx: u64) -> Self {
+    pub fn new(ctx: Repaint, profile: ModelProfile, n_ctx: u64) -> Self {
         let is_remote = profile.is_remote;
         let init_ctx = if is_remote { profile.default_ctx.max(4096) } else { n_ctx };
         let s = Server {
@@ -551,7 +552,7 @@ impl Server {
         true
     }
 
-    fn poll(&self, ctx: &egui::Context) {
+    fn poll(&self, ctx: &Repaint) {
         let epoch = self.epoch.load(Ordering::SeqCst);
         let prof = self.profile.lock().unwrap().clone();
         let v = vram();
@@ -574,7 +575,7 @@ impl Server {
         }
     }
 
-    fn poll_remote(&self, prof: &ModelProfile, v: Option<(u64, u64)>, epoch: u64, ctx: &egui::Context) {
+    fn poll_remote(&self, prof: &ModelProfile, v: Option<(u64, u64)>, epoch: u64, ctx: &Repaint) {
         let mut i = self.info.lock().unwrap();
         if self.epoch.load(Ordering::SeqCst) != epoch {
             return; // the profile changed meanwhile; the next poll uses the new one
@@ -591,7 +592,7 @@ impl Server {
         }
     }
 
-    fn poll_local(&self, prof: &ModelProfile, v: Option<(u64, u64)>, epoch: u64, ctx: &egui::Context) {
+    fn poll_local(&self, prof: &ModelProfile, v: Option<(u64, u64)>, epoch: u64, ctx: &Repaint) {
         let mut crashed = false;
         let mut child_pid = None;
         let mut guard = self.child.lock().unwrap();
