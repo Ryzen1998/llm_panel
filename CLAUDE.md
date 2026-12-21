@@ -418,7 +418,7 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (328 unit tests: 42 in the app, one of them ignored (the terminal's memory use, run by hand), and 286 in
+  (340 unit tests: 42 in the app, one of them ignored (the terminal's memory use, run by hand), and 298 in
   the engine, three of them ignored (among them `dsh::tests::write_a_launch`, under Platform); plus 36 in
   `tests/jcode_gate.rs`, 27 in `tests/plan_mcp.rs`, 36 in `tests/platform.rs` (one ignored: a real screenshot,
   below), 2 in `tests/platform_boundary.rs` and 29 in `tests/dsh_engine.rs` (two ignored; the real dsh, run in the
@@ -576,10 +576,16 @@ dsh starts only when the Code screen opens.
   - Running (`running.rs`, `ProcessListModel`; `RunningPane`, `RunningChip`, `RunningPopover`): every process dsh
     starts, its time (a 1 s clock while any run), Stop and Stop all; the status bar's "N running"; rows from last time
     (after a crash) with their own Stop. dsh's processes are its children and end with it (see Quitting below).
+    "N failed" is the engine's count (`watch::Counts::failed`: never started, or a known exit code other than 0),
+    which `RunningWatch` takes from `ProcessListModel.failed`.
+  - The agent stopped (dsh ended, or its gate went): the transcript stays, the turn's calls end ("stopped", "not
+    run"), a red card over a disabled composer says why and has Try again, and the status bar says "agent stopped".
+    A dsh that died by itself is told apart from a lost gate by its pid (`watch::View::pid`).
   - Settings › Code agent (`SettingsCode.qml`, `agent_prefs.rs`, `AgentPrefs`): General (the engine, Thinking effort,
     memory, screenshots' folder, the projects' modes and run commands, the shell and system terminal) and Limits
     (`AgentSettings`, rows from the running dsh's `settings::read`, saved with `save` / `reset`, conflicts reloaded;
-    without dsh it says to open a project first).
+    without dsh it says to open a project first: its file is a YAML layer that only the running dsh describes and
+    checks, so it isn't read or written without it).
   - The MCP page's Check goes through the running dsh (`mcpManager/probe`, `code::dsh_probe`) for a saved server; a
     draft, or no dsh, is probed by the engine itself (`mcp::probe`: stdio, Streamable HTTP or SSE; `initialize`,
     `tools/list`, then the server's process group goes), with no jcode.
@@ -802,8 +808,9 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     out to a local listener, which must see nothing). The window's `card`, `where`, `hover` and `focus` steps help.
   - Code scenarios (`code-run.sh <scenario>`: the scripted model on its own port, a seeded project with git, the
     user's dsh with its own home in the fake one): `code-empty.txt` (`CODE_NO_DSH=1`), `code-task.txt`,
-    `code-plan.txt`, `code-settings.txt`, `code-mcp.txt` (`CODE_MCP_ECHO=1`), `code-quit.txt`, `code-more.txt`;
-    `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`.
+    `code-plan.txt`, `code-settings.txt`, `code-mcp.txt` (`CODE_MCP_ECHO=1`), `code-quit.txt`, `code-more.txt`,
+    `code-recent.txt` (recent projects' "N sessions · when"), `code-error.txt` (drive.py's `killdsh` kills the
+    test's own dsh by its pid mid-task), `code-failed.txt` (the failed count); `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`.
   - Chat scenarios: `chat.txt` (thinking, done, Stop, an error), `chat-down.txt` (a stopped model: the note, a send
     given back), `chat-b.txt` (pins and folders, the thought, the reply's actions, Remember this, the menus, Search
     in this chat, the palette, a held message, two versions of an artifact), `chat-b-pointer.txt` (the same with a
@@ -858,6 +865,14 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-21, Qt small fixes** (branch `claude/qt-small-fixes-df6c19`, not merged): the design gallery runs
+  again (stand-ins for `MessageModel` and `Backend` in `design/system/standin/`); the artifact pane's link and
+  refused-load rows are `ArtifactBanner`s; the quit pictures are on the overview sheet; MCP Check without dsh
+  probes the server itself (`mcp::probe`: stdio, Streamable HTTP, SSE; no jcode); recent projects say "N
+  sessions · when"; the agent-stopped state as `code-error.png` draws it (scripted: `code-error.txt`); the
+  Running list's failed count is the engine's; Ctrl+K's "MCP servers" opens the page. Settings › Code agent ›
+  Limits still needs a running dsh (see "Qt app"). On a private headless mutter in the GPU wall: the touched
+  scenarios pass with no QML warning.
 - **2026-12-21, artifact apps wired into the Qt app** (branch `claude/artifact-apps-2-aa8aa6`, not merged):
   Install as app in the pane, the update offer on a card, Settings › Apps, and `llm-panel-qt --app <id>`
   with its own profile, lock, socket and Internet switch (see "Qt app"). On a private headless mutter in

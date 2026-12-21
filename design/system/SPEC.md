@@ -680,11 +680,19 @@ versions.
 > (`llm-panel-qt --app <id>`, `AppMain`: its title bar, menu, About, the Internet switch, the banners,
 > Remove). The pane's link and refused-load rows are `ArtifactBanner`s too (small fixes), as in an
 > app's window: an address wraps rather than being cut, and what the page reported is shown escaped.
+>
 > **Status (MCP page and setup wizard):** wired now: Settings › MCP servers (the three tabs,
 > Check, the editor, Paste JSON, Install from the catalog, the project's own servers and their
 > answers) and the setup wizard (at the first run and from Settings › Setup wizard…, every state
-> drawn: start, progress, error, no GPU, done). Still the toast: the Code tab and Ctrl+2,
+> drawn: start, progress, error, no GPU, done). Still the toast then: the Code tab and Ctrl+2,
 > comparing two models, and the pane's Save as… and Open in the browser.
+>
+> **Status (Code screen, and the small fixes after it):** wired now: the Code tab and Ctrl+2 (the
+> Code screen on DeepSeek Harness), and Ctrl+K's "MCP servers", which opens Settings › MCP servers.
+> Still the toast: comparing two models (the sidebar and Ctrl+K), and the pane's Save as… and Open
+> in the browser.
+
+The list as Part A drew it (each status above says what has left it since):
 
 - title bar and rail: the search-and-commands field (Ctrl+K);
 - sidebar: the Code tab, the model's Start/Stop, its profile menu and context menu, Settings, Tools,
@@ -694,11 +702,10 @@ versions.
 - composer: the paperclip, the Think chip, the Memory and Artifacts switches;
 - artifact pane: Save as…, Open in the browser.
 
-Ctrl+2 (go to Code) shows the same toast. Sending from a new chat says "A new chat can't be sent from
-this build yet: open a saved chat." (the backend has no call that makes a chat). Two things are not
-there at all: a message typed while a reply is written is not sent by itself when the reply ends (the
-composer says "send it when this reply ends"; the design sends it), and Ctrl+V pastes text only, no
-picture or file.
+In Part A, Ctrl+2 (go to Code) showed the same toast. Sending from a new chat said "A new chat can't be sent from
+this build yet: open a saved chat." (the backend had no call that made a chat), and two things were
+not there at all: a message typed during a reply going by itself when it ends, and Ctrl+V with a
+picture or files. Part B added all three.
 
 **Stopgaps in QML, and the change on the Rust side that removes each.** (Part B removed the footer
 stopgap and the speed under the last block: speed, stopped and error are roles, and the speed is in
@@ -773,7 +780,7 @@ Where the port step mounts each piece:
 
 | Piece | Where |
 |---|---|
-| `RunningWatch { model: … }` | once, in `Main`. It has the counts (`running`, `stopping`, `alive`, `ended`, `failed`, `leftover`), the clock and how a time is written; every other piece takes it as `watch` |
+| `RunningWatch { model: … }` | once, in `Main`. It has the counts (`running`, `stopping`, `alive`, `ended`, `failed`, `leftover`), the clock and how a time is written; every other piece takes it as `watch`. `failed` (red: never started, or a known exit code other than 0) is the engine's own count when the model has a `failed` property (`ProcessListModel`); a stand-in model without one is counted by the same rule |
 | `RunningChip { watch }` | the last child of `StatusBar`'s right-hand `Row`, with `anchors.verticalCenter: parent.verticalCenter`. Its tint reaches 6 px past its own box, so the row's 16 px spacing holds |
 | `RunningPopover { watch; parent: chip }` | with the chip: the chip's `onClicked` opens or closes it, and `chip.open: popover.visible` |
 | `RunningPane { watch }` | the body of the Code pane's third tab, "Running" (icon `activity`), after Changes and Terminal. The tab's count: `CountPill { tone: "ok"; text: watch.alive }` while something is alive, else `CountPill { tone: "bad"; text: watch.failed }` while a failure is listed |

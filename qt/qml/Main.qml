@@ -910,7 +910,7 @@ ApplicationWindow {
                 Placeholders.todo(qsTr("Comparing two models"));
                 break;
             case "mcp":
-                Placeholders.todo(qsTr("MCP servers"));
+                win.openSettings("mcp");
                 break;
             case "settings":
                 win.openSettings("");
