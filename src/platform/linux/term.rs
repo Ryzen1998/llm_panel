@@ -52,12 +52,21 @@ pub fn home() -> PathBuf {
 
 /// Starts `program`, an interactive shell, in `dir` on a new PTY: in a session of its own
 /// with the PTY as its controlling terminal, and with the app's environment plus `TERM` and
-/// `COLORTERM`.
-pub fn spawn(program: &str, dir: &Path, size: WindowSize) -> std::io::Result<(tty::Pty, Child)> {
+/// `COLORTERM`, less the variables named in `unset` (through `env -u`, which then becomes the
+/// shell: same process, so `busy` still knows it).
+pub fn spawn(program: &str, dir: &Path, size: WindowSize, unset: &[String]) -> std::io::Result<(tty::Pty, Child)> {
     let env = HashMap::from([("TERM".to_string(), "xterm-256color".to_string()), ("COLORTERM".to_string(), "truecolor".to_string())]);
+    let env_tool = Path::new("/usr/bin/env");
+    let shell = if unset.is_empty() || !env_tool.is_file() {
+        tty::Shell::new(program.to_string(), vec![])
+    } else {
+        let mut args: Vec<String> = unset.iter().flat_map(|n| ["-u".to_string(), n.clone()]).collect();
+        args.push(program.to_string());
+        tty::Shell::new(env_tool.to_string_lossy().into_owned(), args)
+    };
     #[allow(clippy::needless_update)] // Windows has one more field
     let opts = tty::Options {
-        shell: Some(tty::Shell::new(program.to_string(), vec![])),
+        shell: Some(shell),
         working_directory: Some(dir.to_path_buf()),
         drain_on_exit: true,
         env,
@@ -84,6 +93,19 @@ impl Child {
         // SAFETY: tcgetpgrp only reads the terminal's foreground group
         let fg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
         fg > 0 && fg != self.pid
+    }
+
+    /// The command running in the foreground, as its command line ("npm run dev"), while one
+    /// runs.
+    pub fn foreground(&self) -> Option<String> {
+        // SAFETY: tcgetpgrp only reads the terminal's foreground group
+        let fg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        if fg <= 0 || fg == self.pid {
+            return None;
+        }
+        let raw = std::fs::read(format!("/proc/{fg}/cmdline")).ok()?;
+        let line = raw.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect::<Vec<_>>().join(" ");
+        (!line.is_empty()).then_some(line)
     }
 
     /// Ends the shell's session: SIGHUP, and SIGCONT for stopped jobs, to every process group

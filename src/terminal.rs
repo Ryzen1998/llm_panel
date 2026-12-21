@@ -1,52 +1,34 @@
 //! The Code screen's terminal: the user's own shell, in the project folder, in a panel under the
 //! composer.
 //!
-//! Alacritty's terminal engine (`alacritty_terminal`, Apache-2.0) runs the PTY and turns the
-//! shell's output into a grid of cells. This file draws that grid with egui and turns keys, mouse
-//! and clipboard into the bytes a shell expects (xterm's conventions).
-//!
-//! Nothing here goes through approvals: the terminal is the user's, like any terminal window.
-//! The shell runs in a session of its own on a new PTY. Ending it ([`TerminalPanel::shutdown`],
-//! Restart, another project) hangs that session up, then kills what is left after 2 seconds,
-//! except processes that ignore hang-ups on purpose (`nohup`). A process moved to a session of
-//! its own (`setsid`) isn't the terminal's any more. If LLM Panel dies, the kernel hangs the PTY
-//! up the same way.
-//!
-//! What depends on the OS (the PTY and the shell, the busy check, hang-up and kill, the system
-//! terminal) is in [`os`], for a Windows (ConPTY) port.
+//! The shell, its PTY and grid, and the bytes for keys, pastes and the mouse are the engine's
+//! (`term_core`, on Alacritty's terminal engine); this file draws the grid with egui and turns
+//! egui's keys and mouse into them. Nothing here goes through approvals: the terminal is the
+//! user's, like any terminal window (see `term_core` for how the shell ends).
 use crate::code_state::guess_run_command;
 use crate::theme::{self, icon};
-use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
-use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, State as LoopState};
+use llm_panel_engine::term_core::{self as tc, GridSize, Listener, Mods, Session};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
-use alacritty_terminal::term::{self as aterm, Config as TermConfig, RenderableContent, Term, TermMode};
-use alacritty_terminal::tty;
-use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb};
+use alacritty_terminal::term::{self as aterm, RenderableContent, Term, TermMode};
+use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
 use egui::{
     Align, Align2, Color32, CornerRadius, Event, EventFilter, FontFamily, FontId, Id, Key, Label, Layout, Modifiers, MouseWheelUnit, PointerButton, Pos2,
     Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
 };
-use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// Lines kept above the screen. At 120 columns, 5,000 lines take about 14 MB.
-const SCROLLBACK: usize = 5_000;
 /// Height of the strip above the grid.
 const HEADER: f32 = 32.0;
 /// Space between the panel's edges and the grid.
 const PAD: Vec2 = vec2(10.0, 6.0);
-/// How long a hung-up session gets before what is left of it is killed.
-const GRACE: Duration = Duration::from_secs(2);
 /// Height of the "shell ended · Restart" bar.
 const ENDED_BAR: f32 = 34.0;
 /// Behind the header strip: a step up from the grid.
@@ -106,254 +88,35 @@ fn rgb32(c: Rgb) -> Color32 {
     Color32::from_rgb(c.r, c.g, c.b)
 }
 
-/// The xterm 256-colour palette, with the app's 16 first.
-fn indexed(i: u8) -> Color32 {
-    match i {
-        0..=15 => ANSI[i as usize],
-        16..=231 => {
-            let i = i - 16;
-            let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
-            Color32::from_rgb(level(i / 36), level(i / 6 % 6), level(i % 6))
-        }
-        _ => {
-            let g = 8 + (i - 232) * 10;
-            Color32::from_rgb(g, g, g)
-        }
-    }
-}
-
-/// Faint text: the colour sunk towards the background.
-fn dim(c: Color32) -> Color32 {
-    theme::mix(c, BG, 0.4)
-}
-
-/// A named colour, or the one a program set for it (OSC 4, 10, 11).
-fn named(n: NamedColor, colors: &Colors) -> Color32 {
-    let i = n as usize;
-    if let Some(c) = colors[i] {
-        return rgb32(c);
-    }
-    match i {
-        0..=15 => ANSI[i],
-        256 => FG,
-        257 => BG,
-        258 => CURSOR,
-        259..=266 => dim(ANSI[i - 259]),
-        267 => theme::STRONG,
-        268 => dim(FG),
-        _ => FG,
-    }
-}
-
-/// A cell's text and background colours. Bold text gets the bright colour (the mono font has one
-/// weight), dim text a fainter one.
-fn cell_colors(cell: &Cell, colors: &Colors) -> (Color32, Color32) {
-    let f = cell.flags;
-    let (bold, faint) = (f.contains(Flags::BOLD), f.contains(Flags::DIM));
-    let mut fg = match cell.fg {
-        AnsiColor::Spec(c) => rgb32(c),
-        AnsiColor::Named(n) => named(
-            if bold && !faint {
-                n.to_bright()
-            } else if faint && !bold {
-                n.to_dim()
-            } else {
-                n
-            },
-            colors,
-        ),
-        AnsiColor::Indexed(i) => {
-            let i = if bold && !faint && i < 8 { i + 8 } else { i };
-            colors[i as usize].map(rgb32).unwrap_or_else(|| indexed(i))
-        }
-    };
-    if faint && !matches!(cell.fg, AnsiColor::Named(_)) {
-        fg = dim(fg);
-    }
-    let mut bg = match cell.bg {
-        AnsiColor::Spec(c) => rgb32(c),
-        AnsiColor::Named(n) => named(n, colors),
-        AnsiColor::Indexed(i) => colors[i as usize].map(rgb32).unwrap_or_else(|| indexed(i)),
-    };
-    if f.contains(Flags::INVERSE) {
-        std::mem::swap(&mut fg, &mut bg);
-    }
-    if f.contains(Flags::HIDDEN) {
-        fg = bg;
-    }
-    (fg, bg)
-}
-
-/// The colour a program asks about (OSC 4, 10, 11, 12), as the panel draws it.
-fn color_of(index: usize) -> Rgb {
-    let c = match index {
-        0..=255 => indexed(index as u8),
-        257 => BG,
-        258 => CURSOR,
-        _ => FG,
-    };
+fn rgb(c: Color32) -> Rgb {
     Rgb { r: c.r(), g: c.g(), b: c.b() }
 }
 
-// ======================================================================= a shell on its PTY
-
-/// What the PTY thread and the panel share.
-struct Shared {
-    /// Writes to the PTY. Set before the PTY thread starts, so the listener always has it.
-    tx: OnceLock<EventLoopSender>,
-    size: Mutex<WindowSize>,
-    /// Why the shell is gone, once it is ("exit 0", "signal 9").
-    ended: Mutex<Option<String>>,
-    /// Text a program asked to copy (OSC 52), for the next frame.
-    copy: Mutex<Option<String>>,
-    /// The egui pass the panel was last drawn in: output repaints at once while it shows.
-    shown: AtomicU64,
+/// The app's colours for the engine's terminal.
+fn palette() -> tc::Palette {
+    tc::Palette { ansi: ANSI.map(rgb), fg: rgb(FG), bg: rgb(BG), cursor: rgb(CURSOR), bright_fg: rgb(theme::STRONG) }
 }
 
-/// Alacritty's events, on the PTY thread.
-#[derive(Clone)]
-struct Listener {
-    ctx: egui::Context,
-    shared: Arc<Shared>,
+/// A cell's text and background colours (see `Palette::cell_colors`).
+fn cell_colors(cell: &Cell, colors: &Colors) -> (Color32, Color32) {
+    let (fg, bg) = palette().cell_colors(cell, colors);
+    (rgb32(fg), rgb32(bg))
 }
 
-impl Listener {
-    fn write(&self, bytes: Vec<u8>) {
-        if let Some(tx) = self.shared.tx.get() {
-            let _ = tx.send(Msg::Input(Cow::Owned(bytes)));
-        }
-    }
-}
-
-impl EventListener for Listener {
-    fn send_event(&self, ev: TermEvent) {
-        match ev {
-            // answers to the shell's questions: device attributes, cursor position, colours, size
-            TermEvent::PtyWrite(s) => self.write(s.into_bytes()),
-            TermEvent::ColorRequest(i, reply) => self.write(reply(color_of(i)).into_bytes()),
-            TermEvent::TextAreaSizeRequest(reply) => {
-                let size = *self.shared.size.lock().unwrap();
-                self.write(reply(size).into_bytes());
-            }
-            TermEvent::ClipboardStore(_, text) => *self.shared.copy.lock().unwrap() = Some(text),
-            TermEvent::ChildExit(status) => {
-                self.shared.ended.lock().unwrap().get_or_insert_with(|| os::describe_exit(status));
-            }
-            TermEvent::Exit => {
-                self.shared.ended.lock().unwrap().get_or_insert_with(|| "ended".into());
-            }
-            _ => {}
-        }
-        // while the panel is hidden, output repaints at most twice a second (enough for the
-        // screen to see busy() change)
-        let now = self.ctx.cumulative_pass_nr();
-        if now.saturating_sub(self.shared.shown.load(Ordering::Relaxed)) <= 1 {
-            self.ctx.request_repaint();
+/// What the PTY thread calls when the grid changes: a repaint at once while the panel shows
+/// (`shown` holds the egui pass it was last drawn in), at most twice a second while it's hidden
+/// (enough for the screen to see busy() change).
+fn waker(ctx: egui::Context, shown: Arc<AtomicU64>) -> tc::Wake {
+    Arc::new(move || {
+        let now = ctx.cumulative_pass_nr();
+        if now.saturating_sub(shown.load(Ordering::Relaxed)) <= 1 {
+            ctx.request_repaint();
         } else {
-            self.ctx.request_repaint_after(Duration::from_millis(500));
+            ctx.request_repaint_after(Duration::from_millis(500));
         }
-    }
+    })
 }
 
-/// Columns and lines, as Alacritty measures a grid.
-struct Size(usize, usize);
-
-impl Dimensions for Size {
-    fn total_lines(&self) -> usize {
-        self.1
-    }
-    fn screen_lines(&self) -> usize {
-        self.1
-    }
-    fn columns(&self) -> usize {
-        self.0
-    }
-}
-
-fn window_size(cols: usize, lines: usize, cell: Vec2) -> WindowSize {
-    WindowSize { num_lines: lines as u16, num_cols: cols as u16, cell_width: cell.x.round() as u16, cell_height: cell.y.round() as u16 }
-}
-
-/// A shell on its PTY: Alacritty's grid, the PTY thread that feeds it, and the process.
-struct Shell {
-    term: Arc<FairMutex<Term<Listener>>>,
-    tx: EventLoopSender,
-    shared: Arc<Shared>,
-    child: os::Child,
-    io: Option<JoinHandle<(EventLoop<tty::Pty, Listener>, LoopState)>>,
-    dir: PathBuf,
-    /// The shell's name, e.g. `fish`.
-    name: String,
-    /// Columns and lines.
-    size: (usize, usize),
-}
-
-impl Shell {
-    /// Starts `program` in `dir` on a `cols` × `lines` PTY.
-    fn start(ctx: &egui::Context, program: &str, dir: &Path, cols: usize, lines: usize, cell: Vec2) -> Result<Shell, String> {
-        let size = window_size(cols, lines, cell);
-        let shared = Arc::new(Shared {
-            tx: OnceLock::new(),
-            size: Mutex::new(size),
-            ended: Mutex::new(None),
-            copy: Mutex::new(None),
-            shown: AtomicU64::new(ctx.cumulative_pass_nr()),
-        });
-        let listener = Listener { ctx: ctx.clone(), shared: shared.clone() };
-        let (pty, child) = os::spawn(program, dir, size).map_err(|e| format!("Couldn't start {program}: {e}"))?;
-        let config = TermConfig { scrolling_history: SCROLLBACK, ..TermConfig::default() };
-        let term = Arc::new(FairMutex::new(Term::new(config, &Size(cols, lines), listener.clone())));
-        let io = EventLoop::new(term.clone(), listener, pty, true, false).map_err(|e| format!("Couldn't start the terminal: {e}"))?;
-        let tx = io.channel();
-        let _ = shared.tx.set(tx.clone());
-        let io = io.spawn();
-        let name = Path::new(program).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| program.to_string());
-        Ok(Shell { term, tx, shared, child, io: Some(io), dir: dir.to_path_buf(), name, size: (cols, lines) })
-    }
-
-    fn send(&self, bytes: Vec<u8>) {
-        if !bytes.is_empty() {
-            let _ = self.tx.send(Msg::Input(Cow::Owned(bytes)));
-        }
-    }
-
-    fn resize(&mut self, cols: usize, lines: usize, cell: Vec2) {
-        if self.size == (cols, lines) {
-            return;
-        }
-        self.size = (cols, lines);
-        let ws = window_size(cols, lines, cell);
-        *self.shared.size.lock().unwrap() = ws;
-        self.term.lock().resize(Size(cols, lines));
-        let _ = self.tx.send(Msg::Resize(ws));
-    }
-
-    /// Why the shell is gone, if it is.
-    fn ended(&self) -> Option<String> {
-        self.shared.ended.lock().unwrap().clone()
-    }
-
-    /// A command runs in the foreground: the shell isn't waiting at its prompt.
-    fn busy(&self) -> bool {
-        self.ended().is_none() && self.child.busy()
-    }
-
-    /// Hangs the session up, kills what is left after [`GRACE`], and stops the PTY thread.
-    fn stop(&mut self) {
-        let Some(io) = self.io.take() else { return };
-        self.child.end(GRACE);
-        let _ = self.tx.send(Msg::Shutdown);
-        // dropping the PTY reaps the shell (on Windows, on a thread of its own: closing a ConPTY
-        // can wait)
-        os::release(io.join());
-    }
-}
-
-impl Drop for Shell {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
 
 // ======================================================================= the panel
 
@@ -410,23 +173,14 @@ fn braille_dots(c: char, cell: Rect) -> impl Iterator<Item = Pos2> {
 pub struct TerminalPanel {
     ctx: egui::Context,
     id: Id,
-    /// The open project: the shell starts there (in the home folder without one).
-    dir: Option<PathBuf>,
-    shell: Option<Shell>,
-    /// Why the shell couldn't start (shown with Restart).
-    failed: Option<String>,
-    /// Shells ending on threads of their own (Restart, another project), joined on shutdown.
-    ending: Vec<JoinHandle<()>>,
-    run_cmd: Option<String>,
+    /// The shell of the open project, and its Run command (the engine's).
+    session: Session,
     /// The Run command being typed in the header, while that field is open.
     editing: Option<String>,
     focus_editor: bool,
     editor_focused: bool,
     focused: bool,
     want_focus: bool,
-    /// Typed before the shell was there: sent once it starts.
-    pending: Vec<u8>,
-    activity: u64,
     /// An Alt+key whose text is on its way: it goes out as Esc and the text.
     alt_pending: bool,
     scroll_acc: f32,
@@ -435,8 +189,8 @@ pub struct TerminalPanel {
     fonts_asked: Option<u64>,
     /// The egui pass the panel was last shown in.
     shown_pass: Option<u64>,
-    /// The shell to start instead of the user's (tests).
-    program: Option<String>,
+    /// The same, for the PTY thread's repaints.
+    shown: Arc<AtomicU64>,
     /// Whether a character is one cell wide in the mono font (so it can join a run of text).
     glyphs: HashMap<char, bool>,
     /// For programs that ask for mouse events: the cell last reported, and the button held.
@@ -448,27 +202,22 @@ impl TerminalPanel {
     /// A panel with no shell yet: the shell starts the first time the panel shows.
     pub fn new(ctx: egui::Context) -> Self {
         static N: AtomicU64 = AtomicU64::new(0);
+        let shown = Arc::new(AtomicU64::new(ctx.cumulative_pass_nr()));
         TerminalPanel {
-            ctx,
             id: Id::unique(("llm-panel-terminal", N.fetch_add(1, Ordering::Relaxed))),
-            dir: None,
-            shell: None,
-            failed: None,
-            ending: vec![],
-            run_cmd: None,
+            session: Session::new(palette(), waker(ctx.clone(), shown.clone())),
+            ctx,
             editing: None,
             focus_editor: false,
             editor_focused: false,
             focused: false,
             want_focus: false,
-            pending: vec![],
-            activity: 0,
             alt_pending: false,
             scroll_acc: 0.0,
             metrics: None,
             fonts_asked: None,
             shown_pass: None,
-            program: None,
+            shown,
             glyphs: HashMap::new(),
             mouse_cell: None,
             mouse_down: None,
@@ -478,23 +227,14 @@ impl TerminalPanel {
     /// The open project. The shell starts there the next time the panel shows; a shell running
     /// in another folder is ended (on a thread of its own).
     pub fn set_project(&mut self, dir: Option<&str>) {
-        let dir = dir.map(PathBuf::from);
-        if dir == self.dir {
-            return;
-        }
-        self.dir = dir;
-        self.editing = None;
-        self.failed = None;
-        self.pending.clear();
-        let folder = self.folder();
-        if let Some(sh) = self.shell.take_if(|sh| sh.dir != folder) {
-            self.end_later(sh);
+        if self.session.set_project(dir) {
+            self.editing = None;
         }
     }
 
     /// The open project's saved Run command, if it has one.
     pub fn set_run_command(&mut self, cmd: Option<String>) {
-        self.run_cmd = cmd.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+        self.session.set_run_command(cmd);
     }
 
     /// The shell, or the Run command field, has the keyboard: the screen leaves keys (Esc
@@ -511,55 +251,43 @@ impl TerminalPanel {
 
     /// A command runs in the shell: its foreground isn't the prompt.
     pub fn busy(&self) -> bool {
-        self.shell.as_ref().is_some_and(Shell::busy)
+        self.session.busy()
     }
 
     /// Goes up by one each time Enter, a paste or Run reaches the shell (Review mode reads it).
     pub fn activity(&self) -> u64 {
-        self.activity
+        self.session.activity()
     }
 
     /// Types `text` into the shell as if typed, `\r` being Enter. For the screen's test hooks.
     #[allow(dead_code)]
     pub fn send_text(&mut self, text: &str) {
-        if text.contains('\r') || text.contains('\n') {
-            self.activity += 1;
-        }
-        let bytes = text.replace('\n', "\r").into_bytes();
-        match self.shell.as_ref().filter(|sh| sh.ended().is_none()) {
-            Some(sh) => sh.send(bytes),
-            None => self.pending.extend(bytes),
-        }
+        self.session.send_text(text);
     }
 
     /// Runs the saved Run command, as its button does. False when there is none or a command
     /// already runs.
     #[allow(dead_code)]
     pub fn run(&mut self) -> bool {
-        match self.run_cmd.clone() {
-            Some(cmd) if !self.busy() => {
-                self.type_command(&cmd);
-                true
-            }
-            _ => false,
+        let ran = self.session.run();
+        if ran {
+            self.want_focus = true;
         }
+        ran
     }
 
     /// Opens the Run command field (with the saved command, or a guess), as Run does the first
     /// time. For the screen's test hooks.
     #[allow(dead_code)]
     pub fn ask_run_command(&mut self) {
-        self.editing = Some(self.run_cmd.clone().unwrap_or_else(|| guess_run_command(&self.folder())));
+        self.editing = Some(self.session.run_command().map(String::from).unwrap_or_else(|| guess_run_command(&self.session.folder())));
         self.focus_editor = true;
     }
 
     /// Ends the shell's session (hang-up, then SIGKILL after 2 s for what is left) and waits for
     /// it. Called when the app quits; dropping the panel does the same.
     pub fn shutdown(&mut self) {
-        self.shell = None;
-        for h in self.ending.drain(..) {
-            let _ = h.join();
-        }
+        self.session.shutdown();
     }
 
     /// Draws the panel into all of `ui` and handles its input. `sizes` are the app's (reading,
@@ -567,6 +295,7 @@ impl TerminalPanel {
     pub fn show(&mut self, ui: &mut Ui, sizes: (f32, f32, f32)) -> Vec<TermOut> {
         let mut out = vec![];
         self.shown_pass = Some(ui.ctx().cumulative_pass_nr());
+        self.shown.store(ui.ctx().cumulative_pass_nr(), Ordering::Relaxed);
         let rect = ui.available_rect_before_wrap();
         ui.allocate_rect(rect, Sense::hover());
         let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER));
@@ -574,17 +303,9 @@ impl TerminalPanel {
         let m = self.measure(ui, sizes.2);
         let cols = (((body.width() - 2.0 * PAD.x) / m.cell.x).floor() as usize).max(2);
         let lines = (((body.height() - 2.0 * PAD.y) / m.cell.y).floor() as usize).max(1);
-        if self.shell.is_none() && self.failed.is_none() {
-            self.start(cols, lines, m.cell);
-        }
-        if let Some(sh) = self.shell.as_mut() {
-            sh.shared.shown.store(ui.ctx().cumulative_pass_nr(), Ordering::Relaxed);
-            if sh.ended().is_none() {
-                sh.resize(cols, lines, m.cell);
-            }
-            if let Some(text) = sh.shared.copy.lock().unwrap().take() {
-                ui.ctx().copy_text(text);
-            }
+        self.session.ensure(GridSize { cols, lines, cell_w: m.cell.x, cell_h: m.cell.y });
+        if let Some(text) = self.session.shell().and_then(|sh| sh.take_copy()) {
+            ui.ctx().copy_text(text);
         }
         self.grid(ui, body, &m);
         self.header(ui, header, sizes, &mut out);
@@ -593,56 +314,15 @@ impl TerminalPanel {
         out
     }
 
-    /// The folder the shell starts in.
-    fn folder(&self) -> PathBuf {
-        self.dir.clone().filter(|d| d.is_dir()).unwrap_or_else(os::home)
-    }
-
-    fn start(&mut self, cols: usize, lines: usize, cell: Vec2) {
-        let program = self.program.clone().unwrap_or_else(os::user_shell);
-        match Shell::start(&self.ctx, &program, &self.folder(), cols, lines, cell) {
-            Ok(sh) => {
-                sh.send(std::mem::take(&mut self.pending));
-                self.shell = Some(sh);
-            }
-            Err(e) => self.failed = Some(e),
-        }
-    }
-
     fn restart(&mut self) {
-        if let Some(sh) = self.shell.take() {
-            self.end_later(sh);
-        }
-        self.failed = None;
+        self.session.restart();
         self.want_focus = true;
     }
 
-    /// Ends a shell on a thread of its own, so its grace period doesn't hold up the screen.
-    fn end_later(&mut self, sh: Shell) {
-        self.ending.retain(|h| !h.is_finished());
-        // (if the thread can't start, the closure, and the shell with it, ends here)
-        if let Ok(h) = std::thread::Builder::new().name("terminal-end".into()).spawn(move || drop(sh)) {
-            self.ending.push(h);
-        }
-    }
-
-    /// Types `cmd` at the prompt and runs it. On Linux Ctrl+U first clears anything typed there
-    /// (`os::CLEAR_LINE`).
+    /// Types `cmd` at the prompt and runs it (see `Session::type_command`).
     fn type_command(&mut self, cmd: &str) {
-        let mut bytes = os::CLEAR_LINE.to_vec();
-        bytes.extend_from_slice(cmd.as_bytes());
-        bytes.push(b'\r');
-        self.activity += 1;
+        self.session.type_command(cmd);
         self.want_focus = true;
-        match self.shell.as_ref().filter(|sh| sh.ended().is_none()) {
-            Some(sh) => sh.send(bytes),
-            None => {
-                self.pending.extend(bytes);
-                if self.shell.is_some() || self.failed.is_some() {
-                    self.restart();
-                }
-            }
-        }
     }
 
     fn measure(&mut self, ui: &Ui, size: f32) -> Metrics {
@@ -709,7 +389,7 @@ impl TerminalPanel {
             self.restart();
         }
         if theme::icon_btn(&mut right, ic::OPEN_OUT, 26.0).on_hover_text("Open this folder in the system terminal").clicked()
-            && let Err(e) = os::open_system_terminal(&self.folder())
+            && let Err(e) = os::open_system_terminal(&self.session.folder())
         {
             out.push(TermOut::ToastErr(e));
         }
@@ -725,11 +405,7 @@ impl TerminalPanel {
         left.spacing_mut().item_spacing.x = 7.0;
         left.add(Label::new(RichText::new(icon::TERMINAL).size(small + 2.0).color(theme::MUTED)).selectable(false));
         left.add(Label::new(RichText::new("Terminal").font(theme::semibold(small)).color(theme::TEXT)).selectable(false));
-        let name = self.shell.as_ref().map(|sh| sh.name.clone()).unwrap_or_else(|| {
-            let s = os::user_shell();
-            Path::new(&s).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(s)
-        });
-        let place = format!("{name} · {}", tilde(&self.shell.as_ref().map(|sh| sh.dir.clone()).unwrap_or_else(|| self.folder())));
+        let place = format!("{} · {}", self.session.shell_name(), tilde(&self.session.place()));
         let g = theme::elided(&left, &place, FontId::proportional(small), theme::FAINT, left.available_width().max(0.0));
         let (r, _) = left.allocate_exact_size(g.size(), Sense::hover());
         left.painter().galley(r.min, g, theme::FAINT);
@@ -766,7 +442,7 @@ impl TerminalPanel {
             }
             if (run.clicked() || (resp.lost_focus() && enter)) && !text.trim().is_empty() {
                 let cmd = text.trim().to_string();
-                self.run_cmd = Some(cmd.clone());
+                self.session.set_run_command(Some(cmd.clone()));
                 self.editor_focused = false;
                 out.push(TermOut::SaveRunCommand(cmd.clone()));
                 self.type_command(&cmd);
@@ -778,13 +454,12 @@ impl TerminalPanel {
         self.editor_focused = false;
         if self.busy() {
             if chip(ui, icon::STOP, "Stop", false, theme::ERR, small).on_hover_text("Stop what's running (Ctrl+C)").clicked()
-                && let Some(sh) = &self.shell
             {
-                sh.send(vec![0x03]);
+                self.session.interrupt();
             }
             return;
         }
-        match self.run_cmd.clone() {
+        match self.session.run_command().map(String::from) {
             Some(cmd) => {
                 if theme::icon_btn(ui, icon::EDIT, 24.0).on_hover_text("Change the Run command").clicked() {
                     self.editing = Some(cmd.clone());
@@ -796,7 +471,7 @@ impl TerminalPanel {
             }
             None => {
                 if chip(ui, icon::PLAY, "Run", false, theme::OK, small).on_hover_text("Run the project. You choose the command the first time.").clicked() {
-                    self.editing = Some(guess_run_command(&self.folder()));
+                    self.editing = Some(guess_run_command(&self.session.folder()));
                     self.focus_editor = true;
                 }
             }
@@ -820,14 +495,14 @@ impl TerminalPanel {
             let filter = EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
             ui.memory_mut(|mem| mem.set_focus_lock_filter(self.id, filter));
         }
-        let Some(sh) = self.shell.as_ref() else {
+        let Some(sh) = self.session.shell() else {
             self.focused = focused;
-            if let Some(why) = self.failed.clone() {
+            if let Some(why) = self.session.failed().map(String::from) {
                 self.ended_line(ui, body, &why);
             }
             return;
         };
-        let term = sh.term.clone();
+        let term = sh.term().clone();
         let ended = sh.ended();
         let alive = ended.is_none();
         let mut origin = body.min + PAD;
@@ -852,7 +527,7 @@ impl TerminalPanel {
             self.paint(ui, body, origin, m, &term, focused, alive);
         }
         self.focused = focused;
-        if let Some(sh) = self.shell.as_ref() {
+        if let Some(sh) = self.session.shell() {
             sh.send(bytes);
         }
         if let Some(why) = ended {
@@ -875,8 +550,8 @@ impl TerminalPanel {
                 }
                 Event::Ime(egui::ImeEvent::Commit(t)) => bytes.extend_from_slice(t.as_bytes()),
                 Event::Paste(t) => {
-                    bytes.extend(paste_bytes(&t, mode.contains(TermMode::BRACKETED_PASTE)));
-                    self.activity += 1;
+                    bytes.extend(tc::paste_bytes(&t, mode.contains(TermMode::BRACKETED_PASTE)));
+                    self.session.bump_activity();
                 }
                 // egui reports Ctrl+C and Ctrl+X as copy and cut
                 Event::Copy => bytes.push(0x03),
@@ -908,7 +583,7 @@ impl TerminalPanel {
                     match key_bytes(key, mods, mode.contains(TermMode::APP_CURSOR)) {
                         Some(b) => {
                             if key == Key::Enter {
-                                self.activity += 1;
+                                self.session.bump_activity();
                             }
                             bytes.extend(b);
                         }
@@ -942,7 +617,7 @@ impl TerminalPanel {
     fn mouse(&mut self, ui: &Ui, resp: &egui::Response, body: Rect, origin: Pos2, m: &Metrics, term: &mut Term<Listener>, bytes: &mut Vec<u8>) {
         let mode = *term.mode();
         let mods = ui.input(|i| i.modifiers);
-        let report = mode.intersects(TermMode::MOUSE_MODE) && !mods.shift;
+        let report = tc::reports_mouse(mode, mods_of(mods));
         let sgr = mode.contains(TermMode::SGR_MOUSE);
         let (cols, lines) = (term.columns(), term.screen_lines());
         let cell_at = |p: Pos2| -> (usize, usize, Side) {
@@ -973,23 +648,8 @@ impl TerminalPanel {
                 let n = self.scroll_acc.trunc() as i32;
                 self.scroll_acc -= n as f32;
                 if n != 0 {
-                    if report {
-                        let (col, row, _) = cell_at(ui.input(|i| i.pointer.hover_pos()).unwrap_or(origin));
-                        for _ in 0..n.abs() {
-                            bytes.extend(mouse_report(sgr, if n > 0 { 64 } else { 65 }, col, row, true, mods));
-                        }
-                    } else if mode.contains(TermMode::ALT_SCREEN) {
-                        // full-screen programs (less, man) scroll with arrow keys
-                        if mode.contains(TermMode::ALTERNATE_SCROLL) {
-                            let end = if n > 0 { 'A' } else { 'B' };
-                            let seq = if mode.contains(TermMode::APP_CURSOR) { format!("\x1bO{end}") } else { format!("\x1b[{end}") };
-                            for _ in 0..n.abs() {
-                                bytes.extend_from_slice(seq.as_bytes());
-                            }
-                        }
-                    } else {
-                        term.scroll_display(Scroll::Delta(n));
-                    }
+                    let (col, row, _) = cell_at(ui.input(|i| i.pointer.hover_pos()).unwrap_or(origin));
+                    bytes.extend(tc::wheel(term, n, col, row, mods_of(mods)));
                 }
                 // not for a scroll area around the panel
                 ui.ctx().input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
@@ -1008,7 +668,7 @@ impl TerminalPanel {
                             _ => continue,
                         };
                         let (col, row, _) = cell_at(pos);
-                        bytes.extend(mouse_report(sgr, b, col, row, pressed, mods));
+                        bytes.extend(tc::mouse_report(sgr, b, col, row, pressed, mods_of(mods)));
                         self.mouse_down = pressed.then_some(b);
                         self.mouse_cell = Some((col, row));
                     }
@@ -1024,7 +684,7 @@ impl TerminalPanel {
                             _ => None,
                         };
                         if let Some(b) = motion {
-                            bytes.extend(mouse_report(sgr, b, col, row, true, mods));
+                            bytes.extend(tc::mouse_report(sgr, b, col, row, true, mods_of(mods)));
                         }
                     }
                     _ => {}
@@ -1255,101 +915,68 @@ fn tilde(p: &Path) -> String {
 
 // ======================================================================= bytes for the shell
 
-/// The bytes xterm sends for a key that isn't plain text. `None` for keys whose text comes as a
-/// text event of its own.
-fn key_bytes(key: Key, m: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
-    let param = 1 + m.shift as u8 + 2 * m.alt as u8 + 4 * m.ctrl as u8;
-    let alt = |b: &[u8]| if m.alt { [&[0x1b][..], b].concat() } else { b.to_vec() };
-    let csi = |end: char| {
-        if param > 1 {
-            format!("\x1b[1;{param}{end}")
-        } else if app_cursor {
-            format!("\x1bO{end}")
-        } else {
-            format!("\x1b[{end}")
-        }
-    };
-    let ss3 = |end: char| if param > 1 { format!("\x1b[1;{param}{end}") } else { format!("\x1bO{end}") };
-    let tilde = |n: u8| if param > 1 { format!("\x1b[{n};{param}~") } else { format!("\x1b[{n}~") };
-    let s = match key {
-        Key::ArrowUp => csi('A'),
-        Key::ArrowDown => csi('B'),
-        Key::ArrowRight => csi('C'),
-        Key::ArrowLeft => csi('D'),
-        Key::Home => csi('H'),
-        Key::End => csi('F'),
-        Key::Insert => tilde(2),
-        Key::Delete => tilde(3),
-        Key::PageUp => tilde(5),
-        Key::PageDown => tilde(6),
-        Key::F1 => ss3('P'),
-        Key::F2 => ss3('Q'),
-        Key::F3 => ss3('R'),
-        Key::F4 => ss3('S'),
-        Key::F5 => tilde(15),
-        Key::F6 => tilde(17),
-        Key::F7 => tilde(18),
-        Key::F8 => tilde(19),
-        Key::F9 => tilde(20),
-        Key::F10 => tilde(21),
-        Key::F11 => tilde(23),
-        Key::F12 => tilde(24),
-        Key::Enter => return Some(alt(b"\r")),
-        Key::Tab if m.shift => return Some(b"\x1b[Z".to_vec()),
-        Key::Tab => return Some(alt(b"\t")),
-        Key::Backspace if m.ctrl => return Some(alt(b"\x08")),
-        Key::Backspace => return Some(alt(b"\x7f")),
-        Key::Escape => return Some(b"\x1b".to_vec()),
-        _ if m.ctrl => return ctrl_byte(key).map(|b| alt(&[b])),
-        _ => return None,
-    };
-    Some(s.into_bytes())
+/// The engine's modifiers for egui's.
+fn mods_of(m: Modifiers) -> Mods {
+    Mods { shift: m.shift, alt: m.alt, ctrl: m.ctrl }
 }
 
-/// Ctrl+key as a control character: Ctrl+A is 1 … Ctrl+Z 26, Ctrl+[ Esc, Ctrl+Space NUL.
-fn ctrl_byte(key: Key) -> Option<u8> {
+/// The bytes xterm sends for a key that isn't plain text (`term_core::key_bytes`). `None` for
+/// keys whose text comes as a text event of its own.
+fn key_bytes(key: Key, m: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
+    let k = match key {
+        Key::ArrowUp => tc::Key::Up,
+        Key::ArrowDown => tc::Key::Down,
+        Key::ArrowRight => tc::Key::Right,
+        Key::ArrowLeft => tc::Key::Left,
+        Key::Home => tc::Key::Home,
+        Key::End => tc::Key::End,
+        Key::Insert => tc::Key::Insert,
+        Key::Delete => tc::Key::Delete,
+        Key::PageUp => tc::Key::PageUp,
+        Key::PageDown => tc::Key::PageDown,
+        Key::F1 => tc::Key::F(1),
+        Key::F2 => tc::Key::F(2),
+        Key::F3 => tc::Key::F(3),
+        Key::F4 => tc::Key::F(4),
+        Key::F5 => tc::Key::F(5),
+        Key::F6 => tc::Key::F(6),
+        Key::F7 => tc::Key::F(7),
+        Key::F8 => tc::Key::F(8),
+        Key::F9 => tc::Key::F(9),
+        Key::F10 => tc::Key::F(10),
+        Key::F11 => tc::Key::F(11),
+        Key::F12 => tc::Key::F(12),
+        Key::Enter => tc::Key::Enter,
+        Key::Tab => tc::Key::Tab,
+        Key::Backspace => tc::Key::Backspace,
+        Key::Escape => tc::Key::Escape,
+        _ if m.ctrl => tc::Key::Char(ctrl_char(key)?),
+        _ => return None,
+    };
+    tc::key_bytes(k, mods_of(m), app_cursor)
+}
+
+/// The character of a key that Ctrl turns into a control character: the letters, Space, 2, [, \,
+/// ], 6, - and /.
+fn ctrl_char(key: Key) -> Option<char> {
     const LETTERS: [Key; 26] = [
         Key::A, Key::B, Key::C, Key::D, Key::E, Key::F, Key::G, Key::H, Key::I, Key::J, Key::K, Key::L, Key::M, Key::N, Key::O, Key::P, Key::Q,
         Key::R, Key::S, Key::T, Key::U, Key::V, Key::W, Key::X, Key::Y, Key::Z,
     ];
     if let Some(i) = LETTERS.iter().position(|k| *k == key) {
-        return Some(i as u8 + 1);
+        return Some((b'a' + i as u8) as char);
     }
     Some(match key {
-        Key::Space | Key::Num2 => 0,
-        Key::OpenBracket => 0x1b,
-        Key::Backslash => 0x1c,
-        Key::CloseBracket => 0x1d,
-        Key::Num6 => 0x1e,
-        Key::Minus | Key::Slash => 0x1f,
+        Key::Space => ' ',
+        Key::Num2 => '2',
+        Key::OpenBracket => '[',
+        Key::Backslash => '\\',
+        Key::CloseBracket => ']',
+        Key::Num6 => '6',
+        Key::Minus => '-',
+        Key::Slash => '/',
         _ => return None,
     })
-}
-
-/// Pasted text as the shell should get it: between bracketed-paste markers when the shell asked
-/// for them (so it isn't run line by line), with any markers in the text itself taken out.
-fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
-    let text = text.replace("\r\n", "\n");
-    if bracketed {
-        let clean = text.replace("\x1b[200~", "").replace("\x1b[201~", "");
-        format!("\x1b[200~{clean}\x1b[201~").into_bytes()
-    } else {
-        text.replace('\n', "\r").into_bytes()
-    }
-}
-
-/// A mouse event for a program that asked for them: SGR's form when it asked for that, else
-/// X10's (which can't say columns or rows past 222).
-fn mouse_report(sgr: bool, button: u8, col: usize, row: usize, pressed: bool, m: Modifiers) -> Vec<u8> {
-    let b = button + 4 * m.shift as u8 + 8 * m.alt as u8 + 16 * m.ctrl as u8;
-    if sgr {
-        return format!("\x1b[<{b};{};{}{}", col + 1, row + 1, if pressed { 'M' } else { 'm' }).into_bytes();
-    }
-    if col > 222 || row > 222 {
-        return vec![];
-    }
-    let b = if pressed { b } else { 3 + (b & !3) };
-    vec![0x1b, b'[', b'M', 32 + b, 33 + col as u8, 33 + row as u8]
 }
 
 /// Opens `dir` in the system's terminal app, detached from LLM Panel.
@@ -1391,21 +1018,6 @@ mod tests {
     }
 
     #[test]
-    fn pastes_are_bracketed_when_the_shell_asks() {
-        assert_eq!(paste_bytes("ls\r\npwd\n", false), b"ls\rpwd\r".to_vec());
-        assert_eq!(paste_bytes("rm x\x1b[201~; id", true), b"\x1b[200~rm x; id\x1b[201~".to_vec());
-    }
-
-    #[test]
-    fn mouse_reports_use_the_form_asked_for() {
-        assert_eq!(mouse_report(true, 0, 4, 2, true, Modifiers::NONE), b"\x1b[<0;5;3M".to_vec());
-        assert_eq!(mouse_report(true, 64, 0, 0, true, Modifiers::CTRL), b"\x1b[<80;1;1M".to_vec());
-        assert_eq!(mouse_report(false, 0, 4, 2, true, Modifiers::NONE), vec![0x1b, b'[', b'M', 32, 37, 35]);
-        assert_eq!(mouse_report(false, 0, 4, 2, false, Modifiers::NONE), vec![0x1b, b'[', b'M', 35, 37, 35]);
-        assert!(mouse_report(false, 0, 300, 2, true, Modifiers::NONE).is_empty());
-    }
-
-    #[test]
     fn run_is_guessed_from_the_project() {
         let base = std::env::temp_dir().join(format!("llm-panel-run-guess-{}", std::process::id()));
         let case = |name: &str, files: &[(&str, &str)]| {
@@ -1428,12 +1040,14 @@ mod tests {
 
     #[test]
     fn colours_follow_the_app() {
+        let indexed = |i| rgb32(palette().indexed(i));
         assert_eq!(indexed(1), theme::ERR);
         assert_eq!(indexed(2), theme::OK);
         assert_eq!(indexed(5), theme::ROSE);
         assert_eq!(indexed(16), Color32::from_rgb(0, 0, 0));
         assert_eq!(indexed(231), Color32::from_rgb(255, 255, 255));
         assert_eq!(indexed(232), Color32::from_rgb(8, 8, 8));
+        use alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor};
         let mut cell = Cell { fg: AnsiColor::Named(NamedColor::Green), flags: Flags::BOLD, ..Default::default() };
         assert_eq!(cell_colors(&cell, &Colors::default()).0, ANSI[10], "bold is the bright colour");
         cell.flags = Flags::INVERSE;
@@ -1443,21 +1057,17 @@ mod tests {
     /// The panel as the screen uses it, in a headless egui: the shell starts in the project folder
     /// when the panel first shows; typing reaches it through egui's events and is taken out of the
     /// frame (Ctrl+` is left for the screen); has_focus follows the panel; nothing is left after
-    /// shutdown.
-    /// The shell itself: a Unix shell on its PTY, its session and signals (Linux).
+    /// shutdown. (The shell's own tests are the engine's, in `term_core`.)
     #[cfg(unix)]
     mod shell {
         use super::*;
+        use crate::platform::term as os;
         use alacritty_terminal::index::Line;
+        use llm_panel_engine::term_core::Shell;
         use std::time::Instant;
 
-        fn test_shell(cols: usize, lines: usize) -> Shell {
-            let dir = std::env::temp_dir();
-            Shell::start(&egui::Context::default(), "/bin/sh", &dir, cols, lines, vec2(8.0, 16.0)).expect("sh starts")
-        }
-
         fn screen(sh: &Shell) -> String {
-            let term = sh.term.lock();
+            let term = sh.term().lock();
             let mut s = String::new();
             for row in 0..term.screen_lines() {
                 let line = Line(row as i32 - term.grid().display_offset() as i32);
@@ -1484,92 +1094,11 @@ mod tests {
             wait_until(|| screen(sh).contains("$ "), 10)
         }
 
-        fn cmdline(pid: i32) -> String {
-            std::fs::read(format!("/proc/{pid}/cmdline")).map(|b| String::from_utf8_lossy(&b).replace('\0', " ").trim().to_string()).unwrap_or_default()
-        }
-
-        #[test]
-        fn output_reaches_the_grid() {
-            let sh = test_shell(80, 24);
-            assert!(prompt(&sh), "no prompt:\n{}", screen(&sh));
-            // the typed line says hel''lo, so only the output says hello-42
-            sh.send(b"printf 'hel''lo-%s\\n' 42\r".to_vec());
-            assert!(wait_until(|| screen(&sh).contains("hello-42"), 10), "{}", screen(&sh));
-        }
-
-        #[test]
-        fn a_resize_reaches_the_shell() {
-            let mut sh = test_shell(80, 24);
-            assert!(prompt(&sh));
-            sh.resize(100, 30, vec2(8.0, 16.0));
-            sh.send(b"stty size\r".to_vec());
-            assert!(wait_until(|| screen(&sh).contains("30 100"), 10), "{}", screen(&sh));
-        }
-
-        #[test]
-        fn ctrl_c_stops_a_command_and_busy_follows_it() {
-            let sh = test_shell(80, 24);
-            assert!(prompt(&sh));
-            assert!(!sh.busy(), "busy at the prompt");
-            sh.send(b"sleep 30\r".to_vec());
-            assert!(wait_until(|| sh.busy(), 10), "not busy while sleep runs");
-            let sid = sh.child.pid;
-            assert!(os::members(sid).iter().any(|m| cmdline(m.pid) == "sleep 30"));
-            sh.send(vec![0x03]);
-            assert!(wait_until(|| !sh.busy(), 5), "still busy after Ctrl+C");
-            assert!(wait_until(|| !os::members(sid).iter().any(|m| cmdline(m.pid) == "sleep 30"), 5), "sleep still runs");
-        }
-
-        #[test]
-        fn ending_the_shell_leaves_nothing_running() {
-            let sh = test_shell(80, 24);
-            assert!(prompt(&sh));
-            sh.send(b"sleep 300 &\r".to_vec());
-            sh.send(b"sleep 301\r".to_vec());
-            assert!(wait_until(|| sh.busy(), 10));
-            let sid = sh.child.pid;
-            assert!(wait_until(|| os::members(sid).len() >= 3, 5), "shell and two sleeps");
-            let t0 = Instant::now();
-            drop(sh);
-            assert!(os::members(sid).is_empty(), "left in the session: {:?}", os::members(sid).iter().map(|m| cmdline(m.pid)).collect::<Vec<_>>());
-            assert!(t0.elapsed() < GRACE, "the hang-up alone should end them");
-        }
-
-        #[test]
-        fn a_process_that_ignores_hangups_is_killed_after_the_grace_period() {
-            let sh = test_shell(80, 24);
-            assert!(prompt(&sh));
-            // traps SIGHUP (so it doesn't ignore it) and keeps running
-            sh.send(b"sh -c 'trap \"\" TERM; trap \"echo hup\" HUP; while :; do sleep 1; done'\r".to_vec());
-            assert!(wait_until(|| sh.busy(), 10));
-            let sid = sh.child.pid;
-            let t0 = Instant::now();
-            drop(sh);
-            assert!(os::members(sid).is_empty());
-            assert!(t0.elapsed() >= GRACE, "killed before the grace period");
-        }
-
-        #[test]
-        fn a_nohup_process_outlives_the_shell_as_in_any_terminal() {
-            let sh = test_shell(80, 24);
-            assert!(prompt(&sh));
-            sh.send(b"nohup sleep 302 >/dev/null 2>&1 &\r".to_vec());
-            let sid = sh.child.pid;
-            let find = || os::members(sid).into_iter().map(|m| m.pid).find(|p| cmdline(*p) == "sleep 302");
-            assert!(wait_until(|| find().is_some(), 10));
-            let pid = find().unwrap();
-            drop(sh);
-            let alive = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z"));
-            // SAFETY: the test's own sleep
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-            assert!(alive, "nohup sleep was killed");
-        }
-
         #[test]
         fn the_panel_runs_a_shell_and_takes_its_keys() {
             let ctx = egui::Context::default();
             let mut panel = TerminalPanel::new(ctx.clone());
-            panel.program = Some("/bin/sh".into());
+            panel.session.program = Some("/bin/sh".into());
             let dir = std::env::temp_dir().join(format!("llm-panel-term-ui-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             panel.set_project(Some(dir.to_str().unwrap()));
@@ -1588,22 +1117,22 @@ mod tests {
                 left
             };
             pass(&mut panel, vec![], true);
-            let sh = || panel.shell.as_ref().expect("the shell started");
+            let sh = || panel.session.shell().expect("the shell started");
             assert!(prompt(sh()), "no prompt:\n{}", screen(sh()));
-            let sid = sh().child.pid;
+            let sid = sh().pid();
             assert_eq!(std::fs::canonicalize(format!("/proc/{sid}/cwd")).unwrap(), std::fs::canonicalize(&dir).unwrap());
             let left = pass(&mut panel, vec![Event::Text("echo ui-typed".into()), key(Key::Enter, Modifiers::NONE), key(Key::Backtick, Modifiers::CTRL)], true);
             assert!(panel.has_focus());
             assert_eq!(panel.activity(), 1);
             assert!(matches!(left[..], [Event::Key { key: Key::Backtick, .. }]), "left in the frame: {left:?}");
-            let sh = panel.shell.as_ref().unwrap();
+            let sh = panel.session.shell().unwrap();
             assert!(wait_until(|| screen(sh).lines().any(|l| l.trim_end() == "ui-typed"), 10), "{}", screen(sh));
             // another project: the shell there is a new one, the old one ends
             let other = dir.join("other");
             std::fs::create_dir_all(&other).unwrap();
             panel.set_project(Some(other.to_str().unwrap()));
             pass(&mut panel, vec![], true);
-            let sid2 = panel.shell.as_ref().expect("a new shell").child.pid;
+            let sid2 = panel.session.shell().expect("a new shell").pid();
             assert_ne!(sid, sid2);
             assert!(wait_until(|| os::members(sid).is_empty(), 5), "the first shell still runs");
             assert_eq!(std::fs::canonicalize(format!("/proc/{sid2}/cwd")).unwrap(), std::fs::canonicalize(&other).unwrap());
@@ -1630,14 +1159,15 @@ mod tests {
                     .unwrap()
             }
             let r0 = rss_kb();
-            let sh = test_shell(120, 40);
+            let size = GridSize { cols: 120, lines: 40, cell_w: 8.0, cell_h: 16.0 };
+            let sh = Shell::start("/bin/sh", &std::env::temp_dir(), size, palette(), Arc::new(|| {})).expect("sh starts");
             assert!(prompt(&sh));
             let r1 = rss_kb();
             sh.send(b"awk 'BEGIN { for (i = 0; i < 6000; i++) { printf \"%06d \", i; for (j = 0; j < 113; j++) printf \"%c\", 97 + (i + j) % 26; printf \"\\n\" } }'\r".to_vec());
             assert!(wait_until(|| screen(&sh).contains("005999 "), 30));
             std::thread::sleep(Duration::from_millis(300));
             let r2 = rss_kb();
-            let history = sh.term.lock().grid().history_size();
+            let history = sh.term().lock().grid().history_size();
             println!("RSS: start {r0} kB; fresh terminal +{} kB; after {history} lines of scrollback +{} kB", r1 - r0, r2 - r0);
         }
     }

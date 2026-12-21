@@ -50,8 +50,9 @@ pub fn home() -> PathBuf {
 }
 
 /// Starts `program`, an interactive shell, in `dir` on a new ConPTY, with the app's environment
-/// plus `TERM` and `COLORTERM`, and puts it in a job that ends with LLM Panel.
-pub fn spawn(program: &str, dir: &Path, size: WindowSize) -> std::io::Result<(tty::Pty, Child)> {
+/// plus `TERM` and `COLORTERM`, and puts it in a job that ends with LLM Panel. `unset` is
+/// Linux's: on Windows the panel's own marks (DeepSeek Harness's) never reach its environment.
+pub fn spawn(program: &str, dir: &Path, size: WindowSize, _unset: &[String]) -> std::io::Result<(tty::Pty, Child)> {
     let env = HashMap::from([("TERM".to_string(), "xterm-256color".to_string()), ("COLORTERM".to_string(), "truecolor".to_string())]);
     let opts = tty::Options {
         shell: Some(tty::Shell::new(program.to_string(), vec![])),
@@ -89,6 +90,11 @@ impl Child {
         let busy = !proc::descendants(self.pid).is_empty();
         *last = Some((Instant::now(), busy));
         busy
+    }
+
+    /// The command running in the foreground: Windows can't tell which, so `None`.
+    pub fn foreground(&self) -> Option<String> {
+        None
     }
 
     /// Ends everything started from the terminal: the job, then whatever left it, then the

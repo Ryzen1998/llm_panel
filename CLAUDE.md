@@ -56,7 +56,8 @@ project; ignore it here.
 | `theme.rs` | Palette, type, radii, custom-painted controls. |
 | `code_state.rs` | The Code screen's state, shared by both apps (engine): sessions, steps, cards, modes, Review, the run commands, `guess_run_command`. |
 | `code.rs` | The Code screen: drawing (the state is `code_state.rs`), the review panel, the project MCP card, the loop guard, pictures in the composer and transcript. |
-| `terminal.rs` | The Code screen's terminal (`alacritty_terminal`): PTY, drawing, keys; OS-specific code in `mod os`. |
+| `terminal.rs` | The egui Code screen's terminal: drawing, egui's keys and mouse, on the engine's `term_core`. |
+| `term_core.rs` | The Code screen's terminal, all but the drawing (engine, both apps): the shell on its PTY (`alacritty_terminal`), the session (project, Run command, pending input, activity, restart, clean end), the palette, key, paste, mouse and wheel bytes, Ctrl+click links, the environment the shell doesn't get. OS code in `platform::term`. |
 | `mcp.rs` | MCP servers: the user's list, projects' own servers and the answers, what jcode gets, the scan of other apps, the registry. |
 | `mcp_page.rs` | The MCP page: Installed / On this machine / Catalog, the editor, Paste JSON, Check, Install. |
 | `agent.rs` | Engine interface (`Backend`, `Cmd` / `Ev`, messages' pictures) and a scripted mock engine. |
@@ -327,7 +328,11 @@ project; ignore it here.
     "Open in system terminal" starts the desktop's terminal there. The height is `Settings::term_height`.
   - No approvals: it's the user's terminal. While it has focus, keys go to the shell, except Ctrl+1, Ctrl+2 and Ctrl+`.
   - It ends when the project changes or the panel quits: a hang-up, then SIGKILL after 2 s; the kernel hangs it up if the
-    panel dies (on Windows: a job object). The PTY, spawning and kill code is in `platform::term`.
+    panel dies (on Windows: a job object). The PTY, spawning and kill code is in `platform::term`; the shell's life, its
+    input bytes and their tests are the engine's `term_core`, shared with the Qt app.
+  - The shell doesn't get LLM Panel's own variables (`LLM_PANEL_…`, among them dsh's marks, and
+    `QTWEBENGINE_CHROMIUM_FLAGS`): on Linux it starts through `env -u`. A program can't read the clipboard (OSC 52 `?`
+    gets no answer); it can still set it, as in egui before.
 - **Memory:** with Chat's memory switch on, the note (`memory::for_prompt`, 2,048 tokens at most) goes into jcode's
   system prompt through `$JCODE_HOME/prompt-overlay.md`, rewritten at each start. jcode's own memory is off
   (`[features] memory = false`, `memory_sidecar_enabled = false`). The "…" menu has the switch and "Edit memory…".
@@ -571,7 +576,7 @@ dsh starts only when the Code screen opens.
   the project picker and recent projects ("4 sessions · 2 h ago", `CodeState::project_detail`), sessions, the transcript (steps, diffs, thinking, pictures), Ask approval
   cards with Always allow, Turbo's still-asks, Plan's question and plan cards (Build in Ask / Review / Turbo), Review's
   changed files with Accept / Reject, a project's own MCP servers asked first, compact, rewind and undo, Think and the
-  modes, pictures by paste, the paperclip and a drop, the pane's Changes, Terminal (its own PTY, `Console`) and
+  modes, pictures by paste, the paperclip and a drop, the pane's Changes, Terminal (`Console`: runs one command without input and prints its text, no PTY) and
   Running tabs. A Write step's diff is from an empty file when dsh had written it already (`diff_for`).
   - Running (`running.rs`, `ProcessListModel`; `RunningPane`, `RunningChip`, `RunningPopover`): every process dsh
     starts, its time (a 1 s clock while any run), Stop and Stop all; the status bar's "N running"; rows from last time
