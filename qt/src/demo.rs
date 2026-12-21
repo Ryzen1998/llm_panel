@@ -183,7 +183,7 @@ fn artifacts_chat() -> Vec<Message> {
     for (q, a) in [
         "Make me a small web page with a long list I can scroll.",
         "A React component: a to-do list with a counter.",
-        "Draw the architecture as a Mermaid diagram.",
+        "Draw the porting plan as a Mermaid diagram.",
         "Write the README as a Markdown document.",
         "An SVG badge for the project.",
     ]
@@ -196,8 +196,8 @@ fn artifacts_chat() -> Vec<Message> {
     out
 }
 
-/// One artifact of each kind: HTML, React, Mermaid, Markdown, SVG (the first and fourth long
-/// enough to scroll).
+/// One artifact of each kind: HTML, React, Mermaid, Markdown, SVG. All but the SVG are long
+/// enough to scroll in a pane beside the chat (an SVG page fits the picture to its window).
 fn artifact_blocks() -> Vec<String> {
     let rows: String = (1..=80).map(|i| format!("<li>Row {i}: <b>{}</b> — scroll down to see more</li>\n", i * 37 % 101)).collect();
     let html = format!(
@@ -208,7 +208,8 @@ fn artifact_blocks() -> Vec<String> {
          (++window.n || (window.n = 1)) + ' times'\">Click me</button>\n</body>\n</html>\n</artifact>"
     );
     let react = "<artifact id=\"todo\" type=\"react\" title=\"To-do list\">\nimport { useState } from \"react\";\n\nexport default function \
-         Todo() {\n  const [items, setItems] = useState([\"Write the notes\", \"Port the chat screen\", \"Measure memory\"]);\n  const \
+         Todo() {\n  const first = [\"Write the notes\", \"Port the chat screen\", \"Measure memory\"];\n  const [items, setItems] = \
+         useState(() => [...first, ...Array.from({ length: 27 }, (_, i) => \"Task \" + (i + 4))]);\n  const \
          [text, setText] = useState(\"\");\n  const add = () => { if (text.trim()) { setItems([...items, text.trim()]); setText(\"\"); } \
          };\n  return (\n    <div className=\"p-6 max-w-md mx-auto font-sans\">\n      <h1 className=\"text-2xl font-semibold mb-4 \
          text-pink-700\">To-do ({items.length})</h1>\n      <div className=\"flex gap-2 mb-4\">\n        <input className=\"flex-1 border \
@@ -218,9 +219,11 @@ fn artifact_blocks() -> Vec<String> {
          <button className=\"text-gray-500\" onClick={() => setItems(items.filter((_, j) => j !== i))}>✕</button>\n          </li>\n        \
          ))}\n      </ul>\n    </div>\n  );\n}\n</artifact>"
         .to_string();
-    let mermaid = "<artifact id=\"arch\" type=\"mermaid\" title=\"Architecture\">\nflowchart LR\n  QML[Qt Quick screens] -->|cxx-qt| \
-         Engine[Rust engine]\n  Egui[egui screens] --> Engine\n  Engine --> Store[(chats, settings)]\n  Engine --> API[api: streaming]\n  \
-         API --> Server[model server]\n  Engine --> Jcode[jcode agent]\n  QML --> Web[Qt WebEngine: artifacts]\n</artifact>"
+    let mermaid = "<artifact id=\"plan\" type=\"mermaid\" title=\"Porting plan\">\nflowchart TD\n  A[Foundation: window, chat slice] --> \
+         B[Artifacts in Qt WebEngine]\n  B --> C[Design tokens in Theme.qml]\n  C --> D[Chat for real]\n  D --> E[Settings and the model \
+         server]\n  E --> F[Artifacts in full]\n  F --> G[MCP page]\n  G --> H[Code screen: transcript]\n  H --> I[Code screen: \
+         approvals]\n  I --> J[Code screen: terminal]\n  J --> K[Setup wizard]\n  K --> L{Ready to ship?}\n  L -->|yes| M[llm-panel \
+         becomes the Qt app]\n  L -->|not yet| D\n</artifact>"
         .to_string();
     let sections: String = (1..=14)
         .map(|i| {

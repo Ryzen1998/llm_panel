@@ -107,10 +107,10 @@ fn serve(url: &str) -> ffi::Reply {
 
 fn serve_chrome(path: &str) -> ffi::Reply {
     if let Some(hash) = path.strip_prefix("/show/") {
-        if !store().known.contains_key(hash) {
-            return not_found();
-        }
-        let html = FRAME_HTML.replace("__SRC__", &format!("{FRAME}/a/{hash}/")).replace("__BG__", BG);
+        let Some(kind) = store().known.get(hash).map(|v| v.kind) else { return not_found() };
+        // the viewer's frame colours (chrome.html): pages may leave their background to the browser
+        let frame_bg = if matches!(kind, Kind::Html | Kind::React) { "#ffffff" } else { BG };
+        let html = FRAME_HTML.replace("__SRC__", &format!("{FRAME}/a/{hash}/")).replace("__FRAME_BG__", frame_bg).replace("__BG__", BG);
         return reply("text/html; charset=utf-8", html.into_bytes(), Some(chrome_csp()));
     }
     if let Some(f) = path.strip_prefix("/fonts/").and_then(assets::font) {
@@ -156,29 +156,46 @@ pub fn proxy_hits() -> usize {
 }
 
 /// Before Qt starts: the web engine's network goes to a local port that drops every connection
-/// (loopback included), WebRTC can't go around it, and remote debugging stays off.
+/// (loopback included), WebRTC may not send UDP itself (only through that proxy, so nowhere; the
+/// pane leaves Qt's own WebRTC setting off so this one counts), and remote debugging and switching off
+/// Chromium's sandbox stay off whatever the environment says (artifacts are pages the model
+/// wrote). These flags replace any the environment had; the app passes Qt no command line.
 pub fn before_qt() {
-    let port = dead_proxy();
-    let flags = format!(
-        "--proxy-server=127.0.0.1:{port} --proxy-bypass-list=<-loopback> --webrtc-ip-handling-policy=disable_non_proxied_udp \
-         --force-webrtc-ip-handling-policy --no-pings --disable-background-networking"
+    let port = dead_proxy(std::env::var_os("LLM_PANEL_QT_STEPS").is_some());
+    let mut flags = format!(
+        "--proxy-server=127.0.0.1:{port} --proxy-bypass-list=<-loopback> \
+         --force-webrtc-ip-handling-policy=disable_non_proxied_udp --no-pings --disable-background-networking"
     );
+    // pages drawn without the GPU and its device left alone (tests on a private display, or a GPU
+    // driver that misbehaves)
+    if std::env::var_os("LLM_PANEL_QT_NO_GPU").is_some_and(|v| v == "1") {
+        flags.push_str(" --disable-gpu --render-node-override=/dev/null");
+    }
     // SAFETY: called first thing in main, before any other thread starts
     unsafe {
         std::env::set_var("QTWEBENGINE_CHROMIUM_FLAGS", flags);
         std::env::remove_var("QTWEBENGINE_REMOTE_DEBUGGING");
+        std::env::remove_var("QTWEBENGINE_DISABLE_SANDBOX");
     }
 }
 
-/// A local proxy that drops every connection: anything that tries the network gets nowhere.
-fn dead_proxy() -> u16 {
+/// A local proxy that drops every connection: anything that tries the network gets nowhere. Under
+/// test it first prints what each connection asked for.
+fn dead_proxy(testing: bool) -> u16 {
     match std::net::TcpListener::bind("127.0.0.1:0") {
         Ok(l) => {
             let port = l.local_addr().map(|a| a.port()).unwrap_or(1);
             std::thread::spawn(move || {
                 for s in l.incoming() {
                     PROXY_HITS.fetch_add(1, Ordering::Relaxed);
-                    drop(s);
+                    if testing && let Ok(mut s) = s {
+                        use std::io::Read;
+                        let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(300)));
+                        let mut buf = [0u8; 256];
+                        let n = s.read(&mut buf).unwrap_or(0);
+                        let first = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string();
+                        println!("proxy: {}", if first.is_empty() { "(a connection that asked nothing)" } else { &first });
+                    }
                 }
             });
             port
@@ -220,6 +237,9 @@ mod tests {
         assert!(html.contains(&format!("src=\"lpart://localhost/a/{hash}/\"")), "{html}");
         assert!(html.contains("sandbox=\"allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock\""));
         assert!(chrome.csp.contains("frame-src lpart:") && chrome.csp.contains("form-action 'none'"), "{}", chrome.csp);
+        assert!(html.contains(&format!("background: {BG}; }}")) && !html.contains("__"), "a document's frame is dark: {html}");
+        let react = String::from_utf8(serve(&register("react", "App", "export default () => null")).body).unwrap();
+        assert!(react.contains("background: #ffffff; }"), "a React page's frame is white, as in the viewer: {react}");
 
         let page = serve(&format!("lpart://localhost/a/{hash}/?r=1"));
         assert_eq!(page.status, 200);

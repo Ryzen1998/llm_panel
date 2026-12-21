@@ -44,11 +44,11 @@ jobs:
           cache: true
 
       # cxx-qt-build finds Qt through qmake (QMAKE, else the PATH the action set)
-      - name: Build (cargo build -p llm-panel-qt --features webengine)
+      - name: Build (cargo build -p llm-panel-qt, artifacts through Qt WebEngine by default)
         shell: pwsh
         run: |
           $env:QMAKE = (Get-Command qmake6 -ErrorAction SilentlyContinue)?.Source ?? (Get-Command qmake).Source
-          cargo build --release -p llm-panel-qt --features webengine
+          cargo build --release -p llm-panel-qt
           exit $LASTEXITCODE
 
       - name: Test (cargo test -p llm-panel-qt)
@@ -57,7 +57,7 @@ jobs:
           $scratch = Join-Path $env:RUNNER_TEMP 'home'
           New-Item -ItemType Directory -Force -Path $scratch | Out-Null
           $env:HOME = $scratch
-          cargo test --release -p llm-panel-qt --features webengine
+          cargo test --release -p llm-panel-qt
           exit $LASTEXITCODE
 
       # the program and the Qt it loads (QML modules from qt/qml's imports, WebEngine's process

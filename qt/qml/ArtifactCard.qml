@@ -65,6 +65,7 @@ BlockFrame {
             }
 
             Button {
+                objectName: "open"
                 text: qsTr("Open")
                 enabled: b.artState === "done"
                 onClicked: b.open(b.index)

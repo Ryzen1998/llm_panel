@@ -446,7 +446,7 @@ project; ignore it here.
   screenshot, below) and 2 in `tests/platform_boundary.rs`; the viewer's 14, plus its ignored wheel test, below; the
   Qt app's 23, 10 of them the viewer's page tests it shares). Without `--workspace` the engine's 152 don't run. The
   platform layer's own tests run in each test program that includes it. The Qt app needs Qt 6's development files
-  (qt6-base, qt6-declarative; for `--features webengine` also qt6-webengine).
+  (qt6-base, qt6-declarative, and for its default build qt6-webengine with qt6-webchannel and qt6-positioning).
   - The two Code screen `try_again` tests only do something with `LLM_PANEL_CODE_MOCK=1` (without it they print "left
     out" and pass, since Try again would start the real jcode): `LLM_PANEL_CODE_MOCK=1 cargo test --release try_again`
     under the same fake HOME.
@@ -582,13 +582,15 @@ project; ignore it here.
 `llm-panel-qt`: LLM Panel moving from egui to Qt Quick, one screen at a time, while the egui app stays the one that
 ships. Qt 6.12 from the system, CXX-Qt 0.10 between Rust and QML, native Wayland; the engine is the egui app's own
 (`llm_panel_engine`). So far (branch `claude/qt-foundation`): its own frameless window, the chat list and a chat read
-from the store, a reply streamed through `api::stream_reply`, and artifacts through Qt WebEngine (written, not yet built:
-qt6-webengine wasn't installed). Not yet: saving, a real model, every other screen.
-- Build: `cargo build --release -p llm-panel-qt` (`--features webengine` for artifacts in the window). 0 warnings.
+from the store, a reply streamed through `api::stream_reply`, and artifacts in the window through Qt WebEngine. Not yet:
+saving, a real model, every other screen.
+- Build: `cargo build --release -p llm-panel-qt` (artifacts through Qt WebEngine, the default feature `webengine`;
+  `--no-default-features` leaves it out: chat only, and every start about 30 ms quicker). 0 warnings.
 - Layout: `src/main.rs` (entry; `--version`, `--demo-data`), `app.rs` (`Backend`: links, test hooks, artifacts),
   `chats.rs` / `messages.rs` (the list models), `markdown.rs` (Markdown → Qt rich text, one row per top-level block;
   code coloured by syntect), `fake_server.rs` (scripted OpenAI stream on 127.0.0.1:0), `demo.rs`, `artifacts.rs`
-  (the viewer's pages from memory, the URL rule, the dead proxy); `cpp/` (`app.cpp`: start-up, the PNG-only image
+  (the viewer's pages from memory, the URL rule, the dead proxy, Chromium's flags), `artifact-frame.html` (the page
+  around an artifact); `cpp/` (`app.cpp`: start-up, the PNG-only image
   provider; `tools.cpp`: grabs, clipboard, frame times; `artifacts.cpp`: WebEngine's scheme handler, interceptor and
   profile); `qml/` (`Theme.qml` holds every colour, font and size; the window, title bar, edges, list, blocks).
 - Window: frameless, `startSystemMove` from the title bar (double-click maximises), `startSystemResize` from 6 px edges
@@ -602,11 +604,31 @@ qt6-webengine wasn't installed). Not yet: saving, a real model, every other scre
   the viewer's CSPs (`viewer/src/pages.rs` and `assets.rs`, shared by `#[path]`); an off-the-record profile, every
   other address blocked, downloads cancelled, the proxy a dead local port, no web channel. Links: the page reports a
   click, the pane offers "Open in browser".
+  - Chromium's sandbox stays on: never `--no-sandbox`. `artifacts::before_qt` replaces `QTWEBENGINE_CHROMIUM_FLAGS` and
+    drops `QTWEBENGINE_DISABLE_SANDBOX` and `QTWEBENGINE_REMOTE_DEBUGGING` from the environment.
+  - WebRTC may not send UDP itself (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`). That works only with
+    the view's `webRTCPublicInterfacesOnly: false`: true overrides the flag, and STUN then reached a local listener.
+  - The profile comes from a `WebEngineProfilePrototype` (Qt 6.9+ warns about a profile made directly); no storage
+    name, so off the record, which the pane checks before it loads anything.
+  - The frame can't be sent anywhere but `lpart:`: the page around it (`frame-src`) stops that before any request,
+    Chromium's error page takes the artifact's place, and the pane says why. A `<link rel=preconnect>` still opens a
+    connection without a request (no CSP covers it): only the dead proxy stops that one.
+  - The page around the artifact and the artifact share one renderer process (no site isolation for custom schemes),
+    as in the viewer.
 - Tests and test windows: a fake HOME always. `LLM_PANEL_QT_DEMO=1 HOME=<fake> llm-panel-qt --demo-data` writes 12
   made-up chats (one of 500 messages, one with an artifact of each kind); it refuses the real home or a folder with
   chats. `LLM_PANEL_QT_STEPS` (`;`-separated, then more on stdin) drives the window: `qml/TestSteps.qml` lists them.
   Windows only on the private headless display of `qt/kit/` (`up.sh`; `drive.py` runs a scenario with a virtual
   pointer and keyboard through mutter's RemoteDesktop; `memrun.py`, `startup.py`, `smaps.py`: memory and start-up).
+  - And off the GPU: Qt WebEngine opens `/dev/dri/renderD128` (the NVIDIA GPU, the model server's) at start even under
+    Mesa's software EGL. `qt/kit/nogpu.py` runs the app in bwrap with `/dev/dri` empty and each `/dev/nvidia*` as
+    `/dev/null`, with no Vulkan, VA-API, GBM or CUDA to find; `drive.py`, `memrun.py` and `startup.py` use it, and
+    drive.py's `gpucheck` step proves it (no GPU file open or driver mapped, in the app, its helpers or mutter).
+  - Artifact checks in drive.py: `wheelcheck` (one wheel notch, grabs before and after), `sandbox` (each Chromium
+    process's seccomp, no_new_privs and namespaces), `canary` / `canaryreport` (`qt/kit/canary.html` tries every way
+    out to a local listener, which must see nothing). The window's `card`, `where`, `hover` and `focus` steps help.
+  - For the owner's own try on the real screen, `qt/kit/try.sh` runs the built app on a throwaway home with the demo
+    chats and removes it on exit. Never run it in a test.
 - Windows: `.github/workflows/qt-windows.yml` (by hand only, not run yet) builds it with Qt for MSVC and windeployqt;
   the Windows workflow leaves the Qt app out until then.
 
@@ -642,9 +664,10 @@ Windows PC).
 ## Recent changes
 - **2026-12-21, Qt foundation** (branch `claude/qt-foundation`, not merged): the engine became a library both apps
   use (no files moved; `egui::Context` became `Repaint`), and `qt/` is the start of the Qt Quick app (see "Qt app").
-  On a private headless mutter, software-rendered: first frame in 131 ms (egui 121 ms); 184 MB PSS idle and 200 MB with
-  the 500-message chat (egui 110 MB and 145 MB); a reply streaming into that chat at 60 fps with no frame over 25 ms.
-  Qt WebEngine wasn't installed, so artifacts in the window are written but not built or tried.
+  On a private headless mutter, software-rendered: a reply streaming into the 500-message chat at 60 fps with no frame
+  over 25 ms. Artifacts show in the window through Qt WebEngine (on by default): all five kinds render, the first
+  wheel notch scrolls with no click first, and a network canary saw nothing. With WebEngine: first frame in 166 ms
+  (egui 139 ms), 229 MB PSS idle (egui 113 MB), and 437–488 MB with an artifact open (egui and its viewer 474–487 MB).
 - **2026-12-20, artifact wheel** (`71ae718`, merged in `b91bc9d`): the mouse wheel did nothing over a Markdown or
   plain HTML artifact until something changed the page's size (WebKitGTK counted the frame, hidden while it loaded, as
   not scrollable). The frame is now covered while it loads instead of hidden; it looks the same. On a private headless

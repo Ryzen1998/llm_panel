@@ -9,9 +9,10 @@ name = "llm-panel-qt"
 path = "src/main.rs"
 
 [features]
-# Artifacts inside the window, through Qt WebEngine (Arch: qt6-webengine). Off, the app builds and
-# runs with the chat only, and an artifact's Open says what's missing.
-default = []
+# Artifacts inside the window, through Qt WebEngine (Arch: qt6-webengine), on by default. Without it
+# (--no-default-features) the app builds and runs with the chat only, an artifact's Open says
+# what's missing, and it starts faster and smaller (WebEngine is loaded at start-up when linked).
+default = ["webengine"]
 webengine = []
 
 [dependencies]

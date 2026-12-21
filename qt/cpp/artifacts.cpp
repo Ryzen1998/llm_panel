@@ -1,9 +1,10 @@
-// NOT YET COMPILED: see artifacts.h.
+// Artifacts inside the window: see artifacts.h.
 #include "artifacts.h"
 
 #include "llm-panel-qt/src/artifacts.cxx.h"
 #include <QBuffer>
 #include <QMultiMap>
+#include <QQmlComponent>
 #include <QQuickWebEngineDownloadRequest>
 #include <QWebEngineUrlRequestJob>
 #include <QWebEngineUrlScheme>
@@ -60,13 +61,27 @@ void ArtifactInterceptor::interceptRequest(QWebEngineUrlRequestInfo &info)
         info.block(true);
 }
 
-ArtifactWeb::ArtifactWeb(QObject *parent)
-    : QObject(parent)
-    , m_profile(new QQuickWebEngineProfile(this))
+ArtifactWeb *ArtifactWeb::create(QQmlEngine *engine, QJSEngine *)
 {
-    m_profile->setOffTheRecord(true);
-    m_profile->setHttpCacheType(QQuickWebEngineProfile::MemoryHttpCache);
-    m_profile->setPersistentCookiesPolicy(QQuickWebEngineProfile::NoPersistentCookies);
+    return new ArtifactWeb(engine);
+}
+
+ArtifactWeb::ArtifactWeb(QQmlEngine *engine)
+    : QObject(engine)
+{
+    // without a storage name, so off the record: cookies, cache and storage in memory only (the
+    // pane checks `offTheRecord` before it shows anything)
+    QQmlComponent prototype(engine);
+    prototype.setData(QByteArrayLiteral("import QtWebEngine\nWebEngineProfilePrototype {}\n"), QUrl());
+    QObject *made = prototype.create();
+    if (made) {
+        made->setParent(this);
+        QMetaObject::invokeMethod(made, "instance", Qt::DirectConnection, qReturnArg(m_profile));
+    }
+    if (!m_profile) {
+        qCritical("artifacts: no web profile: %s", qPrintable(prototype.errorString()));
+        return;
+    }
     m_profile->setSpellCheckEnabled(false);
     m_profile->setUrlRequestInterceptor(new ArtifactInterceptor(this));
     auto *handler = new ArtifactSchemeHandler(this);

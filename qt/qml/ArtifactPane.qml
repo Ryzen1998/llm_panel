@@ -7,15 +7,17 @@ import LlmPanel
 // An artifact beside the chat (feature `webengine`), with the viewer's isolation (CLAUDE.md,
 // "Artifacts (Chat)"): its page comes from memory on LLM Panel's own schemes, the profile keeps
 // nothing and downloads nothing, the page can't navigate, open windows, ask for permissions or
-// reach the app (no web channel). A link it asks to open waits for the user's click on "Open in
-// browser" here. Code shows the source.
-//
-// NOT YET RUN: written before qt6-webengine was installed on the build machine.
+// reach the app (no web channel). A link it asks to open is shown under the bar and opens only
+// from the user's click on "Open in browser" there, as in the viewer. Code shows the source.
 Rectangle {
     id: pane
 
     // {kind, title, source, state, url}
     property var artifact: null
+    // set once the artifact tried to send its frame elsewhere: an error page stands in its place,
+    // and that page's load mustn't clear the problem that says why
+    property bool frameGone: false
+    onArtifactChanged: frameGone = false
     property bool showCode: false
     // the last link the page asked to open; opened only from the button below
     property string link: ""
@@ -48,22 +50,53 @@ Rectangle {
                     color: Theme.text
                 }
                 Button {
-                    visible: pane.link !== ""
-                    text: qsTr("Open in browser")
-                    onClicked: {
-                        Backend.openLink(pane.link);
-                        pane.link = "";
-                    }
-                    ToolTip.visible: hovered
-                    ToolTip.text: pane.link
-                }
-                Button {
                     text: pane.showCode ? qsTr("Preview") : qsTr("Code")
                     onClicked: pane.showCode = !pane.showCode
                 }
                 Button {
                     text: qsTr("Close")
                     onClicked: pane.closed()
+                }
+            }
+        }
+
+        // a link the page asked to open: where it goes, and the only way it opens
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 40
+            visible: pane.link !== ""
+            color: Theme.surface
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 8
+                spacing: 8
+
+                Label {
+                    text: qsTr("This page wants to open")
+                    color: Theme.text
+                }
+                // the start of the address (its site) stays in view
+                Label {
+                    Layout.fillWidth: true
+                    text: pane.link
+                    elide: Text.ElideRight
+                    color: Theme.text
+                    font.family: Theme.monoFamily
+                    font.pixelSize: Theme.monoSize
+                }
+                Button {
+                    objectName: "openLink"
+                    text: qsTr("Open in browser")
+                    onClicked: {
+                        Backend.openLink(pane.link);
+                        pane.link = "";
+                    }
+                }
+                Button {
+                    text: qsTr("Dismiss")
+                    onClicked: pane.link = ""
                 }
             }
         }
@@ -88,9 +121,14 @@ Rectangle {
             WebEngineView {
                 id: web
 
+                objectName: "artifactWeb"
                 profile: ArtifactWeb.profile
                 backgroundColor: Theme.bg
-                url: pane.artifact ? pane.artifact.url : "about:blank"
+                // nothing unless the profile keeps nothing on disk
+                readonly property bool safe: ArtifactWeb.profile !== null && ArtifactWeb.profile.offTheRecord
+                url: pane.artifact && safe ? pane.artifact.url : "about:blank"
+                Component.onCompleted: if (!safe)
+                    pane.problem = qsTr("Artifacts can't be shown: the web profile would keep their data on disk.")
 
                 settings.javascriptCanOpenWindows: false
                 settings.javascriptCanAccessClipboard: false
@@ -109,12 +147,16 @@ Rectangle {
                 settings.navigateOnDropEnabled: false
                 settings.screenCaptureEnabled: false
                 settings.focusOnNavigationEnabled: false
-                settings.webRTCPublicInterfacesOnly: true
+                // off, so the policy set before Qt starts counts (no UDP but through the dead proxy)
+                settings.webRTCPublicInterfacesOnly: false
                 settings.playbackRequiresUserGesture: true
 
                 // only the page around the artifact and its frame; a link goes nowhere by itself
                 onNavigationRequested: request => {
-                    if (!Backend.artifactUrlAllowed(request.url.toString()))
+                    const allowed = Backend.artifactUrlAllowed(request.url.toString());
+                    if (Backend.testing)
+                        Backend.log("artifact navigation " + request.url + " main=" + request.isMainFrame + (allowed ? " allowed" : " rejected"));
+                    if (!allowed)
                         request.reject();
                 }
                 // no new windows (a request nobody opens is dropped)
@@ -156,7 +198,10 @@ Rectangle {
                         pane.problem = String(m.message);
                     else if (m.t === "blocked")
                         pane.problem = qsTr("The artifact tried to load %1, which artifacts can't.").arg(m.uri);
-                    else if (m.t === "loaded")
+                    else if (m.t === "left") {
+                        pane.frameGone = true;
+                        pane.problem = qsTr("The artifact tried to go to %1, which artifacts can't.").arg(m.uri);
+                    } else if (m.t === "loaded" && !pane.frameGone)
                         pane.problem = "";
                 }
             }

@@ -15,15 +15,44 @@ Scenario lines (# comments):
   mark NAME                wait until the app has done every step before it
   waitfor TEXT [S]         wait for a line containing TEXT
   locate [X Y]             click inside the window to learn where it is ("@" points are then relative to it)
+  hoverlocate [X Y]        the same with only a pointer move (no click)
   move X Y | click [X Y] | dblclick X Y | drag X1 Y1 X2 Y2 | wheel N | key SPEC
   pss NAME                 memory of the app and its child processes
   wait S
   quit                     ask the app to quit, wait for it
+Artifacts (Qt WebEngine):
+  where                    learn where the artifact's page (and its link button) is: "%web", "%link"
+                           (a point "%web" is its centre, "%web:DX:DY" DX,DY from its top-left corner)
+  card N                   learn where artifact N's Open button is: "%card" (click %card then opens it)
+  settle [S]               wait until the artifact's page stops changing (screenshots of it)
+  wheelcheck NAME          one wheel notch over the page; did it scroll? (screenshots before and after)
+  sandbox NAME             Chromium's sandbox in each process under the app
+  gpucheck NAME            no process under the app (or mutter) has the NVIDIA GPU open
+  canary HOME [PAGE]       a listener (TCP and UDP) and a chat in HOME with an artifact that tries to reach it
+                           (canary.html, or PAGE; PORT in it becomes the port)
+  canaryreport             what reached the listener
 """
-import os, queue, subprocess, sys, threading, time
+import json, os, queue, socket, subprocess, sys, threading, time
 import dbus
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import nogpu
 
 T = os.environ["T"]
+# nothing under the app may reach the NVIDIA GPU (the model server's): nogpu.py
+NO_GPU = nogpu.env(T)
+rects = {}
+canary = {"hits": [], "port": 0}
+
+
+def main_pid():
+    """The app's own process (under bwrap when it wraps the app)."""
+    for p in tree(app.pid):
+        try:
+            if open(f"/proc/{p}/comm").read().strip() == "llm-panel-qt":
+                return p
+        except OSError:
+            pass
+    return app.pid
 KEYSYMS = {"ctrl": 0xFFE3, "shift": 0xFFE1, "alt": 0xFFE9, "enter": 0xFF0D, "tab": 0xFF09, "esc": 0xFF1B,
            "a": 0x61, "c": 0x63, "h": 0x68, "i": 0x69, "v": 0x76, "down": 0xFF54, "pgdn": 0xFF56, "end": 0xFF57}
 T0 = time.monotonic()
@@ -38,6 +67,10 @@ win = {"x": 0.0, "y": 0.0, "W": 0.0, "H": 0.0}
 def at(sx, sy):
     """A point: plain numbers are screen pixels; "@..." is relative to the window's top-left corner,
     with W and H its width and height (e.g. @W-70 for 70 px left of its right edge)."""
+    if sx.startswith("%"):
+        # %name (its centre) or %name:DX:DY (from its top-left corner)
+        name, *off = sx[1:].split(":")
+        return screen_point(name, *map(float, off)) if off else screen_point(name)
     def one(s, base):
         if s.startswith("@"):
             return win[base] + float(eval(s[1:], {"__builtins__": {}}, {"W": win["W"], "H": win["H"]}))
@@ -144,9 +177,107 @@ def pss(pid):
             comm = open(f"/proc/{p}/comm").read().strip()
         except (OSError, StopIteration):
             continue
+        if comm == "bwrap":
+            continue
         total += kb
         parts.append(f"{comm}:{kb // 1024}")
     return total, parts
+
+
+def wait_line(text, timeout, after):
+    """The first line containing TEXT that came after line number AFTER."""
+    if waitfor(text, timeout, after):
+        return next(l for l in seen[after:] if text in l)
+    return None
+
+
+def ask(step, answer, timeout=10.0):
+    """Send the app a step and wait for its answer line."""
+    n = len(seen)
+    send(step)
+    return wait_line(answer, timeout, n)
+
+
+def screen_point(name, dx=None, dy=None):
+    """A point in a rect learnt from the app (default its centre), on the screen."""
+    x, y, w, h = rects[name]
+    return win["x"] + x + (w / 2 if dx is None else dx), win["y"] + y + (h / 2 if dy is None else dy)
+
+
+def grab(name):
+    path = os.path.join(SHOTS, name + ".png")
+    line = ask("shot:" + path, "qt: shot " + path, 15)
+    return path if line and line.endswith("true") else None
+
+
+def region(path, name):
+    from PIL import Image
+    x, y, w, h = rects[name]
+    return Image.open(path).convert("RGB").crop((x, y, x + w, y + h))
+
+
+def shift(a, b):
+    """How far the page moved up from A to B, by matching rows of pixels; (dy, share of rows that match)."""
+    ra = [a.crop((0, i, a.width, i + 1)).tobytes() for i in range(a.height)]
+    rb = [b.crop((0, i, b.width, i + 1)).tobytes() for i in range(b.height)]
+    best = (0, 0.0)
+    for dy in range(1, min(600, a.height - 20)):
+        n = a.height - dy
+        same = sum(1 for i in range(n) if rb[i] == ra[i + dy])
+        if same / n > best[1]:
+            best = (dy, same / n)
+    return best
+
+
+def proc_info(pid):
+    def read(f):
+        try:
+            return open(f"/proc/{pid}/{f}").read()
+        except OSError:
+            return ""
+    # Chromium writes its process title over the command line: arguments may be joined by spaces
+    cmd = read("cmdline").replace("\0", " ").split()
+    kind = next((a.split("=", 1)[1] for a in cmd if a.startswith("--type=")), "app" if pid == main_pid() else os.path.basename(cmd[0]) if cmd else "?")
+    status = dict(l.split(":", 1) for l in read("status").splitlines() if ":" in l)
+    ns = {}
+    for n in ("user", "pid", "net"):
+        try:
+            ns[n] = os.readlink(f"/proc/{pid}/ns/{n}")
+        except OSError:
+            ns[n] = "?"
+    return kind, cmd, status, ns
+
+
+def canary_listen():
+    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    tcp.bind(("127.0.0.1", 0))
+    port = tcp.getsockname()[1]
+    tcp.listen(16)
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(("127.0.0.1", port))
+
+    def take_tcp():
+        while True:
+            c, a = tcp.accept()
+            c.settimeout(2)
+            try:
+                first = c.recv(4096).split(b"\r\n", 1)[0].decode("latin-1")
+            except OSError:
+                first = "(nothing)"
+            canary["hits"].append("tcp " + first)
+            log("CANARY tcp", first)
+            c.close()
+
+    def take_udp():
+        while True:
+            data, a = udp.recvfrom(65536)
+            canary["hits"].append("udp %d bytes" % len(data))
+            log("CANARY udp", len(data), "bytes")
+
+    threading.Thread(target=take_tcp, daemon=True).start()
+    threading.Thread(target=take_udp, daemon=True).start()
+    return port
 
 
 def run(step):
@@ -160,12 +291,13 @@ def run(step):
                "WAYLAND_DISPLAY": "lp-qt", "QT_QPA_PLATFORM": "wayland", "NO_AT_BRIDGE": "1",
                "QT_FORCE_STDERR_LOGGING": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "__EGL_VENDOR_LIBRARY_FILENAMES": "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
                "__GLX_VENDOR_LIBRARY_NAME": "mesa", "LLM_PANEL_QT_STEPS": "log:started"}
+        env.update(NO_GPU)
         for a in args:
             k, v = a.split("=", 1)
             env[k] = v
         prog = os.environ.get("APP") or os.path.join(T, "..", "release", "llm-panel-qt")
         start_t = time.monotonic()
-        app = subprocess.Popen([prog], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        app = subprocess.Popen(nogpu.wrap() + [prog], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         log("app pid", app.pid)
         threading.Thread(target=reader, args=(app.stdout, "out"), daemon=True).start()
         threading.Thread(target=reader, args=(app.stderr, "err"), daemon=True).start()
@@ -192,11 +324,106 @@ def run(step):
             w, h = map(float, p[2].split("x"))
             win.update(x=x - lx, y=y - ly, W=w, H=h)
             log("window at %d,%d size %dx%d" % (win["x"], win["y"], w, h))
+    elif cmd == "hoverlocate":
+        x, y = (float(args[0]), float(args[1])) if args else (960.0, 540.0)
+        move(x, y)
+        time.sleep(0.2)
+        line = ask("hover", "qt: hover", 5)
+        if line:
+            p = line.split("hover ")[1].split()
+            lx, ly = map(float, p[0].split(","))
+            w, h = map(float, p[2].split("x"))
+            win.update(x=x - lx, y=y - ly, W=w, H=h)
+            log("window at %d,%d size %dx%d (by hover)" % (win["x"], win["y"], w, h))
+    elif cmd == "where":
+        line = ask("where", "qt: where")
+        if line:
+            p = line.split()
+            for key, val in (("web", p[p.index("web") + 1]), ("link", p[p.index("link") + 1])):
+                if val != "none":
+                    rects[key] = tuple(map(int, val.split(",")))
+            log("rects", rects)
+    elif cmd == "card":
+        line = ask("card:" + args[0], "qt: card " + args[0])
+        if line and not line.endswith("none"):
+            rects["card"] = tuple(map(int, line.split()[-1].split(",")))
+            log("card", args[0], rects["card"])
+    elif cmd == "settle":
+        # the page has stopped changing: two screenshots of it in a row are the same
+        end = time.monotonic() + (float(args[0]) if args else 15)
+        prev = None
+        while time.monotonic() < end:
+            path = grab("settle")
+            cur = region(path, "web").tobytes() if path else None
+            if cur is not None and cur == prev:
+                log("settled")
+                break
+            prev = cur
+            time.sleep(0.3)
+        else:
+            log("TIMEOUT page still changing")
+    elif cmd == "wheelcheck":
+        name = args[0]
+        before = grab(name + "-before")
+        session.NotifyPointerAxisDiscrete(dbus.UInt32(0), dbus.Int32(1))
+        time.sleep(0.9)
+        after = grab(name + "-after")
+        a, b = region(before, "web"), region(after, "web")
+        if a.tobytes() == b.tobytes():
+            log("WHEEL %s did not scroll (one notch)" % name)
+        else:
+            dy, share = shift(a, b)
+            log("WHEEL %s scrolled %d px on the first notch (%.0f%% of rows match the shift)" % (name, dy, share * 100))
+    elif cmd == "sandbox":
+        _, _, _, app_ns = proc_info(main_pid())
+        for p in tree(main_pid()):
+            kind, cmdline, status, ns = proc_info(p)
+            if not cmdline or not cmdline[0]:
+                continue
+            others = [n for n in ("user", "pid", "net") if ns[n] != app_ns[n]]
+            log("SANDBOX %s pid %d %s seccomp=%s no_new_privs=%s own namespaces: %s%s" % (
+                args[0], p, kind, status.get("Seccomp", "?").strip(), status.get("NoNewPrivs", "?").strip(),
+                ",".join(others) or "none", " NO-SANDBOX FLAG" if "--no-sandbox" in cmdline else ""))
+    elif cmd == "gpucheck":
+        pids = tree(app.pid) if app and app.poll() is None else []
+        if os.environ.get("MUTTER_PID"):
+            pids.append(int(os.environ["MUTTER_PID"]))
+        bad = []
+        for p in pids:
+            try:
+                for fd in os.listdir(f"/proc/{p}/fd"):
+                    try:
+                        target = os.readlink(f"/proc/{p}/fd/{fd}")
+                    except OSError:
+                        continue
+                    if target.startswith("/dev/nvidia") or target.startswith("/dev/dri"):
+                        bad.append(f"{p} fd {target}")
+                for l in open(f"/proc/{p}/maps"):
+                    if "nvidia" in l or "libcuda" in l:
+                        bad.append(f"{p} maps {l.split()[-1]}")
+            except OSError:
+                continue
+        log("GPU %s %s (%d processes)" % (args[0], "clean" if not bad else "TOUCHED: " + "; ".join(sorted(set(bad))), len(pids)))
+    elif cmd == "canary":
+        port = canary_listen()
+        canary["port"] = port
+        home = args[0]
+        chats = os.path.join(home, "local-llm", "chats")
+        os.makedirs(chats, exist_ok=True)
+        page_file = args[1] if len(args) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "canary.html")
+        page = open(page_file).read().replace("PORT", str(port))
+        content = "This page tries every way out it can.\n\n<artifact id=\"canary\" type=\"html\" title=\"Network canary\">\n" + page + "\n</artifact>"
+        chat = {"id": "canary-00-c4a7a1", "title": "Network canary", "system": "", "compact": None, "ctx_tokens": 0, "updated": time.time(),
+                "messages": [{"role": "user", "content": "Try to reach the network."}, {"role": "assistant", "content": content}]}
+        json.dump(chat, open(os.path.join(chats, "canary-00-c4a7a1.json"), "w"))
+        log("canary listening on 127.0.0.1:%d (tcp and udp)" % port)
+    elif cmd == "canaryreport":
+        log("CANARY %d hits%s" % (len(canary["hits"]), (": " + "; ".join(canary["hits"])) if canary["hits"] else ""))
     elif cmd == "move":
-        move(*at(args[0], args[1]))
+        move(*at(args[0], args[1] if len(args) > 1 else ""))
     elif cmd == "click":
         if args:
-            move(*at(args[0], args[1]))
+            move(*at(args[0], args[1] if len(args) > 1 else ""))
         button(True); time.sleep(0.05); button(False)
     elif cmd == "dblclick":
         move(*at(args[0], args[1]))

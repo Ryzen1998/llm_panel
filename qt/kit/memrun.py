@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Test only, private display: starts a program with the given env, samples the PSS of it and
 every process under it at the given seconds, notes when a file appears, then stops it (by pid).
-usage: memrun.py LABEL SAMPLES(e.g. 8,15) WATCHFILE TIMEOUT -- PROGRAM [ARGS] ; env via ENV_* vars"""
+usage: memrun.py LABEL SAMPLES(e.g. 8,15) WATCHFILE TIMEOUT -- PROGRAM [ARGS] ; env via ENV_* vars (on
+top of nogpu.py's, with ENV_T the test folder); the program runs in nogpu.py's bwrap"""
 import os, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import nogpu
 label, samples, watch, timeout = sys.argv[1], [float(x) for x in sys.argv[2].split(",")], sys.argv[3], float(sys.argv[4])
 prog = sys.argv[sys.argv.index("--") + 1:]
 env = {k[4:]: v for k, v in os.environ.items() if k.startswith("ENV_")}
+env = {**nogpu.env(env.get("T", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "target", "qt-test"))), **env}
+prog = nogpu.wrap() + prog
 def tree(pid):
     kids = {}
     for p in os.listdir("/proc"):

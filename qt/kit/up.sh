@@ -11,6 +11,10 @@
 set -u
 T=${T:?the test folder, e.g. target/qt-test}
 export LIBGL_ALWAYS_SOFTWARE=1 __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json __GLX_VENDOR_LIBRARY_NAME=mesa
+# and no Vulkan driver, VA-API driver, GBM backend or CUDA device to find (the GPU is the model server's)
+mkdir -p "$T/nogpu"
+export VK_DRIVER_FILES="$T/nogpu/none.json" VK_ICD_FILENAMES="$T/nogpu/none.json" LIBVA_DRIVERS_PATH="$T/nogpu" LIBVA_DRIVER_NAME=none \
+  GBM_BACKENDS_PATH="$T/nogpu" CUDA_VISIBLE_DEVICES= GALLIUM_DRIVER=llvmpipe
 mkdir -p "$T/logs"
 : > "$T/session.env.tmp"
 echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$T/session.env.tmp"

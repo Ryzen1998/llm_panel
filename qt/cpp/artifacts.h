@@ -2,9 +2,6 @@
 // Artifacts inside the window (feature `webengine`; CLAUDE.md, "Artifacts (Chat)"): LLM Panel's
 // two schemes served from memory by the Rust side (`src/artifacts.rs`), every other request
 // blocked, and a profile that keeps nothing on disk and downloads nothing.
-//
-// NOT YET COMPILED: written before qt6-webengine was installed on the build machine. Build with
-// `--features webengine` and fix what the compiler finds before relying on it.
 #include <QObject>
 #include <QQmlEngine>
 #include <QQuickWebEngineProfile>
@@ -39,8 +36,9 @@ public:
 };
 
 // The artifact view's profile, for QML (`ArtifactWeb.profile`): off the record (cookies, cache
-// and storage in memory only, gone when the app quits), our schemes, the interceptor, and every
-// download cancelled.
+// and storage in memory only, gone when the app quits; QML checks `profile.offTheRecord`), our
+// schemes, the interceptor, and every download cancelled. Made once, the way Qt 6.9 and later
+// want profiles made (a WebEngineProfilePrototype).
 class ArtifactWeb : public QObject
 {
     Q_OBJECT
@@ -49,9 +47,10 @@ class ArtifactWeb : public QObject
     Q_PROPERTY(QQuickWebEngineProfile *profile READ profile CONSTANT)
 
 public:
-    explicit ArtifactWeb(QObject *parent = nullptr);
+    static ArtifactWeb *create(QQmlEngine *engine, QJSEngine *);
     QQuickWebEngineProfile *profile() const { return m_profile; }
 
 private:
-    QQuickWebEngineProfile *m_profile;
+    explicit ArtifactWeb(QQmlEngine *engine);
+    QQuickWebEngineProfile *m_profile = nullptr;
 };

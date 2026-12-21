@@ -7,6 +7,8 @@ import LlmPanel
 // Does nothing without LLM_PANEL_QT_STEPS.
 //   wait:MS  open:ROW|TITLE  send:TEXT  stop  waitreply  end  top  scrollup:MS:PX  frames  stats
 //   shot:PATH  art:N  closeart  max  normal  size  log:TEXT  proxy  spin:1|0  quit
+//   card:N (where artifact N's Open button is)  where (the artifact's page and its link button)
+//   focus (which item has the keyboard focus)  hover (where the pointer is, found without a click)
 // spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
 // comes late is a real drop and not a frame there was nothing new to draw.
 Item {
@@ -22,6 +24,28 @@ Item {
 
     function log(s) {
         Backend.log("qt: " + s);
+    }
+
+    // the first item under `item` with this objectName
+    function named(item, name) {
+        if (!item)
+            return null;
+        if (item.objectName === name)
+            return item;
+        for (let i = 0; i < item.children.length; i++) {
+            const found = named(item.children[i], name);
+            if (found)
+                return found;
+        }
+        return null;
+    }
+
+    // "x,y,w,h" of an item in the window, or "none"
+    function rect(item) {
+        if (!item || !item.visible)
+            return "none";
+        const p = item.mapToItem(null, 0, 0);
+        return Math.round(p.x) + "," + Math.round(p.y) + "," + Math.round(item.width) + "," + Math.round(item.height);
     }
 
     function next() {
@@ -86,6 +110,23 @@ Item {
         case "art":
             t.win.openArtifact(t.win.messages.artifactRow(parseInt(arg)));
             log("artifact " + (t.win.artifact ? t.win.artifact.kind + " " + t.win.artifact.url : "none"));
+            break;
+        case "card":
+            {
+                const row = t.win.messages.artifactRow(parseInt(arg));
+                t.chatView.follow = false;
+                t.chatView.positionViewAtIndex(row, ListView.Center);
+                log("card " + arg + " " + rect(named(t.chatView.itemAtIndex(row), "open")));
+                break;
+            }
+        case "where":
+            log("where web " + rect(named(t.artifactPane.item, "artifactWeb")) + " link " + rect(named(t.artifactPane.item, "openLink")));
+            break;
+        case "hover":
+            log("hover " + Math.round(hover.point.position.x) + "," + Math.round(hover.point.position.y) + " size " + t.win.width + "x" + t.win.height);
+            break;
+        case "focus":
+            log("focus active=" + t.win.active + " item=" + t.win.activeFocusItem);
             break;
         case "closeart":
             t.win.artifact = null;
@@ -184,6 +225,13 @@ Item {
 
         enabled: Backend.testing && !t.firstFrame
         target: t.win
+    }
+
+    // where the pointer is, for the checks that may not click (the first wheel over an artifact)
+    HoverHandler {
+        id: hover
+
+        enabled: Backend.testing
     }
 
     // where presses land in the window, for the move and resize checks
