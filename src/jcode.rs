@@ -1780,6 +1780,10 @@ impl Live {
         if let Cmd::SetApprovalMode { session_id, mode } = &cmd {
             if self.modes.insert(session_id.clone(), *mode).unwrap_or_default() != *mode {
                 self.log.line("gate", &format!("{session_id}: mode {}", mode.key()));
+                // Plan never asks: a card still up is for a call it doesn't run
+                if *mode == ApprovalMode::Plan {
+                    self.deny_session(session_id, PLAN_OTHER);
+                }
             }
             return;
         }

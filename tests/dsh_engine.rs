@@ -2339,4 +2339,27 @@ mod backend {
         c.watch.quit(Duration::from_secs(30));
         assert!(!dir.join("plugged.txt").exists());
     }
+
+    /// A card up when Plan is picked is judged again: Plan never asks, so the call is refused, and
+    /// a late Allow does nothing.
+    #[test]
+    fn a_card_still_up_is_refused_when_plan_is_picked() {
+        if !enabled("a_card_still_up_is_refused_when_plan_is_picked") {
+            return;
+        }
+        let mut a = agent("backend-planpick");
+        let file = a.project.join("in.txt");
+        let _ = std::fs::remove_file(&file);
+        let sid = a.session(ApprovalMode::Ask);
+        a.say_to(&sid, "Please run scenario:patchin");
+        let Ev::PermissionRequest { request_id, .. } = a.until(60, |e| matches!(e, Ev::PermissionRequest { .. })) else { unreachable!() };
+        a.send(Cmd::SetApprovalMode { session_id: sid.clone(), mode: ApprovalMode::Plan });
+        a.send(Cmd::PermissionResponse { session_id: sid.clone(), request_id, decision: PermissionDecision::Allow });
+        let said = match a.until(30, |e| matches!(e, Ev::ToolDone { .. })) {
+            Ev::ToolDone { output, error, .. } => Some(format!("{output} {error:?}")),
+            _ => None,
+        };
+        say(&format!("{said:?}; in.txt: {}", file.exists()));
+        assert!(!file.exists() && said.is_some_and(|s| s.contains("Plan mode")));
+    }
 }

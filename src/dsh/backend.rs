@@ -176,6 +176,8 @@ struct Sess {
     /// dsh holds the session live (made by this dsh, or resumed by [`Worker::resume`]): only then
     /// does it take a sandbox.
     live: bool,
+    /// The sandbox dsh last took for the session.
+    sandbox: Option<&'static str>,
     /// Review: the screen has noted the files since the last turn's end, for what runs now.
     noted: bool,
     /// Which [`Ev::SnapshotNeeded`] waits for its answer.
@@ -243,6 +245,8 @@ struct Waiting {
     /// A sandbox escalation (no Always allow).
     escalation: bool,
     call_id: Option<String>,
+    /// The gate's request, judged again when Plan is picked.
+    req: Value,
 }
 
 /// A call that waits for Review mode's snapshot.
@@ -901,6 +905,11 @@ impl Worker {
         if content.is_empty() {
             return;
         }
+        // under the mode's own sandbox, or not at all
+        let sandboxed = self.sessions.get(sid).is_some_and(|x| x.sandbox == Some(preset(x.mode)));
+        if !sandboxed && !self.sync_preset(sid) {
+            return self.not_sent(sid, steer, "The message wasn't sent, because the sandbox isn't set. Send it again to try once more.");
+        }
         if !steer {
             self.sync_plan_mode(sid);
             // (the screen notes the files before it sends)
@@ -922,7 +931,7 @@ impl Worker {
                 }
                 self.emit(Ev::MessageAccepted { session_id: sid.to_string() });
             }
-            Err(e) => self.error(format!("DeepSeek Harness didn't take the message: {e}")),
+            Err(e) => self.not_sent(sid, steer, format!("DeepSeek Harness didn't take the message: {e}")),
         }
     }
 
@@ -1035,6 +1044,13 @@ impl Worker {
         if mode != ApprovalMode::Review {
             self.judge_early(sid);
         }
+        // a card still up asked under the mode before: Plan never asks, so it's judged again
+        if mode == ApprovalMode::Plan {
+            let up: Vec<String> = self.waiting.iter().filter(|(_, w)| w.session == sid).map(|(k, _)| k.clone()).collect();
+            for w in up.iter().filter_map(|k| self.waiting.remove(k)).collect::<Vec<_>>() {
+                if w.escalation { self.escalation(w.gate, &w.req) } else { self.pre_tool(w.gate, &w.req) }
+            }
+        }
     }
 
     /// Whether a subagent that was let change something in this turn is still at it.
@@ -1102,13 +1118,33 @@ impl Worker {
         Ok(())
     }
 
-    /// dsh's sandbox, as the session's mode says.
-    fn sync_preset(&mut self, sid: &str) {
-        let mode = self.sessions.get(sid).map(|x| x.mode).unwrap_or_default();
-        if let Some(c) = &self.client
-            && let Err(e) = c.set_preset(sid, preset(mode))
-        {
-            self.error(format!("Couldn't set the sandbox: {e}"));
+    /// dsh's sandbox, as the session's mode says. `false` if dsh didn't take it (the screen is
+    /// told): nothing is sent to the session until it does ([`Self::prompt`]).
+    fn sync_preset(&mut self, sid: &str) -> bool {
+        let Some(x) = self.sessions.get_mut(sid) else { return false };
+        let want = preset(x.mode);
+        // (an answer lost on the way may leave either)
+        x.sandbox = None;
+        match self.client.as_ref().map(|c| c.set_preset(sid, want)) {
+            Some(Ok(_)) => {
+                if let Some(x) = self.sessions.get_mut(sid) {
+                    x.sandbox = Some(want);
+                }
+                true
+            }
+            Some(Err(e)) => {
+                self.error(format!("Couldn't set the sandbox: {e}"));
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// A message dsh didn't get: the screen's turn ends (a steer's turn goes on).
+    fn not_sent(&self, sid: &str, steer: bool, why: impl std::fmt::Display) {
+        self.error(why);
+        if !steer {
+            self.emit(Ev::TurnDone { session_id: sid.to_string(), success: Some(false), stop_reason: None });
         }
     }
 
@@ -1546,7 +1582,7 @@ impl Worker {
                     reason: reason.clone(),
                 };
                 if self.emit(ev) {
-                    self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input, reason, escalation: false, call_id });
+                    self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input, reason, escalation: false, call_id, req: v.clone() });
                 } else {
                     deny(self, CLOSED);
                 }
@@ -1580,7 +1616,7 @@ impl Worker {
             reason: Some(reason.clone()),
         };
         if self.emit(ev) {
-            self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input: Value::Null, reason: Some(reason), escalation: true, call_id });
+            self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input: Value::Null, reason: Some(reason), escalation: true, call_id, req: v.clone() });
         } else {
             self.gate.send(no, &json!({"id": id, "allow": false}));
         }
@@ -1823,5 +1859,75 @@ mod tests {
         assert_eq!((s.session_id.as_str(), s.title.as_deref(), s.working_dir.as_deref(), s.status.as_str(), s.updated_at_ms), ("s1", Some("Fix it"), Some("/p"), "running", Some(1700000000000)));
         let i = json!({"sessionId": "s2", "projections": {"values": {"title": "Plain"}}});
         assert_eq!(session_info(&i).unwrap().title.as_deref(), Some("Plain"));
+    }
+
+    /// What a stand-in dsh was asked, in order; `refuse` of its answers to `permissionPresets/set`
+    /// are errors.
+    fn stand_in(refuse: usize) -> (Client, Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            let mut left = refuse;
+            for s in l.incoming() {
+                let Ok(mut s) = s else { return };
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let (mut first, mut len) = (String::new(), 0usize);
+                let _ = r.read_line(&mut first);
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(n) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = n.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; len];
+                let _ = r.read_exact(&mut body);
+                let what = first.split_whitespace().nth(1).unwrap_or_default().trim_start_matches("/api/").to_string();
+                let no = what == "permissionPresets/set" && left > 0;
+                left -= no as usize;
+                log.lock().unwrap().push(what);
+                let answer = if no { r#"{"result":{"ok":false,"error":{"code":"permission","message":"no live session"}}}"# } else { r#"{"result":{"ok":true,"value":{}}}"# };
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
+            }
+        });
+        (Client::unsigned(port), asked)
+    }
+
+    /// A message goes only under its mode's sandbox: while dsh doesn't take that, nothing is sent
+    /// and the screen's turn ends.
+    #[test]
+    fn nothing_is_sent_until_the_sandbox_is_set() {
+        let home = std::env::temp_dir().join(format!("lp-sandbox-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let watch = Arc::new(watch::Engine::new(watch::Setup {
+            config: Box::new(|| Err("not in this test".into())),
+            home: home.clone(),
+            state_file: home.join("processes.json"),
+            repaint: Default::default(),
+            mcp: None,
+        }));
+        let dsh = Dsh::new(watch, Gate::new(&home).unwrap(), home.join("approvals.json"), Arc::new(Mcp::new(&home, None)));
+        let ((out, evs), (tx, _rx)) = (channel(), channel());
+        let mut w = Worker::new(dsh, Emitter::to(out), tx);
+        let (client, asked) = stand_in(2);
+        w.client = Some(client);
+        let asked = || std::mem::take(&mut *asked.lock().unwrap());
+        w.set_mode("s", ApprovalMode::Ask);
+        assert_eq!(asked(), ["permissionPresets/set"]);
+        w.prompt("s", "hello", &[], false);
+        assert_eq!(asked(), ["permissionPresets/set"], "asked again, refused again, and nothing sent");
+        let got: Vec<Ev> = evs.try_iter().collect();
+        assert!(got.iter().any(|e| matches!(e, Ev::Error { message, .. } if message.contains("wasn't sent"))), "{got:?}");
+        assert!(matches!(got.last(), Some(Ev::TurnDone { success: Some(false), .. })), "{got:?}");
+        w.prompt("s", "hello", &[], false);
+        assert_eq!(asked(), ["permissionPresets/set", "session/prompt"]);
+        w.prompt("s", "more", &[], true);
+        assert_eq!(asked(), ["session/prompt"], "set once");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
