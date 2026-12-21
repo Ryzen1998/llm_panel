@@ -55,7 +55,17 @@ fn a_lock_keeps_its_file_readable() {
     assert!(!platform::fs::try_lock(&b, true).unwrap(), "already held");
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "4242\n", "the owner line stays readable");
     drop(a);
-    assert!(platform::fs::try_lock(&b, true).unwrap(), "free once its holder closes the file");
+    // Another test's child can still hold the file for a moment: between its fork and its exec it
+    // has a copy of every descriptor (they close at the exec), and the lock goes with the last one.
+    let mut free = false;
+    for _ in 0..100 {
+        free = platform::fs::try_lock(&b, true).unwrap();
+        if free {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(free, "free once its holder closes the file (and other tests' children have exec'd)");
     drop(b);
     let _ = std::fs::remove_dir_all(&d);
 }
