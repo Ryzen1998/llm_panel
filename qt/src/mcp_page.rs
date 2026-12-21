@@ -7,10 +7,10 @@
 //!
 //! Check asks the Code screen's DeepSeek Harness (its mcp-manager's probe: connect, list the
 //! tools, close) when dsh runs and was given the server (`code::dsh_probe`). Otherwise (dsh not
-//! running, a server it wasn't given, the editor's unsaved draft) it connects once with
-//! `jcode mcp test` in a private home (`mcp::check`), as the egui app does; with neither, it says
-//! to open a project on the Code screen. Under test (`LLM_PANEL_QT_FAKE`) nothing
-//! leaves the machine: Check runs a stand-in for jcode in the fake home, and the catalog is read
+//! running, a server it wasn't given, the editor's unsaved draft) the engine connects once by
+//! itself (`mcp::probe`: `initialize`, `tools/list`, then the server and everything it started
+//! stop), with no coding agent. Under test (`LLM_PANEL_QT_FAKE`) nothing leaves the machine: Check
+//! probes a stand-in MCP server in the fake home in place of the server, and the catalog is read
 //! from `LLM_PANEL_MCP_CATALOG` or isn't read at all.
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
@@ -413,13 +413,10 @@ impl qobject::Mcp {
         let _ = std::thread::Builder::new().name("mcp-check".into()).spawn(move || {
             let r = match origin.as_ref().and_then(crate::code::dsh_probe) {
                 Some(r) => r,
-                None => match checker() {
-                Ok(jcode) => {
+                None => {
                     let (k, v) = llm_panel_engine::jcode::helper_tag();
-                    mcp::check(&jcode, &s, (k, &v), &c2)
+                    mcp::probe(&checked(s), (k, &v), &c2)
                 }
-                Err(why) => mcp::Checked { ok: false, server: None, tools: vec![], message: why },
-                },
             };
             let secs = t0.elapsed().as_secs_f64();
             let _ = qt.queue(move |o| o.run_done(key, round, r, secs));
@@ -669,7 +666,7 @@ impl qobject::Mcp {
 impl cxx_qt::Initialize for qobject::Mcp {
     fn initialize(self: Pin<&mut Self>) {
         if testing() {
-            write_stand_in_jcode();
+            write_stand_in_server();
         }
         self.reload();
     }
@@ -1109,14 +1106,14 @@ fn split_args(line: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// The program Check runs: LLM Panel's jcode (the egui app's coding agent), or under test the
-/// stand-in written into the fake home.
-fn checker() -> Result<PathBuf, String> {
-    if testing() {
-        return Ok(stand_in_path());
+/// The server Check probes: the one given, or under test the stand-in in the fake home, named
+/// after it (nothing it names is run, and nothing remote is reached).
+fn checked(s: Server) -> Server {
+    if !testing() {
+        return s;
     }
-    let paths = llm_panel_engine::jcode::Paths::new();
-    if paths.installed() { Ok(paths.exe()) } else { Err("Check runs through the coding agent: open a project on the Code screen (it starts DeepSeek Harness), then check again.".into()) }
+    let path = stand_in_path();
+    Server::stdio(&s.name, &path.to_string_lossy(), &[&s.name])
 }
 
 /// A page of the registry: the real one, or under test the file `LLM_PANEL_MCP_CATALOG` (its
@@ -1142,38 +1139,41 @@ fn registry_page(query: &str, cursor: Option<&str>) -> Result<(Vec<mcp::Entry>, 
     Ok((entries.into_iter().filter(hit).collect(), next.filter(|_| cursor.is_none() && words.is_empty())))
 }
 
+/// (Named `npx`, as most servers' commands are, so a failure reads as one of theirs would.)
 fn stand_in_path() -> PathBuf {
-    llm_panel_engine::store::root().join("test-bin").join("jcode-stand-in")
+    llm_panel_engine::store::root().join("test-bin").join("npx")
 }
 
-/// Under test: a stand-in for `jcode mcp test` in the fake home. It reads the server it's given
-/// from `$JCODE_HOME/mcp.json` and answers as jcode would: `filesystem` lists 14 tools, `fetch`
-/// one, `sqlite` takes 30 s, a server whose name has `playwright` or `fail` doesn't start, any
-/// other lists three.
-fn write_stand_in_jcode() {
+/// Under test: a stand-in MCP server in the fake home, given the server's name. It answers
+/// `initialize` and `tools/list` on stdio as the real ones would: `filesystem` lists 14 tools,
+/// `fetch` one, `sqlite` takes 30 s, a server whose name has `playwright` or `fail` doesn't start,
+/// any other lists three.
+fn write_stand_in_server() {
     const SCRIPT: &str = r#"#!/bin/sh
-# Test only (LLM Panel's Qt app, fake home): stands in for `jcode mcp test NAME`.
-cfg="$JCODE_HOME/mcp.json"
-name="$4"
+# Test only (LLM Panel's Qt app, fake home): stands in for an MCP server named $1.
+name="$1"
 case "$name" in
   *playwright*|*fail*)
     sleep 1
-    echo 'Error: MCP server failed to start' >&2
-    echo '' >&2
-    echo 'Caused by:' >&2
-    echo '    0: npx exited with code 1: "browser not installed"' >&2
+    echo 'npm warn exec The following package was not found and will be installed' >&2
+    echo '"browser not installed"' >&2
     exit 1 ;;
   *sqlite*) sleep 30 ;;
   *) sleep 1 ;;
 esac
-echo "Server: $name 1.0.0"
-echo "Tools:"
 case "$name" in
-  *filesystem*) for t in read_file read_multiple_files write_file edit_file create_directory list_directory list_directory_with_sizes directory_tree move_file search_files get_file_info list_allowed_directories read_text_file read_media_file; do echo "  $t"; done ;;
-  *fetch*) echo "  fetch" ;;
-  *) echo "  first"; echo "  second"; echo "  third" ;;
+  *filesystem*) tools="read_file read_multiple_files write_file edit_file create_directory list_directory list_directory_with_sizes directory_tree move_file search_files get_file_info list_allowed_directories read_text_file read_media_file" ;;
+  *fetch*) tools="fetch" ;;
+  *) tools="first second third" ;;
 esac
-test -s "$cfg"
+list=""
+for t in $tools; do list="$list${list:+,}{\"name\":\"$t\",\"inputSchema\":{\"type\":\"object\"}}"; done
+read -r line
+echo "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"$name\",\"version\":\"1.0.0\"}}}"
+read -r line
+read -r line
+echo "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[$list]}}"
+cat > /dev/null
 "#;
     let p = stand_in_path();
     if let Some(d) = p.parent() {

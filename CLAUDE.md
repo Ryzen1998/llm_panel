@@ -581,7 +581,8 @@ dsh starts only when the Code screen opens.
     (`AgentSettings`, rows from the running dsh's `settings::read`, saved with `save` / `reset`, conflicts reloaded;
     without dsh it says to open a project first).
   - The MCP page's Check goes through the running dsh (`mcpManager/probe`, `code::dsh_probe`) for a saved server; a
-    draft, or no dsh, still uses `jcode mcp test`.
+    draft, or no dsh, is probed by the engine itself (`mcp::probe`: stdio, Streamable HTTP or SSE; `initialize`,
+    `tools/list`, then the server's process group goes), with no jcode.
 - Build: `cargo build --release -p llm-panel-qt` (artifacts through Qt WebEngine, the default feature `webengine`;
   `--no-default-features` leaves it out: chat only, and every start about 30 ms quicker). 0 warnings.
 - Layout: `src/main.rs` (entry; `--version`, `--demo-data`; the single window), `app.rs` (`Backend`: the status
@@ -671,8 +672,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   servers (`Settings.recent[0]`) with their answers in `mcp-projects.json` (an answer now keeps its date,
   `mcp::Answer::at`, "allowed on 21 Dec"), On this machine (other apps' settings, read only; Add copies), Catalog (the
   registry, only when the tab opens; Install adds the server, its runtime fetches it on the first start). Check goes
-  through the Code screen's dsh when it runs, else `jcode mcp test` in a private home as egui does. Under test the catalog is read from `LLM_PANEL_MCP_CATALOG` only
-  (never the network) and Check runs a stand-in script written into the fake home (`filesystem` 14 tools, `fetch` 1,
+  through the Code screen's dsh when it runs, else the engine's own probe (`mcp::probe`, no jcode). Under test the catalog is read from `LLM_PANEL_MCP_CATALOG` only
+  (never the network) and Check probes a stand-in MCP server written into the fake home in place of every server (`test-bin/npx`: `filesystem` 14 tools, `fetch` 1,
   `sqlite` 30 s, `playwright`/`fail` don't start).
 - The setup wizard (`SetupPage.qml`; `setup_page.rs`, the QML singleton `Setup`; `design/screens/setup*.png`): over
   the window below the title bar (no search there), at the first run (`setup::needs_setup`) and from Settings ›

@@ -1,5 +1,5 @@
 # The MCP page (design/screens/mcp*.png) on a fake home seeded by mcp-seed.py, the catalog from
-# mcp-catalog.json (LLM_PANEL_MCP_CATALOG), Check by a stand-in for jcode: nothing reaches the network,
+# mcp-catalog.json (LLM_PANEL_MCP_CATALOG), Check probes a stand-in MCP server: nothing reaches the network,
 # nothing is installed. Paths are the kit's: SHOTS is the shots folder.
 start LLM_PANEL_QT_FAKE=1 LLM_PANEL_MCP_CATALOG=QTKIT/mcp-catalog.json
 mark loaded

@@ -1673,6 +1673,516 @@ pub fn check(jcode: &Path, server: &Server, owner: (&str, &str), cancel: &std::s
     r
 }
 
+// ======================================================================= Probe
+
+/// The protocol version a probe asks for (a server may answer with its own).
+const PROBE_PROTOCOL: &str = "2025-06-18";
+/// The most `tools/list` pages a probe reads.
+const PROBE_PAGES: usize = 20;
+
+/// Connects to `server` once by itself, with no coding agent: starts a program server (in a group
+/// of its own, in an empty folder, with the basic environment the agent's servers get plus the
+/// server's own `env`, carrying `owner`) or reaches a remote one, sends `initialize`, then
+/// `tools/list`, and stops it with everything it started. The same results and messages as
+/// [`check`] gave through jcode. Gives up after [`CHECK_TIMEOUT`] or when `cancel` is set.
+/// Blocking: run it on a thread.
+pub fn probe(server: &Server, owner: (&str, &str), cancel: &std::sync::atomic::AtomicBool) -> Checked {
+    probe_within(server, owner, cancel, CHECK_TIMEOUT)
+}
+
+/// [`probe`] with its own time limit.
+pub fn probe_within(server: &Server, owner: (&str, &str), cancel: &std::sync::atomic::AtomicBool, limit: Duration) -> Checked {
+    if let Some(p) = server.problem() {
+        return Checked { ok: false, server: None, tools: vec![], message: p };
+    }
+    let deadline = Instant::now() + limit;
+    let r = match server.kind() {
+        Kind::Stdio => probe_stdio(server, owner, cancel, deadline),
+        Kind::Http => probe_http(server, cancel, deadline),
+        Kind::Sse => probe_sse(server, cancel, deadline),
+    };
+    match r {
+        Ok((name, tools)) => Checked { ok: true, server: name, tools, message: String::new() },
+        Err(Stop::Cancelled) => Checked { ok: false, server: None, tools: vec![], message: "Stopped.".into() },
+        Err(Stop::Late) => Checked { ok: false, server: None, tools: vec![], message: format!("No answer within {} seconds.", limit.as_secs().max(1)) },
+        Err(Stop::Failed(m)) => Checked { ok: false, server: None, tools: vec![], message: m },
+    }
+}
+
+/// Why a probe ended without the tools.
+#[derive(Debug)]
+enum Stop {
+    Cancelled,
+    Late,
+    Failed(String),
+}
+
+/// `${VAR}` and `${VAR:-default}` filled in as the agent's servers get them
+/// (`dsh::mcp::expand`, from the basic environment LLM Panel keeps; an unknown name is empty).
+fn filled(s: &str) -> Result<String, Stop> {
+    crate::dsh::mcp::expand(s, &|k| crate::jcode::kept_env().find(|(n, _)| *n == k).map(|(_, v)| v.to_string_lossy().into_owned())).map_err(|e| Stop::Failed(format!("It can't start: {e}.")))
+}
+
+/// The JSON-RPC messages of a probe: `initialize`, then (after `notifications/initialized`)
+/// `tools/list` with a cursor.
+fn rpc_initialize() -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": PROBE_PROTOCOL, "capabilities": {},
+        "clientInfo": {"name": "llm-panel", "version": env!("CARGO_PKG_VERSION")}}})
+}
+
+fn rpc_initialized() -> Value {
+    json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+}
+
+fn rpc_tools(id: u64, cursor: Option<&str>) -> Value {
+    match cursor {
+        Some(c) => json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {"cursor": c}}),
+        None => json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"}),
+    }
+}
+
+/// The result of an answer, or what its error says.
+fn rpc_result(v: &Value, what: &str) -> Result<Value, Stop> {
+    if let Some(e) = v.get("error") {
+        let m = e.get("message").and_then(Value::as_str).unwrap_or("an error");
+        return Err(Stop::Failed(format!("The server refused {what}: {m}")));
+    }
+    v.get("result").cloned().ok_or_else(|| Stop::Failed(format!("The server's answer to {what} had no result.")))
+}
+
+/// "name version" from `initialize`'s result.
+fn server_info(result: &Value) -> Option<String> {
+    let info = result.get("serverInfo")?;
+    let name = info.get("name").and_then(Value::as_str).unwrap_or_default().trim();
+    let version = info.get("version").and_then(Value::as_str).unwrap_or_default().trim();
+    let both = format!("{name} {version}");
+    let both = both.trim();
+    (!both.is_empty()).then(|| both.to_string())
+}
+
+/// One page of `tools/list`: the names, and the next page's cursor.
+fn tool_page(result: &Value) -> (Vec<String>, Option<String>) {
+    let names = result.get("tools").and_then(Value::as_array).map(|a| a.iter().filter_map(|t| t.get("name").and_then(Value::as_str).map(str::to_string)).collect()).unwrap_or_default();
+    let next = result.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
+    (names, next)
+}
+
+/// A way to a server: send a request and wait for its answer, or send a notification.
+trait Link {
+    fn ask(&mut self, request: Value) -> Result<Value, Stop>;
+    fn tell(&mut self, note: Value) -> Result<(), Stop>;
+}
+
+/// The whole talk: `initialize`, `notifications/initialized`, then `tools/list` page by page.
+fn probe_talk(link: &mut dyn Link) -> Result<(Option<String>, Vec<String>), Stop> {
+    let init = rpc_result(&link.ask(rpc_initialize())?, "initialize")?;
+    let name = server_info(&init);
+    link.tell(rpc_initialized())?;
+    let mut tools = vec![];
+    let mut cursor: Option<String> = None;
+    for page in 0..PROBE_PAGES {
+        let r = rpc_result(&link.ask(rpc_tools(2 + page as u64, cursor.as_deref()))?, "tools/list")?;
+        let (names, next) = tool_page(&r);
+        tools.extend(names);
+        match next {
+            Some(c) if Some(&c) != cursor.as_ref() => cursor = Some(c),
+            _ => break,
+        }
+    }
+    Ok((name, tools))
+}
+
+/// The id of a request.
+fn rpc_id(v: &Value) -> u64 {
+    v.get("id").and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// The answer to request `id` (not a request of the server's own with the same id).
+fn answers(v: &Value, id: u64) -> bool {
+    v.get("id").and_then(Value::as_u64) == Some(id) && v.get("method").is_none()
+}
+
+fn probe_stdio(server: &Server, owner: (&str, &str), cancel: &std::sync::atomic::AtomicBool, deadline: Instant) -> Result<(Option<String>, Vec<String>), Stop> {
+    use std::io::BufRead;
+    use std::sync::mpsc;
+    let command = filled(&server.command)?;
+    let args = server.args.iter().map(|a| filled(a)).collect::<Result<Vec<_>, _>>()?;
+    let env = server.env.iter().map(|(k, v)| Ok((k.clone(), filled(v)?))).collect::<Result<BTreeMap<_, _>, Stop>>()?;
+    // a bare name is looked for on PATH, as jcode does (on Windows that finds `npx.cmd`)
+    let program = if platform::WINDOWS && !command.contains(['/', '\\']) { platform::sys::which(&command).unwrap_or_else(|| PathBuf::from(&command)) } else { PathBuf::from(&command) };
+    let shown = Path::new(&command).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| command.clone());
+    let base_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let dir = base_dir.join(format!("llm-panel-mcp-probe-{}-{}", std::process::id(), fastrand::u32(..)));
+    std::fs::create_dir_all(&dir).map_err(|e| Stop::Failed(format!("Couldn't make a folder for the check: {e}")))?;
+    let mut cmd = platform::command(&program);
+    cmd.args(&args)
+        .env_clear()
+        .envs(crate::jcode::kept_env())
+        .envs(env.iter())
+        .env(owner.0, owner.1)
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match platform::proc::spawn_group(&mut cmd) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(Stop::Failed(if e.kind() == std::io::ErrorKind::NotFound { format!("{shown} isn't installed (it isn't on PATH).") } else { format!("{shown} couldn't start: {e}") }));
+        }
+    };
+    let pgid = child.id() as i32;
+    let stdin = child.stdin.take();
+    // its answers, a line each; its errors, the last 64 KiB (the threads end when the pipes close,
+    // never waited for: something it left could hold them open)
+    let (tx, rx) = mpsc::channel::<String>();
+    if let Some(o) = child.stdout.take() {
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(o.take(16 << 20)).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    if let Some(mut e) = child.stderr.take() {
+        let said = said.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = e.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let mut s = said.lock().unwrap_or_else(|p| p.into_inner());
+                s.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if s.len() > 64 << 10 {
+                    let cut = s.len() - (32 << 10);
+                    let cut = (cut..s.len()).find(|&i| s.is_char_boundary(i)).unwrap_or(s.len());
+                    s.drain(..cut);
+                }
+            }
+        });
+    }
+    // (the link closes its stdin when it goes)
+    let r = probe_talk(&mut StdioLink { stdin, rx, child: &mut child, said, shown: &shown, cancel, deadline });
+    // it and whatever it started go
+    platform::proc::signal_group(pgid, Sig::Term);
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(500) && matches!(child.try_wait(), Ok(None)) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    platform::proc::signal_group(pgid, Sig::Kill);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    r
+}
+
+/// A program server's stdin and stdout, a JSON message a line.
+struct StdioLink<'a> {
+    stdin: Option<std::process::ChildStdin>,
+    rx: std::sync::mpsc::Receiver<String>,
+    child: &'a mut std::process::Child,
+    /// What it said on stderr (the end of it).
+    said: std::sync::Arc<std::sync::Mutex<String>>,
+    shown: &'a str,
+    cancel: &'a std::sync::atomic::AtomicBool,
+    deadline: Instant,
+}
+
+impl StdioLink<'_> {
+    /// Why it ended, from its exit code and the last thing it said on stderr.
+    fn ended(&mut self) -> Stop {
+        let t0 = Instant::now();
+        let mut code = None;
+        while t0.elapsed() < Duration::from_millis(300) {
+            code = self.child.try_wait().ok().flatten();
+            if code.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let said = self.said.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let last = said.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default().to_string();
+        let how = match code.and_then(|c| c.code()) {
+            Some(c) => format!("{} exited with code {c}", self.shown),
+            None => format!("{} stopped before it answered", self.shown),
+        };
+        Stop::Failed(if last.is_empty() { format!("{how}.") } else { format!("{how}: {}", crate::setup::tail(&last, 300)) })
+    }
+
+    fn send(&mut self, v: &Value) -> Result<(), Stop> {
+        let line = format!("{v}\n");
+        let sent = match self.stdin.as_mut() {
+            Some(w) => w.write_all(line.as_bytes()).and_then(|_| w.flush()).is_ok(),
+            None => false,
+        };
+        if sent { Ok(()) } else { Err(self.ended()) }
+    }
+}
+
+impl Link for StdioLink<'_> {
+    fn ask(&mut self, request: Value) -> Result<Value, Stop> {
+        use std::sync::mpsc::RecvTimeoutError;
+        let id = rpc_id(&request);
+        self.send(&request)?;
+        loop {
+            if self.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(Stop::Cancelled);
+            }
+            if Instant::now() > self.deadline {
+                return Err(Stop::Late);
+            }
+            match self.rx.recv_timeout(Duration::from_millis(50)) {
+                // (a line that isn't JSON is the server's own chatter on stdout)
+                Ok(line) => match serde_json::from_str::<Value>(line.trim()) {
+                    Ok(v) if answers(&v, id) => return Ok(v),
+                    _ => {}
+                },
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(self.ended()),
+            }
+        }
+    }
+
+    fn tell(&mut self, note: Value) -> Result<(), Stop> {
+        self.send(&note)
+    }
+}
+
+/// An agent for a remote probe, within its time, that reads an error status as an answer.
+fn probe_agent(deadline: Instant) -> ureq::Agent {
+    let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_secs(1));
+    ureq::Agent::config_builder().timeout_global(Some(left)).http_status_as_error(false).build().into()
+}
+
+/// What a failed request says, plainly.
+fn http_failed(e: ureq::Error) -> Stop {
+    match e {
+        ureq::Error::Timeout(_) => Stop::Late,
+        e => Stop::Failed(format!("The server couldn't be reached ({e}).")),
+    }
+}
+
+fn http_status(status: u16) -> Stop {
+    Stop::Failed(match status {
+        401 | 403 => format!("The server said no (HTTP {status}): it wants a key or a sign-in."),
+        404 => "Nothing answers at that address (HTTP 404).".into(),
+        s => format!("The server answered HTTP {s}."),
+    })
+}
+
+/// The JSON-RPC message with `id` in a Streamable HTTP answer: plain JSON, or an event stream.
+fn http_answer(body: &str, event_stream: bool, id: u64) -> Option<Value> {
+    let pick = |v: Value| -> Option<Value> {
+        match v {
+            Value::Array(a) => a.into_iter().find(|m| m.get("id").and_then(Value::as_u64) == Some(id)),
+            v if v.get("id").and_then(Value::as_u64) == Some(id) => Some(v),
+            _ => None,
+        }
+    };
+    if !event_stream {
+        return serde_json::from_str(body.trim()).ok().and_then(pick);
+    }
+    let mut data = String::new();
+    for line in body.lines().chain(std::iter::once("")) {
+        if let Some(d) = line.strip_prefix("data:") {
+            data.push_str(d.strip_prefix(' ').unwrap_or(d));
+            data.push('\n');
+        } else if line.trim().is_empty() && !data.is_empty() {
+            if let Some(v) = serde_json::from_str(data.trim()).ok().and_then(pick) {
+                return Some(v);
+            }
+            data.clear();
+        }
+    }
+    None
+}
+
+/// A remote server's address and headers, its `${VAR}`s filled in.
+fn remote_target(server: &Server) -> Result<(String, Vec<(String, String)>), Stop> {
+    Ok((filled(&server.url)?, server.headers.iter().map(|(k, v)| Ok((k.clone(), filled(v)?))).collect::<Result<_, Stop>>()?))
+}
+
+/// A server over MCP Streamable HTTP: a POST a message, the answer as JSON or an event stream.
+struct HttpLink<'a> {
+    agent: ureq::Agent,
+    url: String,
+    headers: Vec<(String, String)>,
+    session: Option<String>,
+    cancel: &'a std::sync::atomic::AtomicBool,
+}
+
+impl HttpLink<'_> {
+    /// The answer's status, body, and whether it is an event stream.
+    fn post(&mut self, v: &Value) -> Result<(u16, String, bool), Stop> {
+        if self.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Stop::Cancelled);
+        }
+        let mut req = self.agent.post(&self.url).header("Accept", "application/json, text/event-stream").header("Content-Type", "application/json").header("MCP-Protocol-Version", PROBE_PROTOCOL);
+        for (k, val) in &self.headers {
+            req = req.header(k.as_str(), val.as_str());
+        }
+        if let Some(s) = &self.session {
+            req = req.header("Mcp-Session-Id", s.as_str());
+        }
+        let mut resp = req.send(v.to_string()).map_err(http_failed)?;
+        if let Some(s) = resp.headers().get("mcp-session-id").and_then(|h| h.to_str().ok()) {
+            self.session = Some(s.to_string());
+        }
+        let status = resp.status().as_u16();
+        let stream = resp.headers().get("content-type").and_then(|h| h.to_str().ok()).is_some_and(|c| c.starts_with("text/event-stream"));
+        let body = resp.body_mut().with_config().limit(8 << 20).read_to_string().unwrap_or_default();
+        Ok((status, body, stream))
+    }
+}
+
+impl Link for HttpLink<'_> {
+    fn ask(&mut self, request: Value) -> Result<Value, Stop> {
+        let id = rpc_id(&request);
+        let (status, body, stream) = self.post(&request)?;
+        if !(200..300).contains(&status) {
+            return Err(http_status(status));
+        }
+        http_answer(&body, stream, id).ok_or_else(|| Stop::Failed("The server's answer couldn't be read as MCP.".into()))
+    }
+
+    fn tell(&mut self, note: Value) -> Result<(), Stop> {
+        let (status, _, _) = self.post(&note)?;
+        if (200..300).contains(&status) { Ok(()) } else { Err(http_status(status)) }
+    }
+}
+
+fn probe_http(server: &Server, cancel: &std::sync::atomic::AtomicBool, deadline: Instant) -> Result<(Option<String>, Vec<String>), Stop> {
+    let (url, headers) = remote_target(server)?;
+    let mut link = HttpLink { agent: probe_agent(deadline), url, headers, session: None, cancel };
+    let r = probe_talk(&mut link);
+    // a session the server keeps is ended
+    if let Some(s) = &link.session {
+        let mut req = link.agent.delete(&link.url).header("Mcp-Session-Id", s.as_str());
+        for (k, val) in &link.headers {
+            req = req.header(k.as_str(), val.as_str());
+        }
+        let _ = req.call();
+    }
+    r
+}
+
+/// A server over the older HTTP + SSE transport: answers come on the event stream, messages go
+/// by POST to the endpoint it names there.
+struct SseLink<'a> {
+    agent: ureq::Agent,
+    endpoint: String,
+    headers: Vec<(String, String)>,
+    events: std::sync::mpsc::Receiver<(String, String)>,
+    cancel: &'a std::sync::atomic::AtomicBool,
+    deadline: Instant,
+}
+
+impl SseLink<'_> {
+    /// The next event `want` takes, (name, data).
+    fn next(&mut self, want: &dyn Fn(&str, &str) -> bool) -> Result<(String, String), Stop> {
+        use std::sync::mpsc::RecvTimeoutError;
+        loop {
+            if self.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(Stop::Cancelled);
+            }
+            if Instant::now() > self.deadline {
+                return Err(Stop::Late);
+            }
+            match self.events.recv_timeout(Duration::from_millis(50)) {
+                Ok((e, d)) if want(&e, &d) => return Ok((e, d)),
+                Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(Stop::Failed("The server closed its event stream.".into())),
+            }
+        }
+    }
+
+    fn post(&mut self, v: &Value) -> Result<(), Stop> {
+        let mut req = self.agent.post(&self.endpoint).header("Content-Type", "application/json");
+        for (k, val) in &self.headers {
+            req = req.header(k.as_str(), val.as_str());
+        }
+        let status = req.send(v.to_string()).map_err(http_failed)?.status().as_u16();
+        if (200..300).contains(&status) { Ok(()) } else { Err(http_status(status)) }
+    }
+}
+
+impl Link for SseLink<'_> {
+    fn ask(&mut self, request: Value) -> Result<Value, Stop> {
+        let id = rpc_id(&request);
+        self.post(&request)?;
+        let is_answer = |e: &str, d: &str| (e.is_empty() || e == "message") && serde_json::from_str::<Value>(d).is_ok_and(|m| answers(&m, id));
+        let (_, d) = self.next(&is_answer)?;
+        serde_json::from_str(&d).map_err(|_| Stop::Failed("The server's answer couldn't be read as MCP.".into()))
+    }
+
+    fn tell(&mut self, note: Value) -> Result<(), Stop> {
+        self.post(&note)
+    }
+}
+
+fn probe_sse(server: &Server, cancel: &std::sync::atomic::AtomicBool, deadline: Instant) -> Result<(Option<String>, Vec<String>), Stop> {
+    use std::io::BufRead;
+    let (url, headers) = remote_target(server)?;
+    let agent = probe_agent(deadline);
+    let mut req = agent.get(&url).header("Accept", "text/event-stream");
+    for (k, val) in &headers {
+        req = req.header(k.as_str(), val.as_str());
+    }
+    let resp = req.call().map_err(http_failed)?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(http_status(status));
+    }
+    // the stream's events, (name, data), from a thread of their own; it ends with the stream
+    // (the agent's time limit, or the server closing it)
+    let (tx, events) = std::sync::mpsc::channel::<(String, String)>();
+    let body = resp.into_body();
+    std::thread::spawn(move || {
+        let reader = std::io::BufReader::new(body.into_reader().take(16 << 20));
+        let (mut event, mut data) = (String::new(), String::new());
+        for line in reader.lines() {
+            let Ok(line) = line else { break };
+            if line.is_empty() {
+                if !data.is_empty() && tx.send((std::mem::take(&mut event), std::mem::take(&mut data))).is_err() {
+                    break;
+                }
+                event.clear();
+            } else if let Some(e) = line.strip_prefix("event:") {
+                event = e.trim().to_string();
+            } else if let Some(d) = line.strip_prefix("data:") {
+                if !data.is_empty() {
+                    data.push('\n');
+                }
+                data.push_str(d.strip_prefix(' ').unwrap_or(d));
+            }
+        }
+    });
+    let mut link = SseLink { agent, endpoint: String::new(), headers, events, cancel, deadline };
+    let (_, endpoint) = link.next(&|e, _| e == "endpoint")?;
+    link.endpoint = join_url(&url, endpoint.trim()).ok_or_else(|| Stop::Failed("The server named an endpoint that can't be used.".into()))?;
+    probe_talk(&mut link)
+}
+
+/// `rel` (an SSE server's endpoint: a full URL, an absolute path or a relative one) against `base`.
+fn join_url(base: &str, rel: &str) -> Option<String> {
+    if rel.starts_with("http://") || rel.starts_with("https://") {
+        return Some(rel.to_string());
+    }
+    let scheme_end = base.find("://")? + 3;
+    let host_end = base[scheme_end..].find('/').map(|i| scheme_end + i).unwrap_or(base.len());
+    if rel.starts_with('/') {
+        return Some(format!("{}{rel}", &base[..host_end]));
+    }
+    let path = base[..base.find(['?', '#']).unwrap_or(base.len())].to_string();
+    let dir = if path.len() > host_end { &path[..path.rfind('/').filter(|&i| i >= host_end).unwrap_or(host_end)] } else { &path[..] };
+    Some(format!("{dir}/{rel}"))
+}
+
 /// Reads `jcode mcp test`'s output.
 pub fn read_check(ok: bool, stdout: &str, stderr: &str) -> Checked {
     if ok {
@@ -1997,5 +2507,228 @@ mod tests {
         assert_eq!((ok.server.as_deref(), ok.tools.clone()), (Some("m 0.1"), vec!["add".to_string(), "sub".into()]));
         let bad = read_check(false, "", "Error: Failed to connect to MCP server 'b'. For remote OAuth authentication, run `jcode mcp login b` first.\n\nCaused by:\n    0: Failed to spawn MCP server: /nope\n    1: No such file or directory (os error 2)\n");
         assert_eq!(bad.message, "Failed to spawn MCP server: /nope: No such file or directory (os error 2)");
+    }
+
+    // ---- the probe (Check without a coding agent)
+
+    /// python3, where the tests can use it (the echo server and the inline ones are Python).
+    fn python() -> Option<&'static str> {
+        ["python3", "python"].into_iter().find(|p| have_program(p))
+    }
+
+    fn echo_server() -> Server {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/dsh/mcp_echo.py");
+        Server::stdio("echo", python().unwrap_or("python3"), &[script.to_str().unwrap()])
+    }
+
+    fn inline(code: &str) -> Server {
+        Server::stdio("inline", python().unwrap_or("python3"), &["-c", code])
+    }
+
+    fn probe_for(s: &Server, secs: u64) -> Checked {
+        probe_within(s, ("LLM_PANEL_TEST_OWNER", "probe"), &std::sync::atomic::AtomicBool::new(false), Duration::from_secs(secs))
+    }
+
+    #[test]
+    fn a_probe_lists_a_program_servers_tools() {
+        let Some(_) = python() else { return eprintln!("left out: no python3") };
+        let r = probe_for(&echo_server(), 30);
+        assert_eq!(r, Checked { ok: true, server: Some("echo 1".into()), tools: vec!["shout".into()], message: String::new() });
+    }
+
+    #[test]
+    fn a_probe_reads_past_chatter_and_the_servers_own_requests_and_follows_pages() {
+        let Some(_) = python() else { return eprintln!("left out: no python3") };
+        // stdout chatter, a request of the server's own with id 2 (not an answer), then the tools on
+        // three pages; it never says its name
+        let code = r#"
+import json, sys
+def send(o): print(json.dumps(o), flush=True)
+print("starting up...", flush=True)
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m: continue
+    if m["method"] == "initialize":
+        send({"jsonrpc": "2.0", "id": 2, "method": "roots/list"})
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": "2025-06-18", "capabilities": {}}})
+    elif m["method"] == "tools/list":
+        c = (m.get("params") or {}).get("cursor")
+        page = {None: (["a", "b"], "p2"), "p2": (["c"], "p3"), "p3": (["d"], None)}[c]
+        r = {"tools": [{"name": n} for n in page[0]]}
+        if page[1]: r["nextCursor"] = page[1]
+        send({"jsonrpc": "2.0", "id": m["id"], "result": r})
+"#;
+        let r = probe_for(&inline(code), 30);
+        assert_eq!((r.ok, r.server, r.tools), (true, None, vec!["a".to_string(), "b".into(), "c".into(), "d".into()]), "{}", r.message);
+    }
+
+    #[test]
+    fn a_probe_says_why_a_server_failed() {
+        let Some(py) = python() else { return eprintln!("left out: no python3") };
+        let r = probe_for(&inline("import sys; sys.stderr.write('npm warn\\nbrowser not installed\\n'); sys.exit(3)"), 30);
+        assert_eq!((r.ok, r.message.as_str()), (false, format!("{py} exited with code 3: browser not installed").as_str()));
+        let r = probe_for(&Server::stdio("x", "llm-panel-no-such-program", &[]), 30);
+        assert_eq!(r.message, "llm-panel-no-such-program isn't installed (it isn't on PATH).");
+        let r = probe_for(&inline("import json,sys\nfor l in sys.stdin:\n  m=json.loads(l)\n  print(json.dumps({'jsonrpc':'2.0','id':m['id'],'error':{'code':-1,'message':'no key set'}}),flush=True)"), 30);
+        assert_eq!(r.message, "The server refused initialize: no key set");
+        let r = probe_for(&Server { kind: Kind::Http, url: "ftp://x".into(), ..Server::stdio("r", "", &[]) }, 30);
+        assert_eq!(r.message, "Its URL must start with https:// or http://.");
+    }
+
+    #[test]
+    fn a_silent_server_runs_out_of_time_and_goes_with_everything_it_started() {
+        let Some(_) = python() else { return eprintln!("left out: no python3") };
+        let dir = std::env::temp_dir().join(format!("lp-probe-{}", fastrand::u32(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pids = dir.join("pids");
+        // it starts a child of its own, says nothing, and ignores a polite stop
+        let code = format!("import os, signal, subprocess, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN) if hasattr(signal, 'SIGTERM') else None\nc = subprocess.Popen(['{}', '-c', 'import time; time.sleep(600)'])\nopen({:?}, 'w').write(f'{{os.getpid()}} {{c.pid}}')\ntime.sleep(600)", python().unwrap(), pids.to_str().unwrap());
+        let t0 = Instant::now();
+        let r = probe_for(&inline(&code), 2);
+        assert_eq!(r.message, "No answer within 2 seconds.");
+        assert!(t0.elapsed() < Duration::from_secs(8), "{:?}", t0.elapsed());
+        let text = std::fs::read_to_string(&pids).unwrap_or_default();
+        let ids: Vec<i32> = text.split_whitespace().filter_map(|p| p.parse().ok()).collect();
+        assert_eq!(ids.len(), 2, "{text:?}");
+        let t0 = Instant::now();
+        while ids.iter().any(|&p| platform::proc::running(p)) && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        for p in ids {
+            assert!(!platform::proc::running(p), "{p} still runs");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_probe_stops_when_cancelled() {
+        let Some(_) = python() else { return eprintln!("left out: no python3") };
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let c2 = cancel.clone();
+        let t = std::thread::spawn(move || probe_within(&inline("import time; time.sleep(600)"), ("LLM_PANEL_TEST_OWNER", "probe"), &c2, Duration::from_secs(60)));
+        std::thread::sleep(Duration::from_millis(500));
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let t0 = Instant::now();
+        let r = t.join().unwrap();
+        assert_eq!(r.message, "Stopped.");
+        assert!(t0.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_reference_that_cant_be_filled_in_is_said_and_urls_join() {
+        let r = probe_for(&Server { env: [("K".to_string(), "${credential:gh}".to_string())].into(), ..Server::stdio("x", "llm-panel-no-such-program", &[]) }, 30);
+        assert_eq!(r.message, "It can't start: it uses ${credential:gh}, which LLM Panel can't fill in.");
+        assert_eq!(join_url("http://h:1/sse?x=1", "/messages?s=2"), Some("http://h:1/messages?s=2".into()));
+        assert_eq!(join_url("http://h:1/a/sse", "msg"), Some("http://h:1/a/msg".into()));
+        assert_eq!(join_url("http://h:1", "msg"), Some("http://h:1/msg".into()));
+        assert_eq!(join_url("http://h:1/sse", "https://o/m"), Some("https://o/m".into()));
+    }
+
+    /// One HTTP request read off a test connection: (method, path, headers lower-cased, body).
+    fn read_request(s: &mut std::net::TcpStream) -> Option<(String, String, BTreeMap<String, String>, String)> {
+        use std::io::BufRead;
+        let mut r = std::io::BufReader::new(s.try_clone().ok()?);
+        let mut first = String::new();
+        r.read_line(&mut first).ok()?;
+        let mut parts = first.split_whitespace();
+        let (method, path) = (parts.next()?.to_string(), parts.next()?.to_string());
+        let mut headers = BTreeMap::new();
+        loop {
+            let mut l = String::new();
+            r.read_line(&mut l).ok()?;
+            let l = l.trim_end();
+            if l.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = l.split_once(':') {
+                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            }
+        }
+        let n: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mut body = vec![0; n];
+        r.read_exact(&mut body).ok()?;
+        Some((method, path, headers, String::from_utf8_lossy(&body).into_owned()))
+    }
+
+    #[test]
+    fn a_probe_talks_streamable_http_with_its_session() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let s2 = seen.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { break };
+                let Some((method, _, h, body)) = read_request(&mut c) else { continue };
+                let m: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                let what = m["method"].as_str().unwrap_or(&method).to_string();
+                s2.lock().unwrap().push(format!("{what} session={} auth={}", h.get("mcp-session-id").map(String::as_str).unwrap_or("-"), h.get("authorization").map(String::as_str).unwrap_or("-")));
+                let reply = match what.as_str() {
+                    "initialize" => {
+                        let ev = format!("event: message\ndata: {}\n\n", json!({"jsonrpc": "2.0", "id": m["id"], "result": {"serverInfo": {"name": "remote", "version": "2.0"}}}));
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nMcp-Session-Id: s-42\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ev}", ev.len())
+                    }
+                    "tools/list" => {
+                        let b = json!({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [{"name": "search"}, {"name": "fetch"}]}}).to_string();
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                    }
+                    _ => "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                };
+                let _ = c.write_all(reply.as_bytes());
+            }
+        });
+        let s = Server { kind: Kind::Http, url: format!("http://127.0.0.1:{port}/mcp"), headers: [("Authorization".to_string(), "Bearer ${LLM_PANEL_NO_SUCH_VAR:-k1}".to_string())].into(), ..Server::stdio("r", "", &[]) };
+        let r = probe_for(&s, 20);
+        assert_eq!((r.ok, r.server.as_deref(), r.tools.clone()), (true, Some("remote 2.0"), vec!["search".to_string(), "fetch".into()]), "{}", r.message);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(*seen.lock().unwrap(), ["initialize session=- auth=Bearer k1", "notifications/initialized session=s-42 auth=Bearer k1", "tools/list session=s-42 auth=Bearer k1", "DELETE session=s-42 auth=Bearer k1"]);
+    }
+
+    #[test]
+    fn a_probe_reports_a_remote_servers_refusal() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { break };
+                let _ = read_request(&mut c);
+                let _ = c.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let s = Server { kind: Kind::Http, url: format!("http://127.0.0.1:{port}/mcp"), ..Server::stdio("r", "", &[]) };
+        assert_eq!(probe_for(&s, 20).message, "The server said no (HTTP 401): it wants a key or a sign-in.");
+    }
+
+    #[test]
+    fn a_probe_talks_the_older_sse_transport() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        // the event stream's connection, which the POSTs answer on
+        let stream: std::sync::Arc<std::sync::Mutex<Option<std::net::TcpStream>>> = Default::default();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { break };
+                let Some((method, path, _, body)) = read_request(&mut c) else { continue };
+                if method == "GET" {
+                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\nevent: endpoint\ndata: /messages?session=7\n\n");
+                    *stream.lock().unwrap() = Some(c);
+                    continue;
+                }
+                assert_eq!(path, "/messages?session=7");
+                let _ = c.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let m: Value = serde_json::from_str(&body).unwrap();
+                let answer = match m["method"].as_str() {
+                    Some("initialize") => json!({"jsonrpc": "2.0", "id": m["id"], "result": {"serverInfo": {"name": "old", "version": "0.9"}}}),
+                    Some("tools/list") => json!({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [{"name": "query"}]}}),
+                    _ => continue,
+                };
+                if let Some(s) = stream.lock().unwrap().as_mut() {
+                    let _ = s.write_all(format!("event: message\ndata: {answer}\n\n").as_bytes());
+                }
+            }
+        });
+        let s = Server { kind: Kind::Sse, url: format!("http://127.0.0.1:{port}/sse"), ..Server::stdio("r", "", &[]) };
+        let r = probe_for(&s, 20);
+        assert_eq!((r.ok, r.server.as_deref(), r.tools.clone()), (true, Some("old 0.9"), vec!["query".to_string()]), "{}", r.message);
     }
 }
