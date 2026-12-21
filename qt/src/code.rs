@@ -155,9 +155,6 @@ pub enum Msg {
     Pasted(Vec<u8>),
     /// The Running list's buttons.
     Running(RunAct),
-    /// The pane's Terminal: run a command in the project, or stop the one running.
-    TermRun(String),
-    TermStop,
     /// Stops what runs (`stop`) or leaves it, then answers.
     Quit { done: Sender<()> },
 }
@@ -226,6 +223,13 @@ pub fn send(m: Msg) {
     .tx
     .send(m)
     .ok();
+}
+
+/// Has the Code thread look again now (the terminal's shell started, ended or got busy).
+pub fn nudge() {
+    if let Some(h) = HUB.get() {
+        let _ = h.tx.send(Msg::Wake);
+    }
 }
 
 /// The chat thread's last status, for the Code thread when it starts.
@@ -334,7 +338,7 @@ struct View {
     shown: Option<Shown>,
     settings: Settings,
     open: bool,
-    console: Console,
+    term: crate::terminal::Shown,
 }
 
 fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
@@ -361,6 +365,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
     loop {
         let wait = match wake_at {
             Some(at) => at.saturating_duration_since(Instant::now()).min(Duration::from_millis(1000)),
+            _ if crate::terminal::lively() => Duration::from_millis(100),
             None if st.running => Duration::from_millis(500),
             None => Duration::from_millis(1000),
         };
@@ -372,7 +377,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
         let env = env(&v, &st);
         for m in first.into_iter().chain(std::iter::from_fn(|| rx.try_recv().ok())) {
             if let Msg::Quit { done } = m {
-                v.console.stop();
+                crate::terminal::shutdown();
                 st.shutdown();
                 watch.quit(Duration::from_secs(20));
                 let _ = done.send(());
@@ -380,12 +385,8 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
             }
             handle(&mut st, &mut v, &watch, &env, m);
         }
-        v.console.poll();
-        if v.console.dir.is_some() && v.console.dir != st.project {
-            v.console.stop();
-            v.console.dir = None;
-        }
-        st.term = cs::TermInfo { activity: v.console.activity, busy: v.console.running() };
+        v.term = crate::terminal::sync(st.project.as_deref(), st.run_command());
+        st.term = cs::TermInfo { activity: v.term.activity, busy: v.term.busy };
         let env = env_now(&v, &st);
         if v.open {
             st.ensure_engine(&env);
@@ -519,12 +520,6 @@ fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &En
             });
             st.focus_input = true;
         }
-        Msg::TermRun(cmd) => {
-            if let Some(dir) = st.project.clone() {
-                v.console.run(&cmd, &dir, st.repaint.clone());
-            }
-        }
-        Msg::TermStop => v.console.stop(),
         Msg::Running(a) => match a {
             RunAct::Stop(id) => watch.stop(&id),
             RunAct::StopAll => watch.stop_all(),
@@ -609,12 +604,15 @@ fn act_of(st: &mut CodeState, name: &str, a: &Value) -> Option<Act> {
             return None;
         }
         "termRun" => {
-            let cmd = s("command");
-            send(Msg::TermRun(cmd));
+            crate::terminal::run(&s("command"));
             return None;
         }
         "termStop" => {
-            send(Msg::TermStop);
+            crate::terminal::interrupt();
+            return None;
+        }
+        "termRestart" => {
+            crate::terminal::restart();
             return None;
         }
         "systemTerminal" => {
@@ -1109,11 +1107,22 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "changes": changes,
         "runCommand": st.run_command(),
         "runGuess": st.project.as_deref().map(|d| cs::guess_run_command(std::path::Path::new(d))).unwrap_or_default(),
-        "term": v.console.json(),
+        "term": term_json(v),
         "modelName": env.model_name,
         "modelReady": env.status == Status::Ready || env.remote,
         "visible": st.visible,
     })
+}
+
+/// The pane's Terminal, beside what its item draws.
+fn term_json(v: &View) -> Value {
+    let t = &v.term;
+    let mut j = json!({"shell": t.shell, "place": t.place, "busy": t.busy, "ended": t.ended, "failed": t.failed});
+    if hub::testing() {
+        j["screen"] = json!(crate::terminal::screen());
+        j["activity"] = json!(t.activity);
+    }
+    j
 }
 
 // ======================================================================= the QObjects
@@ -1202,7 +1211,11 @@ impl qobject::Code {
     }
 
     fn quit_info(&self) -> QString {
-        let q = QUIT.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| json!({"note": "", "processes": [], "servers": []}));
+        let mut q = QUIT.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| json!({"note": "", "processes": [], "servers": []}));
+        // the user's own command in the terminal: it ends too
+        if let (Some(row), Some(list)) = (crate::terminal::quit_row(), q["processes"].as_array_mut()) {
+            list.push(row);
+        }
         QString::from(q.to_string().as_str())
     }
 }
@@ -1313,181 +1326,9 @@ impl agent::Backend for NoGate {
     }
 }
 
-// ======================================================================= the pane's Terminal
-
-/// What's kept of a command's output.
-const CONSOLE_CAP: usize = 256 * 1024;
-/// What the window is sent of it.
-const CONSOLE_SHOWN: usize = 48 * 1024;
-
-/// The pane's Terminal: the project's Run command (or another), in the user's shell, in the
-/// project folder, in a process group of its own; what it prints, colours taken out. It isn't a
-/// terminal emulator: a command that wants one (an editor, a pager) doesn't work in it.
-#[derive(Default)]
-struct Console {
-    child: Option<std::process::Child>,
-    out: Arc<std::sync::Mutex<String>>,
-    cmd: String,
-    dir: Option<String>,
-    exit: Option<String>,
-    started: Option<Instant>,
-    /// Grows at each command run (Review mode's rule for files changed from the terminal).
-    activity: u64,
-}
-
-impl Console {
-    fn running(&self) -> bool {
-        self.child.is_some()
-    }
-
-    fn run(&mut self, cmd: &str, dir: &str, repaint: Repaint) {
-        let cmd = cmd.trim().to_string();
-        if cmd.is_empty() {
-            return;
-        }
-        self.stop();
-        let shell = llm_panel_engine::platform::term::user_shell();
-        let mut c = llm_panel_engine::platform::command(&shell);
-        c.arg("-c").arg(format!("exec 2>&1; {cmd}")).current_dir(dir).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped());
-        // what LLM Panel's dsh marks its own processes with stays out
-        c.env_remove(dsh::run::MARK_ENV);
-        self.out.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        self.cmd = cmd.clone();
-        self.dir = Some(dir.to_string());
-        self.exit = None;
-        self.activity += 1;
-        match llm_panel_engine::platform::proc::spawn_group(&mut c) {
-            Ok(mut child) => {
-                if let Some(mut so) = child.stdout.take() {
-                    let out = self.out.clone();
-                    std::thread::spawn(move || {
-                        use std::io::Read;
-                        let mut buf = [0u8; 8192];
-                        loop {
-                            match so.read(&mut buf) {
-                                Ok(0) | Err(_) => break,
-                                Ok(n) => {
-                                    let text = strip_ansi(&String::from_utf8_lossy(&buf[..n]));
-                                    let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
-                                    o.push_str(&text);
-                                    if o.len() > CONSOLE_CAP {
-                                        let cut = o.ceil_char_boundary(o.len() - CONSOLE_CAP / 2);
-                                        o.replace_range(..cut, "");
-                                    }
-                                    drop(o);
-                                    repaint.request_repaint();
-                                }
-                            }
-                        }
-                        repaint.request_repaint();
-                    });
-                }
-                self.started = Some(Instant::now());
-                self.child = Some(child);
-            }
-            Err(e) => self.exit = Some(format!("couldn't start: {e}")),
-        }
-    }
-
-    fn poll(&mut self) {
-        if let Some(c) = self.child.as_mut() {
-            if let Ok(Some(status)) = c.try_wait() {
-                let secs = self.started.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
-                self.exit = Some(match status.code() {
-                    Some(0) => format!("exited after {}", secs_label(secs)),
-                    Some(n) => format!("exited with code {n} after {}", secs_label(secs)),
-                    None => format!("stopped after {}", secs_label(secs)),
-                });
-                self.child = None;
-                self.activity += 1;
-            }
-        }
-    }
-
-    fn stop(&mut self) {
-        if let Some(mut c) = self.child.take() {
-            let pid = c.id() as i32;
-            llm_panel_engine::platform::proc::signal_group(pid, llm_panel_engine::platform::Sig::Term);
-            let end = Instant::now() + Duration::from_secs(2);
-            while Instant::now() < end {
-                if let Ok(Some(_)) = c.try_wait() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            llm_panel_engine::platform::proc::signal_group(pid, llm_panel_engine::platform::Sig::Kill);
-            let _ = c.wait();
-            self.exit = Some("stopped".into());
-            self.activity += 1;
-        }
-    }
-
-    fn json(&self) -> Value {
-        let o = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        let from = o.ceil_char_boundary(o.len().saturating_sub(CONSOLE_SHOWN));
-        json!({"running": self.running(), "cmd": self.cmd, "text": &o[from..], "exit": self.exit, "cut": from > 0})
-    }
-}
-
-/// A command's output without its colours and cursor moves (CSI and OSC sequences).
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut it = s.chars().peekable();
-    while let Some(c) = it.next() {
-        match c {
-            '\u{1b}' => match it.peek() {
-                Some('[') => {
-                    it.next();
-                    while let Some(&n) = it.peek() {
-                        it.next();
-                        if ('@'..='~').contains(&n) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    it.next();
-                    while let Some(n) = it.next() {
-                        if n == '\u{7}' {
-                            break;
-                        }
-                        if n == '\u{1b}' {
-                            it.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {
-                    it.next();
-                }
-            },
-            '\r' => {
-                if it.peek() != Some(&'\n') {
-                    // a line drawn over itself: keep the last drawing
-                    if let Some(p) = out.rfind('\n') {
-                        out.truncate(p + 1);
-                    } else {
-                        out.clear();
-                    }
-                }
-            }
-            c if c.is_control() && c != '\n' && c != '\t' => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn colours_and_redraws_leave_the_output() {
-        assert_eq!(strip_ansi("\u{1b}[1;32mok\u{1b}[0m done\n"), "ok done\n");
-        assert_eq!(strip_ansi("\u{1b}]0;title\u{7}hi"), "hi");
-        assert_eq!(strip_ansi("10%\r50%\r100%\n"), "100%\n");
-    }
 
     #[test]
     fn dropped_file_urls_become_paths() {

@@ -28,6 +28,7 @@ mod setup_page;
 #[cfg(any(feature = "webengine", test))]
 mod standalone;
 mod start;
+mod terminal;
 mod tools;
 
 use llm_panel_engine::{daemon, platform};

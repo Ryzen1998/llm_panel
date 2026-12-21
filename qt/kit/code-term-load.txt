@@ -1,0 +1,50 @@
+# What the terminal costs (run like code-term.txt): processor time idle at the prompt, flooded, flooded
+# while hidden, and typing; memory before and with its 5,000 lines full; frames while flooded.
+start
+mark loaded
+app wait:600
+app resize:1440x900
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do wait:1500
+pss closed
+cpu closed 4
+do codepane:terminal
+do codewait:term=main
+do wait:1000
+find code-term
+click %code-term:200:300
+pss prompt
+cpu idle 5
+text time yes | head -n 200000
+key enter
+do codewait:term=total
+do termscreen
+pss after-yes
+text i=0; while :; do echo "$i the quick brown fox jumps over the lazy dog 0123456789 and again: the quick brown fox"; i=$((i+1)); done
+key enter
+do wait:500
+do frames
+cpu flood-text 5
+do stats
+key ctrl+c
+do codewait:termidle
+pss full-scrollback
+text yes
+key enter
+do wait:300
+do frames
+cpu flood-yes 5
+do stats
+key ctrl+`
+do wait:300
+cpu flood-hidden 5
+pss flood-hidden
+key ctrl+`
+do wait:300
+key ctrl+c
+do codewait:termidle
+cpu idle-after 4
+gpucheck term
+quit

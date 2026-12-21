@@ -1,0 +1,46 @@
+# The terminal at a 125 % screen scale and at the 125 % text size, and Review mode's rule: a task
+# during which the terminal was used marks the files no edit call named (run like code-term.txt).
+start QT_SCALE_FACTOR=1.25
+mark loaded
+app wait:600
+app resize:1150x720
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do codepane:terminal
+do codewait:term=main
+locate 960 540
+find code-term
+click %code-term:200:300
+text sh $KIT/term-show.sh
+key enter
+do codewait:term=or file:
+do wait:300
+do shot:SHOTS/qt-terminal/scale125.png
+quit
+start
+mark loaded
+app wait:600
+app resize:1440x900
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do codeact:newSession
+do codeact:mode:{"mode":"review"}
+do codesend:scenario:sleep secs 4
+do codewait:running
+do codepane:terminal
+do codewait:term=main
+do wait:500
+text echo mine > mine.txt
+key enter
+do codewait:idle
+do codewait:review
+do wait:500
+do codestate
+do codepane:changes
+do wait:400
+do shot:SHOTS/qt-terminal/review.png
+do codeact:acceptAll
+do codewait:noreview
+quit

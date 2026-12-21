@@ -48,6 +48,10 @@ Item {
         Code.act(name, JSON.stringify(args || {}));
     }
 
+    function focusComposer() {
+        composer.focusInput();
+    }
+
     function openFolder() {
         folderDialog.open();
     }
@@ -248,6 +252,14 @@ Item {
                 checked: scr.paneOpen
                 enabled: scr.hasProject
                 onClicked: scr.paneToggled()
+
+                // a command runs in the hidden terminal
+                StatusDot {
+                    visible: !scr.paneOpen && !!scr.st.term && scr.st.term.busy
+                    x: parent.width - width - 2
+                    y: 2
+                    tone: "ok"
+                }
             }
 
             IconButton {

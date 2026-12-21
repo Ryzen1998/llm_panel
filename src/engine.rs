@@ -35,3 +35,4 @@ pub mod server;
 pub mod setup;
 pub mod shot;
 pub mod store;
+pub mod term_core;

@@ -1,0 +1,123 @@
+# The Code screen's terminal, second part (run like code-term.txt): full-screen programs and a resize
+# in one, selection, copy, paste and its limits, the keys the app keeps, scrolling back.
+start
+mark loaded
+do wait:600
+do resize:1440x900
+do screen:code
+do codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+locate 960 540
+do codepane:terminal
+do codewait:term=main
+find code-term
+text vim -Nu NONE src/main.rs
+key enter
+do codewait:term=println
+do wait:300
+text :syntax on
+key enter
+text :set number | set ruler
+key enter
+text ohi from vim
+key esc
+do codewait:term=hi from vim
+do wait:300
+do shot:SHOTS/qt-terminal/vim.png
+do resize:1200x700
+do wait:700
+do codewait:term=hi from vim
+do shot:SHOTS/qt-terminal/vim-small.png
+do resize:1440x900
+do wait:500
+text :q!
+key enter
+do codewait:termidle
+text nano README.md
+key enter
+do codewait:term=Exit
+do wait:300
+do shot:SHOTS/qt-terminal/nano.png
+key ctrl+x
+do codewait:termidle
+text seq 1 200 | less
+key enter
+do codewait:term=20
+key space
+do codewait:term=70
+move %code-term:200:300
+wheel 2
+do wait:300
+do termscreen
+text q
+do codewait:termidle
+# selection: a drag, a word, a line; copy and paste
+text clear; echo alpha beta-gamma /usr/share/doc
+key enter
+do codewait:term=doc
+drag %code-term:2:10 - %code-term:70:10 -
+do wait:200
+do shot:SHOTS/qt-terminal/selection.png
+key ctrl+shift+c
+text : 
+key ctrl+shift+v
+do wait:200
+do termscreen
+key ctrl+u
+dblclick %code-term:60:10 -
+do wait:200
+text : 
+mclick %code-term:200:300
+do wait:200
+do termscreen
+key ctrl+u
+tplclick %code-term:60:10 -
+do wait:200
+do shot:SHOTS/qt-terminal/selection-line.png
+key ctrl+shift+c
+# several lines pasted wait at the prompt (zsh asks for bracketed paste)
+do clip:echo one 漢字 🚀 é
+key ctrl+shift+v
+key enter
+do codewait:term=one 漢字
+# an input method: what it composes shows at the cursor, what it commits is typed
+text echo 
+do compose:にほん
+do wait:200
+do shot:SHOTS/qt-terminal/compose.png
+do compose:|日本
+key enter
+do codewait:term=日本
+text python3 $KIT/term-ask.py sneak
+key enter
+do codewait:term=SNEAK
+do wait:200
+do termscreen
+# back through the scrollback, and a key returns to the prompt
+text seq 1 400
+key enter
+do codewait:term=400
+move %code-term:200:300
+wheel -10
+do wait:200
+do shot:SHOTS/qt-terminal/scrolled.png
+key shift+pgup
+do wait:200
+do termscreen
+text x
+do wait:200
+do termscreen
+key ctrl+u
+# the app's own keys: Ctrl+` hides it and gives the message the keyboard; again shows it; Ctrl+1 is Chat
+key ctrl+`
+do wait:300
+do focus
+key ctrl+`
+do wait:300
+do focus
+key ctrl+1
+do wait:300
+do shot:SHOTS/qt-terminal/chat.png
+key ctrl+2
+do wait:300
+quit

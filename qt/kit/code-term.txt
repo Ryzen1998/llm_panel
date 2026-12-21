@@ -1,0 +1,95 @@
+# The Code screen's terminal (run with code-run.sh and CODE_ENV="SHELL=/usr/bin/zsh"), driven with
+# real keys: the prompt, colours and Unicode, a program that asks, Ctrl+C, vim, nano and less, a
+# resize during a full-screen program, application cursor keys, the mouse, selection, copy and
+# paste, links, and the keys the app keeps.
+start
+mark loaded
+do wait:600
+do resize:1440x900
+do screen:code
+do codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+locate 960 540
+do codepane:terminal
+do codewait:term=main
+do wait:400
+do shot:SHOTS/qt-terminal/prompt.png
+find code-term
+# styles, wide characters, lines
+text sh $KIT/term-show.sh
+key enter
+do codewait:term=or file:
+do wait:400
+do shot:SHOTS/qt-terminal/colours.png
+# a link opens only with Ctrl, and only http or https
+click %code-term:80:219
+hold ctrl down
+move %code-term:80:219
+wait 0.2
+click %code-term:80:219
+click %code-term:290:219
+click %code-term:380:219
+hold ctrl up
+# a program that asks
+text clear; python3 $KIT/term-ask.py
+key enter
+do codewait:term=Your name?
+text Ada
+key enter
+do codewait:term=hello Ada
+# the shell has none of the app's own variables (the test app has several)
+text clear; env | grep -c -e LLM_PANEL -e QTWEBENGINE_CHROMIUM -e API_KEY
+key enter
+do codewait:termidle
+do wait:200
+do termscreen
+# Ctrl+C on a running command
+text sleep 300
+key enter
+do codewait:termbusy
+key ctrl+c
+do codewait:termidle
+# keys as a program gets them
+text clear; python3 $KIT/term-ask.py keys
+key enter
+do codewait:term=READY
+key up
+key home
+key end
+key f1
+key f5
+key shift+tab
+key alt+f
+key ctrl+d
+key ctrl+k
+key ctrl+n
+key ctrl+b
+key f2
+key esc
+key ctrl+space
+key delete
+key pgup
+key ctrl+right
+key é
+key acute+e
+key q
+do codewait:termidle
+do termscreen
+text clear; python3 $KIT/term-ask.py keys app
+key enter
+do codewait:term=READY
+key up
+key left
+key q
+do codewait:termidle
+do termscreen
+text clear; python3 $KIT/term-ask.py keys mouse
+key enter
+do codewait:term=READY
+click %code-term:80:100
+wheel 1
+wait 0.2
+key q
+do codewait:termidle
+do termscreen
+quit
