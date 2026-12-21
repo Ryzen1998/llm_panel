@@ -165,6 +165,8 @@ Rectangle {
                 placeholderText: {
                     if (!c.st.project)
                         return qsTr("Open a project folder to give the agent a task");
+                    if (c.st.down)
+                        return qsTr("The agent isn't running");
                     if (c.card && c.card.kind === "question")
                         return qsTr("Or type your own answer");
                     if (c.card && c.card.kind === "plan")

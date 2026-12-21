@@ -25,6 +25,8 @@ Rectangle {
     // the Code screen's approval mode and its agent ("DeepSeek Harness")
     property string mode
     property string agent
+    // the Code screen's agent stopped (it says so in red in place of its name)
+    property bool agentStopped: false
     property RunningWatch watch: null
     readonly property alias runningChip: chip
 
@@ -159,8 +161,9 @@ Rectangle {
         }
 
         Dim {
-            visible: bar.screen === "code" && bar.agent !== "" && !bar.tight
-            text: bar.agent
+            visible: bar.screen === "code" && (bar.agent !== "" || bar.agentStopped) && !bar.tight
+            text: bar.agentStopped ? qsTr("agent stopped") : bar.agent
+            color: bar.agentStopped ? Theme.bad : Theme.textMuted
         }
 
         RunningChip {

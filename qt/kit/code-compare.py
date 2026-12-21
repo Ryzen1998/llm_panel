@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Code screen's compare sheets, the design on the left and Qt on the right. Run the Code
 scenarios first (qt/kit/code-run.sh with code-empty.txt, code-task.txt, code-plan.txt,
-code-settings.txt, code-quit.txt, code-more.txt) with SHOTS at design-shots (they write into
+code-settings.txt, code-quit.txt, code-more.txt, code-error.txt) with SHOTS at design-shots (they write into
 design-shots/qt-code-screen, git-ignored); the sheets go to design-shots/qt-code-screen/compare/.
 
 The test home is made up, so the data differs from the design's: the scripted model's tasks
@@ -32,7 +32,7 @@ PAIRS = [
     ("code-running-narrow", "code-running-narrow", "code-running-popover", "the status bar's Running popover"),
     ("chat-running", "chat-running", "chat-running-chip", "Chat with the agent's server still running"),
     ("code-mcp", "code-mcp", "code-mcp-ask", "a project's own MCP server asks first"),
-    ("code-error", "code-error", "code-compact", "(no stopped agent drawn: a finished, compacted session)"),
+    ("code-error", "code-error", "code-error", "the coding agent stopped mid-task (code-error.txt: dsh killed by its pid)"),
     ("quit-running", "quit-running", "quit-agent", "quitting with only the agent's server running (the merged QuitPrompt: Cancel, Stop them and quit)"),
     ("quit-agent", "quit-agent", "quit-agent", "the same against the merged design's own picture"),
     ("quit-both", "quit-both", "quit-prompt", "quitting: the agent's server and MCP server stop, the model and a tool can keep running"),

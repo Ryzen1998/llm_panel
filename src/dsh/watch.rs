@@ -63,6 +63,8 @@ pub struct View {
     pub task_running: bool,
     /// dsh's address (127.0.0.1) while it runs.
     pub port: u16,
+    /// dsh's process while it runs (0 when it doesn't).
+    pub pid: i32,
     /// Grows at each change.
     pub seq: u64,
 }
@@ -1105,9 +1107,10 @@ impl Worker {
             (None, None) => DshState::Off,
         };
         let port = self.dsh.as_ref().map_or(0, |d| d.inst.port);
+        let pid = self.dsh.as_ref().map_or(0, |d| d.inst.pid);
         let changed = {
             let v = self.view.lock().unwrap_or_else(|e| e.into_inner());
-            v.rows != rows || v.task_running != task || v.dsh != dsh || v.port != port
+            v.rows != rows || v.task_running != task || v.dsh != dsh || v.port != port || v.pid != pid
         };
         if changed {
             self.set_view(|v| {
@@ -1115,6 +1118,7 @@ impl Worker {
                 v.task_running = task;
                 v.dsh = dsh;
                 v.port = port;
+                v.pid = pid;
             });
         }
     }

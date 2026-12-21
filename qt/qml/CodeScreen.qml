@@ -26,6 +26,9 @@ Item {
     readonly property alias rulesMenu: rulesMenu
     readonly property alias card: card
     readonly property bool hasProject: !!st.project
+    // the agent stopped under an open session: its transcript stays, with the error at its foot
+    // (design/screens/code-error.png); with nothing to show, the error takes the screen
+    readonly property bool stoppedHere: !!st.down && st.down.reason !== "notInstalled" && hasProject && items.count > 0
     property bool paneOpen: false
     property int inputSeq: -1
 
@@ -412,7 +415,7 @@ Item {
 
     // ------------------------------------------------------------ the coding agent can't run
     Column {
-        visible: !!scr.st.down && scr.hasProject
+        visible: !!scr.st.down && scr.hasProject && !scr.stoppedHere
         anchors.centerIn: parent
         width: Math.min(parent.width - 2 * Theme.space24, Math.round(560 * Theme.zoom))
         spacing: Theme.space12
@@ -465,7 +468,7 @@ Item {
         id: list
 
         objectName: "code-transcript"
-        visible: scr.hasProject && !scr.st.down
+        visible: scr.hasProject && (!scr.st.down || scr.stoppedHere)
         y: head.height
         width: parent.width
         height: dock.y - y - Theme.space8
@@ -506,7 +509,7 @@ Item {
     Column {
         id: dock
 
-        visible: scr.hasProject && !scr.st.down
+        visible: scr.hasProject && (!scr.st.down || scr.stoppedHere)
         width: Math.max(200, Math.min(Theme.contentWidth, parent.width - 2 * Theme.space16))
         x: Math.round((parent.width - width) / 2)
         y: parent.height - height - Theme.space12
@@ -552,6 +555,70 @@ Item {
             }
         }
 
+        // the coding agent stopped: why, and Try again (which reopens this session)
+        Rectangle {
+            objectName: "code-stopped"
+            visible: scr.stoppedHere
+            width: parent.width
+            height: Math.max(stoppedWords.implicitHeight, retry.height) + 2 * Theme.space10
+            radius: Theme.radiusSm
+            color: Theme.badSoft
+            border.color: Theme.badLine
+
+            Icon {
+                x: Theme.space12
+                anchors.verticalCenter: parent.verticalCenter
+                name: "circle-alert"
+                size: Theme.iconSm
+                color: Theme.bad
+            }
+
+            Column {
+                id: stoppedWords
+
+                x: Theme.space12 + Theme.iconSm + Theme.space10
+                width: retry.x - x - Theme.space12
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.space2
+
+                Text {
+                    width: parent.width
+                    text: qsTr("The coding agent stopped.")
+                    color: Theme.text
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSize
+                    font.weight: Theme.weightStrong
+                }
+
+                Text {
+                    width: parent.width
+                    // its first lines: dsh's own log can follow its words
+                    text: (scr.st.down ? scr.st.down.text : "") + "\n" + qsTr("Try again starts it again and reopens this session.")
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 4
+                    elide: Text.ElideRight
+                    color: Theme.textDim
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                    lineHeight: Math.round(18 * Theme.zoom)
+                    lineHeightMode: Text.FixedHeight
+                }
+            }
+
+            PushButton {
+                id: retry
+
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space8
+                anchors.verticalCenter: parent.verticalCenter
+                size: "sm"
+                kind: "primary"
+                iconName: "refresh-cw"
+                text: qsTr("Try again")
+                onClicked: scr.act("retry", {})
+            }
+        }
+
         CodeCard {
             id: card
 
@@ -574,7 +641,7 @@ Item {
             objectName: "code-composer"
             width: parent.width
             st: scr.st
-            enabled: scr.hasProject && !scr.st.mcpAsk
+            enabled: scr.hasProject && !scr.st.mcpAsk && !scr.st.down
             onAct: (name, args) => {
                 if (name === "send" || name === "answer" || name === "keepPlanning")
                     list.follow = true;

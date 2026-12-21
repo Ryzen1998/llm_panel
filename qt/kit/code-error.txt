@@ -1,0 +1,31 @@
+# The Code screen when the coding agent dies mid-task (design/screens/code-error.png): a task in
+# Turbo that runs a long command, then the test's own DeepSeek Harness is killed by its pid
+# (drive.py's killdsh); the screen says the agent stopped and offers Try again, which brings it back.
+# Run with code-run.sh.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"turbo"}
+app codeact:newSession
+app codesend:scenario:sleep secs 60
+app codewait:running
+app wait:3000
+app shot:SHOTS/qt-code-screen/code-error-before.png
+mark killnow
+killdsh
+app codewait:down
+app wait:600
+app shot:SHOTS/qt-code-screen/code-error.png
+app codestate
+app codeact:retry
+app codewait:ready
+app wait:600
+app shot:SHOTS/qt-code-screen/code-error-again.png
+app codestate
+app log:SCENARIODONE
+waitfor SCENARIODONE 400
+quit

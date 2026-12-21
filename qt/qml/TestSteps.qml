@@ -42,7 +42,7 @@ import LlmPanel
 //   setup (the wizard, from Settings)  setupbegin  setupwait:PHASE (up to 60 s)  setupfrac:PERCENT
 //   (until the model's download is that far)  setupcancel
 //   setupctx:TOKENS  setupopencode:1|0  setupfinish  setupremote (Use a model on another computer…)  setupclose  setupstate (logs what it shows)
-//   The Code screen: screen:chat|code  codeact:NAME[:JSON] (Code.act)  codetype:TEXT (the composer)
+//   The Code screen: screen:chat|code  codeact:NAME[:JSON] (Code.act)  coderesume:N (the N-th session listed)  codetype:TEXT (the composer)
 //   codesend:TEXT (typed, then Enter)  codewait:COND (up to 90 s: ready, idle, running, card,
 //   approval, question, plan, review, noreview, project, down, mcpask, steps=N, term, alive=N,
 //   text=WORDS: an agent's text row holds them)  codestate (logs what it shows)  codepane:TAB
@@ -704,6 +704,17 @@ Item {
                 if (args.i === undefined && t.win.code.st.card)
                     args.i = t.win.code.st.card.i;
                 t.win.code.act(c < 0 ? arg : arg.slice(0, c), args);
+                wait = 100;
+                break;
+            }
+        case "coderesume":
+            {
+                // the N-th session in the sidebar's list (0: the newest)
+                const list = t.win.code.st.sessions || [];
+                const n = parseInt(arg);
+                log("coderesume " + (n < list.length ? list[n].id + " " + list[n].title : "none"));
+                if (n < list.length)
+                    t.win.code.act("resume", {"id": list[n].id});
                 wait = 100;
                 break;
             }

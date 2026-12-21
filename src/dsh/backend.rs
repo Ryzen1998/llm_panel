@@ -62,6 +62,8 @@ const CLOSED: &str = "LLM Panel closed, so this tool call was not run.";
 const REMOTE: &str = "LLM Panel only approves tool calls on this computer.";
 const NO_GATE: &str = "LLM Panel's gate didn't load in DeepSeek Harness, so the coding agent wasn't used. Try again; if it keeps happening, DeepSeek Harness may need updating.";
 const GATE_GONE: &str = "LLM Panel lost its gate inside DeepSeek Harness, so the coding agent was stopped. Nothing ran without asking.";
+/// The gate went because dsh itself ended (it crashed, or something outside LLM Panel ended it).
+const DSH_ENDED: &str = "DeepSeek Harness stopped by itself in the middle of the task. Nothing ran without asking.";
 
 /// dsh's sandbox for each mode.
 pub fn preset(mode: ApprovalMode) -> &'static str {
@@ -1260,8 +1262,11 @@ impl Worker {
                     self.waiting.clear();
                     self.asking.clear();
                     if self.phase == Phase::Up {
-                        self.watch.stop_dsh(GATE_GONE);
-                        self.down(DownReason::Exited, GATE_GONE.into());
+                        // either way dsh and what it runs stop now; the words say which happened
+                        // (a dying dsh takes its gate with it, before the watch sees it end)
+                        let why = if crate::platform::proc::running(self.watch.view().pid) { GATE_GONE } else { DSH_ENDED };
+                        self.watch.stop_dsh(why);
+                        self.down(DownReason::Exited, why.into());
                     }
                 }
             }

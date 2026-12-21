@@ -752,6 +752,7 @@ ApplicationWindow {
                 screen: settingsPage.visible ? "chat" : win.screen
                 mode: codeScreen.st.mode || ""
                 agent: codeScreen.st.engine || ""
+                agentStopped: !!codeScreen.st.down && codeScreen.st.down.reason !== "notInstalled"
                 watch: running
                 onRunningClicked: chip => {
                     runningPop.parent = chip;

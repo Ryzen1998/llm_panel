@@ -2060,6 +2060,20 @@ impl CodeState {
             Ev::EngineDown { reason, message } => {
                 self.down = Some((*reason, message.clone()));
                 self.server = None;
+                // the turn's calls won't finish: one that waited for a yes wasn't run, one that
+                // ran was cut short (code-error.png)
+                if self.running {
+                    self.close_thinking(None);
+                    for it in &mut self.items {
+                        if let Item::Step(s) = it {
+                            s.ask = None;
+                            if !s.finished() {
+                                s.request = None;
+                                s.state = if s.state == StepState::Waiting { StepState::Denied } else { StepState::Stopped };
+                            }
+                        }
+                    }
+                }
                 self.running = false;
                 return;
             }
@@ -4056,6 +4070,29 @@ mod tests {
         // a usage report from a turn wins over the stored one
         c.on_event(Ev::TokenUsage { session_id: "s".into(), input: 10, output: 5, prompt_tokens: Some(13_000), cache_read_input: None, effective_budget: None });
         assert_eq!(c.ctx_used, Some(13_005));
+    }
+
+    #[test]
+    fn calls_that_wont_finish_end_when_the_agent_stops() {
+        let mut c = screen();
+        c.session = Some("s".into());
+        c.running = true;
+        for id in ["c1", "c2"] {
+            c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: "bash".into() });
+        }
+        c.on_event(Ev::ToolExec { session_id: "s".into(), call_id: "c1".into(), name: "bash".into() });
+        for it in &mut c.items {
+            if let Item::Step(s) = it
+                && s.call_id == "c2"
+            {
+                s.state = StepState::Waiting;
+            }
+        }
+        c.on_event(Ev::EngineDown { reason: DownReason::Exited, message: "DeepSeek Harness stopped.".into() });
+        let st = steps(&c);
+        assert_eq!(st.iter().map(|s| s.state).collect::<Vec<_>>(), [StepState::Stopped, StepState::Denied], "the running one was cut short, the waiting one never ran");
+        assert!(!c.running);
+        assert_eq!(c.down.as_ref().map(|d| d.0), Some(DownReason::Exited));
     }
 
     #[test]

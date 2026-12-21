@@ -24,6 +24,7 @@ Scenario lines (# comments):
   quit                     ask the app to quit, wait for it
   (SHOTS in a line is the shots folder, QTKIT this folder, HOMEDIR the test home)
   waitexit [S]             wait for the app to quit by itself (a step that closes its window)
+  killdsh                  SIGKILL to the app's own DeepSeek Harness, by pid (the agent dies mid-task)
 Artifacts (Qt WebEngine):
   where                    learn where the artifact's page (and its link button) is: "%web", "%link"
                            (a point "%web" is its centre, "%web:DX:DY" DX,DY from its top-left corner)
@@ -505,6 +506,24 @@ def run(step):
             log("port %s open" % args[0])
         except OSError:
             log("port %s closed" % args[0])
+    elif cmd == "killdsh":
+        # the coding agent dies mid-task: SIGKILL to this app's own DeepSeek Harness (the app's
+        # child whose command line names dsh), by its pid, and nothing else
+        me = main_pid()
+        found = []
+        for q in tree(me):
+            if q == me:
+                continue
+            try:
+                parent = int(open(f"/proc/{q}/stat").read().rsplit(")", 1)[1].split()[1])
+                argv = open(f"/proc/{q}/cmdline", "rb").read().split(b"\0")
+            except (OSError, IndexError, ValueError):
+                continue
+            if parent == me and any(b"dsh" in os.path.basename(a) for a in argv[:3]):
+                found.append(q)
+        for q in found:
+            os.kill(q, 9)
+        log("killdsh %s" % (" ".join(map(str, found)) or "none found"))
     elif cmd == "waitexit":
         try:
             app.wait(float(args[0]) if args else 15)
