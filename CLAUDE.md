@@ -3,7 +3,7 @@
 LLM Panel is a native Rust/egui desktop app (Linux x64; Windows 10/11 x64, see "Platform") for a local, uncensored model
 on an NVIDIA RTX 50-series GPU.
 It has:
-- chat, with artifacts (pages, small apps, charts, diagrams) shown in its own viewer window;
+- chat;
 - model-server control;
 - a Code screen, where a coding agent works in a project folder, with a terminal and MCP servers;
 - a headless daemon with a terminal UI;
@@ -14,7 +14,7 @@ project; ignore it here.
 
 ## Where things live
 - Repo: `~/local-llm/panel-rs`, branch `main`, version 0.3.0.
-- Installed binary: `~/local-llm/bin/llm-panel`, with the artifact viewer `llm-panel-viewer` beside it.
+- Installed binary: `~/local-llm/bin/llm-panel`.
 - App data: `~/local-llm/` (`store::root()` is `$HOME/local-llm`):
   - `panel-state.json`: settings;
   - `chats/*.json`: chats;
@@ -23,7 +23,6 @@ project; ignore it here.
   - `basalt/`, `models/`: the engine and model;
   - `jcode/`: the coding agent (`build/` holds LLM Panel's build of it, see "Code screen");
   - `code-review/`: Review mode's snapshots, one folder per project;
-  - `viewer/`: the artifact viewer's window size (`window.json`) and WebKit's data (`web/`);
   - `start-server.sh`: starts the model server.
 - Model server: Basalt v0.8.0 serving `~/local-llm/models/Qwen4-35B-A3B-Unbound-NVFP4.basalt` as **`qwen4-unbound`** at
   `http://127.0.0.1:8080/v1`.
@@ -38,10 +37,8 @@ project; ignore it here.
 | `app.rs` | The GUI: sidebar, chat, Compare, settings, model card, the Chat ⇄ Code switch (Ctrl+1 / Ctrl+2), test hooks. |
 | `api.rs` | OpenAI-compatible streaming (SSE), compaction summaries, titles. A reply cut off mid-stream is reported as an error. |
 | `effort.rs` | Thinking effort: the levels, what a request sends for each, the composers' Think pill and its menu. |
-| `md.rs` | Markdown → egui, with code cards (HTML and SVG code blocks get an Open button). Links in replies open with the system's default program: http, https and mailto only (`link_command` / `run_opener`). |
-| `artifact.rs` | Artifacts: the `<artifact>` block parser (also while it streams), versions, Markdown for Copy and Export. |
-| `artifact_ui.rs` | The artifact card in Chat, its code view, the Artifacts switch. |
-| `viewer.rs` | Starts and drives the viewer program over JSON lines; turns its failures into a message. |
+| `md.rs` | Markdown → egui, with code cards; `reply` shows a reply, old artifact blocks as code. Links in replies open with the system's default program: http, https and mailto only (`link_command` / `run_opener`). |
+| `old_artifacts.rs` | Artifact blocks in chats from before artifacts were removed: the parser and `to_markdown` (each block as a titled code block, for Chat, Copy and Export). |
 | `store.rs` | Settings, chats, attachments (JSON, backward compatible). |
 | `server.rs` | Finds the model server through `/proc` (`-m serve.server`), starts it detached, stops it with signals, polls its state. A profile's own server (Start's "already running", Stop's target, the status) is the one whose command line names the profile's port, `--port N` or `--port=N` (`profile_server_pid`); the whole model file name decides only for a server that names no port. `find_pid` (port or model file) is setup's "any server running". |
 | `setup.rs` | First-run installer: uv, Basalt, CUDA 13 cuBLAS, the model, OpenCode, the desktop entry. |
@@ -62,7 +59,6 @@ project; ignore it here.
 | `shot.rs` | The Code agent's `screenshot` tool: the delay, taking it (`platform::screen`), saving the full size and a small copy, the texts the agent gets back. |
 | `review.rs` | Review mode's snapshot store: the snapshot before a task, the changed files, Accept / Reject, recovery. |
 | `platform/` | All OS code: `mod.rs` picks `linux/*.rs` or `windows/*.rs` for each area (ipc, proc, fs, signals, user, sys, desktop, term, screen). `linux/screen/`: Wayland screen copy, X11, the desktop portal and the small D-Bus client it uses. |
-| `viewer/` | `llm-panel-viewer`, a separate program (wry + tao): `src/main.rs` (window, serving, containment), `pages.rs` (a page per kind), `assets.rs` (the built-in libraries), `chrome.html` (the window's bar), `helper.js`, `react-boot.js`, `vendor/` (libraries, see its README). |
 | `tests/jcode_gate.rs` | The gate's exit codes and the reaper, run as jcode runs them (Linux and Windows). |
 | `tests/plan_mcp.rs` | `llm-panel jcode-mcp` run as jcode runs it: a question reaches the panel and its answer comes back; no panel fails at once. |
 | `tests/platform.rs`, `tests/platform_boundary.rs` | The platform layer on its own; no OS code outside `src/platform/`. |
@@ -106,42 +102,17 @@ project; ignore it here.
   the same room-based "thinking budget" line for every thinking request and none for Off, so the level shows in `tg=`.
   `/v1/models` lists `supported_efforts` max, high, low and none (default high).
 
-## Artifacts (Chat)
-- **The block:** the model writes `<artifact id="…" type="…" title="…">…</artifact>` on its own lines; no tool calls
-  (the user's choice). Types: `html`, `react` (one component, default export), `svg`, `mermaid`, `markdown`; Claude's
-  MIME types and other spellings are read too (`artifact::Kind::parse`). The block stays in `Message::content`: no new
-  stored fields, old chats load as they are, Export Markdown keeps the source (as a titled code block).
-- **Versions:** blocks with the same id along the chat's messages (`artifact::index`). The card says "Version n of m";
-  earlier versions stay reachable (their cards, and the viewer's version menu).
-- **Rule in the prompt:** `api::ARTIFACTS_PROMPT`, added to Chat's system prompt only while the switch is on (not to
-  compaction). Short, with one example.
-- **Switch:** `Settings::artifacts` (`"artifacts"`, default on): the Artifacts pill after Think and Memory, and in
-  Settings. Off only drops the rule; cards still show for blocks already in chats.
-- **Card:** replaces the block in the message as soon as its opening tag streams ("Writing · n lines"), with Code (the
-  source in the chat) and Open. HTML and SVG code blocks in ordinary replies get an Open button too.
-- **Viewer:** `llm-panel-viewer` (in `viewer/`), started on the first Open through `platform::proc::spawn_owned`, so it
-  dies with LLM Panel. One window, reused: Open shows another artifact in it, a new version of the shown artifact
-  replaces it in place (a "Writing v2…" pill meanwhile). Closing the window ends the program. JSON lines on stdin
-  (`show`, `pending`, `shot`, `quit`) and stdout (`ready`, `closed`, `fatal`, `shot`). WebKitGTK 4.1 on Linux,
-  WebView2 on Windows; without them LLM Panel works and Open explains what to install (`platform::desktop::
-  webview_missing`).
-- **Contained:** the artifact runs in a sandboxed iframe on its own origin (`lpart://`), served from memory, with a CSP
-  that allows only that origin, `data:` and `blob:`; navigation elsewhere, new windows and downloads are refused; the
-  web engine's proxy is a dead local port. No file access. Links open in the browser only from the viewer's own "Open
-  in browser" on a user click. CDN URLs of the built-in libraries are rewritten to the local copies.
-- **Frame while loading:** the chrome covers the artifact's iframe (`#cover`, the page colour) while its page loads
-  and never hides it (no `visibility: hidden`, `display: none` or `pointer-events: none` on the frame). WebKitGTK 2.54
-  decides whether a frame can scroll when its page lays out, and a frame hidden then counts as one that can't until
-  its size changes: the mouse wheel did nothing over a Markdown or plain HTML artifact. Guarded by
-  `the_artifact_frame_is_covered_while_it_loads_never_hidden`; the real check is `viewer/tests/wheel.rs` (under
-  "Build, test, install").
-- **Built-in libraries** (offline, in the viewer binary): React 18 + ReactDOM, Babel, Chart.js, D3, Mermaid, Tailwind
-  (browser build) and Three.js; versions, licences and sums in `viewer/vendor/README.md`.
-- **Focus (Wayland):** Open asks for an xdg-activation token tied to the click (`platform::desktop::Activator`: its own
-  seat objects and event queue on the window's Wayland connection; winit's tokens carry no serial, and GNOME then
-  leaves an open viewer behind). X11 and Windows don't need it.
-- **Memory:** about 390 MB PSS for a page or document, 470 MB for React, 510 MB for a Three.js scene (viewer, web and
-  network processes, measured software-rendered); all of it is freed when the viewer window closes.
+## Old artifacts (Chat)
+- Artifacts (pages, small apps and charts in a viewer window of their own) were removed on 2026-12-21 (`4313c0a`): the
+  user found them a headache (the viewer's mouse wheel kept failing on the first turn). No viewer program, cards,
+  switch or prompt rule are left.
+- Chats made while they existed (from 2026-12-20) can hold `<artifact id="…" type="…" title="…">…</artifact>` blocks
+  in `Message::content`; they load and go to the model as they are. `old_artifacts::to_markdown` shows each block as
+  a bold title (" (unfinished)" for a cut-off one) and a fenced code block in its language. Chat (`md::reply`, cached
+  by the reply's text), Copy, Ctrl+Shift+C and Export Markdown use it. A fence around a block is dropped; a block
+  further inside a code block (an example) stays as it is.
+- An `"artifacts"` key in `panel-state.json` stays in `Settings::extra`, unused. A viewer left in `~/local-llm/bin`
+  (`llm-panel-viewer`, `.exe` on Windows) and its data folder `~/local-llm/viewer/` can be deleted; nothing uses them.
 
 ## Paste (Chat and Code)
 - Ctrl+V in Chat's composer attaches a copied image (as `pasted image.jpg`) or copied files (as a drop does); text
@@ -432,26 +403,18 @@ project; ignore it here.
     command).
 
 ## Build, test, install
-- Build: `cargo build --release` (LLM Panel only; `-p llm-panel-viewer` or `--workspace` for the viewer, which needs
-  WebKitGTK 4.1's development files). Expect 0 warnings.
+- Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release`
-  (249 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 32 in `tests/jcode_gate.rs`, 23 in
+  (245 unit tests, one of them ignored (the terminal's memory use, run by hand), plus 32 in `tests/jcode_gate.rs`, 23 in
   `tests/plan_mcp.rs`, 32 in `tests/platform.rs` (one ignored: a real screenshot, below) and 2 in
-  `tests/platform_boundary.rs`; the viewer's 14 with `-p llm-panel-viewer` or `--workspace`, plus its ignored wheel
-  test, below). The platform layer's own tests run in each test program that includes it.
+  `tests/platform_boundary.rs`). The platform layer's own tests run in each test program that includes it.
   - The two Code screen `try_again` tests only do something with `LLM_PANEL_CODE_MOCK=1` (without it they print "left
     out" and pass, since Try again would start the real jcode): `LLM_PANEL_CODE_MOCK=1 cargo test --release try_again`
     under the same fake HOME.
   - Leave `TMPDIR` short or unset: with a long one, jcode's tests can collide (`AddrInUse`).
   - Known flaky, rarely: `a_lock_keeps_its_file_readable` (a flock outlives its close while another thread starts a
     process) and `llm_panels_build_of_jcode_replaces_another_once_and_only_whole` ("didn't answer --version").
-  - The viewer's wheel test (`viewer/tests/wheel.rs`, Linux, ignored, by hand) opens a Markdown and an HTML artifact
-    in the real viewer and turns the wheel once over each. Build it with
-    `cargo test --release -p llm-panel-viewer --test wheel --no-run` (prints its path) and run it on a private
-    headless mutter with its own bus (it refuses a `/run/user/` bus or runtime folder):
-    `env -i PATH=/usr/bin:/bin HOME=$TMP XDG_RUNTIME_DIR=$TMP/run dbus-run-session -- sh -c 'mutter --headless --wayland --no-x11 --virtual-monitor 1440x900 --wayland-display lp-wheel & M=$!; sleep 3; WAYLAND_DISPLAY=lp-wheel LIBGL_ALWAYS_SOFTWARE=1 <program> --ignored --nocapture; kill $M'`
-    (`$TMP/run` with mode 700; screen at least 1000x720; `LLM_PANEL_VIEWER=<program>` tests another viewer build).
 - A real screenshot, by hand, of a private display only (never the user's screen):
   `env -i HOME=… XDG_RUNTIME_DIR=… WAYLAND_DISPLAY=… DBUS_SESSION_BUS_ADDRESS=… LLM_PANEL_SHOT_TEST_OUT=/x/shot.png
   <tests/platform's program> --ignored --exact screenshot_of_the_display_the_environment_names --nocapture`
@@ -461,7 +424,7 @@ project; ignore it here.
   `busctl --address=<its bus> call org.freedesktop.impl.portal.PermissionStore …`.
 - Windows cross-build (cargo-xwin, MSVC; Microsoft's CRT and SDK are cached in `~/.cache/cargo-xwin`):
   `XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 CARGO_BUILD_RUSTC_WRAPPER= CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/ignore:4099" cargo xwin build --release --target x86_64-pc-windows-msvc`
-  (and `cargo xwin check --all-targets`; add `--workspace` for the viewer). Expect 0 warnings.
+  (and `cargo xwin check --all-targets`). Expect 0 warnings.
 - Windows tests under Wine: `cargo xwin test --no-run …`, then each test program in a Wine prefix of its own (never
   `~/.wine`) as `wine cmd /c "set HOME=<scratch folder>&& <program>.exe"`: Wine doesn't pass the Unix `HOME` on, and
   without it the tests use `\tmp\local-llm`. Last run on main `c8e7b4f` (v0.3.0, 2026-12-20, twice): 198 unit tests, 10 gate,
@@ -485,12 +448,9 @@ project; ignore it here.
   - `LLM_PANEL_APPROVAL_SOCK`, `LLM_PANEL_PLAN_SOCK`.
   - `LLM_PANEL_TEST_BROKEN_GATE`: the self-test must refuse to start.
   - `LLM_PANEL_MCP_CATALOG`: the Catalog tab reads the registry's answer from this file instead of the network.
-- Artifact steps (`ART:`): `FAKE:<file>` (a reply streamed from a file without the model: the user's line, `---`, the
-  reply), `WAIT:idle|viewer|lines:N`, `SLEEP:<s>`, `OPEN[:n]` (the n-th card from the end, 0 the last), `CODE[:n]`,
-  `SNIPPET`, `SHOT:<png>`, `VSHOT:<png>` (the viewer's page), `VLOG:<file>` (the viewer's stderr), `STATE:<label>` (this
-  window's focus, to stderr), `ON`, `OFF`. Viewer env vars: `LLM_PANEL_VIEWER` (another viewer program),
-  `LLM_PANEL_VIEWER_DEVTOOLS` (inspector, console to stdout, `eval`), `LLM_PANEL_VIEWER_VISIBLE`,
-  `LLM_PANEL_VIEWER_DATA` (another data folder).
+- Chat steps (`ART:`, named for the artifacts they were made for): `FAKE:<file>` (a reply streamed from a file without
+  the model: the user's line, `---`, the reply), `WAIT:idle`, `SLEEP:<s>`, `SHOT:<png>`, `STATE:<label>` (this window's
+  focus, to stderr).
 - Windows for screenshots when the monitor is off (all DRM connectors disconnected, nothing paints): a private headless
   GNOME compositor, software-rendered, so it takes no GPU memory:
   `dbus-run-session -- sh -c 'mutter --headless --wayland --no-x11 --virtual-monitor 1440x900 --wayland-display lp-x & …'`
@@ -540,19 +500,15 @@ project; ignore it here.
 - The model server: check what's running before starting it. Only one instance fits. Stop only what you started. For
   compaction tests, `CTX=32768 ~/local-llm/start-server.sh` gives a small context.
 - Install: build, copy to `~/local-llm/bin/llm-panel.new`, then `mv` it over `llm-panel` (atomic). Keep a dated backup
-  (`llm-panel.bak-YYYYMMDD-HHMM`). The same for `llm-panel-viewer` (`--workspace` builds it).
-- Bundle: `packaging/linux/build-bundle.sh` packs the installed binary, the viewer beside it and LLM Panel's build of
-  jcode (`jcode/`: launcher, `.bin`, `BUILD-INFO`, `LICENSE`, sums checked first) into
-  `~/local-llm/llm-panel-cachyos.tar.gz` (Linux x64, glibc 2.44, ~75 MB; the viewer adds 3.4 MB). It replaces
-  `~/local-llm/build-bundle.sh` (the same script without the viewer). `LLM_PANEL_BIN`, `LLM_PANEL_VIEWER_BIN` and
-  `LLM_PANEL_BUNDLE_OUT` pick other binaries or output: test bundles go to a scratch folder, never over the real one.
-  Setup copies the viewer from beside the launched binary into `~/local-llm/bin`.
-- Windows bundle: `packaging/windows/build-bundle.sh` cross-builds `llm-panel.exe` (with the jcode sums) and
-  `llm-panel-viewer.exe`, checks jcode against its `BUILD-INFO` and both exes for Visual C++ runtime imports (and the
-  viewer for a `WebView2Loader.dll` one: the loader is linked in), and writes
-  `target/windows-bundle/llm-panel-windows-x64.zip` (~63 MB: `llm-panel.exe`, `llm-panel-viewer.exe`, `README.txt`,
-  `jcode\`). `LLM_PANEL_BUNDLE_OUT` picks another output; `LLM_PANEL_EXE` and `LLM_PANEL_VIEWER_EXE` pack exes built
-  already.
+  (`llm-panel.bak-YYYYMMDD-HHMM`).
+- Bundle: `packaging/linux/build-bundle.sh` packs the installed binary and LLM Panel's build of jcode (`jcode/`:
+  launcher, `.bin`, `BUILD-INFO`, `LICENSE`, sums checked first) into `~/local-llm/llm-panel-cachyos.tar.gz` (Linux
+  x64, glibc 2.44, ~72 MB). It replaces `~/local-llm/build-bundle.sh`. `LLM_PANEL_BIN` and `LLM_PANEL_BUNDLE_OUT` pick
+  another binary or output: test bundles go to a scratch folder, never over the real one.
+- Windows bundle: `packaging/windows/build-bundle.sh` cross-builds `llm-panel.exe` (with the jcode sums), checks jcode
+  against its `BUILD-INFO` and the exe for Visual C++ runtime imports, and writes
+  `target/windows-bundle/llm-panel-windows-x64.zip` (`llm-panel.exe`, `README.txt`, `jcode\`). `LLM_PANEL_BUNDLE_OUT`
+  picks another output; `LLM_PANEL_EXE` packs an exe built already.
 - Windows, built on Windows: `packaging/jcode/build-windows.ps1` and `packaging/windows/build-bundle.ps1` are the two
   scripts for a Windows PC (Windows PowerShell 5.1, rustup's MSVC toolchain, Visual Studio Build Tools' C++ workload,
   Git; `powershell -NoProfile -ExecutionPolicy Bypass -File …`): the same pinned jcode, patches, checks, `BUILD-INFO` (its
@@ -561,7 +517,7 @@ project; ignore it here.
   (Visual Studio has no NASM), the exes' import tables are read by the scripts (no llvm-objdump), jcode's checks run
   natively with a scratch `JCODE_HOME`, and the bundle pins `CARGO_TARGET_DIR` to the repo's `target`. Keep both
   scripts pure ASCII (5.1 reads a BOM-less script as ANSI).
-  `.gitattributes` keeps LF line ends in Windows checkouts (the viewer's embedded files, the patches' sums), and the
+  `.gitattributes` keeps LF line ends in Windows checkouts (the patches' sums), and the
   jcode clone gets `core.autocrlf=false`. `.github/workflows/windows.yml` runs both scripts on `windows-latest` (pushes
   to main, manual runs), uploads the zip as a workflow artifact (never to a release), then runs
   `cargo test --workspace --release --target x86_64-pc-windows-msvc --no-fail-fast` with the zip's RUSTFLAGS and a
@@ -600,6 +556,12 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-21, artifacts removed** (`4313c0a`, merged in `e012247`): the user asked for the feature to go (the viewer's wheel still failed
+  for them on the first turn). Gone: `llm-panel-viewer` (`viewer/`), the cards, the Artifacts switch, the prompt rule,
+  the Open button on code blocks, the Wayland activation tokens (`platform::desktop::Activator`, and the
+  `wayland-backend` dependency), and the viewer in Setup and in both bundles. Old chats' blocks show as titled code
+  blocks (see "Old artifacts"). Tried on a private headless mutter with a fake HOME (Chat and Settings screenshots);
+  Windows checked with cargo-xwin only.
 - **2026-12-20, artifact wheel** (`71ae718`, merged in `b91bc9d`): the mouse wheel did nothing over a Markdown or
   plain HTML artifact until something changed the page's size (WebKitGTK counted the frame, hidden while it loaded, as
   not scrollable). The frame is now covered while it loads instead of hidden; it looks the same. On a private headless
@@ -677,7 +639,7 @@ Windows PC).
   GNOME display as a Wayland and an X11 window, with a stand-in model server, and the Windows build under Wine on that
   display; not yet with the real model.
 - **2026-12-20, artifacts in Chat** (`6a85599`): the `<artifact>` block, cards, versions, the
-  Artifacts switch, and the `llm-panel-viewer` program with offline libraries (see "Artifacts"). Both bundles carry
+  Artifacts switch, and the `llm-panel-viewer` program with offline libraries (removed on 2026-12-21). Both bundles carry
   the viewer. Tried end to end with the real model; on Windows cross-built, and run under Wine only up to its
   "WebView2 is missing" message.
 - **2026-12-20, model card** (`76471cb`): Start / Stop is a small button beside the model's name, so
