@@ -660,6 +660,31 @@ pub fn history(records: &[Value], images: &HashMap<String, Image>) -> Vec<Row> {
     rows
 }
 
+/// Where to fork a session to take back the person's message at event `first_out` and all after
+/// it (dsh takes nothing out of a session; a fork copies the events up to a seq, inclusive). A
+/// message that opened a turn: the end of the turn before, and what followed it up to the next
+/// turn's start (dsh's own rule for a fork's default boundary). A message sent during a turn (a
+/// steer): just before it; dsh closes the turn cut open. None: no turn ended before it.
+pub fn fork_boundary(records: &[Value], first_out: u64) -> Option<u64> {
+    let before: Vec<&Value> = records.iter().map(|r| &r["event"]).filter(|e| e["seq"].as_u64().is_some_and(|s| s < first_out)).collect();
+    let end = before.iter().rposition(|e| e["type"] == "turn/end");
+    // the person's message that opened this turn is after the last turn's end: this one is a steer
+    let since = &before[end.map_or(0, |i| i + 1)..];
+    if since.iter().any(|e| e["type"] == "user/message" && typed(&e["data"])) {
+        return first_out.checked_sub(1);
+    }
+    let end = end?;
+    let mut at = before[end]["seq"].as_u64()?;
+    for e in &before[end + 1..] {
+        let appended = e["surfaceOp"] == "append" || e.pointer("/surfaceOp/op").and_then(Value::as_str) == Some("append");
+        if e["type"] == "turn/start" || (e["type"] == "user/message" && appended) || e["type"] == "agent/inbox/spliced" {
+            break;
+        }
+        at = e["seq"].as_u64()?;
+    }
+    Some(at)
+}
+
 /// The attachment ids of the pictures in the person's messages.
 pub fn picture_ids(records: &[Value]) -> Vec<(String, Value)> {
     let mut out = Vec::new();
@@ -702,6 +727,40 @@ mod tests {
 
     fn ev(seq: u64, kind: &str, data: Value) -> Value {
         json!({"type": "event", "event": {"type": kind, "seq": seq, "time": 0, "data": data}})
+    }
+
+    #[test]
+    fn a_fork_takes_back_whole_turns_or_cuts_before_a_steer() {
+        let typed = |text: &str| json!({"source": {"kind": "user"}, "content": [{"type": "text", "text": text}]});
+        let note = json!({"source": {"kind": "system"}, "content": [{"type": "text", "text": "<system-reminder>…"}]});
+        let msg = |seq, data: Value| {
+            let mut e = ev(seq, "user/message", data);
+            e["event"]["surfaceOp"] = json!({"op": "append"});
+            e
+        };
+        let records = vec![
+            msg(0, note.clone()),
+            msg(1, typed("first")),
+            ev(2, "turn/start", json!({})),
+            ev(3, "assistant/message", json!({})),
+            ev(4, "turn/end", json!({})),
+            ev(5, "session/title", json!({})),
+            msg(6, typed("second")),
+            ev(7, "turn/start", json!({})),
+            ev(8, "assistant/message", json!({})),
+            msg(9, typed("a steer")),
+            ev(10, "assistant/message", json!({})),
+            ev(11, "turn/end", json!({})),
+        ];
+        // the second turn back: the first turn and the title after it stay
+        assert_eq!(fork_boundary(&records, 6), Some(5));
+        // the steer back: the second turn up to it stays
+        assert_eq!(fork_boundary(&records, 9), Some(8));
+        // the first turn: no turn ended before it
+        assert_eq!(fork_boundary(&records, 1), None);
+        // a turn that starts before its message
+        let records = vec![msg(0, typed("one")), ev(1, "turn/start", json!({})), ev(2, "turn/end", json!({})), ev(3, "turn/start", json!({})), msg(4, typed("two"))];
+        assert_eq!(fork_boundary(&records, 4), Some(2));
     }
     fn st(kind: &str, extra: Value) -> Value {
         let mut f = json!({"type": kind, "attemptId": "a1", "revision": 1});

@@ -12,6 +12,10 @@
 //!   decides every call in each mode, as jcode's does.
 //! - **Fails closed:** without the gate's hello nothing is sent; if its connection goes, dsh is
 //!   stopped and the screen hears that the engine stopped ([`Ev::EngineDown`]).
+//! - **Rewind:** dsh takes nothing out of a session; it forks the start of one into a new
+//!   session. A rewind forks the session before the turn taken back, and the screen keeps its id
+//!   for the fork: commands for it go to the fork, and the fork's events come back under it
+//!   ([`Rewinds`], kept in `rewinds.json` beside the rules). Undo rewind goes back one fork.
 //! - **MCP:** before a session is made or opened, dsh's servers are set for its project
 //!   ([`super::mcp`]); their state comes from `mcpManager/watch` ([`Ev::McpReady`]). LLM Panel's
 //!   own server's screenshot calls come on the gate's panel socket, matched to the calls the gate
@@ -23,14 +27,15 @@ use super::mcp::Mcp;
 use super::policy::{self, Verdict};
 use super::watch::{self, DshState};
 use crate::agent::{
-    ApprovalMode, Backend, Cmd, DownReason, Emitter, Ev, HistoryTool, Image, Link, PermissionDecision, QuestionKind, SessionInfo, StopReason,
+    ApprovalMode, Backend, Cmd, DownReason, Emitter, Ev, HistoryMessage, HistoryTool, Image, Link, PermissionDecision, QuestionKind, SessionInfo, StopReason,
 };
 use crate::jcode::RuleBook;
 use crate::mcp::Origin;
 use crate::plan;
 use crate::platform::ipc::Stream;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -166,6 +171,54 @@ struct Sess {
     records: Vec<Value>,
 }
 
+/// Rewound sessions: the screen's session id, and dsh's forks of it standing behind it.
+#[derive(Default, Serialize, Deserialize)]
+struct Rewinds {
+    /// The screen's session id → the forks behind it, the newest last.
+    #[serde(default)]
+    rewound: BTreeMap<String, Vec<String>>,
+    /// Forks an Undo rewind left: not listed.
+    #[serde(default)]
+    undone: BTreeSet<String>,
+}
+
+impl Rewinds {
+    fn load(path: &Path) -> Rewinds {
+        std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.rewound.is_empty() && self.undone.is_empty()
+    }
+
+    /// dsh's session behind the screen's `id`.
+    fn behind(&self, id: &str) -> String {
+        self.rewound.get(id).and_then(|v| v.last()).cloned().unwrap_or_else(|| id.to_string())
+    }
+
+    /// The screen's id for dsh's session `sid`, when it stands behind another id.
+    fn shown_as(&self, sid: &str) -> Option<String> {
+        self.rewound.iter().find(|(_, v)| v.last().is_some_and(|l| l == sid)).map(|(k, _)| k.clone())
+    }
+
+    /// dsh's list as the screen knows it: a rewound session once, under its id, as its newest
+    /// fork; the sessions it was forked from, and forks taken back, left out.
+    fn list(&self, sessions: &mut Vec<SessionInfo>) {
+        let hidden: HashSet<&str> = self
+            .rewound
+            .iter()
+            .flat_map(|(k, v)| std::iter::once(k.as_str()).chain(v[..v.len().saturating_sub(1)].iter().map(String::as_str)))
+            .chain(self.undone.iter().map(String::as_str))
+            .collect();
+        sessions.retain(|s| !hidden.contains(s.session_id.as_str()));
+        for s in sessions.iter_mut() {
+            if let Some(k) = self.shown_as(&s.session_id) {
+                s.session_id = k;
+            }
+        }
+    }
+}
+
 /// A call the user is asked about.
 struct Waiting {
     gate: u64,
@@ -223,6 +276,8 @@ struct Worker {
     waiting: HashMap<String, Waiting>,
     asking: HashMap<String, Asking>,
     rules: RuleBook,
+    rewinds: Rewinds,
+    rewinds_path: PathBuf,
     mcp: Arc<Mcp>,
     panel_calls: Vec<PanelCall>,
     shots: Vec<Shooting>,
@@ -243,6 +298,7 @@ fn s(v: &Value, k: &str) -> String {
 
 impl Worker {
     fn new(d: Dsh, out: Emitter, tx: Sender<In>) -> Worker {
+        let rewinds_path = d.rules.with_file_name("rewinds.json");
         let (rules, why) = RuleBook::load(d.rules);
         let log = std::env::var_os("LLM_PANEL_DSH_LOG").is_some_and(|v| v != "0");
         if let Some(why) = why {
@@ -263,6 +319,8 @@ impl Worker {
             waiting: HashMap::new(),
             asking: HashMap::new(),
             rules,
+            rewinds: Rewinds::load(&rewinds_path),
+            rewinds_path,
             mcp: d.mcp,
             panel_calls: Vec::new(),
             shots: Vec::new(),
@@ -346,7 +404,7 @@ impl Worker {
         }
         self.say(&format!("down: {message}"));
         self.phase = Phase::Down;
-        self.out.emit(Ev::EngineDown { reason, message });
+        self.emit(Ev::EngineDown { reason, message });
     }
 
     fn tick(&mut self) {
@@ -415,7 +473,7 @@ impl Worker {
         self.phase = Phase::Up;
         self.say("up");
         self.watch_servers();
-        self.out.emit(Ev::HelloOk { version: crate::agent::API_VERSION, server: "dsh".into(), capabilities: vec![] });
+        self.emit(Ev::HelloOk { version: crate::agent::API_VERSION, server: "dsh".into(), capabilities: vec![] });
         while let Some(c) = self.held.pop_front() {
             self.command(c);
         }
@@ -437,14 +495,37 @@ impl Worker {
         });
     }
 
+    /// Tells the screen `ev`, under the screen's ids for rewound sessions.
+    fn emit(&self, mut ev: Ev) -> bool {
+        if !self.rewinds.is_empty() {
+            if let Ev::Sessions { sessions } = &mut ev {
+                self.rewinds.list(sessions);
+            } else if let Some(sid) = ev.session_mut()
+                && let Some(k) = self.rewinds.shown_as(sid)
+            {
+                *sid = k;
+            }
+        }
+        self.out.emit(ev)
+    }
+
     fn error(&self, e: impl std::fmt::Display) {
-        self.out.emit(Ev::Error { code: String::new(), message: e.to_string() });
+        self.emit(Ev::Error { code: String::new(), message: e.to_string() });
     }
 
     // ------------------------------------------------------------------ commands
 
-    fn command(&mut self, c: Cmd) {
+    fn command(&mut self, mut c: Cmd) {
         self.say(&format!("cmd {}", serde_json::to_string(&c).unwrap_or_default().chars().take(300).collect::<String>()));
+        match &c {
+            Cmd::Rewind { session_id, message_index } => return self.rewind(&session_id.clone(), *message_index),
+            Cmd::RewindUndo { session_id } => return self.rewind_undo(&session_id.clone()),
+            _ => {}
+        }
+        // a rewound session: dsh's fork behind it
+        if let Some(sid) = c.session_mut() {
+            *sid = self.rewinds.behind(sid);
+        }
         match c {
             Cmd::ListSessions { limit } => self.list_sessions(limit),
             Cmd::CreateSession { working_dir } => self.create_session(working_dir),
@@ -465,15 +546,12 @@ impl Worker {
             Cmd::Cancel { session_id } => self.cancel(&session_id),
             Cmd::PermissionResponse { request_id, decision, .. } => self.decide(&request_id, decision),
             Cmd::Compact { session_id } => self.compact(&session_id),
-            Cmd::Rewind { session_id, .. } | Cmd::RewindUndo { session_id } => {
-                let _ = session_id;
-                self.out.emit(Ev::Error { code: crate::agent::REWIND_REFUSED.into(), message: "Rewind isn't available with DeepSeek Harness yet. Nothing was removed.".into() });
-            }
+            Cmd::Rewind { .. } | Cmd::RewindUndo { .. } => {}
             Cmd::SetReasoningEffort { session_id, effort } => self.set_effort(&session_id, &effort),
             Cmd::SetContextCap { .. } => {}
             Cmd::GetTodoState { session_id } => {
                 let state = self.sessions.get(&session_id).and_then(|x| x.conv.todos.clone()).unwrap_or_default();
-                self.out.emit(Ev::TodoState { session_id, state });
+                self.emit(Ev::TodoState { session_id, state });
             }
             Cmd::RuntimeCommand { session_id, command, .. } => self.runtime(&session_id, &command),
             Cmd::RevokeRule { session_id, rule } => {
@@ -481,12 +559,12 @@ impl Worker {
                     self.save_rules();
                 }
                 let rules = self.rules.rules(&session_id);
-                self.out.emit(Ev::AlwaysRules { session_id, rules });
+                self.emit(Ev::AlwaysRules { session_id, rules });
             }
             Cmd::SetApprovalMode { session_id, mode } => self.set_mode(&session_id, mode),
             Cmd::ListTools { session_id } => {
                 let tools = self.sessions.get(&session_id).map(|x| x.conv.offered.clone()).unwrap_or_default();
-                self.out.emit(Ev::Tools { session_id, tools });
+                self.emit(Ev::Tools { session_id, tools });
             }
             Cmd::AnswerQuestion { request_id, answer, .. } => self.answer(&request_id, &answer),
         }
@@ -506,7 +584,7 @@ impl Worker {
                 if let Some(n) = limit {
                     sessions.truncate(n as usize);
                 }
-                self.out.emit(Ev::Sessions { sessions });
+                self.emit(Ev::Sessions { sessions });
             }
             Err(e) => self.error(e),
         }
@@ -532,7 +610,7 @@ impl Worker {
         self.watch.track(&sid, &dir);
         self.sync_preset(&sid);
         self.follow(&sid);
-        self.out.emit(Ev::Attached { session: SessionInfo { session_id: sid.clone(), title: None, working_dir: Some(dir), status: "idle".into(), updated_at_ms: Some(now_ms()) } });
+        self.emit(Ev::Attached { session: SessionInfo { session_id: sid.clone(), title: None, working_dir: Some(dir), status: "idle".into(), updated_at_ms: Some(now_ms()) } });
         self.mcp_ready_to(&sid);
     }
 
@@ -554,7 +632,7 @@ impl Worker {
         }
         self.sync_preset(sid);
         self.follow(sid);
-        self.out.emit(Ev::Attached { session: info });
+        self.emit(Ev::Attached { session: info });
         self.mcp_ready_to(sid);
     }
 
@@ -583,27 +661,10 @@ impl Worker {
     }
 
     fn history(&mut self, sid: &str) {
-        let address = json!({"kind": "session", "sessionId": sid});
-        let mut records: Vec<Value> = Vec::new();
-        let mut before: Option<u64> = None;
-        for _ in 0..HISTORY_PAGES {
-            let mut req = json!({"address": address, "maxMessages": 500});
-            if let Some(b) = before {
-                req["beforeSeq"] = json!(b);
-            }
-            let page = match self.call("session/events", json!({"request": req})) {
-                Ok(p) => p,
-                Err(e) => return self.error(format!("Couldn't read the session: {e}")),
-            };
-            let mut got: Vec<Value> = page["records"].as_array().cloned().unwrap_or_default();
-            let first = got.iter().filter_map(|r| r["event"]["seq"].as_u64()).min();
-            got.append(&mut records);
-            records = got;
-            match (page["hasMore"].as_bool(), first) {
-                (Some(true), Some(f)) if before != Some(f) => before = Some(f),
-                _ => break,
-            }
-        }
+        let records = match self.records(sid) {
+            Ok(r) => r,
+            Err(e) => return self.error(format!("Couldn't read the session: {e}")),
+        };
         let mut images: HashMap<String, Image> = HashMap::new();
         for (id, att) in conv::picture_ids(&records) {
             if let Ok(v) = self.call("session/attachment", json!({"request": {"sessionId": sid, "attachment": att}})) {
@@ -617,7 +678,141 @@ impl Worker {
         if let Some(sess) = self.sessions.get_mut(sid) {
             sess.records = records;
         }
-        self.out.emit(Ev::History { session_id: sid.to_string(), messages });
+        self.emit(Ev::History { session_id: sid.to_string(), messages });
+    }
+
+    /// The session's events, every page.
+    fn records(&mut self, sid: &str) -> Result<Vec<Value>, CallError> {
+        let address = json!({"kind": "session", "sessionId": sid});
+        let mut records: Vec<Value> = Vec::new();
+        let mut before: Option<u64> = None;
+        for _ in 0..HISTORY_PAGES {
+            let mut req = json!({"address": address, "maxMessages": 500});
+            if let Some(b) = before {
+                req["beforeSeq"] = json!(b);
+            }
+            let page = self.call("session/events", json!({"request": req}))?;
+            let mut got: Vec<Value> = page["records"].as_array().cloned().unwrap_or_default();
+            let first = got.iter().filter_map(|r| r["event"]["seq"].as_u64()).min();
+            got.append(&mut records);
+            records = got;
+            match (page["hasMore"].as_bool(), first) {
+                (Some(true), Some(f)) if before != Some(f) => before = Some(f),
+                _ => break,
+            }
+        }
+        Ok(records)
+    }
+
+    // ------------------------------------------------------------------ rewind
+
+    /// "Rewind": keep the first `keep` messages (the person's and the agent's, as jcode counts
+    /// them) of the screen's session `id`. dsh forks the session before the first message taken
+    /// back, and the fork stands behind `id` from then on.
+    fn rewind(&mut self, id: &str, keep: usize) {
+        let refuse = |w: &Self, message: String| {
+            w.emit(Ev::Error { code: crate::agent::REWIND_REFUSED.into(), message });
+        };
+        let sid = self.rewinds.behind(id);
+        if self.sessions.get(&sid).is_some_and(|x| x.conv.in_turn) {
+            return refuse(self, "Cannot rewind while a turn is processing.".into());
+        }
+        let records = match self.records(&sid) {
+            Ok(r) => r,
+            Err(e) => return refuse(self, format!("Couldn't read the session: {e}")),
+        };
+        let rows = conv::history(&records, &HashMap::new());
+        let counted = |m: &HistoryMessage| m.role == "user" || m.role == "assistant";
+        let count = rows.iter().filter(|(m, _)| counted(m)).count();
+        if keep == 0 || keep > count {
+            return refuse(self, format!("Invalid message number: {keep}. Valid range: 1-{count}"));
+        }
+        let mut seen = 0;
+        let Some(first_out) = rows.iter().find(|(m, _)| {
+            seen += counted(m) as usize;
+            counted(m) && seen > keep
+        }) else {
+            // all of it kept: nothing to do
+            self.emit(Ev::Ok);
+            return;
+        };
+        let Some(at) = conv::fork_boundary(&records, first_out.1) else {
+            return refuse(self, "the session can't be cut there".into());
+        };
+        let fork = match self.call("session/fork", json!({"request": {"sessionId": sid, "atSeq": at}})) {
+            Ok(v) => match v["sessionId"].as_str() {
+                Some(f) => f.to_string(),
+                None => return refuse(self, format!("DeepSeek Harness didn't say which session it made ({v})")),
+            },
+            Err(e) => return refuse(self, e.to_string()),
+        };
+        self.say(&format!("rewind {id}: {sid} forked at {at} into {fork}"));
+        self.rewinds.rewound.entry(id.to_string()).or_default().push(fork.clone());
+        self.save_rewinds();
+        self.switch_session(&sid, &fork);
+        self.emit(Ev::Ok);
+    }
+
+    /// "Undo rewind": the screen's session `id` goes back to the session the last fork was made
+    /// from. The fork stays in dsh, left out of the list.
+    fn rewind_undo(&mut self, id: &str) {
+        let Some(stack) = self.rewinds.rewound.get_mut(id) else { return };
+        let Some(fork) = stack.pop() else { return };
+        let back = stack.last().cloned().unwrap_or_else(|| id.to_string());
+        if stack.is_empty() {
+            self.rewinds.rewound.remove(id);
+        }
+        self.rewinds.undone.insert(fork.clone());
+        self.save_rewinds();
+        self.say(&format!("undo rewind {id}: back from {fork} to {back}"));
+        self.switch_session(&fork, &back);
+        self.emit(Ev::Ok);
+    }
+
+    /// The screen's session moves from dsh's session `from` to `to`: the follow stream, the
+    /// Running list's tracking, the mode, the Always-allow rules and the Think level go with it.
+    fn switch_session(&mut self, from: &str, to: &str) {
+        let (project, mode, model) = match self.sessions.get_mut(from) {
+            Some(x) => {
+                if let Some((_, id)) = x.follow.take()
+                    && let Some(m) = &self.mux
+                {
+                    m.cancel(&id);
+                }
+                x.refollow = None;
+                (x.project.clone(), x.mode, x.conv.model.clone())
+            }
+            None => (None, ApprovalMode::default(), None),
+        };
+        let sess = self.sessions.entry(to.to_string()).or_default();
+        sess.project = project.clone();
+        sess.mode = mode;
+        if let Some(d) = &project {
+            self.watch.track(to, &d.to_string_lossy());
+        }
+        let want = self.rules.rules(from);
+        for r in self.rules.rules(to) {
+            if !want.contains(&r) {
+                self.rules.revoke(to, &r);
+            }
+        }
+        for r in want {
+            self.rules.add(to, r);
+        }
+        self.save_rules();
+        self.sync_preset(to);
+        self.follow(to);
+        self.sync_plan_mode(to);
+        if let Some((_, _, Some(effort))) = model {
+            self.set_effort(to, screen_effort(&effort));
+        }
+    }
+
+    fn save_rewinds(&self) {
+        let text = serde_json::to_string_pretty(&self.rewinds).unwrap_or_default();
+        if let Err(e) = crate::mcp::write_private(&self.rewinds_path, text.as_bytes()) {
+            eprintln!("dsh: couldn't keep the rewound sessions: {e}");
+        }
     }
 
     fn prompt(&mut self, sid: &str, text: &str, images: &[Image], steer: bool) {
@@ -647,7 +842,7 @@ impl Worker {
                         x.queued += 1;
                     }
                 }
-                self.out.emit(Ev::MessageAccepted { session_id: sid.to_string() });
+                self.emit(Ev::MessageAccepted { session_id: sid.to_string() });
             }
             Err(e) => self.error(format!("DeepSeek Harness didn't take the message: {e}")),
         }
@@ -677,7 +872,7 @@ impl Worker {
 
     fn compact(&mut self, sid: &str) {
         let sid2 = sid.to_string();
-        self.out.emit(Ev::SessionStatus { session_id: sid.to_string(), status: "compacting".into() });
+        self.emit(Ev::SessionStatus { session_id: sid.to_string(), status: "compacting".into() });
         self.call_later("commands/execute", json!({"agentId": sid, "line": "/compact", "submittedAttachments": []}), COMPACT, move |w, r| {
             let message = match r {
                 Ok(v) => {
@@ -689,7 +884,7 @@ impl Worker {
                 }
                 Err(e) => format!("Cannot compact: {e}"),
             };
-            w.out.emit(Ev::Compacted { session_id: sid2, message });
+            w.emit(Ev::Compacted { session_id: sid2, message });
         });
     }
 
@@ -709,7 +904,7 @@ impl Worker {
         // a model with no levels (a remote profile's, as in Chat) gets none: the level stays the
         // screen's choice for when it has them
         if self.catalog.as_ref().is_some_and(|c| model_efforts(c, &provider, &model).is_none()) {
-            self.out.emit(Ev::ModelInfo { session_id: sid.to_string(), provider: Some(provider), model: Some(model), reasoning_effort: Some(effort.to_string()) });
+            self.emit(Ev::ModelInfo { session_id: sid.to_string(), provider: Some(provider), model: Some(model), reasoning_effort: Some(effort.to_string()) });
             return;
         }
         let want = dsh_effort(effort);
@@ -717,7 +912,7 @@ impl Worker {
         match r {
             Ok(v) => {
                 let sel = &v["selected"];
-                self.out.emit(Ev::ModelInfo {
+                self.emit(Ev::ModelInfo {
                     session_id: sid.to_string(),
                     provider: sel["provider"].as_str().map(str::to_string).or(Some(provider)),
                     model: sel["model"].as_str().map(str::to_string).or(Some(model)),
@@ -730,7 +925,7 @@ impl Worker {
 
     fn runtime(&mut self, sid: &str, command: &str) {
         if command != "context" {
-            self.out.emit(Ev::Ok);
+            self.emit(Ev::Ok);
             return;
         }
         // as jcode's `context` gives it: the last call's size, and calls that never finished
@@ -745,7 +940,7 @@ impl Worker {
             let blocks: Vec<Value> = open.iter().map(|t| json!({"type": "tool_use", "id": t.id, "name": t.name, "input": t.input})).collect();
             messages.push(json!({"role": "assistant", "content": blocks}));
         }
-        self.out.emit(Ev::RuntimeCommandResult { session_id: sid.to_string(), command: "context".into(), data: json!({"messages": messages}), message: String::new() });
+        self.emit(Ev::RuntimeCommandResult { session_id: sid.to_string(), command: "context".into(), data: json!({"messages": messages}), message: String::new() });
     }
 
     fn set_mode(&mut self, sid: &str, mode: ApprovalMode) {
@@ -856,7 +1051,7 @@ impl Worker {
         }
         let ended = noted.turn_ended;
         for e in out {
-            self.out.emit(e);
+            self.emit(e);
         }
         if let Some((tool, n)) = stuck {
             self.stuck(sid, &tool, n);
@@ -891,7 +1086,7 @@ impl Worker {
             t => format!("the {} call", conv::screen_tool(t)),
         };
         self.say(&format!("{sid}: stuck on {tool} ({n} times)"));
-        self.out.emit(Ev::TurnStopped {
+        self.emit(Ev::TurnStopped {
             session_id: sid.to_string(),
             reason: StopReason::Failure,
             message: format!("Stopped: {what} failed {n} times in a row with the same error, so the agent was stuck in a loop."),
@@ -995,7 +1190,7 @@ impl Worker {
     /// Tells the screen the servers' state for a session, once they settled.
     fn mcp_ready_to(&self, sid: &str) {
         if let Some((tool_count, failed_servers)) = &self.mcp_ready {
-            self.out.emit(Ev::McpReady { session_id: sid.to_string(), tool_count: *tool_count, failed_servers: failed_servers.clone() });
+            self.emit(Ev::McpReady { session_id: sid.to_string(), tool_count: *tool_count, failed_servers: failed_servers.clone() });
         }
     }
 
@@ -1154,7 +1349,7 @@ impl Worker {
                     input: Some(conv::screen_args(&tool, input.clone())),
                     reason: reason.clone(),
                 };
-                if self.out.emit(ev) {
+                if self.emit(ev) {
                     self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input, reason, escalation: false, call_id });
                 } else {
                     deny(self, CLOSED);
@@ -1188,7 +1383,7 @@ impl Worker {
             input: None,
             reason: Some(reason.clone()),
         };
-        if self.out.emit(ev) {
+        if self.emit(ev) {
             self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input: Value::Null, reason: Some(reason), escalation: true, call_id });
         } else {
             self.gate.send(no, &json!({"id": id, "allow": false}));
@@ -1219,7 +1414,7 @@ impl Worker {
                 if self.rules.add(&w.session, rule) {
                     self.save_rules();
                     let rules = self.rules.rules(&w.session);
-                    self.out.emit(Ev::AlwaysRules { session_id: w.session.clone(), rules });
+                    self.emit(Ev::AlwaysRules { session_id: w.session.clone(), rules });
                 }
                 // calls of this session already waiting that the new rule covers
                 let rules = self.rules.rules(&w.session);
@@ -1286,7 +1481,7 @@ impl Worker {
             (QuestionKind::Ask, text, options)
         };
         let ev = Ev::Question { session_id: a.session.clone(), request_id: format!("{id}#{at}"), call_id: a.call_id.clone(), kind, text, options };
-        if !self.out.emit(ev) {
+        if !self.emit(ev) {
             let a = self.asking.remove(id).expect("asked");
             self.gate.send(a.gate, &json!({"id": a.id, "dismissed": true}));
         }

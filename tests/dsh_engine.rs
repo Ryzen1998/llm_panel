@@ -1682,4 +1682,102 @@ mod backend {
         use base64::Engine as _;
         base64::engine::general_purpose::STANDARD.decode(s).expect("base64")
     }
+
+    /// The words of the person's messages in a history.
+    fn typed(messages: &[agent::HistoryMessage]) -> Vec<String> {
+        messages.iter().filter(|m| m.role == "user").map(|m| m.content.clone()).collect()
+    }
+
+    /// The person's words the model got in the last request since line `from`.
+    fn model_saw(from: usize) -> String {
+        let reqs: Vec<serde_json::Value> = requests_since(from).into_iter().filter(|r| r.pointer("/body/tools").is_some()).collect();
+        reqs.last().map(|r| r["body"]["messages"].to_string()).unwrap_or_default()
+    }
+
+    /// Rewind: dsh forks the session before the turn taken back; the screen keeps its session id
+    /// (history, messages, the list), and the model no longer sees that turn. Undo rewind goes back
+    /// to the session as it was. A rewind that can't be done says so and changes nothing. Compact:
+    /// dsh's `/compact`, and the history notes it.
+    #[test]
+    fn rewind_undo_and_compact() {
+        if !enabled("rewind_undo_and_compact") {
+            return;
+        }
+        let mut a = agent("backend-rewind");
+        let sid = a.session(ApprovalMode::Turbo);
+        a.say_to(&sid, "Thanks, first question (APPLE)");
+        a.turn_done(&sid, 60);
+        a.say_to(&sid, "Thanks, second question (BANANA)");
+        a.turn_done(&sid, 60);
+        let history = |a: &mut Agent| {
+            a.send(Cmd::GetHistory { session_id: sid.clone() });
+            let s2 = sid.clone();
+            let Ev::History { messages, .. } = a.until(30, move |e| matches!(e, Ev::History { session_id, .. } if *session_id == s2)) else { unreachable!() };
+            messages
+        };
+        let before = history(&mut a);
+        assert_eq!(typed(&before), ["Thanks, first question (APPLE)", "Thanks, second question (BANANA)"]);
+        let keep = before[..before.iter().rposition(|m| m.role == "user").unwrap()].iter().filter(|m| m.role == "user" || m.role == "assistant").count();
+        assert_eq!(keep, 2);
+
+        // refused: nothing changes
+        let from = a.evs.len();
+        a.send(Cmd::Rewind { session_id: sid.clone(), message_index: 0 });
+        let e = a.until(30, |e| matches!(e, Ev::Error { .. } | Ev::Ok));
+        assert!(matches!(&e, Ev::Error { code, message } if code == agent::REWIND_REFUSED && message.starts_with("Invalid message number: 0")), "{e:?}");
+        assert_eq!(typed(&history(&mut a)), typed(&before));
+
+        // the last turn back
+        a.send(Cmd::Rewind { session_id: sid.clone(), message_index: keep });
+        let e = a.until(30, |e| matches!(e, Ev::Error { .. } | Ev::Ok));
+        assert!(matches!(e, Ev::Ok), "{e:?}");
+        let after = history(&mut a);
+        say(&format!("rewound: {:?}", typed(&after)));
+        assert_eq!(typed(&after), ["Thanks, first question (APPLE)"]);
+        assert!(after.iter().any(|m| m.role == "assistant"));
+        let from_log = log_lines();
+        a.say_to(&sid, "Thanks, third question (CHERRY)");
+        let done = a.turn_done(&sid, 60);
+        assert!(matches!(done, Ev::TurnDone { success: Some(true), .. }), "{done:?}");
+        let saw = model_saw(from_log);
+        assert!(saw.contains("APPLE") && saw.contains("CHERRY") && !saw.contains("BANANA"), "the model saw: {saw}");
+        assert_eq!(typed(&history(&mut a)), ["Thanks, first question (APPLE)", "Thanks, third question (CHERRY)"]);
+        // every event came under the screen's id
+        assert!(a.since(from).iter().filter_map(|e| e.session()).all(|s| s == sid), "an event under another id: {:#?}", a.since(from).iter().filter(|e| e.session().is_some_and(|s| s != sid)).collect::<Vec<_>>());
+        // the list: the session once, under its id
+        a.send(Cmd::ListSessions { limit: None });
+        let Ev::Sessions { sessions } = a.until(30, |e| matches!(e, Ev::Sessions { .. })) else { unreachable!() };
+        let here: Vec<&str> = sessions.iter().filter(|s| s.working_dir.as_deref().map(Path::new) == Some(a.project.as_path())).map(|s| s.session_id.as_str()).collect();
+        assert_eq!(here, [sid.as_str()], "{sessions:#?}");
+
+        // Undo rewind: the session as it was before the rewind
+        a.send(Cmd::RewindUndo { session_id: sid.clone() });
+        let e = a.until(30, |e| matches!(e, Ev::Error { .. } | Ev::Ok));
+        assert!(matches!(e, Ev::Ok), "{e:?}");
+        assert_eq!(typed(&history(&mut a)), typed(&before));
+        let from_log = log_lines();
+        a.say_to(&sid, "Thanks, fourth question (DATE)");
+        a.turn_done(&sid, 60);
+        let saw = model_saw(from_log);
+        assert!(saw.contains("BANANA") && saw.contains("DATE") && !saw.contains("CHERRY"), "the model saw: {saw}");
+        a.send(Cmd::ListSessions { limit: None });
+        let Ev::Sessions { sessions } = a.until(30, |e| matches!(e, Ev::Sessions { .. })) else { unreachable!() };
+        let here: Vec<&str> = sessions.iter().filter(|s| s.working_dir.as_deref().map(Path::new) == Some(a.project.as_path())).map(|s| s.session_id.as_str()).collect();
+        assert_eq!(here, [sid.as_str()], "the fork taken back is left out: {sessions:#?}");
+
+        // Compact
+        a.send(Cmd::Compact { session_id: sid.clone() });
+        let Ev::Compacted { message, .. } = a.until(180, |e| matches!(e, Ev::Compacted { .. })) else { unreachable!() };
+        say(&format!("compact: {message}"));
+        let h = history(&mut a);
+        if message.starts_with("Cannot compact") {
+            assert!(!h.iter().any(|m| m.content.starts_with(llm_panel_engine::dsh::conv::COMPACTED)));
+        } else {
+            assert!(h.iter().any(|m| m.role == "system" && m.content.starts_with(llm_panel_engine::dsh::conv::COMPACTED)), "{h:#?}");
+            let from_log = log_lines();
+            a.say_to(&sid, "Thanks, after the compaction (ELDER)");
+            a.turn_done(&sid, 60);
+            assert!(model_saw(from_log).contains("ELDER"));
+        }
+    }
 }

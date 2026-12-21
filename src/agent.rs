@@ -622,6 +622,74 @@ impl Ev {
             _ => return None,
         })
     }
+
+    /// The same, to change (a backend that shows the screen one session for another).
+    pub fn session_mut(&mut self) -> Option<&mut String> {
+        use Ev::*;
+        Some(match self {
+            History { session_id, .. }
+            | Compacted { session_id, .. }
+            | SessionRenamed { session_id, .. }
+            | ModelInfo { session_id, .. }
+            | TodoState { session_id, .. }
+            | ContextCapChanged { session_id, .. }
+            | RuntimeCommandResult { session_id, .. }
+            | AlwaysRules { session_id, .. }
+            | TextDelta { session_id, .. }
+            | TextDone { session_id, .. }
+            | TextReplace { session_id, .. }
+            | ReasoningDelta { session_id, .. }
+            | ReasoningDone { session_id, .. }
+            | ToolCall { session_id, .. }
+            | ToolStart { session_id, .. }
+            | ToolInputDelta { session_id, .. }
+            | ToolExec { session_id, .. }
+            | ToolOutputDelta { session_id, .. }
+            | ToolDone { session_id, .. }
+            | PermissionRequest { session_id, .. }
+            | TokenUsage { session_id, .. }
+            | TurnStopped { session_id, .. }
+            | TurnDone { session_id, .. }
+            | SoftInterruptInjected { session_id, .. }
+            | MessageAccepted { session_id }
+            | SessionStatus { session_id, .. }
+            | ConnectionPhase { session_id, .. }
+            | McpReady { session_id, .. }
+            | Tools { session_id, .. }
+            | Question { session_id, .. } => session_id,
+            Attached { session } => &mut session.session_id,
+            _ => return None,
+        })
+    }
+}
+
+impl Cmd {
+    /// The session a command is for, to change (a backend that shows the screen one session for
+    /// another).
+    pub fn session_mut(&mut self) -> Option<&mut String> {
+        use Cmd::*;
+        Some(match self {
+            AttachSession { session_id }
+            | DetachSession { session_id }
+            | GetHistory { session_id }
+            | SendMessage { session_id, .. }
+            | Cancel { session_id }
+            | SoftInterrupt { session_id, .. }
+            | PermissionResponse { session_id, .. }
+            | Compact { session_id }
+            | Rewind { session_id, .. }
+            | RewindUndo { session_id }
+            | SetReasoningEffort { session_id, .. }
+            | SetContextCap { session_id, .. }
+            | GetTodoState { session_id }
+            | RuntimeCommand { session_id, .. }
+            | RevokeRule { session_id, .. }
+            | SetApprovalMode { session_id, .. }
+            | ListTools { session_id }
+            | AnswerQuestion { session_id, .. } => session_id,
+            ListSessions { .. } | CreateSession { .. } => return None,
+        })
+    }
 }
 
 // ======================================================================= wire helpers (jcode)
