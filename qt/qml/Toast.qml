@@ -7,9 +7,12 @@ Item {
     id: toast
 
     property string text
+    // what went wrong: drawn in the error colours
+    property bool error: false
 
-    function show(words: string) {
+    function show(words: string, bad = false) {
         text = words;
+        error = bad;
         visible = true;
         timer.restart();
     }
@@ -29,8 +32,8 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: Theme.radiusLg
-        color: Theme.bg3
-        border.color: Theme.bg5
+        color: toast.error ? Qt.tint(Theme.bg3, Theme.badSoft) : Theme.bg3
+        border.color: toast.error ? Theme.badLine : Theme.bg5
     }
 
     Text {

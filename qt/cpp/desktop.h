@@ -11,4 +11,8 @@ void raise_window();
 rust::Vec<std::uint8_t> clipboard_image_png();
 // The local files on the clipboard (copied in a file manager), one path a line. Qt's thread only.
 rust::String clipboard_files();
+// Opens a local folder (or file) with the desktop's app for it: a folder in the file manager.
+bool open_local(rust::Str path);
+// The version of Qt the app runs on ("6.12.1").
+rust::String qt_version();
 }

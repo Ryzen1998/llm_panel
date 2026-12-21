@@ -7,12 +7,20 @@ import LlmPanel
 // "Artifacts (Chat)"): its page comes from memory on LLM Panel's own schemes, the profile keeps
 // nothing and downloads nothing, the page can't navigate, open windows, ask for permissions or
 // reach the app (no web channel). A link it asks to open is shown under the bar and opens only
-// from the user's click on "Open in browser" there, as in the viewer. Code shows the source.
+// from the user's click on "Open in browser" there, as in the viewer. Code shows the source. An
+// artifact the chat has more than one version of has a picker ("v1 of 2"), and an earlier one says
+// so under the bar, with the way to the latest.
 Rectangle {
     id: pane
 
-    // {kind, title, source, state, url, code}; `code` opens it on its source
+    // {kind, title, source, state, id, version, versions, row, url, code}; `code` opens it on its source
     property var artifact: null
+    // the versions of this artifact in the chat, [{row, version}] (the window keeps it current)
+    property var versions: []
+    readonly property var current: artifact !== null ? versions.find(v => v.row === artifact.row) : undefined
+    readonly property bool hasVersions: current !== undefined && versions.length > 1
+    readonly property var latest: versions.length > 0 ? versions[versions.length - 1] : undefined
+    readonly property bool older: hasVersions && current.version < latest.version
     // set once the artifact tried to send its frame elsewhere: an error page stands in its place,
     // and that page's load mustn't clear the problem that says why
     property bool frameGone: false
@@ -35,6 +43,8 @@ Rectangle {
     // the pane is put away; Ctrl+\ brings it back
     signal hideClicked
     signal wideClicked
+    // a version from the picker or the banner: the row of its card
+    signal versionPicked(int row)
 
     color: Theme.bg1
     onArtifactChanged: {
@@ -157,8 +167,77 @@ Rectangle {
             width: parent.width
             height: Theme.barHeight
 
-            Segmented {
+            // v1 of 2 ⌄
+            AbstractButton {
+                id: picker
+
                 x: Theme.space10
+                y: Math.round((parent.height - 1 - height) / 2)
+                visible: pane.hasVersions
+                implicitHeight: Theme.controlSm
+                implicitWidth: pickRow.implicitWidth + Theme.space8 + Theme.space6
+                hoverEnabled: true
+                focusPolicy: Qt.TabFocus
+                Accessible.name: qsTr("Versions")
+                onClicked: versionMenu.openUnder(picker)
+
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: picker.down || versionMenu.opened ? Theme.bg4 : picker.hovered ? Theme.bg3 : Theme.bg2
+                    border.color: picker.visualFocus ? Theme.accent : picker.hovered ? Theme.lineHover : Theme.lineStrong
+                }
+
+                contentItem: Item {
+                    Row {
+                        id: pickRow
+
+                        x: Theme.space8
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.space6
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: pane.hasVersions ? qsTr("v%1 of %2").arg(pane.current.version).arg(pane.latest.version) : ""
+                            color: Theme.textDim
+                            font.family: Theme.monoFamily
+                            font.pixelSize: Theme.monoSizeSmall
+                            font.wordSpacing: Theme.monoWordSpacing
+                        }
+
+                        Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "chevron-down"
+                            size: Math.round(11 * Theme.zoom)
+                            color: Theme.textFaint
+                        }
+                    }
+                }
+            }
+
+            PopupMenu {
+                id: versionMenu
+
+                minWidth: Math.round(120 * Theme.zoom)
+
+                Repeater {
+                    model: versionMenu.opened ? pane.versions : []
+
+                    MenuRow {
+                        required property var modelData
+
+                        text: modelData.version === pane.latest.version ? qsTr("v%1, the latest").arg(modelData.version) : qsTr("v%1").arg(modelData.version)
+                        ticked: pane.current !== undefined && modelData.row === pane.current.row
+                        tickSpace: true
+                        onClicked: {
+                            versionMenu.close();
+                            pane.versionPicked(modelData.row);
+                        }
+                    }
+                }
+            }
+
+            Segmented {
+                x: picker.visible ? picker.x + picker.width + Theme.space8 : Theme.space10
                 y: Math.round((parent.height - 1 - height) / 2)
                 options: [qsTr("Preview"), qsTr("Code")]
                 current: pane.showCode ? 1 : 0
@@ -204,6 +283,59 @@ Rectangle {
                     text: qsTr("Open in the browser")
                     onClicked: Placeholders.todo(qsTr("Opening an artifact in the browser"))
                 }
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Theme.line
+            }
+        }
+
+        // an earlier version: which, and the way to the latest
+        Rectangle {
+            visible: pane.older
+            width: parent.width
+            height: Math.round(31 * Theme.zoom) + 1
+            color: Qt.tint(Theme.bg1, Theme.accentSoft)
+
+            Icon {
+                id: olderIcon
+
+                x: Theme.space12
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: -1
+                name: "info"
+                size: Math.round(13 * Theme.zoom)
+                color: Theme.accent
+            }
+
+            Text {
+                anchors.left: olderIcon.right
+                anchors.leftMargin: Theme.space8
+                anchors.right: showLatest.left
+                anchors.rightMargin: Theme.space10
+                height: parent.height - 1
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                // (a message's time isn't kept, so not "v1, from 13:58")
+                text: pane.older ? qsTr("This is v%1. The latest is v%2.").arg(pane.current.version).arg(pane.latest.version) : ""
+                color: Theme.text
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+            }
+
+            PushButton {
+                id: showLatest
+
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space10
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: -1
+                size: "sm"
+                text: pane.older ? qsTr("Show v%1").arg(pane.latest.version) : ""
+                onClicked: pane.versionPicked(pane.latest.row)
             }
 
             Rectangle {

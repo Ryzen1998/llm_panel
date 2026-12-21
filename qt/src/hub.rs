@@ -3,20 +3,26 @@
 //! thread (`CxxQtThread::queue`). It starts with the first QObject that needs it.
 //!
 //! Which server it talks to: the one the user's settings point at. Under test
-//! (`LLM_PANEL_QT_FAKE`, in a fake home: `main.rs` checks) the profile is replaced in memory by the
-//! scripted server inside this process (`1`), or by a stopped local model on a dead port (`down`),
-//! with auto-start and idle unload off, so a test never reaches a real model server.
+//! (`LLM_PANEL_QT_FAKE`, in a fake home: `main.rs` checks) the profiles are replaced in memory by
+//! the scripted server inside this process (`1`); a local model that Start runs as the scripted
+//! model server on a port of its own, then that in-process one (`local`); or a local model that
+//! can't start (`down`, port 9). Auto-start and idle unload are off, Start runs only the scripted
+//! server (`fake_server::install_launchers`), and Stop signals only the process it started, so a
+//! test never reaches a real model server.
 use crate::app::qobject::Backend;
 use crate::chats::qobject::ChatListModel;
+use crate::fake_server;
 use crate::markdown::Look;
 use crate::messages::qobject::MessageModel;
-use crate::session::{ARTIFACT_RULE, Act, ChatItem, Out, Session, ViewUpdate};
+use crate::session::{ARTIFACT_RULE, Act, ChatItem, Out, ServerAct, Session, ViewUpdate};
+use crate::tools;
 use cxx_qt::CxxQtThread;
 use llm_panel_engine::repaint::Repaint;
 use llm_panel_engine::store::{Attachment, ModelProfile, Settings};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
@@ -37,8 +43,26 @@ pub enum Msg {
     Act { view: u64, cmd: u64, act: Act },
     Think(String),
     Setting(String, Value),
+    /// Start, Stop, a profile or a context size for the model server.
+    Server(ServerAct),
+    /// The profiles (with their keys, for the editor) and the one in use.
+    Profiles(Sender<(Vec<ModelProfile>, usize)>),
+    /// New profiles and the one in use; the answer says why not, if they weren't taken.
+    SetProfiles { profiles: Vec<ModelProfile>, active: usize, reply: Sender<Result<(), String>> },
+    /// The memory note's new text.
+    SetMemory(String),
+    /// Whether the window is in front.
+    Active(bool),
+    /// The Tools menu's content (`Session::tools`).
+    Tools(Sender<Value>),
+    /// Opens a tool of the Tools menu in a folder.
+    OpenTool { tool: String, dir: String },
+    /// What quitting would leave running (`Session::running`).
+    Running(Sender<Value>),
     Toast(String, bool),
     ListNow(Sender<(Vec<ChatItem>, Vec<String>)>),
+    /// Message `msg` of the view's chat as the user copies it ("" if there is none).
+    Text { view: u64, msg: usize, reply: Sender<String> },
     /// The window closed: stop what's in flight, save, and say when done.
     Quit(Sender<()>),
 }
@@ -60,12 +84,24 @@ pub fn post(m: Msg) {
     }
 }
 
-/// Lets the session finish (an answer streaming is saved as far as it came), if it was started.
+/// The quit prompt's "Quit and stop them": quitting stops what runs (`Session::shutdown`).
+static STOP_ALL: AtomicBool = AtomicBool::new(false);
+
+pub fn stop_all_on_quit() {
+    STOP_ALL.store(true, Ordering::Relaxed);
+}
+
+fn stopping_all() -> bool {
+    STOP_ALL.load(Ordering::Relaxed)
+}
+
+/// Lets the session finish (an answer streaming is saved as far as it came), if it was started;
+/// and stops what runs, if the quit prompt said to (the model is given the time to exit).
 pub fn shutdown() {
     if let Some(h) = HUB.get() {
         let (tx, rx) = channel();
         h.send(Msg::Quit(tx));
-        let _ = rx.recv_timeout(Duration::from_secs(5));
+        let _ = rx.recv_timeout(Duration::from_secs(if stopping_all() { 20 } else { 5 }));
     }
 }
 
@@ -89,21 +125,37 @@ impl Hub {
     }
 }
 
+/// Under test (`LLM_PANEL_QT_FAKE`): the app is a test window.
+pub fn testing() -> bool {
+    std::env::var_os("LLM_PANEL_QT_FAKE").is_some()
+}
+
 /// The settings the session starts with: the user's, or under test those of a test server.
 fn settings() -> Settings {
     let mut s = Settings::load();
     let test = match std::env::var("LLM_PANEL_QT_FAKE").as_deref() {
-        Ok("1") => crate::fake_server::profile(),
-        Ok("down") => ModelProfile {
+        Ok("1") => vec![fake_server::profile()],
+        Ok("local") => vec![fake_server::local_profile(), fake_server::profile()],
+        Ok("down") => vec![ModelProfile {
             name: "Stopped model (test)".into(),
             model: "stopped-test".into(),
-            use_script: false,
+            use_script: true,
             port: 9,
             ..Default::default()
-        },
+        }],
         _ => return s,
     };
-    s.profiles = vec![test];
+    // whatever a test starts, it is the scripted model server
+    let exe = std::env::current_exe().map(|e| fake_server::shell_word(&e.to_string_lossy())).unwrap_or_default();
+    if let Err(e) = fake_server::install_launchers(&exe) {
+        eprintln!("llm-panel-qt: couldn't write the test launchers: {e}");
+    }
+    if std::env::var_os("LLM_PANEL_QT_FAKE_TOOLS").is_some()
+        && let Err(e) = fake_server::install_tool_stubs()
+    {
+        eprintln!("llm-panel-qt: couldn't write the test tools: {e}");
+    }
+    s.profiles = test;
     s.active_profile = 0;
     s.auto_start = false;
     s.idle_unload_mins = 0;
@@ -117,6 +169,10 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
     });
     let rule = cfg!(feature = "webengine").then(|| ARTIFACT_RULE.to_string());
     let mut s = Session::new(settings(), repaint, rule);
+    if testing() {
+        s.own_server_only();
+        s.set_launcher(tools::stand_in);
+    }
     let mut qt = Qt::default();
     loop {
         let wait = if s.busy() { Duration::from_millis(15) } else { Duration::from_millis(250) };
@@ -134,7 +190,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
             qt.handle(&mut s, m);
         }
         if let Some(done) = quit {
-            s.shutdown();
+            s.shutdown(stopping_all());
             qt.dispatch(&mut s);
             let _ = done.send(());
             return;
@@ -199,9 +255,28 @@ impl Qt {
             Msg::Act { view, cmd, act } => s.act(view, cmd, act),
             Msg::Think(level) => s.set_think(&level),
             Msg::Setting(k, v) => s.set_setting(&k, v),
+            Msg::Server(act) => s.server(act),
+            Msg::Profiles(reply) => {
+                let _ = reply.send(s.profiles());
+            }
+            Msg::SetProfiles { profiles, active, reply } => {
+                let _ = reply.send(s.set_profiles(profiles, active));
+            }
+            Msg::SetMemory(text) => s.set_memory_text(text),
+            Msg::Active(on) => s.set_active(on),
+            Msg::Tools(reply) => {
+                let _ = reply.send(s.tools());
+            }
+            Msg::OpenTool { tool, dir } => s.open_tool(&tool, &dir),
+            Msg::Running(reply) => {
+                let _ = reply.send(s.running());
+            }
             Msg::Toast(text, err) => self.dispatch_outs(vec![Out::Toast { text, err }], s),
             Msg::ListNow(reply) => {
                 let _ = reply.send(s.list());
+            }
+            Msg::Text { view, msg, reply } => {
+                let _ = reply.send(s.message_text(view, msg).unwrap_or_default());
             }
         }
     }
@@ -254,6 +329,13 @@ impl Qt {
                 Out::Found { query, hits } => {
                     if let Some(t) = &self.list {
                         let _ = t.queue(move |m| m.show_found(query, hits));
+                    }
+                }
+                Out::Notify { title, body } => {
+                    if testing() {
+                        println!("notify: {title}");
+                    } else {
+                        llm_panel_engine::apps::notify_desktop(&title, &body);
                     }
                 }
             }

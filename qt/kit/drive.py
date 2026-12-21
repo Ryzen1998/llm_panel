@@ -16,10 +16,13 @@ Scenario lines (# comments):
   waitfor TEXT [S]         wait for a line containing TEXT
   locate [X Y]             click inside the window to learn where it is ("@" points are then relative to it)
   hoverlocate [X Y]        the same with only a pointer move (no click)
-  move X Y | click [X Y] | dblclick X Y | drag X1 Y1 X2 Y2 | wheel N | key SPEC
+  move X Y | click [X Y] | rclick [X Y] | dblclick X Y | drag X1 Y1 X2 Y2 | wheel N
+  key SPEC                 keys held together, e.g. ctrl+k (a name below, or one character)
+  text WORDS               types the rest of the line, one key a character (lower case)
   pss NAME                 memory of the app and its child processes
   wait S
   quit                     ask the app to quit, wait for it
+  waitexit [S]             wait for the app to quit by itself (a step that closes its window)
 Artifacts (Qt WebEngine):
   where                    learn where the artifact's page (and its link button) is: "%web", "%link"
                            (a point "%web" is its centre, "%web:DX:DY" DX,DY from its top-left corner)
@@ -54,7 +57,9 @@ def main_pid():
             pass
     return app.pid
 KEYSYMS = {"ctrl": 0xFFE3, "shift": 0xFFE1, "alt": 0xFFE9, "enter": 0xFF0D, "tab": 0xFF09, "esc": 0xFF1B,
-           "a": 0x61, "c": 0x63, "h": 0x68, "i": 0x69, "v": 0x76, "down": 0xFF54, "pgdn": 0xFF56, "end": 0xFF57}
+           "a": 0x61, "c": 0x63, "h": 0x68, "i": 0x69, "v": 0x76, "down": 0xFF54, "pgdn": 0xFF56, "end": 0xFF57,
+           "up": 0xFF52, "left": 0xFF51, "right": 0xFF53, "home": 0xFF50, "pgup": 0xFF55, "space": 0x20,
+           "backspace": 0xFF08, "delete": 0xFFFF, "f2": 0xFFBF, "menu": 0xFF67}
 T0 = time.monotonic()
 LOG = open(os.environ.get("DRIVE_LOG", os.path.join(T, "logs", "drive.log")), "w")
 app = None
@@ -131,7 +136,7 @@ def send(step):
 
 
 def press_keys(spec):
-    keys = [KEYSYMS[k] for k in spec.split("+")]
+    keys = [KEYSYMS[k] if k in KEYSYMS or len(k) != 1 else ord(k) for k in spec.split("+")]
     for k in keys:
         session.NotifyKeyboardKeysym(dbus.UInt32(k), True)
         time.sleep(0.03)
@@ -147,8 +152,8 @@ def move(x, y):
     time.sleep(0.03)
 
 
-def button(down):
-    session.NotifyPointerButton(dbus.Int32(0x110), down)
+def button(down, right=False):
+    session.NotifyPointerButton(dbus.Int32(0x111 if right else 0x110), down)
 
 
 def tree(pid):
@@ -430,6 +435,13 @@ def run(step):
         if args:
             move(*at(args[0], args[1] if len(args) > 1 else ""))
         button(True); time.sleep(0.05); button(False)
+    elif cmd == "rclick":
+        if args:
+            move(*at(args[0], args[1] if len(args) > 1 else ""))
+        button(True, True); time.sleep(0.05); button(False, True)
+    elif cmd == "text":
+        for ch in step.split(None, 1)[1] if len(args) else "":
+            press_keys("space" if ch == " " else ch)
     elif cmd == "dblclick":
         move(*at(args[0], args[1]))
         for _ in range(2):
@@ -465,6 +477,12 @@ def run(step):
             app.kill()
             app.wait()
         log("app exited", app.returncode)
+    elif cmd == "waitexit":
+        try:
+            app.wait(float(args[0]) if args else 15)
+            log("app exited", app.returncode)
+        except subprocess.TimeoutExpired:
+            log("app still running")
     else:
         log("unknown step", step)
 

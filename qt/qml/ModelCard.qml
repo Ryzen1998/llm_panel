@@ -3,25 +3,45 @@ import QtQuick.Controls.Basic
 import LlmPanel
 
 // The model, at the foot of the sidebar: its state and name with Start or Stop beside them, the
-// context size, and RAM and video memory as meters.
+// context size, and RAM and video memory as meters. The name opens the model menu, the context the
+// context menu; a model that didn't start points at its log. A remote profile has nothing here to
+// start or stop. When the name needs the room, Start shrinks to its icon.
 Item {
     id: card
 
     property string name
-    // "ready" | "loading" | "stopped" | "failed"
+    // "ready" | "loading" | "stopping" | "stopped" | "failed"
     property string server: "stopped"
+    property bool remote: false
     property string context
     property real ramUsed: 0
     property real ramTotal: 1
     property real vramUsed: 0
     property real vramTotal: 1
-    readonly property bool running: server === "ready" || server === "loading"
+    readonly property bool running: server === "ready" || server === "loading" || server === "stopping"
     readonly property real ram: ramTotal > 0 ? ramUsed / ramTotal : 0
     readonly property real vram: vramTotal > 0 ? vramUsed / vramTotal : 0
+    // seconds the model has been loading
+    property int loadSecs: 0
+    // the name and Start with its word fit beside each other
+    readonly property bool roomy: led.width + Math.round(7 * Theme.zoom) + nameText.implicitWidth + Math.round(3 * Theme.zoom) + Theme.iconSm + Theme.space20 + startRow.implicitWidth + Math.round(12 * Theme.zoom) <= body.width
+    readonly property alias nameItem: nameText
+    readonly property alias contextItem: sub
 
     signal powerClicked
     signal nameClicked
     signal contextClicked
+    signal logClicked
+
+    onServerChanged: if (server === "loading")
+        loadSecs = 0
+
+    Timer {
+        interval: 1000
+        repeat: true
+        running: card.server === "loading"
+        onTriggered: card.loadSecs++
+    }
 
     implicitWidth: Theme.sidebarWidth
     implicitHeight: body.y + body.height + Theme.space10
@@ -85,7 +105,7 @@ Item {
             id: led
 
             y: Math.round((Theme.controlSm - height) / 2)
-            tone: card.server === "ready" ? "ok" : card.server === "loading" ? "busy" : card.server === "failed" ? "bad" : ""
+            tone: card.server === "ready" ? "ok" : card.server === "loading" || card.server === "stopping" ? "busy" : card.server === "failed" ? "bad" : ""
         }
 
         Text {
@@ -94,7 +114,7 @@ Item {
             anchors.left: led.right
             anchors.leftMargin: Math.round(7 * Theme.zoom)
             height: Theme.controlSm
-            width: Math.min(implicitWidth, power.x - x - Theme.space20)
+            width: Math.min(implicitWidth, (power.visible ? power.x : body.width) - x - Theme.space20)
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
             text: card.name
@@ -105,6 +125,10 @@ Item {
 
             TapHandler {
                 onTapped: card.nameClicked()
+            }
+
+            HoverHandler {
+                cursorShape: Qt.PointingHandCursor
             }
         }
 
@@ -122,8 +146,10 @@ Item {
             id: power
 
             anchors.right: parent.right
+            visible: !card.remote
+            enabled: card.server !== "stopping"
             implicitHeight: Theme.controlSm
-            implicitWidth: card.running ? Theme.controlSm : startRow.implicitWidth + Math.round(12 * Theme.zoom)
+            implicitWidth: card.running || !card.roomy ? Theme.controlSm : startRow.implicitWidth + Math.round(12 * Theme.zoom)
             hoverEnabled: true
             focusPolicy: Qt.TabFocus
             Accessible.name: card.running ? qsTr("Stop the model") : qsTr("Start the model")
@@ -147,13 +173,22 @@ Item {
                     width: Math.round(7 * Theme.zoom)
                     height: width
                     radius: 1.5
-                    color: power.hovered ? Theme.bad : Theme.textDim
+                    color: !power.enabled ? Theme.textFaint : power.hovered ? Theme.bad : Theme.textDim
+                }
+
+                Icon {
+                    visible: !card.running && !card.roomy
+                    anchors.centerIn: parent
+                    name: "play"
+                    size: Math.round(10 * Theme.zoom)
+                    stroke: 2.5
+                    color: Theme.textOnAccent
                 }
 
                 Row {
                     id: startRow
 
-                    visible: !card.running
+                    visible: !card.running && card.roomy
                     anchors.centerIn: parent
                     spacing: Theme.space4
 
@@ -194,22 +229,32 @@ Item {
             y: Theme.controlSm + Math.round(5 * Theme.zoom)
             spacing: Theme.space4
 
+            // the context menu (a local model's), or the log of one that didn't start
+            readonly property bool opens: card.server === "failed" || (!card.remote && (card.server === "ready" || card.server === "stopped"))
+
             Caps {
                 anchors.verticalCenter: parent.verticalCenter
-                text: card.server === "ready" ? qsTr("Ready · %1 context").arg(card.context) : card.server === "loading" ? qsTr("Loading") : card.server === "failed" ? qsTr("Didn't start · see log") : qsTr("Stopped · %1 context").arg(card.context)
-                color: card.server === "loading" ? Theme.warn : card.server === "failed" ? Theme.bad : Theme.textMuted
-
-                TapHandler {
-                    onTapped: card.contextClicked()
-                }
+                // (the context is known once the server says it)
+                text: card.server === "ready" ? (card.context !== "" ? qsTr("Ready · %1 context").arg(card.context) : qsTr("Ready")) : card.server === "loading" ? qsTr("Loading · %1 s").arg(card.loadSecs) : card.server === "stopping" ? qsTr("Stopping") : card.server === "failed" ? qsTr("Didn't start · see log") : card.context !== "" ? qsTr("Stopped · %1 context").arg(card.context) : qsTr("Stopped")
+                color: card.server === "loading" || card.server === "stopping" ? Theme.warn : card.server === "failed" ? Theme.bad : Theme.textMuted
             }
 
             Icon {
-                visible: card.server === "ready" || card.server === "stopped"
+                visible: !card.remote && (card.server === "ready" || card.server === "stopped")
                 anchors.verticalCenter: parent.verticalCenter
                 name: "chevrons-up-down"
                 size: Math.round(10 * Theme.zoom)
                 color: Theme.textFaint
+            }
+
+            TapHandler {
+                enabled: sub.opens
+                onTapped: card.server === "failed" ? card.logClicked() : card.contextClicked()
+            }
+
+            HoverHandler {
+                enabled: sub.opens
+                cursorShape: Qt.PointingHandCursor
             }
         }
 

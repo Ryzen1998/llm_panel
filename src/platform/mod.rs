@@ -25,6 +25,9 @@
 //! - `term`: the Code screen terminal's PTY, shell and fonts.
 //! - `screen`: screenshots of every monitor (the compositor, X11 or the desktop portal on Linux;
 //!   GDI on Windows).
+//! - `launcher`: shortcuts and app ids for artifacts installed as apps (Windows; Linux needs none).
+//! - `net`: this computer's own addresses and the networks it reaches directly (an app's internet
+//!   stays off them).
 
 #[cfg_attr(windows, path = "windows/ipc.rs")]
 #[cfg_attr(not(windows), path = "linux/ipc.rs")]
@@ -61,6 +64,14 @@ pub mod term;
 #[cfg_attr(windows, path = "windows/screen.rs")]
 #[cfg_attr(not(windows), path = "linux/screen.rs")]
 pub mod screen;
+
+#[cfg_attr(windows, path = "windows/launcher.rs")]
+#[cfg_attr(not(windows), path = "linux/launcher.rs")]
+pub mod launcher;
+
+#[cfg_attr(windows, path = "windows/net.rs")]
+#[cfg_attr(not(windows), path = "linux/net.rs")]
+pub mod net;
 
 /// A screenshot of every monitor, as one picture laid out like the desktop.
 pub struct Shot {

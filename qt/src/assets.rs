@@ -32,7 +32,7 @@ const LIBS: &[(&str, &[u8])] = &[
 const FONTS: &[(&str, &[u8])] = &[
     ("Inter-Regular.ttf", include_bytes!("../../assets/Inter-Regular.ttf")),
     ("Inter-SemiBold.ttf", include_bytes!("../../assets/Inter-SemiBold.ttf")),
-    ("JetBrainsMono.ttf", include_bytes!("../../assets/JetBrainsMono.ttf")),
+    ("AdwaitaMono-Regular.ttf", include_bytes!("../../assets/AdwaitaMono-Regular.ttf")),
     ("Phosphor.ttf", include_bytes!("../../assets/Phosphor.ttf")),
 ];
 

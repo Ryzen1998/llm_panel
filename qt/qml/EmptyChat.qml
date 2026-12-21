@@ -3,13 +3,12 @@ import QtQuick
 import QtQuick.Controls.Basic
 import LlmPanel
 
-// A new chat with nothing sent yet: what the model is, and four ways to start. A starter only puts
-// words in the composer.
+// A new chat with nothing sent yet: what the model is doing (`line`, from the window), and four
+// ways to start. A starter only puts words in the composer.
 Item {
     id: empty
 
-    property string model
-    property string context
+    property string line
 
     signal picked(string words)
 
@@ -46,7 +45,7 @@ Item {
             bottomPadding: 1
             lineHeight: Math.round(19 * Theme.zoom)
             lineHeightMode: Text.FixedHeight
-            text: qsTr("%1 is ready, with a %2 context. It runs on this machine: nothing you write leaves it.").arg(empty.model).arg(empty.context)
+            text: empty.line
             color: Theme.textMuted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize

@@ -11,6 +11,8 @@ pub mod agent;
 pub mod api;
 pub mod apps;
 pub mod old_artifacts;
+pub mod artifact_apps;
+pub mod app_net;
 pub mod core;
 pub mod daemon;
 pub mod dsh;

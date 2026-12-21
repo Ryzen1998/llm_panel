@@ -5,14 +5,20 @@
 //!
 //! The last user message can ask for something on purpose: `[[think]]` thinks first,
 //! `[[short]]` is answered in one line, `[[slow]]` sends a piece every 120 ms, `[[error]]` gets an
-//! HTTP 500, and `[[drop]]` loses the connection halfway. Every request is kept (`requests()`).
-use llm_panel_engine::store::ModelProfile;
+//! HTTP 500, `[[drop]]` loses the connection halfway, and `[[artifact]]` is answered with a small
+//! page in an artifact block (the same id each time: each is a new version of it). Every request is kept (`requests()`).
+//!
+//! It also stands in for a local model server, as a process of its own (`serve_as_model`): under
+//! test, Start runs it from launchers in the fake home (`install_launchers`), never a real server.
+use llm_panel_engine::server;
+use llm_panel_engine::store::{self, ModelProfile};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A profile that points the engine at this server.
 pub fn profile() -> ModelProfile {
@@ -22,6 +28,183 @@ pub fn profile() -> ModelProfile {
         model: "scripted".into(),
         base_url: format!("http://127.0.0.1:{}/v1", port()),
         ..Default::default()
+    }
+}
+
+/// A local profile whose Start runs the scripted model server (`install_launchers`) on a free port
+/// of its own: never 8080, the owner's model server's.
+pub fn local_profile() -> ModelProfile {
+    ModelProfile {
+        name: "Scripted model".into(),
+        is_remote: false,
+        model: "scripted-model.basalt".into(),
+        use_script: true,
+        port: free_port(),
+        default_ctx: 131072,
+        ..Default::default()
+    }
+}
+
+/// A port nothing listens on now (the system's pick, so not 8080 while that is in use).
+pub fn free_port() -> u16 {
+    loop {
+        let port = TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).expect("a free local port");
+        if port != server::PORT {
+            return port;
+        }
+    }
+}
+
+/// Under test, what Start runs in the fake home: `start-server.sh` (a Basalt profile's launcher)
+/// and `llama.cpp/current/llama-server` (a llama.cpp profile's) both start the scripted model
+/// server, `exe` being the shell words that run it, so that no Start under test reaches a real one.
+pub fn install_launchers(exe: &str) -> io::Result<()> {
+    let root = store::root();
+    let start = format!(
+        "#!/bin/sh\n# LLM Panel under test: the scripted model server, never a real one\nexport LLM_PANEL_QT_SERVE=1\nexec {exe} -m serve.server --port \"$PORT\" --ctx \"$CTX\"\n"
+    );
+    write_launcher(&root.join("start-server.sh"), &start)?;
+    let llama = "#!/bin/sh\n# LLM Panel under test: llama-server's port and context, given to the scripted model server\n\
+                 PORT=; CTX=\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --port) PORT=$2; shift ;;\n    -c) CTX=$2; shift ;;\n  esac\n  shift\ndone\n\
+                 export PORT CTX\nexec \"$(dirname \"$0\")/../../start-server.sh\"\n";
+    write_launcher(&root.join("llama.cpp").join("current").join("llama-server"), llama)
+}
+
+fn write_launcher(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(path, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+/// `s` as one word for the shell.
+pub fn shell_word(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The largest context the scripted model server "has memory for": a 256K one doesn't start.
+const SCRIPTED_MAX_CTX: u64 = 196_608;
+
+/// The scripted model server, as a process of its own (what the launchers run): its command line
+/// names `-m serve.server` and `--port`, as Basalt's does, so the engine finds it by its port as it
+/// finds a real server. `/health` says it is loading for `LLM_PANEL_QT_FAKE_LOAD_MS` (default
+/// 1500), then gives the context it was started with; chat requests get the scripted replies. A
+/// context over [`SCRIPTED_MAX_CTX`] fails as a server out of memory does. It exits by itself when
+/// the process that started it does, so a test never leaves one behind. Returns the exit code.
+pub fn serve_as_model() -> i32 {
+    let args: Vec<String> = std::env::args().collect();
+    let after = |flag: &str| args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone());
+    let port: u16 = after("--port").and_then(|p| p.parse().ok()).unwrap_or(0);
+    let ctx: u64 = after("--ctx").and_then(|c| c.parse().ok()).unwrap_or(131_072);
+    say(&format!("scripted model server (pid {}): a stand-in for tests, with no model and no GPU", std::process::id()));
+    if port == 0 || port == server::PORT {
+        say(&format!("error: refusing port {port}: under test, never the model server's"));
+        return 1;
+    }
+    say(&format!("loading scripted-model with a {ctx}-token context"));
+    if ctx > SCRIPTED_MAX_CTX {
+        say(&format!("error: not enough memory for a {ctx}-token context (this stand-in stops at {SCRIPTED_MAX_CTX})"));
+        return 1;
+    }
+    let l = match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(l) => l,
+        Err(e) => {
+            say(&format!("error: couldn't listen on 127.0.0.1:{port}: {e}"));
+            return 1;
+        }
+    };
+    #[cfg(unix)]
+    {
+        let parent = std::os::unix::process::parent_id();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(250));
+                if std::os::unix::process::parent_id() != parent {
+                    std::process::exit(0);
+                }
+            }
+        });
+    }
+    let load = Duration::from_millis(std::env::var("LLM_PANEL_QT_FAKE_LOAD_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1500));
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        for part in 1..=4u32 {
+            std::thread::sleep(load / 4);
+            say(&format!("loading: {}%", part * 25));
+        }
+        say(&format!("ready: listening on 127.0.0.1:{port}"));
+    });
+    for s in l.incoming().flatten() {
+        std::thread::spawn(move || serve_model(s, started + load, ctx));
+    }
+    0
+}
+
+/// Under test, a tool the Tools menu opened (`tools::stand_in`): it waits, and goes when the
+/// window that opened it does, or on a signal (quitting's "Quit and stop them"). Returns the exit
+/// code.
+pub fn stand_in_tool() -> i32 {
+    #[cfg(unix)]
+    {
+        let parent = std::os::unix::process::parent_id();
+        while std::os::unix::process::parent_id() == parent {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    0
+}
+
+/// Under test with `LLM_PANEL_QT_FAKE_TOOLS=1`: the four tools look installed in the fake home,
+/// as files that are never run (a tool opens as a stand-in).
+pub fn install_tool_stubs() -> io::Result<()> {
+    let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let stub = "#!/bin/sh\n# LLM Panel under test: a tool that is never run (the Tools menu opens a stand-in)\nexit 1\n";
+    for p in [".local/bin/hermes", ".local/bin/opencode", "local-llm/dsh/node_modules/.bin/dsh", ".local/bin/aider"] {
+        let p = home.join(p);
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(&p, stub)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    Ok(())
+}
+
+/// A line in the server's log (its stdout), at once.
+fn say(line: &str) {
+    let mut out = io::stdout().lock();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+}
+
+fn serve_model(mut s: TcpStream, ready_at: Instant, ctx: u64) {
+    let Ok((path, body)) = read_request(&s) else { return };
+    let ready = Instant::now() >= ready_at;
+    let reply = |s: &mut TcpStream, code: &str, body: Value| {
+        let body = body.to_string();
+        let _ = write!(s, "HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    };
+    let loading = json!({"error": {"code": 503, "message": "Loading model"}});
+    match path.as_str() {
+        "/health" if ready => reply(&mut s, "200 OK", json!({"status": "ok", "max_context": ctx})),
+        "/props" => reply(&mut s, "200 OK", json!({"default_generation_settings": {"n_ctx": ctx}})),
+        "/v1/models" => reply(&mut s, "200 OK", json!({"data": [{"id": "scripted-model"}]})),
+        p if p.ends_with("/chat/completions") && ready => {
+            say("POST /v1/chat/completions");
+            chat(s, &body);
+        }
+        _ if !ready => reply(&mut s, "503 Service Unavailable", loading),
+        _ => reply(&mut s, "404 Not Found", json!({"error": {"code": 404, "message": "Not found"}})),
     }
 }
 
@@ -64,9 +247,14 @@ fn last_user_text(req: &Value) -> String {
     }
 }
 
-fn serve(mut s: TcpStream) {
-    let Ok(body) = read_request(&s) else { return };
-    let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+fn serve(s: TcpStream) {
+    let Ok((_, body)) = read_request(&s) else { return };
+    chat(s, &body);
+}
+
+/// A chat request, streamed or not.
+fn chat(mut s: TcpStream, body: &[u8]) {
+    let req: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     if cfg!(test) {
         REQUESTS.lock().unwrap().push(req.clone());
     }
@@ -83,7 +271,9 @@ fn serve(mut s: TcpStream) {
     if s.write_all(head.as_bytes()).is_err() {
         return;
     }
-    let reply = if ask.contains("[[short]]") || ask.contains("[[think]]") || ask.contains("[[drop]]") || ask.contains("[[slow]]") {
+    let reply = if ask.contains("[[artifact]]") {
+        ARTIFACT
+    } else if ask.contains("[[short]]") || ask.contains("[[think]]") || ask.contains("[[drop]]") || ask.contains("[[slow]]") {
         SHORT
     } else {
         static N: AtomicUsize = AtomicUsize::new(0);
@@ -135,10 +325,13 @@ fn answer(mut s: TcpStream, req: &Value) {
     let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
 }
 
-/// Reads one whole request (headers and body), so closing the socket ends the answer cleanly.
-fn read_request(s: &TcpStream) -> std::io::Result<Vec<u8>> {
+/// Reads one whole request (headers and body), so closing the socket ends the answer cleanly: its
+/// path, and its body.
+fn read_request(s: &TcpStream) -> std::io::Result<(String, Vec<u8>)> {
     let mut r = BufReader::new(s);
     let (mut line, mut len) = (String::new(), 0usize);
+    r.read_line(&mut line)?;
+    let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
     loop {
         line.clear();
         if r.read_line(&mut line)? == 0 || line == "\r\n" {
@@ -150,7 +343,7 @@ fn read_request(s: &TcpStream) -> std::io::Result<Vec<u8>> {
     }
     let mut body = vec![0; len];
     r.read_exact(&mut body)?;
-    Ok(body)
+    Ok((path, body))
 }
 
 /// Token-sized pieces: up to four characters, ending after a space when there is one.
@@ -172,6 +365,9 @@ fn pieces_of(text: &str) -> Vec<String> {
 const THOUGHTS: &str = "The user wants a short answer. I'll think it over for a moment, then reply in one line.";
 
 const SHORT: &str = "Here is a short scripted reply, written in a few small pieces so it streams for a moment.";
+
+/// `[[artifact]]`: a page in an artifact block, between two lines of text.
+const ARTIFACT: &str = "Here it is: a timer you can keep open.\n\n<artifact id=\"pomodoro-timer\" type=\"html\" title=\"Pomodoro timer\">\n<!DOCTYPE html>\n<html>\n<body style=\"font-family: sans-serif\">\n<h1 id=\"t\">25:00</h1>\n<button onclick=\"start()\">Start</button>\n<script>\nlet left = 25 * 60;\nfunction start() {\n  setInterval(() => {\n    left -= 1;\n    document.getElementById('t').textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');\n  }, 1000);\n}\n</script>\n</body>\n</html>\n</artifact>\n\nSpace starts it.";
 
 const REPLIES: &[&str] = &[
     r#"## Reading a file line by line in Rust

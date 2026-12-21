@@ -4,16 +4,32 @@ import LlmPanel
 
 // The sidebar: Chat | Code, New chat, the saved chats, the model, and a foot row with Settings,
 // Tools and the server's log. Folded, it is a rail of icons (Ctrl+B, or by itself in a narrow
-// window).
+// window). The model card's name opens the model menu (the profiles, and Models and endpoints),
+// its context the context menu.
 Rectangle {
     id: side
 
     required property ChatListModel model
     property bool folded: false
+    // the chat in the window ("" for a new one)
+    property string currentId: ""
     readonly property alias chatList: list
+    readonly property alias modelCard: card
+    readonly property alias modelMenu: modelMenu
+    readonly property alias contextMenu: contextMenu
+    readonly property alias toolsButton: toolsButton
+    readonly property var profiles: JSON.parse(Backend.profiles)
 
     signal newChat
     signal foldClicked
+    signal searchClicked
+    // Settings is open: its buttons show it
+    property bool settingsOpen: false
+
+    // a page of Settings ("" for the one shown last)
+    signal settingsClicked(string page)
+    signal toolsClicked(Item button)
+    signal logClicked
 
     implicitWidth: folded ? Theme.railWidth : Theme.sidebarWidth
     color: Theme.bg0
@@ -107,6 +123,7 @@ Rectangle {
             width: parent.width
             height: card.y - y
             model: side.model
+            currentId: side.currentId
         }
 
         ModelCard {
@@ -114,16 +131,23 @@ Rectangle {
 
             y: foot.y - height
             width: parent.width
-            name: Placeholders.modelName
-            server: Placeholders.serverState
-            context: Placeholders.contextSize
-            ramUsed: Placeholders.ramUsed
-            ramTotal: Placeholders.ramTotal
-            vramUsed: Placeholders.vramUsed
-            vramTotal: Placeholders.vramTotal
-            onPowerClicked: Placeholders.todo(qsTr("Starting and stopping the model"))
-            onNameClicked: Placeholders.todo(qsTr("Model profiles"))
-            onContextClicked: Placeholders.todo(qsTr("The context size"))
+            name: Backend.modelName
+            server: Backend.serverState
+            context: Backend.contextSize
+            ramUsed: Backend.ramUsed
+            ramTotal: Backend.ramTotal
+            vramUsed: Backend.vramUsed
+            vramTotal: Backend.vramTotal
+            remote: Backend.remote
+            onPowerClicked: {
+                if (running)
+                    Backend.stopModel();
+                else
+                    Backend.startModel();
+            }
+            onNameClicked: modelMenu.openUnder(card.nameItem)
+            onContextClicked: contextMenu.openUnder(card.contextItem)
+            onLogClicked: side.logClicked()
         }
 
         Item {
@@ -142,22 +166,34 @@ Rectangle {
                 spacing: Theme.space2
 
                 IconButton {
+                    id: settingsButton
+
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.round(26 * Theme.zoom)
                     height: width
                     iconName: "settings"
                     text: qsTr("Settings")
                     hint: "Ctrl ,"
-                    onClicked: Placeholders.todo(qsTr("Settings"))
+                    checkable: true
+                    onClicked: side.settingsClicked("")
+
+                    Binding {
+                        target: settingsButton
+                        property: "checked"
+                        value: side.settingsOpen
+                        restoreMode: Binding.RestoreNone
+                    }
                 }
 
                 IconButton {
+                    id: toolsButton
+
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.round(26 * Theme.zoom)
                     height: width
                     iconName: "wrench"
                     text: qsTr("Tools")
-                    onClicked: Placeholders.todo(qsTr("Tools"))
+                    onClicked: side.toolsClicked(toolsButton)
                 }
 
                 IconButton {
@@ -166,7 +202,8 @@ Rectangle {
                     height: width
                     iconName: "scroll-text"
                     text: qsTr("The server's log")
-                    onClicked: Placeholders.todo(qsTr("The server's log"))
+                    hint: "Ctrl L"
+                    onClicked: side.logClicked()
                 }
             }
 
@@ -216,7 +253,7 @@ Rectangle {
             iconName: "search"
             text: qsTr("Search chats")
             hint: "Ctrl K"
-            onClicked: Placeholders.todo(qsTr("Search and commands"))
+            onClicked: side.searchClicked()
         }
     }
 
@@ -232,27 +269,39 @@ Rectangle {
 
             StatusDot {
                 anchors.centerIn: parent
-                tone: Placeholders.serverState === "ready" ? "ok" : Placeholders.serverState === "loading" ? "busy" : Placeholders.serverState === "failed" ? "bad" : ""
+                tone: Backend.serverState === "ready" ? "ok" : Backend.serverState === "loading" || Backend.serverState === "stopping" ? "busy" : Backend.serverState === "failed" ? "bad" : ""
             }
         }
 
         RailRule {}
 
         IconButton {
+            id: railSettings
+
             anchors.horizontalCenter: parent.horizontalCenter
             size: "lg"
             iconName: "settings"
             text: qsTr("Settings")
             hint: "Ctrl ,"
-            onClicked: Placeholders.todo(qsTr("Settings"))
+            checkable: true
+            onClicked: side.settingsClicked("")
+
+            Binding {
+                target: railSettings
+                property: "checked"
+                value: side.settingsOpen
+                restoreMode: Binding.RestoreNone
+            }
         }
 
         IconButton {
+            id: railTools
+
             anchors.horizontalCenter: parent.horizontalCenter
             size: "lg"
             iconName: "wrench"
             text: qsTr("Tools")
-            onClicked: Placeholders.todo(qsTr("Tools"))
+            onClicked: side.toolsClicked(railTools)
         }
 
         IconButton {
@@ -260,7 +309,8 @@ Rectangle {
             size: "lg"
             iconName: "scroll-text"
             text: qsTr("The server's log")
-            onClicked: Placeholders.todo(qsTr("The server's log"))
+            hint: "Ctrl L"
+            onClicked: side.logClicked()
         }
 
         IconButton {
@@ -278,5 +328,48 @@ Rectangle {
         width: 1
         height: parent.height
         color: Theme.line
+    }
+
+    // the profiles, the one in use ticked; a local one is "local", a remote one its host
+    PopupMenu {
+        id: modelMenu
+
+        minWidth: Math.round(240 * Theme.zoom)
+        startAtTicked: true
+
+        Repeater {
+            model: side.profiles
+
+            MenuRow {
+                required property var modelData
+                required property int index
+
+                text: modelData.name
+                note: modelData.where
+                ticked: modelData.active
+                tickSpace: true
+                onClicked: {
+                    modelMenu.close();
+                    if (!modelData.active)
+                        Backend.selectProfile(index);
+                }
+            }
+        }
+
+        MenuRule {}
+
+        MenuRow {
+            iconName: "settings"
+            text: qsTr("Models and endpoints…")
+            onClicked: {
+                modelMenu.close();
+                side.settingsClicked("model");
+            }
+        }
+    }
+
+    // the context sizes, largest first; picked while the model runs, it reloads with it
+    ContextMenu {
+        id: contextMenu
     }
 }

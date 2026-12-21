@@ -15,5 +15,9 @@ pub mod ffi {
         fn clipboard_image_png() -> Vec<u8>;
         /// The local files on the clipboard, one path a line. Qt's thread only.
         fn clipboard_files() -> String;
+        /// Opens a local folder (or file) with the desktop's app for it. Qt's thread only.
+        fn open_local(path: &str) -> bool;
+        /// The version of Qt the app runs on ("6.12.1").
+        fn qt_version() -> String;
     }
 }

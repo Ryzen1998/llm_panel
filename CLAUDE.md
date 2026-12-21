@@ -62,6 +62,7 @@ project; ignore it here.
 | `plan.rs` | Plan mode apart from the gate: LLM Panel's own MCP server (`ask_user`, `present_plan`, `screenshot`), the texts the agent gets back, the note on messages sent in Plan mode. |
 | `shot.rs` | The Code agent's `screenshot` tool: the delay, taking it (`platform::screen`), saving the full size and a small copy, the texts the agent gets back. |
 | `review.rs` | Review mode's snapshot store: the snapshot before a task, the changed files, Accept / Reject, recovery. |
+| `dsh.rs` | DeepSeek Harness as the launcher button starts it: the patch rewritten at each launch (the profile's model, then `dsh/privacy.patch.yml`) and its environment (`PRIVACY_ENV`). |
 | `platform/` | All OS code: `mod.rs` picks `linux/*.rs` or `windows/*.rs` for each area (ipc, proc, fs, signals, user, sys, desktop, term, screen). `linux/screen/`: Wayland screen copy, X11, the desktop portal and the small D-Bus client it uses. |
 | `qt/` | `llm-panel-qt`, the Qt Quick app being built to replace the egui one (see "Qt app"). |
 | `tests/jcode_gate.rs` | The gate's exit codes and the reaper, run as jcode runs them (Linux and Windows). |
@@ -414,10 +415,10 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (246 unit tests: 96 in the app, one of them ignored (the terminal's memory use, run by hand), and 150 in
-  the engine; plus 32 in `tests/jcode_gate.rs`, 23 in `tests/plan_mcp.rs`, 32 in `tests/platform.rs` (one ignored: a real
-  screenshot, below) and 2 in `tests/platform_boundary.rs`; the Qt app's 39: 10 its artifact pages' tests
-  (`qt/src/pages.rs`, `assets.rs`) and 14 its chat backend's (`qt/src/session.rs`)). Without `--workspace` the engine's 150 and the Qt app's don't run. The
+  (251 unit tests: 95 in the app, one of them ignored (the terminal's memory use, run by hand), and 156 in
+  the engine, one of them ignored (`dsh::tests::write_a_launch`, under Platform); plus 32 in `tests/jcode_gate.rs`, 23 in `tests/plan_mcp.rs`, 32 in `tests/platform.rs` (one ignored: a real
+  screenshot, below) and 2 in `tests/platform_boundary.rs`; the Qt app's 47, 14 of them its chat backend's
+  (`qt/src/session.rs`, each in a child process)). Without `--workspace` the engine's 156 and the Qt app's don't run. The
   platform layer's own tests run in each test program that includes it. The Qt app needs Qt 6's development files
   (qt6-base, qt6-declarative, and for its default build qt6-webengine with qt6-webchannel and qt6-positioning).
   - The two Code screen `try_again` tests only do something with `LLM_PANEL_CODE_MOCK=1` (without it they print "left
@@ -542,17 +543,24 @@ project; ignore it here.
 ## Qt app (`qt/`)
 `llm-panel-qt`: LLM Panel moving from egui to Qt Quick, one screen at a time, while the egui app stays the one that
 ships. Qt 6.12 from the system, CXX-Qt 0.10 between Rust and QML, native Wayland; the engine is the egui app's own
-(`llm_panel_engine`). So far (branch `claude/qt-foundation`): its own frameless window, the chat list, Chat through
-the engine's headless `Core` (the daemon's: send, stream with thinking, stop, retry and versions, errors, token counts
-and tok/s, attachments and pasted pictures, compaction, memory, thinking effort, saving), and artifacts in the window
-through Qt WebEngine (the egui app dropped artifacts on 2026-12-21; the Qt app keeps them). Not yet: the server
-controls, Settings and the model card (step 3), the restyled QML (design B Graphite, `claude/qt-redesign`), every
-other screen.
+(`llm_panel_engine`). So far (branch `claude/qt-foundation`): its own frameless window in design B Graphite (the
+restyle, `claude/qt-redesign`, merged and wired), the chat list (pinned, folders, days and times), Chat through the
+engine's headless `Core` (the daemon's: send, stream with thinking, stop, retry and versions, errors, token counts and
+tok/s, attachments and pasted pictures, compaction, memory, thinking effort, saving), the Chat screen's own actions (a
+reply's Copy, Remember this and Try again; the chat's menu: pin, move to a folder, rename, make a title, export,
+delete; Search in this chat; Ctrl+K's search and commands; a message typed during a reply goes when it ends), and
+artifacts in the window through Qt WebEngine, with their versions (the egui app dropped artifacts on 2026-12-21; the
+Qt app keeps them), Settings as a page (every setting the egui app has; Code agent and MCP servers are stand-ins), the
+model card (Start and Stop, the model and context menus, RAM and VRAM, the server log, the engine in the status bar)
+and Tools (each tool in a terminal for a project; quitting asks as egui does). Not yet: the Code screen, the MCP page,
+the setup wizard, every other screen. The owner decided (2026-12-21): the Qt Code screen is our own Graphite
+screen with DeepSeek Harness as its only engine (no jcode), and dsh starts only when the Code screen opens.
 - Build: `cargo build --release -p llm-panel-qt` (artifacts through Qt WebEngine, the default feature `webengine`;
   `--no-default-features` leaves it out: chat only, and every start about 30 ms quicker). 0 warnings.
 - Layout: `src/main.rs` (entry; `--version`, `--demo-data`; the single window), `app.rs` (`Backend`: the status
   properties, links, test hooks, artifacts), `chats.rs` / `messages.rs` (the list models), `hub.rs` (the chat
-  thread and its messages), `session.rs` (`Session`: the core, per-window views, the status), `rows.rs` (a message's
+  thread and its messages), `session.rs` (`Session`: the core, per-window views, the status, the tools opened), `tools.rs` (Tools: what each
+tool runs, what quitting lists and stops), `rows.rs` (a message's
   rows), `markdown.rs` (Markdown → Qt rich text, one row per top-level block;
   code coloured by syntect), `fake_server.rs` (scripted OpenAI stream on 127.0.0.1:0), `demo.rs`, `artifacts.rs`
   (the pages from memory, the URL rule, the dead proxy, Chromium's flags), `pages.rs` (a page per kind), `assets.rs`
@@ -572,23 +580,74 @@ other screen.
   window drops stale ones and asks for a resync on a gap; one that changes nothing it shows is never sent. `streaming`
   turns on as soon as a send leaves, and a refused send gives its text (`sendRejected`) and attachments back.
   - It follows the owner's settings, like egui: the profile they point at; a local model with `auto_start` on is
-    started by a send. Until step 3 adds the controls, a stopped model gets a note in the status line, and a send it
-    refuses says what to do (start it from LLM Panel, closing this window first).
+    started by a send (the owner kept egui's way), and `idle_unload_mins` stops it. A stopped model's note says to
+    press Start, under the chats. With `notify_done` on, a reply that ends while the window isn't in front is told
+    of (`Out::Notify` → `apps::notify_desktop`).
   - The artifact rule: `session::ARTIFACT_RULE` (from `93a82ce:src/api.rs`'s `ARTIFACTS_PROMPT`, reworded for this
     app), given with `Core::set_artifacts_rule`. Replies get it after the memory block while the `artifacts` setting
     (the composer's Artifacts chip, `Backend.setArtifacts`) is on; its tokens count in the chat's estimate. The
     daemon gives none, so its replies never get it.
+  - A message sent during a reply is held (`MessageModel.held`, the composer's strip with "Take it back" =
+    `unhold`) and goes when the reply ends well; if it ends badly it comes back through `sendRejected` with the reason.
   - QML names: `Backend` (`serverState`, `serverNote`, `serverAddress`, `modelName`, `modelShort`, `modelId`,
     `contextTokens`, `contextSize`, `ramUsed`/`ramTotal`/`vramUsed`/`vramTotal` in GB, `chatTokens`, `thinking`,
-    `thinkLevel`, `memory`, `artifacts`, `lastSpeed`, `liveSpeed`, `activity` (the status bar's line), `busy`;
-    `setThink`, `setMemory`, `setArtifacts`; `toast(text, error)`). `MessageModel` (`title`, `streaming`, `messages`,
-    `status`, `chatId`, `instructions`, `chatTokens`, `compacting`, `attachments` (JSON), `attaching`; `load`, `open`,
-    `newChat`, `send`, `edit`, `stop`, `retry`, `switchBranch`, `compact`, `remember`, `forget`, `suggestFact`,
-    `setInstructions`, `genTitle`, `exportChat`, `attach`, `pasteAttachments`, `removeAttachment`,
-    `clearAttachments`; `replyDone`, `sendRejected`, `factSuggested`; per row `reasoning`, `thinkSecs`, `thinking`,
-    `speed`, `versions`, `version`, `files`, `remembered`, `error`, `stopped`, `compacted` beside the old roles).
-    `ChatListModel` (`count`, `folders`; `rename`, `remove`, `togglePin`, `moveToFolder`, `newFolder`,
-    `deleteFolder`, `search` → `found`).
+    `thinkSecs` (the running thought, s), `thinkLevel`, `memory`, `artifacts`, `showThinking`, `lastSpeed`,
+    `liveSpeed`, `activity` (the status bar's line), `busy`, `canSend`, `engine` ("Basalt 0.8.0"), `profiles` (JSON,
+    no keys), `remote`, `contextChoice`, `settings` (JSON); `setThink`, `setMemory`, `setArtifacts`, `memoryNote()`
+    ("15 facts, 431 of 2,048 tokens"); `startModel`, `stopModel`, `selectProfile`, `setContext`, `contextChoices()`,
+    `serverLog()`, `serverLogFile()`; Settings' `setSetting(name, json)`, `profileList()` (with keys, for the
+    editor), `saveProfiles(json, active)`, `memoryText()`, `setMemoryText`, `memoryFacts()`, `memoryChange(op, line,
+    text)`, `openFolder(which, file)`, `dataFolder()`, `chatsSize()`, `modelFile(file)`, `modelFiles()`, `about()`;
+    `setWindowActive`; Tools' `tools()`, `openTool(tool, dir)`, `running()`, `stopAllOnQuit()`; `toast(text, error)`). `MessageModel` (`title`, `streaming`,
+    `messages`, `status`, `chatId`, `instructions`, `chatTokens`, `compacting`, `attachments` (JSON: name, kind,
+    size), `attaching`, `held`; `load`, `open`, `newChat`, `send`, `unhold`, `edit`, `stop`, `retry`,
+    `switchBranch`, `compact`, `remember`, `forget`, `suggestFact`, `draftFact`, `copyText`, `firstRow`, `find`
+    (rows with the words, JSON), `artifactVersions(id)` ([{row, version}]), `setInstructions`, `genTitle`,
+    `exportChat`, `attach`, `pasteAttachments`, `removeAttachment`, `attachmentPreview` (a pending picture as a
+    data URL), `clearAttachments`; `replyDone`, `sendRejected`, `factSuggested`; per row `reasoning`, `thinkSecs`,
+    `thinking`, `speed`, `versions`, `version`, `files` (JSON with sizes), `remembered`, `error`, `stopped`,
+    `compacted`, `artId`, `artVersion`, `artVersions` beside the old roles). `ChatListModel` (`count`, `folders`;
+    roles `kind` (chat/folder), `title`, `chatId`, `group`, `when`, `replying`, `count`, `collapsed`; `chat(id)`
+    (JSON: title, pinned, folder), `chatId(row)`, `rowOf(id)`, `find(title)`, `rename`, `remove`, `togglePin`,
+    `moveToFolder` (makes the folder), `newFolder`, `deleteFolder`, `toggleFolder`, `search` → `found` with each
+    hit's message, marked snippet, its plain words and time).
+  - The window's own parts for Chat: `ChatMenu.qml` (a chat's menu, from "…", a right click or the Menu key on a
+    row), `PopupMenu.qml` / `MenuRule.qml`, `AskDialog.qml` (Remember this, a new folder, Delete with "Keep it"
+    focused), `CommandPalette.qml` (Ctrl+K: chats with marked snippets, then the commands whose names have the
+    words, or all of them, none lit, when none has; rich text can't elide, so a snippet is measured as plain words
+    and cut to match), `FindBar.qml` (Ctrl+F). Remember this starts from the message's prose (`draftFact`: its code
+    and artifacts left out, cut at 280 characters as egui cuts), the field showing its first word.
+    Rename happens in place (F2 or a double click, in the row or the chat's bar; Esc restores). Opening a search hit
+    lands on the row with the words, lit for 2 s (`ChatView.jumpTo`: queued "stay at the end" moves check `follow`
+    when they run, so they never undo a jump).
+  - Stand-ins: `Placeholders.qml` keeps only `todo(what)`, the toast of the controls of later steps (the Code screen,
+    comparing two models, the MCP page, the setup wizard, the pane's Save as and Open in the browser). Not in the store, so not shown: a message's time, a sent
+    message's pictures (`Ev::Chat` strips attachment data: they show as a "picture" chip), renaming a folder.
+- The model card (`ModelCard.qml`, the sidebar's foot): Start and Stop (the seconds it loads; "didn't start · see
+  log", which opens it), the model menu (the profiles, then Models and endpoints…), the context menu
+  (`ContextMenu.qml`, shared with Settings: picked while the model runs, it reloads with it), RAM and VRAM.
+  `ServerLog.qml` (Ctrl+L, the sidebar's log button) reads the log's last 400 lines every second. The status bar
+  names the engine (`server::engine_name`: Basalt and its BUILD.json version, llama.cpp, remote).
+- Settings (`SettingsPage.qml`, per `design/screens/settings-*.png` and SPEC section 7) takes the chat's place
+  (Ctrl+,, the sidebar's gear, the palette; Esc, Ctrl+1 or opening a chat leave it). Pages General, Chat, Model,
+  Memory, Shortcuts, About; Code agent and MCP servers are stand-ins (`SettingsLater.qml`). The header's search
+  (Ctrl+F there) shows every section with the words (`SettingsSearch.qml`: a row's label, description and `words`).
+  A page is a `SettingsSheet` of `SettingSection`s and `SettingRow`s; values go out through `Backend.setSetting` (the
+  core's SETTABLE keys) and come back in `Backend.settings`. The text size is `Theme.zoom` (90, 100, 110, 125 % ↔
+  `text_size` 14.5 × zoom). The profile and preset editors are `FormDialog`s (`ProfileEditor`, `PresetEditor`): the
+  running model's profile can't change how it starts or be deleted, as in egui. Kit pieces it added: `ValueSlider`,
+  `NumberField`, `Dropdown`, `FormDialog`, `FormRow`.
+- Tools (`ToolsMenu.qml`, `tools.rs`; the design has no picture: a menu in the kit's style): Hermes TUI, and
+  OpenCode, DeepSeek Harness and Aider with a page of the recent projects (`Settings.recent`,
+  `Core::remember_project`) and Open folder…, each in a terminal (`platform::desktop::launch_in_terminal`) wired to
+  the model in use as the egui app does: OpenCode's config merged, dsh with the patch that holds the model and then
+  job 1's privacy layer (`dsh::launch_patch`, `launch_env`), Aider with its model metadata. `PopupMenu.openOver` keeps
+  a menu over a button at the window's foot as it grows.
+  - Quitting (`QuitPrompt.qml`, from the window's `onClosing`) asks while something LLM Panel started runs or a reply
+    is on its way: Cancel (it has the keyboard), "Leave them and quit" (egui's "Keep running"), "Stop them and quit"
+    (the tools by their process groups, the coding agents and the Hermes dashboard by what they run, the model
+    through `Core::shutdown(true)`, which gives it time to exit). Drawn as the design's quit prompt; the Code screen's
+    `RunningQuitPrompt` (merged from `claude/qt-redesign`, not mounted) takes it over then.
 - Single window, shared with the egui app: `daemon::start_window` and `serve_raises` take the lock
   (`~/local-llm/llm-panel.lock`) and the socket (`$XDG_RUNTIME_DIR/llm-panel.sock`, or `LLM_PANEL_SOCK`). A second
   launch of either app asks the open window forward and exits; the socket goes when the window closes. With
@@ -596,7 +655,12 @@ other screen.
   runtime folder, so they never reach the owner's window.
 - Images: only through `image://lp/…` (`cpp/app.cpp`). A QML `Image` reading a file itself makes Qt load every image
   plugin installed (30 here, Widgets and PrintSupport with them): 12 MB and 15 ms for nothing.
-- Artifacts (`webengine`): the isolation the egui app's viewer had, in the window. `llmpanel://localhost/show/<hash>`
+- Artifacts (`webengine`): ids and versions come from the engine (`src/old_artifacts.rs`: `Kind::key`, the `id`
+  attribute, `index`/`index_by`), one copy for the Qt app and its apps; a row shows "kind · v2 of 2" (an earlier
+  version quieter), the pane has a version picker and says when an older one is shown. The pages are in Graphite
+  (`src/pages.rs`: the window's colours, Adwaita Mono, a thin neutral scroll bar on every page; white stays behind a
+  plain page, an app and a picture).
+- Artifact isolation: what the egui app's viewer had, in the window. `llmpanel://localhost/show/<hash>`
   (the page around it, `src/artifact-frame.html`) and `lpart://localhost/a/<hash>/` (the artifact, sandboxed frame),
   from memory with the viewer's CSPs (`src/pages.rs`, `src/assets.rs` and `vendor/`: the viewer's page code and
   libraries, moved here when the viewer was removed); an off-the-record profile, every
@@ -622,11 +686,25 @@ other screen.
     isn't running. Only in memory, unless a chip saves the settings (into the fake home). The app refuses it in the
     real home or with the real window socket, and refuses `LLM_PANEL_QT_STEPS` without it. Markers in a message:
     `[[think]]` (thinks first), `[[short]]`, `[[slow]]` (120 ms a piece), `[[error]]` (HTTP 500), `[[drop]]` (the
-    connection ends halfway).
-  - Unit tests: `session.rs`'s 14 run each in a child process with its own home (`target/qt-test/session/`) and
+    connection ends halfway), `[[artifact]]` (a page in an artifact block, the same id each time: a new version).
+  - `LLM_PANEL_QT_FAKE=local`: a local profile ("Scripted model", on a free port) that Start runs as the scripted
+    model server (this program with `LLM_PANEL_QT_SERVE=1`, from launchers it writes into the fake home: both
+    `start-server.sh` and llama.cpp's `llama-server`), then the remote one. It refuses port 0 and 8080 and exits when
+    the app does. Stop, and the kill after a slow stop, signal only the process the app started, by its pid
+    (`Core::own_server_only`); no local profile may use port 8080. `LLM_PANEL_QT_FAKE_LOAD_MS` sets how long it loads.
+  - Tools under test: nothing opens. The launcher logs what would run (the environment by its names only) and starts
+    a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
+    agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
+    installed (stubs in the fake home, never run).
+  - Unit tests (59): `session.rs`'s 24 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
-    send while busy, a 400-message chat streaming only its last rows, one window at a time.
+    send while busy, a 400-message chat streaming only its last rows, one window at a time; the scripted model
+    server, Start and Stop acting only on the server the session started (a new context reloads it), auto-start, a
+    profile on port 8080 refused, the reply-ready notification, a tool opened for a project and "Stop them and quit"
+    (a failed start is in `partc-server.txt`). `tools.rs`: each tool's command as egui runs it, and quitting's list
+    and stop; `app.rs`: the memory page's changes, sizes; `markdown.rs`: code blocks, a list split by one (its items
+    keep their numbers), raw HTML, links, artifact cards, highlighting, tables.
   Windows only on the private headless display of `qt/kit/` (`up.sh`; `drive.py` runs a scenario with a virtual
   pointer and keyboard through mutter's RemoteDesktop; `memrun.py`, `startup.py`, `smaps.py`: memory and start-up).
   - And off the GPU: Qt WebEngine opens `/dev/dri/renderD128` (the NVIDIA GPU, the model server's) at start even under
@@ -637,7 +715,15 @@ other screen.
     process's seccomp, no_new_privs and namespaces), `canary` / `canaryreport` (`qt/kit/canary.html` tries every way
     out to a local listener, which must see nothing). The window's `card`, `where`, `hover` and `focus` steps help.
   - Chat scenarios: `chat.txt` (thinking, done, Stop, an error), `chat-down.txt` (a stopped model: the note, a send
-    given back); `one-window.sh`: the egui and Qt apps both ways round, the second launch raising the first.
+    given back), `chat-b.txt` (pins and folders, the thought, the reply's actions, Remember this, the menus, Search
+    in this chat, the palette, a held message, two versions of an artifact), `chat-b-pointer.txt` (the same with a
+    real pointer and keyboard: run it with `design/qt/drive.py`, which adds `find`); Part C's `partc-server.txt` (the
+    model card's states, its menus, the log, a failed start, a remote profile), `partc-settings.txt` (every page, the
+    search, the editors, the memory note's two modes, a larger text, Enter sends off), `partc-tools.txt` (the Tools
+    menu, tools opened as stand-ins, the quit prompt), `partc-fixes.txt`, and `partc-compare.py` (the compare sheets,
+    into `design-shots/`); drive.py's `waitexit` waits for an app that quits by itself; `one-window.sh`: the egui and
+    Qt apps both ways round, the second launch raising the first. drive.py types with `text WORDS`, right-clicks
+    with `rclick`, and `key` takes any one character; the app's `rect:` step finds buttons in menus and dialogs too.
   - For the owner's own try on the real screen, `qt/kit/try.sh` runs the built app on a throwaway home with the demo
     chats and the scripted server (`LLM_PANEL_QT_FAKE=1`, a socket in its own runtime folder) and removes both on
     exit. Never run it in a test.
@@ -670,10 +756,32 @@ Windows PC).
   running Ptyxis gives new windows its own environment, and the API key would be lost (Ptyxis 50.1). Ptyxis starts
   programs through `systemd-run --scope`, so on a private D-Bus session every launch exits with status 1; put a
   stand-in `systemd-run` first on the PATH to test it.
+- **DeepSeek Harness button:** `dsh web --patch ~/local-llm/dsh-patch.yml` in a terminal. The patch is the active
+  profile's model, then `src/dsh/privacy.patch.yml`, which turns off everything that reaches DeepSeek: telemetry, the
+  thumbs and /feedback, session-log uploads, the account and DeepSeek's models, DeepSeek web search, the Plugins page
+  (installs, npm update checks, the market), recommendations and upstream skills. `web_fetch` stays. Every row the
+  layer names must exist in dsh's web profile (dsh warns about one it can't find), and `plugin-manager` must stay on.
+  `dsh::tests::write_a_launch` (ignored) writes the exact patch and environment for a check in a network jail.
 - Hermes and DeepSeek Harness are hidden on Windows; OpenCode is found, not installed; `install-service` is an HKCU Run
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-21, Qt Settings, model card and Tools** (branch `claude/qt-foundation`, not merged): Settings as a page
+  with every setting the egui app has (Code agent and MCP servers stand-ins), the model card's Start and Stop, its
+  two menus, the server log and the engine in the status bar, Tools (Hermes TUI, OpenCode, DeepSeek Harness with job
+  1's privacy layer, Aider, each in a terminal for a project) and a quit prompt that handles what they leave running
+  as egui does (see "Qt app"). Engine: `Server::own_only` (`Core::own_server_only`: under test, Stop signals only the
+  pid the core started), `server::engine_name`, `Core::set_profiles`, `recent_projects` / `remember_project` /
+  `forget_project`; `text_size`, `enter_sends` and `presets` settable. Fixes: a numbered item after a code block keeps
+  its number; search snippets drop artifact tags. On a private headless mutter: every scenario passes with no QML
+  warning; tests never reached the owner's model server (a scripted one on its own port, stopped by its pid).
+- **2026-12-21, Qt Chat in Graphite** (branch `claude/qt-foundation`, not merged): the restyle (`claude/qt-redesign`)
+  merged and wired to the Chat backend (see "Qt app"): the list's pins, folders and times, the reply's thought,
+  speed, Copy, Remember this and Try again, the chat's menu, rename in place, Search in this chat, Ctrl+K, a message
+  held during a reply, the Think menu, attachments, and artifact versions with a picker. Engine: artifact ids and
+  versions are back in `src/old_artifacts.rs` (`Kind::key`, `index`, `index_by`), one copy for the Qt app and its
+  apps. The artifact pages are Graphite (colours, Adwaita Mono, a neutral scroll bar). On a private headless mutter:
+  the scenarios pass with no QML warning, the canary saw nothing, the first wheel notch scrolls with no click first.
 - **2026-12-21, Qt Chat backend** (branch `claude/qt-foundation`, not merged): Chat in the Qt app goes through the
   engine's `Core`, on a chat thread of its own (see "Qt app"); the artifact rule is back, for the Qt app only, behind
   its Artifacts switch (`Settings.artifacts`); the egui and Qt apps share one lock and socket
@@ -689,6 +797,12 @@ Windows PC).
   (egui 139 ms), 229 MB PSS idle (egui 113 MB), and 437–488 MB with an artifact open (egui and its viewer 474–487 MB).
   Since merged with main after the artifact removal: the egui app has none, and the viewer's page code and libraries
   the Qt app used moved into `qt/` (`src/pages.rs`, `src/assets.rs`, `src/helper.js`, `src/react-boot.js`, `vendor/`).
+- **2026-12-21, DeepSeek Harness privacy** (`a3efdb6`, merged in `f1e6dea`): stock dsh uploaded the conversation to
+  `dsh-otel-collector.deepseeksvc.com` after a thumbs up or down (seen in a network jail). The button now starts it
+  with the privacy layer and `PRIVACY_ENV` (see Platform). In the jail, with the button's exact patch, only the
+  agent's own `web_fetch` and `curl` went out; the old settings reached the collector 11 s after the feedback. dsh's
+  Plugins page is gone, and with it the settings on it (web search and fetch, subagent, agent loop, shell); values
+  saved before still apply.
 - **2026-12-21, artifacts removed** (`4313c0a`, merged in `e012247`): the user asked for the feature to go (the viewer's wheel still failed
   for them on the first turn). Gone: `llm-panel-viewer` (`viewer/`), the cards, the Artifacts switch, the prompt rule,
   the Open button on code blocks, the Wayland activation tokens (`platform::desktop::Activator`, and the

@@ -6,24 +6,40 @@ fn main() {
     let webengine = std::env::var_os("CARGO_FEATURE_WEBENGINE").is_some();
 
     // Singletons: the design's tokens and icons (both written by design/src), how the Rust side's
-    // rich text gets its look, and the values the backend doesn't give yet.
-    let mut qml: Vec<QmlFile> = ["Theme", "Icons", "Prose", "Placeholders"]
+    // rich text gets its look, the values the backend doesn't give yet, and Settings' search.
+    let mut qml: Vec<QmlFile> = ["Theme", "Icons", "Prose", "Placeholders", "SettingsSearch"]
         .map(|f| QmlFile::from(format!("qml/{f}.qml")).singleton(true))
         .into();
     for f in [
         // the kit (design/system/SPEC.md)
         "Icon", "Spinner", "FocusRing", "Kbd", "Tag", "StatusDot", "Tip", "Floating", "PushButton", "IconButton", "Chip",
-        "Field", "Toggle", "Check", "Radio", "Segmented", "Meter", "MenuRow", "ListRow", "Mark", "Scroller",
+        "Field", "Toggle", "Check", "Radio", "Segmented", "Meter", "MenuRow", "MenuRule", "PopupMenu", "AskDialog",
+        "ListRow", "Mark", "Scroller", "ValueSlider", "NumberField", "Dropdown", "FormDialog", "FormRow",
         // the window
         "Main", "TitleBar", "WindowButton", "ResizeEdges", "Sidebar", "SidebarTabs", "ModelCard", "StatusBar", "Toast",
         // Chat
         "ChatList", "ChatHeader", "ChatView", "EmptyChat", "BlockFrame", "UserBlock", "TextBlock", "CodeBlock",
-        "ArtifactCard", "Composer", "TestSteps",
+        "ArtifactCard", "Composer", "ChatMenu", "CommandPalette", "FindBar", "TestSteps", "ServerLog", "ContextMenu",
+        // Settings (design/screens/settings-*.png)
+        "SettingsPage", "SettingsSheet", "SettingSection", "SettingHead", "SettingRow", "SettingsGeneral", "SettingsChat",
+        "SettingsModel", "SettingsMemory", "SettingsShortcuts", "SettingsAbout", "SettingsLater", "ProfileEditor",
+        "PresetEditor",
+        // Tools, and the quit prompt while something runs
+        "ToolsMenu", "QuitPrompt",
     ] {
         qml.push(format!("qml/{f}.qml").into());
     }
     if webengine {
         qml.push("qml/ArtifactPane.qml".into());
+    }
+    // What the coding agent left running (design/components/running.png): the Running list, the
+    // status bar's item, its popover and the quit prompt. RunningStandIn is their stand-in for the
+    // engine's list, until the port step wires them.
+    for f in [
+        "CountPill", "RunningWatch", "RunningStop", "RunningRow", "RunningList", "RunningPane", "RunningChip",
+        "RunningPopover", "RunningQuitPrompt", "RunningStandIn",
+    ] {
+        qml.push(format!("qml/{f}.qml").into());
     }
 
     let mut files = vec!["src/start.rs", "src/app.rs", "src/chats.rs", "src/messages.rs"];

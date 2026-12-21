@@ -8,16 +8,21 @@
 //! `out` to the QObjects. So the window's thread never reads, saves or renders a chat, and the
 //! tests drive a session directly (against the scripted server, in a home of their own).
 use crate::markdown::Look;
-use crate::rows::{self, Colours, Row};
+use crate::markdown::Kind;
+use crate::rows::{self, Colours, Row, RowKind};
+use crate::tools::{self, Launcher, Tool};
 use llm_panel_engine::api;
 use llm_panel_engine::core::Core;
 use llm_panel_engine::effort::Effort;
+use llm_panel_engine::old_artifacts;
 use llm_panel_engine::proto::{ChatMeta, Cmd, Ev, FoundChat, StateView};
 use llm_panel_engine::repaint::Repaint;
-use llm_panel_engine::server::Status as Server;
+use llm_panel_engine::server::{self, Status as Server};
 use llm_panel_engine::store::{self, Attachment, Chat, ModelProfile, Settings};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Child;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -54,20 +59,30 @@ Write it on its own lines, like this:
 by name and can use Tailwind classes. Nothing else loads: no CDNs, fonts or images from the internet.
 - To change an artifact, write the whole new version with the same id. Don't repeat its code outside the block.";
 
-/// A saved chat as the list shows it.
+/// A row of the chat list: a saved chat, or a folder. As in the egui sidebar: the pinned chats,
+/// then the folders, each followed by its chats unless it is folded, then the other chats by day.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatItem {
+    /// "chat", or "folder" (`title` is its name).
+    pub kind: &'static str,
     pub id: String,
     pub title: String,
-    /// "Pinned", or its day ("Today", "Yesterday", …) as the egui sidebar groups them.
+    /// Its section: "Pinned", "Folders", or a day ("Today", "Yesterday", …).
     pub group: &'static str,
     /// Its file in the store.
     pub path: String,
     pub messages: usize,
     pub pinned: bool,
-    /// Its folder, "" for none.
+    /// Its folder, "" for none (a folder's row: its own name).
     pub folder: String,
     pub updated: f64,
+    /// When it last changed, short: "14:02" today, "Sat" this week, "Nov 3" this year, "Nov 2024".
+    pub when: String,
+    /// A reply, a compaction or a send waiting for the model is on its way in it.
+    pub live: bool,
+    /// A folder's row: how many chats it has, and whether it is folded.
+    pub count: usize,
+    pub collapsed: bool,
 }
 
 /// What the window shows of the app as a whole: `Backend`'s properties. The names are the design's
@@ -107,6 +122,33 @@ pub struct Status {
     pub activity: String,
     /// A reply, a compaction or a waiting send is in flight (in any chat).
     pub busy: bool,
+    /// A message sent now can go out: the model is ready or loading, or a send starts it.
+    pub can_send: bool,
+    /// How long the reply streaming now has been thinking, in seconds (-1 when it isn't).
+    pub think_secs: i64,
+    /// Show thinking: a reply's reasoning shows while the model thinks.
+    pub show_thinking: bool,
+    /// The engine that serves the profile in use: "Basalt", "llama.cpp", "remote".
+    pub engine: String,
+    /// The profiles, for the model menu and Settings: JSON `[{name, remote, where, active, …}]`.
+    pub profiles: String,
+    /// The profile in use is an endpoint elsewhere: nothing here to start or stop.
+    pub remote: bool,
+    /// The context size picked for the local model, in tokens (the server's own may differ).
+    pub context_choice: u64,
+    /// The settings a window shows (not the profiles): JSON.
+    pub settings: String,
+}
+
+/// What the model card asks of the model server.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ServerAct {
+    Start,
+    Stop,
+    /// Use the profile at this index.
+    Profile(usize),
+    /// This context size; picked while the local model runs, it stops and starts again with it.
+    Context(u64),
 }
 
 /// A view's chat as it changed, for its `MessageModel`.
@@ -130,6 +172,8 @@ pub struct ViewUpdate {
     pub streaming: bool,
     pub compacting: bool,
     pub status: String,
+    /// A message sent while something was on its way, waiting for it to end ("" for none).
+    pub held: String,
     /// That something ended: "" or what went wrong.
     pub done: Option<String>,
     /// The window sets it once it has taken this update in; a streaming reply waits for it.
@@ -147,6 +191,8 @@ pub enum Out {
     /// Remember this: the fact the model suggests for a message.
     Fact { view: u64, msg: usize, fact: String },
     Found { query: String, hits: Vec<FoundChat> },
+    /// A reply ended while the window wasn't in front, and the user asked to be told.
+    Notify { title: String, body: String },
 }
 
 /// A view's command about its own chat.
@@ -161,8 +207,32 @@ pub enum Act {
     Instructions(String),
     GenTitle,
     Export(String, bool),
+    /// The held message back to the composer, unsent.
+    Unhold,
+    /// Folds a folder of the list, or unfolds it.
+    ToggleFolder(String),
     /// Any other command, as it is (the list's, the settings', search).
     Core(Cmd),
+}
+
+/// A message sent while a reply (or a compaction, or a send waiting for the model) was on its way
+/// in the same chat: it goes out when that ends well, else back to the composer.
+struct Held {
+    chat_id: String,
+    text: String,
+    atts: Vec<Attachment>,
+    edit: Option<usize>,
+}
+
+impl Held {
+    /// What the window shows of it.
+    fn shown(&self) -> String {
+        match (self.text.trim(), self.atts.len()) {
+            ("", 1) => "1 attachment".into(),
+            ("", n) => format!("{n} attachments"),
+            (t, _) => t.to_string(),
+        }
+    }
 }
 
 /// What a view had on its way.
@@ -199,6 +269,7 @@ struct Meta {
     streaming: bool,
     compacting: bool,
     status: String,
+    held: String,
 }
 
 /// One window showing a chat.
@@ -228,6 +299,11 @@ struct View {
     /// A send of this view's was given back: the reason, for the end it makes.
     rejected: Option<String>,
     sent: Option<Meta>,
+    held: Option<Held>,
+    /// What becomes of the held message, decided when what it waited for ends: it goes out, or
+    /// back to the composer with why.
+    release: Option<Held>,
+    give_back: Option<(Held, String)>,
 }
 
 impl View {
@@ -250,6 +326,9 @@ impl View {
             status_err: false,
             rejected: None,
             sent: None,
+            held: None,
+            release: None,
+            give_back: None,
         }
     }
 }
@@ -258,11 +337,26 @@ pub struct Session {
     core: Core,
     repaint: Repaint,
     profiles: Vec<ModelProfile>,
+    /// Each profile's engine (`server::engine_name`), worked out when the profiles change.
+    engines: Vec<String>,
+    /// A context size picked while the model ran: once it has stopped, it starts with this.
+    reload: Option<u64>,
+    /// Under test (`own_server_only`): no local profile may use the owner's server's port.
+    test: bool,
+    /// The window is in front (a reply that ends while it isn't may be told of).
+    active: bool,
+    /// The tools the Tools menu opened (their terminals), by the name quitting lists them by.
+    opened: Vec<(String, Child)>,
+    /// How a tool opens: in a terminal, or under test a stand-in.
+    launcher: Launcher,
     has_rule: bool,
     look: Look,
     views: BTreeMap<u64, View>,
     list: Vec<ChatItem>,
     folders: Vec<String>,
+    /// The chats as the core lists them, and the chats something is on its way in (for the list).
+    chats: Vec<ChatMeta>,
+    live_ids: Vec<String>,
     state: Option<StateView>,
     live: Option<Live>,
     last_speed: Option<f64>,
@@ -279,6 +373,7 @@ impl Session {
     /// (call `tick` then). `rule`: the artifact rule, for a window that can show artifacts.
     pub fn new(settings: Settings, repaint: Repaint, rule: Option<String>) -> Session {
         let profiles = settings.profiles.clone();
+        let engines = profiles.iter().map(server::engine_name).collect();
         let has_rule = rule.is_some();
         let mut core = Core::with(settings, repaint.clone());
         core.set_artifacts_rule(rule);
@@ -287,11 +382,19 @@ impl Session {
             core,
             repaint,
             profiles,
+            engines,
+            reload: None,
+            test: false,
+            active: true,
+            opened: Vec::new(),
+            launcher: tools::open_in_terminal,
             has_rule,
             look: Look::default(),
             views: BTreeMap::new(),
             list: Vec::new(),
             folders: Vec::new(),
+            chats: Vec::new(),
+            live_ids: Vec::new(),
             state: None,
             live: None,
             last_speed: None,
@@ -361,6 +464,7 @@ impl Session {
 
     /// Shows this chat in the view.
     pub fn open(&mut self, view: u64, chat_id: &str, cmd: u64) {
+        self.give_back_held(view, "Not sent: you opened another chat");
         let Some(v) = self.views.get_mut(&view) else { return };
         v.cmd = cmd;
         v.status.clear();
@@ -373,6 +477,7 @@ impl Session {
 
     /// A new, empty chat in the view (saved once it has a message).
     pub fn new_chat(&mut self, view: u64, cmd: u64) {
+        self.give_back_held(view, "Not sent: you started a new chat");
         let Some(v) = self.views.get_mut(&view) else { return };
         v.cmd = cmd;
         v.status.clear();
@@ -384,11 +489,24 @@ impl Session {
     }
 
     /// Sends a message to the view's chat (starting one if it has none): `edit` sends it in place
-    /// of that message instead, as a new version.
+    /// of that message instead, as a new version. While a reply (a compaction, a send waiting for
+    /// the model) is on its way in that chat, the message is held and goes out when it ends.
     pub fn send(&mut self, view: u64, text: String, atts: Vec<Attachment>, edit: Option<usize>, cmd: u64) {
+        let busy = self.busy_ids();
         let Some(v) = self.views.get_mut(&view) else { return };
         v.cmd = cmd;
         v.touched = true;
+        self.focus = Some(view);
+        if let Some(chat_id) = v.chat.as_ref().map(|c| c.id.clone()).filter(|id| busy.contains(id)) {
+            if v.held.is_some() {
+                let reason = "Not sent: a message is already waiting for this reply to end".to_string();
+                self.out.push(Out::Rejected { view, text, atts, reason });
+            } else {
+                v.held = Some(Held { chat_id, text, atts, edit });
+            }
+            self.absorb();
+            return;
+        }
         v.status.clear();
         v.status_err = false;
         self.focus = Some(view);
@@ -437,6 +555,19 @@ impl Session {
                 self.suggest_fact(view, idx);
                 None
             }
+            Act::Unhold => {
+                self.give_back_held(view, "");
+                None
+            }
+            Act::ToggleFolder(name) => {
+                let mut folded = self.collapsed();
+                if folded.contains(&name) {
+                    folded.retain(|f| *f != name);
+                } else {
+                    folded.push(name);
+                }
+                Some(Cmd::SetSetting { key: "collapsed_folders".into(), value: json!(folded) })
+            }
             Act::Core(c) => Some(c),
         };
         let deleted = match &c {
@@ -472,10 +603,246 @@ impl Session {
         self.absorb();
     }
 
+    /// Under test: the model server is only ever stopped by the pid of the one this session
+    /// started (`Core::own_server_only`).
+    pub fn own_server_only(&mut self) {
+        self.core.own_server_only();
+        self.test = true;
+    }
+
+    /// The profiles, keys and all, and the one in use.
+    pub fn profiles(&self) -> (Vec<ModelProfile>, usize) {
+        (self.profiles.clone(), self.state.as_ref().map(|s| s.active_profile).unwrap_or(0))
+    }
+
+    /// New profiles and the one in use (Settings, Models). Refused while the local model runs and
+    /// the one in use would change, and under test for a local profile on the owner's server's port.
+    pub fn set_profiles(&mut self, profiles: Vec<ModelProfile>, active: usize) -> Result<(), String> {
+        if self.test && profiles.iter().any(|p| !p.is_remote && p.port == server::PORT) {
+            return Err(format!("Under test, no local profile may use port {}: it's the model server's", server::PORT));
+        }
+        self.core.set_profiles(profiles.clone(), active)?;
+        self.engines = profiles.iter().map(server::engine_name).collect();
+        self.profiles = profiles;
+        // (the state that names them, and the one in use, comes with the core's next look)
+        self.core.tick();
+        self.absorb();
+        Ok(())
+    }
+
+    /// Whether the window is in front.
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+
+    /// How tools open (under test: `tools::stand_in`).
+    pub fn set_launcher(&mut self, launcher: Launcher) {
+        self.launcher = launcher;
+    }
+
+    /// The Tools menu: the model the tools are wired to, the tools offered here and whether each is
+    /// installed, and the recent projects.
+    pub fn tools(&self) -> Value {
+        let list: Vec<Value> = Tool::ALL
+            .into_iter()
+            .filter(|t| t.offered())
+            .map(|t| json!({"key": t.key(), "name": t.name(), "installed": t.program().is_some(), "perProject": t.per_project()}))
+            .collect();
+        let recent: Vec<Value> =
+            self.core.recent_projects().into_iter().map(|p| json!({"label": crate::app::tilde(Path::new(&p)), "path": p})).collect();
+        json!({"model": self.profile().name, "tools": list, "recent": recent})
+    }
+
+    /// The context the tools are told of: the model's, or the size it will start with.
+    fn tool_ctx(&self) -> u64 {
+        let Some(st) = &self.state else { return self.profile().default_ctx.max(1) };
+        if st.n_ctx > 0 {
+            st.n_ctx
+        } else if !st.is_remote && st.ctx_sel > 0 {
+            st.ctx_sel
+        } else {
+            self.profile().default_ctx.max(1)
+        }
+    }
+
+    /// Opens `tool` in a terminal, in the folder `dir` (`~` is the home folder; Hermes Agent's
+    /// screen opens in the home folder), wired to the model in use, as the egui app does.
+    pub fn open_tool(&mut self, key: &str, dir: &str) {
+        let Some(tool) = Tool::from_key(key) else { return };
+        let home = tools::home();
+        let dir = match dir {
+            _ if !tool.per_project() => home.to_string_lossy().into_owned(),
+            "~" => home.to_string_lossy().into_owned(),
+            d => d.strip_prefix("~/").map(|r| home.join(r).to_string_lossy().into_owned()).unwrap_or_else(|| d.to_string()),
+        };
+        if !Path::new(&dir).is_dir() {
+            self.out.push(Out::Toast { text: "That folder no longer exists".into(), err: true });
+            self.core.forget_project(&dir);
+            return;
+        }
+        let dir = llm_panel_engine::platform::fs::canonicalize(Path::new(&dir)).map(|p| p.to_string_lossy().into_owned()).unwrap_or(dir);
+        let launch = match tools::plan(tool, &dir, &self.profile(), self.tool_ctx()) {
+            Ok(l) => l,
+            Err(e) => {
+                self.out.push(Out::Toast { text: e, err: true });
+                return;
+            }
+        };
+        if let Some(w) = &launch.warning {
+            self.out.push(Out::Toast { text: w.clone(), err: true });
+        }
+        match (self.launcher)(&launch) {
+            Ok(child) => self.opened.push((launch.label(), child)),
+            Err(e) => {
+                self.out.push(Out::Toast { text: e, err: true });
+                return;
+            }
+        }
+        let name = if tool == Tool::Hermes { "Hermes Agent" } else { tool.name() };
+        let ready = self.state.as_ref().is_some_and(|s| s.status == Server::Ready);
+        let folder = Path::new(&dir).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = if !ready {
+            format!("{name} opened — start the model before chatting there")
+        } else if tool.per_project() {
+            format!("{name} opened in {folder}")
+        } else {
+            format!("{name} opened")
+        };
+        self.out.push(Out::Toast { text, err: false });
+        if tool.per_project() {
+            self.core.remember_project(&dir);
+        }
+    }
+
+    /// What quitting would leave running (`tools::running`), and whether a reply is on its way.
+    pub fn running(&mut self) -> Value {
+        let local = self.state.as_ref().filter(|s| !s.is_remote && s.status.running()).map(|s| s.profile.clone());
+        let items = tools::running(local.as_deref(), &mut self.opened, self.test);
+        let generating = self.state.as_ref().is_some_and(|s| s.live_chat.is_some());
+        json!({"items": items, "generating": generating})
+    }
+
+    /// The memory note, as typed (the core tidies it).
+    pub fn set_memory_text(&mut self, text: String) {
+        self.core.handle(SELF, Cmd::SetMemory { text });
+        self.absorb();
+    }
+
+    pub fn server(&mut self, act: ServerAct) {
+        match act {
+            ServerAct::Start => self.core.handle(SELF, Cmd::StartModel),
+            ServerAct::Stop => {
+                self.reload = None;
+                self.core.handle(SELF, Cmd::StopModel);
+            }
+            ServerAct::Profile(idx) => self.core.handle(SELF, Cmd::SelectProfile { idx }),
+            ServerAct::Context(ctx) => {
+                let st = self.state.as_ref();
+                let up = st.is_some_and(|s| !s.is_remote && matches!(s.status, Server::Ready | Server::Loading));
+                if !up {
+                    self.core.handle(SELF, Cmd::SetCtx { ctx });
+                } else if st.is_some_and(|s| s.ctx_sel != ctx) {
+                    self.reload = Some(ctx);
+                    self.core.handle(SELF, Cmd::StopModel);
+                }
+            }
+        }
+        self.absorb();
+    }
+
+    /// A reload waiting for the model to stop: now that it has, it starts with the new size.
+    fn reload_now(&mut self) -> bool {
+        let stopped = self.state.as_ref().is_some_and(|s| matches!(s.status, Server::Stopped | Server::Crashed));
+        let Some(ctx) = self.reload.filter(|_| stopped) else { return false };
+        self.reload = None;
+        self.core.handle(SELF, Cmd::SetCtx { ctx });
+        self.core.handle(SELF, Cmd::StartModel);
+        true
+    }
+
+    /// Message `msg` of the view's chat as the user would copy it: a reply as Markdown, its
+    /// artifacts as code blocks (as the egui app copies them); `None` if there is no such message.
+    pub fn message_text(&self, view: u64, msg: usize) -> Option<String> {
+        let m = self.views.get(&view)?.chat.as_ref()?.messages.get(msg)?;
+        Some(if m.role == "user" { m.content.clone() } else { llm_panel_engine::old_artifacts::to_markdown(&m.content).into_owned() })
+    }
+
+    /// The chats something is on its way in: a reply, a send waiting for the model, a compaction.
+    fn busy_ids(&self) -> Vec<String> {
+        [self.core.live_chat(), self.core.pending_chat(), self.core.compacting_chat()].into_iter().flatten().map(String::from).collect()
+    }
+
+    /// The folders folded in the list (the settings').
+    fn collapsed(&self) -> Vec<String> {
+        let v = self.state.as_ref().and_then(|s| s.settings.get("collapsed_folders").cloned());
+        v.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+    }
+
+    /// The view's held message goes back to its composer, unsent (`why`: what the window says).
+    fn give_back_held(&mut self, view: u64, why: &str) {
+        if let Some(h) = self.views.get_mut(&view).and_then(|v| v.held.take()) {
+            self.out.push(Out::Rejected { view, text: h.text, atts: h.atts, reason: why.to_string() });
+            if let Some(v) = self.views.get_mut(&view) {
+                v.touched = true;
+            }
+        }
+    }
+
+    /// The list again, if what it shows has changed (the chats, the folders, what is folded,
+    /// where something is on its way).
+    fn relist(&mut self) {
+        let items = items(&self.chats, &self.folders, &self.collapsed(), &self.live_ids);
+        if items != self.list {
+            self.list = items.clone();
+            self.out.push(Out::List(items, self.folders.clone()));
+        }
+    }
+
+    /// What was decided for held messages when what they waited for ended: send them, or give
+    /// them back.
+    fn release_held(&mut self) {
+        let ids: Vec<u64> = self.views.iter().filter(|(_, v)| v.release.is_some() || v.give_back.is_some()).map(|(&id, _)| id).collect();
+        let mut sent = false;
+        for id in ids {
+            let Some(v) = self.views.get_mut(&id) else { continue };
+            let (back, go) = (v.give_back.take(), v.release.take());
+            v.touched = true;
+            if let Some((h, reason)) = back {
+                self.out.push(Out::Rejected { view: id, text: h.text, atts: h.atts, reason });
+            }
+            if let Some(h) = go {
+                v.status.clear();
+                v.status_err = false;
+                self.core.send_with(id, h.chat_id, h.text, h.atts, h.edit);
+                sent = true;
+            }
+        }
+        if sent {
+            self.absorb_events();
+            self.flush();
+        }
+    }
+
     /// Stops what is in flight and saves what there is (the window is closing). The model server
     /// is left as it is.
-    pub fn shutdown(&mut self) {
-        self.core.shutdown(false);
+    /// The window closed: what's on its way stops and is saved as far as it came. `stop_all`
+    /// (the quit prompt's "Quit and stop them"): the local model, the tools this window opened and
+    /// the coding agents the panel launched stop too, as the egui app's "Stop all & quit" does;
+    /// under test only what this session started.
+    pub fn shutdown(&mut self, stop_all: bool) {
+        let stopped = if stop_all { self.running()["items"].as_array().cloned().unwrap_or_default() } else { Vec::new() };
+        if stop_all {
+            tools::stop_all(&mut self.opened, self.test);
+        }
+        self.core.shutdown(stop_all);
+        if stop_all {
+            // (the server's own watch kills it if it ignores the stop: it has the time to)
+            self.core.wait_model_gone();
+            if !stopped.is_empty() {
+                let names: Vec<&str> = stopped.iter().filter_map(Value::as_str).collect();
+                self.out.push(Out::Notify { title: "LLM Panel closed".into(), body: format!("Gracefully stopped: {}", names.join(", ")) });
+            }
+        }
         self.absorb();
     }
 
@@ -529,14 +896,14 @@ impl Session {
                     for v in self.views.values_mut() {
                         v.touched = true;
                     }
+                    // (what is folded is a setting)
+                    self.relist();
                 }
                 Ev::Chats { chats, folders } => {
-                    let items = items(chats);
-                    if items != self.list || folders != self.folders {
-                        self.list = items.clone();
-                        self.folders = folders.clone();
-                        self.out.push(Out::List(items, folders));
-                    }
+                    // (every folder has a row: a change of folders changes the list)
+                    self.chats = chats;
+                    self.folders = folders;
+                    self.relist();
                 }
                 Ev::Chat { chat } => self.on_chat(to, *chat),
                 Ev::Delta { chat_id, reasoning, content } => self.on_delta(&chat_id, &reasoning, &content),
@@ -551,7 +918,7 @@ impl Session {
                     self.out.push(Out::Toast { text, err });
                 }
                 Ev::SendRejected { text, attachments, reason, .. } => {
-                    // refused because the model isn't running: say what to do, as this app can't start it yet
+                    // refused because the model isn't running: say what to do
                     let reason = match self.state.as_ref().map(|s| &s.status) {
                         Some(Server::Stopped | Server::Crashed) => Some(self.server_note()).filter(|n| !n.is_empty()).unwrap_or(reason),
                         _ => reason,
@@ -579,13 +946,23 @@ impl Session {
                 Ev::Log { .. } | Ev::Bye => {}
             }
         }
+        if self.reload_now() {
+            self.absorb_events();
+        }
     }
 
     fn on_chat(&mut self, to: Option<u64>, chat: Chat) {
-        // the reply that was streaming has ended: its speed is the last one
+        // the reply that was streaming has ended: its speed is the last one; with the window
+        // elsewhere, a notification says so (Tell me when a reply is done)
         if self.live.as_ref().is_some_and(|l| l.chat_id == chat.id) && self.core.live_chat() != Some(chat.id.as_str()) {
-            if let Some(t) = chat.messages.last().filter(|m| m.role == "assistant").and_then(|m| m.tps) {
+            let reply = chat.messages.last().filter(|m| m.role == "assistant");
+            if let Some(t) = reply.and_then(|m| m.tps) {
                 self.last_speed = Some(t);
+            }
+            let notify = self.state.as_ref().and_then(|s| s.settings.get("notify_done")).and_then(Value::as_bool).unwrap_or(false);
+            if let Some(m) = reply.filter(|m| notify && !self.active && m.error.is_none()) {
+                let body = old_artifacts::to_markdown(&m.content).chars().take(200).collect();
+                self.out.push(Out::Notify { title: format!("Reply ready — {}", chat.title), body });
             }
         }
         for (&id, v) in self.views.iter_mut() {
@@ -629,12 +1006,18 @@ impl Session {
 
     fn flush(&mut self) {
         self.sync_live();
+        let busy = self.busy_ids();
+        if busy != self.live_ids {
+            self.live_ids = busy;
+            self.relist();
+        }
         let ids: Vec<u64> = self.views.iter().filter(|(_, v)| v.touched).map(|(&id, _)| id).collect();
         for id in ids {
             if let Some(u) = self.view_update(id) {
                 self.out.push(Out::View(id, u));
             }
         }
+        self.release_held();
     }
 
     fn view_update(&mut self, id: u64) -> Option<ViewUpdate> {
@@ -682,6 +1065,24 @@ impl Session {
             v.cache.truncate(msgs.len());
             first_changed.get_or_insert(msgs.len());
         }
+        // each artifact's version: its blocks with the same id along the chat (a new version
+        // changes the cards of the ones before it)
+        let places = v.cache.iter().enumerate().flat_map(|(mi, (_, rows))| {
+            rows.iter().enumerate().filter(|(_, r)| r.kind == RowKind::Block(Kind::Artifact) && !r.block.id.is_empty()).map(move |(ri, r)| ((mi, ri), r.block.id.as_str()))
+        });
+        let mut numbered: Vec<(usize, usize, usize, usize)> = Vec::new();
+        for versions in old_artifacts::index_by(places).into_values() {
+            let n = versions.len();
+            numbered.extend(versions.into_iter().enumerate().map(|(k, (mi, ri))| (mi, ri, k + 1, n)));
+        }
+        for (mi, ri, ver, of) in numbered {
+            let r = &mut v.cache[mi].1[ri];
+            if (r.art_version, r.art_versions) != (ver, of) {
+                r.art_version = ver;
+                r.art_versions = of;
+                first_changed = Some(first_changed.map_or(mi, |f| f.min(mi)));
+            }
+        }
         let from = if reset { 0 } else { first_changed.unwrap_or(msgs.len()) };
         let start: usize = v.cache[..from].iter().map(|(_, r)| r.len()).sum();
         let rows: Vec<Row> = v.cache[from..].iter().flat_map(|(_, r)| r.iter().cloned()).collect();
@@ -702,22 +1103,40 @@ impl Session {
         } else if let Some(t0) = v.busy_since.take() {
             let reply = last.filter(|m| m.role == "assistant");
             let err = reply.and_then(|m| m.error.clone());
+            // why a held message doesn't go out ("" if it does)
+            let not_sent: String;
             if let Some(why) = v.rejected.take() {
                 v.status = why.clone();
+                not_sent = format!("Not sent: {why}");
                 done = Some(why);
             } else if v.busy == Busy::Compact {
                 // its toast says how it went ("Conversation compacted", "Compact failed: …"); none: stopped
                 if v.status.is_empty() {
                     v.status = "Stopped".into();
                 }
+                let well = !v.status_err && v.status != "Stopped";
+                not_sent = if well { String::new() } else { "Not sent: the compaction didn't finish".into() };
                 done = Some(if v.status_err { v.status.clone() } else { String::new() });
             } else {
-                v.status = match (&err, reply.is_some_and(|m| m.stopped)) {
+                let stopped = reply.is_some_and(|m| m.stopped);
+                v.status = match (&err, stopped) {
                     (Some(e), _) => e.clone(),
                     (None, true) => "Stopped".into(),
                     _ => format!("Done in {:.1} s", t0.elapsed().as_secs_f64()),
                 };
+                not_sent = match (&err, stopped) {
+                    (Some(_), _) => "Not sent: the reply failed".into(),
+                    (None, true) => "Not sent: you stopped the reply".into(),
+                    _ => String::new(),
+                };
                 done = Some(err.unwrap_or_default());
+            }
+            if let Some(h) = v.held.take() {
+                if not_sent.is_empty() && h.chat_id == chat_id {
+                    v.release = Some(h);
+                } else {
+                    v.give_back = Some((h, if not_sent.is_empty() { "Not sent".into() } else { not_sent }));
+                }
             }
         } else if let Some(why) = v.rejected.take() {
             // given back before it was on its way at all
@@ -750,6 +1169,7 @@ impl Session {
             streaming: busy,
             compacting: compact_now,
             status,
+            held: v.held.as_ref().map(Held::shown).unwrap_or_default(),
         };
         v.dirty = false;
         // nothing the window shows has changed (a server poll, a piece that renders the same)
@@ -775,6 +1195,7 @@ impl Session {
             streaming: meta.streaming,
             compacting: meta.compacting,
             status: meta.status,
+            held: meta.held,
             done,
             ack: v.shown.clone(),
         })
@@ -798,7 +1219,9 @@ impl Session {
             return;
         }
         // while a reply streams its time and speed change all the time: a few times a second
-        let only_time = self.sent.as_ref().is_some_and(|s| Status { activity: st.activity.clone(), live_speed: st.live_speed.clone(), ..s.clone() } == st);
+        let only_time = self.sent.as_ref().is_some_and(|s| {
+            Status { activity: st.activity.clone(), live_speed: st.live_speed.clone(), think_secs: st.think_secs, ..s.clone() } == st
+        });
         if only_time && self.status_at.elapsed() < STATUS_EVERY {
             return;
         }
@@ -833,7 +1256,14 @@ impl Session {
             model_id: profile.api_model_id().to_string(),
             server_address: address(&profile),
             context_tokens: st.n_ctx,
-            context_size: if st.n_ctx > 0 { store::fmt_k(st.n_ctx) } else { String::new() },
+            // a local model that isn't up starts with the size picked for it
+            context_size: if !st.is_remote && st.status != Server::Ready && st.ctx_sel > 0 {
+                store::fmt_k(st.ctx_sel)
+            } else if st.n_ctx > 0 {
+                store::fmt_k(st.n_ctx)
+            } else {
+                String::new()
+            },
             ram_used,
             ram_total,
             vram_used,
@@ -848,7 +1278,43 @@ impl Session {
             live_speed: self.live.as_ref().map(|l| self.live_speed(l)).unwrap_or_default(),
             activity: self.activity(),
             busy: st.live_chat.is_some() || st.compacting.is_some() || st.queued,
+            can_send: match st.status {
+                Server::Ready | Server::Loading => true,
+                Server::Stopping => false,
+                Server::Stopped | Server::Crashed => !st.is_remote && st.settings.get("auto_start").and_then(Value::as_bool).unwrap_or(true),
+            },
+            think_secs: self.live.as_ref().filter(|l| l.answered == 0 && l.thought > 0).map(|l| l.t0.elapsed().as_secs() as i64).unwrap_or(-1),
+            show_thinking: flag("show_thinking", false),
+            engine: self.engines.get(st.active_profile).cloned().unwrap_or_default(),
+            profiles: self.profiles_json(st.active_profile),
+            remote: st.is_remote,
+            context_choice: st.ctx_sel,
+            settings: st.settings.to_string(),
         }
+    }
+
+    /// The profiles as the model menu and Settings list them (no API keys).
+    fn profiles_json(&self, active: usize) -> String {
+        let list: Vec<Value> = self
+            .profiles
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                json!({
+                    "name": p.name,
+                    "remote": p.is_remote,
+                    // the menu's hint: "local", or the host of an endpoint elsewhere
+                    "where": if p.is_remote { address(p).split(':').next().unwrap_or_default().to_string() } else { "local".into() },
+                    "address": address(p),
+                    "url": if p.is_remote { p.base_url.clone() } else { String::new() },
+                    "model": p.api_model_id(),
+                    "file": if p.is_remote { String::new() } else { p.model.clone() },
+                    "engine": self.engines.get(i).cloned().unwrap_or_default(),
+                    "active": i == active,
+                })
+            })
+            .collect();
+        Value::Array(list).to_string()
     }
 
     /// The reply's speed as the server reports it, else an estimate from its length ("~"), as the
@@ -882,25 +1348,21 @@ impl Session {
         self.last_speed.map(|t| format!("last reply {}", rows::speed(t))).unwrap_or_default()
     }
 
-    /// What to do about the model server while it isn't ready ("" when it is). Until this app has
-    /// its own server controls, a stopped server is started from the egui app.
+    /// What to do about the model server while it isn't ready ("" when it is).
     fn server_note(&self) -> String {
         let Some(st) = &self.state else { return String::new() };
         let auto = st.settings.get("auto_start").and_then(Value::as_bool).unwrap_or(true);
-        let what = match st.status {
+        let (what, again) = match st.status {
             Server::Ready => return String::new(),
             Server::Loading => return "The model is loading…".into(),
             Server::Stopping => return "The model server is stopping…".into(),
-            Server::Crashed => "The model server stopped unexpectedly",
-            Server::Stopped => "The model server isn't running",
+            Server::Crashed => ("The model server stopped unexpectedly (Ctrl+L shows its log)", " again"),
+            Server::Stopped => ("The model server isn't running", ""),
         };
         if auto && !st.is_remote {
-            format!("{what}: sending a message starts it.")
+            format!("{what}: sending a message starts it{again}.")
         } else {
-            format!(
-                "{what}. This app can't start it yet: start it from LLM Panel (close this window first) and leave it \
-                 running when you quit there."
-            )
+            format!("{what}: press Start, under the chats.")
         }
     }
 }
@@ -914,22 +1376,71 @@ fn address(p: &ModelProfile) -> String {
     rest.split('/').next().unwrap_or_default().to_string()
 }
 
-fn items(chats: Vec<ChatMeta>) -> Vec<ChatItem> {
-    let today = chrono::Local::now().date_naive();
+/// The list as the egui sidebar has it: the pinned chats; the folders, each with its chats (not the
+/// pinned ones) unless it is folded; then the other chats by day. Newest first in each; chats with
+/// no message yet are left out.
+fn items(chats: &[ChatMeta], folders: &[String], collapsed: &[String], live: &[String]) -> Vec<ChatItem> {
+    let now = chrono::Local::now();
     let dir = store::chat_dir();
-    chats
-        .into_iter()
-        .map(|c| ChatItem {
-            group: if c.pinned { "Pinned" } else { day_group(today, c.updated) },
-            path: dir.join(format!("{}.json", c.id)).to_string_lossy().into_owned(),
-            messages: c.messages,
-            pinned: c.pinned,
-            folder: c.folder.unwrap_or_default(),
-            updated: c.updated,
-            title: c.title,
-            id: c.id,
-        })
-        .collect()
+    let mut chats: Vec<&ChatMeta> = chats.iter().filter(|c| c.messages > 0).collect();
+    chats.sort_by(|a, b| b.updated.total_cmp(&a.updated));
+    let item = |c: &ChatMeta, group: &'static str| ChatItem {
+        kind: "chat",
+        id: c.id.clone(),
+        title: c.title.clone(),
+        group,
+        path: dir.join(format!("{}.json", c.id)).to_string_lossy().into_owned(),
+        messages: c.messages,
+        pinned: c.pinned,
+        folder: c.folder.clone().unwrap_or_default(),
+        updated: c.updated,
+        when: short_time(now, c.updated),
+        live: live.contains(&c.id),
+        count: 0,
+        collapsed: false,
+    };
+    let mut out: Vec<ChatItem> = chats.iter().filter(|c| c.pinned).map(|c| item(c, "Pinned")).collect();
+    for f in folders {
+        let inside: Vec<&&ChatMeta> = chats.iter().filter(|c| !c.pinned && c.folder.as_deref() == Some(f.as_str())).collect();
+        let folded = collapsed.contains(f);
+        out.push(ChatItem {
+            kind: "folder",
+            id: String::new(),
+            title: f.clone(),
+            group: "Folders",
+            path: String::new(),
+            messages: 0,
+            pinned: false,
+            folder: f.clone(),
+            updated: 0.0,
+            when: String::new(),
+            live: inside.iter().any(|c| live.contains(&c.id)),
+            count: inside.len(),
+            collapsed: folded,
+        });
+        if !folded {
+            out.extend(inside.into_iter().map(|c| item(c, "Folders")));
+        }
+    }
+    let filed = |c: &ChatMeta| c.folder.as_ref().is_some_and(|f| folders.contains(f));
+    out.extend(chats.iter().filter(|c| !c.pinned && !filed(c)).map(|c| item(c, day_group(now.date_naive(), c.updated))));
+    out
+}
+
+/// A chat's time as the list shows it: "14:02" today, the day's name this week ("Sat"), "Nov 3"
+/// this year, "Nov 2024" before.
+pub fn short_time(now: chrono::DateTime<chrono::Local>, ts: f64) -> String {
+    let Some(then) = chrono::DateTime::from_timestamp(ts as i64, 0).map(|d| d.with_timezone(&chrono::Local)) else { return String::new() };
+    let days = (now.date_naive() - then.date_naive()).num_days();
+    if days <= 0 {
+        then.format("%H:%M").to_string()
+    } else if days < 7 {
+        then.format("%a").to_string()
+    } else if then.format("%Y").to_string() == now.format("%Y").to_string() {
+        then.format("%b %-d").to_string()
+    } else {
+        then.format("%b %Y").to_string()
+    }
 }
 
 /// The sidebar's day groups (the egui app's `day_group`).
@@ -980,6 +1491,7 @@ mod tests {
             .env_remove("LLM_PANEL_SOCK")
             .env_remove("LLM_PANEL_SHOT")
             .env_remove("LLM_PANEL_QT_FAKE_MS")
+            .env("LLM_PANEL_QT_FAKE_LOAD_MS", "300")
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&home);
@@ -1005,6 +1517,7 @@ mod tests {
         streamed: Vec<(usize, usize)>,
         saw_thinking: bool,
         statuses: Vec<String>,
+        held: String,
     }
 
     impl Window {
@@ -1032,6 +1545,7 @@ mod tests {
                 self.statuses.push(u.status.clone());
             }
             self.status = u.status;
+            self.held = u.held;
             if let Some(d) = u.done {
                 self.done.push(d);
             }
@@ -1151,12 +1665,34 @@ mod tests {
                 .enumerate()
                 .flat_map(|(i, m)| rows::rows_of(m, i, false, upto.is_some_and(|u| u > 0 && u == i), &Look::default()))
                 .collect();
+            let mut fresh = fresh;
+            number(&mut fresh);
             let rows = &self.win().rows;
             assert_eq!(rows.len(), fresh.len(), "as many rows as a fresh render");
             for (i, (a, b)) in rows.iter().zip(&fresh).enumerate() {
                 assert!(a.same(b), "row {i} is as a fresh render makes it");
             }
         }
+    }
+
+    /// Numbers the artifacts of a chat's rows, all at once, as the engine's index does.
+    fn number(rows: &mut [Row]) {
+        let ids: Vec<(usize, String)> = rows.iter().enumerate().filter(|(_, r)| r.kind == RowKind::Block(Kind::Artifact)).map(|(i, r)| (i, r.block.id.clone())).collect();
+        for versions in old_artifacts::index_by(ids.iter().map(|(i, id)| (*i, id.as_str()))).into_values() {
+            let n = versions.len();
+            for (k, i) in versions.into_iter().enumerate() {
+                (rows[i].art_version, rows[i].art_versions) = (k + 1, n);
+            }
+        }
+    }
+
+    /// The artifact rows of the window: (id, version, of).
+    fn cards(t: &T) -> Vec<(String, usize, usize)> {
+        t.win().rows.iter().filter(|r| r.kind == RowKind::Block(Kind::Artifact)).map(|r| (r.block.id.clone(), r.art_version, r.art_versions)).collect()
+    }
+
+    fn rejected(t: &T) -> Vec<(String, String)> {
+        t.other.iter().filter_map(|o| if let Out::Rejected { view: 1, text, reason, .. } = o { Some((text.clone(), reason.clone())) } else { None }).collect()
     }
 
     /// The text of every message of a request, system prompt included.
@@ -1266,6 +1802,220 @@ mod tests {
         });
     }
 
+    /// What Start runs in a test's home: this test binary, as the scripted model server.
+    fn install_test_launchers() {
+        let exe = fake_server::shell_word(&std::env::current_exe().unwrap().to_string_lossy());
+        fake_server::install_launchers(&format!("{exe} --exact session::tests::scripted_model_server --nocapture --test-threads=1 --")).unwrap();
+    }
+
+    /// Not a test: the scripted model server, when a launcher runs this binary as one.
+    #[test]
+    fn scripted_model_server() {
+        if std::env::var_os("LLM_PANEL_QT_SERVE").is_some() {
+            std::process::exit(fake_server::serve_as_model());
+        }
+    }
+
+    /// The pid the scripted model server gives in its log ("… pid 1234 …").
+    fn logged_pid() -> u32 {
+        let log = server::tail_log(50);
+        let at = log.rfind("(pid ").expect("the scripted server's pid in its log") + 5;
+        log[at..].split(')').next().unwrap().parse().unwrap()
+    }
+
+    fn running(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| !r.trim_start().starts_with('Z')))
+    }
+
+    #[test]
+    fn start_and_stop_act_only_on_the_server_this_session_started() {
+        isolated("start_and_stop_act_only_on_the_server_this_session_started", || {
+            install_test_launchers();
+            let mut s = settings();
+            let prof = fake_server::local_profile();
+            let port = prof.port;
+            s.profiles = vec![prof];
+            let mut t = T::with(s);
+            t.s.own_server_only();
+            t.until("stopped", |t| t.status.last().is_some_and(|s| s.server_state == "stopped"));
+            assert_eq!((t.last_status().engine.as_str(), t.last_status().context_size.as_str()), ("Basalt", "128K"));
+            assert!(!t.last_status().remote);
+
+            // Start: the scripted server loads, then is ready with the context it was given
+            t.s.server(ServerAct::Start);
+            t.until("loading", |t| t.last_status().server_state == "loading");
+            t.until("ready", |t| t.last_status().server_state == "ready");
+            assert_eq!(t.last_status().context_tokens, 131072);
+            let pid = logged_pid();
+            assert!(running(pid));
+
+            // another context size while it runs: it stops and starts again with it
+            t.s.server(ServerAct::Context(65536));
+            t.until("stopping", |t| t.last_status().server_state == "stopping");
+            t.until("ready again", |t| t.last_status().server_state == "ready" && t.last_status().context_tokens == 65536);
+            assert_eq!(t.last_status().context_choice, 65536);
+            assert!(!running(pid), "the first server is gone");
+            let pid = logged_pid();
+
+            // Stop: the server this session started, by its pid
+            t.s.server(ServerAct::Stop);
+            t.until("stopped", |t| t.last_status().server_state == "stopped");
+            assert!(!running(pid));
+
+            // a context the server has no memory for: it doesn't start, and the log says why
+            t.s.server(ServerAct::Context(262144));
+            t.s.server(ServerAct::Start);
+            t.until("failed", |t| t.last_status().server_state == "failed");
+            assert!(server::tail_log(20).contains("not enough memory"));
+            assert!(t.last_status().server_note.contains("Ctrl+L shows its log"), "{:?}", t.last_status());
+
+            // a server this session didn't start, on the profile's port: Stop leaves it alone
+            let mut other = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "session::tests::scripted_model_server", "--nocapture", "--test-threads=1", "--", "-m", "serve.server"])
+                .args(["--port", &port.to_string(), "--ctx", "32768"])
+                .env("LLM_PANEL_QT_SERVE", "1")
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            t.until("the other server, ready", |t| t.last_status().server_state == "ready" && t.last_status().context_tokens == 32768);
+            t.s.server(ServerAct::Stop);
+            let t0 = Instant::now();
+            t.until("two polls", |_| t0.elapsed() > Duration::from_secs(4));
+            assert!(other.try_wait().unwrap().is_none(), "a server this session didn't start is never signalled");
+            assert_eq!(t.last_status().server_state, "ready");
+            other.kill().unwrap();
+            other.wait().unwrap();
+            t.until("stopped", |t| t.last_status().server_state == "stopped");
+        });
+    }
+
+    #[test]
+    fn sending_starts_the_local_model_when_auto_start_is_on() {
+        isolated("sending_starts_the_local_model_when_auto_start_is_on", || {
+            install_test_launchers();
+            let mut s = settings();
+            s.profiles = vec![fake_server::local_profile()];
+            s.auto_start = true;
+            let mut t = T::with(s);
+            t.s.own_server_only();
+            t.until("stopped", |t| t.status.last().is_some_and(|s| s.server_state == "stopped"));
+            assert!(t.last_status().can_send, "sending starts it");
+            assert_eq!(t.last_status().server_note, "The model server isn't running: sending a message starts it.");
+            t.send("[[short]] hello");
+            t.until("loading", |t| t.last_status().server_state == "loading");
+            assert_eq!(t.done(), "", "the message went out once the model was ready");
+            assert_eq!(t.last_status().server_state, "ready");
+            assert_eq!(t.chat().messages.len(), 2);
+            t.s.server(ServerAct::Stop);
+            t.until("stopped", |t| t.last_status().server_state == "stopped");
+        });
+    }
+
+    /// A tool that opens as `sleep` in a process group of its own, as a terminal is started.
+    fn sleeper(_: &tools::Launch) -> Result<Child, String> {
+        use std::os::unix::process::CommandExt;
+        Command::new("sleep").arg("30").process_group(0).spawn().map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_tool_opens_for_a_project_and_quitting_can_stop_it() {
+        isolated("a_tool_opens_for_a_project_and_quitting_can_stop_it", || {
+            fake_server::install_tool_stubs().unwrap();
+            let mut t = T::new();
+            t.s.own_server_only();
+            t.s.set_launcher(sleeper);
+            let toasts = |t: &T| -> Vec<String> { t.other.iter().filter_map(|o| if let Out::Toast { text, .. } = o { Some(text.clone()) } else { None }).collect() };
+            let tools = t.s.tools();
+            assert_eq!(tools["model"], "Scripted replies");
+            let keys: Vec<&str> = tools["tools"].as_array().unwrap().iter().map(|t| t["key"].as_str().unwrap()).collect();
+            assert_eq!(keys, ["hermes", "opencode", "dsh", "aider"]);
+            assert!(tools["tools"].as_array().unwrap().iter().all(|t| t["installed"] == true));
+            assert_eq!(tools["recent"], json!([]));
+
+            let proj = tools::home().join("proj");
+            std::fs::create_dir_all(&proj).unwrap();
+            t.s.open_tool("opencode", "~/proj");
+            t.pump();
+            assert!(toasts(&t).last().is_some_and(|m| m.starts_with("OpenCode opened")), "{:?}", toasts(&t));
+            let recent = t.s.tools()["recent"].clone();
+            assert_eq!(recent, json!([{"label": "~/proj", "path": proj.canonicalize().unwrap().to_string_lossy()}]));
+            assert_eq!(t.s.running(), json!({"items": ["OpenCode — proj"], "generating": false}));
+            let pid = t.s.opened[0].1.id() as i32;
+
+            // a project whose folder is gone: said, and dropped from the list
+            let gone = tools::home().join("gone");
+            std::fs::create_dir_all(&gone).unwrap();
+            t.s.open_tool("aider", &gone.to_string_lossy());
+            // (the menu gives back the path it was given)
+            let recorded = t.s.tools()["recent"][0]["path"].as_str().unwrap().to_string();
+            assert!(recorded.ends_with("/gone"), "{recorded}");
+            std::fs::remove_dir_all(&gone).unwrap();
+            assert_eq!(t.s.tools()["recent"].as_array().unwrap().len(), 2);
+            t.s.open_tool("aider", &recorded);
+            t.pump();
+            assert_eq!(toasts(&t).last().map(String::as_str), Some("That folder no longer exists"));
+            assert_eq!(t.s.tools()["recent"].as_array().unwrap().len(), 1, "the gone folder is dropped");
+            assert_eq!(t.s.running()["items"].as_array().unwrap().len(), 2, "the Aider opened before its folder went");
+
+            // "Stop them and quit": each tool's group is signalled, and the desktop is told
+            t.s.shutdown(true);
+            t.pump();
+            let ended = || std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.rsplit(") ").next().is_some_and(|r| r.starts_with('Z') || r.starts_with('X')));
+            let t0 = Instant::now();
+            while !ended() {
+                assert!(t0.elapsed() < Duration::from_secs(5), "OpenCode's stand-in was stopped");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let told: Vec<(String, String)> = t.other.iter().filter_map(|o| if let Out::Notify { title, body } = o { Some((title.clone(), body.clone())) } else { None }).collect();
+            assert_eq!(told, [("LLM Panel closed".to_string(), "Gracefully stopped: OpenCode — proj, Aider — gone".to_string())]);
+        });
+    }
+
+    #[test]
+    fn a_reply_that_ends_while_the_window_is_elsewhere_is_told_of() {
+        isolated("a_reply_that_ends_while_the_window_is_elsewhere_is_told_of", || {
+            let told = |t: &T| -> Vec<(String, String)> {
+                t.other.iter().filter_map(|o| if let Out::Notify { title, body } = o { Some((title.clone(), body.clone())) } else { None }).collect()
+            };
+            let mut s = settings();
+            s.notify_done = true;
+            let mut t = T::with(s);
+            // in front: nothing to tell
+            t.send("[[short]] one");
+            t.done();
+            assert!(told(&t).is_empty(), "the window was in front");
+            t.s.set_active(false);
+            t.send("[[short]] two");
+            t.done();
+            let n = told(&t);
+            assert_eq!(n.len(), 1, "{n:?}");
+            assert_eq!(n[0].0, format!("Reply ready — {}", t.chat().title));
+            assert!(!n[0].1.is_empty() && n[0].1.chars().count() <= 200, "the start of the reply: {:?}", n[0].1);
+            // the setting off: nothing, wherever the window is
+            t.s.set_setting("notify_done", Value::Bool(false));
+            t.send("[[short]] three");
+            t.done();
+            assert_eq!(told(&t).len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_profile_on_the_model_servers_port_is_refused_under_test() {
+        isolated("a_profile_on_the_model_servers_port_is_refused_under_test", || {
+            let mut t = T::new();
+            t.s.own_server_only();
+            let (mut profiles, _) = t.s.profiles();
+            profiles.push(ModelProfile { name: "Local".into(), use_script: false, ..Default::default() });
+            let e = t.s.set_profiles(profiles.clone(), 0).unwrap_err();
+            assert!(e.contains("port 8080"), "{e}");
+            profiles[1].port = fake_server::free_port();
+            t.s.set_profiles(profiles, 1).unwrap();
+            t.until("the new profile in use", |t| t.status.last().is_some_and(|s| s.model_name == "Local" && s.engine == "llama.cpp"));
+            let names: Vec<String> = serde_json::from_str::<Vec<Value>>(&t.last_status().profiles).unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect();
+            assert_eq!(names, ["Scripted replies", "Local"]);
+        });
+    }
+
     #[test]
     fn a_stopped_server_says_so_and_gives_the_message_back() {
         isolated("a_stopped_server_says_so_and_gives_the_message_back", || {
@@ -1275,9 +2025,10 @@ mod tests {
             let mut t = T::with(s);
             t.until("the server's state", |t| t.status.last().is_some_and(|s| s.server_state == "stopped"));
             let st = t.last_status().clone();
-            assert!(st.server_note.starts_with("The model server isn't running. This app can't start it yet"), "{st:?}");
+            assert_eq!(st.server_note, "The model server isn't running: press Start, under the chats.", "{st:?}");
             assert_eq!(st.server_address, "127.0.0.1:9");
             assert_eq!(st.model_name, "Stopped model");
+            assert!(!st.can_send, "auto-start is off: Start is the way");
             assert_eq!(t.win().status, st.server_note, "an idle view shows the note");
             let file = Attachment { name: "notes.txt".into(), kind: "text".into(), text: "some notes".into(), ..Default::default() };
             // (refused at once: the answer comes with the send)
@@ -1309,6 +2060,8 @@ mod tests {
             assert_eq!(m.content, SHORT);
             let last = t.win().rows.last().unwrap();
             assert!(!last.head.thinking && last.head.think_secs.is_some() && !last.head.reasoning.is_empty());
+            assert!(t.status.iter().any(|s| s.think_secs >= 0), "the status counted the thinking");
+            assert_eq!((t.last_status().think_secs, t.last_status().can_send), (-1, true));
         });
     }
 
@@ -1464,6 +2217,156 @@ mod tests {
             assert!(t.win().streaming, "view 1's reply goes on");
             t.act(Act::Stop);
             t.done();
+        });
+    }
+
+    #[test]
+    fn a_message_sent_during_a_reply_waits_for_it_and_then_goes_out() {
+        isolated("a_message_sent_during_a_reply_waits_for_it_and_then_goes_out", || {
+            let mut t = T::new();
+            t.send("[[slow]] first");
+            t.until("the reply", |t| t.s.core.live_chat().is_some());
+            t.send("[[short]] and then this");
+            assert_eq!(t.win().held, "[[short]] and then this");
+            assert!(rejected(&t).is_empty(), "held, not given back");
+            // one at a time: another goes back to the composer
+            t.send("and this too");
+            assert!(rejected(&t).iter().any(|(text, why)| text == "and this too" && why.contains("already waiting")));
+            // the first reply ends: the held one goes out by itself, and is answered
+            t.until("both replies", |t| t.chat().messages.len() == 4 && !t.win().streaming);
+            let m = &t.saved().messages;
+            assert_eq!((m[2].role.as_str(), m[2].content.as_str()), ("user", "[[short]] and then this"));
+            assert!(m[3].error.is_none() && !m[3].content.is_empty());
+            assert_eq!(t.win().held, "");
+            assert_eq!(t.win().done, ["", ""]);
+            t.check_rows();
+        });
+    }
+
+    #[test]
+    fn a_held_message_comes_back_when_the_reply_stops_or_it_is_taken_back() {
+        isolated("a_held_message_comes_back_when_the_reply_stops_or_it_is_taken_back", || {
+            let mut t = T::new();
+            t.send("[[slow]] first");
+            t.until("the reply", |t| t.s.core.live_chat().is_some());
+            let file = Attachment { name: "a.txt".into(), kind: "text".into(), text: "x".into(), ..Default::default() };
+            t.send_with(1, "next", vec![file]);
+            assert_eq!(t.win().held, "next");
+            t.act(Act::Stop);
+            t.done();
+            t.until("the held one back", |t| !rejected(t).is_empty());
+            assert_eq!(rejected(&t), [("next".to_string(), "Not sent: you stopped the reply".to_string())]);
+            assert!(t.other.iter().any(|o| matches!(o, Out::Rejected { atts, .. } if atts.len() == 1)), "with its file");
+            assert_eq!((t.chat().messages.len(), t.win().held.as_str()), (2, ""));
+            // taken back by the user: no reason to show
+            t.other.clear();
+            t.send("[[slow]] again");
+            t.until("the reply", |t| t.s.core.live_chat().is_some());
+            t.send("later");
+            t.act(Act::Unhold);
+            assert_eq!(rejected(&t), [("later".to_string(), String::new())]);
+            t.pump();
+            assert_eq!(t.win().held, "");
+            // opening another chat gives it back too
+            t.other.clear();
+            t.send("later again");
+            let c = t.cmd();
+            t.s.new_chat(1, c);
+            t.pump();
+            assert_eq!(rejected(&t), [("later again".to_string(), "Not sent: you started a new chat".to_string())]);
+            t.act(Act::Stop);
+            t.until("the end", |t| t.s.core.live_chat().is_none());
+        });
+    }
+
+    #[test]
+    fn the_list_has_the_pinned_chats_the_folders_and_the_days() {
+        isolated("the_list_has_the_pinned_chats_the_folders_and_the_days", || {
+            let day = 24.0 * 3600.0;
+            let now = store::now();
+            let chat = |title: &str, pinned: bool, folder: Option<&str>, ago: f64| {
+                let mut c = Chat { title: title.into(), pinned, folder: folder.map(String::from), ..Default::default() };
+                c.messages.push(Message::user("Hi".into(), vec![]));
+                c.updated = now - ago;
+                c.save_keep_time().unwrap();
+                c
+            };
+            let pinned = chat("Pinned one", true, Some("Rust notes"), 5.0 * day);
+            let older = chat("Older in a folder", false, Some("Rust notes"), 2.0 * day);
+            let newer = chat("Newer in a folder", false, Some("Rust notes"), 60.0);
+            let today = chat("Today's", false, None, 30.0);
+            let week = chat("This week's", false, None, 3.0 * day);
+            let mut s = settings();
+            s.folders = vec!["Rust notes".into(), "Empty".into()];
+            let mut t = T::with(s);
+            let list = |t: &T| t.s.list().0.iter().map(|i| (i.kind, i.title.clone(), i.group)).collect::<Vec<_>>();
+            let row = |k: &'static str, title: &str, g: &'static str| (k, title.to_string(), g);
+            assert_eq!(
+                list(&t),
+                [
+                    row("chat", "Pinned one", "Pinned"),
+                    row("folder", "Rust notes", "Folders"),
+                    row("chat", "Newer in a folder", "Folders"),
+                    row("chat", "Older in a folder", "Folders"),
+                    row("folder", "Empty", "Folders"),
+                    row("chat", "Today's", "Today"),
+                    row("chat", "This week's", "Previous 7 days"),
+                ]
+            );
+            let items = t.s.list().0;
+            assert_eq!((items[1].count, items[1].collapsed, items[4].count), (2, false, 0));
+            let local = |ts: f64| chrono::DateTime::from_timestamp(ts as i64, 0).unwrap().with_timezone(&chrono::Local);
+            assert_eq!(items[5].when, local(today.updated).format("%H:%M").to_string());
+            assert_eq!(items[6].when, local(week.updated).format("%a").to_string());
+            assert!(items.iter().all(|i| !i.live));
+            // a folder folds, and stays folded (a setting)
+            t.act(Act::ToggleFolder("Rust notes".into()));
+            t.until("the folder folded", |t| t.s.list().0.len() == 5);
+            assert_eq!(list(&t)[1..3], [row("folder", "Rust notes", "Folders"), row("folder", "Empty", "Folders")]);
+            assert!(t.s.list().0[1].collapsed);
+            assert_eq!(Settings::load().collapsed_folders, ["Rust notes"]);
+            t.act(Act::ToggleFolder("Rust notes".into()));
+            t.until("the folder open again", |t| t.s.list().0.len() == 7);
+            // a chat with a reply on its way says so
+            let c = t.cmd();
+            t.s.open(1, &today.id, c);
+            t.send("[[slow]] more");
+            t.until("the reply", |t| t.s.core.live_chat().is_some());
+            t.pump();
+            assert!(t.s.list().0.iter().any(|i| i.id == today.id && i.live));
+            t.act(Act::Stop);
+            t.until("the end", |t| t.s.list().0.iter().all(|i| !i.live));
+            let _ = (pinned, older, newer);
+        });
+    }
+
+    #[test]
+    fn an_artifact_is_numbered_along_the_chat_and_a_new_version_renumbers_it() {
+        isolated("an_artifact_is_numbered_along_the_chat_and_a_new_version_renumbers_it", || {
+            let art = |id: &str, body: &str| format!("Here.\n\n<artifact id=\"{id}\" type=\"html\" title=\"T\">\n<p>{body}</p>\n</artifact>");
+            let mut c = Chat { title: "Arts".into(), ..Default::default() };
+            c.messages.push(Message::user("Make it".into(), vec![]));
+            c.messages.push(Message { role: "assistant".into(), content: art("pomodoro-timer", "1"), ..Default::default() });
+            c.messages.push(Message::user("And a picture".into(), vec![]));
+            c.messages.push(Message { role: "assistant".into(), content: format!("{}\n\n{}", art("other", "x"), art("pomodoro-timer", "2")), ..Default::default() });
+            c.save().unwrap();
+            let mut t = T::new();
+            let c2 = t.cmd();
+            t.s.open(1, &c.id, c2);
+            t.pump();
+            let card = |id: &str, v: usize, of: usize| (id.to_string(), v, of);
+            assert_eq!(cards(&t), [card("pomodoro-timer", 1, 2), card("other", 1, 1), card("pomodoro-timer", 2, 2)]);
+            t.check_rows();
+            // a third version: the cards before it say "of 3" now
+            t.send("[[artifact]] once more");
+            assert_eq!(t.done(), "");
+            assert_eq!(cards(&t), [card("pomodoro-timer", 1, 3), card("other", 1, 1), card("pomodoro-timer", 2, 3), card("pomodoro-timer", 3, 3)]);
+            t.check_rows();
+            // Copy: a reply as Markdown, its artifact as code
+            let copied = t.s.message_text(1, 5).unwrap();
+            assert!(copied.starts_with("Here it is") && copied.contains("```html\n<!DOCTYPE html>"), "{copied}");
+            assert_eq!(t.s.message_text(1, 4).as_deref(), Some("[[artifact]] once more"));
+            assert_eq!(t.s.message_text(1, 9), None);
         });
     }
 

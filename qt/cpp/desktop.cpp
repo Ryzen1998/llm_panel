@@ -2,6 +2,7 @@
 
 #include <QBuffer>
 #include <QClipboard>
+#include <QDesktopServices>
 #include <QGuiApplication>
 #include <QImage>
 #include <QMimeData>
@@ -66,6 +67,16 @@ rust::String clipboard_files()
     }
     const QByteArray s = paths.join(QLatin1Char('\n')).toUtf8();
     return rust::String(s.constData(), static_cast<std::size_t>(s.size()));
+}
+
+bool open_local(rust::Str path)
+{
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromUtf8(path.data(), static_cast<qsizetype>(path.size()))));
+}
+
+rust::String qt_version()
+{
+    return rust::String(qVersion());
 }
 
 } // namespace lp
