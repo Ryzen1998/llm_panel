@@ -1,0 +1,158 @@
+{% extends "g/_sheet.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_sheetparts.j2" as s %}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+{% set no = 1 %}
+{% set title = "Foundations" %}
+{% set lead = "The values everything is built from. They live in one file, design/system/tokens.toml; Theme.qml and this sheet are generated from it, so the three can't disagree. A screen never uses a colour, size or duration that isn't a token." %}
+{% macro sw(t, n=None, under="bg1") -%}
+<div class="swt"><i style="background:var(--{{ t.name }})"></i><b>{{ t.name }}</b><em>{{ tok_spec(t.name) }}</em><small>{{ t.note }}</small></div>
+{%- endmacro %}
+{% block css %}
+.tx-row{display:grid;grid-template-columns:230px 96px 150px 1fr;column-gap:16px;align-items:baseline;padding:6px 0;border-bottom:1px solid var(--line)}
+.tx-row:first-child{border-top:1px solid var(--line)}
+.sz{display:flex;align-items:flex-end;gap:14px}
+.sz div{display:flex;flex-direction:column;align-items:center;gap:6px}
+.sz i{display:block;width:46px;background:var(--bg3);border:1px solid var(--lineStrong);border-radius:3px}
+.spc{display:flex;align-items:flex-end;gap:16px}
+.spc div{display:flex;flex-direction:column;align-items:center;gap:6px}
+.spc i{display:block;height:22px;background:var(--accentSoftHover);border-left:1px solid var(--accent);border-right:1px solid var(--accent)}
+.rad{display:flex;gap:18px}
+.rad div{display:flex;flex-direction:column;gap:6px}
+.rad i{display:block;width:64px;height:44px;background:var(--bg3);border:1px solid var(--lineStrong)}
+.shd{width:190px;height:70px;background:var(--bg2);border:1px solid var(--lineStrong);border-radius:8px;display:grid;place-items:center}
+.icons{display:flex;flex-wrap:wrap;gap:6px;max-width:1000px}
+.icons span{width:30px;height:30px;display:grid;place-items:center;border:1px solid var(--line);border-radius:5px;color:var(--textDim)}
+.ease{display:flex;gap:26px}
+.ease svg{display:block;background:var(--bg0);border:1px solid var(--line);border-radius:5px}
+{% endblock %}
+{% block body %}
+
+{% call s.sec("Surfaces", "Six flat greys of one cool hue, darkest at the window's edge. A step up means nearer to you: chrome, canvas, raised card, button, fill. Nothing has a gradient, and nothing is lit from above. Wells (code, fields) go back down to the darkest.") %}
+<div class="sws" style="--n:8">{% for t in tok_group("surface") %}{{ sw(t) }}{% endfor %}</div>
+{% endcall %}
+
+{% call s.sec("Lines and state tints", "Structure is drawn with 1 px lines, not shadows: <code>line</code> between panes and rows, <code>lineStrong</code> around a control. Hover, selected and pressed are three strengths of one cool white, laid over whatever is underneath, so a row behaves the same on any surface.") %}
+<div class="rowf top" style="gap:20px">
+  {% for t in tok_group("line") %}
+  <div class="swt" style="width:150px"><i style="background:var(--bg1);border:0;border-top:1px solid var(--{{ t.name }});border-radius:0;height:22px"></i><b>{{ t.name }}</b><em>{{ tok_spec(t.name) }}</em><small>{{ t.note }}</small></div>
+  {% endfor %}
+  {% for t in tok_group("state") %}
+  <div class="swt" style="width:150px"><i style="background:linear-gradient(var(--{{ t.name }}),var(--{{ t.name }})),linear-gradient(90deg,var(--bg0) 0 33%,var(--bg1) 33% 66%,var(--bg2) 66%);height:22px;border-color:var(--line)"></i><b>{{ t.name }}</b><em>{{ tok_spec(t.name) }}</em><small>{{ t.note }}</small></div>
+  {% endfor %}
+</div>
+{% endcall %}
+
+{% call s.sec("Text", "Six levels, and each has one job. The contrast figures are measured against the canvas (<code>bg1</code>): body text is far above 7:1, metadata meets 4.5:1, and only text that is disabled or decorative drops to 3:1.") %}
+<div>
+  {% for t in tok_group("text") %}
+  <div class="tx-row"><span style="color:var(--{{ t.name }});font-size:14px">The ring starts full and drains</span><span class="spec"><b>{{ t.name }}</b></span><span class="spec">{{ tok_spec(t.name) }} · <b>{{ contrast(t.name, "bg1") }} : 1</b></span><span style="font-size:12px;color:var(--textMuted)">{{ t.note }}</span></div>
+  {% endfor %}
+</div>
+{% endcall %}
+
+{% call s.sec("Accent", "One blue. It marks where you are (the selected row's bar, the current tab, focus) and the single main action of a screen. If two things on a screen are accent-filled, one of them is wrong.") %}
+<div class="sws" style="--n:10">{% for t in tok_group("accent") %}{{ sw(t) }}{% endfor %}</div>
+{% endcall %}
+
+{% call s.sec("Meaning", "Green: done, passed, added, running fine. Amber: waiting for you, loading, take care. Red: failed, removed, destructive. Each comes solid (text, icons, dots), soft (a background) and as a line (an outline). Colour never carries the meaning alone: a word or an icon says it too.") %}
+<div class="sws" style="--n:7">{% for t in tok_group("semantic") %}{{ sw(t) }}{% endfor %}</div>
+{% endcall %}
+
+{% call s.sec("Code modes", "Each approval mode has a colour for its icon, in the composer's chip and in the status bar. Ask is neutral because it is the safe default; Review is teal, Turbo amber, Plan the accent.") %}
+<div class="rowf" style="gap:14px">{{ p.mode_chip("Ask") }}{{ p.mode_chip("Review") }}{{ p.mode_chip("Turbo") }}{{ p.mode_chip("Plan") }}
+  <span style="width:20px"></span>
+  {% for t in tok_group("mode") %}<span class="rowf" style="gap:7px"><span class="dots"><i style="background:var(--{{ t.name }});width:14px;height:14px;border-radius:3px"></i></span><span class="spec"><b>{{ t.name }}</b> {{ tok_spec(t.name) }}</span></span>{% endfor %}
+</div>
+{% endcall %}
+
+{% call s.sec("Code and terminal colours", "Six code colours on the well, soft enough to read for hours; comments are upright and grey. The same values are written out as a syntect theme, <code>graphite.tmTheme</code>. The terminal has its own 16 ANSI colours, drawn from the same family.") %}
+<div class="rowf top" style="gap:24px">
+  <div style="width:480px">{{ p.code_block("javascript", d.code_tick, wrap=false) }}</div>
+  <div>
+    <div style="display:grid;grid-template-columns:repeat(4,max-content);gap:9px 22px">
+      {% for t in tok_group("syntax") %}<span class="rowf" style="gap:7px"><i style="display:block;width:14px;height:14px;border-radius:3px;background:var(--{{ t.name }})"></i><span class="spec"><b>{{ t.name }}</b> {{ tok_spec(t.name) }}</span></span>{% endfor %}
+    </div>
+    <div class="caps" style="margin:20px 0 8px">Terminal · ANSI 0 to 7, then 8 to 15</div>
+    <div class="dots">{% for t in tok_group("terminal")[:8] %}<i style="background:var(--{{ t.name }});border:1px solid var(--lineStrong)"></i>{% endfor %}</div>
+    <div class="dots" style="margin-top:6px">{% for t in tok_group("terminal")[8:] %}<i style="background:var(--{{ t.name }})"></i>{% endfor %}</div>
+  </div>
+</div>
+{% endcall %}
+
+{% call s.sec("Type", "Two families, both bundled, so Linux and Windows draw the same words. <b>Inter</b> in two weights, 400 and 600, for everything you read. <b>Adwaita Mono</b> for code and for every number, time, path and small caps label. Sizes are whole pixels. There is no 500 weight and no italic.") %}
+<div>
+  <div class="tyrow"><span style="font:600 20px/26px var(--ui)">What should we work on?</span><span class="spec"><b>fontSizeDisplay</b> · Inter 600 · 20 / 26</span></div>
+  <div class="tyrow"><span style="font:600 15px/20px var(--ui)">Sampling</span><span class="spec"><b>fontSizeTitle</b> · Inter 600 · 15 / 20</span></div>
+  <div class="tyrow"><span style="font:400 14px/22px var(--ui);color:var(--textProse)">The timekeeping didn't need to change. It compares against a deadline.</span><span class="spec"><b>fontSizeProse</b> · Inter 400 · 14 / 22</span></div>
+  <div class="tyrow"><span style="font:400 13px/18px var(--ui)">Pomodoro timer for deep work <b style="margin-left:14px">Qwen4 35B Unbound</b></span><span class="spec"><b>fontSize</b> · Inter 400 and 600 · 13 / 18</span></div>
+  <div class="tyrow"><span style="font:400 12px/17px var(--ui);color:var(--textDim)">Lower is more exact, higher more varied.</span><span class="spec"><b>fontSizeSmall</b> · Inter 400 · 12 / 17</span></div>
+  <div class="tyrow"><span style="font:400 12px/19px var(--mono);color:var(--textCode)">const left = Math.max(0, deadline - Date.now());</span><span class="spec"><b>monoSize</b> · Adwaita Mono 400 · 12 / 19</span></div>
+  <div class="tyrow"><span class="meta" style="color:var(--textDim)">18.4K / 256K · 74 tok/s · 14:02 · exit 0 · 3.4 s</span><span class="spec"><b>monoSizeSmall</b> · 11 / 14 · word spacing −2.4</span></div>
+  <div class="tyrow"><span class="caps" style="color:var(--textDim)">Approval needed · Pinned · Read · Ready</span><span class="spec"><b>monoSizeCaps</b> · 10 / 14 · caps · tracking 0.9</span></div>
+</div>
+{% endcall %}
+
+{% call s.sec("Spacing", "Every gap and padding comes from this scale. 6 between an icon and its label, 8 inside a control, 12 as a pane's inner margin, 20 at the sides of the conversation.") %}
+<div class="spc">{% for t in tok_group("space") %}<div><i style="width:{{ t.value }}px"></i><span class="spec"><b>{{ t.value }}</b></span></div>{% endfor %}</div>
+{% endcall %}
+
+{% call s.sec("Corners", "Small and consistent: the bigger the thing, the bigger its radius, up to 8. Rows, bars, panes and the window itself are square.") %}
+<div class="rad">{% for t in tok_group("radius") %}<div><i style="border-radius:{{ t.value }}px"></i><span class="spec"><b>{{ t.name }}</b> {{ t.value }}</span><span style="font-size:11px;line-height:15px;color:var(--textMuted);max-width:150px">{{ t.note }}</span></div>{% endfor %}</div>
+{% endcall %}
+
+{% call s.sec("Sizes", "Three control heights and four bar heights cover the whole app. Icons are Lucide, drawn at 12, 14 or 16 px with a 1.75 stroke in their 24-unit box, always in the colour of the text beside them.") %}
+<div class="rowf top" style="gap:44px">
+  <div class="sz">
+    {% for name, v in [("controlSm", 22), ("control", 24), ("controlLg", 28), ("rowHeight", 28), ("statusBarHeight", 24), ("subBarHeight", 28), ("barHeight", 36), ("titleBarHeight", 36)] %}
+    <div><i style="height:{{ v }}px"></i><span class="spec"><b>{{ v }}</b></span><span class="spec" style="font-size:10px">{{ name }}</span></div>
+    {% endfor %}
+  </div>
+  <div class="rowf" style="gap:18px;align-items:flex-end">
+    {% for name, v in [("iconSm", 12), ("icon", 14), ("iconLg", 16)] %}
+    <div style="display:flex;flex-direction:column;align-items:center;gap:6px"><span style="color:var(--text)">{{ icon("folder", size=v) }}</span><span class="spec"><b>{{ v }}</b></span><span class="spec" style="font-size:10px">{{ name }}</span></div>
+    {% endfor %}
+  </div>
+</div>
+<div class="icons" style="margin-top:16px">
+  {% for n in ["message-square", "code-xml", "plus", "search", "settings", "wrench", "scroll-text", "panel-left-close", "folder", "pin", "paperclip", "lightbulb", "shield", "eye", "zap", "list-checks", "plug", "square-terminal", "copy", "bookmark-plus", "refresh-cw", "check", "x", "undo-2", "download", "external-link", "app-window", "git-branch", "info", "ellipsis"] %}<span>{{ icon(n) }}</span>{% endfor %}
+</div>
+{% endcall %}
+
+{% call s.sec("Shadows", "Only things that float over the window have one, and it is soft and straight down. Three strengths: popups, dialogs, and the approval docked over the end of the conversation.") %}
+<div class="rowf" style="gap:40px;padding:6px 0 30px">
+  <div class="shd" style="box-shadow:0 14px 34px rgba(0,0,0,.5)"><span class="spec"><b>shadowPopup</b> · 0 14 34 · 50 %</span></div>
+  <div class="shd" style="box-shadow:0 24px 60px rgba(0,0,0,.6)"><span class="spec"><b>shadowDialog</b> · 0 24 60 · 60 %</span></div>
+  <div class="shd" style="box-shadow:0 10px 30px rgba(0,0,0,.35)"><span class="spec"><b>shadowDock</b> · 0 10 30 · 35 %</span></div>
+</div>
+{% endcall %}
+
+{% call s.sec("Motion", "Short and plain. A colour change is near-instant; a menu fades in; only panes and dialogs move, and only a little. Nothing bounces. With the system's “reduce motion” setting, every duration but the spinner's becomes 0.") %}
+<div class="rowf top" style="gap:40px">
+  <div>
+    {% for t in tok_group("motion") if t.value is number %}
+    <div class="tx-row" style="grid-template-columns:90px 60px 1fr;width:560px"><span class="spec"><b>{{ t.name }}</b></span><span class="spec">{{ t.value }} ms</span><span style="font-size:12px;color:var(--textMuted)">{{ t.note | replace("ms: ", "") }}</span></div>
+    {% endfor %}
+  </div>
+  <div class="ease">
+    {% for name, path, what in [("easeOut", "M4 60 C 22.5 4, 42 4, 60 4", "arriving"), ("easeIn", "M4 60 C 22 60, 41.5 60, 60 4", "leaving"), ("easeMove", "M4 60 C 29 60, 35 4, 60 4", "moving")] %}
+    <div style="display:flex;flex-direction:column;gap:6px"><svg width="64" height="64" viewBox="0 0 64 64"><path d="{{ path }}" fill="none" stroke="#6e8bff" stroke-width="1.5"/></svg><span class="spec"><b>{{ name }}</b></span><span class="spec" style="font-size:10px">{{ what }}</span></div>
+    {% endfor %}
+  </div>
+</div>
+{% endcall %}
+
+{% call s.sec("Focus", "Whatever takes the keyboard shows it the same way: the accent as its outline and a 2 px ring of <code>focusRing</code> around it. Inside a list or a tab strip, where a ring would be cut off, the ring is drawn inside the row. The ring shows for keyboard focus only, not after a click.") %}
+<div class="rowf" style="gap:26px">
+  <button class="btn is-focus">{{ icon("download") }}Export</button>
+  <button class="btn primary is-focus">Accept all</button>
+  <button class="ib is-focus">{{ icon("copy") }}</button>
+  <div class="inp is-focus" style="width:150px">filesys<span class="caret"></span></div>
+  <span class="sw on is-focus"></span>
+  <span class="cb on is-focus">{{ icon("check") }}</span>
+  <div class="segs is-focus"><button class="on">Preview</button><button>Code</button></div>
+  <div class="stage dark" style="width:210px"><div class="it is-focus"><span class="nm">Sourdough starter schedule</span><span class="meta">Sat</span></div></div>
+</div>
+{% endcall %}
+{% endblock %}

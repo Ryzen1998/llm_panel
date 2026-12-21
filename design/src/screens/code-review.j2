@@ -1,0 +1,46 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_convo.j2" as c %}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+{# Code, Review mode: the task has ended. Nothing asked along the way; now the changed files wait in the pane, one diff open. #}
+{% block side %}{{ p.sidebar("code", "ready", live="") }}{% endblock %}
+{% block status %}{{ p.statusbar("review") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_code(0, compact=true) }}
+  <div class="thread">
+    <div class="flow">
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          {{ p.ai_head("15:21", right='<span class="meta">11 steps · 48 s</span>', actions=false) }}
+          <div class="steps">{{ c.steps_read() }}
+            {{ p.step("Edit", "src/bucket.rs", '<span class="ok">+12</span><span class="bad">−6</span>') }}
+            {{ p.step("Edit", "tests/bucket.rs", '<span class="ok">+22</span>') }}
+          </div>
+          <div class="body"><p>Both edits are in. Next I'll run the bucket's tests.</p></div>
+          <div class="steps">
+            {{ p.step("Run", "cargo test --test bucket", "exit 0 · 3.4 s") }}
+            <div class="out">{{ m.code_lines(d.test_out) }}</div>
+            {{ p.step("Edit", "README.md", '<span class="ok">+5</span><span class="bad">−1</span>') }}
+            <div class="step"><span class="verb caps">Plan</span><span class="dim">4 steps</span><span class="meta"><span class="ok">4 of 4 done</span></span></div>
+          </div>
+          <div class="body">
+            <p>Done. <code>Bucket::try_take_n</code> takes <code>n</code> tokens at once, or none if fewer are available.</p>
+            <ul>
+              <li><b>src/bucket.rs</b>: the new method. <code>try_take</code> now calls it with 1.</li>
+              <li><b>tests/bucket.rs</b>: two tests, for the all-or-nothing rule and for tokens that refill between calls.</li>
+              <li><b>README.md</b>: the method is listed under “Taking tokens”.</li>
+            </ul>
+            <p><code>cargo test</code> passes: 7 tests, 0 failures.</p>
+          </div>
+          <div class="endline meta">{{ icon("circle-check") }}Task ended · 4 files to review</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="dock">{{ p.composer_code("idle", "Review", mode_state=mode_state | default("")) }}</div>
+</section>
+{% call c.codepane("review", 4, "Review") %}{{ c.review_body(0) }}{% endcall %}
+{% endblock %}

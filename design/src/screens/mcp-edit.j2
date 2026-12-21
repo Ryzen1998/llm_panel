@@ -1,0 +1,23 @@
+{% extends "screens/mcp.j2" %}
+{# MCP servers · the editor. A server is a command or a URL; Check starts it once and lists its tools. #}
+{% block over %}
+<div class="scrim"></div>
+<div class="dialog" style="width:520px">
+  <div class="dlg-h">{{ icon("pencil") }}Edit server<button class="ib">{{ icon("x") }}</button></div>
+  <div class="dlg-b">
+    <div style="display:grid;grid-template-columns:1fr auto;gap:12px;align-items:end">
+      <div><label>Name</label><div class="inp lg">filesystem</div></div>
+      <div class="segs lg" style="height:28px"><button class="on">Command</button><button>URL</button></div>
+    </div>
+    <label>Command</label>
+    <div class="inp lg m">npx</div>
+    <label>Arguments</label>
+    <div class="field is-focus">-y @modelcontextprotocol/server-filesystem ~/code<span class="caret" style="height:13px"></span></div>
+    <label>Environment</label>
+    <div class="envrow"><div class="inp lg m">NODE_OPTIONS</div><div class="inp lg m">--max-old-space-size=512</div><button class="ib" style="height:28px">{{ icon("x") }}</button></div>
+    <button class="btn sm ghost" style="margin-left:-8px">{{ icon("plus") }}Add a variable</button>
+    <div class="okline">{{ icon("circle-check") }}Started and listed 14 tools in 1.2 s</div>
+  </div>
+  <div class="dlg-f"><button class="btn lg ghost left" style="color:var(--bad)">{{ icon("trash-2") }}Delete</button><button class="btn lg">{{ icon("refresh-cw") }}Check</button><button class="btn lg">Cancel</button><button class="btn lg primary">Save</button></div>
+</div>
+{% endblock %}

@@ -1,0 +1,644 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtWebEngine
+import LlmPanel
+
+// An artifact beside the chat (feature `webengine`), with the viewer's isolation (CLAUDE.md,
+// "Artifacts (Chat)"): its page comes from memory on LLM Panel's own schemes, the profile keeps
+// nothing and downloads nothing, the page can't navigate, open windows, ask for permissions or
+// reach the app (no web channel). A link it asks to open is shown under the bar and opens only
+// from the user's click on "Open in browser" there, as in the viewer. Code shows the source. An
+// artifact the chat has more than one version of has a picker ("v1 of 2"), and an earlier one says
+// so under the bar, with the way to the latest.
+Rectangle {
+    id: pane
+
+    // {kind, title, source, state, id, version, versions, row, url, code}; `code` opens it on its source
+    property var artifact: null
+    // the versions of this artifact in the chat, [{row, version}] (the window keeps it current)
+    property var versions: []
+    readonly property var current: artifact !== null ? versions.find(v => v.row === artifact.row) : undefined
+    readonly property bool hasVersions: current !== undefined && versions.length > 1
+    readonly property var latest: versions.length > 0 ? versions[versions.length - 1] : undefined
+    readonly property bool older: hasVersions && current.version < latest.version
+    // set once the artifact tried to send its frame elsewhere: an error page stands in its place,
+    // and that page's load mustn't clear the problem that says why
+    property bool frameGone: false
+    property bool showCode: false
+    // the last link the page asked to open; opened only from the button below
+    property string link: ""
+    property string problem: ""
+    // the pane has the whole width beside the sidebar
+    property bool wide: false
+    readonly property string kindIcon: artifact ? ({
+            "html": "app-window",
+            "react": "app-window",
+            "svg": "shapes",
+            "mermaid": "share-2",
+            "markdown": "file-text"
+        })[artifact.kind] || "app-window" : "app-window"
+
+    // the tab's cross: the artifact is closed
+    signal closed
+    // the pane is put away; Ctrl+\ brings it back
+    signal hideClicked
+    signal wideClicked
+    // a version from the picker or the banner: the row of its card
+    signal versionPicked(int row)
+
+    color: Theme.bg1
+    onArtifactChanged: {
+        frameGone = false;
+        // a link is the page's that asked for it, not the next one's
+        link = "";
+        showCode = artifact !== null && artifact.code === true;
+    }
+
+    Rectangle {
+        width: 1
+        height: parent.height
+        color: Theme.line
+        z: 2
+    }
+
+    Column {
+        id: bars
+
+        x: 1
+        width: parent.width - 1
+
+        // the tab strip: the artifact that is open, then the pane's own buttons
+        Rectangle {
+            width: parent.width
+            height: Theme.barHeight
+            color: Theme.bg0
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Theme.line
+            }
+
+            Rectangle {
+                id: tab
+
+                width: Math.min(tabRow.implicitWidth + 1, parent.width - ends.width - Theme.space8)
+                height: parent.height
+                color: Theme.bg1
+
+                Rectangle {
+                    width: parent.width
+                    height: 2
+                    color: Theme.accent
+                }
+
+                Rectangle {
+                    anchors.right: parent.right
+                    width: 1
+                    height: parent.height
+                    color: Theme.line
+                }
+
+                Row {
+                    id: tabRow
+
+                    height: parent.height
+                    leftPadding: Theme.space12
+                    rightPadding: Math.round(5 * Theme.zoom)
+                    spacing: Theme.space8
+
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: pane.kindIcon
+                        size: Math.round(13 * Theme.zoom)
+                        color: Theme.text
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, Math.max(40, bars.width - ends.width - Math.round(84 * Theme.zoom)))
+                        elide: Text.ElideRight
+                        text: pane.artifact ? pane.artifact.title : ""
+                        color: Theme.text
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSize
+                    }
+
+                    IconButton {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Theme.space16
+                        height: width
+                        iconSize: Math.round(11 * Theme.zoom)
+                        iconName: "x"
+                        text: qsTr("Close")
+                        onClicked: pane.closed()
+                    }
+                }
+            }
+
+            Row {
+                id: ends
+
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space6
+                height: parent.height - 1
+                spacing: Theme.space2
+
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: pane.wide ? "columns-2" : "maximize-2"
+                    text: pane.wide ? qsTr("Show it beside the chat") : qsTr("Use the whole width")
+                    onClicked: pane.wideClicked()
+                }
+
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: "panel-right-close"
+                    text: qsTr("Hide the pane")
+                    hint: "Ctrl \\"
+                    onClicked: pane.hideClicked()
+                }
+            }
+        }
+
+        // Preview | Code, and what can be done with the artifact
+        Item {
+            width: parent.width
+            height: Theme.barHeight
+
+            // v1 of 2 ⌄
+            AbstractButton {
+                id: picker
+
+                x: Theme.space10
+                y: Math.round((parent.height - 1 - height) / 2)
+                visible: pane.hasVersions
+                implicitHeight: Theme.controlSm
+                implicitWidth: pickRow.implicitWidth + Theme.space8 + Theme.space6
+                hoverEnabled: true
+                focusPolicy: Qt.TabFocus
+                Accessible.name: qsTr("Versions")
+                onClicked: versionMenu.openUnder(picker)
+
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: picker.down || versionMenu.opened ? Theme.bg4 : picker.hovered ? Theme.bg3 : Theme.bg2
+                    border.color: picker.visualFocus ? Theme.accent : picker.hovered ? Theme.lineHover : Theme.lineStrong
+                }
+
+                contentItem: Item {
+                    Row {
+                        id: pickRow
+
+                        x: Theme.space8
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.space6
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: pane.hasVersions ? qsTr("v%1 of %2").arg(pane.current.version).arg(pane.latest.version) : ""
+                            color: Theme.textDim
+                            font.family: Theme.monoFamily
+                            font.pixelSize: Theme.monoSizeSmall
+                            font.wordSpacing: Theme.monoWordSpacing
+                        }
+
+                        Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "chevron-down"
+                            size: Math.round(11 * Theme.zoom)
+                            color: Theme.textFaint
+                        }
+                    }
+                }
+            }
+
+            PopupMenu {
+                id: versionMenu
+
+                minWidth: Math.round(120 * Theme.zoom)
+
+                Repeater {
+                    model: versionMenu.opened ? pane.versions : []
+
+                    MenuRow {
+                        required property var modelData
+
+                        text: modelData.version === pane.latest.version ? qsTr("v%1, the latest").arg(modelData.version) : qsTr("v%1").arg(modelData.version)
+                        ticked: pane.current !== undefined && modelData.row === pane.current.row
+                        tickSpace: true
+                        onClicked: {
+                            versionMenu.close();
+                            pane.versionPicked(modelData.row);
+                        }
+                    }
+                }
+            }
+
+            Segmented {
+                x: picker.visible ? picker.x + picker.width + Theme.space8 : Theme.space10
+                y: Math.round((parent.height - 1 - height) / 2)
+                options: [qsTr("Preview"), qsTr("Code")]
+                current: pane.showCode ? 1 : 0
+                onPicked: index => pane.showCode = index === 1
+            }
+
+            Row {
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space8
+                height: parent.height - 1
+                spacing: Theme.space6
+
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: "rotate-cw"
+                    text: qsTr("Run it again")
+                    enabled: !pane.showCode && web.safe
+                    onClicked: {
+                        pane.frameGone = false;
+                        pane.link = "";
+                        web.reload();
+                    }
+                }
+
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: "copy"
+                    text: qsTr("Copy its code")
+                    onClicked: if (pane.artifact)
+                        Tools.copy(pane.artifact.source)
+                }
+
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: "download"
+                    text: qsTr("Save as…")
+                    onClicked: Placeholders.todo(qsTr("Saving an artifact"))
+                }
+
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: "external-link"
+                    text: qsTr("Open in the browser")
+                    onClicked: Placeholders.todo(qsTr("Opening an artifact in the browser"))
+                }
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Theme.line
+            }
+        }
+
+        // an earlier version: which, and the way to the latest
+        Rectangle {
+            visible: pane.older
+            width: parent.width
+            height: Math.round(31 * Theme.zoom) + 1
+            color: Qt.tint(Theme.bg1, Theme.accentSoft)
+
+            Icon {
+                id: olderIcon
+
+                x: Theme.space12
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: -1
+                name: "info"
+                size: Math.round(13 * Theme.zoom)
+                color: Theme.accent
+            }
+
+            Text {
+                anchors.left: olderIcon.right
+                anchors.leftMargin: Theme.space8
+                anchors.right: showLatest.left
+                anchors.rightMargin: Theme.space10
+                height: parent.height - 1
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                // (a message's time isn't kept, so not "v1, from 13:58")
+                text: pane.older ? qsTr("This is v%1. The latest is v%2.").arg(pane.current.version).arg(pane.latest.version) : ""
+                color: Theme.text
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+            }
+
+            PushButton {
+                id: showLatest
+
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space10
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: -1
+                size: "sm"
+                text: pane.older ? qsTr("Show v%1").arg(pane.latest.version) : ""
+                onClicked: pane.versionPicked(pane.latest.row)
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Theme.line
+            }
+        }
+
+        // a link the page asked to open: where it goes, and the only way it opens
+        Rectangle {
+            visible: pane.link !== ""
+            width: parent.width
+            height: Math.round(31 * Theme.zoom) + 1
+            color: Theme.tint(Theme.warn, 0.05)
+
+            Icon {
+                id: linkIcon
+
+                x: Theme.space12
+                y: Math.round(9 * Theme.zoom)
+                name: "external-link"
+                size: Math.round(13 * Theme.zoom)
+                color: Theme.warn
+            }
+
+            Text {
+                id: linkLabel
+
+                anchors.left: linkIcon.right
+                anchors.leftMargin: Theme.space8
+                height: parent.height - 1
+                verticalAlignment: Text.AlignVCenter
+                text: qsTr("This page wants to open")
+                color: Theme.warn
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+            }
+
+            // the start of the address (its site) stays in view
+            Text {
+                anchors.left: linkLabel.right
+                anchors.leftMargin: Theme.space6
+                anchors.right: linkButtons.left
+                anchors.rightMargin: Theme.space10
+                height: parent.height - 1
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                text: pane.link
+                color: Theme.text
+                font.family: Theme.monoFamily
+                font.pixelSize: Theme.monoSizeSmall
+            }
+
+            Row {
+                id: linkButtons
+
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space10
+                height: parent.height - 1
+                spacing: Theme.space6
+
+                PushButton {
+                    objectName: "openLink"
+                    anchors.verticalCenter: parent.verticalCenter
+                    size: "sm"
+                    text: qsTr("Open in browser")
+                    onClicked: {
+                        Backend.openLink(pane.link);
+                        pane.link = "";
+                    }
+                }
+
+                PushButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    size: "sm"
+                    kind: "ghost"
+                    text: qsTr("Dismiss")
+                    onClicked: pane.link = ""
+                }
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Theme.line
+            }
+        }
+
+        // what went wrong in the artifact, or why it isn't shown
+        Rectangle {
+            visible: pane.problem !== ""
+            width: parent.width
+            height: problemText.height + 2 * Math.round(7 * Theme.zoom) + 1
+            color: Theme.tint(Theme.bad, 0.06)
+
+            Icon {
+                id: problemIcon
+
+                x: Theme.space12
+                y: Math.round(9 * Theme.zoom)
+                name: "circle-alert"
+                size: Math.round(13 * Theme.zoom)
+                color: Theme.bad
+            }
+
+            Text {
+                id: problemText
+
+                anchors.left: problemIcon.right
+                anchors.leftMargin: Theme.space8
+                anchors.right: problemClose.left
+                anchors.rightMargin: Theme.space8
+                y: Math.round(7 * Theme.zoom)
+                wrapMode: Text.Wrap
+                lineHeight: Math.round(17 * Theme.zoom)
+                lineHeightMode: Text.FixedHeight
+                text: pane.problem
+                color: Theme.bad
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+            }
+
+            // why nothing is shown stays; what a page reported can be put away
+            IconButton {
+                id: problemClose
+
+                visible: web.safe
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space8
+                y: Math.round(4 * Theme.zoom)
+                size: "sm"
+                iconSize: Theme.iconSm
+                iconName: "x"
+                text: qsTr("Dismiss")
+                onClicked: pane.problem = ""
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Theme.line
+            }
+        }
+    }
+
+    Item {
+        id: stage
+
+        x: 1
+        y: bars.height
+        width: parent.width - 1
+        height: parent.height - y
+
+        WebEngineView {
+            id: web
+
+            objectName: "artifactWeb"
+            anchors.fill: parent
+            visible: !pane.showCode
+            profile: ArtifactWeb.profile
+            backgroundColor: Theme.bg1
+            // nothing unless the profile keeps nothing on disk
+            readonly property bool safe: ArtifactWeb.profile !== null && ArtifactWeb.profile.offTheRecord
+            url: pane.artifact && safe ? pane.artifact.url : "about:blank"
+            Component.onCompleted: if (!safe)
+                pane.problem = qsTr("Artifacts can't be shown: the web profile would keep their data on disk.")
+
+            settings.javascriptCanOpenWindows: false
+            settings.javascriptCanAccessClipboard: false
+            settings.javascriptCanPaste: false
+            settings.allowWindowActivationFromJavaScript: false
+            settings.localContentCanAccessRemoteUrls: false
+            settings.localContentCanAccessFileUrls: false
+            settings.allowRunningInsecureContent: false
+            settings.allowGeolocationOnInsecureOrigins: false
+            settings.pluginsEnabled: false
+            settings.pdfViewerEnabled: false
+            settings.autoLoadIconsForPage: false
+            settings.touchIconsEnabled: false
+            settings.dnsPrefetchEnabled: false
+            settings.hyperlinkAuditingEnabled: false
+            settings.navigateOnDropEnabled: false
+            settings.screenCaptureEnabled: false
+            settings.focusOnNavigationEnabled: false
+            // off, so the policy set before Qt starts counts (no UDP but through the dead proxy)
+            settings.webRTCPublicInterfacesOnly: false
+            settings.playbackRequiresUserGesture: true
+
+            // only the page around the artifact and its frame; a link goes nowhere by itself
+            onNavigationRequested: request => {
+                const allowed = Backend.artifactUrlAllowed(request.url.toString());
+                if (Backend.testing)
+                    Backend.log("artifact navigation " + request.url + " main=" + request.isMainFrame + (allowed ? " allowed" : " rejected"));
+                if (!allowed)
+                    request.reject();
+            }
+            // no new windows (a request nobody opens is dropped)
+            onNewWindowRequested: request => {}
+            onPermissionRequested: permission => permission.deny()
+            onContextMenuRequested: request => request.accepted = true
+            onFileDialogRequested: request => {
+                request.accepted = true;
+                request.dialogReject();
+            }
+            onAuthenticationDialogRequested: request => {
+                request.accepted = true;
+                request.dialogReject();
+            }
+            onFullScreenRequested: request => request.reject()
+            onRegisterProtocolHandlerRequested: request => request.reject()
+            onDesktopMediaRequested: request => request.cancel()
+            onWebAuthUxRequested: request => request.cancel()
+            onSelectClientCertificate: selection => selection.selectNone()
+            onCertificateError: error => error.rejectCertificate()
+            onRenderProcessTerminated: (status, code) => pane.problem = qsTr("The artifact's page stopped (%1).").arg(code)
+
+            // what the page around the artifact reports (errors, blocked requests, link clicks),
+            // from that page only and for showing only
+            onJavaScriptConsoleMessage: (level, message, line, source) => {
+                if (!source.startsWith("llmpanel://localhost/show/") || !message.startsWith("lp:"))
+                    return;
+                let m = null;
+                try {
+                    m = JSON.parse(message.slice(3));
+                } catch (e) {
+                    return;
+                }
+                if (Backend.testing)
+                    Backend.log("artifact " + message.slice(3));
+                if (m.t === "link")
+                    pane.link = String(m.url);
+                else if (m.t === "error")
+                    pane.problem = String(m.message);
+                else if (m.t === "blocked")
+                    pane.problem = qsTr("The artifact tried to load %1, which artifacts can't: they have no access to the internet.").arg(m.uri);
+                else if (m.t === "left") {
+                    pane.frameGone = true;
+                    pane.problem = qsTr("The artifact tried to go to %1, which artifacts can't.").arg(m.uri);
+                } else if (m.t === "loaded" && !pane.frameGone)
+                    pane.problem = "";
+            }
+        }
+
+        // the source, with line numbers that stay in view
+        Rectangle {
+            anchors.fill: parent
+            visible: pane.showCode
+            color: Theme.inset
+            clip: true
+
+            Flickable {
+                id: flick
+
+                anchors.fill: parent
+                contentWidth: Math.max(width, code.x + code.implicitWidth + Theme.space16)
+                contentHeight: code.height + 2 * Theme.space8
+                boundsBehavior: Flickable.StopAtBounds
+                // dragging selects the code; the wheel, a touchpad and the bars scroll it
+                acceptedButtons: Qt.NoButton
+
+                TextEdit {
+                    id: code
+
+                    x: Math.round(52 * Theme.zoom)
+                    // Qt sets a fixed line's text a pixel lower than the design's pictures do
+                    y: Theme.space8 - 1
+                    readOnly: true
+                    selectByMouse: true
+                    textFormat: TextEdit.RichText
+                    wrapMode: TextEdit.NoWrap
+                    color: Theme.textCode
+                    selectionColor: Theme.selection
+                    selectedTextColor: Theme.text
+                    font.family: Theme.monoFamily
+                    font.pixelSize: Theme.monoSize
+                    text: pane.showCode && pane.artifact ? Prose.paneCode(Backend.highlight(pane.artifact.source, pane.artifact.kind === "react" ? "jsx" : pane.artifact.kind)) : ""
+                }
+
+                ScrollBar.vertical: Scroller {
+                    atEdge: true
+                }
+                ScrollBar.horizontal: Scroller {}
+            }
+
+            Rectangle {
+                width: Math.round(44 * Theme.zoom)
+                height: parent.height
+                color: Theme.inset
+
+                Text {
+                    y: Theme.space8 - 1 - flick.contentY
+                    width: Math.round(36 * Theme.zoom)
+                    textFormat: Text.RichText
+                    color: Theme.textFaint
+                    font.family: Theme.monoFamily
+                    font.pixelSize: Theme.monoSizeSmall
+                    text: pane.showCode && pane.artifact ? Prose.numbers(pane.artifact.source.split("\n").length) : ""
+                }
+            }
+        }
+    }
+}

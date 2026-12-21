@@ -1,6 +1,7 @@
 //! OpenAI-compatible calls to llama-server (or any remote OpenAI-compatible endpoint):
 //! streaming replies, compaction summaries, and title generation.
 use crate::effort::Effort;
+use crate::repaint::Repaint;
 use crate::store::{Chat, Message, ModelProfile, Settings};
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader};
@@ -67,6 +68,28 @@ pub const TITLE_PROMPT: &str = "Generate a concise 3 to 6 word title for this co
 pub const FACT_PROMPT: &str = "You turn a chat message into one line for a memory note that an assistant reads at the start \
 of later chats with the same user. Reply with the line only: at most 25 words, plain text, no quotes and no lead-in. When it's \
 about the user, write it in the third person without a name, for example: Prefers Rust for desktop apps.";
+
+/// The prompt's size in tokens before a send, as `api_messages` would build it (bytes / 3, plus the
+/// memory note and attachments).
+pub fn estimate_chat_tokens(s: &Settings, chat: &Chat) -> u64 {
+    let mut chars: u64 = s.system.trim().len() as u64 + chat.system.trim().len() as u64;
+    if let Some(c) = &chat.compact {
+        chars += c.summary.len() as u64;
+    }
+    let start = chat.compact.as_ref().map(|c| c.upto).unwrap_or(0).min(chat.messages.len());
+    let mut toks: u64 = chars / 3 + crate::memory::prompt_tokens(s);
+    for m in &chat.messages[start..] {
+        // mirrors `api::api_messages`: reasoning is never sent, and empty assistant turns are skipped
+        if m.role == "assistant" && m.content.is_empty() {
+            continue;
+        }
+        toks += 4 + m.content.len() as u64 / 3;
+        for a in &m.attachments {
+            toks += a.approx_tokens();
+        }
+    }
+    toks
+}
 
 /// The messages array sent to the model. The memory block (`memory::for_prompt`) and the
 /// compaction summary go into the system prompt.
@@ -235,7 +258,7 @@ fn error_text(e: &Value) -> String {
     e["message"].as_str().map(String::from).or_else(|| e.as_str().map(String::from)).unwrap_or_else(|| e.to_string())
 }
 
-pub fn stream_reply(profile: ModelProfile, messages: Vec<Value>, sampling: Sampling, repaint: egui::Context) -> Stream {
+pub fn stream_reply(profile: ModelProfile, messages: Vec<Value>, sampling: Sampling, repaint: Repaint) -> Stream {
     let (tx, rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let c2 = cancel.clone();
@@ -285,7 +308,7 @@ fn run_stream(
     body: Value,
     tx: &Sender<Event>,
     cancel: &Arc<AtomicBool>,
-    repaint: &egui::Context,
+    repaint: &Repaint,
 ) -> Result<(), String> {
     let agent = CancelAgent::new(cancel);
     let resp = post(&agent.agent, url, api_key, &body).map_err(|e| match e {
@@ -366,7 +389,7 @@ pub fn compact(
     profile: ModelProfile,
     mut messages: Vec<Value>,
     cancel: Arc<AtomicBool>,
-    repaint: egui::Context,
+    repaint: Repaint,
 ) -> Receiver<Result<(String, u64), String>> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
@@ -421,7 +444,7 @@ pub fn one_line_fact(
     text: String,
     from_user: bool,
     cancel: Arc<AtomicBool>,
-    repaint: egui::Context,
+    repaint: Repaint,
 ) -> Receiver<Result<String, String>> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
@@ -491,7 +514,7 @@ pub fn generate_title(
     chat_id: String,
     user_text: String,
     assistant_text: String,
-    repaint: egui::Context,
+    repaint: Repaint,
 ) -> Receiver<(String, Result<String, String>)> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
@@ -588,7 +611,7 @@ mod tests {
             }
         });
         let cancel = Arc::new(AtomicBool::new(false));
-        let rx = compact(local_profile(port), vec![], cancel.clone(), egui::Context::default());
+        let rx = compact(local_profile(port), vec![], cancel.clone(), Repaint::default());
         std::thread::sleep(Duration::from_millis(300));
         let t = Instant::now();
         cancel.store(true, Ordering::Relaxed);
@@ -597,13 +620,13 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(2));
 
         let cancel = Arc::new(AtomicBool::new(false));
-        let rx = one_line_fact(local_profile(port), "I like tea".into(), true, cancel.clone(), egui::Context::default());
+        let rx = one_line_fact(local_profile(port), "I like tea".into(), true, cancel.clone(), Repaint::default());
         std::thread::sleep(Duration::from_millis(300));
         cancel.store(true, Ordering::Relaxed);
         let r = rx.recv_timeout(Duration::from_secs(3)).expect("one_line_fact didn't return after cancel");
         assert_eq!(r, Err(CANCELLED.to_string()));
 
-        let s = stream_reply(local_profile(port), vec![], Sampling::from_settings(&Settings::default()), egui::Context::default());
+        let s = stream_reply(local_profile(port), vec![], Sampling::from_settings(&Settings::default()), Repaint::default());
         std::thread::sleep(Duration::from_millis(300));
         s.cancel.store(true, Ordering::Relaxed);
         let done = loop {
@@ -637,7 +660,7 @@ mod tests {
             }
         });
         let profile = ModelProfile { is_remote: false, port, ..Default::default() };
-        let s = stream_reply(profile, vec![json!({"role": "user", "content": "hi"})], sampling, egui::Context::default());
+        let s = stream_reply(profile, vec![json!({"role": "user", "content": "hi"})], sampling, Repaint::default());
         let body = rx.recv_timeout(Duration::from_secs(5)).expect("no request reached the server");
         while !matches!(s.rx.recv_timeout(Duration::from_secs(5)), Ok(Event::Done(_)) | Err(_)) {}
         body
@@ -724,7 +747,7 @@ mod tests {
                 let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}", body.len());
             }
         });
-        let s = stream_reply(local_profile(port), vec![], Sampling::from_settings(&Settings::default()), egui::Context::default());
+        let s = stream_reply(local_profile(port), vec![], Sampling::from_settings(&Settings::default()), Repaint::default());
         let done = loop {
             if let Event::Done(r) = s.rx.recv_timeout(Duration::from_secs(5)).unwrap() {
                 break r;
@@ -747,7 +770,7 @@ mod tests {
                 let _ = write!(s, "HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse}");
             }
         });
-        let s = stream_reply(local_profile(port), vec![], Sampling::from_settings(&Settings::default()), egui::Context::default());
+        let s = stream_reply(local_profile(port), vec![], Sampling::from_settings(&Settings::default()), Repaint::default());
         let mut text = String::new();
         loop {
             match s.rx.recv_timeout(Duration::from_secs(5)).unwrap() {
@@ -788,7 +811,7 @@ mod tests {
                 let _ = held.recv();
             }
         });
-        let s = stream_reply(local_profile(port), vec![], Sampling::from_settings(&Settings::default()), egui::Context::default());
+        let s = stream_reply(local_profile(port), vec![], Sampling::from_settings(&Settings::default()), Repaint::default());
         let next = || s.rx.recv_timeout(Duration::from_secs(5)).expect("no event from the stream");
         while !matches!(next(), Event::Content(_)) {}
         s.cancel.store(true, Ordering::Relaxed);

@@ -1,0 +1,158 @@
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+
+{% macro mark() -%}
+<span class="mark"><svg viewBox="0 0 12 12"><path d="M2.2 3.2 5 6 2.2 8.8"/><path d="M6.6 9h3.2"/></svg></span>
+{%- endmacro %}
+
+{% macro winctl() -%}
+<div class="wc">
+  <button class="wb"><svg viewBox="0 0 10 10"><path d="M1 5.5h8"/></svg></button>
+  <button class="wb"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" rx="1.3"/></svg></button>
+  <button class="wb"><svg viewBox="0 0 10 10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg></button>
+</div>
+{%- endmacro %}
+
+{% macro ring(pct) -%}
+<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="rgba(240,232,216,.16)" stroke-width="2"/><circle cx="8" cy="8" r="6" fill="none" stroke="#b4aea3" stroke-width="2" stroke-linecap="round" stroke-dasharray="{{ (37.7 * pct / 100) | round(1) }} 37.7" transform="rotate(-90 8 8)"/></svg>
+{%- endmacro %}
+
+{% macro model(state="ready") -%}
+{% set ram = {"ready": (13.5, 43), "loading": (9.8, 32), "stopped": (6.2, 20)}[state] %}
+{% set vram = {"ready": (14.9, 94), "loading": (8.6, 54), "stopped": (1.3, 8)}[state] %}
+<div class="model">
+  <div class="model-top">
+    <span class="dot {{ {'ready': 'ok', 'loading': 'busy', 'stopped': ''}[state] }}"></span>
+    <span class="model-name">{{ d.model.name }}</span>{{ icon("chevron-down", "caret") }}
+    {% if state == "stopped" %}
+    <button class="power start">{{ icon("play") }}Start</button>
+    {% else %}
+    <button class="power stop"><i></i></button>
+    {% endif %}
+  </div>
+  <div class="model-sub">
+    {% if state == "ready" %}Ready · {{ d.model.ctx }} context{{ icon("chevrons-up-down") }}
+    {% elif state == "loading" %}Loading into memory… 21 s
+    {% else %}Stopped · {{ d.model.ctx }} context{{ icon("chevrons-up-down") }}{% endif %}
+  </div>
+  <div class="meters">
+    <div><div class="meter-h"><span>RAM</span><b class="num">{{ ram[0] }} GB</b></div><div class="track"><i style="width:{{ ram[1] }}%"></i></div></div>
+    <div><div class="meter-h"><span>VRAM</span><b class="num">{{ vram[0] }} GB</b></div><div class="track"><i style="width:{{ vram[1] }}%"></i></div></div>
+  </div>
+</div>
+{%- endmacro %}
+
+{% macro sidebar(mode="chat", state="ready", live=true) -%}
+<aside class="side">
+  <div class="side-head">
+    {{ mark() }}<span class="word">LLM Panel</span><span class="sp"></span>
+    <button class="ib">{{ icon("panel-left") }}</button>
+  </div>
+  <div class="seg">
+    <button class="{{ 'on' if mode != 'code' }}">{{ icon("message-circle") }}Chat</button>
+    <button class="{{ 'on' if mode == 'code' }}">{{ icon("code-xml") }}Code</button>
+  </div>
+  {% if mode == "chat" %}
+  <div class="row">{{ icon("square-pen") }}<span>New chat</span><span class="sp"></span><span class="kbd">Ctrl N</span></div>
+  <div class="row">{{ icon("search") }}<span>Search chats</span><span class="sp"></span><span class="kbd">Ctrl K</span></div>
+  <div class="list">
+    {% for g in d.chat_groups %}
+    <div class="grp">{{ g.label }}</div>
+    {% for c in g.rows %}
+    <div class="chat {{ 'sel' if c.sel }}">
+      {% if c.folder %}{{ icon("folder") }}{% endif %}
+      <span class="t">{{ c.t }}</span>
+      {% if c.pin %}{{ icon("pin") }}{% endif %}
+      {% if c.folder %}<span class="when num">{{ c.n }}</span>{% endif %}
+    </div>
+    {% endfor %}
+    {% endfor %}
+  </div>
+  {% elif mode == "search" %}
+  <div class="row">{{ icon("square-pen") }}<span>New chat</span><span class="sp"></span><span class="kbd">Ctrl N</span></div>
+  <div class="find">{{ icon("search") }}<span class="q">{{ d.search_query }}<span class="caret-bar"></span></span><span class="sp"></span><button class="ib">{{ icon("x") }}</button></div>
+  <div class="list">
+    <div class="grp">3 chats</div>
+    {% for h in d.search_hits %}
+    <div class="hit {{ 'sel' if loop.first }}"><div><b>{{ h.t }}</b><span class="when">{{ h.when }}</span></div><small>{{ h.snip }}</small></div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="proj">{{ icon("folder") }}<div><b>{{ d.project.name }}</b><small>{{ d.project.path }}</small></div><span class="sp"></span>{{ icon("chevrons-up-down") }}</div>
+  <div class="row">{{ icon("square-pen") }}<span>New session</span><span class="sp"></span><span class="kbd">Ctrl N</span></div>
+  <div class="list">
+    <div class="grp">Sessions</div>
+    {% for s in d.sessions %}
+    <div class="chat {{ 'sel' if s.sel }}">
+      <span class="t">{{ s.t }}</span>
+      {% if s.live and live %}<span class="live"></span>{% else %}<span class="when num">{{ s.when }}</span>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {{ model(state) }}
+  <div class="side-foot">
+    <div class="row">{{ icon("settings") }}<span>Settings</span></div>
+    <button class="ib">{{ icon("wrench") }}</button>
+    <button class="ib">{{ icon("scroll-text") }}</button>
+  </div>
+</aside>
+{%- endmacro %}
+
+{% macro bar_chat() -%}
+<div class="bar-title">{{ d.chat_title }}{{ icon("chevron-down") }}</div>
+<span class="sp"></span>
+<div class="ctx num">{{ ring(6) }}5.7K / 256K</div>
+<button class="ib">{{ icon("search") }}</button>
+<button class="ib">{{ icon("ellipsis") }}</button>
+{{ winctl() }}
+{%- endmacro %}
+
+{% macro bar_code(rules=1) -%}
+<div class="bar-title"><span class="dim">{{ d.project.name }}</span><span class="dim">/</span>{{ d.session_title }}{{ icon("chevron-down") }}</div>
+<span class="sp"></span>
+<div class="ctx num">{{ ring(9) }}18.4K / 256K</div>
+<button class="pill-btn">{{ icon("shield-check") }}<b class="num">{{ rules }}</b></button>
+<button class="pill-btn">{{ icon("plug") }}<b class="num">2</b></button>
+<button class="ib">{{ icon("square-terminal") }}</button>
+<button class="ib">{{ icon("ellipsis") }}</button>
+{{ winctl() }}
+{%- endmacro %}
+
+{% macro composer_chat() -%}
+<div class="dock">
+  <div class="composer">
+    <div class="txt">Add a soft chime when a session ends<span class="caret-bar"></span></div>
+    <div class="tools">
+      <button class="ib">{{ icon("paperclip") }}</button>
+      <button class="chip">{{ icon("lightbulb") }}Think <b>High</b>{{ icon("chevron-down", "caret") }}</button>
+      <button class="chip on">{{ icon("brain") }}Memory</button>
+      <button class="chip on">{{ icon("shapes") }}Artifacts</button>
+      <span class="sp"></span>
+      <button class="send">{{ icon("arrow-up") }}</button>
+    </div>
+  </div>
+  <div class="hint">Qwen4 35B Unbound runs on this computer. Nothing you write leaves it.</div>
+</div>
+{%- endmacro %}
+
+{% macro composer_code(running=false, mode="Ask", mode_icon="shield") -%}
+<div class="dock">
+  <div class="composer">
+    <div class="ph">{{ "Steer the agent: it reads this at its next step" if running else "Describe a task for the agent" }}</div>
+    <div class="tools">
+      <button class="ib">{{ icon("paperclip") }}</button>
+      <button class="chip">{{ icon("lightbulb") }}Think <b>High</b>{{ icon("chevron-down", "caret") }}</button>
+      <button class="chip mode">{{ icon(mode_icon) }}{{ mode }}{{ icon("chevron-down", "caret") }}</button>
+      <span class="sp"></span>
+      {% if running %}
+      <span class="status"><span class="dot busy"></span>Waiting for your answer · 0:41</span>
+      <button class="stopbtn"><i></i></button>
+      {% else %}
+      <button class="send off">{{ icon("arrow-up") }}</button>
+      {% endif %}
+    </div>
+  </div>
+  <div class="hint">{{ "Enter steers · Esc stops · Shift+Tab plans" if running else "Enter sends · Shift+Enter for a new line · Shift+Tab plans first" }}</div>
+</div>
+{%- endmacro %}

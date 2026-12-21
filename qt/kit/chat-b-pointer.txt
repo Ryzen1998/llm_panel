@@ -1,0 +1,122 @@
+# The Chat screen's actions with a real pointer and keyboard (screenshots: edit SHOTS; run it with
+# design/qt/drive.py, which adds `find`): Ctrl+K, arrows and Enter; Ctrl+F, Enter and Esc; a reply's
+# Remember this, Enter and Undo; Try again and the version arrows; a row's menu by right click and
+# Rename in the row; F2 and Esc; the chat's "…" menu, Delete, its question (Esc keeps the chat),
+# then Delete for real.
+start
+mark loaded
+hoverlocate
+# (the first key of a session is lost)
+key shift
+app open:Fix the borrow checker error
+app send:[[think]] Why does it not compile?
+app waitreply
+mark sent
+key ctrl+k
+wait 0.4
+text borrow
+wait 0.6
+app shot:SHOTS/p01-palette.png
+mark p1
+key down
+key enter
+wait 0.8
+app shot:SHOTS/p02-palette-opened.png
+mark p2
+key ctrl+f
+wait 0.3
+text ownership
+wait 0.6
+key enter
+wait 0.4
+app shot:SHOTS/p03-find.png
+mark p3
+key esc
+wait 0.3
+app focus
+app open:Fix the borrow checker error
+app end
+wait 0.6
+app hot:3
+wait 0.3
+find rem Remember this
+click %rem
+wait 0.6
+app shot:SHOTS/p04-remember.png
+mark p4
+key enter
+wait 0.8
+app end
+wait 0.3
+app shot:SHOTS/p05-remembered.png
+mark p5
+find undo Undo
+click %undo
+wait 0.6
+app hot:3
+wait 0.3
+find again Try again
+click %again
+wait 0.4
+app waitreply
+wait 0.5
+app hot:3
+wait 0.3
+app shot:SHOTS/p06-retried.png
+mark p6
+find before The version before
+click %before
+wait 0.6
+app hot:3
+wait 0.3
+app shot:SHOTS/p07-version-1.png
+mark p7
+find row Weekend hiking plan
+rclick %row
+wait 0.5
+app shot:SHOTS/p08-row-menu.png
+mark p8
+find ren Rename
+click %ren
+wait 0.4
+key ctrl+a
+text hike plan
+key enter
+wait 0.6
+app shot:SHOTS/p09-renamed.png
+mark p9
+app open:Fix the borrow checker error
+wait 0.4
+key f2
+wait 0.3
+text oops
+wait 0.2
+app shot:SHOTS/p10-renaming.png
+mark p10
+key esc
+wait 0.4
+app shot:SHOTS/p11-rename-esc.png
+mark p11
+find more More
+click %more
+wait 0.5
+find del Delete
+click %del
+wait 0.5
+app shot:SHOTS/p12-delete-ask.png
+mark p12
+key esc
+wait 0.4
+app log:after-esc
+click %more
+wait 0.5
+find del Delete
+click %del
+wait 0.5
+find delok Delete
+click %delok
+wait 0.8
+app shot:SHOTS/p13-deleted.png
+mark p13
+mark done
+quit

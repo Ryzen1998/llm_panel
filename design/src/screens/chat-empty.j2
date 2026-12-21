@@ -1,0 +1,24 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{# Chat: a new chat, nothing sent yet, the model ready. #}
+{% block side %}{{ p.sidebar("chat", "ready", newchat=true) }}{% endblock %}
+{% block status %}{{ p.statusbar("chat", speed="") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  <div class="pane-h"><div class="title">New chat</div><span class="sp"></span><div class="stat meta">{{ p.bars(0, 10) }}<span><b>0</b> / 256K</span></div><button class="ib is-off">{{ icon("search") }}</button><button class="ib">{{ icon("ellipsis") }}</button></div>
+  <div class="empty">
+    {{ p.mark("lg") }}
+    <h2>What should we work on?</h2>
+    <p>{{ d.model.name }} is ready, with a {{ d.model.ctx }} context. It runs on this machine: nothing you write leaves it.</p>
+    <div class="starts">
+      <div class="starter">{{ icon("code-xml", size=16) }}<div><b>Explain or fix code</b><small>Paste a function, a diff or an error</small></div></div>
+      <div class="starter is-hover">{{ icon("file-text", size=16) }}<div><b>Write or edit</b><small>A draft, an email, a summary</small></div></div>
+      <div class="starter">{{ icon("app-window", size=16) }}<div><b>Make something</b><small>A small app, a chart, a diagram</small></div></div>
+      <div class="starter">{{ icon("lightbulb", size=16) }}<div><b>Think it through</b><small>A plan, a decision, a comparison</small></div></div>
+    </div>
+    <div class="meta" style="margin-top:22px;display:flex;gap:18px;align-items:center"><span style="display:flex;gap:6px;align-items:center"><span class="kbd">Ctrl K</span>search chats</span><span style="display:flex;gap:6px;align-items:center"><span class="kbd">Ctrl 2</span>go to Code</span><span style="display:flex;gap:6px;align-items:center"><span class="kbd">Ctrl V</span>paste a picture or a file</span></div>
+  </div>
+  <div class="dock">{{ p.composer_chat("empty") }}</div>
+</section>
+{% endblock %}

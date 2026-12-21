@@ -1,0 +1,32 @@
+start
+mark loaded
+app wait:1500
+app resize:1100x700
+app wait:900
+app open:Pomodoro timer for deep work
+app wait:800
+app art:1
+app wait:2500
+app type:Add a soft chime when a session ends
+app wait:300
+app shot:SHOTS/s01-1100-pane.png
+app resize:760x520
+app wait:900
+app shot:SHOTS/s02-min-pane.png
+app closeart
+app wait:500
+app shot:SHOTS/s03-min.png
+app open:How a token bucket works
+app wait:800
+app top
+app wait:400
+app shot:SHOTS/s04-min-prose.png
+app resize:1002x702
+app wait:900
+app open:Pomodoro timer for deep work
+app wait:800
+app art:1
+app wait:2500
+app shot:SHOTS/s05-1002-pane.png
+mark done
+quit

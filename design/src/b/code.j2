@@ -1,0 +1,91 @@
+{% extends "b/_layout.j2" %}
+{% import "b/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+{# The Code screen mid-task in Ask mode: the agent wants to run a command. #}
+{% block side %}{{ p.sidebar("code", "ready") }}{% endblock %}
+{% block status %}{{ p.statusbar("ask") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_code(1) }}
+  <div class="thread">
+    <div class="flow">
+      <div class="msg">
+        <span class="av">{{ icon("user") }}</span>
+        <div>
+          <div class="mh"><b>You</b><span class="t">15:21</span></div>
+          <div class="body"><p>Add <code>try_take_n(n)</code> to the bucket: take n tokens at once, or none if fewer are left. Cover it with tests.</p></div>
+        </div>
+      </div>
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          <div class="mh"><b>Qwen4</b><span class="t">15:21</span><span class="think">{{ icon("chevron-right") }}Thought 3 s</span><span class="r"><span>step 7</span></span></div>
+          <div class="body"><p>I'll read the bucket and its tests first.</p></div>
+          <div class="steps">
+            <div class="step"><span class="verb">Read</span><code>src/bucket.rs</code><span class="meta">142 lines</span></div>
+            <div class="step"><span class="verb">Read</span><code>tests/bucket.rs</code><span class="meta">58 lines</span></div>
+            <div class="step"><span class="verb">Grep</span><code>try_take</code><span class="meta">6 matches · 3 files</span></div>
+            <div class="step"><span class="verb">Plan</span><span style="color:var(--tx-2)">4 steps</span><span class="meta">2 of 4 done</span></div>
+            <ul class="plan">
+              <li class="done"><span class="cb">{{ icon("check") }}</span>{{ d.plan_items[0] }}</li>
+              <li class="done"><span class="cb">{{ icon("check") }}</span>{{ d.plan_items[1] }}</li>
+              <li class="now"><span class="cb"></span>{{ d.plan_items[2] }}</li>
+              <li><span class="cb"></span>{{ d.plan_items[3] }}</li>
+            </ul>
+            <div class="step"><span class="verb">Edit</span><code>src/bucket.rs</code><span class="meta"><span class="add">+12</span><span class="del">−6</span></span></div>
+            <div class="step"><span class="verb">Edit</span><code>tests/bucket.rs</code><span class="meta"><span class="add">+22</span></span></div>
+          </div>
+          <div class="body"><p>Both edits are in. Next I'll run the bucket's tests.</p></div>
+          <div class="steps" style="margin-bottom:0">
+            <div class="step"><span class="verb" style="color:var(--warn)">Run</span><code>cargo test --test bucket</code><span class="meta"><span class="wait"><span class="led busy"></span>needs your OK</span></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="dock">
+    <div class="gate">
+      <div class="gate-h">{{ icon("shield-question-mark") }}Approval needed · run a command<small>Ask mode · asks before every change</small></div>
+      <div class="gate-b">
+        <p>Run the bucket tests, the two new ones included.</p>
+        <div class="gate-row">
+          <div class="cmd"><em>$</em>cargo test --test bucket</div>
+        </div>
+        <div class="gate-row" style="margin-top:8px">
+          <button class="btn primary">Allow<span class="kbd">Y</span></button>
+          <button class="btn">Always allow<span class="kbd">A</span></button>
+          <button class="btn ghost">Deny<span class="kbd">N</span></button>
+          <span class="why">Always allow lasts for this session.</span>
+        </div>
+      </div>
+    </div>
+    {{ p.composer_code(running=true, mode="Ask", mode_icon="shield") }}
+  </div>
+</section>
+<aside class="dockpane">
+  <div class="ptabs">
+    <div class="ptab on">{{ icon("git-compare") }}Changes<span class="n">2</span></div>
+    <div class="ptab">{{ icon("square-terminal") }}Terminal</div>
+    <div class="end"><button class="ib">{{ icon("maximize-2") }}</button><button class="ib">{{ icon("panel-right-close") }}</button></div>
+  </div>
+  <div class="ptool">
+    <div class="sum"><b>2 files</b>so far, newest first<span class="a">+34</span><span class="d">−6</span></div>
+    <span class="sp"></span>
+    <div class="segs"><button class="on">Unified</button><button>Split</button></div>
+    <button class="ib">{{ icon("wrap-text") }}</button>
+  </div>
+  <div class="diffs">
+    <div class="dhead">{{ icon("chevron-down") }}<span>tests/bucket.rs</span><span class="a">+22</span><span class="sp"></span><small>just now</small></div>
+    <div class="diff">
+      <div class="hunk">{{ d.diff_tests_hunk }}</div>
+      {{ m.diff_rows(d.diff_tests) }}
+    </div>
+    <div class="dhead" style="border-top:1px solid var(--line)">{{ icon("chevron-down") }}<span>src/bucket.rs</span><span class="a">+12</span><span class="d">−6</span><span class="sp"></span><small>14 s ago</small></div>
+    <div class="diff">
+      <div class="hunk">{{ d.diff_hunk }}</div>
+      {{ m.diff_rows(d.diff_bucket) }}
+    </div>
+  </div>
+</aside>
+{% endblock %}

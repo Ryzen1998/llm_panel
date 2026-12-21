@@ -1,0 +1,28 @@
+{# The docked pane showing an artifact. view: preview | code.  pending: a newer version is being written.
+   note: "" | link (the page wants to open a link) | blocked (it tried to load something it may not) | both. #}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+{% macro artpane(view="preview", ver="v2 of 2", pending=false, menu=false, note="") -%}
+<aside class="dockpane">
+  <div class="ptabs">
+    <div class="ptab on">{{ icon("app-window") }}Pomodoro Timer{{ icon("x", "x") }}</div>
+    <div class="end"><button class="ib">{{ icon("maximize-2") }}</button><button class="ib">{{ icon("panel-right-close") }}</button></div>
+  </div>
+  <div class="ptool">
+    <div class="dd m {{ 'is-open' if menu }}">{{ ver }}{{ icon("chevron-down") }}</div>
+    <div class="segs"><button class="{{ 'on' if view == 'preview' }}">Preview</button><button class="{{ 'on' if view == 'code' }}">Code</button></div>
+    <span class="sp"></span>
+    <button class="ib">{{ icon("rotate-cw") }}</button>
+    <button class="ib">{{ icon("copy") }}</button>
+    <button class="ib">{{ icon("download") }}</button>
+    <button class="ib">{{ icon("external-link") }}</button>
+  </div>
+  {% if note in ("link", "both") %}<div class="note">{{ icon("external-link") }}<span>This page wants to open <code class="mono" style="color:var(--text)">https://example.org/sounds/chime</code></span><button class="btn sm">Open in browser</button><button class="btn sm ghost" style="margin-left:6px">Dismiss</button></div>{% endif %}
+  {% if note in ("blocked", "both") %}<div class="note bad">{{ icon("circle-alert") }}<span>The artifact tried to load <code class="mono">cdn.example.com/chime.mp3</code>, which artifacts can't: they have no access to the internet.</span><button class="ib sm" style="margin:-3px 0 -3px auto">{{ icon("x") }}</button></div>{% endif %}
+  {% if view == "preview" %}
+  <div class="art-view">{% if pending %}<div class="pill-over"><span class="spin acc"></span>Writing v3 · 41 lines</div>{% endif %}{{ m.pomodoro() }}</div>
+  {% else %}
+  {{ caller() }}
+  {% endif %}
+</aside>
+{%- endmacro %}

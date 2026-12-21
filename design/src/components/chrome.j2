@@ -1,0 +1,66 @@
+{% extends "g/_sheet.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_sheetparts.j2" as s %}
+{% import "shared/_data.j2" as d %}
+{% set no = 8 %}
+{% set title = "Window, sidebar and bars" %}
+{% set lead = "The frame everything else sits in. The window has no system title bar: it draws its own, the same on GNOME, KDE and Windows, with the buttons at the right. Chrome is the darkest surface (bg0); the place you work in is one step lighter." %}
+{% block css %}.frame{border:1px solid var(--windowBorder);background:var(--bg1);position:relative;overflow:hidden}.frame .tb{grid-column:auto}{% endblock %}
+{% block body %}
+
+{% call s.sec("Title bar", "<b>36 px</b>, on <code>bg0</code> with a hairline under it. Left: the mark and the name. Centre: the search and command field, 400 px, which opens the palette. Right: the window buttons. Drag anywhere empty to move the window, double click to maximise, right click for the system's window menu. In an inactive window the mark goes grey and the text faint.") %}
+{% for label, args in [("Active", {}), ("Pointer on the field", {"state": "is-hover"}), ("Inactive window", {"inactive": true}), ("Maximised: no border, the restore glyph", {"max": true})] %}
+{% call s.cell(label, "margin-bottom:12px") %}<div class="frame" style="width:1100px;{{ 'border-color:transparent' if args.max }}">{{ p.titlebar(**args) }}</div>{% endcall %}
+{% endfor %}
+{% endcall %}
+
+{% call s.sec("Sidebar", "<b>252 px</b> on <code>bg0</code>. Top to bottom: the Chat and Code tabs; the one main action (New chat, or the project and New session); the list; the model card; a foot row with Settings, Tools and the log, and the collapse button at the right. Ctrl+B collapses it to a <b>44 px</b> rail of icons; it also collapses by itself when the window is narrower than 1000 px.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Chat") %}<div class="frame" style="width:254px;height:600px;display:flex">{{ p.sidebar("chat", "ready") }}</div>{% endcall %}
+  {% call s.cell("Code") %}<div class="frame" style="width:254px;height:600px;display:flex">{{ p.sidebar("code", "ready") }}</div>{% endcall %}
+  {% call s.cell("Code, no project") %}<div class="frame" style="width:254px;height:600px;display:flex">{{ p.sidebar("codeempty", "stopped") }}</div>{% endcall %}
+  {% call s.cell("Rail") %}<div class="frame" style="width:46px;height:600px;display:flex">{{ p.rail("chat", "ready") }}</div>{% endcall %}
+  {% call s.cell("Rail, Code") %}<div class="frame" style="width:46px;height:600px;display:flex">{{ p.rail("code", "loading") }}</div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Model card", "Always in view at the foot of the sidebar: a status dot, the model's name (a menu when there are several), and Start or Stop beside it. Under it the state in caps and the context size (a menu). RAM and VRAM share one row of cell meters. The dot: grey stopped, amber loading, green ready, red failed. The name comes first: if it needs the room, Start shrinks to its icon.") %}
+<div class="rowf top" style="gap:20px">
+  {% for label, st in [("Stopped", "stopped"), ("Loading", "loading"), ("Ready", "ready"), ("Memory nearly full", "full"), ("Didn't start", "failed")] %}
+  {% call s.cell(label) %}<div class="frame" style="width:252px;border-color:var(--line);background:var(--bg0)"><div style="margin-top:-1px">{{ p.model(st) }}</div></div>{% endcall %}
+  {% endfor %}
+  {% call s.cell("A longer name: Start is its icon") %}<div class="frame" style="width:252px;border-color:var(--line);background:var(--bg0)"><div class="model" style="border-top:0"><div class="model-top"><span class="led"></span><span class="model-name">Qwen4 35B Unbound · Q6</span>{{ icon("chevron-down", "car") }}<button class="power start icon">{{ icon("play") }}</button></div><div class="model-sub caps">Stopped · 128K context{{ icon("chevrons-up-down") }}</div><div class="meters"><div><div class="meter-h"><span class="caps">RAM</span><b>6.2 GB</b></div>{{ p.bars(20, 12) }}</div><div><div class="meter-h"><span class="caps">VRAM</span><b>1.3 GB</b></div>{{ p.bars(8, 12) }}</div></div></div></div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Pane header", "<b>36 px</b> with a hairline. Left: the title, in semibold, which is a menu (rename, pin, export, delete). Right: the context meter, then the pane's own icon buttons. On the Code screen the title is the project, a slash, the session; the shield shows how many Always-allow rules are active, the plug how many MCP servers.") %}
+{% call s.cell("Chat", "margin-bottom:12px") %}<div class="frame" style="width:820px;border-color:var(--line)">{{ p.pane_h_chat() }}</div>{% endcall %}
+{% call s.cell("Chat, context filling up", "margin-bottom:12px") %}<div class="frame" style="width:820px;border-color:var(--line)">{{ p.pane_h_chat(used="221K", pct=86) }}</div>{% endcall %}
+{% call s.cell("Code, the terminal open", "margin-bottom:12px") %}<div class="frame" style="width:820px;border-color:var(--line)">{{ p.pane_h_code(3, term=true) }}</div>{% endcall %}
+{% call s.cell("A page (Settings, MCP servers)") %}<div class="frame" style="width:820px;border-color:var(--line)"><div class="pane-h"><div class="title"><span style="display:contents;color:var(--textMuted)">{{ icon("settings", size=14) }}</span>Settings</div><span class="sp"></span><div class="inp" style="width:220px">{{ icon("search") }}<span class="ph">Search settings</span></div><button class="ib">{{ icon("x") }}</button></div></div>{% endcall %}
+{% endcall %}
+
+{% call s.sec("Docked pane", "Artifacts, Review, changes and the terminal open in one pane at the right, <b>620 px</b> wide to begin with, with a tab per thing. Under the tabs, a 36 px tool row that belongs to the current tab. Its left edge is the splitter. The two buttons at the far right make it fill the window or close it.") %}
+<div class="frame" style="width:620px;border-color:var(--line)">
+  <div class="ptabs">
+    <div class="ptab on">{{ icon("app-window") }}Pomodoro Timer{{ icon("x", "x") }}</div>
+    <div class="ptab">{{ icon("shapes") }}Sessions per day{{ icon("x", "x") }}</div>
+    <div class="end"><button class="ib">{{ icon("maximize-2") }}</button><button class="ib">{{ icon("panel-right-close") }}</button></div>
+  </div>
+  <div class="ptool" style="border-bottom:0">
+    <div class="dd m">v2 of 2{{ icon("chevron-down") }}</div>
+    <div class="segs"><button class="on">Preview</button><button>Code</button></div>
+    <span class="sp"></span>
+    <button class="ib">{{ icon("rotate-cw") }}</button><button class="ib">{{ icon("copy") }}</button><button class="ib">{{ icon("download") }}</button><button class="ib">{{ icon("external-link") }}</button>
+  </div>
+</div>
+{% endcall %}
+
+{% call s.sec("The window's edge", "A 1 px <code>windowBorder</code> line all round, square corners, no shadow of its own (the desktop adds one). A 6 px invisible band inside the edge resizes. Maximised or tiled, the border and the band go away. The smallest window is 760 × 520.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Floating") %}<div class="frame" style="width:300px;height:120px"><div class="tb" style="height:36px"><div class="tb-l">{{ p.mark() }}LLM Panel</div>{{ p.winbtns() }}</div></div>{% endcall %}
+  {% call s.cell("Maximised") %}<div style="width:300px;height:120px;background:var(--bg1);overflow:hidden"><div class="tb" style="height:36px"><div class="tb-l">{{ p.mark() }}LLM Panel</div>{{ p.winbtns("", "", true) }}</div></div>{% endcall %}
+  {% call s.cell("Where it resizes (shown in accent)") %}<div class="frame" style="width:300px;height:120px;box-shadow:inset 0 0 0 6px var(--accentSoftHover)"><div class="tb" style="height:36px;background:none"><div class="tb-l">{{ p.mark() }}LLM Panel</div>{{ p.winbtns() }}</div></div>{% endcall %}
+</div>
+{% endcall %}
+{% endblock %}

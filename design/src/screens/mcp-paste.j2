@@ -1,0 +1,22 @@
+{% extends "screens/mcp.j2" %}
+{# MCP servers · Paste JSON: the block every server's README gives. It is read, shown back, and added only on OK. #}
+{% block over %}
+<div class="scrim"></div>
+<div class="dialog" style="width:520px">
+  <div class="dlg-h">{{ icon("clipboard-paste") }}Paste JSON<button class="ib">{{ icon("x") }}</button></div>
+  <div class="dlg-b">
+    <p>Paste the <b>mcpServers</b> block from a server's instructions, or a whole settings file from another app.</p>
+    <div class="field is-focus" style="white-space:pre;height:190px;overflow:hidden">{
+  <span style="color:var(--synKeyword)">"mcpServers"</span>: {
+    <span style="color:var(--synKeyword)">"time"</span>: {
+      <span style="color:var(--synKeyword)">"command"</span>: <span style="color:var(--synString)">"uvx"</span>,
+      <span style="color:var(--synKeyword)">"args"</span>: [<span style="color:var(--synString)">"mcp-server-time"</span>, <span style="color:var(--synString)">"--local-timezone=UTC"</span>]
+    },
+    <span style="color:var(--synKeyword)">"git"</span>: { <span style="color:var(--synKeyword)">"command"</span>: <span style="color:var(--synString)">"uvx"</span>, <span style="color:var(--synKeyword)">"args"</span>: [<span style="color:var(--synString)">"mcp-server-git"</span>] }
+  }
+}<span class="caret" style="height:13px"></span></div>
+    <div class="okline">{{ icon("circle-check") }}2 servers found: time and git. Neither is in your list yet.</div>
+  </div>
+  <div class="dlg-f"><button class="btn lg">Cancel</button><button class="btn lg primary">Add 2 servers</button></div>
+</div>
+{% endblock %}

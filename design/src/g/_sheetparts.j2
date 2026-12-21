@@ -1,0 +1,15 @@
+{# A sheet's building blocks. #}
+{# One part: its name and rule on the left, the specimens (the caller) on the right. #}
+{% macro sec(name, rule="") -%}
+<section class="sx"><div class="sx-h"><span class="caps">{{ name }}</span><p>{{ rule }}</p></div><div class="sx-b">{{ caller() }}</div></section>
+{%- endmacro %}
+
+{# The head row of a matrix: an empty corner, then the states. #}
+{% macro heads(cols) -%}
+<span></span>{% for c in cols %}<span class="caps hd">{{ c }}</span>{% endfor %}
+{%- endmacro %}
+
+{# A specimen with its label above. #}
+{% macro cell(label, style="") -%}
+<div class="cellc" style="{{ style }}"><span class="caps">{{ label }}</span>{{ caller() }}</div>
+{%- endmacro %}

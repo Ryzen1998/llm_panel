@@ -6,6 +6,12 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// `/home/me/x` as `~/x`.
+pub fn tilde(p: &str) -> String {
+    let h = std::env::var("HOME").unwrap_or_default();
+    if !h.is_empty() && (p == h || p.starts_with(&format!("{h}/"))) { format!("~{}", &p[h.len()..]) } else { p.to_string() }
+}
+
 pub fn root() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())).join("local-llm")
 }
@@ -214,6 +220,10 @@ pub struct Settings {
     /// Long-term memory: the note in `~/local-llm/memory.md` goes into every chat (see `memory`).
     #[serde(default = "default_true")]
     pub memory: bool,
+    /// The Qt app's Artifacts switch: while it's on, its Chat replies get the artifact rule (the
+    /// egui app has no artifacts and leaves it alone; see `Core::set_artifacts_rule`).
+    #[serde(default = "default_true")]
+    pub artifacts: bool,
     /// Set by [`Settings::load`] when `panel-state.json` exists but couldn't be read or parsed.
     /// Defaults are in use and the unreadable file was copied aside (path is in the message),
     /// so the next `save()` can't destroy it. Never serialized.
@@ -260,6 +270,7 @@ impl Default for Settings {
             code_run: Default::default(),
             term_height: default_term_height(),
             memory: true,
+            artifacts: true,
             load_error: None,
             extra: Default::default(),
         }
@@ -628,6 +639,13 @@ pub fn attachment_from_path(p: &Path) -> Result<Attachment, String> {
             Ok(Attachment { name, kind: "text".into(), text: String::from_utf8_lossy(&raw).into_owned(), data: String::new(), data_hash: 0 })
         }
     }
+}
+
+/// A picture given as the bytes of an image file (a pasted PNG) as an attachment. Slow for big
+/// images: call it off the UI thread.
+pub fn image_attachment_from_bytes(bytes: &[u8], name: String) -> Result<Attachment, String> {
+    let img = image::load_from_memory(bytes).map_err(|e| format!("{name}: {e}"))?;
+    image_attachment(img, name)
 }
 
 /// An image as an attachment: at most `IMAGE_MAX_SIDE` pixels a side, JPEG. Slow for big images (a 4K screenshot):

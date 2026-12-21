@@ -1,0 +1,7 @@
+{% extends "screens/code-review.j2" %}
+{% import "g/_parts.j2" as p %}
+{% set mode_state = "is-open" %}
+{# Code: the approval mode's menu, open over its chip. One mode per project. #}
+{% block over %}
+<div style="position:absolute;left:432px;bottom:74px;z-index:10">{{ p.mode_menu("Review") }}</div>
+{% endblock %}

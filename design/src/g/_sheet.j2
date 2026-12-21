@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="shot" content="1440x{{ tall | default(3200) }}">
+<meta name="trim" content="40">
+<title>LLM Panel · {{ title }}</title>
+<style>
+{% include "shared/base.css" %}
+{% include "shared/artifact.css" %}
+{% include "g/tokens.css" %}
+{% include "g/g.css" %}
+{% include "g/sheet.css" %}
+{% block css %}{% endblock %}
+</style>
+</head>
+<body class="sheet" style="height:{{ tall | default(3200) }}px">
+{% import "g/_parts.j2" as p %}
+<header class="sh-top">{{ p.mark() }}LLM Panel<span class="caps">Graphite · design system</span><span class="sp"></span><span class="caps">{{ no }} of 9 · {{ title }}</span></header>
+<div class="sh">
+  <h1>{{ title }}</h1>
+  <p class="lead">{{ lead }}</p>
+  {% block body %}{% endblock %}
+</div>
+</body>
+</html>

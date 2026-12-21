@@ -1,0 +1,59 @@
+{% extends "c/_layout.j2" %}
+{% import "c/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{# The sidebar on its own: both modes, search, collapsed, and the model card's states. #}
+{% block body %}
+<div class="win"><div class="bg"></div></div>
+<div class="board">
+  <div class="shot">
+    <div class="cap"><b>Chat</b>The Chat and Code switch, search with new chat beside it, then chats by date.</div>
+    <div class="frame">{{ p.sidebar("chat", "ready") }}</div>
+  </div>
+  <div class="shot">
+    <div class="cap"><b>Code</b>The project, then its sessions. The glowing dot marks a session that is working.</div>
+    <div class="frame">{{ p.sidebar("code", "loading") }}</div>
+  </div>
+  <div class="shot">
+    <div class="cap"><b>Search</b>Results as you type, with the words you searched for marked.</div>
+    <div class="frame">{{ p.sidebar("search", "ready") }}</div>
+  </div>
+  <div class="shot" style="width:96px">
+    <div class="cap"><b>Collapsed</b>The toggle, or Ctrl+B.</div>
+    <div class="rail glass">
+      <button class="ib">{{ icon("panel-left") }}</button>
+      <button class="ib on" style="margin-top:6px">{{ icon("message-circle") }}</button>
+      <button class="ib">{{ icon("code-xml") }}</button>
+      <hr>
+      <button class="plus" style="width:32px;height:32px">{{ icon("plus") }}</button>
+      <button class="ib">{{ icon("search") }}</button>
+      <span class="gap"></span>
+      <button class="ib"><span class="dot ok"></span></button>
+      <button class="ib">{{ icon("settings") }}</button>
+    </div>
+  </div>
+  <div class="shot">
+    <div class="cap"><b>Model card</b>A round Start or Stop button beside the name. RAM and VRAM share one row.</div>
+    <div class="states">
+      <div class="lbl">Stopped</div>
+      {{ p.model("stopped") }}
+      <div class="lbl">Loading</div>
+      {{ p.model("loading") }}
+      <div class="lbl">Ready</div>
+      {{ p.model("ready") }}
+      <div class="lbl">Context size, from the card's second line</div>
+      <div class="menu">
+        <div class="mi sel">{{ icon("check") }}256K<small>max context</small></div>
+        <div class="mi"><span style="width:14px"></span>128K<small>fast</small></div>
+        <div class="mi"><span style="width:14px"></span>64K<small>for 12 GB GPUs</small></div>
+        <div class="mi"><span style="width:14px"></span>32K<small>lightest</small></div>
+      </div>
+      <div class="lbl">Model, from its name</div>
+      <div class="menu">
+        <div class="mi sel">{{ icon("check") }}Qwen4 35B Unbound<small>local</small></div>
+        <div class="mi"><span style="width:14px"></span>Workstation<small>192.168.1.20</small></div>
+        <div class="mi" style="color:var(--tx-3)">{{ icon("plus") }}Models &amp; endpoints…</div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

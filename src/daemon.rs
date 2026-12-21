@@ -42,6 +42,75 @@ pub fn log_path() -> PathBuf {
     root().join("daemon.log")
 }
 
+/// The desktop window's socket, the same for both apps (egui and Qt): a second launch of either
+/// asks the window that is open to come forward. Tests point theirs elsewhere with `LLM_PANEL_SOCK`
+/// so they never reach the user's running app.
+pub fn window_sock_path() -> PathBuf {
+    if let Ok(p) = std::env::var("LLM_PANEL_SOCK") {
+        return PathBuf::from(p);
+    }
+    runtime_dir().join("llm-panel.sock")
+}
+
+/// What a desktop app may do at start: only one window (of either app) or the daemon may use the
+/// chats and settings at a time.
+pub enum WindowStart {
+    /// Another window was open and has been asked to come forward: this launch is done.
+    Raised,
+    /// The daemon, `setup` or another start holds the lock: the message says which.
+    Refused(String),
+    /// This launch is the window. Keep the lock until it closes; the listener (if the socket could
+    /// be made) is for `serve_raises`.
+    Open(WindowLock, Option<Listener>),
+}
+
+/// The window's hold on the data: the lock (none under test) and its socket, removed when dropped.
+pub struct WindowLock {
+    _lock: Option<File>,
+    sock: PathBuf,
+}
+
+impl Drop for WindowLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.sock);
+    }
+}
+
+/// Starts a desktop window, or finds the one already open. Under test (`LLM_PANEL_SOCK` or
+/// `LLM_PANEL_SHOT` set) no lock is taken, so a test window can run beside the user's app.
+pub fn start_window() -> WindowStart {
+    let sock = window_sock_path();
+    if let Ok(mut s) = Stream::connect(&sock) {
+        // (Windows lets only the program the user just started bring a window to the front)
+        platform::desktop::allow_raise();
+        let _ = s.write_all(b"raise");
+        return WindowStart::Raised;
+    }
+    let testing = std::env::var_os("LLM_PANEL_SOCK").is_some() || std::env::var_os("LLM_PANEL_SHOT").is_some();
+    let lock = if testing {
+        None
+    } else {
+        match try_lock() {
+            Ok(l) => Some(l),
+            Err(e) => return WindowStart::Refused(window_lock_message(e)),
+        }
+    };
+    let _ = std::fs::remove_file(&sock);
+    let listener = Listener::bind(&sock).ok();
+    WindowStart::Open(WindowLock { _lock: lock, sock }, listener)
+}
+
+/// Calls `raise` (on a thread of its own) each time another launch asks the window to come forward.
+pub fn serve_raises(listener: Listener, raise: impl Fn() + Send + 'static) {
+    std::thread::spawn(move || {
+        for mut c in listener.incoming().flatten() {
+            let mut b = [0u8; 8];
+            let _ = c.read(&mut b);
+            raise();
+        }
+    });
+}
+
 /// Next to the data it protects, so every process using the same chats and settings sees it
 /// whatever its environment.
 fn lock_path() -> PathBuf {

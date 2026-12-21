@@ -1,0 +1,63 @@
+{% extends "b/_layout.j2" %}
+{% import "b/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+{# Chat with a reply that has code blocks; the artifact is docked on the right. #}
+{% block side %}{{ p.sidebar("chat", "ready") }}{% endblock %}
+{% block status %}{{ p.statusbar("chat") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_chat() }}
+  <div class="thread">
+    <div class="flow">
+      <div class="msg">
+        <span class="av">{{ icon("user") }}</span>
+        <div>
+          <div class="mh"><b>You</b><span class="t">14:02</span></div>
+          <div class="body"><p>Make the focus sessions 50 minutes, and have the ring drain instead of fill.</p></div>
+        </div>
+      </div>
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          <div class="mh"><b>Qwen4</b><span class="t">14:02</span><span class="think">{{ icon("chevron-right") }}Thought 6 s</span>
+            <span class="r"><span>74 tok/s</span><button class="ib">{{ icon("copy") }}</button><button class="ib">{{ icon("bookmark-plus") }}</button><button class="ib">{{ icon("refresh-cw") }}</button></span></div>
+          <div class="body"><p>Done. Focus sessions now run <b>50 minutes</b>, and the ring starts full and drains as the time runs out.</p></div>
+          <div class="artrow open">
+            {{ icon("app-window", "lead") }}<b>Pomodoro Timer</b><small>app · v2 of 2</small>
+            <span class="sp"></span>
+            <span class="state">{{ icon("panel-right") }}Open</span>
+            <button class="ib">{{ icon("code-xml") }}</button>
+          </div>
+          <div class="body"><p>The timekeeping didn't need to change. It compares against a deadline instead of counting ticks, so it stays right while the window is in the background:</p></div>
+          <div class="code">
+            <div class="code-h"><span>javascript</span><span class="sp"></span><button class="ib">{{ icon("wrap-text") }}</button><button class="ib">{{ icon("copy") }}</button></div>
+            <pre>{{ m.code_lines(d.code_tick) }}</pre>
+          </div>
+          <div class="body"><p>For other lengths, change the two constants at the top:</p></div>
+          <div class="code">
+            <div class="code-h"><span>javascript</span><span class="sp"></span><button class="ib">{{ icon("wrap-text") }}</button><button class="ib">{{ icon("copy") }}</button></div>
+            <pre>{{ m.code_lines(d.code_consts) }}</pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  {{ p.composer_chat() }}
+</section>
+<aside class="dockpane">
+  <div class="ptabs">
+    <div class="ptab on">{{ icon("app-window") }}Pomodoro Timer{{ icon("x", "x") }}</div>
+    <div class="end"><button class="ib">{{ icon("maximize-2") }}</button><button class="ib">{{ icon("panel-right-close") }}</button></div>
+  </div>
+  <div class="ptool">
+    <div class="sel-s">v2 of 2{{ icon("chevron-down") }}</div>
+    <div class="segs"><button class="on">Preview</button><button>Code</button></div>
+    <span class="sp"></span>
+    <button class="ib">{{ icon("rotate-cw") }}</button>
+    <button class="ib">{{ icon("copy") }}</button>
+    <button class="ib">{{ icon("external-link") }}</button>
+  </div>
+  <div class="art-view">{{ m.pomodoro() }}</div>
+</aside>
+{% endblock %}

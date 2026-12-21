@@ -109,7 +109,7 @@ jobs:
           if-no-files-found: error
 
       # even when a build step failed: the tests don't need the zip, and every run should say all it can
-      - name: Test (cargo test --workspace --release)
+      - name: Test (cargo test --workspace --exclude llm-panel-qt --release)
         if: (success() || failure()) && steps.rust.outcome == 'success'
         shell: pwsh
         timeout-minutes: 60
@@ -126,7 +126,8 @@ jobs:
           if (-not $env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $env:USERPROFILE '.cargo' }
           if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = Join-Path $env:USERPROFILE '.rustup' }
           $env:HOME = $scratch
-          cargo test --workspace --release --target x86_64-pc-windows-msvc --no-fail-fast
+          # the Qt Quick app (qt/) needs Qt for MSVC, which this runner doesn't have yet
+          cargo test --workspace --exclude llm-panel-qt --release --target x86_64-pc-windows-msvc --no-fail-fast
           exit $LASTEXITCODE
 
       # after the tests, so their build is kept too; once the zip's build is done, even when a

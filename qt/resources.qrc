@@ -1,0 +1,13 @@
+<!DOCTYPE RCC>
+<!-- Files the app carries inside its binary (qrc:/lp/…): the fonts and the icon. Inter is the text face and
+     Adwaita Mono the code face (design/system/SPEC.md). JetBrains Mono stays until Backend.highlight takes
+     the look QML sets: its default look still names it. -->
+<RCC version="1.0">
+  <qresource prefix="/lp">
+    <file alias="fonts/Inter-Regular.ttf">../assets/Inter-Regular.ttf</file>
+    <file alias="fonts/Inter-SemiBold.ttf">../assets/Inter-SemiBold.ttf</file>
+    <file alias="fonts/AdwaitaMono-Regular.ttf">../assets/AdwaitaMono-Regular.ttf</file>
+    <file alias="fonts/JetBrainsMono.ttf">../assets/JetBrainsMono.ttf</file>
+    <file alias="icon.png">../assets/icon.png</file>
+  </qresource>
+</RCC>

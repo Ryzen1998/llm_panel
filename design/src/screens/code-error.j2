@@ -1,0 +1,44 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_convo.j2" as c %}
+{% import "shared/_data.j2" as d %}
+{# Code: things going wrong. A turn the loop guard ended, and the agent stopped by the gate's backstop. Each says what happened and what to do. #}
+{% block side %}{{ p.sidebar("code", "ready", live="") }}{% endblock %}
+{% block status %}{{ p.statusbar("ask", agent="off") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_code(1) }}
+  <div class="thread">
+    <div class="flow">
+      {{ c.task_ask() }}
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          {{ p.ai_head("15:21", thought="3 s", actions=false, right='<span class="meta">9 steps · 31 s</span>') }}
+          <div class="steps">{{ c.steps_read() }}
+            {{ p.step("Edit", "src/bucket.rs", '<span class="ok">+12</span><span class="bad">−6</span>') }}
+            {{ p.step("Edit", "tests/bucket.rs", '<span class="ok">+22</span>') }}
+            {{ p.step("Plan", "mark step 3 done", "failed 3 times · missing field `id`", "bad") }}
+          </div>
+          <div class="endline is-warn meta">{{ icon("octagon-pause") }}Stopped: the same call failed the same way 3 times in a row. Both edits are in.</div>
+        </div>
+      </div>
+      <div class="msg">
+        <span class="av">{{ icon("user") }}</span>
+        <div>{{ p.user_head("15:24") }}<div class="body"><p>Never mind the plan. Run the tests.</p></div></div>
+      </div>
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          {{ p.ai_head("15:24", actions=false, right='<span class="meta">1 step</span>') }}
+          <div class="steps">
+            {{ p.step("Run", "cargo test --test bucket", "not run", "off") }}
+          </div>
+          <div class="errrow">{{ icon("info") }}<div>The coding agent stopped.<small>The approval gate's program changed on disk, so LLM Panel stopped the agent and refused the waiting call. Try again puts the gate back and reopens this session.</small></div><button class="btn sm primary">{{ icon("refresh-cw") }}Try again</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="dock">{{ p.composer_code("off", "Ask") }}</div>
+</section>
+{% endblock %}

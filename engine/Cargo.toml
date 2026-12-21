@@ -1,0 +1,68 @@
+[package]
+name = "llm-panel-engine"
+version = "0.3.0"
+edition = "2024"
+description = "LLM Panel's engine: settings and chats, the model server, streaming, the coding agent, MCP, the platform layer; everything but the drawing"
+
+# The sources are LLM Panel's own, in ../src: src/engine.rs lists the modules that belong here,
+# src/main.rs (the egui app) the ones that draw. Nothing moved, so the egui app and the Qt app
+# (../qt) share one copy.
+[lib]
+name = "llm_panel_engine"
+path = "../src/engine.rs"
+# doc comments hold examples of what the panel writes and reads, not Rust to run
+doctest = false
+
+[dependencies]
+alacritty_terminal = { version = "0.26", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = "3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
+base64 = "0.22"
+fastrand = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# fingerprints of a project's own MCP servers, so a changed server asks again
+sha2 = "0.10"
+# Codex's MCP settings, for the MCP page's "On this machine"
+toml = "0.9"
+
+# the platform layer's Linux body (src/platform/linux)
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+# Wayland protocols for screenshots (platform::screen): the versions winit already uses
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+# screenshots (platform::screen): the compositor's screen copy on wlroots desktops, and X11's
+# root window; both are already built for winit and arboard
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+x11rb = { version = "0.13", features = ["randr"] }
+
+# the platform layer's Windows body (src/platform/windows)
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Wdk_System_Threading",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Kernel",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# which of Windows' fonts has a glyph, for the terminal's fallback fonts
+skrifa = { version = "0.44", default-features = false, features = ["std", "autohint_shaping"] }

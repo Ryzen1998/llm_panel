@@ -1,7 +1,7 @@
 //! Wire protocol between the headless daemon and its clients (the TUI, `llm-panel status/stop`):
 //! one JSON object per line over a Unix socket.
 use crate::server::Status;
-use crate::store::Chat;
+use crate::store::{Attachment, Chat};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -64,7 +64,16 @@ pub enum Ev {
     Log { text: String },
     /// Sent only to the client whose `Send` was refused or dropped, so it can put the text back.
     /// `reason` is shown to the user.
-    SendRejected { chat_id: String, text: String, files: Vec<String>, edit: Option<usize>, reason: String },
+    /// `attachments`: the ones an in-process client sent already loaded (`Core::send_with`).
+    SendRejected {
+        chat_id: String,
+        text: String,
+        files: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
+        edit: Option<usize>,
+        reason: String,
+    },
     /// Sent only to the client that asked for a chat that does not exist (any command naming it).
     NoChat { id: String },
     /// Sent only to the client whose `Export` named an existing file without `overwrite`.
@@ -90,6 +99,9 @@ pub struct StateView {
     pub n_ctx: u64,
     pub ctx_sel: u64,
     pub vram: Option<(u64, u64)>,
+    /// This machine's RAM, MiB in use and installed.
+    #[serde(default)]
+    pub ram: Option<(u64, u64)>,
     pub mtp: bool,
     pub profile: String,
     pub profiles: Vec<String>,
@@ -113,4 +125,6 @@ pub struct ChatMeta {
     pub pinned: bool,
     pub folder: Option<String>,
     pub updated: f64,
+    #[serde(default)]
+    pub messages: usize,
 }

@@ -1,0 +1,144 @@
+{# The content every direction shows: one conversation, one coding task. #}
+
+{% set model = {"name": "Qwen4 35B Unbound", "id": "qwen4-unbound", "ctx": "256K", "engine": "Basalt", "spec": "DFlash 2",
+                "ram": 13.5, "ram_total": 31.1, "vram": 14.9, "vram_total": 15.9} %}
+
+{% set chat_title = "Pomodoro timer for deep work" %}
+
+{% set chat_groups = [
+  {"label": "Pinned", "rows": [
+    {"t": "Rust lifetimes in struct fields", "pin": true, "when": "Mon"}]},
+  {"label": "Folders", "rows": [
+    {"t": "Rust notes", "folder": true, "n": 6}]},
+  {"label": "Today", "rows": [
+    {"t": "Pomodoro timer for deep work", "sel": true, "when": "14:02"},
+    {"t": "VRAM budget for a 35B model", "when": "11:40"},
+    {"t": "Regex for ISO 8601 dates", "when": "09:15"}]},
+  {"label": "Yesterday", "rows": [
+    {"t": "Sourdough starter schedule", "when": "Sat"},
+    {"t": "Explain the CAP theorem", "when": "Sat"},
+    {"t": "Fix a flaky integration test", "when": "Sat"}]},
+  {"label": "Previous 7 days", "rows": [
+    {"t": "Trip plan: Kyoto in March", "when": "Thu"},
+    {"t": "DuckDB window functions", "when": "Wed"},
+    {"t": "Wayland drag and drop notes", "when": "Tue"},
+    {"t": "A systemd user service for a daemon", "when": "Tue"},
+    {"t": "Cover letter, second draft", "when": "Mon"}]},
+] %}
+
+{% set project = {"name": "tollbooth", "path": "~/code/tollbooth"} %}
+{% set session_title = "Add try_take_n to the bucket" %}
+{% set sessions = [
+  {"t": "Add try_take_n to the bucket", "when": "now", "sel": true, "live": true},
+  {"t": "Speed up the refill math", "when": "2d"},
+  {"t": "Add serde support behind a feature", "when": "6d"},
+  {"t": "Document the burst parameter", "when": "2w"},
+] %}
+
+{# --- Chat: the reply's two code blocks (JavaScript) ---------------------- #}
+{% set code_tick = [
+  '<span class="k">function</span> <span class="f">tick</span>() {',
+  '  <span class="k">const</span> left = <span class="t">Math</span>.<span class="f">max</span>(<span class="n">0</span>, deadline - <span class="t">Date</span>.<span class="f">now</span>());',
+  '  ring.style.strokeDashoffset = <span class="v">CIRC</span> * (<span class="n">1</span> - left / total);',
+  '  label.textContent = <span class="f">format</span>(left);',
+  '  <span class="k">if</span> (left === <span class="n">0</span>) <span class="k">return</span> <span class="f">nextPhase</span>();',
+  '  <span class="f">requestAnimationFrame</span>(tick);',
+  '}',
+] %}
+{% set code_consts = [
+  '<span class="k">const</span> <span class="v">FOCUS_MIN</span> = <span class="n">50</span>;  <span class="c">// was 25</span>',
+  '<span class="k">const</span> <span class="v">BREAK_MIN</span> = <span class="n">10</span>;',
+] %}
+
+{# --- Code: the diff of src/bucket.rs (kind, old line, new line, text) ---- #}
+{% set diff_hunk = "@@ -58,14 +58,20 @@ impl Bucket {" %}
+{% set diff_bucket = [
+  ("same", 58, 58, '    }'),
+  ("same", 59, 59, ''),
+  ("same", 60, 60, '    <span class="c">/// Takes one token if one is available.</span>'),
+  ("same", 61, 61, '    <span class="k">pub fn</span> <span class="f">try_take</span>(&amp;<span class="k">mut</span> <span class="v">self</span>) -&gt; <span class="t">bool</span> {'),
+  ("del", 62, "", '        <span class="v">self</span>.<span class="f">refill</span>();'),
+  ("del", 63, "", '        <span class="k">if</span> <span class="v">self</span>.tokens &lt; <span class="n">1.0</span> {'),
+  ("del", 64, "", '            <span class="k">return</span> <span class="n">false</span>;'),
+  ("del", 65, "", '        }'),
+  ("del", 66, "", '        <span class="v">self</span>.tokens -= <span class="n">1.0</span>;'),
+  ("del", 67, "", '        <span class="n">true</span>'),
+  ("add", "", 62, '        <span class="v">self</span>.<span class="f">try_take_n</span>(<span class="n">1</span>)'),
+  ("same", 68, 63, '    }'),
+  ("add", "", 64, ''),
+  ("add", "", 65, '    <span class="c">/// Takes `n` tokens at once, or none if fewer are available.</span>'),
+  ("add", "", 66, '    <span class="k">pub fn</span> <span class="f">try_take_n</span>(&amp;<span class="k">mut</span> <span class="v">self</span>, n: <span class="t">u32</span>) -&gt; <span class="t">bool</span> {'),
+  ("add", "", 67, '        <span class="v">self</span>.<span class="f">refill</span>();'),
+  ("add", "", 68, '        <span class="k">let</span> need = <span class="t">f64</span>::<span class="f">from</span>(n);'),
+  ("add", "", 69, '        <span class="k">if</span> <span class="v">self</span>.tokens &lt; need {'),
+  ("add", "", 70, '            <span class="k">return</span> <span class="n">false</span>;'),
+  ("add", "", 71, '        }'),
+  ("add", "", 72, '        <span class="v">self</span>.tokens -= need;'),
+  ("add", "", 73, '        <span class="n">true</span>'),
+  ("add", "", 74, '    }'),
+  ("same", 69, 75, ''),
+  ("same", 70, 76, '    <span class="c">/// Tokens available right now.</span>'),
+  ("same", 71, 77, '    <span class="k">pub fn</span> <span class="f">available</span>(&amp;<span class="k">mut</span> <span class="v">self</span>) -&gt; <span class="t">f64</span> {'),
+] %}
+
+{# --- Code: Review mode's list of changed files --------------------------- #}
+{% set review_files = [
+  {"dir": "src/", "name": "bucket.rs", "add": 12, "del": 6, "kind": "edit", "sel": true},
+  {"dir": "tests/", "name": "bucket.rs", "add": 22, "del": 0, "kind": "edit"},
+  {"dir": "", "name": "README.md", "add": 5, "del": 1, "kind": "edit"},
+  {"dir": "", "name": "TODO.md", "add": 1, "del": 0, "kind": "new", "terminal": true},
+] %}
+
+{# --- Code: the test run's output ----------------------------------------- #}
+{% set test_out = [
+  'running 7 tests',
+  'test refills_over_time ... <span class="ok">ok</span>',
+  'test take_n_is_all_or_nothing ... <span class="ok">ok</span>',
+  'test take_n_sees_refilled_tokens ... <span class="ok">ok</span>',
+  '',
+  'test result: <span class="ok">ok</span>. 7 passed; 0 failed; finished in 0.42s',
+] %}
+
+{% set plan_items = ["Read the bucket and its tests", "Add try_take_n next to try_take",
+                     "Test the all-or-nothing rule and refills", "Run the tests and fix what fails"] %}
+
+{# --- Chat: the sidebar's search, with the query's words marked ----------- #}
+{% set search_query = "wayland" %}
+{% set search_hits = [
+  {"t": "Wayland drag and drop notes", "when": "Tue",
+   "snip": "winit has no drop events on <mark>Wayland</mark>, so a dropped file never reaches the window"},
+  {"t": "Fix a flaky integration test", "when": "Sat",
+   "snip": "the test window never draws while its <mark>Wayland</mark> surface is hidden, so the hook"},
+  {"t": "A systemd user service for a daemon", "when": "Tue",
+   "snip": "pass <mark>WAYLAND</mark>_DISPLAY to the unit with systemctl --user import-environment"},
+] %}
+
+{# --- Code: the diff of tests/bucket.rs (the two new tests) ---------------- #}
+{% set diff_tests_hunk = "@@ -56,3 +56,25 @@ fn refills_over_time() {" %}
+{% set diff_tests = [
+  ("same", 56, 56, '    clock.<span class="f">advance</span>(<span class="t">Duration</span>::<span class="f">from_millis</span>(<span class="n">500</span>));'),
+  ("same", 57, 57, '    <span class="f">assert!</span>(bucket.<span class="f">try_take</span>());'),
+  ("same", 58, 58, '}'),
+  ("add", "", 59, ''),
+  ("add", "", 60, '#[<span class="t">test</span>]'),
+  ("add", "", 61, '<span class="k">fn</span> <span class="f">take_n_is_all_or_nothing</span>() {'),
+  ("add", "", 62, '    <span class="k">let mut</span> bucket = <span class="t">Bucket</span>::<span class="f">new</span>(<span class="n">5</span>, <span class="f">per_second</span>(<span class="n">1</span>));'),
+  ("add", "", 63, '    <span class="f">assert!</span>(!bucket.<span class="f">try_take_n</span>(<span class="n">6</span>));'),
+  ("add", "", 64, '    <span class="f">assert_eq!</span>(bucket.<span class="f">available</span>(), <span class="n">5.0</span>);'),
+  ("add", "", 65, '    <span class="f">assert!</span>(bucket.<span class="f">try_take_n</span>(<span class="n">5</span>));'),
+  ("add", "", 66, '    <span class="f">assert_eq!</span>(bucket.<span class="f">available</span>(), <span class="n">0.0</span>);'),
+  ("add", "", 67, '}'),
+  ("add", "", 68, ''),
+  ("add", "", 69, '#[<span class="t">test</span>]'),
+  ("add", "", 70, '<span class="k">fn</span> <span class="f">take_n_sees_refilled_tokens</span>() {'),
+  ("add", "", 71, '    <span class="k">let</span> clock = <span class="t">FakeClock</span>::<span class="f">new</span>();'),
+  ("add", "", 72, '    <span class="k">let mut</span> bucket = <span class="t">Bucket</span>::<span class="f">with_clock</span>(<span class="n">4</span>, <span class="f">per_second</span>(<span class="n">2</span>), clock.<span class="f">clone</span>());'),
+  ("add", "", 73, '    <span class="f">assert!</span>(bucket.<span class="f">try_take_n</span>(<span class="n">4</span>));'),
+  ("add", "", 74, '    <span class="f">assert!</span>(!bucket.<span class="f">try_take_n</span>(<span class="n">2</span>));'),
+  ("add", "", 75, ''),
+  ("add", "", 76, '    <span class="c">// Two tokens come back after one second.</span>'),
+  ("add", "", 77, '    clock.<span class="f">advance</span>(<span class="t">Duration</span>::<span class="f">from_secs</span>(<span class="n">1</span>));'),
+  ("add", "", 78, '    <span class="f">assert!</span>(bucket.<span class="f">try_take_n</span>(<span class="n">2</span>));'),
+  ("add", "", 79, '    <span class="f">assert!</span>(!bucket.<span class="f">try_take_n</span>(<span class="n">1</span>));'),
+  ("add", "", 80, '}'),
+] %}

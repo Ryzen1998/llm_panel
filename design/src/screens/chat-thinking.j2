@@ -1,0 +1,26 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_convo.j2" as c %}
+{% import "shared/_data.j2" as d %}
+{# Chat: the message is sent and the model is thinking; its reasoning shows while it does. No pane is open. #}
+{% block side %}{{ p.sidebar("chat", "ready") }}{% endblock %}
+{% block status %}{{ p.statusbar("chat", speed="4 s", label="thinking") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_chat(used="3.9K", pct=4) }}
+  <div class="thread">
+    <div class="flow">
+      {{ c.first_turn("closed") }}
+      {{ c.second_ask() }}
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          {{ p.ai_head("14:02", thought="4 s", live=true, actions=false) }}
+          <div class="thought" style="margin-bottom:2px"><p>The ring fills by lowering stroke-dashoffset from the circumference to zero. To drain instead, start at zero and go up to the circumference, so the factor becomes 1 − left / total.</p><p>FOCUS_MIN is the only constant that sets the length. The break should probably scale with it<span class="stream" style="height:13px;width:6px;background:var(--textMuted)"></span></p></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="dock">{{ p.composer_chat("running") }}</div>
+</section>
+{% endblock %}

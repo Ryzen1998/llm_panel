@@ -1,0 +1,79 @@
+# The Qt Quick app (qt/, llm-panel-qt) built on Windows with Qt for MSVC, its unit tests, and a
+# folder windeployqt fills with the Qt it needs. Started by hand only (Actions tab, "Run
+# workflow"): it is the plan in CLAUDE.md's "Qt app" section and has not run yet. The folder is a
+# workflow artifact only: nothing goes on a release.
+name: Qt app (Windows)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  AWS_LC_SYS_PREBUILT_NASM: "1"
+
+jobs:
+  qt-windows:
+    name: llm-panel-qt for Windows
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Rust (latest stable)
+        shell: pwsh
+        run: |
+          rustup update --no-self-update stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+
+      # Qt for MSVC from Qt's own mirrors (aqtinstall), with WebEngine and what it needs; the
+      # version is the one the Linux build uses (Arch's qt6-base)
+      - name: Qt for MSVC
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.12.*"
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtwebengine qtwebchannel qtpositioning
+          cache: true
+
+      # cxx-qt-build finds Qt through qmake (QMAKE, else the PATH the action set)
+      - name: Build (cargo build -p llm-panel-qt, artifacts through Qt WebEngine by default)
+        shell: pwsh
+        run: |
+          $env:QMAKE = (Get-Command qmake6 -ErrorAction SilentlyContinue)?.Source ?? (Get-Command qmake).Source
+          cargo build --release -p llm-panel-qt
+          exit $LASTEXITCODE
+
+      - name: Test (cargo test -p llm-panel-qt)
+        shell: pwsh
+        run: |
+          $scratch = Join-Path $env:RUNNER_TEMP 'home'
+          New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+          $env:HOME = $scratch
+          cargo test --release -p llm-panel-qt
+          exit $LASTEXITCODE
+
+      # the program and the Qt it loads (QML modules from qt/qml's imports, WebEngine's process
+      # and resources), the way it would ship
+      - name: Deploy (windeployqt)
+        shell: pwsh
+        run: |
+          $out = 'target\qt-windows'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item target\release\llm-panel-qt.exe $out
+          windeployqt --release --qmldir qt\qml --no-translations --no-system-d3d-compiler --no-opengl-sw "$out\llm-panel-qt.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "{0:N1} MB" -f ((Get-ChildItem -Recurse $out | Measure-Object Length -Sum).Sum / 1MB)
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: llm-panel-qt-windows
+          path: target/qt-windows
+          if-no-files-found: error

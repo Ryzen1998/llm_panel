@@ -1,0 +1,14 @@
+{% extends "screens/chat.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_running.j2" as r %}
+{# Any screen: what the coding agent left running shows in the status bar, here in Chat. A click on the item opens the
+   same list as a popover: the address to open, how long each has run, Stop beside it. #}
+{% block status %}{{ p.statusbar("chat", tail=r.sbi(2, state="is-open")) }}{% endblock %}
+{% block over %}
+<div style="position:absolute;right:6px;bottom:28px;z-index:10">
+{% call r.pop(2) %}
+{{ r.row("npm run dev --prefix site", "47m 12s", addrs=["localhost:5173"], hot="stop") }}
+{{ r.row('cargo watch -x "test --test bucket"', "47m 09s") }}
+{% endcall %}
+</div>
+{% endblock %}

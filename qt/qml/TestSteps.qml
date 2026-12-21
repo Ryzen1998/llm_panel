@@ -1,0 +1,525 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import LlmPanel
+
+// Test only: runs the steps in LLM_PANEL_QT_STEPS (";"-separated), then any that come on stdin
+// (one per line), and logs to stdout, for the screenshots and numbers taken on a private display.
+// Does nothing without LLM_PANEL_QT_STEPS.
+//   wait:MS  open:ROW|TITLE  send:TEXT  stop  waitreply  end  top  scrollup:MS:PX  frames  stats
+//   shot:PATH  art:N  closeart  max  normal  size  log:TEXT  proxy  spin:1|0  quit
+//   card:N (where artifact N's Open button is)  where (the artifact's page and its link button)
+//   focus (which item has the keyboard focus)  hover (where the pointer is, found without a click)
+//   resize:WxH (not under the smallest size)  newchat  type:TEXT (composer text, not sent)
+//   fold:1|0 (the sidebar)  code:N (artifact N's source)  wide:1|0 (the pane)  toast:TEXT
+//   theme:NAME=VALUE (a Theme value, e.g. zoom=1.25)
+//   rect:TEXT[:N] (where the Nth button named TEXT is: a button's name is its text or tooltip)
+//   submit:TEXT (typed and sent from the composer)  held (the message waiting for the reply)
+//   palette:QUERY  pick:N (the palette's Nth entry)  find:TEXT  findnext  chatmenu  folders
+//   listmenu:ROW  thinkmenu  remember:MSG  closeall  hot:MSG (the pointer on message MSG)
+//   thought:MSG (its reasoning opened or closed)  folder:NAME (folded or unfolded)  pin
+//   move:FOLDER (the chat in the window; "" takes it out)  attach:PATH  retry:MSG  rename:TITLE
+//   startmodel  stopmodel  serverwait:STATE (until the server is in it, up to 30 s)  modelmenu
+//   ctxmenu  ctx:TOKENS  profile:N  serverlog (the log, at its end)
+//   settings:PAGE (Settings on a page; "" the last one)  settingsclose  settingsfind:WORDS
+//   settingsscroll:PX  setting:NAME=JSON  editprofile:N (-1 a new one)  editpreset:N
+//   memorymode:0|1  addfact:TEXT
+//   tools (the Tools menu)  toolspage:KEY (a tool's page)  tool:KEY=DIR (opens a tool: a stand-in)
+//   running (logs what quitting would leave running)  close (the window's close: it may ask)
+//   quitchoice:cancel|leave|stop (the quit prompt's answer)
+// spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
+// comes late is a real drop and not a frame there was nothing new to draw.
+Item {
+    id: t
+
+    required property ApplicationWindow win
+    required property Item chatList
+    required property ListView chatView
+    required property Loader artifactPane
+    required property Item composer
+    required property Item toast
+    required property var commandPalette
+    required property var findBar
+    required property var chatMenu
+    required property var thinkMenu
+    required property var rememberDialog
+    required property Item chatHeader
+    required property Item sidebar
+    required property var serverLog
+    required property var settingsPage
+    required property var toolsMenu
+    required property var quitPrompt
+    property var steps: []
+    property int at: 0
+    property bool firstFrame: false
+    // when a step that waits for something began (0: none is waiting)
+    property double waitingSince: 0
+
+    function log(s) {
+        Backend.log("qt: " + s);
+    }
+
+    // the first item under `item` with this objectName
+    function named(item, name) {
+        if (!item)
+            return null;
+        if (item.objectName === name)
+            return item;
+        for (let i = 0; i < item.children.length; i++) {
+            const found = named(item.children[i], name);
+            if (found)
+                return found;
+        }
+        return null;
+    }
+
+    // every button under `item` that is on screen and named `text`, in the order they are drawn
+    function buttons(item, text, out) {
+        if (!item || !item.visible)
+            return out;
+        if (item.text === text && typeof item.clicked === "function" && item.width > 0)
+            out.push(item);
+        for (let i = 0; i < item.children.length; i++)
+            buttons(item.children[i], text, out);
+        return out;
+    }
+
+    // "x,y,w,h" of an item in the window, or "none"
+    function rect(item) {
+        if (!item || !item.visible)
+            return "none";
+        const p = item.mapToItem(null, 0, 0);
+        return Math.round(p.x) + "," + Math.round(p.y) + "," + Math.round(item.width) + "," + Math.round(item.height);
+    }
+
+    function next() {
+        if (at >= steps.length)
+            return;
+        const s = steps[at++];
+        const i = s.indexOf(":");
+        const cmd = i < 0 ? s : s.slice(0, i);
+        const arg = i < 0 ? "" : s.slice(i + 1);
+        let wait = 1;
+        switch (cmd) {
+        case "wait":
+            wait = parseInt(arg);
+            break;
+        case "open":
+            {
+                const row = /^\d+$/.test(arg) ? parseInt(arg) : t.win.chats.find(arg);
+                t.chatList.select(row);
+                log("opened " + row + " rows=" + t.chatView.count + " messages=" + t.win.messages.messages);
+                break;
+            }
+        case "send":
+            t.chatView.follow = true;
+            t.win.messages.send(arg);
+            break;
+        case "stop":
+            t.win.messages.stop();
+            break;
+        case "waitreply":
+            if (t.win.messages.streaming) {
+                at--;
+                wait = 50;
+            } else {
+                log("reply " + t.win.messages.status);
+            }
+            break;
+        case "end":
+            t.chatView.follow = true;
+            t.chatView.positionViewAtEnd();
+            break;
+        case "top":
+            t.chatView.follow = false;
+            t.chatView.positionViewAtBeginning();
+            break;
+        case "scrollup":
+            {
+                const [ms, px] = arg.split(":").map(Number);
+                scroll.from = t.chatView.contentY;
+                scroll.to = t.chatView.contentY - px;
+                scroll.duration = ms;
+                t.chatView.follow = false;
+                scroll.start();
+                break;
+            }
+        case "frames":
+            Tools.resetFrames();
+            break;
+        case "stats":
+            log("frames " + Tools.frameStats() + " | " + t.win.messages.renderStats());
+            break;
+        case "shot":
+            log("shot " + arg + " " + Tools.grab(t.win, arg));
+            break;
+        case "art":
+            t.win.openArtifact(t.win.messages.artifactRow(parseInt(arg)));
+            log("artifact " + (t.win.artifact ? t.win.artifact.kind + " " + t.win.artifact.url : "none"));
+            break;
+        case "card":
+            {
+                const row = t.win.messages.artifactRow(parseInt(arg));
+                t.chatView.follow = false;
+                t.chatView.positionViewAtIndex(row, ListView.Center);
+                log("card " + arg + " " + rect(named(t.chatView.itemAtIndex(row), "open")));
+                break;
+            }
+        case "rect":
+            {
+                const cut = arg.lastIndexOf(":");
+                const nth = cut < 0 ? NaN : parseInt(arg.slice(cut + 1));
+                const name = isNaN(nth) ? arg : arg.slice(0, cut);
+                // the window, then its menus and dialogs
+                const found = buttons(Overlay.overlay, name, buttons(t.win.contentItem, name, []));
+                log("rect " + rect(found[isNaN(nth) ? 0 : nth]) + " of " + found.length);
+                break;
+            }
+        case "where":
+            log("where web " + rect(named(t.artifactPane.item, "artifactWeb")) + " link " + rect(named(t.artifactPane.item, "openLink")));
+            break;
+        case "hover":
+            log("hover " + Math.round(hover.point.position.x) + "," + Math.round(hover.point.position.y) + " size " + t.win.width + "x" + t.win.height);
+            break;
+        case "focus":
+            log("focus active=" + t.win.active + " item=" + t.win.activeFocusItem);
+            break;
+        case "closeart":
+            t.win.artifact = null;
+            break;
+        case "resize":
+            {
+                // never under the window's smallest size: a user can't drag it there either
+                const [w, h] = arg.split("x").map(Number);
+                t.win.width = Math.max(w, t.win.minimumWidth);
+                t.win.height = Math.max(h, t.win.minimumHeight);
+                break;
+            }
+        case "newchat":
+            t.win.newChat();
+            break;
+        case "type":
+            t.composer.text = arg.replace(/\\n/g, "\n");
+            t.composer.focusInput();
+            break;
+        case "fold":
+            t.win.sidebarFolded = arg === "1";
+            break;
+        case "code":
+            t.win.openArtifact(t.win.messages.artifactRow(parseInt(arg)), true);
+            break;
+        case "wide":
+            t.win.paneWide = arg === "1";
+            break;
+        case "toast":
+            t.toast.show(arg);
+            break;
+        case "theme":
+            {
+                const eq = arg.indexOf("=");
+                const value = arg.slice(eq + 1);
+                Theme[arg.slice(0, eq)] = isNaN(Number(value)) ? value : Number(value);
+                break;
+            }
+        case "max":
+            t.win.showMaximized();
+            break;
+        case "normal":
+            t.win.showNormal();
+            break;
+        case "size":
+            log("size " + t.win.width + "x" + t.win.height + " visibility=" + t.win.visibility);
+            break;
+        case "log":
+            log(arg);
+            break;
+        case "spin":
+            spinner.visible = arg === "1";
+            break;
+        case "proxy":
+            log("proxy-hits " + Backend.proxyHits());
+            break;
+        case "submit":
+            t.composer.text = arg;
+            t.composer.submit();
+            break;
+        case "held":
+            log("held " + JSON.stringify(t.win.messages.held));
+            break;
+        case "palette":
+            t.commandPalette.show();
+            t.commandPalette.type(arg);
+            wait = 400;
+            break;
+        case "pick":
+            t.commandPalette.pick(parseInt(arg));
+            wait = 300;
+            break;
+        case "find":
+            t.findBar.show();
+            t.findBar.type(arg);
+            log("find " + t.findBar.rows.length + " at " + t.findBar.at + " row " + t.chatView.findRow);
+            break;
+        case "findnext":
+            t.findBar.step(1);
+            log("find at " + t.findBar.at + " row " + t.chatView.findRow);
+            break;
+        case "chatmenu":
+            t.win.chatMenuAt(true);
+            break;
+        case "folders":
+            t.chatMenu.page = "folders";
+            break;
+        case "listmenu":
+            {
+                const row = parseInt(arg);
+                t.chatList.menuRequested(t.win.chats.chatId(row), t.chatList, Math.round(120 * Theme.zoom), Math.round((row + 1.5) * Theme.rowHeight));
+                break;
+            }
+        case "thinkmenu":
+            t.thinkMenu.openUnder(t.composer.thinkChip);
+            break;
+        case "remember":
+            t.win.remember(parseInt(arg));
+            break;
+        case "closeall":
+            t.chatMenu.close();
+            t.thinkMenu.close();
+            t.sidebar.modelMenu.close();
+            t.sidebar.contextMenu.close();
+            t.serverLog.close();
+            t.settingsPage.modelSheet.editor.close();
+            t.settingsPage.modelSheet.contextMenu.close();
+            t.settingsPage.chatSheet.presetEditor.close();
+            t.toolsMenu.close();
+            t.quitPrompt.close();
+            t.commandPalette.close();
+            t.rememberDialog.close();
+            t.findBar.hide();
+            break;
+        case "hot":
+            t.chatView.hoveredMsg = parseInt(arg);
+            break;
+        case "thought":
+            t.chatView.toggleThought(parseInt(arg), false);
+            break;
+        case "folder":
+            t.win.chats.toggleFolder(arg);
+            break;
+        case "pin":
+            t.win.chats.togglePin(t.win.messages.chatId);
+            break;
+        case "move":
+            t.win.chats.moveToFolder(t.win.messages.chatId, arg);
+            break;
+        case "attach":
+            t.win.messages.attach(arg);
+            break;
+        case "retry":
+            t.chatView.follow = true;
+            t.win.messages.retry(parseInt(arg));
+            break;
+        case "rename":
+            t.win.chats.rename(t.win.messages.chatId, arg);
+            break;
+        case "startmodel":
+            Backend.startModel();
+            break;
+        case "stopmodel":
+            Backend.stopModel();
+            break;
+        case "serverwait":
+            if (Backend.serverState !== arg && Date.now() - (waitingSince || Date.now()) < 30000) {
+                if (!waitingSince)
+                    waitingSince = Date.now();
+                at--;
+                wait = 100;
+                break;
+            }
+            log("server " + Backend.serverState + (Backend.serverState === arg ? "" : " (waited for " + arg + ")") + " after " + Math.round((Date.now() - (waitingSince || Date.now())) / 100) / 10 + " s");
+            waitingSince = 0;
+            break;
+        case "modelmenu":
+            t.sidebar.modelMenu.openUnder(t.sidebar.modelCard.nameItem);
+            break;
+        case "ctxmenu":
+            t.sidebar.contextMenu.openUnder(t.sidebar.modelCard.contextItem);
+            break;
+        case "ctx":
+            Backend.setContext(parseInt(arg));
+            break;
+        case "profile":
+            Backend.selectProfile(parseInt(arg));
+            break;
+        case "serverlog":
+            t.serverLog.show();
+            break;
+        case "settings":
+            t.win.openSettings(arg);
+            break;
+        case "settingsclose":
+            t.win.closeSettings();
+            break;
+        case "settingsfind":
+            t.settingsPage.search.text = arg;
+            break;
+        case "settingsscroll":
+            t.settingsPage.flick.contentY = parseInt(arg);
+            break;
+        case "setting":
+            Backend.setSetting(arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1));
+            break;
+        case "editprofile":
+            t.settingsPage.modelSheet.editor.edit(parseInt(arg));
+            break;
+        case "editpreset":
+            t.settingsPage.chatSheet.presetEditor.edit(t.settingsPage.chatSheet.presets, parseInt(arg));
+            break;
+        case "memorymode":
+            if (arg === "1")
+                t.settingsPage.memorySheet.openText();
+            else
+                t.settingsPage.memorySheet.mode = 0;
+            break;
+        case "addfact":
+            if (t.settingsPage.memorySheet.change("add", -1, arg))
+                t.settingsPage.memorySheet.added = t.settingsPage.memorySheet.added.concat([arg]);
+            break;
+        case "tools":
+            t.toolsMenu.prepare();
+            t.toolsMenu.openOver(t.sidebar.toolsButton);
+            break;
+        case "toolspage":
+            t.toolsMenu.page = arg;
+            break;
+        case "tool":
+            Backend.openTool(arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1));
+            break;
+        case "running":
+            log("running: " + Backend.running());
+            break;
+        case "close":
+            log("close");
+            t.win.close();
+            break;
+        case "quitchoice":
+            log("quit prompt: " + arg);
+            t.quitPrompt.close();
+            if (arg === "leave")
+                t.quitPrompt.leaveRequested();
+            else if (arg === "stop")
+                t.quitPrompt.stopRequested();
+            break;
+        case "quit":
+            log("quit");
+            Tools.quit(0);
+            return;
+        default:
+            log("unknown step " + s);
+        }
+        timer.interval = Math.max(1, wait);
+        timer.start();
+    }
+
+    Component.onCompleted: {
+        if (!Backend.testing)
+            return;
+        Tools.watchFrames(t.win);
+        steps = Backend.env("LLM_PANEL_QT_STEPS").split(";").map(s => s.trim()).filter(s => s !== "");
+        log("ready steps=" + steps.length);
+        Backend.listen();
+        timer.start();
+    }
+
+    Rectangle {
+        id: spinner
+
+        visible: false
+        width: 6
+        height: 6
+        x: 2
+        y: t.win.height - 8
+        color: Theme.textDim
+        RotationAnimation on rotation {
+            running: spinner.visible
+            loops: Animation.Infinite
+            from: 0
+            to: 360
+            duration: 1000
+        }
+    }
+
+    Connections {
+        function onStep(line) {
+            t.steps.push(line);
+            if (!timer.running)
+                timer.start();
+        }
+
+        enabled: Backend.testing
+        target: Backend
+    }
+
+    Timer {
+        id: timer
+
+        interval: 1
+        onTriggered: t.next()
+    }
+
+    NumberAnimation {
+        id: scroll
+
+        target: t.chatView
+        property: "contentY"
+        easing.type: Easing.Linear
+        onFinished: t.log("scrolled to " + Math.round(t.chatView.contentY))
+    }
+
+    Connections {
+        function onFrameSwapped() {
+            if (!t.firstFrame) {
+                t.firstFrame = true;
+                t.log("first-frame");
+            }
+        }
+
+        enabled: Backend.testing && !t.firstFrame
+        target: t.win
+    }
+
+    // where the pointer is, for the checks that may not click (the first wheel over an artifact).
+    // It sits on the window's own item, over everything this overlay is beside: a hover handler
+    // on the overlay itself would be the one thing under the pointer, and nothing in the window
+    // would light up under it during a test.
+    HoverHandler {
+        id: hover
+
+        parent: t.win.contentItem
+        enabled: Backend.testing
+    }
+
+    // where presses land in the window, for the move and resize checks
+    PointHandler {
+        enabled: Backend.testing
+        acceptedButtons: Qt.LeftButton
+        onActiveChanged: if (active)
+            t.log("press " + Math.round(point.position.x) + "," + Math.round(point.position.y) + " size " + t.win.width + "x" + t.win.height)
+    }
+
+    Connections {
+        function onVisibilityChanged() {
+            t.log("visibility " + t.win.visibility + " size " + t.win.width + "x" + t.win.height);
+        }
+
+        function onWidthChanged() {
+            t.log("width " + t.win.width);
+        }
+
+        function onHeightChanged() {
+            t.log("height " + t.win.height);
+        }
+
+        enabled: Backend.testing
+        target: t.win
+    }
+}

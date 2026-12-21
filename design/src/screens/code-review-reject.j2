@@ -1,0 +1,10 @@
+{% extends "screens/code-review.j2" %}
+{# Code, Review mode: rejecting a file the terminal may have changed asks first. #}
+{% block over %}
+<div class="scrim"></div>
+<div class="dialog" style="width:440px">
+  <div class="dlg-h">Reject TODO.md?<button class="ib">{{ icon("x") }}</button></div>
+  <div class="dlg-b"><p><b>TODO.md</b> changed while you were using the terminal, so the change may be yours and not the agent's. Rejecting deletes the file: it didn't exist before the task.</p></div>
+  <div class="dlg-f"><button class="btn lg is-focus">Keep it</button><button class="btn lg danger">Reject anyway</button></div>
+</div>
+{% endblock %}

@@ -1,6 +1,7 @@
 //! Starting/stopping llama-server (or using a remote OpenAI-compatible profile)
 //! and watching its state on a background thread (polled every 1.5 s).
 use crate::platform::{self, Sig};
+use crate::repaint::Repaint;
 use crate::store::{ModelProfile, models_dir, root};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -72,6 +73,8 @@ pub struct Server {
     /// that an engine process it leaves behind (Basalt's runs in its own process group) can still be
     /// stopped after the server itself has exited or been killed.
     stop_kids: Arc<Mutex<Vec<(i32, u64)>>>,
+    /// See [`Server::own_only`].
+    own_only: Arc<AtomicBool>,
 }
 
 /// How long a stop waits before escalating to SIGKILL.
@@ -213,6 +216,26 @@ fn basalt_command(ctx: u64, port: u16) -> std::process::Command {
     }
 }
 
+/// The engine that serves a profile, as the status bar and About name it: "Basalt" (the bundled
+/// server, with its release version when its `BUILD.json` gives one), "llama.cpp", or "remote" for
+/// an endpoint elsewhere, whose engine isn't known.
+pub fn engine_name(p: &ModelProfile) -> String {
+    if p.is_remote {
+        return "remote".into();
+    }
+    if !p.use_script {
+        return "llama.cpp".into();
+    }
+    let b = root().join("basalt");
+    [b.join("bin").join("BUILD.json"), b.join("BUILD.json")]
+        .iter()
+        .find_map(|f| std::fs::read_to_string(f).ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["version"].as_str().map(|v| v.trim().to_string()))
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| "Basalt".into(), |v| format!("Basalt {v}"))
+}
+
 /// Any model server — `llama-server`, or Basalt's `python -m serve.server` — whose command line holds
 /// `model_file` or names `port`, whoever started it: setup changes the engine only while there's
 /// none. A profile's own server is [`profile_server_pid`].
@@ -293,7 +316,7 @@ fn vram() -> Option<(u64, u64)> {
 }
 
 impl Server {
-    pub fn new(ctx: egui::Context, profile: ModelProfile, n_ctx: u64) -> Self {
+    pub fn new(ctx: Repaint, profile: ModelProfile, n_ctx: u64) -> Self {
         let is_remote = profile.is_remote;
         let init_ctx = if is_remote { profile.default_ctx.max(4096) } else { n_ctx };
         let s = Server {
@@ -311,6 +334,7 @@ impl Server {
             epoch: Arc::new(AtomicU64::new(0)),
             by_panel: Arc::new(AtomicBool::new(false)),
             stop_kids: Arc::new(Mutex::new(Vec::new())),
+            own_only: Arc::new(AtomicBool::new(false)),
         };
         if !is_remote {
             let p = s.profile.lock().unwrap().clone();
@@ -338,7 +362,20 @@ impl Server {
             epoch: self.epoch.clone(),
             by_panel: self.by_panel.clone(),
             stop_kids: self.stop_kids.clone(),
+            own_only: self.own_only.clone(),
         }
+    }
+
+    /// Under test: Stop, and the kill that follows a stop that takes too long, act only on the
+    /// process `start` launched, by its pid; never on a server found by its port or model file.
+    pub fn own_only(&self) {
+        self.own_only.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether a stop may signal the server `pid`: always, except under [`Server::own_only`], where
+    /// only the process `start` launched (still running) may be.
+    fn may_signal(&self, pid: i32) -> bool {
+        !self.own_only.load(Ordering::Relaxed) || self.child_alive().is_some_and(|c| c as i32 == pid)
     }
 
     /// True when the model server that is currently running (or loading) was launched by LLM Panel
@@ -497,7 +534,7 @@ impl Server {
         if prof.is_remote {
             return;
         }
-        let target = match profile_server_pid(prof.port, &prof.model) {
+        let target = match profile_server_pid(prof.port, &prof.model).filter(|&pid| self.may_signal(pid)) {
             Some(pid) => Some((pid, false)),
             // spawned with spawn_group, so its pid is the group id
             None => self.child_alive().map(|pid| (pid as i32, true)),
@@ -551,7 +588,7 @@ impl Server {
         true
     }
 
-    fn poll(&self, ctx: &egui::Context) {
+    fn poll(&self, ctx: &Repaint) {
         let epoch = self.epoch.load(Ordering::SeqCst);
         let prof = self.profile.lock().unwrap().clone();
         let v = vram();
@@ -574,7 +611,7 @@ impl Server {
         }
     }
 
-    fn poll_remote(&self, prof: &ModelProfile, v: Option<(u64, u64)>, epoch: u64, ctx: &egui::Context) {
+    fn poll_remote(&self, prof: &ModelProfile, v: Option<(u64, u64)>, epoch: u64, ctx: &Repaint) {
         let mut i = self.info.lock().unwrap();
         if self.epoch.load(Ordering::SeqCst) != epoch {
             return; // the profile changed meanwhile; the next poll uses the new one
@@ -591,7 +628,7 @@ impl Server {
         }
     }
 
-    fn poll_local(&self, prof: &ModelProfile, v: Option<(u64, u64)>, epoch: u64, ctx: &egui::Context) {
+    fn poll_local(&self, prof: &ModelProfile, v: Option<(u64, u64)>, epoch: u64, ctx: &Repaint) {
         let mut crashed = false;
         let mut child_pid = None;
         let mut guard = self.child.lock().unwrap();
@@ -634,7 +671,9 @@ impl Server {
                 }
             }
             (Some(pid), Some(t)) => {
-                if t.elapsed() > KILL_AFTER {
+                if !self.may_signal(pid) {
+                    // (under test: a server this one didn't launch is never signalled)
+                } else if t.elapsed() > KILL_AFTER {
                     self.kill_tree(pid, false);
                 } else {
                     self.remember_kids(pid);

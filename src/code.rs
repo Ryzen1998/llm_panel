@@ -2,7 +2,8 @@
 //! approve edits and commands. This file only keeps state and draws; the agent loop runs in an
 //! engine (`agent.rs`) that takes [`Cmd`]s and reports back with [`Ev`]s, drained once per frame.
 use crate::agent::{self, AlwaysRule, ApprovalMode, Cmd, DownReason, Engine, Ev, HistoryMessage, HistoryTool, PermissionDecision, QuestionKind, SessionInfo, StopReason, TodoItem};
-use crate::effort::{self, Effort};
+use crate::effort::Effort;
+use crate::effort_ui;
 use crate::plan;
 use crate::shot::Phase;
 use crate::review;
@@ -1045,7 +1046,7 @@ impl CodeScreen {
     fn start_engine(&mut self) {
         let demo = std::env::var_os("LLM_PANEL_CODE_DEMO").map(PathBuf::from);
         let opts = agent::EngineOpts { n_ctx: self.n_ctx.clone(), port: self.port, memory: self.memory_on.clone() };
-        self.engine = Some(Engine::start(agent::backend(demo, opts), self.ctx.clone()));
+        self.engine = Some(Engine::start(agent::backend(demo, opts), crate::waker(&self.ctx)));
     }
 
     fn sync_env(&mut self, env: &Env) {
@@ -3135,7 +3136,7 @@ impl CodeScreen {
                     self.out.push(Out::Think(e));
                 }
             }
-            "THINKMENU" => effort::open_menu(&self.ctx, "code"),
+            "THINKMENU" => effort_ui::open_menu(&self.ctx, "code"),
             "INSTALL" => self.start_install(),
             "PAUSE" => agent::MOCK_PAUSED.store(true, Ordering::Relaxed),
             "PLAY" => agent::MOCK_PAUSED.store(false, Ordering::Relaxed),
@@ -3540,14 +3541,10 @@ fn clean_output(s: &str) -> String {
     out
 }
 
+pub use crate::store::tilde;
+
 fn home() -> String {
     std::env::var("HOME").unwrap_or_default()
-}
-
-/// `/home/me/x` as `~/x`.
-pub fn tilde(p: &str) -> String {
-    let h = home();
-    if !h.is_empty() && (p == h || p.starts_with(&format!("{h}/"))) { format!("~{}", &p[h.len()..]) } else { p.to_string() }
 }
 
 /// A path as shown in a step: relative to the project when inside it.
@@ -4813,7 +4810,7 @@ impl CodeScreen {
                             let tip = "Thinking effort: higher is slower, but more reliable on harder tasks.\n\
                                        Changing it during a session makes the next reply slower, because the model rereads the session.";
                             let about = "How long the agent thinks before it acts.";
-                            if let Some(e) = effort::pill(ui, "code", self.think, effort::Look::Chip, (env.sizes.1, small), tip, about) {
+                            if let Some(e) = effort_ui::pill(ui, "code", self.think, effort_ui::Look::Chip, (env.sizes.1, small), tip, about) {
                                 self.acts.push(A::Think(e));
                             }
                             if ready {
@@ -6346,7 +6343,7 @@ mod tests {
     fn recorded() -> (CodeScreen, std::sync::Arc<std::sync::Mutex<Vec<Cmd>>>) {
         let log = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
         let mut c = screen();
-        c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), egui::Context::default()));
+        c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), crate::repaint::Repaint::default()));
         c.server = Some("recorder".into());
         (c, log)
     }
@@ -7768,7 +7765,7 @@ mod tests {
         }
         // the new engine (a recorder here) says hello
         let log = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
-        c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), egui::Context::default()));
+        c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), crate::repaint::Repaint::default()));
         c.on_event(Ev::HelloOk { version: 1, server: "recorder".into(), capabilities: vec![] });
         assert_eq!(c.session.as_deref(), Some("s"));
         assert!(!c.compacting && c.compaction.is_none());
@@ -7811,7 +7808,7 @@ mod tests {
         c.acts.push(A::Retry);
         c.apply(&env);
         let log = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
-        c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), egui::Context::default()));
+        c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), crate::repaint::Repaint::default()));
         drop(lock);
         settle(&mut c);
         assert!(c.queued_send.is_some());

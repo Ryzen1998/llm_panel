@@ -1,0 +1,58 @@
+{# The Settings page: a page in the main area (not a dialog), its sections in a 200 px list on the left. #}
+{% import "g/_parts.j2" as p %}
+
+{# sel: general | chat | model | code | mcp | memory | keys | about.  The caller is the section's body. #}
+{% macro frame(sel="chat", find="") -%}
+<section class="pane">
+  <div class="pane-h">
+    <div class="title">{{ icon("settings") }}Settings</div>
+    <span class="sp"></span>
+    <div class="inp {{ 'is-focus' if find }}" style="width:220px">{{ icon("search") }}{% if find %}<span>{{ find }}</span><span class="caret"></span>{% else %}<span class="ph">Search settings</span>{% endif %}</div>
+    <button class="ib">{{ icon("x") }}</button>
+  </div>
+  <div class="set">
+    <nav class="set-nav">
+      {% for key, ic, label, n in [
+        ("general", "sliders-horizontal", "General", ""), ("chat", "message-square", "Chat", ""), ("model", "cpu", "Model", ""),
+        ("code", "code-xml", "Code agent", ""), ("mcp", "plug", "MCP servers", "6"), ("memory", "brain", "Memory", "15"),
+        ("keys", "keyboard", "Shortcuts", "")] %}
+      <div class="it {{ 'sel' if key == sel }}">{{ icon(ic) }}<span class="nm">{{ label }}</span>{% if n %}<span class="meta">{{ n }}</span>{% endif %}</div>
+      {% endfor %}
+      <div class="sep"></div>
+      <div class="it">{{ icon("wand-sparkles") }}<span class="nm">Setup wizard…</span></div>
+      <div class="it {{ 'sel' if sel == 'about' }}">{{ icon("info") }}<span class="nm">About</span><span class="meta">0.3.0</span></div>
+    </nav>
+    <div class="set-body">{{ caller() }}</div>
+  </div>
+</section>
+{%- endmacro %}
+
+{# The MCP section's own tabs. #}
+{% macro mcp_tabs(tab="installed") -%}
+<div class="utabs">
+  <button class="{{ 'on' if tab == 'installed' }}">Installed<span class="cnt">6</span></button>
+  <button class="{{ 'on' if tab == 'machine' }}">On this machine<span class="cnt">6</span></button>
+  <button class="{{ 'on' if tab == 'catalog' }}">Catalog</button>
+  <div class="end">
+    <button class="btn sm">{{ icon("clipboard-paste") }}Paste JSON</button>
+    <button class="btn sm primary">{{ icon("plus") }}Add server</button>
+  </div>
+</div>
+{%- endmacro %}
+
+{# One server row. state: on | off | bad | busy | denied #}
+{% macro server(name, cmd, ic="box", state="on", tools="", note="", src="") -%}
+<div class="srv {{ 'is-off' if state in ('off', 'denied') }}">
+  <span class="tile">{{ icon(ic) }}</span>
+  <div class="who">
+    <b>{{ name }}{% if tools %}<span class="tag {{ 'ok' if state == 'on' }}">{{ tools }}</span>{% endif %}{% if state == "denied" %}<span class="tag warn">not allowed</span>{% endif %}{% if state == "bad" %}<span class="tag bad">didn't start</span>{% endif %}{% if src %}<span class="tag">{{ src }}</span>{% endif %}</b>
+    <small>{{ cmd }}</small>
+    {% if state == "bad" %}<small class="prose bad">{{ note }}</small>{% endif %}
+  </div>
+  {% if state == "busy" %}<span class="meta" style="display:flex;gap:7px;align-items:center"><span class="spin"></span>checking…</span>
+  {% elif state != "bad" and note %}<span class="meta">{{ note }}</span>{% endif %}
+  <button class="btn sm {{ 'is-off' if state == 'busy' }}">Check</button>
+  {{ caller() if caller else "" }}
+  <span class="sw {{ 'on' if state in ('on', 'bad', 'busy') }}"></span>
+</div>
+{%- endmacro %}

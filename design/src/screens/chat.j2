@@ -1,0 +1,37 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_artpane.j2" as a %}
+{% import "shared/_data.j2" as d %}
+{# Chat: a finished reply with code blocks; its artifact is open in the docked pane. #}
+{% block side %}{{ p.sidebar("chat", "ready") }}{% endblock %}
+{% block status %}{{ p.statusbar("chat") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_chat() }}
+  <div class="thread">
+    <div class="flow">
+      <div class="msg">
+        <span class="av">{{ icon("user") }}</span>
+        <div>
+          {{ p.user_head("14:02") }}
+          <div class="body"><p>Make the focus sessions 50 minutes, and have the ring drain instead of fill.</p></div>
+        </div>
+      </div>
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          {{ p.ai_head("14:02", thought="6 s", speed="74 tok/s") }}
+          <div class="body"><p>Done. Focus sessions now run <b>50 minutes</b>, and the ring starts full and drains as the time runs out.</p></div>
+          {{ p.artrow() }}
+          <div class="body"><p>The timekeeping didn't need to change. It compares against a deadline instead of counting ticks, so it stays right while the window is in the background:</p></div>
+          {{ p.code_block("javascript", d.code_tick) }}
+          <div class="body"><p>For other lengths, change the two constants at the top:</p></div>
+          {{ p.code_block("javascript", d.code_consts) }}
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="dock">{{ p.composer_chat("typing", think_state=think_state | default("")) }}</div>
+</section>
+{{ a.artpane("preview", note=art_note | default("")) }}
+{% endblock %}

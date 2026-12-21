@@ -3,16 +3,22 @@ name = "llm-panel"
 version = "0.3.0"
 edition = "2024"
 
-# a workspace of its own, so a checkout inside another one (a worktree) builds by itself
+# A workspace of its own, so a checkout inside another one (a worktree) builds by itself.
+# The engine (engine/, the library `llm_panel_engine`) is everything that doesn't draw: this egui app
+# and the Qt Quick app (qt/, being built to replace it) both use it. Its sources stay in src/,
+# listed in src/engine.rs.
+# `cargo build` here builds LLM Panel only; add `-p llm-panel-qt` (or `--workspace`) for the Qt app.
+# The engine's own unit tests run with `-p llm-panel-engine` or `--workspace`.
 [workspace]
+members = ["engine", "qt"]
 
 [dependencies]
+llm-panel-engine = { path = "engine" }
 alacritty_terminal = { version = "0.26", default-features = false }
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "wayland", "x11"] }
 egui = "0.37.0"
 # only here to switch on colour emoji rendering in egui's text painter
 epaint = { version = "0.37.0", default-features = false, features = ["color_fonts"] }
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = "3"
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -21,32 +27,30 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 base64 = "0.22"
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
-fastrand = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 unicode-width = "0.2"
 # line diffs for the coding screen (no dependencies with only "text")
 similar = { version = "2", default-features = false, features = ["text"] }
-# fingerprints of a project's own MCP servers, so a changed server asks again
-sha2 = "0.10"
-# Codex's MCP settings, for the MCP page's "On this machine"
-toml = "0.9"
 # the window's display and surface handles (which windowing system it's on)
 raw-window-handle = "0.6"
 
-# the platform layer's Linux body (src/platform/linux)
+# the platform layer (src/platform) is the engine's; tests/ compile it on its own (`#[path]`), so
+# they need its crates (and the screens' own tests use libc on Linux)
+[dev-dependencies]
+fastrand = "2"
+sha2 = "0.10"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-# Wayland protocols for screenshots (platform::screen): the versions winit already uses
+
+[target.'cfg(unix)'.dev-dependencies]
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
-# screenshots (platform::screen): the compositor's screen copy on wlroots desktops, and X11's
-# root window; both are already built for winit and arboard
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 x11rb = { version = "0.13", features = ["randr"] }
 
-# the platform layer's Windows body (src/platform/windows)
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = [
     "Wdk_System_Threading",
     "Win32_Foundation",
@@ -71,7 +75,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# which of Windows' fonts has a glyph, for the terminal's fallback fonts (egui already uses it)
 skrifa = { version = "0.44", default-features = false, features = ["std", "autohint_shaping"] }
 
 [profile.release]

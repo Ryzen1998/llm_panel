@@ -1,0 +1,104 @@
+// LLM Panel's artifact pages: compiles a React artifact (JSX or TSX) with Babel and renders its default
+// export into #root. Imports resolve to the built-in libraries; anything else says it isn't
+// available offline.
+(async function () {
+  "use strict";
+  var root = document.getElementById("root");
+  var fail = function (message) {
+    var box = document.createElement("pre");
+    box.id = "lp-error";
+    box.textContent = message;
+    root.replaceChildren(box);
+    if (window.__lpReport) window.__lpReport(message.split("\n")[0]);
+  };
+  // a module object: named members of a global, with the global as its default
+  var mod = function (lib, extra) {
+    return new Proxy({}, {
+      get: function (_, k) {
+        if (k === "__esModule") return true;
+        if (k === "default") return lib;
+        if (extra && k in extra) return extra[k];
+        return lib[k];
+      },
+      has: function (_, k) { return k === "default" || k === "__esModule" || k in lib; },
+    });
+  };
+  // lucide-react isn't built in: its icons draw as a small neutral glyph instead of failing
+  var icon = function (props) {
+    props = props || {};
+    var size = props.size || 24;
+    return React.createElement("svg", {
+      width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: props.color || "currentColor",
+      strokeWidth: props.strokeWidth || 2, strokeLinecap: "round", strokeLinejoin: "round", className: props.className, style: props.style,
+    }, React.createElement("circle", { cx: 12, cy: 12, r: 9 }), React.createElement("circle", { cx: 12, cy: 12, r: 1.5, fill: "currentColor" }));
+  };
+  var icons = new Proxy({}, {
+    get: function (_, k) { return k === "__esModule" ? true : k === "default" ? icons : icon; },
+  });
+  var jsx = function (type, props, key) {
+    return React.createElement(type, key === undefined ? props : Object.assign({}, props, { key: key }));
+  };
+  var selfRendered = false;
+  var createRoot = ReactDOM.createRoot, legacyRender = ReactDOM.render;
+  ReactDOM.createRoot = function () { selfRendered = true; return createRoot.apply(ReactDOM, arguments); };
+  ReactDOM.render = function () { selfRendered = true; return legacyRender.apply(ReactDOM, arguments); };
+  var modules = {
+    "react": mod(React),
+    "react-dom": mod(ReactDOM),
+    "react-dom/client": mod(ReactDOM),
+    "react/jsx-runtime": mod({ jsx: jsx, jsxs: jsx, jsxDEV: jsx, Fragment: React.Fragment }),
+    "lucide-react": icons,
+  };
+  if (window.Chart) modules["chart.js"] = modules["chart.js/auto"] = mod(window.Chart, { Chart: window.Chart, registerables: [] });
+  if (window.d3) modules["d3"] = mod(window.d3);
+  if (window.THREE) modules["three"] = mod(window.THREE);
+  if (window.mermaid) modules["mermaid"] = mod(window.mermaid);
+  var builtIn = "React, ReactDOM, Chart.js, D3, Three.js, Mermaid and Tailwind classes";
+  try {
+    var source = await (await fetch("source.jsx")).text();
+    var code = Babel.transform(source, {
+      filename: "App.tsx",
+      presets: [["react", { runtime: "classic" }], "typescript"],
+      plugins: ["transform-modules-commonjs"],
+    }).code;
+    // ES modules the component imports (three's add-ons): loaded before it runs
+    var specs = [];
+    code.replace(/require\("([^"]+)"\)/g, function (_, s) { specs.push(s); return _; });
+    for (var i = 0; i < specs.length; i++) {
+      var s = specs[i];
+      if (modules[s]) continue;
+      var addon = s.match(/^three\/(?:examples\/jsm|addons)\/(.+?)(?:\.js)?$/);
+      if (addon) {
+        try { modules[s] = await import("/lib/three/addons/" + addon[1] + ".js"); }
+        catch (e) { throw new Error("\"" + s + "\" isn't built in. Built in: " + builtIn + ", and three's OrbitControls and PointerLockControls."); }
+      }
+    }
+    var require = function (name) {
+      if (modules[name]) return modules[name];
+      throw new Error("\"" + name + "\" isn't available offline. Built in: " + builtIn + ".");
+    };
+    var module = { exports: {} };
+    new Function("require", "module", "exports", "React", code)(require, module, module.exports, React);
+    if (selfRendered) return;
+    var exp = module.exports;
+    var App = exp.default || exp.App;
+    if (!App) {
+      for (var k in exp) if (typeof exp[k] === "function") { App = exp[k]; break; }
+    }
+    if (!App) throw new Error("The component has no default export to show.");
+    var Boundary = (function (Base) {
+      function B(p) { Base.call(this, p); this.state = { error: null }; }
+      B.prototype = Object.create(Base.prototype);
+      B.getDerivedStateFromError = function (error) { return { error: error }; };
+      B.prototype.componentDidCatch = function (error) { if (window.__lpReport) window.__lpReport(String(error && error.message || error)); };
+      B.prototype.render = function () {
+        if (this.state.error) return React.createElement("pre", { id: "lp-error" }, String(this.state.error.stack || this.state.error));
+        return this.props.children;
+      };
+      return B;
+    })(React.Component);
+    createRoot.call(ReactDOM, root).render(React.createElement(Boundary, null, React.createElement(App)));
+  } catch (e) {
+    fail(String((e && (e.message || e)) || e));
+  }
+})();

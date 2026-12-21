@@ -1,0 +1,51 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_settings.j2" as s %}
+{# Settings · Model: the profiles, and the local server's own settings. #}
+{% block side %}{{ p.sidebar("chat", "ready", foot="settings") }}{% endblock %}
+{% block status %}{{ p.statusbar("chat", speed="") }}{% endblock %}
+{% block panes %}
+{% call s.frame("model") %}
+<div class="set-col">
+  <div class="sec-h"><h3>Models</h3><span class="meta">2 profiles</span><span class="sp"></span><button class="btn sm">{{ icon("plus") }}Add a profile</button></div>
+  <div class="srv">
+    <span class="tile acc">{{ icon("cpu") }}</span>
+    <div class="who"><b>Qwen4 35B Unbound<span class="tag acc">in use</span></b><small>on this computer · Basalt 0.8.0 · 127.0.0.1:8080 · qwen4-unbound</small></div>
+    <span class="meta" style="display:flex;gap:7px;align-items:center"><span class="led ok"></span>ready</span>
+    <button class="ib">{{ icon("pencil") }}</button>
+  </div>
+  <div class="srv">
+    <span class="tile">{{ icon("globe") }}</span>
+    <div class="who"><b>Workstation</b><small>remote · http://192.168.1.20:8080/v1 · qwen4-unbound</small></div>
+    <button class="btn sm">Use</button>
+    <button class="ib">{{ icon("pencil") }}</button>
+  </div>
+  <div class="sec-h"><h3>Qwen4 35B Unbound</h3><span class="meta">the model on this computer</span></div>
+  <div class="srow">
+    <div class="lab"><b>Context size</b><small>How much of a conversation the model sees. Changing it reloads the model, about 35 s.</small></div>
+    <div class="dd">256K tokens{{ icon("chevron-down") }}</div>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Start the model with LLM Panel</b><small>Loads it as soon as the window opens.</small></div>
+    <span class="sw"></span>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Stop the model when idle</b><small>Frees the GPU after this long without a request.</small></div>
+    <div class="ctl"><div class="inp num">30 min</div><span class="sw on"></span></div>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Model file</b><small class="mono" style="font-size:11px">~/local-llm/models/Qwen4-35B-A3B-Unbound-NVFP4.basalt · 32.0 GiB</small></div>
+    <button class="btn">{{ icon("folder-open") }}Show in folder</button>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Server log</b><small>What Basalt printed while loading and answering.</small></div>
+    <button class="btn">{{ icon("scroll-text") }}Open the log</button>
+  </div>
+  <div class="sec-h"><h3>Memory in use</h3><span class="meta">now</span></div>
+  <div class="g2" style="padding-top:12px">
+    <div><div class="meter-h"><span class="caps">RAM</span><b>13.5 of 31.1 GB</b></div>{{ p.bars(43, 32) }}</div>
+    <div><div class="meter-h"><span class="caps">VRAM</span><b>14.9 of 15.9 GB</b></div>{{ p.bars(94, 32) }}</div>
+  </div>
+</div>
+{% endcall %}
+{% endblock %}

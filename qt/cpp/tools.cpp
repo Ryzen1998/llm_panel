@@ -1,0 +1,88 @@
+#include "tools.h"
+
+#include <QClipboard>
+#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QImage>
+#include <QMutexLocker>
+#include <algorithm>
+
+Tools::Tools(QObject *parent)
+    : QObject(parent)
+{
+    m_clock.start();
+}
+
+bool Tools::grab(QQuickWindow *window, const QString &path)
+{
+    if (!window)
+        return false;
+    const QImage img = window->grabWindow();
+    return !img.isNull() && img.save(path);
+}
+
+void Tools::copy(const QString &text)
+{
+    QGuiApplication::clipboard()->setText(text);
+}
+
+double Tools::now() const
+{
+    return double(m_clock.nsecsElapsed()) / 1e6;
+}
+
+void Tools::watchFrames(QQuickWindow *window)
+{
+    if (!window || m_watched == window)
+        return;
+    m_watched = window;
+    connect(
+        window, &QQuickWindow::frameSwapped, this,
+        [this] {
+            const double t = now();
+            QMutexLocker lock(&m_lock);
+            m_frames.push_back(t);
+        },
+        Qt::DirectConnection);
+}
+
+void Tools::resetFrames()
+{
+    QMutexLocker lock(&m_lock);
+    m_frames.clear();
+}
+
+QString Tools::frameStats()
+{
+    std::vector<double> f;
+    {
+        QMutexLocker lock(&m_lock);
+        f = m_frames;
+    }
+    if (f.size() < 2)
+        return QStringLiteral("frames=%1").arg(f.size());
+    std::vector<double> d;
+    d.reserve(f.size() - 1);
+    for (size_t i = 1; i < f.size(); ++i)
+        d.push_back(f[i] - f[i - 1]);
+    std::vector<double> s = d;
+    std::sort(s.begin(), s.end());
+    auto q = [&](double p) { return s[size_t(double(s.size() - 1) * p + 0.5)]; };
+    const auto over = [&](double ms) { return std::count_if(d.begin(), d.end(), [ms](double x) { return x > ms; }); };
+    const double secs = (f.back() - f.front()) / 1000.0;
+    return QStringLiteral("frames=%1 secs=%2 fps=%3 p50=%4ms p95=%5ms p99=%6ms max=%7ms over25=%8 over50=%9")
+        .arg(f.size())
+        .arg(secs, 0, 'f', 2)
+        .arg(secs > 0 ? double(f.size() - 1) / secs : 0.0, 0, 'f', 1)
+        .arg(q(0.5), 0, 'f', 1)
+        .arg(q(0.95), 0, 'f', 1)
+        .arg(q(0.99), 0, 'f', 1)
+        .arg(s.back(), 0, 'f', 1)
+        .arg(over(25.0))
+        .arg(over(50.0));
+}
+
+void Tools::quit(int code)
+{
+    QCoreApplication::exit(code);
+}

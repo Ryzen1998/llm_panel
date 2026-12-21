@@ -1,0 +1,85 @@
+start
+mark loaded
+app wait:1500
+app resize:1440x900
+app wait:700
+app newchat
+app wait:400
+app shot:SHOTS/01-empty.png
+app open:Long chat (500 messages)
+app wait:1200
+app shot:SHOTS/02-long-chat.png
+app send:Show me how to read a file line by line in Rust
+app wait:2600
+app shot:SHOTS/03-streaming.png
+app waitreply
+app wait:400
+app shot:SHOTS/04-reply-done.png
+app send:And a folder watcher in Python?
+app wait:1500
+app stop
+app wait:400
+app shot:SHOTS/05-stopped.png
+app send:Make me a pomodoro timer page
+app wait:1100
+app shot:SHOTS/05b-artifact-writing.png
+app waitreply
+app wait:400
+app shot:SHOTS/05c-artifact-written.png
+app open:Artifacts: one of each kind
+app wait:900
+app top
+app wait:400
+app shot:SHOTS/06-artifact-cards.png
+app art:0
+app wait:700
+mark m1
+where
+settle
+app shot:SHOTS/07-artifact-html.png
+app art:1
+app wait:700
+mark m2
+where
+settle
+app shot:SHOTS/08-artifact-react.png
+app art:2
+app wait:700
+mark m3
+where
+settle
+app shot:SHOTS/09-artifact-mermaid.png
+app art:3
+app wait:700
+mark m4
+where
+settle
+app shot:SHOTS/10-artifact-markdown.png
+app art:4
+app wait:700
+mark m5
+where
+settle
+app shot:SHOTS/11-artifact-svg.png
+app code:0
+app wait:700
+app shot:SHOTS/12-artifact-code.png
+mark m6
+gpucheck artifacts
+app closeart
+app wait:300
+app max
+app wait:900
+app size
+app shot:SHOTS/13-maximised.png
+app normal
+app wait:900
+app resize:1000x700
+app wait:800
+app size
+app shot:SHOTS/14-narrow.png
+app art:1
+app wait:900
+app shot:SHOTS/15-narrow-artifact.png
+mark done
+quit

@@ -1,0 +1,325 @@
+{# Graphite's parts: every piece of the window as a macro, so each screen is a short page. #}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+
+{% macro mark(cls="") -%}
+<span class="mark {{ cls }}"><svg viewBox="0 0 12 12"><path d="M2.2 3.2 5 6 2.2 8.8"/><path d="M6.6 9h3.2"/></svg></span>
+{%- endmacro %}
+
+{# The window's own buttons. `hot` names one drawn under the pointer; `max` draws restore. #}
+{% macro winbtns(hot="", press="", max=false) -%}
+<div class="wc">
+  <button class="wb {{ 'is-hover' if hot == 'min' }} {{ 'is-press' if press == 'min' }}"><svg viewBox="0 0 10 10"><path d="M0.5 5.5h9"/></svg></button>
+  <button class="wb {{ 'is-hover' if hot == 'max' }} {{ 'is-press' if press == 'max' }}">{% if max %}<svg viewBox="0 0 10 10"><path d="M2.5 2.5v-2h7v7h-2"/><rect x="0.5" y="2.5" width="7" height="7"/></svg>{% else %}<svg viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9"/></svg>{% endif %}</button>
+  <button class="wb close {{ 'is-hover' if hot == 'close' }} {{ 'is-press' if press == 'close' }}"><svg viewBox="0 0 10 10"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/></svg></button>
+</div>
+{%- endmacro %}
+
+{% macro titlebar(state="", inactive=false, hot="", max=false, query="", search=true) -%}
+<header class="tb {{ 'inactive' if inactive }}">
+  <div class="tb-l">{{ mark() }}LLM Panel</div>
+  {% if search %}<div class="cmdk {{ state }}">{{ icon("search") }}{% if query %}<span style="color:var(--text)">{{ query }}</span><span class="caret"></span>{% else %}<span>Search chats or run a command</span>{% endif %}<span class="sp"></span><span class="kbd">Ctrl K</span></div>{% endif %}
+  {{ winbtns(hot, "", max) }}
+</header>
+{%- endmacro %}
+
+{# A segmented meter: n cells, lit up to pct. tone: "" (fine) | w (amber: getting tight) | x (red: about to fail) #}
+{% macro bars(pct, n=12, tone="") -%}
+<span class="bars {{ tone }}">{% for i in range(n) %}<i class="{{ 'l' if i < ((pct * n / 100) | round | int) }}"></i>{% endfor %}</span>
+{%- endmacro %}
+
+{% macro model(state="ready", hot="") -%}
+{% set ram = {"ready": (13.5, 43), "loading": (9.8, 32), "stopped": (6.2, 20), "failed": (6.2, 20), "full": (27.9, 89)}[state] %}
+{% set vram = {"ready": (14.9, 94), "loading": (8.6, 54), "stopped": (1.3, 8), "failed": (1.3, 8), "full": (15.6, 98)}[state] %}
+<div class="model">
+  <div class="model-top">
+    <span class="led {{ {'ready': 'ok', 'loading': 'busy', 'stopped': '', 'failed': 'bad', 'full': 'ok'}[state] }}"></span>
+    <span class="model-name">{{ d.model.name }}</span>{{ icon("chevron-down", "car") }}
+    {% if state in ("stopped", "failed") %}<button class="power start {{ 'is-hover' if hot == 'power' }}">{{ icon("play") }}Start</button>
+    {% else %}<button class="power stop {{ 'is-hover' if hot == 'power' }}"><i></i></button>{% endif %}
+  </div>
+  <div class="model-sub caps">
+    {% if state in ("ready", "full") %}Ready · {{ d.model.ctx }} context{{ icon("chevrons-up-down") }}
+    {% elif state == "loading" %}<span class="warn">Loading · 21 s</span>
+    {% elif state == "failed" %}<span class="bad">Didn't start · see log</span>
+    {% else %}Stopped · {{ d.model.ctx }} context{{ icon("chevrons-up-down") }}{% endif %}
+  </div>
+  <div class="meters">
+    <div><div class="meter-h"><span class="caps">RAM</span><b>{{ ram[0] }} GB</b></div>{{ bars(ram[1], 12, 'x' if ram[1] >= 95 else 'w' if ram[1] >= 85 else '') }}</div>
+    <div><div class="meter-h"><span class="caps">VRAM</span><b>{{ vram[0] }} GB</b></div>{{ bars(vram[1], 12, 'x' if vram[1] >= 96 else '') }}</div>
+  </div>
+</div>
+{%- endmacro %}
+
+{% macro side_foot(on="") -%}
+<div class="side-foot">
+  <button class="ib {{ 'on' if on == 'settings' }}">{{ icon("settings") }}</button>
+  <button class="ib {{ 'on' if on == 'tools' }}">{{ icon("wrench") }}</button>
+  <button class="ib {{ 'on' if on == 'log' }}">{{ icon("scroll-text") }}</button>
+  <span class="sp"></span>
+  <button class="ib">{{ icon("panel-left-close") }}</button>
+</div>
+{%- endmacro %}
+
+{# mode: chat | code | codeempty.  sel: mark the current chat/session.  live: the session's dot (wait | work | "") #}
+{% macro sidebar(mode="chat", state="ready", sel=true, foot="", live="wait", hot=-1, newchat=false, fresh=false) -%}
+<aside class="side">
+  <div class="tabs2">
+    <button class="{{ 'on' if mode == 'chat' }}">{{ icon("message-square") }}Chat</button>
+    <button class="{{ 'on' if mode != 'chat' }}">{{ icon("code-xml") }}Code</button>
+  </div>
+  {% if mode == "chat" %}
+  <div class="newbtn">{{ icon("plus") }}New chat<span class="sp"></span><span class="kbd">Ctrl N</span></div>
+  <div class="list">
+    {% set ns = namespace(i=0) %}
+    {% for g in d.chat_groups %}
+    <div class="gh"><span class="caps">{{ g.label }}</span></div>
+    {% for c in g.rows %}
+    <div class="it {{ 'sel' if c.sel and sel and not newchat }} {{ 'is-hover' if ns.i == hot }}">
+      {% if c.folder %}{{ icon("folder") }}{% endif %}
+      <span class="nm">{{ c.t }}</span>
+      {% if c.pin %}{{ icon("pin") }}{% elif c.folder %}<span class="meta">{{ c.n }}</span>{% else %}<span class="meta">{{ c.when }}</span>{% endif %}
+    </div>
+    {% set ns.i = ns.i + 1 %}
+    {% endfor %}
+    {% endfor %}
+  </div>
+  {% elif mode == "code" %}
+  <div class="projbtn">{{ icon("folder") }}<div><b>{{ d.project.name }}</b><small>{{ d.project.path }}</small></div><span class="sp"></span>{{ icon("chevrons-up-down") }}</div>
+  <div class="newbtn">{{ icon("plus") }}New session<span class="sp"></span><span class="kbd">Ctrl N</span></div>
+  <div class="list">
+    <div class="gh"><span class="caps">Sessions</span></div>
+    {% if fresh %}<div class="it is-off"><span class="nm">No sessions yet</span></div>{% endif %}
+    {% for s in ([] if fresh else d.sessions) %}
+    <div class="it {{ 'sel' if s.sel and sel }}">
+      <span class="nm">{{ s.t }}</span>
+      {% if s.live and live == "wait" %}<span class="live"></span>{% elif s.live and live == "work" %}<span class="work"></span>{% else %}<span class="meta">{{ s.when }}</span>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="projbtn" style="margin-bottom:8px"><span style="color:var(--textMuted);display:contents">{{ icon("folder") }}</span><div><b style="font-weight:400;color:var(--textDim)">No project open</b><small>Open a folder to start</small></div><span class="sp"></span>{{ icon("chevrons-up-down") }}</div>
+  <div class="list"></div>
+  {% endif %}
+  {{ model(state) }}
+  {{ side_foot(foot) }}
+</aside>
+{%- endmacro %}
+
+{# The sidebar collapsed to a rail. #}
+{% macro rail(mode="chat", state="ready") -%}
+<aside class="rail">
+  <div class="tabv {{ 'on' if mode == 'chat' }}">{{ icon("message-square") }}</div>
+  <div class="tabv {{ 'on' if mode != 'chat' }}">{{ icon("code-xml") }}</div>
+  <hr>
+  <button class="ib">{{ icon("plus") }}</button>
+  <button class="ib">{{ icon("search") }}</button>
+  <span class="gap"></span>
+  <span class="led {{ {'ready': 'ok', 'loading': 'busy', 'stopped': ''}[state] }}" style="margin:8px 0"></span>
+  <hr>
+  <button class="ib">{{ icon("settings") }}</button>
+  <button class="ib">{{ icon("wrench") }}</button>
+  <button class="ib">{{ icon("scroll-text") }}</button>
+  <button class="ib">{{ icon("panel-left-open") }}</button>
+</aside>
+{%- endmacro %}
+
+{% macro pane_h_chat(title=None, used="5.7K", pct=6, extra="") -%}
+<div class="pane-h">
+  <div class="title"><span class="nm">{{ title or d.chat_title }}</span>{{ icon("chevron-down") }}</div>{{ extra }}
+  <span class="sp"></span>
+  <div class="stat meta">{{ bars(pct, 10, 'x' if pct >= 95 else 'w' if pct >= 80 else '') }}<span><b>{{ used }}</b> / 256K</span></div>
+  <button class="ib">{{ icon("search") }}</button>
+  <button class="ib">{{ icon("ellipsis") }}</button>
+</div>
+{%- endmacro %}
+
+{% macro pane_h_code(rules=1, used="18.4K", pct=9, title=None, mcp=4, term=false, compact=false) -%}
+<div class="pane-h">
+  <div class="title"><span class="dim">{{ d.project.name }}</span><span class="dim">/</span><span class="nm">{{ title or d.session_title }}</span>{{ icon("chevron-down") }}</div>
+  <span class="sp"></span>
+  <div class="stat meta">{{ bars(pct, 10) }}<span><b>{{ used }}</b>{% if not compact %} / 256K{% endif %}</span></div>
+  <div class="stat meta">{{ icon("shield-check") }}{{ rules }}</div>
+  <div class="stat meta">{{ icon("plug") }}{{ mcp }}</div>
+  <button class="ib {{ 'on' if term }}">{{ icon("square-terminal") }}</button>
+  <button class="ib">{{ icon("ellipsis") }}</button>
+</div>
+{%- endmacro %}
+
+{# The chips every composer starts with. think: Off | Low | High | Max #}
+{% macro think_chip(level="High", state="") -%}
+<button class="chip {{ state }}">{{ icon("lightbulb") }}Think <b>{{ level }}</b>{{ icon("chevron-down", "car") }}</button>
+{%- endmacro %}
+
+{% macro mode_chip(mode="Ask", state="") -%}
+{% set ic = {"Ask": "shield", "Review": "eye", "Turbo": "zap", "Plan": "list-checks"}[mode] %}
+{% set col = {"Ask": "var(--modeAsk)", "Review": "var(--modeReview)", "Turbo": "var(--modeTurbo)", "Plan": "var(--modePlan)"}[mode] %}
+<button class="chip {{ state }}"><span style="color:{{ col }};display:contents">{{ icon(ic) }}</span><b>{{ mode }}</b>{{ icon("chevron-down", "car") }}</button>
+{%- endmacro %}
+
+{# state: typing | empty | running | off.  text is what is typed. #}
+{% macro composer_chat(state="typing", text="Add a soft chime when a session ends", think="High", memory=true, artifacts=true, think_state="", send="Send", ph="Message Qwen4") -%}
+<div class="composer {{ 'is-focus' if state in ('typing', 'empty') }} {{ 'is-off' if state == 'off' }}">
+  {{ caller() if caller else "" }}
+  {% if state == "typing" %}<div class="txt">{{ text }}<span class="caret"></span></div>
+  {% elif state == "empty" %}<div class="txt ph"><span class="caret" style="margin:0 1px 0 0"></span>{{ ph }}</div>
+  {% elif state == "running" %}<div class="txt ph">Write the next message: it is sent when this reply ends</div>
+  {% else %}<div class="txt ph">Start the model to send a message</div>{% endif %}
+  <div class="tools">
+    <button class="chip bare">{{ icon("paperclip") }}</button>
+    {{ think_chip(think, think_state) }}
+    <button class="chip {{ 'on' if memory }}"><span class="pip"></span>Memory</button>
+    <button class="chip {{ 'on' if artifacts }}"><span class="pip"></span>Artifacts</button>
+    <span class="sp"></span>
+    {% if state == "running" %}
+    <button class="stopb"><i></i>Stop<span class="kbd">Esc</span></button>
+    {% elif state == "typing" %}
+    <button class="btn primary">{{ send }}<span class="kbd">{{ icon("corner-down-left") }}</span></button>
+    {% else %}
+    <button class="btn primary is-off">{{ send }}<span class="kbd">{{ icon("corner-down-left") }}</span></button>
+    {% endif %}
+  </div>
+</div>
+{%- endmacro %}
+
+{# state: idle | waiting (an approval is open) | working | answer (a question is open) #}
+{% macro composer_code(state="idle", mode="Ask", think="High", text="", wait="0:41", ph="", mode_state="") -%}
+<div class="composer {{ 'is-focus' if text }} {{ 'is-off' if state == 'off' }}">
+  {{ caller() if caller else "" }}
+  {% if text %}<div class="txt">{{ text }}<span class="caret"></span></div>
+  {% else %}<div class="txt ph">{{ ph or {"idle": "Describe a task for the agent", "waiting": "Steer the agent: it reads this at its next step", "working": "Steer the agent: it reads this at its next step", "answer": "Or type your own answer", "off": "The agent isn't running"}[state] }}</div>{% endif %}
+  <div class="tools">
+    <button class="chip bare">{{ icon("paperclip") }}</button>
+    {{ think_chip(think) }}
+    {{ mode_chip(mode, mode_state) }}
+    <span class="sp"></span>
+    {% if state == "waiting" %}
+    <span class="run meta" style="color:var(--warn)"><span class="led busy"></span>waiting for you · {{ wait }}</span>
+    <button class="stopb"><i></i>Stop<span class="kbd">Esc</span></button>
+    {% elif state == "working" %}
+    <span class="run meta" style="color:var(--accent)"><span class="spin acc"></span>working · {{ wait }}</span>
+    <button class="stopb"><i></i>Stop<span class="kbd">Esc</span></button>
+    {% elif state == "answer" %}
+    <span class="run meta" style="color:var(--accent)"><span class="led acc"></span>the agent asked · {{ wait }}</span>
+    <button class="stopb"><i></i>Stop<span class="kbd">Esc</span></button>
+    {% else %}
+    <span class="hintk meta faint">Shift+Tab plans first</span>
+    <button class="btn primary {{ '' if text else 'is-off' }}">Send<span class="kbd">{{ icon("corner-down-left") }}</span></button>
+    {% endif %}
+  </div>
+</div>
+{%- endmacro %}
+
+{# mode: chat, or the Code screen's mode word (ask | review | turbo | plan).  engine: the coding agent's engine and its
+   version.  tail: what closes the bar at the right, on every screen: the Running item (g/_running.j2) #}
+{% macro statusbar(mode="chat", server="ok", speed="74 tok/s", think="high", label="last reply", agent="ok", engine="jcode 1.11.5", tail="") -%}
+<footer class="sb">
+  {% if server == "ok" %}<span><span class="led ok"></span><b>qwen4-unbound</b></span><span>127.0.0.1:8080</span><span>Basalt 0.8.0</span>
+  {% elif server == "loading" %}<span><span class="led busy"></span><b>qwen4-unbound</b></span><span class="warn">loading · 21 s</span>
+  {% else %}<span><span class="led"></span><b>qwen4-unbound</b></span><span>stopped</span>{% endif %}
+  <span class="sp"></span>
+  {% if mode == "chat" %}
+  {% if speed %}<span>{{ label }} <b>{{ speed }}</b></span>{% endif %}
+  <span>think <b>{{ think }}</b></span>
+  <span>memory <b>on</b></span>
+  {% elif mode == "code" %}
+  <span>{{ engine }}</span>
+  {% elif mode == "none" %}
+  {% else %}
+  <span>{{ icon("git-branch") }}<b>main</b></span>
+  <span>mode <b style="color:var(--mode{{ mode | capitalize }})">{{ mode }}</b></span>
+  <span>think <b>{{ think }}</b></span>
+  {% if agent == "ok" %}<span>{{ engine }}</span>{% else %}<span class="bad">agent stopped</span>{% endif %}
+  {% endif %}
+  {{ tail }}
+</footer>
+{%- endmacro %}
+
+{# ---- message pieces ---- #}
+{% macro user_head(time="14:02") -%}
+<div class="mh"><b>You</b><span class="meta faint">{{ time }}</span></div>
+{%- endmacro %}
+
+{# thought: "" (none) | "6 s" (closed) | open:"6 s" | live:"4 s".  speed shows at the right with the reply's actions. #}
+{% macro ai_head(time="14:02", thought="", open=false, live=false, speed="", actions=true, right="") -%}
+<div class="mh"><b>Qwen4</b><span class="meta faint">{{ time }}</span>
+  {% if live %}<span class="think live meta"><span class="spin acc" style="width:10px;height:10px"></span>Thinking {{ thought }}</span>
+  {% elif thought %}<span class="think meta">{{ icon("chevron-down" if open else "chevron-right") }}Thought {{ thought }}</span>{% endif %}
+  <span class="r">{{ right }}{% if speed %}<span class="meta">{{ speed }}</span>{% endif %}{% if actions %}<button class="ib">{{ icon("copy") }}</button><button class="ib">{{ icon("bookmark-plus") }}</button><button class="ib">{{ icon("refresh-cw") }}</button>{% endif %}</span></div>
+{%- endmacro %}
+
+{% macro code_block(lang, lines, copied=false, wrap=true) -%}
+<div class="code">
+  <div class="code-h"><span class="caps">{{ lang }}</span><span class="sp"></span>{% if copied %}<span class="said meta" style="color:var(--ok)">{{ icon("check", size=11) }}copied</span>{% endif %}{% if wrap %}<button class="ib">{{ icon("wrap-text") }}</button>{% endif %}<button class="ib">{{ icon("copy") }}</button></div>
+  <pre>{{ m.code_lines(lines) }}</pre>
+</div>
+{%- endmacro %}
+
+{# state: open (shown in the pane) | closed | old (an earlier version) | writing #}
+{% macro artrow(title="Pomodoro Timer", kind="app", ver="v2 of 2", state="open", lines=0, icon_name="app-window") -%}
+<div class="artrow {{ state if state in ('open', 'old') }}">
+  {{ icon(icon_name, "lead") }}<b>{{ title }}</b>
+  {% if state == "writing" %}<span class="meta">{{ kind }} · writing · {{ lines }} lines</span>{% else %}<span class="meta">{{ kind }} · {{ ver }}</span>{% endif %}
+  <span class="sp"></span>
+  {% if state == "open" %}<span class="state caps" style="color:var(--accent)">{{ icon("panel-right") }}Open</span>
+  {% elif state == "writing" %}<span class="spin acc" style="margin-right:8px"></span>
+  {% else %}<button class="btn sm ghost">{{ icon("panel-right") }}Open</button>{% endif %}
+  {% if state != "writing" %}<button class="ib">{{ icon("code-xml") }}</button>{% endif %}
+  {% if state == "writing" %}<span class="prog"><i></i></span>{% endif %}
+</div>
+{%- endmacro %}
+
+{# One line of the agent's work. verb: READ GREP EDIT RUN PLAN MCP SHOT.  state: "" | bad | off #}
+{% macro step(verb, what, meta="", state="") -%}
+<div class="step {{ state }}"><span class="verb caps">{{ verb }}</span><code>{{ what }}</code><span class="meta">{{ meta }}</span></div>
+{%- endmacro %}
+
+{% macro plan_list(items, done=4) -%}
+<ul class="plan">
+  {% for it in items %}
+  <li class="{{ 'fin' if loop.index0 < done else ('now' if loop.index0 == done else '') }}"><span class="pb">{% if loop.index0 < done %}{{ icon("check") }}{% endif %}</span>{{ it }}</li>
+  {% endfor %}
+</ul>
+{%- endmacro %}
+
+{# The approval. kind is the small caps title; the caller is the body. tone: "" (amber) | acc (Plan mode's cards) #}
+{% macro gate(kind, right="", tone="", icon_name="shield-question-mark") -%}
+<div class="gate {{ tone }}">
+  <div class="gate-h">{{ icon(icon_name) }}<span class="caps">{{ kind }}</span><span class="meta">{{ right }}</span></div>
+  <div class="gate-b">{{ caller() }}</div>
+</div>
+{%- endmacro %}
+
+{% macro allow_row(always=true, why="Always allow lasts for this session.", always_label="Always allow") -%}
+<div class="gate-row">
+  <button class="btn primary lg">Allow<span class="kbd">Y</span></button>
+  {% if always %}<button class="btn lg">{{ always_label }}<span class="kbd">A</span></button>{% endif %}
+  <button class="btn ghost lg">Deny<span class="kbd">N</span></button>
+  <span class="why">{{ why }}</span>
+</div>
+{%- endmacro %}
+
+{# ---- menus ---- #}
+{% macro mi(label, ic="", end="", cls="", kbd="", check=None) -%}
+<div class="mi {{ cls }}">{% if check is not none %}{% if check %}{{ icon("check", "chk") }}{% else %}<span class="nochk"></span>{% endif %}{% endif %}{% if ic %}{{ icon(ic) }}{% endif %}{{ label }}{% if end or kbd %}<span class="end">{% if end %}<span class="meta">{{ end }}</span>{% endif %}{% if kbd %}<span class="kbd">{{ kbd }}</span>{% endif %}</span>{% endif %}</div>
+{%- endmacro %}
+
+{# The Think menu: the model's own four levels, each with its meter. #}
+{% macro think_menu(sel="High") -%}
+<div class="menu" style="width:214px">
+  <div class="mh2"><span class="caps">Thinking effort</span></div>
+  {% for name, n, note in [("Off", 0, "answers at once"), ("Low", 1, ""), ("High", 3, "default"), ("Max", 4, "slowest")] %}
+  <div class="mi {{ 'sel' if name == sel }}">{% if name == sel %}{{ icon("check", "chk") }}{% else %}<span class="nochk"></span>{% endif %}{{ name }}<span class="end"><span class="meta">{{ note }}</span><span class="lvl">{% for i in range(4) %}<i class="{{ 'l' if i < n }}"></i>{% endfor %}</span></span></div>
+  {% endfor %}
+</div>
+{%- endmacro %}
+
+{# The Code screen's mode menu. #}
+{% macro mode_menu(sel="Ask") -%}
+<div class="menu wide">
+  <div class="mh2"><span class="caps">Approval mode · this project</span></div>
+  {% for name, ic, col, note in [("Ask", "shield", "modeAsk", "Each command, edit and tool call asks first."), ("Review", "eye", "modeReview", "Nothing asks. You accept or reject the changes when the task ends."), ("Turbo", "zap", "modeTurbo", "Nothing asks. sudo, git push and deletes outside the project still do."), ("Plan", "list-checks", "modePlan", "Read-only. The agent asks questions and proposes a plan.")] %}
+  <div class="mi tall {{ 'sel' if name == sel }}">{% if name == sel %}{{ icon("check", "chk") }}{% else %}<span class="nochk"></span>{% endif %}<span style="color:var(--{{ col }});display:contents">{{ icon(ic) }}</span><div><span style="color:var(--text)">{{ name }}</span>{% if name == "Plan" %}<span class="kbd" style="margin-left:8px">Shift Tab</span>{% endif %}<small>{{ note }}</small></div></div>
+  {% endfor %}
+</div>
+{%- endmacro %}

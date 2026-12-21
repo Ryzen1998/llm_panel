@@ -1,0 +1,43 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_convo.j2" as c %}
+{% import "shared/_data.j2" as d %}
+{# Chat: pictures and files. A message that carries two pictures, and a composer holding more, one still being prepared. #}
+{% block side %}{{ p.sidebar("chat", "ready", sel=false) }}{% endblock %}
+{% block status %}{{ p.statusbar("chat", speed="68 tok/s") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_chat(title="A build that fails only in release", used="9.8K", pct=8) }}
+  <div class="thread">
+    <div class="flow">
+      <div class="msg">
+        <span class="av">{{ icon("user") }}</span>
+        <div>{{ p.user_head("16:40") }}
+          <div class="pics"><div class="pic err" style="width:230px"></div><div class="pic shot" style="width:170px"></div></div>
+          <div class="body"><p>The release build fails with the error in the first picture; the second is the function it points at. Debug builds are fine.</p></div>
+        </div>
+      </div>
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          {{ p.ai_head("16:40", thought="11 s", speed="68 tok/s") }}
+          <div class="body">
+            <p>The first picture shows <code>error[E0597]: `buf` does not live long enough</code>, raised at line 68 of the function in the second one. In a release build the <code>debug_assertions</code> branch is compiled out, and that branch was the only thing keeping <code>buf</code> alive until the end of the scope.</p>
+            <p>Move the <code>let buf</code> above the <code>if</code>, so it outlives both branches. If the build log shows where the borrow starts, I can point at the exact line.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="dock">
+    {% call p.composer_chat("typing", "Here is the full log, and the same error on CI.") %}
+    <div class="atts">
+      <div class="filechip">{{ icon("file-text") }}<div><b>build.log</b><span class="meta">48 KB</span></div><span class="x">{{ icon("x") }}</span></div>
+      <div class="thumb"><div class="pic err"></div><span class="x">{{ icon("x") }}</span></div>
+      <div class="thumb"><div class="pic chart"></div><span class="x">{{ icon("x") }}</span></div>
+      <div class="thumb busy"><span class="spin"></span></div>
+    </div>
+    {% endcall %}
+  </div>
+</section>
+{% endblock %}
