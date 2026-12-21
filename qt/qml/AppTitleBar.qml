@@ -4,12 +4,14 @@ import LlmPanel
 
 // An installed app's title bar: its icon and name where LLM Panel's has the mark and its name, the
 // app's menu, the window buttons. Dragging its empty part moves the window and a double click
-// maximises it, through the compositor, like the main window's. Its last pixel row is the line under it.
+// maximises it, through the compositor, like the main window's. A globe after the name while the
+// app can use the internet. Its last pixel row is the line under it.
 Rectangle {
     id: bar
 
     required property Window window
     property string name
+    property bool online: false
     readonly property bool active: window.active
     readonly property alias menuButton: more
 
@@ -58,6 +60,28 @@ Rectangle {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize
             font.weight: Theme.weightStrong
+        }
+
+        Item {
+            anchors.verticalCenter: parent.verticalCenter
+            visible: bar.online
+            width: Math.round(13 * Theme.zoom)
+            height: width
+
+            Icon {
+                name: "globe"
+                size: parent.width
+                color: bar.active ? Theme.textMuted : Theme.textFaint
+            }
+
+            HoverHandler {
+                id: globeHover
+            }
+
+            Tip {
+                text: qsTr("This app can use the internet")
+                visible: globeHover.hovered
+            }
         }
     }
 

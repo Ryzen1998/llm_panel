@@ -12,6 +12,7 @@ pub mod api;
 pub mod apps;
 pub mod artifact;
 pub mod artifact_apps;
+pub mod app_net;
 pub mod core;
 pub mod daemon;
 pub mod effort;

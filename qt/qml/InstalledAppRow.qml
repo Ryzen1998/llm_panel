@@ -4,8 +4,10 @@ import QtQuick.Controls.Basic
 import LlmPanel
 
 // One installed app in Settings › Apps: its icon, name and what it is, where it came from and how
-// much it saved; Update when its chat has a later version, Open, and a menu (the desktop, its
-// folder, Remove…). `app`: {id, name, kindWord, version, latest, chatTitle, saved, desktop}.
+// much it saved; its internet access switch; Update when its chat has a later version, Open, and a
+// menu (the desktop, its folder, Remove…). `app`: {id, name, kindWord, version, latest, chatTitle,
+// saved, desktop, internet, pending}; `pending`: internet access is on but the app's open window
+// started without it (it comes when the app restarts).
 Item {
     id: r
 
@@ -18,6 +20,7 @@ Item {
     signal update
     signal remove
     signal setDesktop(bool on)
+    signal setInternet(bool on)
     signal showFolder
 
     implicitHeight: Math.max(Math.round(52 * Theme.zoom), who.implicitHeight + 2 * Theme.space8)
@@ -66,6 +69,13 @@ Item {
                 visible: r.app.desktop
                 text: qsTr("on desktop")
             }
+
+            Tag {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: r.app.pending === true
+                tone: "warn"
+                text: qsTr("internet after restart")
+            }
         }
 
         Text {
@@ -107,6 +117,29 @@ Item {
             iconName: "ellipsis"
             text: qsTr("More")
             onClicked: rowMenu.open()
+        }
+
+        // internet access, a switch with its word, last so the switches line up (as on the MCP page)
+        Row {
+            anchors.verticalCenter: parent.verticalCenter
+            leftPadding: Theme.space16
+            spacing: Theme.space8
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("Internet")
+                color: r.app.internet ? Theme.textDim : Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+            }
+
+            Toggle {
+                anchors.verticalCenter: parent.verticalCenter
+                checkable: false
+                checked: r.app.internet === true
+                Accessible.name: qsTr("Internet access for %1").arg(r.app.name)
+                onClicked: r.setInternet(!r.app.internet)
+            }
         }
     }
 

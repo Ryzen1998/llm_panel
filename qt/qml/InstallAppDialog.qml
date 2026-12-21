@@ -4,8 +4,8 @@ import QtQuick.Controls.Basic
 import LlmPanel
 
 // "Install as app": the artifact gets a window of its own and a place in the app menu (the Start
-// menu on Windows), and on the desktop if asked. The icon is drawn from the name while it is typed;
-// the launchers get the same picture. `install` asks for it; whoever does it sets `phase` to "busy",
+// menu on Windows), and on the desktop if asked; internet access only if asked (off by default).
+// The icon is drawn from the name while it is typed; the launchers get the same picture. `install` asks for it; whoever does it sets `phase` to "busy",
 // then "done" or "failed" (with `failure`, what to say).
 DialogPopup {
     id: d
@@ -24,18 +24,19 @@ DialogPopup {
     property string failure
     property alias name: field.text
     property alias desktop: desk.checked
+    property alias internet: net.checked
     readonly property string cleanName: field.text.trim().replace(/\s+/g, " ")
     readonly property string nameError: cleanName === "" ? qsTr("Give it a name.") : cleanName.length > 60 ? qsTr("A name can be 60 characters at most.") : ""
     readonly property string menuWords: windows ? qsTr("the Start menu") : qsTr("your app menu")
 
-    signal install(string name, bool desktop)
+    signal install(string name, bool desktop, bool internet)
     signal openApp
 
     function submit() {
         if (phase === "done")
             openApp();
         else if (phase !== "busy" && nameError === "")
-            install(cleanName, desk.checked);
+            install(cleanName, desk.checked, net.checked);
     }
 
     iconName: "app-window"
@@ -98,10 +99,59 @@ DialogPopup {
         text: qsTr("Also put it on the desktop")
     }
 
+    // internet access: a switch, off unless turned on here or later (in the app's window or the list)
+    Item {
+        visible: d.phase !== "done"
+        width: d.bodyWidth
+        height: netText.y + netText.implicitHeight
+
+        Icon {
+            y: Math.round((netTitle.implicitHeight - size) / 2)
+            name: "globe"
+            size: Math.round(13 * Theme.zoom)
+            color: net.checked ? Theme.accent : Theme.textMuted
+        }
+
+        Text {
+            id: netTitle
+
+            x: Math.round(13 * Theme.zoom) + Theme.space8
+            text: qsTr("Internet access")
+            color: Theme.text
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSize
+        }
+
+        Text {
+            id: netText
+
+            x: netTitle.x
+            y: netTitle.implicitHeight + Theme.space2
+            width: net.x - x - Theme.space16
+            text: qsTr("Lets it load and send things on the internet. It can never reach this computer or your local network.")
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: Theme.textMuted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            lineHeight: Math.round(17 * Theme.zoom)
+            lineHeightMode: Text.FixedHeight
+        }
+
+        Toggle {
+            id: net
+
+            anchors.right: parent.right
+            y: Math.round((netTitle.implicitHeight - height) / 2)
+            enabled: d.phase !== "busy"
+            Accessible.name: qsTr("Internet access")
+        }
+    }
+
     Text {
         visible: d.phase !== "done"
         width: d.bodyWidth
-        text: qsTr("It opens in its own window from %1, even when LLM Panel is closed. It can't reach the internet, and it keeps its own saved data.").arg(d.menuWords)
+        text: qsTr("It opens in its own window from %1, even when LLM Panel is closed, and keeps its own saved data.").arg(d.menuWords)
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: Theme.textMuted

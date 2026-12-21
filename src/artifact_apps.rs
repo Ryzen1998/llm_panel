@@ -29,6 +29,10 @@
 //!
 //! The icon is drawn by the Qt side (its look is the design system's) and handed in as PNGs. This
 //! module never draws and never names a UI toolkit.
+//!
+//! Each app has an internet switch ([`Manifest::internet`], off unless the user turns it on). Off,
+//! the app's window has the pane's wall: no network at all. On, it reaches the public internet
+//! through [`crate::app_net`]'s proxy, never this computer or the local network.
 use crate::platform;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -214,6 +218,10 @@ pub struct Manifest {
     /// The copy before the last update, kept for Undo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<Snapshot>,
+    /// Whether it may use the internet (public addresses only: [`crate::app_net`]). Off unless the
+    /// user turned it on; apps installed before the switch existed have it off.
+    #[serde(default)]
+    pub internet: bool,
 }
 
 impl Manifest {
@@ -334,6 +342,8 @@ pub struct NewApp<'a> {
     pub origin: Option<Origin>,
     /// A launcher on the desktop too.
     pub desktop: bool,
+    /// The internet switch, as the user set it in the install dialog (off by default).
+    pub internet: bool,
     /// The program the launchers start (`llm-panel-qt`), by its absolute path.
     pub program: &'a Path,
 }
@@ -411,6 +421,7 @@ pub fn install(places: &Places, new: &NewApp, icons: &[(u32, Vec<u8>)]) -> Resul
         program,
         launchers: Vec::new(),
         previous: None,
+        internet: new.internet,
     };
 
     // the folder is made under another name and renamed when whole, so nobody sees half an app
@@ -738,6 +749,18 @@ pub fn set_desktop(places: &Places, id: &str, on: bool) -> Result<Manifest, Stri
     Ok(m)
 }
 
+/// Turns the app's internet on or off. A window of the app that's open learns of it from its own
+/// side (the Qt app); a window started with the internet off gets it at its next start.
+pub fn set_internet(places: &Places, id: &str, on: bool) -> Result<Manifest, String> {
+    let (mut m, _) = load(places, id)?;
+    if m.internet != on {
+        m.internet = on;
+        m.updated = now();
+        write_manifest(&places.dir(id), &m)?;
+    }
+    Ok(m)
+}
+
 /// Removes an app: its launchers and icons, then its folder with its copy and everything it saved.
 /// `Ok(false)` when the folder couldn't all go yet (on Windows, while the app is still open): it is
 /// already out of the list, and [`sweep`] finishes it later.
@@ -776,6 +799,7 @@ pub fn remove(places: &Places, id: &str) -> Result<bool, String> {
                 program: String::new(),
                 launchers: known,
                 previous: None,
+                internet: false,
             };
             remove_launchers(places, &stub, |_| true);
         }
@@ -993,6 +1017,7 @@ mod tests {
             version: 2,
             origin: origin(),
             desktop,
+            internet: false,
             program,
         }
     }
@@ -1075,6 +1100,7 @@ mod tests {
             program: "/home/me/local-llm/bin/llm-panel-qt".into(),
             launchers: vec![],
             previous: None,
+            internet: false,
         };
         let e = desktop_entry(&m);
         for line in [
@@ -1228,6 +1254,28 @@ mod tests {
         assert!(list(&places).is_empty());
         assert!(std::fs::read_dir(&places.apps).unwrap().next().is_none(), "no app folder left");
         assert!(files(&places.icons).is_empty(), "no icon left: {:?}", files(&places.icons));
+    }
+
+    #[test]
+    fn the_internet_switch_is_off_unless_turned_on_and_is_kept() {
+        let s = Scratch::new();
+        let places = s.places(System::Linux);
+        let program = s.program();
+        let m = install(&places, &new_app(&program, false), &icons()).unwrap();
+        assert!(!m.internet, "off by default");
+        let on = install(&places, &NewApp { internet: true, ..new_app(&program, false) }, &icons()).unwrap();
+        assert!(on.internet && load(&places, &on.id).unwrap().0.internet);
+        assert!(set_internet(&places, &m.id, true).unwrap().internet);
+        assert!(load(&places, &m.id).unwrap().0.internet);
+        assert!(!set_internet(&places, &m.id, false).unwrap().internet);
+        assert!(!load(&places, &m.id).unwrap().0.internet);
+        // an app installed before the switch existed: off
+        let json = places.dir(&m.id).join("app.json");
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+        v.as_object_mut().unwrap().remove("internet");
+        std::fs::write(&json, serde_json::to_vec(&v).unwrap()).unwrap();
+        assert!(!load(&places, &m.id).unwrap().0.internet);
+        assert!(set_internet(&places, "no-such-app", true).is_err());
     }
 
     #[test]

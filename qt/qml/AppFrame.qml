@@ -6,9 +6,10 @@ import "AppText.js" as AppText
 
 // The window of an installed app (`llm-panel-qt --app <id>`): its title bar, the banners the pane
 // has (a link the page wants to open, a load it may not make), and the artifact's page, which is
-// `page` (the app's WebEngineView; a stand-in in the gallery). Its menu has Reload, About this app
-// and Remove app…; removing asks first, then `removeApp` does it. `link` and `blocked` come from
-// the page: they are shown escaped (AppText.js).
+// `page` (the app's WebEngineView; a stand-in in the gallery). Its menu has Reload, About this app,
+// the internet access switch and Remove app…; removing asks first, then `removeApp` does it.
+// Internet access turned on while the window has none comes at its next start: a banner says so
+// and offers to restart. `link` and `blocked` come from the page: they are shown escaped (AppText.js).
 Rectangle {
     id: f
 
@@ -26,8 +27,15 @@ Rectangle {
     // the page, and what it asked for
     property alias page: pageSlot.data
     property string link
-    // an address the page tried to load and may not
+    // internet access: the switch as saved, and whether this window has it now (it started with
+    // it on, and it wasn't turned off since)
+    property bool internet: false
+    property bool online: false
+    readonly property bool restartToApply: internet && !online
+    // an address the page tried to load and may not; `blockedLocal`: refused although the window is
+    // online, as this computer or the local network
     property string blocked
+    property bool blockedLocal: false
     readonly property bool maximized: window.visibility === Window.Maximized || window.visibility === Window.FullScreen
     readonly property alias menu: appMenu
     readonly property alias aboutDialog: about
@@ -39,6 +47,8 @@ Rectangle {
     signal dismissProblem
     signal removeApp
     signal showFolder
+    signal setInternet(bool on)
+    signal restart
 
     color: Theme.bg1
     border.width: maximized ? 0 : 1
@@ -56,6 +66,7 @@ Rectangle {
             width: parent.width
             window: f.window
             name: f.name
+            online: f.online
             onMenuRequested: appMenu.open()
         }
 
@@ -81,9 +92,46 @@ Rectangle {
 
         ArtifactBanner {
             width: parent.width
-            visible: f.blocked !== ""
+            visible: f.restartToApply
+            tone: "info"
+            iconName: "globe"
+            text: qsTr("Internet access is on. It starts when the app restarts.")
+            buttons: [
+                PushButton {
+                    size: "sm"
+                    iconName: "rotate-cw"
+                    text: qsTr("Restart now")
+                    onClicked: f.restart()
+                }
+            ]
+        }
+
+        ArtifactBanner {
+            width: parent.width
+            visible: f.blocked !== "" && !f.blockedLocal
             tone: "bad"
-            text: qsTr("The app tried to load %1, which apps can't: they have no access to the internet.").arg(AppText.mono(f.blocked, Theme.monoFamily, ""))
+            text: qsTr("The app tried to load %1, but it has no internet access.").arg(AppText.mono(f.blocked, Theme.monoFamily, ""))
+            buttons: [
+                PushButton {
+                    size: "sm"
+                    visible: !f.internet
+                    text: qsTr("Turn on internet")
+                    onClicked: f.setInternet(true)
+                },
+                PushButton {
+                    size: "sm"
+                    kind: "ghost"
+                    text: qsTr("Dismiss")
+                    onClicked: f.dismissProblem()
+                }
+            ]
+        }
+
+        ArtifactBanner {
+            width: parent.width
+            visible: f.blocked !== "" && f.blockedLocal
+            tone: "bad"
+            text: qsTr("The app tried to reach %1, on this computer or your local network. Apps never can, even with internet access.").arg(AppText.mono(f.blocked, Theme.monoFamily, ""))
             closable: true
             onClosed: f.dismissProblem()
         }
@@ -127,6 +175,26 @@ Rectangle {
             onClicked: {
                 appMenu.close();
                 about.open();
+            }
+        }
+
+        MenuPopup.Line {}
+
+        // a switch in the menu: the menu stays open to show it moved
+        MenuRow {
+            width: parent.width
+            iconName: "globe"
+            text: qsTr("Internet access")
+            onClicked: f.setInternet(!f.internet)
+
+            Toggle {
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space8
+                anchors.verticalCenter: parent.verticalCenter
+                checkable: false
+                checked: f.internet
+                focusPolicy: Qt.NoFocus
+                onClicked: f.setInternet(!f.internet)
             }
         }
 
@@ -190,7 +258,7 @@ Rectangle {
 
         Text {
             width: about.bodyWidth
-            text: qsTr("Made in LLM Panel from the chat “%1”. It runs on its own, without LLM Panel or the model.").arg(AppText.esc(f.chatTitle)) + "<br><br>" + qsTr("It can't reach the internet. A link it wants to open goes to your browser only when you say so. What it saves stays in its folder, %1:").arg(AppText.esc(f.savedSize)) + "<br>" + AppText.mono(f.folder, Theme.monoFamily, Theme.textDim)
+            text: qsTr("Made in LLM Panel from the chat “%1”. It runs on its own, without LLM Panel or the model.").arg(AppText.esc(f.chatTitle)) + "<br><br>" + (f.online ? qsTr("It can use the internet, but never this computer or your local network.") : f.internet ? qsTr("Its internet access starts when it restarts.") : qsTr("It can't reach the internet.")) + " " + qsTr("A link it wants to open goes to your browser only when you say so. What it saves stays in its folder, %1:").arg(AppText.esc(f.savedSize)) + "<br>" + AppText.mono(f.folder, Theme.monoFamily, Theme.textDim)
             textFormat: Text.RichText
             wrapMode: Text.Wrap
             color: Theme.textMuted

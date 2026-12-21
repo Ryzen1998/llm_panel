@@ -26,7 +26,7 @@ REPO = KIT.parent.parent
 NEW = ["AppIcon", "DialogPopup", "MenuPopup", "ArtifactBanner", "InstallAppDialog", "AppTitleBar", "AppFrame",
        "InstalledAppRow", "InstalledApps", "AppUpdateOffer", "AppInstallButton", "ResizeEdges"]
 SHOTS = ["install", "install-states", "pane", "pane-states", "offer", "app", "app-menu", "app-banners", "app-remove",
-         "app-about", "apps", "apps-menu", "apps-remove", "apps-empty", "icons"]
+         "app-about", "app-internet", "app-restart", "apps", "apps-menu", "apps-remove", "apps-empty", "icons"]
 FONTS = [REPO / "assets" / "Inter-Regular.ttf", REPO / "assets" / "Inter-SemiBold.ttf",
          REPO / "design" / "system" / "fonts" / "AdwaitaMono-Regular.ttf"]
 

@@ -25,6 +25,8 @@ ApplicationWindow {
             "app-banners": [1000, 700],
             "app-remove": [1000, 700],
             "app-about": [1000, 700],
+            "app-internet": [1000, 700],
+            "app-restart": [1000, 700],
             "apps": [1440, 900],
             "apps-menu": [1440, 900],
             "apps-remove": [1440, 900],
@@ -40,7 +42,9 @@ ApplicationWindow {
             latest: 3,
             chatTitle: "A monthly budget with categories",
             saved: "48 KB",
-            desktop: false
+            desktop: false,
+            internet: true,
+            pending: true
         },
         {
             id: "pomodoro-timer-x1y2",
@@ -50,7 +54,9 @@ ApplicationWindow {
             latest: 2,
             chatTitle: "Pomodoro timer for deep work",
             saved: "14 KB",
-            desktop: true
+            desktop: true,
+            internet: true,
+            pending: false
         },
         {
             id: "unit-converter-7d3a",
@@ -60,7 +66,9 @@ ApplicationWindow {
             latest: 1,
             chatTitle: "Cooking unit conversions",
             saved: "nothing",
-            desktop: false
+            desktop: false,
+            internet: false,
+            pending: false
         }
     ]
 
@@ -410,6 +418,8 @@ ApplicationWindow {
                 "app-banners": app,
                 "app-remove": app,
                 "app-about": app,
+                "app-internet": app,
+                "app-restart": app,
                 "apps": appsShot,
                 "apps-menu": appsShot,
                 "apps-remove": appsShot,
@@ -457,6 +467,7 @@ ApplicationWindow {
                         phase: "failed",
                         failure: "Couldn't write ~/.local/share/applications/llm-panel-app-pomodoro-timer-x1y2.desktop: no space left on the disk.",
                         desk: true,
+                        net: true,
                         caption: "it failed"
                     },
                     {
@@ -493,6 +504,7 @@ ApplicationWindow {
                         chatTitle: "Pomodoro timer for deep work"
                         name: cell.modelData.name
                         desktop: cell.modelData.desk
+                        internet: cell.modelData.net === true
                         phase: cell.modelData.phase
                         failure: cell.modelData.failure
                         onAboutToShow: name = cell.modelData.name
@@ -649,12 +661,15 @@ ApplicationWindow {
             savedSize: "14 KB"
             onDesktop: true
             link: win.shot === "app-banners" ? "https://example.org/sounds/chime" : ""
-            blocked: win.shot === "app-banners" ? "cdn.example.com/chime.mp3" : ""
+            internet: win.shot === "app-internet" || win.shot === "app-restart"
+            online: win.shot === "app-internet"
+            blocked: win.shot === "app-banners" ? "cdn.example.com/chime.mp3" : win.shot === "app-internet" ? "192.168.1.1:443" : ""
+            blockedLocal: win.shot === "app-internet"
             page: PageStandIn {
                 anchors.fill: parent
             }
             Component.onCompleted: {
-                if (win.shot === "app-menu")
+                if (win.shot === "app-menu" || win.shot === "app-internet")
                     menu.open();
                 else if (win.shot === "app-remove")
                     removeDialog.open();

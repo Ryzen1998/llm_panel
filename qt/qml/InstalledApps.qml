@@ -4,7 +4,8 @@ import QtQuick.Controls.Basic
 import LlmPanel
 
 // Settings › Apps: the artifacts installed as apps, by name. Remove asks first. `apps`: a list of
-// {id, name, kindWord, version, latest, chatTitle, saved, desktop} (see InstalledAppRow).
+// {id, name, kindWord, version, latest, chatTitle, saved, desktop, internet, pending} (see
+// InstalledAppRow).
 Item {
     id: s
 
@@ -18,6 +19,7 @@ Item {
     signal update(string id)
     signal remove(string id)
     signal setDesktop(string id, bool on)
+    signal setInternet(string id, bool on)
     signal showFolder(string id)
 
     function askRemove(app) {
@@ -84,6 +86,7 @@ Item {
                 onUpdate: s.update(modelData.id)
                 onRemove: s.askRemove(modelData)
                 onSetDesktop: on => s.setDesktop(modelData.id, on)
+                onSetInternet: on => s.setInternet(modelData.id, on)
                 onShowFolder: s.showFolder(modelData.id)
             }
         }
@@ -140,7 +143,7 @@ Item {
             visible: s.apps.length > 0
             width: parent.width
             topPadding: Theme.space12
-            text: qsTr("Apps live in %1. They can't reach the internet, and each keeps its own saved data.").arg(s.folder)
+            text: qsTr("Apps live in %1, and each keeps its own saved data. With internet access on, an app can use the internet, but never this computer or your local network.").arg(s.folder)
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.textMuted
