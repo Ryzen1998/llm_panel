@@ -8,9 +8,9 @@ screen), and the same thing in QML in the app itself, [`qt/qml/`](../../qt/qml) 
 | What | Where |
 |---|---|
 | The values, one source | `system/tokens.toml` → `python3 src/tokens.py` → `qt/qml/Theme.qml`, `qt/src/graphite.tmTheme`, `TOKENS.md`, the mockups' CSS |
-| Components and their states | `components/*.png`: foundations, buttons, inputs, overlays, lists, messages, gates, chrome, running |
-| Screens | `screens/*.png` (47), all on `screens/overview.png` |
-| The QML | `qt/qml/` (module `LlmPanel`: the kit and the app's files); the kit alone is shown by `system/Gallery.qml` → `system/gallery.png`, the Running list by `system/RunningGallery.qml` → `system/running.png` |
+| Components and their states | `components/*.png`: foundations, buttons, inputs, overlays, lists, messages, gates, chrome, running, settings |
+| Screens | `screens/*.png` (48), all on `screens/overview.png` |
+| The QML | `qt/qml/` (module `LlmPanel`: the kit and the app's files); the kit alone is shown by `system/Gallery.qml` → `system/gallery.png`, the Running list by `system/RunningGallery.qml` → `system/running.png`, the agent's settings by `system/SettingsGallery.qml` → `system/settings.png` |
 | The app beside the design | `qt/compare/*.png`, `qt/shots/*.png` (the real program's screenshots) |
 | Fonts | Inter 400 and 600 and Adwaita Mono 400, in `assets/` |
 | Icons | Lucide, ISC licence (`src/icons/`), as path data in `qt/qml/Icons.qml` |
@@ -313,9 +313,68 @@ leaves the list when its process ends. Section 7 says where it shows and why.
   Whatever else quitting would end is a line above ("The agent is in the middle of a task; quitting
   stops it.").
 
+### The coding agent's settings (`components/settings.png`)
+
+The limits the coding agent (DeepSeek Harness) works within: the Limits tab of Settings › Code
+agent. The values are the engine's: the tab reads them from the running agent and saves them one at
+a time. Section 7 says why they are a tab, section 8 has the words, section 9 what the engine gives.
+
+- **A setting** is a row, at least 44 high, with a hairline under it. Left: its name (13/18), and
+  under it what it does (12/17, `textMuted`), which wraps. Right: its control, level with the
+  middle of the words. The column is 704 wide at most.
+- **Changed**: a value that isn't the default has a 5 px accent dot in the left margin (13 px
+  outside the column) and, before the control, the default ("default 60 s", mono 11, `textMuted`)
+  and Reset (an icon button, 22 px; its tip: "Reset to 60 s"). Reset is one click and no question.
+  A row at its default shows neither. "Changed" is the value set against the default, so a value
+  typed back to the default is at its default again.
+- **Saving** works as on the other settings pages: there is no Save button. A switch and a choice
+  apply when pressed; a number on Enter or on leaving its field, and Esc puts back what was there.
+  While a change is on its way to the agent, a 12 px spinner stands before the control and the
+  control shows what was asked for. A change counts from the agent's next step; nothing restarts.
+- **A number**: a field 72 × 24 (wider for a long value), mono, right-aligned, with its unit
+  inside: "10", "60 s", "64 KB". A click or Tab selects all of it. A count is a whole number. A
+  time is whole seconds: "90" and "90 s" both do. A size takes its unit ("2 MB", "640k"); a bare
+  number keeps the unit shown. 1 KB is 1000 bytes. A size is written in MB from 1 MB up when that
+  takes two decimals at most, otherwise in KB.
+- **A number that doesn't fit** is not sent. The field's outline turns red and a red line under
+  the hint says what fits ("Whole seconds, from 1 to 600."), until the number is put right or Esc
+  is pressed. A limit nobody could guess is said from the start, after the hint ("At most 600 s.").
+  The limits are the engine's.
+- **A choice** (the subagents' model): a dropdown at the right. Its menu, 280 wide, has "Same as
+  the agent" first, a line, then every model the agent offers, with its id at the right in mono. A
+  chosen model that is no longer offered stays in the menu, marked "not offered now" in amber.
+- **A switch**: the kit's toggle. One that can't be turned on yet is greyed, and a line under the
+  hint, in `textDim`, says what it needs ("Choose at least one model below first.").
+- **The models agents may choose**: the one row whose control stands under the words, as wide as
+  the column: a bordered list (radius 6), one line of 32 per model: its name, its id in mono, a
+  switch at the right. While agents choose, the last model that is on can't be switched off and
+  says "at least one", and the list's Reset (to none) can't be pressed. A model that is on but no
+  longer offered stays in the list under the engine's id, with "not offered now" in amber, until
+  it is switched off.
+- **Subagents off**: at depth 0, "subagents off" stands before the depth's field, and the four
+  settings that only matter with subagents are drawn at half strength. They still work.
+- **When a change doesn't land**, the control goes back to the value the agent has and a red line
+  under the hint says why: "The agent refused this: " and the agent's own words, or "Not saved: the
+  agent couldn't be reached (…).". The row's next change takes the line away.
+- **Changed elsewhere**: when a save meets settings that changed since they were read, they are
+  read again, and an amber note at the top of the tab says so. Its cross closes it, and so does
+  the next change.
+- **The tab's other states**: reading (a spinner and one line); couldn't be read (a red note with
+  what went wrong in mono, and "Try again"); read-only (a blue note, every control greyed, the
+  values still shown); a part the agent isn't running (the note under that section's heading; its
+  controls greyed and empty).
+- **Web** has no control. One line under the heading says how pages are fetched and that there is
+  no web search.
+- **Narrow**: the hint wraps; the control keeps its place and size. Where the default and Reset
+  would leave the words less than 160, the default isn't written out: the dot and Reset stay, and
+  Reset's tip names it.
+- **Keyboard**: Tab goes down the page, in a row Reset first, then the control; a control that
+  can't be used is passed. Space presses. A menu takes Up, Down, Enter and Esc. When Reset, or a
+  note's cross, goes away on being pressed, the keyboard moves to the control beside it.
+
 ## 7. Screens
 
-All 47 are on `screens/overview.png`. 1440 × 900 unless said.
+All 48 are on `screens/overview.png`. 1440 × 900 unless said.
 
 | File | What it shows |
 |---|---|
@@ -345,6 +404,7 @@ All 47 are on `screens/overview.png`. 1440 × 900 unless said.
 | `mcp`, `mcp-machine`, `mcp-catalog` | the MCP page's three tabs |
 | `mcp-install`, `mcp-edit`, `mcp-paste` | installing from the catalog, the editor, Paste JSON |
 | `settings-general`, `-chat`, `-model`, `-code`, `-memory`, `-shortcuts`, `-about` | Settings, a page in the main area |
+| `settings-code-limits` | 1440 × 1000: the Code agent section's second tab, the limits the agent works within |
 | `setup`, `setup-progress`, `setup-error`, `setup-nogpu`, `setup-done` | first run |
 | `window-narrow` | 1000 × 700: the sidebar as a rail, the pane at half |
 
@@ -364,6 +424,8 @@ Choices made in these screens that the egui app doesn't have, for the owner to a
   `settings-shortcuts` is one the app already has.
 - **A Running tab** in the Code screen's pane, a "2 running" item in the status bar and a quit prompt
   that names what quitting would stop (next).
+- **Settings › Code agent has two tabs**, General and Limits: the limits the coding agent works
+  within are a page of our own (below).
 
 **What the agent left running** (`code-running`, `code-running-narrow`, `chat-running`,
 `quit-running`). The Code screen is our own, on DeepSeek Harness. Every process the harness starts
@@ -389,6 +451,35 @@ is in one list while it runs, and three places show it:
 - **It follows the engine** (`src/dsh/procs.rs` and `watch.rs` on `claude/dsh-engine`): its three
   kinds, its three statuses, its count for the quit prompt, its rule for Stop all and its way of
   writing a time.
+
+**The agent's limits** (`settings-code`, `settings-code-limits`). DeepSeek Harness has settings of
+its own for how the agent works: how many tool calls run at once, how far it may hand work to
+subagents and with which models, how long it waits for a command and how much of its output it
+keeps. They were on the harness's own pages, which the privacy layer hides and the Qt app doesn't
+show at all. So Settings › Code agent has them:
+
+- **They are a second tab, "Limits"**, beside "General" (what the section had: the engine,
+  thinking effort, memory, screenshots, the projects, the terminal). Eight more rows under those
+  would push the projects off the screen, and they are a different thing: the agent's own values,
+  read from it and saved to it, where General's are LLM Panel's. A section of their own in the
+  Settings list would split "Code agent" in two.
+- **Five headings, the engine's**: Agent loop, Subagents, Subagent models, Commands, Web, and
+  under them eight settings. The engine's other two (what fetches a page, what searches) have one
+  possible value each here, so Web is a line of text. Search shows only as that line's second
+  sentence: there is nothing to turn on.
+- **The names and sentences are the engine's**, which are plain already ("Tool calls at once",
+  "Command time limit"). None of the harness's own terms (volatile, namespace, provider, plugin) is
+  on the page. A value shows in the unit a person would say: seconds and KB or MB, where the engine
+  stores ms and bytes.
+- **The tab strip's note**, at its right end, says when a change counts: "a change applies from
+  the agent's next step". Nothing restarts, so nothing asks.
+- **No "Reset all"**: each of the eight rows has its Reset, and one click that undoes all of them
+  would have to ask first.
+- **General's Engine row** names DeepSeek Harness, where it is, and that it runs behind the privacy
+  layer. Its Reinstall button is gone: the harness is installed outside LLM Panel.
+- **1440 × 1000** for the Limits picture: the tab is about 880 high with one model offered. In a
+  shorter window it scrolls, as every settings page does. It has no narrow picture: the column
+  keeps its width at 1000 × 700. The sheet shows a row at 520 and at 400.
 
 The Code pictures drawn before these still name jcode in the status bar; the engine's name there is
 data.
@@ -419,6 +510,42 @@ data.
     is running. Servers and commands the agent starts are listed here while they run.");
   - tips: "Open http://localhost:5173 in your browser", "Started 15:34" (with the day when it wasn't
     today: "Started 20 Dec, 15:34").
+- The agent's limits use the engine's names and sentences as they come. Two sentences are asked
+  for differently (marked *; section 9):
+  - Agent loop. "Tool calls at once": "How many of one step's tool calls may run at the same time,
+    among those that are safe to run together (reading, searching, fetching)."
+  - Subagents. "Subagent depth": "How many levels of subagents an agent may start. 0 turns
+    subagents off; 1 lets only the main agent start them." "Subagents at once": "How many subagents
+    may run at the same time under one main agent, all levels together. Starting one more is
+    refused until one ends."
+  - Subagent models. "Subagents' model": "The model a subagent gets when the agent doesn't choose
+    one." * (The engine's goes on: "None: the same model as the agent that started it." The menu's
+    first line, "Same as the agent", says that.) "Agents choose subagents' models": "Lets an agent
+    choose a model for each subagent it starts, from the models below." "Models agents may choose":
+    "The models an agent may give a subagent while the switch above is on. At least one."
+  - Commands. "Command time limit": "How long a command may run before the agent stops waiting for
+    it. The command isn't stopped: it moves to the background, where it shows in the Running
+    list." * (The engine's ends "in the list of running processes".) "Output kept per stream":
+    "How much of a command's output, and of its errors, is kept in memory. The rest goes to a
+    temporary file, not lost."
+  - Web, the page's own line: "Web pages are fetched directly from this computer. Web search isn't
+    available: DeepSeek's search is off."
+- On that tab a number carries its unit in its field: "60 s", "64 KB", "2 MB"; a count has none.
+  The page never shows ms or bytes.
+- After "default" comes the value as its control writes it: "default 60 s", "default off",
+  "default same as the agent", "default none".
+- What a number that doesn't fit is told: "Whole seconds, from 1 to 600." · "Whole seconds, 2 or
+  more." · "A size, like 64 KB or 2 MB." · "At most 1 MB." · "A whole number from 1 to 32." · "A
+  whole number, 1 or more." · "A whole number." · "A whole number up to 32." And after a hint, for
+  a limit nobody could guess: "At most 600 s."
+- What a row says: "Choose at least one model below first." · "subagents off" · "at least one" ·
+  "not offered now" · "The agent refused this: " and the agent's words · "Not saved: the agent
+  couldn't be reached (…)." · "The agent has no models to offer now."
+- What the tab says: "a change applies from the agent's next step" · "Reading the agent's
+  settings…" · "The agent's settings couldn't be read.", with what went wrong and "Try again" ·
+  "The agent's profile is read-only, so these can't be changed here." · "The agent isn't running
+  this part, so these can't be changed." · "These settings changed elsewhere, so they were read
+  again. Your last change wasn't saved: make it again if you still want it."
 
 ## 9. How it is built in Qt
 
@@ -461,6 +588,9 @@ Graphite is in the Qt app (`qt/`, the program `llm-panel-qt`). The kit that Step
 | `RunningWatch`, `RunningRow`, `RunningList`, `RunningStop`, `CountPill` | the Running list's parts: its counts and clock, a row, the rows, Stop, a count on a tab |
 | `RunningPane`, `RunningChip`, `RunningPopover`, `RunningQuitPrompt` | where the list shows: the Code pane's tab, the status bar's item, its popover, the quit prompt |
 | `RunningStandIn` | a stand-in for the engine's list of processes (below) |
+| `AgentSettings` | the coding agent's settings: the Limits tab of Settings › Code agent |
+| `SettingRow`, `SettingNumber`, `SettingChoice`, `SettingModels`, `SettingWords` | its parts: one setting's frame, a number with its unit, a dropdown, the list of models, how a value is written and read |
+| `AgentSettingsStandIn` | a stand-in for the engine's settings (below) |
 | `TestSteps` | the test hooks of `--steps` (the foundation's, with a few more steps) |
 
 The backend's interface is as the foundation left it: no property, signal or invokable was added,
@@ -628,6 +758,88 @@ What the pieces ask for, as signals:
   output isn't shown (the row has no role for it); a row for a process that has ended. If a server
   that died should be noticed from Chat, a toast would say so without a row to clear.
 
+**The agent's settings: built, not mounted.** `AgentSettings` is the body of the Limits tab
+(section 6). The Settings page isn't built in the app yet, so nothing shows it;
+`design/system/SettingsGallery.qml` does (`python3 design/src/qt_settings.py`). The port step
+mounts it under the Code agent section's tab strip (General · Limits, with the note "a change
+applies from the agent's next step" at its right end), as wide as the page's column, 704 at most.
+The strip is the Settings page's own.
+
+It reads two models. `settings` is the engine's ten settings in the engine's order, one row each
+(`Settings.sections`, then each section's `settings`, in `src/dsh/settings.rs` on
+`claude/dsh-engine`):
+
+| Role, type | The engine's field | What it is |
+|---|---|---|
+| `section`, string | `Field.section` | the section's name. Rows next to each other with the same one stand under one heading |
+| `title`, string | `Section::title()` | that heading: "Agent loop" |
+| `key`, string | `Field.key` | names the setting in the signals: `maxParallelToolCalls` |
+| `label`, `hint`, string | `Field.label`, `Field.hint` | its name, and what it does |
+| `kind`, string | `Field.kind` | `Whole`, `Flag`, `Model`, `Models` or `Provider(…)`. Read without regard to case, and by its start, so the engine's own spelling needs no mapping |
+| `unit`, string | `Field.unit` | of a number: `""`, `ms` or `bytes` |
+| `value`, `standard`, string | `Setting.value`, `Setting.default` | the value now and the default, as JSON text: `10`, `true`, `null`, `{"provider":"llamacpp","model":"qwen4-unbound"}`, a list of those, `"http"`. (`default` can't be a role's name in QML.) |
+| `min`, `max`, string | `Setting.min`, `Setting.max` | a number's limits, in what the engine stores, as text; `""` for none |
+| `served`, bool | `SectionState.served` | the agent runs this section's part. When it doesn't, the rows can't be changed |
+| `busy`, bool | the port's | a change of this setting is on its way to the agent |
+| `problem`, string | the port's | why its last change didn't land; `""` when nothing is wrong |
+
+`choices` is the models the agent offers (`ModelChoice::read`), with the roles `provider`, `model`
+and `name`. Every role of both models is required: without one of them no rows show.
+
+Beside the models the page takes four properties: `phase` (`"reading"`, `"ready"` or `"failed"`),
+`failure` (why reading failed, shown as it is), `writable` (`Settings.writable`) and `conflict`
+(the settings changed elsewhere and were read again).
+
+What it asks for, as signals:
+
+| Signal | When | What the port does |
+|---|---|---|
+| `saveRequested(section, key, value)` | a control was used. `value` is JSON text: a number in what the engine stores, `true`, `null` (no model), a model, a list of models | `settings::save` with the section's state as it was read |
+| `resetRequested(section, key)` | Reset, or a value put back to the default by hand | `settings::reset` |
+| `retryRequested` | "Try again", after the settings couldn't be read | reads them again (`Settings::read`, `ModelChoice::read`) |
+| `conflictSeen` | the note about a change made elsewhere was closed, or another change was made | sets `conflict` to false |
+
+- **A save or reset, step by step.** The engine's calls block on the agent's HTTP API, so they run
+  off the UI thread. The port empties the row's `problem` and sets its `busy`; when the answer
+  comes it clears `busy` and gives the rows of that section their new `value`, or gives the row its
+  `problem`. The page keeps no value of its own: a control shows what was asked for until the
+  row's `busy` falls, its `value` changes or its `problem` does, and then what the row has.
+- **What goes into `problem`**, from the engine's `SaveError`: `Invalid(m)`: `m`. `Refused(m)`:
+  "The agent refused this: " and `m`. `Failed(e)`: "Not saved: the agent couldn't be reached
+  (" `e` ").". `Conflict` puts nothing in the row: the port reads the settings again and sets
+  `conflict` to true.
+- **Rows change in place** (the model's `dataChanged` for the row). A model that is reset
+  rebuilds every row, and the control in use loses the keyboard.
+- **What the page works out itself**, so the port gives only the rows: whether a value is the
+  default (the value against `standard`; the engine's `changed` isn't needed), the words after
+  "default", a number in its unit and the sentences for its limits, "subagents off" and what is
+  dimmed, the lock on the last model, and the Web line. For those it knows seven settings by
+  their key: `maxDepth`, `maxActiveSubagents`, `defaultModel`, `enabled`, `allowedModels`,
+  `fetchProvider` and `searchProvider`. A setting it doesn't know still gets its row, by its kind;
+  a `Provider` row never gets a control.
+- **What it never asks for:** a number outside `min` and `max`, or not a whole number of its unit;
+  the value a row already has; agents choosing while no model is chosen; the last chosen model
+  switched off, or the list reset, while agents choose. A value equal to the default is asked for
+  as a reset, so the user's layer holds nothing that only repeats a default.
+- **One setting at a time.** The three model settings go through `save` and `reset` like the
+  rest, in an order the engine accepts (the rules above), so `save_models` isn't needed.
+- **The stand-in.** `AgentSettingsStandIn` has `rows` and `choices` with those roles, scenes for
+  the pictures (`scene`), the four properties, and what the engine does: `save`, `reset`, `retry`
+  and `seen`, with the engine's own check of a number. It can also answer late (`takes`), meet a
+  change made elsewhere (`stale`), refuse a setting (`refuses`) and be out of reach (`down`). The
+  port step can mount the page on it first; then it gives the page the engine's two models, wires
+  the four signals, and deletes the file.
+- **Asked of the engine.** The page shows the engine's hints as they come, so two rewordings are
+  the engine's to make (section 8 has them): `defaultModel`'s hint without "None: the same model
+  as the agent that started it.", and `timeoutMs`'s ending "where it shows in the Running list."
+  And a model's `name` should be the model's own ("Qwen4 35B Unbound"): with one provider,
+  "<provider>: <model>" says the same thing twice in a list that also shows the id.
+- **Not there:** "Reset all"; a control for what fetches or searches (one possible value each);
+  a way to add a model (they are LLM Panel's profiles).
+- The kit's `Field` shows a red outline only together with its own error text, which hangs under
+  the field. Here the sentence stands under the hint, so `SettingNumber` repeats `Field`'s
+  background to get the outline. A `bad` flag on `Field` would remove that.
+
 **Notes for whoever builds on it**
 
 - Icons need no image provider: `Icon { name: "search" }`. To add one, put its Lucide SVG in
@@ -689,6 +901,35 @@ a gallery of every piece:
 Its pictures are `system/running.png` (every piece), `running-states.png` (pointer and keyboard)
 and `running-quit.png`. They were set beside the design's pictures by eye. In the app nothing was
 photographed: the pieces aren't mounted.
+
+The agent's settings were checked the same way (`python3 design/src/qt_settings.py --display`), on
+a gallery with the tab at 704 and at 520, both on the stand-in. A real pointer and keyboard went
+over it:
+
+- how a value is written and read: ms as seconds, bytes as KB or MB, what typing gives ("2 mb",
+  "90s", "1,5 MB"), each sentence for a number that doesn't fit and for a limit;
+- the tab at rest: five headings, eight rows in the engine's order, their values, which rows are
+  changed and what they say the default is, the switch that can't be turned on yet, the Web line;
+- a number: a click selects it; Enter asks for it, and so does leaving the field; the same number
+  asks for nothing; the default, typed, asks for a reset; Esc puts back what was there; 900 s
+  turns the field red and isn't sent; a size takes its unit;
+- the model's menu by pointer and by keyboard; "Same as the agent" asks for a reset;
+- the models: the list is asked for whole; the last one on is locked while agents choose; Reset
+  empties the list; a model no longer offered stays until it is switched off;
+- depth 0 dims the four settings for subagents, and they still work;
+- a change on its way (the spinner; the field takes no typing meanwhile), one refused, the agent
+  out of reach, a change made elsewhere (the note, its cross, the next change);
+- reading; couldn't be read, and Try again; read-only; a part the agent isn't running; no models;
+- Tab's way down the page; Space on Reset, after which the field has the keyboard; the note's
+  cross by keyboard;
+- 400 wide: the default goes to Reset's tip. The largest text size: everything grows, and the
+  words keep their room;
+- no QML warning, `qmllint` finds nothing in the new files, and two runs give the same pictures.
+
+Its pictures are `system/settings.png` (at rest, both widths), `settings-states.png` (pointer and
+keyboard, top to bottom) and `settings-tab.png` (the tab's own states). The left column was laid
+over the design's `settings-code-limits.png`: every heading's rule and every row's line is on the
+same pixel. Text sits up to 1 px apart, and one hint wraps a word earlier in Qt.
 
 Not checked: Windows, a real GPU (the private display draws in software) and a HiDPI screen.
 

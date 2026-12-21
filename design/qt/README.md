@@ -81,6 +81,26 @@ Two runs give the same pictures byte for byte (the script holds the spinners at 
 run that changes nothing leaves the tree clean. The gallery window is 1680 × 1090 and no taller:
 the display's window manager maximizes a window that nearly fills its 1920 × 1200 monitor.
 
+## The agent's settings' gallery
+
+The coding agent's settings (the Limits tab of Settings › Code agent) aren't in the window either.
+Their gallery is `design/system/SettingsGallery.qml`: the tab at 704 wide and at 520, both on the
+stand-in `AgentSettingsStandIn`. Its script presses and types as a person would and takes
+`design/system/settings.png`, `settings-states.png` and `settings-tab.png`:
+
+```sh
+python3 design/src/qt_settings.py             # no screen at all
+python3 design/src/qt_settings.py --display   # on the private display above, inside the GPU wall
+```
+
+`design/src/qt_bench.py` holds what a gallery script needs (loading a gallery with the app's QML
+and fonts, finding items, the pointer and keyboard, checks, crops and their stacked picture, the
+two ways to run), so a new gallery's script is only its checks. It also asks Qt for eight bits a
+colour channel. A Wayland window without decorations asks for no depth, and Mesa then gives it a
+16-bit surface, which moves every colour a little: the Running list's three pictures were taken
+that way. `qt_running.py` still has its own copy of this code; it moves onto `qt_bench.py`, and
+its pictures get retaken, the next time the Running list changes.
+
 ## What the driver adds
 
 `drive.py` runs the foundation's `qt/kit/drive.py` unchanged after two additions:

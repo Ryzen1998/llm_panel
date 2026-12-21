@@ -1,0 +1,200 @@
+{% extends "g/_sheet.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_sheetparts.j2" as s %}
+{% import "g/_agent.j2" as a %}
+{% set no = 10 %}
+{% set title = "The agent's limits" %}
+{% set lead = "The coding agent's own settings, on the Limits tab of Settings › Code agent: how many tool calls it runs at once, how far it delegates and to which models, how long it waits for a command, and what it can do on the web. They are the engine's, so the tab reads them from the running agent and saves each change to it at once. A change applies from the agent's next step, command or subagent; nothing restarts." %}
+{% set tall = 4800 %}
+{% set THREE = [("Qwen4 35B Unbound", "qwen4-unbound"), ("Qwen4 9B Coder", "qwen4-9b-coder"), ("Devstral 24B", "devstral-24b")] %}
+{% block css %}.acol{padding:0 28px;width:760px}.acol.n{width:576px}.acol.m{width:536px}.acol>.arow:last-child,.acol>.aline:last-child{border-bottom:0}.acol>.aline{padding-bottom:12px}.acol>.note.box:last-child,.acol>.aload{margin-bottom:12px}.acol>.sec-h:first-child{padding-top:14px}.tipat{position:absolute;z-index:3}.fmt{display:grid;grid-template-columns:repeat(6,max-content);column-gap:28px;row-gap:10px}.fmt div{display:flex;flex-direction:column;gap:3px}.fmt b{font:400 12px/17px var(--mono);color:var(--text);word-spacing:-2.4px}.mx3{display:grid;grid-template-columns:86px repeat(6,max-content);gap:10px 18px;align-items:center}.mx3 .rl{font:400 11px var(--mono);color:var(--textMuted)}{% endblock %}
+{% block body %}
+
+{% call s.sec("A setting", "Its name, and under it what it does, in the engine's own words. The control is at the right. A value that isn't the default has <b>a dot in the margin</b> and, before the control, <b>the default and Reset</b>. Reset is one click and puts the default back. While a change is on its way to the agent a spinner stands before the control; it is usually too short to see.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("At its default · changed · the pointer on Reset · on its way", "position:relative") %}
+  <div class="stage acol">
+    {% call a.row("Tool calls at once", a.HINT.calls) %}{{ a.num("10") }}{% endcall %}
+    {% call a.row("Tool calls at once", a.HINT.calls, default="10", changed=true) %}{{ a.num("4") }}{% endcall %}
+    {% call a.row("Tool calls at once", a.HINT.calls, default="10", changed=true, hot="reset") %}{{ a.num("4") }}{% endcall %}
+    {% call a.row("Tool calls at once", a.HINT.calls, busy=true) %}{{ a.num("10") }}{% endcall %}
+  </div>
+  <span class="tip tipat" style="left:614px;top:205px">Reset to 10</span>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Numbers", "A number is typed: a field <b>72 wide</b>, mono, the number at the right with its unit after it. A click selects the whole value. <b>Enter</b>, or leaving the field, saves it; <b>Esc</b> puts back what was there. A count is a whole number. A time is whole seconds. A size takes <b>KB or MB</b> after the number (“2 MB”); without one it keeps the unit shown. A value outside the agent's limits isn't sent: the field turns red and the row says what fits.") %}
+<div class="mx3">
+  <span></span><span class="caps hd">rest</span><span class="caps hd">hover</span><span class="caps hd">focus</span><span class="caps hd">typing</span><span class="caps hd">refused</span><span class="caps hd">can't change</span>
+  <span class="rl">a count</span>{{ a.num("10") }}{{ a.num("10", "hover") }}{{ a.num("10", "focus", sel=true) }}{{ a.num("4", "focus") }}{{ a.num("0", "err") }}{{ a.num("10", "off") }}
+  <span class="rl">a time</span>{{ a.num("60 s") }}{{ a.num("60 s", "hover") }}{{ a.num("60 s", "focus", sel=true) }}{{ a.num("120", "focus") }}{{ a.num("900", "err") }}{{ a.num("60 s", "off") }}
+  <span class="rl">a size</span>{{ a.num("64 KB") }}{{ a.num("64 KB", "hover") }}{{ a.num("64 KB", "focus", sel=true) }}{{ a.num("2 mb", "focus") }}{{ a.num("lots", "err") }}{{ a.num("64 KB", "off") }}
+</div>
+<div class="rowf top" style="gap:20px;margin-top:18px">
+  {% call s.cell("Out of range: nothing is sent, and the row says what fits") %}
+  <div class="stage acol">
+    {% call a.row("Command time limit", a.HINT.time, limit="At most 600 s.", problem="Whole seconds, from 1 to 600.") %}{{ a.num("900", "err") }}{% endcall %}
+    {% call a.row("Subagents at once", a.HINT.wide, problem="A whole number, 1 or more.") %}{{ a.num("0", "err") }}{% endcall %}
+    {% call a.row("Output kept per stream", a.HINT.out, problem="A size, like 64 KB or 2 MB.") %}{{ a.num("lots", "err") }}{% endcall %}
+  </div>
+  {% endcall %}
+</div>
+<div class="rowf top" style="gap:20px;margin-top:18px">
+  {% call s.cell("How a value is written: the unit the agent stores, and what the field shows") %}
+  <div class="fmt">
+    <div><span class="caps">60000 ms</span><b>60 s</b></div>
+    <div><span class="caps">120000 ms</span><b>120 s</b></div>
+    <div><span class="caps">1500 ms</span><b>1.5 s</b></div>
+    <div><span class="caps">64000 bytes</span><b>64 KB</b></div>
+    <div><span class="caps">500000 bytes</span><b>500 KB</b></div>
+    <div><span class="caps">2000000 bytes</span><b>2 MB</b></div>
+    <div><span class="caps">1500000 bytes</span><b>1.5 MB</b></div>
+    <div><span class="caps">1234567 bytes</span><b>1234.567 KB</b></div>
+    <div><span class="caps">typed “2 mb”</span><b>2 MB</b></div>
+    <div><span class="caps">typed “128”</span><b>128 KB</b></div>
+    <div><span class="caps">typed “0.5 MB”</span><b>500 KB</b></div>
+    <div><span class="caps">typed “90s”</span><b>90 s</b></div>
+  </div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("A choice, a switch", "The subagents' model is a <b>dropdown</b>: “Same as the agent” first (the default: no model of its own), then every model the agent offers, by name with its id. The <b>switch</b> takes effect at once, like every switch. It can't be turned on while no model is chosen below, and says so.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("The default · a model chosen", "position:relative") %}
+  <div class="stage acol">
+    {% call a.row("Subagents' model", a.HINT.model) %}{{ a.pick() }}{% endcall %}
+    {% call a.row("Subagents' model", a.HINT.model, default="same as the agent", changed=true) %}{{ a.pick("Qwen4 9B Coder") }}{% endcall %}
+  </div>
+  {% endcall %}
+  {% call s.cell("Open") %}
+  <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">
+    {{ a.pick("Same as the agent", "open") }}
+    {{ a.pick_menu(THREE, "", hot="qwen4-9b-coder") }}
+  </div>
+  {% endcall %}
+</div>
+<div class="rowf top" style="gap:20px;margin-top:18px">
+  {% call s.cell("Nothing chosen below: it can't be turned on yet · a model is chosen: off, the default · on") %}
+  <div class="stage acol">
+    {% call a.row("Agents choose subagents' models", a.HINT.choose, need="Choose at least one model below first.") %}<span class="sw is-off"></span>{% endcall %}
+    {% call a.row("Agents choose subagents' models", a.HINT.choose) %}<span class="sw"></span>{% endcall %}
+    {% call a.row("Agents choose subagents' models", a.HINT.choose, default="off", changed=true) %}<span class="sw on"></span>{% endcall %}
+  </div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Models agents may choose", "One line per model the agent offers, each with a switch; together they are one setting. None is on by default. While agents choose, <b>the last one on can't be turned off</b>: one has to stay. A model that is on but no longer offered says so; turning it off drops it from the list.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("One model, the default: none on") %}
+  <div class="stage acol m">{{ a.models([("Qwen4 35B Unbound", "qwen4-unbound", false, "")]) }}</div>
+  {% endcall %}
+  {% call s.cell("Three offered, two on") %}
+  <div class="stage acol m">{{ a.models([("Qwen4 35B Unbound", "qwen4-unbound", true, ""), ("Qwen4 9B Coder", "qwen4-9b-coder", true, ""), ("Devstral 24B", "devstral-24b", false, "")], changed=true) }}</div>
+  {% endcall %}
+</div>
+<div class="rowf top" style="gap:20px;margin-top:18px">
+  {% call s.cell("Agents choose, and one is left: it stays on") %}
+  <div class="stage acol m">{{ a.models([("Qwen4 35B Unbound", "qwen4-unbound", true, "locked"), ("Qwen4 9B Coder", "qwen4-9b-coder", false, ""), ("Devstral 24B", "devstral-24b", false, "")], changed=true) }}</div>
+  {% endcall %}
+  {% call s.cell("One is no longer offered · the agent offers none") %}
+  <div class="stage acol m">{{ a.models([("Qwen4 35B Unbound", "qwen4-unbound", true, ""), ("qwen3-coder", "llamacpp", true, "gone")], changed=true) }}</div>
+  <div class="stage acol m" style="margin-top:10px">{{ a.models([]) }}</div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Subagents off", "Depth <b>0</b> turns subagents off, and the row says so beside the field. Everything else about subagents then has no effect, so those rows are dimmed. They still work: they can be set before subagents come back.") %}
+<div class="stage acol">
+  {{ a.head("Subagents") }}
+  {% call a.row("Subagent depth", a.HINT.depth, default="1", changed=true) %}<span class="meta" style="color:var(--textDim);margin-left:6px">subagents off</span>{{ a.num("0") }}{% endcall %}
+  {% call a.row("Subagents at once", a.HINT.wide, idle=true) %}{{ a.num("8") }}{% endcall %}
+  {{ a.head("Subagent models") }}
+  {% call a.row("Subagents' model", a.HINT.model, idle=true) %}{{ a.pick() }}{% endcall %}
+  {% call a.row("Agents choose subagents' models", a.HINT.choose, idle=true, need="Choose at least one model below first.") %}<span class="sw is-off"></span>{% endcall %}
+  {{ a.models([("Qwen4 35B Unbound", "qwen4-unbound", false, "")], idle=true) }}
+</div>
+{% endcall %}
+
+{% call s.sec("When a change doesn't land", "The control goes back to what the agent has, and the row says why in red under the hint: <b>the agent's own words</b> when it refused, or that it couldn't be reached. When the settings <b>changed elsewhere</b> since the tab read them, the tab reads them again and a note at its top says so. The note goes with its cross, or with the next change.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Changed elsewhere: read again, and say so") %}
+  <div class="stage acol">
+    {% call a.note("These settings changed elsewhere, so they were read again. Your last change wasn't saved: make it again if you still want it.") %}<button class="ib sm">{{ icon("x") }}</button>{% endcall %}
+    {{ a.head("Commands") }}
+    {% call a.row("Command time limit", a.HINT.time, limit="At most 600 s.") %}{{ a.num("60 s") }}{% endcall %}
+  </div>
+  {% endcall %}
+</div>
+<div class="rowf top" style="gap:20px;margin-top:18px">
+  {% call s.cell("The agent refused it · the agent couldn't be reached") %}
+  <div class="stage acol">
+    {% call a.row("Subagent depth", a.HINT.depth, problem="The agent refused this: Config field “maxDepth” is not volatile.") %}{{ a.num("1") }}{% endcall %}
+    {% call a.row("Output kept per stream", a.HINT.out, problem="Not saved: the agent couldn't be reached (connection refused).") %}{{ a.num("64 KB") }}{% endcall %}
+  </div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("The tab's states", "The settings are the agent's, so the agent has to run to show them: opening the tab starts it. <b>Reading</b>: a spinner and one line. <b>Couldn't be read</b>: what went wrong, and Try again. <b>Read-only</b>: a note, and every control off. <b>A part the agent isn't running</b>: a note under its head, and its rows off.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Reading") %}
+  <div class="stage acol n"><div class="aload"><span class="spin"></span>Reading the agent's settings…</div></div>
+  {% endcall %}
+  {% call s.cell("Couldn't be read") %}
+  <div class="stage acol n">{% call a.note("The agent's settings couldn't be read.<small>dsh didn't start: node: command not found</small>", "bad", "circle-alert") %}<button class="btn sm">Try again</button>{% endcall %}</div>
+  {% endcall %}
+</div>
+<div class="rowf top" style="gap:20px;margin-top:18px">
+  {% call s.cell("Read-only") %}
+  <div class="stage acol n">
+    {{ a.note("The agent's profile is read-only, so these can't be changed here.", "info", "info") }}
+    {{ a.head("Agent loop") }}
+    {% call a.row("Tool calls at once", "How many of one step's safe tool calls may run at the same time.", off=true) %}{{ a.num("10", "off") }}{% endcall %}
+  </div>
+  {% endcall %}
+  {% call s.cell("A part the agent isn't running") %}
+  <div class="stage acol n">
+    {{ a.head("Commands") }}
+    {{ a.note("The agent isn't running this part, so these can't be changed.", "info", "info") }}
+    {% call a.row("Command time limit", "How long a command may run before the agent stops waiting for it.", off=true) %}{{ a.num("", "off") }}{% endcall %}
+  </div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Web", "No control, one plain line: the agent has one way to fetch a page and no search, so there is nothing to choose.") %}
+<div class="stage acol">
+  {{ a.head("Web") }}
+  {{ a.web() }}
+</div>
+{% endcall %}
+
+{% call s.sec("Widths", "The column is <b>704</b> wide at most. Narrower, the hint wraps and the control keeps its place and size; the default and Reset stay beside it. Where that would leave the words less than <b>160</b>, the default isn't written out: the dot and Reset stay, and Reset's tip names it.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("704") %}
+  <div class="stage acol">{% call a.row("Command time limit", a.HINT.time, default="60 s", changed=true, limit="At most 600 s.") %}{{ a.num("120 s") }}{% endcall %}</div>
+  {% endcall %}
+</div>
+<div class="rowf top" style="gap:20px;margin-top:18px">
+  {% call s.cell("520") %}
+  <div class="stage acol n">{% call a.row("Command time limit", a.HINT.time, default="60 s", changed=true, limit="At most 600 s.") %}{{ a.num("120 s") }}{% endcall %}</div>
+  {% endcall %}
+  {% call s.cell("520, a choice") %}
+  <div class="stage acol n">{% call a.row("Subagents' model", a.HINT.model, default="same as the agent", changed=true) %}{{ a.pick("Qwen4 9B Coder") }}{% endcall %}</div>
+  {% endcall %}
+</div>
+<div class="rowf top" style="gap:20px;margin-top:18px">
+  {% call s.cell("400, the same choice · no room for its default", "position:relative") %}
+  <div class="stage acol" style="width:456px">{% call a.row("Subagents' model", a.HINT.model, changed=true, hot="reset") %}{{ a.pick("Qwen4 9B Coder") }}{% endcall %}</div>
+  <span class="tip tipat" style="left:186px;top:72px">Reset to same as the agent</span>
+  {% endcall %}
+  {% call s.cell("400, a switch · room enough") %}
+  <div class="stage acol" style="width:456px">{% call a.row("Agents choose subagents' models", a.HINT.choose, default="off", changed=true) %}<span class="sw on"></span>{% endcall %}</div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% endblock %}

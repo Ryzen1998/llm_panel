@@ -1,0 +1,111 @@
+{# The coding agent's own settings: Settings › Code agent › Limits. They are the engine's (DeepSeek Harness), read from
+   it when the tab opens and saved to it one at a time; a change applies from the agent's next step. #}
+
+{# The two tabs of the Code agent section. note: a few words at the strip's right end. #}
+{% macro tabs(tab="general", note="") -%}
+<div class="utabs">
+  <button class="{{ 'on' if tab == 'general' }}">General</button>
+  <button class="{{ 'on' if tab == 'limits' }}">Limits</button>
+  {% if note %}<div class="end"><span class="meta">{{ note }}</span></div>{% endif %}
+</div>
+{%- endmacro %}
+
+{# What stands before a control whose value isn't the default: the default, and Reset. With no default given
+   (a row too narrow for it), Reset alone. #}
+{% macro was(default, hot="", off=false) -%}
+{% if default %}<span class="meta">default {{ default }}</span>{% endif %}<button class="ib sm{{ ' is-hover' if hot == 'reset' }}{{ ' is-focus' if hot == 'focus' }}{{ ' is-off' if off }}">{{ icon("rotate-ccw") }}</button>
+{%- endmacro %}
+
+{# One setting. The caller is its control.
+   default: what Reset goes back to, shown with Reset when `changed`.
+   limit: a sentence after the hint for a limit nobody could guess ("At most 600 s.").
+   need: what has to happen before the control can be used.   problem: why the last change didn't land.
+   busy: the change is on its way.   idle: it has no effect now (subagents are off).   off: it can't be changed. #}
+{% macro row(label, hint, default="", changed=false, busy=false, problem="", limit="", need="", idle=false, off=false, hot="") -%}
+<div class="srow arow{{ ' is-changed' if changed }}{{ ' is-idle' if idle }}{{ ' is-off' if off }}">
+  <div class="lab"><b>{{ label }}</b><small>{{ hint }}{% if limit %} {{ limit }}{% endif %}</small>{% if need %}<small class="need">{{ need }}</small>{% endif %}{% if problem %}<small class="bad">{{ problem }}</small>{% endif %}</div>
+  <div class="ctl">{% if busy %}<span class="spin"></span>{% endif %}{% if changed %}{{ was(default, hot, off) }}{% endif %}{{ caller() }}</div>
+</div>
+{%- endmacro %}
+
+{# A number field with its unit: "10", "60 s", "64 KB". state: "" | hover | focus | err | off. sel: the text is selected. #}
+{% macro num(text, state="", sel=false) -%}
+<div class="inp num{{ ' is-hover' if state == 'hover' }}{{ ' is-focus' if state in ('focus', 'err') }}{{ ' is-err' if state == 'err' }}{{ ' is-off' if state == 'off' }}">{% if sel %}<span class="seltext">{{ text }}</span>{% else %}{{ text }}{% endif %}{% if state in ('focus', 'err') and not sel %}<span class="caret"></span>{% endif %}</div>
+{%- endmacro %}
+
+{# The model a subagent gets: a dropdown. #}
+{% macro pick(text="Same as the agent", state="") -%}
+<div class="dd{{ ' is-' ~ state if state }}">{{ text }}{{ icon("chevron-down") }}</div>
+{%- endmacro %}
+
+{# Its menu. models: (name, id) pairs; sel: the chosen id, "" for the agent's own. #}
+{% macro pick_menu(models, sel="", hot="") -%}
+<div class="menu" style="width:280px">
+  <div class="mi{{ ' sel' if not sel }}{{ ' is-hover' if hot == 'same' }}">{% if not sel %}{{ icon("check", "chk") }}{% else %}<span class="nochk"></span>{% endif %}Same as the agent</div>
+  <div class="sep"></div>
+  {% for name, id in models %}<div class="mi{{ ' sel' if id == sel }}{{ ' is-hover' if hot == id }}">{% if id == sel %}{{ icon("check", "chk") }}{% else %}<span class="nochk"></span>{% endif %}{{ name }}<span class="end"><span class="meta">{{ id }}</span></span></div>{% endfor %}
+</div>
+{%- endmacro %}
+
+{# The models agents may choose: one line each, with a switch. models: (name, id, on, state) tuples;
+   state: "" | locked (the last one on while agents choose) | gone (no longer offered). #}
+{% macro models(models, default="none", changed=false, hint="The models an agent may give a subagent while the switch above is on. At least one.", idle=false, off=false, need="", problem="", busy=false) -%}
+<div class="srow arow col{{ ' is-changed' if changed }}{{ ' is-idle' if idle }}{{ ' is-off' if off }}">
+  <div class="rowhead">
+    <div class="lab"><b>Models agents may choose</b><small>{{ hint }}</small>{% if need %}<small class="need">{{ need }}</small>{% endif %}{% if problem %}<small class="bad">{{ problem }}</small>{% endif %}</div>
+    <div class="ctl">{% if busy %}<span class="spin"></span>{% endif %}{% if changed %}{{ was(default, "", off) }}{% endif %}</div>
+  </div>
+  <div class="mlist">
+    {% for name, id, on, state in models %}
+    <div class="mrow{{ ' gone' if state == 'gone' }}"><b>{{ name }}</b><span class="meta">{{ id }}</span>{% if state == "gone" %}<span class="meta warn">not offered now</span>{% endif %}{% if state == "locked" %}<span class="meta">at least one</span>{% endif %}<span class="sp"></span><span class="sw{{ ' on' if on }}{{ ' is-off' if state == 'locked' or off }}"></span></div>
+    {% else %}
+    <div class="mrow none"><span class="meta">The agent has no models to offer now.</span></div>
+    {% endfor %}
+  </div>
+</div>
+{%- endmacro %}
+
+{# A section's head, as on every Settings page. #}
+{% macro head(title, meta="") -%}
+<div class="sec-h"><h3>{{ title }}</h3>{% if meta %}<span class="meta">{{ meta }}</span>{% endif %}</div>
+{%- endmacro %}
+
+{# A note inside the column. kind: warn | info | bad. The caller is what stands at its right end (a button). #}
+{% macro note(text, kind="warn", ic="circle-alert") -%}
+<div class="note box {{ kind if kind != 'warn' }}">{{ icon(ic) }}<span>{{ text }}</span>{{ caller() if caller else "" }}</div>
+{%- endmacro %}
+
+{# The Web section: no control, one plain line. #}
+{% macro web() -%}
+<p class="aline">Web pages are fetched directly from this computer. Web search isn't available: DeepSeek's search is off.</p>
+{%- endmacro %}
+
+{# The engine's own words for each setting. #}
+{% set HINT = {
+  "calls": "How many of one step's tool calls may run at the same time, among those that are safe to run together (reading, searching, fetching).",
+  "depth": "How many levels of subagents an agent may start. 0 turns subagents off; 1 lets only the main agent start them.",
+  "wide": "How many subagents may run at the same time under one main agent, all levels together. Starting one more is refused until one ends.",
+  "model": "The model a subagent gets when the agent doesn't choose one.",
+  "choose": "Lets an agent choose a model for each subagent it starts, from the models below.",
+  "time": "How long a command may run before the agent stops waiting for it. The command isn't stopped: it moves to the background, where it shows in the Running list.",
+  "out": "How much of a command's output, and of its errors, is kept in memory. The rest goes to a temporary file, not lost.",
+} %}
+
+{# The whole tab, as it is with two values changed. Any of the values can be given another state by the caller's
+   keyword. depth, time: the changed ones. #}
+{% macro page(depth="2", limit="120 s", models_=[("Qwen4 35B Unbound", "qwen4-unbound", false, "")]) -%}
+{{ head("Agent loop") }}
+{% call row("Tool calls at once", HINT.calls) %}{{ num("10") }}{% endcall %}
+{{ head("Subagents") }}
+{% call row("Subagent depth", HINT.depth, default="1", changed=depth != "1") %}{{ num(depth) }}{% endcall %}
+{% call row("Subagents at once", HINT.wide) %}{{ num("8") }}{% endcall %}
+{{ head("Subagent models") }}
+{% call row("Subagents' model", HINT.model) %}{{ pick() }}{% endcall %}
+{% call row("Agents choose subagents' models", HINT.choose, need="Choose at least one model below first.") %}<span class="sw is-off"></span>{% endcall %}
+{{ models(models_) }}
+{{ head("Commands") }}
+{% call row("Command time limit", HINT.time, default="60 s", changed=limit != "60 s", limit="At most 600 s.") %}{{ num(limit) }}{% endcall %}
+{% call row("Output kept per stream", HINT.out) %}{{ num("64 KB") }}{% endcall %}
+{{ head("Web") }}
+{{ web() }}
+{%- endmacro %}

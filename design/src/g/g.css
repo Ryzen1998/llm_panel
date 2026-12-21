@@ -797,3 +797,37 @@ svg.i{width:14px;height:14px;stroke-width:1.75}
 /* a command the agent left running, in the conversation */
 .step .bgrun{color:var(--textDim);display:flex;align-items:center;gap:7px}
 .step .bgrun.is-hover{color:var(--text);text-decoration:underline;text-decoration-color:var(--lineHover);text-underline-offset:3px}
+/* ---- the coding agent's own settings (Settings › Code agent › Limits) ------------- */
+/* the section's two tabs sit in the column, in line with the headings under them */
+.set-col>.utabs{padding:0;margin-top:2px}
+.set-col>.utabs button:first-child{padding-left:0}
+.set-col>.utabs button:first-child.on::after{left:0}
+.set-col>.utabs+.sec-h{padding-top:18px}
+/* a setting that isn't at its default: a dot in the margin, then "default 10" and Reset before the control */
+.arow{position:relative}
+.arow.is-changed::before{content:"";position:absolute;left:-13px;top:15px;width:5px;height:5px;border-radius:50%;background:var(--accent)}
+.arow.col.is-changed::before{top:18px}
+.arow .ctl{gap:8px}
+.arow .ctl>.meta{white-space:nowrap}
+.arow .ctl>.ib{margin-right:4px}
+.arow .lab small.need{color:var(--textDim)}
+.arow .lab small.bad{color:var(--bad);margin-top:3px}
+.arow.is-idle>.lab,.arow.is-idle>.rowhead>.lab,.arow.is-idle>.ctl>:not(.meta):not(.ib):not(.spin),.arow.is-idle>.mlist{opacity:.5}
+.arow.is-off>.lab small,.arow.is-off>.rowhead>.lab small{color:var(--textFaint)}
+.arow.is-off>.rowhead>.lab b{color:var(--textFaint)}
+.arow.col>.rowhead{display:flex;align-items:center;gap:16px}
+.arow.col>.rowhead>.lab{flex:1;min-width:0}
+/* the models agents may choose: a line and a switch each */
+.mlist{border:1px solid var(--line);border-radius:6px;background:var(--bg1);overflow:hidden}
+.mrow{display:flex;align-items:center;gap:10px;height:32px;padding:0 10px;border-bottom:1px solid var(--line)}
+.mrow:last-child{border-bottom:0}
+.mrow b{font-weight:400;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.mrow.gone b{color:var(--textMuted)}
+.mrow.none{height:36px}
+/* a note in the column, and the one plain line of a section without controls */
+.note.box{border:1px solid var(--line);border-radius:6px;margin-top:12px}
+.note.box .ib{margin:-4px -5px -4px auto}
+.note.box small{display:block;font:400 11px/16px var(--mono);color:var(--textMuted);margin-top:2px;word-spacing:-2.4px}
+.sec-h+.note.box{margin-top:10px}
+.aline{padding:11px 0 0;color:var(--textDim);font-size:12px;line-height:17px}
+.aload{display:flex;align-items:center;gap:10px;color:var(--textMuted);font-size:12px;padding:26px 0 0}
