@@ -41,4 +41,6 @@ do codestate
 do codepane:changes
 do wait:400
 do shot:SHOTS/qt-terminal/review.png
+do codeact:acceptAll
+do codewait:noreview
 quit

@@ -360,10 +360,15 @@ ApplicationWindow {
         sequence: "Ctrl+`"
         enabled: win.screen === "code"
         onActivated: {
-            win.codePane = !win.codePane;
-            // the terminal had the keyboard: it goes back to the message
-            if (!win.codePane)
+            // shows the terminal, whatever tab the pane was on; on the terminal already, hides the pane
+            if (!win.codePane || codePane.tab !== "terminal") {
+                codePane.tab = "terminal";
+                win.codePane = true;
+            } else {
+                // the terminal had the keyboard: it goes back to the message
+                win.codePane = false;
                 codeScreen.focusComposer();
+            }
         }
     }
 

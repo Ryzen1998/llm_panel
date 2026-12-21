@@ -327,8 +327,10 @@ project; ignore it here.
   - Run: a per-project command (`Settings::code_run`), asked the first time with a guess from the project's files.
     "Open in system terminal" starts the desktop's terminal there. The height is `Settings::term_height`.
   - No approvals: it's the user's terminal. While it has focus, keys go to the shell, except Ctrl+1, Ctrl+2 and Ctrl+`.
-  - It ends when the project changes or the panel quits: a hang-up, then SIGKILL after 2 s; the kernel hangs it up if the
-    panel dies (on Windows: a job object). The PTY, spawning and kill code is in `platform::term`; the shell's life, its
+  - It ends when the project changes or the panel quits: a hang-up, then SIGKILL after 2 s; if the
+    panel dies, a small `sh` script (`platform::term::Watch`, waiting on a pipe from the panel) does the same, since
+    the kernel's hang-up alone leaves a program that handles SIGHUP running (on Windows: a job object). What was
+    detached on purpose (`nohup`, `setsid`) stays. The PTY, spawning and kill code is in `platform::term`; the shell's life, its
     input bytes and their tests are the engine's `term_core`, shared with the Qt app.
   - The shell doesn't get LLM Panel's own variables (`LLM_PANEL_…`, among them dsh's marks, and
     `QTWEBENGINE_CHROMIUM_FLAGS`): on Linux it starts through `env -u`. A program can't read the clipboard (OSC 52 `?`
@@ -423,11 +425,11 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (345 unit tests: 42 in the app, one of them ignored (the terminal's memory use, run by hand), and 303 in
+  (353 unit tests: 34 in the app, one of them ignored (the terminal's memory use, run by hand), and 319 in
   the engine, three of them ignored (among them `dsh::tests::write_a_launch`, under Platform); plus 36 in
   `tests/jcode_gate.rs`, 27 in `tests/plan_mcp.rs`, 36 in `tests/platform.rs` (one ignored: a real screenshot,
   below), 2 in `tests/platform_boundary.rs` and 31 in `tests/dsh_engine.rs` (two ignored; the real dsh, run in the
-  jail by `tests/dsh/run-engine-tests.sh`); the Qt app's 70, 24 of them its chat backend's (`qt/src/session.rs`,
+  jail by `tests/dsh/run-engine-tests.sh`); the Qt app's 73, 24 of them its chat backend's (`qt/src/session.rs`,
   each in a child process)). Without `--workspace` the engine's and the Qt app's don't run.
   Keep `XDG_RUNTIME_DIR` short (the Qt app's session tests put sockets under it, and a socket's path is limited to
   about 100 bytes: under a worktree's `target/` the window test fails with "the first window opens"). The
@@ -576,13 +578,32 @@ dsh starts only when the Code screen opens.
   the project picker and recent projects ("4 sessions · 2 h ago", `CodeState::project_detail`), sessions, the transcript (steps, diffs, thinking, pictures), Ask approval
   cards with Always allow, Turbo's still-asks, Plan's question and plan cards (Build in Ask / Review / Turbo), Review's
   changed files with Accept / Reject, a project's own MCP servers asked first, compact, rewind and undo, Think and the
-  modes, pictures by paste, the paperclip and a drop, the pane's Changes, Terminal (`Console`: runs one command without input and prints its text, no PTY) and
+  modes, pictures by paste, the paperclip and a drop, the pane's Changes, Terminal (a full one, below) and
   Running tabs. A Write step's diff is from an empty file when dsh had written it already (`diff_for`).
   - Running (`running.rs`, `ProcessListModel`; `RunningPane`, `RunningChip`, `RunningPopover`): every process dsh
     starts, its time (a 1 s clock while any run), Stop and Stop all; the status bar's "N running"; rows from last time
     (after a crash) with their own Stop. dsh's processes are its children and end with it (see Quitting below).
     "N failed" is the engine's count (`watch::Counts::failed`: never started, or a known exit code other than 0),
     which `RunningWatch` takes from `ProcessListModel.failed`.
+  - Terminal (`cpp/terminal.{h,cpp}`: the item, `TermView`; `src/terminal.rs`: the session, the frames, the input;
+    `CodeConsole.qml`: the pane's tab): the user's shell on the engine's `term_core`, as the egui terminal has it. One
+    per project, started when the tab is first shown, kept while hidden, ended when the project changes, at quit
+    (`terminal::shutdown`) and after a crash (the watching script).
+    - It's a scene-graph item: the glyphs stay on the graphics card and only changed rows are built again
+      (`term_frame` names rows by a hash; a row that moved is moved). A painted item would draw and upload its whole
+      picture each frame. It needs Qt's OpenGL or Vulkan drawing (the software scene graph leaves out backgrounds).
+    - Redraws: the PTY thread posts one call to Qt's thread and no more until the item takes a frame (`POSTED`), so
+      output costs one frame at most, and nothing is posted or drawn while the tab is hidden or the shell is idle.
+    - A cell is a whole number of the screen's pixels (12 px text: 7 px wide at 100 %, where the design's picture has
+      7.2). Box lines, blocks and braille are drawn as shapes (`shape`, `BOX`); wide characters, emoji and characters
+      Adwaita Mono lacks are centred in their cells. Colours: `terminal::PALETTE`, kept equal to `Theme.qml` by a test.
+    - Keys: all go to the shell but Ctrl+`, Ctrl+1 and Ctrl+2 (`ShortcutOverride`), and Ctrl+Shift+C / V,
+      Shift+Insert, Shift+PageUp / PageDown. Dead keys and input methods; middle click pastes the primary selection;
+      Ctrl+click opens http and https links. Mouse reports, with Shift to select anyway.
+    - Ctrl+` shows the terminal, whatever tab the pane was on, and hides the pane when it's on the terminal already.
+    - Run types the saved command, Stop is Ctrl+C, Restart, the ended line. A green dot on the tab (on the pane's
+      button while it's hidden) while a command runs. Such a command is in the quit prompt (`terminal::quit_row`),
+      not in the agent's Running list. `CodeState::term` gets its activity for Review's "terminal" tag.
   - The agent stopped (dsh ended, or its gate went): the transcript stays, the turn's calls end ("stopped", "not
     run"), a red card over a disabled composer says why and has Try again, and the status bar says "agent stopped".
     A dsh that died by itself is told apart from a lost gate by its pid (`watch::View::pid`). What dsh ran ends
@@ -613,7 +634,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   pages run), `artifact-frame.html` (the page around an artifact); `cpp/` (`app.cpp`: start-up, the PNG-only image
   provider; `tools.cpp`: grabs, clipboard, frame times; `desktop.cpp`: raising the window, a pasted picture or files;
   `artifacts.cpp`: WebEngine's scheme handler, interceptor and
-  profile); `qml/` (`Theme.qml` holds every colour, font and size; the window, title bar, edges, list, blocks).
+  profile; `terminal.cpp`: the Code screen's terminal); `qml/` (`Theme.qml` holds every colour, font and size; the window, title bar, edges, list, blocks).
 - Window: frameless, `startSystemMove` from the title bar (double-click maximises), `startSystemResize` from 6 px edges
   and 12 px corners, buttons on the right.
 - Chat: one chat thread (`hub.rs`) runs `Session` (`session.rs`), which holds the engine's `Core` (`Core::with`, woken
@@ -798,7 +819,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (70): `code.rs`'s 3, `agent_prefs.rs`'s 1, `mcp_page.rs`'s 3 (arguments, the editor, the rows' icons), `setup_page.rs`'s 2 (steps on the
+  - Unit tests (73): `code.rs`'s 2, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 3 (arguments, the editor, the rows' icons), `setup_page.rs`'s 2 (steps on the
     design's rows, times and sizes); `session.rs`'s 24 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
@@ -822,7 +843,13 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     `code-plan.txt`, `code-settings.txt`, `code-mcp.txt` (`CODE_MCP_ECHO=1`), `code-quit.txt`, `code-more.txt`,
     `code-recent.txt` (recent projects' "N sessions · when"), `code-error.txt` (drive.py's `killdsh` kills the
     test's own dsh by its pid mid-task, then Try again: the same session, ended rows, a new reply),
-    `code-resume.txt` (a session from an earlier start resumed in Turbo, Plan, Review and Ask), `code-failed.txt` (the failed count); `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`.
+    `code-resume.txt` (a session from an earlier start resumed in Turbo, Plan, Review and Ask), `code-failed.txt` (the failed count); the
+    terminal's (with `CODE_ENV="SHELL=/usr/bin/zsh"`): `code-term.txt` (drawing, keys, links, the mouse),
+    `code-term-screen.txt` (vim, nano, less, a resize, selection, paste, an input method, the clipboard kept from
+    programs), `code-term-end.txt` (Run and Stop with a server, the ended line, another project, the quit prompt, a
+    crash: `killapp`; it leaves one `sleep 7773` detached per part on purpose), `code-term-load.txt` (processor time,
+    memory, frames under a flood), `code-term-look.txt` (125 %, Review's tag; `code-plan.txt` needs a picture `shot.png` in the test home); drive.py's `do` waits for a step,
+    `find`, `cpu`, `procs`, `hold`, `mclick` and `tplclick` help; `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`.
   - Chat scenarios: `chat.txt` (thinking, done, Stop, an error), `chat-down.txt` (a stopped model: the note, a send
     given back), `chat-b.txt` (pins and folders, the thought, the reply's actions, Remember this, the menus, Search
     in this chat, the palette, a held message, two versions of an artifact), `chat-b-pointer.txt` (the same with a
@@ -877,6 +904,14 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, a full terminal in the Qt app** (branch `claude/qt-terminal`, not merged): the pane's Terminal is the
+  user's shell on a PTY, drawn by `TermView` (see "Qt app"); it replaces `Console`, which ran one command without
+  input and left it running after a crash. The shell's life, its input bytes and their tests moved from egui's
+  `terminal.rs` to the engine's `term_core`. Both apps' shells now end after a crash too, whatever handles the
+  hang-up, and get none of LLM Panel's own variables. A bracketed paste can't be ended by text hidden in it. The quit
+  prompt counts on its own clock. On a private headless mutter in the GPU wall with real keys: vim, nano, less, a
+  resize, dead keys, `yes` at 60 fps with no frame over 25 ms, a crash of the app with nothing left but the detached
+  `sleep`; no QML warning. Not looked at on Windows (the user put it aside), nor with a real input method.
 - **2026-12-21, Code screen resume fixes** (branch `claude/code-resume-fixes-54ae54`, not merged): opening an older
   session failed with "Couldn't set the sandbox: permission: no live session" (dsh sets a preset only on a live
   session; the panel now resumes it first, and request ids no longer repeat from one start to the next, which made

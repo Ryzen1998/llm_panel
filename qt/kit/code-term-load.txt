@@ -9,6 +9,7 @@ app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
 do codewait:ready
 do wait:1500
 pss closed
+cpu closed 4
 do codepane:terminal
 do codewait:term=main
 do wait:1000

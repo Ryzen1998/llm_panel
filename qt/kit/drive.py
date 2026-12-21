@@ -210,7 +210,8 @@ def pss(pid):
     total, parts = 0, []
     for p in tree(pid):
         try:
-            kb = next(int(l.split()[1]) for l in open(f"/proc/{p}/smaps_rollup") if l.startswith("Pss:"))
+            # (what the system swapped out counts too: other work on the computer pushes it there)
+            kb = sum(int(l.split()[1]) for l in open(f"/proc/{p}/smaps_rollup") if l.startswith(("Pss:", "SwapPss:")))
             comm = open(f"/proc/{p}/comm").read().strip()
         except (OSError, StopIteration):
             continue
