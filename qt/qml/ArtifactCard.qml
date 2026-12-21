@@ -17,6 +17,7 @@ BlockFrame {
     required property int lines
     required property int artVersion
     required property int artVersions
+    required property string artId
     readonly property bool older: artVersions > 0 && artVersion < artVersions
     // this is the artifact the pane shows (the list says so)
     property bool shown: false
@@ -37,6 +38,20 @@ BlockFrame {
             "markdown": "file-text"
         })[lang] || "app-window"
 
+    // an app made from an earlier version of this artifact (Apps.list's entry), offered the update
+    // under the latest version's row
+    readonly property string chatId: {
+        const w = ApplicationWindow.window;
+        return w && w.messages ? w.messages.chatId : "";
+    }
+    readonly property var app: artId === "" || chatId === "" ? undefined : JSON.parse(Apps.list).find(x => x.chat === b.chatId && x.artifact === b.artId)
+    readonly property bool offer: app !== undefined && artState === "done" && !older && artVersions > 0 && app.version < artVersion
+    // "offer", then "busy", "done" (with Undo) or "failed"
+    property string offerPhase: "offer"
+    property string offerFailure
+    property string offerApp
+    property int offerFrom: 0
+
     signal open(int row)
     signal openCode(int row)
 
@@ -44,19 +59,62 @@ BlockFrame {
     lastBelow: Theme.blockGap + 1
     contentHeight: card.height
 
+    Connections {
+        target: Apps
+
+        function onFinished(op, id, error) {
+            if ((op !== "update" && op !== "undo") || id !== b.offerApp || b.offerPhase !== "busy")
+                return;
+            b.offerFailure = error;
+            b.offerPhase = error !== "" ? "failed" : op === "update" ? "done" : "offer";
+        }
+    }
+
     Rectangle {
         id: card
 
         readonly property bool hovered: pointer.hovered && !b.writing
 
         width: parent.width
-        height: Math.round(38 * Theme.zoom)
+        height: rowArea.height + (offerRow.visible ? offerRow.height : 0)
         radius: Theme.radius
         color: hovered ? Theme.bg3 : Theme.bg2
         border.color: b.shown ? Theme.accentLine : hovered ? Theme.bg5 : Theme.lineStrong
 
         HoverHandler {
             id: pointer
+        }
+
+        // the row itself; the update offer, when there is one, under it
+        Item {
+            id: rowArea
+
+            width: parent.width
+            height: Math.round(38 * Theme.zoom)
+        }
+
+        AppUpdateOffer {
+            id: offerRow
+
+            objectName: "appOffer"
+            y: rowArea.height
+            width: parent.width
+            visible: b.offer || b.offerPhase !== "offer"
+            appName: b.app !== undefined ? b.app.name : ""
+            appVersion: b.offerPhase === "done" ? b.offerFrom : b.app !== undefined ? b.app.version : 0
+            version: b.artVersion
+            phase: b.offerPhase
+            failure: b.offerFailure
+            onUpdate: {
+                b.offerApp = b.app.id;
+                b.offerFrom = b.app.version;
+                b.offerPhase = "busy";
+                Apps.updateFromChat(b.app.id);
+            }
+            onUndo: {
+                b.offerPhase = "busy";
+                Apps.undoUpdate(b.offerApp);
+            }
         }
 
         // the accent bar of the one that is open, cut to the row's rounded corners
@@ -78,7 +136,7 @@ BlockFrame {
             id: lead
 
             x: Theme.space12 + 1
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenter: rowArea.verticalCenter
             name: b.kindIcon
             color: b.older ? Theme.textMuted : Theme.accent
         }
@@ -88,7 +146,7 @@ BlockFrame {
 
             anchors.left: lead.right
             anchors.leftMargin: Theme.space10
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenter: rowArea.verticalCenter
             width: Math.min(implicitWidth, Math.max(40, tail.x - x - meta.implicitWidth - 2 * Theme.space10))
             elide: Text.ElideRight
             text: b.title !== "" ? b.title : b.kindName
@@ -105,7 +163,7 @@ BlockFrame {
             anchors.leftMargin: Theme.space10
             anchors.right: tail.left
             anchors.rightMargin: Theme.space10
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenter: rowArea.verticalCenter
             elide: Text.ElideRight
             text: {
                 const n = b.lines === 1 ? qsTr("1 line") : qsTr("%1 lines").arg(b.lines);
@@ -123,7 +181,7 @@ BlockFrame {
 
             anchors.right: parent.right
             anchors.rightMargin: Theme.space6 + 1
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenter: rowArea.verticalCenter
             spacing: b.writing ? Theme.space2 : Theme.space10
 
             Spinner {

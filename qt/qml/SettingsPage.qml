@@ -16,6 +16,7 @@ Rectangle {
     readonly property alias memorySheet: memoryPg
     readonly property alias modelSheet: modelPg
     readonly property alias chatSheet: chatPg
+    readonly property alias appsSheet: appsPg
     readonly property var pages: [
         {
             key: "general",
@@ -41,6 +42,12 @@ Rectangle {
             key: "mcp",
             icon: "plug",
             text: qsTr("MCP servers")
+        },
+        {
+            key: "apps",
+            icon: "app-window",
+            text: qsTr("Apps"),
+            count: appsPg.apps.length
         },
         {
             key: "memory",
@@ -343,6 +350,13 @@ Rectangle {
                 title: qsTr("MCP servers")
                 caption: qsTr("tools for the model")
                 what: qsTr("MCP servers get their own page in a later step. Until then the egui app's MCP dialog edits them.")
+            }
+
+            SettingsApps {
+                id: appsPg
+
+                current: page.current
+                onToast: (words, bad) => page.toast(words, bad)
             }
 
             SettingsMemory {

@@ -3,13 +3,27 @@
 
 #include "llm-panel-qt/src/artifacts.cxx.h"
 #include <QBuffer>
+#include <QDir>
+#include <QVariantMap>
 #include <QMultiMap>
 #include <QQmlComponent>
 #include <QQuickWebEngineDownloadRequest>
 #include <QWebEngineUrlRequestJob>
 #include <QWebEngineUrlScheme>
 
+namespace {
+// set once, before the QML engine starts, in an installed app's process only
+QString g_appStorageName;
+QString g_appStoragePath;
+} // namespace
+
 namespace lp {
+
+void setAppProfile(const QString &storageName, const QString &path)
+{
+    g_appStorageName = storageName;
+    g_appStoragePath = QDir::cleanPath(path);
+}
 
 void registerArtifactSchemes()
 {
@@ -57,7 +71,12 @@ void ArtifactSchemeHandler::requestStarted(QWebEngineUrlRequestJob *job)
 void ArtifactInterceptor::interceptRequest(QWebEngineUrlRequestInfo &info)
 {
     const QByteArray url = info.requestUrl().toEncoded();
-    if (!lp::allowed(str(url)))
+    // a page or a frame of its own (a navigation) never comes from the internet, whatever the app
+    const auto type = info.resourceType();
+    const bool frame = type == QWebEngineUrlRequestInfo::ResourceTypeMainFrame || type == QWebEngineUrlRequestInfo::ResourceTypeSubFrame
+        || type == QWebEngineUrlRequestInfo::ResourceTypeNavigationPreloadMainFrame
+        || type == QWebEngineUrlRequestInfo::ResourceTypeNavigationPreloadSubFrame;
+    if (!lp::allowed_request(str(url), frame))
         info.block(true);
 }
 
@@ -66,14 +85,34 @@ ArtifactWeb *ArtifactWeb::create(QQmlEngine *engine, QJSEngine *)
     return new ArtifactWeb(engine);
 }
 
+bool ArtifactWeb::appMode() const
+{
+    return !g_appStoragePath.isEmpty();
+}
+
+QString ArtifactWeb::storagePath() const
+{
+    return g_appStoragePath;
+}
+
 ArtifactWeb::ArtifactWeb(QQmlEngine *engine)
     : QObject(engine)
 {
-    // without a storage name, so off the record: cookies, cache and storage in memory only (the
-    // pane checks `offTheRecord` before it shows anything)
+    // The pane: without a storage name, so off the record: cookies, cache and storage in memory
+    // only (the pane checks `offTheRecord` before it shows anything). An app: its own storage
+    // name and folder, the HTTP cache in memory, and no cookies kept (the values are
+    // QQuickWebEngineProfile's MemoryHttpCache and NoPersistentCookies).
     QQmlComponent prototype(engine);
     prototype.setData(QByteArrayLiteral("import QtWebEngine\nWebEngineProfilePrototype {}\n"), QUrl());
-    QObject *made = prototype.create();
+    QVariantMap props;
+    if (appMode()) {
+        props.insert(QStringLiteral("storageName"), g_appStorageName);
+        props.insert(QStringLiteral("persistentStoragePath"), g_appStoragePath);
+        props.insert(QStringLiteral("cachePath"), g_appStoragePath + QStringLiteral("/cache"));
+        props.insert(QStringLiteral("httpCacheType"), int(QQuickWebEngineProfile::MemoryHttpCache));
+        props.insert(QStringLiteral("persistentCookiesPolicy"), int(QQuickWebEngineProfile::NoPersistentCookies));
+    }
+    QObject *made = prototype.createWithInitialProperties(props);
     if (made) {
         made->setParent(this);
         QMetaObject::invokeMethod(made, "instance", Qt::DirectConnection, qReturnArg(m_profile));
@@ -81,6 +120,13 @@ ArtifactWeb::ArtifactWeb(QQmlEngine *engine)
     if (!m_profile) {
         qCritical("artifacts: no web profile: %s", qPrintable(prototype.errorString()));
         return;
+    }
+    if (appMode()) {
+        m_appSafe = !m_profile->isOffTheRecord() && QDir::cleanPath(m_profile->persistentStoragePath()) == g_appStoragePath
+            && m_profile->httpCacheType() == QQuickWebEngineProfile::MemoryHttpCache
+            && m_profile->persistentCookiesPolicy() == QQuickWebEngineProfile::NoPersistentCookies;
+        if (!m_appSafe)
+            qCritical("artifacts: the app's web profile isn't as asked (storage %s)", qPrintable(m_profile->persistentStoragePath()));
     }
     m_profile->setSpellCheckEnabled(false);
     m_profile->setUrlRequestInterceptor(new ArtifactInterceptor(this));

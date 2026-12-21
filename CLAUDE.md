@@ -42,6 +42,8 @@ project; ignore it here.
 | `md.rs` | Markdown → egui, with code cards; `reply` shows a reply, old artifact blocks as code. |
 | `links.rs` | Links from replies (and the Qt app's artifacts) open with the system's default program: http, https and mailto only (`openable`, `link_command` / `run_opener`). |
 | `apps.rs` | The other programs LLM Panel launches and watches (OpenCode, Aider, DeepSeek Harness, Hermes), found by what they run. |
+| `artifact_apps.rs` | Artifacts installed as apps: the app's folder (copy, icon, saved data, lock, the Internet switch), launchers (Linux `.desktop` + hicolor icons; Windows Start menu/desktop shortcuts with an `.ico` and AppUserModelID), update/undo, remove, sweep, repair. |
+| `app_net.rs` | An installed app's internet: the proxy that opens https and wss tunnels to public addresses only (names looked up once and checked, rebinding refused), the address rules, the app page's rules with the internet on. `platform::net`: this computer's addresses and networks. |
 | `old_artifacts.rs` | Artifact blocks: the parser (also while a block streams) and `to_markdown`. This app shows the blocks of chats from before artifacts were removed as titled code blocks (Chat, Copy, Export); the Qt app shows them as artifacts. |
 | `store.rs` | Settings, chats, attachments (JSON, backward compatible). |
 | `server.rs` | Finds the model server through `/proc` (`-m serve.server`), starts it detached, stops it with signals, polls its state. A profile's own server (Start's "already running", Stop's target, the status) is the one whose command line names the profile's port, `--port N` or `--port=N` (`profile_server_pid`); the whole model file name decides only for a server that names no port. `find_pid` (port or model file) is setup's "any server running". |
@@ -677,6 +679,36 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     connection without a request (no CSP covers it): only the dead proxy stops that one.
   - The page around the artifact and the artifact share one renderer process (no site isolation for custom schemes),
     as in the viewer.
+- Artifact apps (`webengine`; `src/artifact_apps.rs` and `src/app_net.rs` in the engine, `qt/src/apps.rs`,
+  `qt/src/app_window.rs`, `qml/AppMain.qml`): Install as app (the pane's tool row) copies the artifact to
+  `~/local-llm/apps/<id>/` and adds a launcher to the app menu (and the desktop if ticked) that runs
+  `llm-panel-qt --app <id>`: only that artifact, in its own window under its own name and icon, no chat, no
+  model, never `Backend` (`AppHost` is its own singleton).
+  - Same wall as the pane (sandbox, no network, links only through "Open in browser"), unless its Internet
+    switch is on (off by default; `Manifest::internet`). Each app has its own persistent web profile in
+    `<id>/web` (`ArtifactWeb.appMode`: cookies never kept, HTTP cache in memory, checked before anything
+    loads); apps can't see each other's data. Qt's own disk caches are off in an app's window, so Remove
+    leaves nothing in `~/.cache`.
+  - Internet on (`app_net.rs`): the app's web engine goes through a proxy in its own process that opens
+    https and wss tunnels to public addresses only. Each name is looked up once and refused if any address
+    is local, private or this computer's (rebinding can't pass); the tunnel goes to the address checked.
+    The request filter lets an online app's subresources out (`app_net::web_request_allowed`), never a
+    frame; the page's rules add `https:` and `wss:` only. Off applies at once; on applies at once in a
+    window that started online, else at its next start (the restart banner, Restart now). The chat's
+    pane never has it. An offline app's dead proxy reports what was tried (the "tried to reach" banner).
+  - Each app window holds the app's lock and a socket (`llm-panel-app-<id>.sock` in the runtime folder, or
+    `lpa-<hash>.sock` when that path is too long): `raise` (a second launch), `close` (Settings removes
+    it), `sync` (Settings changed the switch), `state` (online, offline, restart).
+  - `Apps` (the main window): the list for the pane, the cards and Settings › Apps; install, update,
+    undo, remove, the desktop and Internet switches, open; `sweep` and `repair` when LLM Panel starts.
+  - Linux: `llm-panel-app-<id>` is the `.desktop` name, icon name, Wayland app id and X11 class. No
+    desktop tool is run. Windows: AppUserModelID `LLMPanel.App.<id>`.
+  - Update keeps saved data (Undo puts the old copy back); Remove deletes launchers, copy and data.
+  - Tests never use `Places::here()` outside a fake HOME (`Apps` refuses it under `LLM_PANEL_QT_FAKE`).
+    `qt/kit/apps/apps_drive.py` runs it end to end on the private display (install from the pane, the
+    app's window and storage, Internet off and on against local canaries with a hosts file for rebinding,
+    Remove from the window and from Settings); `apps_gallery.py` draws the screens from `qt/qml`;
+    `apps/compare.py` puts the two side by side; `net_check.py` (curl) and `net_canary.py` check the proxy.
 - Tests and test windows: a fake HOME always. `LLM_PANEL_QT_DEMO=1 HOME=<fake> llm-panel-qt --demo-data` writes 12
   made-up chats (one of 500 messages, one with an artifact of each kind) and settings that name no model server; it
   refuses the real home or a folder with chats. `LLM_PANEL_QT_STEPS` (`;`-separated, then more on stdin) drives the
@@ -696,7 +728,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (59): `session.rs`'s 24 run each in a child process with its own home (`target/qt-test/session/`) and
+  - Unit tests (61): `session.rs`'s 24 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
     send while busy, a 400-message chat streaming only its last rows, one window at a time; the scripted model
@@ -766,6 +798,12 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-21, artifact apps wired into the Qt app** (branch `claude/artifact-apps-2-aa8aa6`, not merged):
+  Install as app in the pane, the update offer on a card, Settings › Apps, and `llm-panel-qt --app <id>`
+  with its own profile, lock, socket and Internet switch (see "Qt app"). On a private headless mutter in
+  the GPU wall, with a fake HOME and its XDG folders: `apps_drive.py`'s 85 checks pass with no QML
+  warning (launchers only in the fake home; storage kept per app and across restarts; every canary row
+  blocked off and on, the local listener heard nothing; nothing left after Remove).
 - **2026-12-21, Qt Settings, model card and Tools** (branch `claude/qt-foundation`, not merged): Settings as a page
   with every setting the egui app has (Code agent and MCP servers stand-ins), the model card's Start and Stop, its
   two menus, the server log and the engine in the status bar, Tools (Hermes TUI, OpenCode, DeepSeek Harness with job

@@ -3,10 +3,26 @@
 
 #[cxx::bridge(namespace = "lp")]
 pub mod ffi {
+    /// An installed app's window (`--app <id>`, `app_window.rs`).
+    struct AppStart {
+        /// `llm-panel-app-<id>`: the application's name, its desktop file, its Wayland app id and
+        /// X11 class, and its web profile's storage name.
+        desktop_id: String,
+        /// The name the user gave it: the window's title.
+        name: String,
+        /// Where its web profile keeps what its pages save (`apps/<id>/web`).
+        storage: String,
+        /// Its icon's folder (`apps/<id>/icon`, `<n>.png`).
+        icon_dir: String,
+    }
+
     unsafe extern "C++" {
         include!("llm-panel-qt/cpp/app.h");
         /// Starts Qt, loads `LlmPanel/Main.qml` and runs until the window closes; the exit code.
         fn run() -> i32;
+        /// Starts Qt for one installed app, loads `LlmPanel/AppMain.qml` and runs until its window
+        /// closes; the exit code. Never the chat, the model or the main window's lock.
+        fn run_app(app: &AppStart) -> i32;
 
         include!("llm-panel-qt/cpp/desktop.h");
         /// Brings the window to the front (from any thread).

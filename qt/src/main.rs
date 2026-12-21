@@ -3,6 +3,8 @@
 //! QObjects they use, the chat thread that runs the engine's core for them, and artifacts inside
 //! the window (Qt WebEngine, feature `webengine`).
 mod app;
+mod app_window;
+mod apps;
 #[cfg(any(feature = "webengine", test))]
 mod artifacts;
 #[cfg(any(feature = "webengine", test))]
@@ -29,6 +31,8 @@ fn main() {
             return;
         }
         Some("--demo-data") => std::process::exit(demo::run()),
+        // an installed app's own window: the artifact alone, no chat, no model
+        Some("--app") => std::process::exit(app_window::run(&std::env::args().nth(2).unwrap_or_default())),
         _ => {}
     }
     // the data folder is `$HOME/local-llm` (on Windows `HOME` becomes `%USERPROFILE%` if unset)
@@ -78,7 +82,7 @@ fn main() {
     cxx_qt::init_crate!(llm_panel_qt);
     cxx_qt::init_qml_module!("LlmPanel");
     #[cfg(feature = "webengine")]
-    artifacts::before_qt();
+    artifacts::before_qt(artifacts::Net::Pane);
     let code = start::ffi::run();
     // a reply still streaming is saved as far as it came
     hub::shutdown();
