@@ -179,9 +179,37 @@ static HUB: OnceLock<Hub> = OnceLock::new();
 /// what runs running, as "from last time" rows at the next start).
 static WATCH: OnceLock<Arc<watch::Engine>> = OnceLock::new();
 
+/// The servers the Code screen's dsh is given.
+static MCP: OnceLock<Arc<Mcp>> = OnceLock::new();
+
 /// A client of the Code screen's dsh while it runs (Settings › Code agent › Limits).
 pub fn dsh_client() -> Option<dsh::client::Client> {
     WATCH.get().and_then(|w| w.client())
+}
+
+/// The MCP page's Check through dsh (its mcp-manager's `probe`: connect, list the tools, close),
+/// for a server the running dsh was given; `None` when dsh isn't running or doesn't have it.
+pub fn dsh_probe(origin: &llm_panel_engine::mcp::Origin) -> Option<llm_panel_engine::mcp::Checked> {
+    let name = MCP.get()?.servers().into_iter().find(|(_, g)| &g.origin == origin && !g.stopped).map(|(n, _)| n)?;
+    let client = dsh_client()?;
+    let failed = |m: String| llm_panel_engine::mcp::Checked { ok: false, server: None, tools: vec![], message: m };
+    let r = client.call("mcpManager/probe", json!({"name": name}), Duration::from_secs(60)).and_then(dsh::client::inner);
+    Some(match r {
+        Err(e) => failed(format!("DeepSeek Harness couldn't check it: {e}")),
+        Ok(v) if v["ok"] == true => llm_panel_engine::mcp::Checked {
+            ok: true,
+            server: v["serverInfo"]["name"].as_str().map(|n| match v["serverInfo"]["version"].as_str() {
+                Some(ver) if !ver.is_empty() => format!("{n} {ver}"),
+                _ => n.to_string(),
+            }),
+            tools: v["toolNames"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect()).unwrap_or_default(),
+            message: String::new(),
+        },
+        Ok(v) => failed(match v["stage"].as_str() {
+            Some(stage) => format!("{} (at {stage})", v["message"].as_str().unwrap_or("It didn't answer.")),
+            None => v["message"].as_str().unwrap_or("It didn't answer.").to_string(),
+        }),
+    })
 }
 /// The quit prompt's line and names, kept current by the Code thread.
 static QUIT: std::sync::Mutex<(String, Vec<String>)> = std::sync::Mutex::new((String::new(), Vec::new()));
@@ -274,6 +302,7 @@ fn make_agent(repaint: Repaint) -> Agent {
     };
     let panel = gate.as_ref().map(|g| dsh::mcp::Panel { program: program(), socket: g.panel_address() });
     let mcp = Arc::new(Mcp::new(&home, panel));
+    let _ = MCP.set(mcp.clone());
     let mut setup = if hub::testing() { test_config(home.clone()) } else { watch::Setup::for_panel(repaint.clone()) };
     setup.repaint = repaint;
     if let Some(g) = gate.clone() {

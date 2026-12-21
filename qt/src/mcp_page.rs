@@ -5,8 +5,11 @@
 //! the official MCP Registry (fetched only when the Catalog tab asks). It edits LLM Panel's list;
 //! which coding agent gets the servers is the Code screen's business.
 //!
-//! Check connects to a server once with `jcode mcp test` in a private home (`mcp::check`), as the
-//! egui app does; without jcode installed it says so. Under test (`LLM_PANEL_QT_FAKE`) nothing
+//! Check asks the Code screen's DeepSeek Harness (its mcp-manager's probe: connect, list the
+//! tools, close) when dsh runs and was given the server (`code::dsh_probe`). Otherwise (dsh not
+//! running, a server it wasn't given, the editor's unsaved draft) it connects once with
+//! `jcode mcp test` in a private home (`mcp::check`), as the egui app does; with neither, it says
+//! to open a project on the Code screen. Under test (`LLM_PANEL_QT_FAKE`) nothing
 //! leaves the machine: Check runs a stand-in for jcode in the fake home, and the catalog is read
 //! from `LLM_PANEL_MCP_CATALOG` or isn't read at all.
 use cxx_qt::{CxxQtType, Threading};
@@ -401,13 +404,22 @@ impl qobject::Mcp {
         let cancel = Arc::new(AtomicBool::new(false));
         let (c2, qt) = (cancel.clone(), self.qt_thread());
         let t0 = Instant::now();
+        // the page's key → the server's origin, by which the Code screen's dsh knows it
+        let origin = if let Some(n) = key.strip_prefix("user:") {
+            Some(mcp::Origin::User(n.to_string()))
+        } else {
+            key.strip_prefix("project:").map(|n| mcp::Origin::Project(n.to_string()))
+        };
         let _ = std::thread::Builder::new().name("mcp-check".into()).spawn(move || {
-            let r = match checker() {
+            let r = match origin.as_ref().and_then(crate::code::dsh_probe) {
+                Some(r) => r,
+                None => match checker() {
                 Ok(jcode) => {
                     let (k, v) = llm_panel_engine::jcode::helper_tag();
                     mcp::check(&jcode, &s, (k, &v), &c2)
                 }
                 Err(why) => mcp::Checked { ok: false, server: None, tools: vec![], message: why },
+                },
             };
             let secs = t0.elapsed().as_secs_f64();
             let _ = qt.queue(move |o| o.run_done(key, round, r, secs));
@@ -1104,7 +1116,7 @@ fn checker() -> Result<PathBuf, String> {
         return Ok(stand_in_path());
     }
     let paths = llm_panel_engine::jcode::Paths::new();
-    if paths.installed() { Ok(paths.exe()) } else { Err("Check uses the coding agent's jcode, which isn't installed: install it from the egui app's Code screen.".into()) }
+    if paths.installed() { Ok(paths.exe()) } else { Err("Check runs through the coding agent: open a project on the Code screen (it starts DeepSeek Harness), then check again.".into()) }
 }
 
 /// A page of the registry: the real one, or under test the file `LLM_PANEL_MCP_CATALOG` (its

@@ -1,0 +1,28 @@
+# The MCP page's Check through the Code screen's dsh (run with code-run.sh, with the home's
+# mcp.json naming tests/dsh/mcp_echo.py as "echo"): before dsh runs Check says to open a project;
+# with the project open dsh was given echo, and Check lists its one tool.
+start
+mark loaded
+app wait:600
+app resize:1440x900
+app mcp
+app wait:300
+app mcpcheck:user:echo
+app mcpwait
+app wait:300
+app shot:SHOTS/qt-code-screen/mcp-check-nodsh.png
+app settingsclose
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app wait:4000
+app mcp
+app wait:300
+app mcpcheck:user:echo
+app mcpwait
+app wait:300
+app shot:SHOTS/qt-code-screen/mcp-check-dsh.png
+app settingsclose
+app log:SCENARIODONE
+waitfor SCENARIODONE 60
+quit
