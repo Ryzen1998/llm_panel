@@ -425,3 +425,344 @@ fn step_json(s: &Step, project: Option<&str>) -> Value {
         "ask": s.ask.is_some(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::code::tests::{env, state};
+    use llm_panel_engine::agent::{Background, DownReason, Ev, HistoryMessage, HistoryTool, TodoItem, TodoSnapshot};
+    use llm_panel_engine::code_state::{Act, CodeState, Hist};
+
+    /// The window's two lists, as `CodeItems::update` keeps them.
+    #[derive(Default)]
+    struct Window {
+        lists: [(List, Vec<Row>); 2],
+    }
+
+    fn apply(rows: &mut Vec<Row>, ops: Vec<Op>) {
+        for op in ops {
+            match op {
+                Op::Set(i, r) => rows[i] = r,
+                Op::Short(i, s) => rows[i].row = s,
+                Op::Insert(at, new) => drop(rows.splice(at..at, new)),
+                Op::Remove(at, n) => drop(rows.drain(at..at + n)),
+            }
+        }
+    }
+
+    fn ops(list: &mut List, which: usize, st: &CodeState) -> Vec<Op> {
+        if which == 0 { list.transcript(&st.items, st.project.as_deref()) } else { list.changes(&st.items, st.project.as_deref()) }
+    }
+
+    impl Window {
+        /// Takes what changed, then compares every row with one made from nothing. (A clock can
+        /// turn between the two: then once more.)
+        fn check(&mut self, st: &CodeState, what: &str) {
+            for (which, (list, rows)) in self.lists.iter_mut().enumerate() {
+                let mut wrong = String::new();
+                for _ in 0..5 {
+                    apply(rows, ops(list, which, st));
+                    let mut whole = Vec::new();
+                    apply(&mut whole, ops(&mut List::default(), which, st));
+                    wrong = match rows.iter().zip(&whole).position(|(a, b)| a.kind != b.kind || a.differs(b).any()) {
+                        Some(i) => format!("row {i}: {} {} {:?}, should be {} {} {:?}", rows[i].kind, rows[i].row, rows[i].text, whole[i].kind, whole[i].row, whole[i].text),
+                        None if rows.len() != whole.len() => format!("{} rows, should be {}", rows.len(), whole.len()),
+                        None => String::new(),
+                    };
+                    if wrong.is_empty() {
+                        break;
+                    }
+                }
+                assert!(wrong.is_empty(), "{what}, list {which}: {wrong}");
+            }
+        }
+
+        fn row(&self, i: usize) -> &Row {
+            &self.lists[0].1[i]
+        }
+    }
+
+    const S: &str = "s";
+
+    fn sid() -> String {
+        S.into()
+    }
+
+    fn write(i: usize) -> Value {
+        let content: String = (0..100).map(|k| format!("let value_{k} = compute({i}, {k});\n")).collect();
+        json!({"file_path": format!("/nowhere/project/src/file_{i}.rs"), "content": content})
+    }
+
+    fn call(st: &mut CodeState, id: &str, name: &str, input: Value) {
+        st.on_event(Ev::ToolStart { session_id: sid(), call_id: id.into(), name: name.into() });
+        st.on_event(Ev::ToolCall { session_id: sid(), call_id: id.into(), name: name.into(), input });
+        st.on_event(Ev::ToolExec { session_id: sid(), call_id: id.into(), name: name.into() });
+    }
+
+    fn done(st: &mut CodeState, id: &str, output: &str, error: Option<&str>) {
+        st.on_event(Ev::ToolDone { session_id: sid(), call_id: id.into(), name: String::new(), output: output.into(), error: error.map(String::from) });
+    }
+
+    fn word(st: &mut CodeState, w: &str) {
+        st.on_event(Ev::TextDelta { session_id: sid(), text: w.into(), message_id: None });
+    }
+
+    fn history(turns: usize) -> Vec<HistoryMessage> {
+        (0..turns)
+            .flat_map(|i| {
+                let mut user = HistoryMessage::new("user", format!("Change file {i}"), None);
+                if i == 1 {
+                    user.images = vec![("image/png".into(), "AAAA".into())];
+                }
+                let tool = HistoryTool { id: format!("h{i}"), name: "write".into(), input: write(i), background: None };
+                [user, HistoryMessage::new("tool", "ok", Some(tool)), HistoryMessage::new("assistant", format!("Changed file {i}."), None)]
+            })
+            .collect()
+    }
+
+    fn reread(st: &mut CodeState, why: Hist, messages: Vec<HistoryMessage>) {
+        st.hist.clear();
+        st.hist.push_back(why);
+        st.on_event(Ev::History { session_id: sid(), messages });
+    }
+
+    /// Goes through each kind of change a session sees; after each, every row in the window is
+    /// what a full rebuild makes.
+    #[test]
+    fn the_window_shows_what_a_full_rebuild_would() {
+        let mut st = state();
+        let env = env();
+        let mut w = Window::default();
+        let w = &mut w;
+        st.project = Some("/nowhere/project".into());
+        st.session = Some(sid());
+        // a saved session opens
+        reread(&mut st, Hist::Rebuild, history(5));
+        w.check(&st, "opened");
+        assert_eq!((w.lists[0].1.len(), w.lists[1].1.len()), (15, 5));
+        assert!(w.row(3).pics.len() == 1 && w.row(1).row.contains("\"src/file_0.rs\"") && w.row(1).row.contains("\"head\":true"));
+        // steps opened, shown whole, closed
+        for i in [1, 13, 4] {
+            st.act(Act::Toggle(i), &env);
+            w.check(&st, "a step opened");
+            assert!(w.row(i).diff.as_ref().is_some_and(|(_, n)| *n == DIFF_LINES));
+        }
+        st.act(Act::ShowAll(4), &env);
+        w.check(&st, "show all");
+        assert!(w.row(4).diff.as_ref().is_some_and(|(_, n)| *n == usize::MAX));
+        st.act(Act::Toggle(13), &env);
+        w.check(&st, "a step closed");
+        assert!(w.row(13).diff.is_none());
+        // a task: the message, a thought (folded, then open), words
+        st.running = true;
+        st.turn_t0 = Some(std::time::Instant::now());
+        st.items.push(Item::User { text: "go".into(), pics: vec![Pic::new("image/png", "BBBB".into())], steer: false, queued: false });
+        w.check(&st, "sent");
+        for t in ["Let me ", "look."] {
+            st.on_event(Ev::ReasoningDelta { session_id: sid(), text: t.into() });
+            w.check(&st, "a thought grows");
+        }
+        st.act(Act::ToggleThought(16), &env);
+        w.check(&st, "a thought opened");
+        assert_eq!(w.row(16).text, "Let me look.");
+        st.on_event(Ev::ReasoningDelta { session_id: sid(), text: " More.".into() });
+        w.check(&st, "an open thought grows");
+        for t in ["Looking ", "now."] {
+            word(&mut st, t);
+            w.check(&st, "a word");
+        }
+        // a clock runs with nothing else changing
+        st.on_event(Ev::ToolStart { session_id: sid(), call_id: "c1".into(), name: "bash".into() });
+        st.on_event(Ev::ToolInputDelta { session_id: sid(), call_id: "c1".into(), delta: "{\"command\":".into() });
+        w.check(&st, "input on its way");
+        st.on_event(Ev::ToolInputDelta { session_id: sid(), call_id: "c1".into(), delta: "\"make\"}".into() });
+        st.on_event(Ev::ToolExec { session_id: sid(), call_id: "c1".into(), name: "bash".into() });
+        w.check(&st, "a command runs");
+        let was = w.row(18).row.clone();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        w.check(&st, "its clock");
+        assert_ne!(w.row(18).row, was);
+        st.on_event(Ev::ToolOutputDelta { session_id: sid(), call_id: "c1".into(), delta: "one\n".into() });
+        w.check(&st, "output");
+        assert_eq!(w.row(18).text, "one\n");
+        done(&mut st, "c1", "two\n", Some("exit status: 2"));
+        w.check(&st, "it failed");
+        st.on_event(Ev::ToolBackground { session_id: sid(), call_id: "c1".into(), background: Background { row_id: "r".into(), status: "running".into(), text: "in background".into(), ..Default::default() } });
+        w.check(&st, "in the background");
+        // an approval card, answered
+        call(&mut st, "c2", "write", write(9));
+        let ask = |st: &mut CodeState, id: &str| {
+            st.on_event(Ev::PermissionRequest { session_id: sid(), request_id: "p".into(), tool_name: "write".into(), description: String::new(), call_id: Some(id.into()), input: None, reason: None })
+        };
+        ask(&mut st, "c2");
+        w.check(&st, "an approval card");
+        assert!(w.row(19).row.contains("needs your OK"));
+        st.act(Act::Answer(19, PermissionDecision::Allow), &env);
+        w.check(&st, "allowed");
+        done(&mut st, "c2", "ok", None);
+        w.check(&st, "a file written");
+        assert_eq!(w.lists[1].1.len(), 6);
+        assert!(w.lists[1].1[0].row.contains("src/file_9.rs"), "the newest change is first");
+        call(&mut st, "c3", "write", write(10));
+        ask(&mut st, "c3");
+        st.act(Act::Answer(20, PermissionDecision::Deny), &env);
+        w.check(&st, "denied");
+        // a steer, and it's taken
+        st.items.push(Item::User { text: "and the tests".into(), pics: vec![], steer: true, queued: true });
+        w.check(&st, "a steer");
+        st.on_event(Ev::SoftInterruptInjected { session_id: sid(), content: None, point: String::new() });
+        w.check(&st, "the steer was taken");
+        assert!(w.row(21).row.contains("\"queued\":false"));
+        // a question, answered; a plan's checklist, twice
+        call(&mut st, "q", "mcp__llm_panel__ask_user", json!({"question": "Which?"}));
+        st.on_event(Ev::Question { session_id: sid(), request_id: "q1".into(), call_id: Some("q".into()), kind: QuestionKind::Ask, text: "Which?".into(), options: vec!["A".into()] });
+        w.check(&st, "a question");
+        st.act(Act::Choose(22, 0), &env);
+        w.check(&st, "answered");
+        for (id, state) in [("t1", "in_progress"), ("t2", "completed")] {
+            call(&mut st, id, "todo", json!({}));
+            done(&mut st, id, "", None);
+            st.on_event(Ev::TodoState { session_id: sid(), state: TodoSnapshot { todos: vec![TodoItem { content: "Write it".into(), status: state.into(), id: "1".into() }] } });
+            w.check(&st, "a plan");
+        }
+        // words replaced, and taken back
+        word(&mut st, "Wrong");
+        st.on_event(Ev::TextReplace { session_id: sid(), text: "Right".into(), message_id: None });
+        w.check(&st, "words replaced");
+        st.on_event(Ev::TextReplace { session_id: sid(), text: String::new(), message_id: None });
+        w.check(&st, "words taken back");
+        // the loop guard folds a call that failed again and again
+        for i in 0..3 {
+            let id = format!("f{i}");
+            call(&mut st, &id, "read", json!({"file_path": "/nowhere/x"}));
+            done(&mut st, &id, "", Some("no such file"));
+            w.check(&st, "a call fails again");
+        }
+        // a call cut off by the turn's end; a compaction noted above the turn's last line
+        call(&mut st, "c4", "bash", json!({"command": "sleep 9"}));
+        st.on_event(Ev::TurnDone { session_id: sid(), success: Some(true), stop_reason: None });
+        w.check(&st, "the turn's end");
+        let rows = st.items.len();
+        st.on_event(Ev::Compacted { session_id: sid(), message: "scheduled".into() });
+        st.compact_mark = Some("before".into());
+        reread(&mut st, Hist::Count, vec![]);
+        assert!(st.items.len() == rows + 1 && matches!(st.items.last(), Some(Item::End { .. })));
+        w.check(&st, "compacted meanwhile");
+        // rewound (the transcript read again, shorter), and undone
+        reread(&mut st, Hist::Rebuild, history(4));
+        w.check(&st, "rewound");
+        reread(&mut st, Hist::Rebuild, history(5));
+        w.check(&st, "rewind undone");
+        // the agent stops with a call running, then the session comes back
+        st.running = true;
+        call(&mut st, "c5", "bash", json!({"command": "sleep 9"}));
+        w.check(&st, "another command");
+        st.on_event(Ev::EngineDown { reason: DownReason::Exited, message: "gone".into() });
+        w.check(&st, "the agent stopped");
+        assert!(w.row(15).row.contains("\"stopped\""));
+        reread(&mut st, Hist::Rebuild, history(5));
+        w.check(&st, "try again");
+        // paths follow the project's folder
+        st.project = Some("/nowhere".into());
+        w.check(&st, "another project");
+        assert!(w.row(1).row.contains("project/src/file_0.rs"));
+        st.new_session();
+        w.check(&st, "a new session");
+        assert!(w.lists.iter().all(|(_, rows)| rows.is_empty()));
+    }
+
+    /// Any run of changes, by chance: the window's rows stay a full rebuild's.
+    #[test]
+    fn any_changes_keep_the_window_right() {
+        for seed in 0..60 {
+            let mut rng = fastrand::Rng::with_seed(seed);
+            let mut st = state();
+            let mut w = Window::default();
+            let mut n = 0;
+            for turn in 0..60 {
+                for _ in 0..rng.usize(1..5) {
+                    n += 1;
+                    let len = st.items.len();
+                    let it = match rng.u8(0..5) {
+                        0 => Item::User { text: format!("m{n}"), pics: vec![], steer: false, queued: rng.bool() },
+                        1 => Item::Thinking { text: format!("t{n}"), secs: rng.bool().then_some(2.0), live: false, t0: std::time::Instant::now(), open: rng.bool() },
+                        2 => Item::End { secs: 1.0, ok: true, steps: n },
+                        3 => {
+                            let mut s = Step::new(format!("c{n}"), "write".into());
+                            s.input = write(n);
+                            s.settle_input(None);
+                            s.state = if rng.bool() { StepState::Done } else { StepState::Running };
+                            Item::Step(Box::new(s))
+                        }
+                        _ => Item::Text { text: format!("w{n}"), id: None },
+                    };
+                    match rng.u8(0..12) {
+                        0..5 => st.items.push(it),
+                        5 => st.items.insert(rng.usize(0..=len), it),
+                        6 if len > 0 => drop(st.items.remove(rng.usize(0..len))),
+                        7 if len > 0 => st.items[rng.usize(0..len)] = it,
+                        8 => st.items.retain(|_| rng.u8(0..6) > 0),
+                        9 => {
+                            let pick = rng.usize(1..5);
+                            st.items.change(
+                                |i, _| i % pick == 0,
+                                |_, it| match it {
+                                    Item::Step(s) => s.open = !s.open,
+                                    Item::Text { text, .. } => text.push('+'),
+                                    _ => {}
+                                },
+                            );
+                        }
+                        10 if rng.u8(0..8) == 0 => st.items = vec![Item::Text { text: format!("r{n}"), id: None }].into(),
+                        _ => st.items.truncate(len.saturating_sub(rng.usize(0..3))),
+                    }
+                }
+                w.check(&st, &format!("seed {seed}, turn {turn}"));
+            }
+        }
+    }
+
+    /// A streamed word makes one row of one list, and as many bytes in a session of 1,200 rows
+    /// as in one of 30, with its steps open and with pictures too. (Counted, not timed: this
+    /// fails if every row is made again.)
+    #[test]
+    fn a_streamed_word_makes_one_row_however_long_the_session() {
+        let per_word = |rows: usize, open: bool, pics: usize| {
+            let mut st = crate::code::tests::long(rows, open, pics);
+            let (mut a, mut b) = (List::default(), List::default());
+            assert_eq!(a.transcript(&st.items, None).len(), 1, "a session opens in one go");
+            b.changes(&st.items, None);
+            let was = (a.made, b.made);
+            for _ in 0..100 {
+                word(&mut st, "word ");
+                let ops = a.transcript(&st.items, None);
+                assert!(matches!(&ops[..], [Op::Set(i, _)] if *i == rows - 1), "{} changes for a word", ops.len());
+                assert!(b.changes(&st.items, None).is_empty());
+            }
+            assert_eq!(b.made, was.1);
+            // woken with nothing new: nothing is made
+            let made = a.made;
+            assert!(a.transcript(&st.items, None).is_empty() && a.made == made);
+            (a.made.rows - was.0.rows, a.made.bytes - was.0.bytes)
+        };
+        let short = per_word(30, false, 0);
+        assert_eq!(short.0, 100);
+        for (rows, open, pics) in [(300, false, 0), (1200, false, 0), (1200, true, 0), (300, false, 5), (1200, true, 20)] {
+            assert_eq!(per_word(rows, open, pics), short, "{rows} rows, open {open}, {pics} pictures");
+        }
+    }
+
+    /// Pictures and diffs are the item's own in the window's rows, not copies.
+    #[test]
+    fn long_things_are_shared() {
+        let st = crate::code::tests::long(30, true, 2);
+        let mut rows = Vec::new();
+        apply(&mut rows, List::default().transcript(&st.items, None));
+        let Item::User { pics, .. } = &st.items[0] else { panic!() };
+        assert!(Arc::ptr_eq(&pics[0].data, &rows[0].pics[0].data));
+        let Item::Step(s) = &st.items[1] else { panic!() };
+        assert!(Arc::ptr_eq(s.diff.as_ref().unwrap(), &rows[1].diff.as_ref().unwrap().0));
+        assert!(s.raw.is_empty());
+        assert!(rows[0].row.len() + rows[1].row.len() < 1000);
+    }
+}

@@ -1466,8 +1466,141 @@ fn strip_ansi(s: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use llm_panel_engine::code_state::{Pic, Step, StepState};
+
+    pub fn state() -> CodeState {
+        let starter: cs::Starter = Box::new(|_| Box::new(NoGate(String::new())));
+        CodeState::new(Repaint::default(), starter, vec![], &Default::default(), &Default::default())
+    }
+
+    pub fn env() -> Env {
+        env_now(&View::default(), &state())
+    }
+
+    /// A session of `rows` rows: a message (the first `pics` with a picture), a file written, words.
+    pub fn long(rows: usize, open: bool, pics: usize) -> CodeState {
+        let mut st = state();
+        st.session = Some("s".into());
+        for i in 0..rows / 3 {
+            let pics = if i < pics { vec![Pic { mime: "image/jpeg".into(), data: "A".repeat(300_000).into(), key: i as u64, size: [1280, 800] }] } else { vec![] };
+            st.items.push(Item::User { text: format!("Please change file {i}"), pics, steer: false, queued: false });
+            let new: String = (0..60).map(|k| format!("let value_{k} = compute({i}, {k}); // a line of the file\n")).collect();
+            let mut s = Step::new(format!("c{i}"), "write".into());
+            s.input = json!({"file_path": format!("src/file_{i}.rs"), "content": new});
+            s.settle_input(None);
+            (s.state, s.output, s.secs, s.open) = (StepState::Done, "ok\n".repeat(200), Some(1.5), open);
+            st.items.push(Item::Step(Box::new(s)));
+            st.items.push(Item::Text { text: "Done: the file now has the new lines. ".repeat(8), id: None });
+        }
+        st
+    }
+
+    fn word(st: &mut CodeState) {
+        st.on_event(agent::Ev::TextDelta { session_id: "s".into(), text: "word ".into(), message_id: None });
+    }
+
+    /// What the window is told beside its lists is as long for a long session as for a short one,
+    /// and a streamed word doesn't change it.
+    #[test]
+    fn the_screens_state_doesnt_grow_with_the_session() {
+        let said = |rows: usize, pics: usize| {
+            let mut st = long(rows, true, pics);
+            let mut v = View::default();
+            let env = env_now(&v, &st);
+            publish(&mut st, &mut v, &env);
+            // (the one-time asks, like scrolling to the end, are over)
+            publish(&mut st, &mut v, &env);
+            let was = v.state.clone();
+            word(&mut st);
+            publish(&mut st, &mut v, &env);
+            assert_eq!(v.state, was);
+            was.len()
+        };
+        let short = said(30, 0);
+        let long = said(1200, 20);
+        // (the counts of the changes have more digits)
+        assert!(long < short + 20 && long < 4000, "{short} bytes at 30 rows, {long} at 1,200");
+    }
+
+    /// Review's files are sent again when anything the window shows of them changes, and only then.
+    #[test]
+    fn reviews_files_are_sent_when_they_change() {
+        use llm_panel_engine::review::{Change, ChangeKind, Content};
+        let mut st = state();
+        let row = |p: &str| cs::Row::new(Change { path: p.into(), kind: ChangeKind::Modified, before: Content::Text("a\n".into()), after: Content::Text("b\n".repeat(200)), can_reject: true });
+        let mut seen = Reviewed::of(&st);
+        let steps: [(&str, fn(&mut CodeState)); 8] = [
+            ("opened", |st| st.review.rows[0].open = true),
+            ("all of it", |st| st.review.rows[0].all = true),
+            ("the user's", |st| st.review.rows[0].yours = true),
+            ("folded", |st| st.review.collapsed = !st.review.collapsed),
+            ("asks", |st| st.review.confirm_reject = Some("a".into())),
+            ("the terminal", |st| st.review.term_used = true),
+            ("another diff", |st| st.review.rows[0].diff = Some(Arc::new(cs::unified("a\n", "c\n", true)))),
+            ("gone", |st| drop(st.review.rows.remove(0))),
+        ];
+        st.review.rows = vec![row("a"), row("b")];
+        assert!(!seen.is(&st));
+        seen = Reviewed::of(&st);
+        for (what, change) in steps {
+            assert!(seen.is(&st), "before {what}");
+            let was = seen.json();
+            change(&mut st);
+            assert!(!seen.is(&st), "{what}");
+            seen = Reviewed::of(&st);
+            assert_ne!(seen.json(), was, "{what}");
+        }
+    }
+
+    /// The window isn't sent a second update before it took the first, but for no longer than a
+    /// second, and nothing waits when the last one is long past.
+    #[test]
+    fn updates_wait_for_the_window() {
+        let mut p = Pace::default();
+        assert!(p.wait().is_none());
+        p.last = Some(Instant::now());
+        assert!(p.wait().is_some_and(|at| at <= Instant::now() + FRAME), "taken: the next frame");
+        p.sent.store(SENT, Ordering::Release);
+        assert!(p.wait().is_some_and(|at| at > Instant::now() + FRAME));
+        assert_eq!(p.sent.load(Ordering::Acquire), AWAITED, "the window's answer wakes this thread");
+        assert!(p.wait().is_some(), "still");
+        p.last = Some(Instant::now() - TAKES);
+        assert!(p.wait().is_none());
+    }
+
+    /// By hand, what one wake costs for each streamed word:
+    /// `cargo test --release -p llm-panel-qt code::tests::time -- --ignored --nocapture --test-threads=1`
+    #[test]
+    #[ignore]
+    fn time_a_streamed_word() {
+        for (rows, open, pics) in [(30, false, 0), (300, false, 0), (300, true, 0), (1200, false, 0), (1200, true, 0), (300, false, 1), (300, false, 5)] {
+            let mut st = long(rows, open, pics);
+            let mut v = View::default();
+            let env = env_now(&v, &st);
+            let t = Instant::now();
+            publish(&mut st, &mut v, &env);
+            let opened = t.elapsed().as_secs_f64() * 1e3;
+            let was = v.transcript.made;
+            let mut us: Vec<f64> = (0..401)
+                .map(|_| {
+                    word(&mut st);
+                    let t = Instant::now();
+                    publish(&mut st, &mut v, &env);
+                    t.elapsed().as_secs_f64() * 1e6
+                })
+                .collect();
+            us.sort_by(f64::total_cmp);
+            println!(
+                "{rows:5} rows, steps {}, {pics} pictures: {:.0} us per streamed word (min {:.0}, 95% {:.0}), {:.1} rows made, state {} bytes; opened in {opened:.1} ms",
+                if open { "open  " } else { "closed" },
+                us[200], us[0], us[380],
+                (v.transcript.made.rows - was.rows) as f64 / 401.0,
+                v.state.len()
+            );
+        }
+    }
 
     #[test]
     fn colours_and_redraws_leave_the_output() {
