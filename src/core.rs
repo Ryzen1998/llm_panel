@@ -263,6 +263,11 @@ impl Core {
         self.send(PendingSend { client, chat_id, text, files: vec![], atts, edit });
     }
 
+    /// A message's attachments, whole (`Ev::Chat` leaves the pictures' data out).
+    pub fn attachments(&self, chat_id: &str, idx: usize) -> Vec<Attachment> {
+        self.idx(chat_id).and_then(|ci| self.chats[ci].messages.get(idx)).map(|m| m.attachments.clone()).unwrap_or_default()
+    }
+
     // ------------------------------------------------------------ plumbing
     pub fn take_out(&mut self) -> Vec<(Option<u64>, Ev)> {
         std::mem::take(&mut self.out)
@@ -487,6 +492,7 @@ impl Core {
         let named = match &cmd {
             Cmd::OpenChat { id } => Some(id),
             Cmd::Retry { chat_id, .. }
+            | Cmd::Reply { chat_id }
             | Cmd::SwitchBranch { chat_id, .. }
             | Cmd::Compact { chat_id }
             | Cmd::Rename { chat_id, .. }
@@ -584,6 +590,15 @@ impl Core {
                     self.err(client, "Start the model first");
                 } else if self.idx(&chat_id).is_some_and(|ci| self.chats[ci].messages.get(idx).is_some_and(|m| m.role == "assistant")) {
                     self.request_reply_for(chat_id, Some(idx));
+                }
+            }
+            Cmd::Reply { chat_id } => {
+                if self.busy() {
+                    self.err(client, "Busy — wait for the current reply");
+                } else if self.server.info().status != Status::Ready {
+                    self.err(client, "Start the model first");
+                } else if self.idx(&chat_id).is_some_and(|ci| self.chats[ci].messages.last().is_some_and(|m| m.role == "user")) {
+                    self.request_reply_for(chat_id, None);
                 }
             }
             Cmd::SwitchBranch { chat_id, idx, target } => {
@@ -696,6 +711,27 @@ impl Core {
                 }
                 self.list_dirty = true;
                 self.note(client, "Folder deleted — chats moved out");
+            }
+            Cmd::RenameFolder { name, to } => {
+                let to = to.trim().to_string();
+                if to.is_empty() || to == name {
+                    return;
+                }
+                if self.s.folders.contains(&to) {
+                    self.err(client, format!("There is already a folder named {to}"));
+                    return;
+                }
+                for f in self.s.folders.iter_mut().chain(self.s.collapsed_folders.iter_mut()).filter(|f| **f == name) {
+                    *f = to.clone();
+                }
+                self.save_settings();
+                for ci in 0..self.chats.len() {
+                    if self.chats[ci].folder.as_deref() == Some(name.as_str()) {
+                        self.chats[ci].folder = Some(to.clone());
+                        self.save_keep_time(ci);
+                    }
+                }
+                self.list_dirty = true;
             }
             Cmd::SetInstructions { chat_id, text } => {
                 if let Some(ci) = self.idx(&chat_id) {
