@@ -11,6 +11,7 @@
 use crate::store::{self, ModelProfile};
 use std::path::PathBuf;
 
+pub mod backend;
 pub mod client;
 pub mod conv;
 pub mod gate;
@@ -80,8 +81,16 @@ pub fn base_url(prof: &ModelProfile) -> String {
 /// (`n_ctx` tokens of context), made dsh's default model.
 pub fn model_patch(prof: &ModelProfile, n_ctx: u64) -> String {
     let model_id = prof.api_model_id();
+    // the local model's own Think levels, sent as Chat sends them (`reasoning_effort` none, low,
+    // high, max; Basalt reads max as xhigh), High unless a session picks another; a remote server
+    // gets none of it, as in Chat
+    let (route, levels) = if prof.is_remote {
+        (String::new(), String::new())
+    } else {
+        ("        reasoning: \"high\"\n".to_string(), "            reasoningEfforts:\n              off: \"none\"\n              low: \"low\"\n              high: \"high\"\n              max: \"max\"\n".to_string())
+    };
     format!(
-        "- id: llm-pi-ai\n  config:\n    providers:\n      llamacpp:\n        displayName: {}\n        baseURL: {}\n        api: \"openai-completions\"\n        apiKeyEnv: \"{API_KEY_ENV}\"\n        models:\n          - id: {}\n            name: {}\n            contextWindow: {}\n            maxTokens: 16384\n\n- id: agent-default-model\n  config:\n    provider: \"llamacpp\"\n    model: {}\n",
+        "- id: llm-pi-ai\n  config:\n    providers:\n      llamacpp:\n        displayName: {}\n        baseURL: {}\n        api: \"openai-completions\"\n        apiKeyEnv: \"{API_KEY_ENV}\"\n{route}        models:\n          - id: {}\n            name: {}\n            contextWindow: {}\n            maxTokens: 16384\n            input: [\"text\", \"image\"]\n{levels}\n- id: agent-default-model\n  config:\n    provider: \"llamacpp\"\n    model: {}\n",
         yaml_str(&format!("LLM Panel ({})", prof.name)),
         yaml_str(&base_url(prof)),
         yaml_str(model_id),
@@ -156,6 +165,7 @@ mod tests {
         assert!(p.contains("baseURL: \"http://127.0.0.1:8090/v1\"\n"), "{p}");
         assert!(p.contains("displayName: \"LLM Panel (Qwen \\\"4\\\")\"\n"), "{p}");
         assert!(p.contains("- id: \"qwen4-unbound\"\n") && p.contains("contextWindow: 262144\n"), "{p}");
+        assert!(p.contains("input: [\"text\", \"image\"]\n") && p.contains("reasoning: \"high\"\n") && p.contains("              off: \"none\"\n"), "{p}");
         assert!(p.contains("apiKeyEnv: \"LLAMACPP_API_KEY\"\n") && p.ends_with("    model: \"qwen4-unbound\"\n"), "{p}");
         assert_eq!(api_key(&local), "local");
 
@@ -168,6 +178,7 @@ mod tests {
         };
         let p = model_patch(&remote, 32768);
         assert!(p.contains("baseURL: \"http://10.0.0.2:11434/v1\"\n") && p.contains("- id: \"qwen3:32b\"\n"), "{p}");
+        assert!(!p.contains("reasoning"), "{p}");
         assert_eq!(api_key(&remote), "sk-x");
     }
 

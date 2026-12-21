@@ -767,3 +767,451 @@ fn settings_change_live_and_last() {
     assert!(!patch.lines().any(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty() && l.trim() != "[]"), "Reset left something in the profile: {patch}");
     assert!(!PathBuf::from(std::env::var("HOME").unwrap()).join(".dsh").exists(), "dsh used the home's own ~/.dsh");
 }
+
+/// By hand: every frame of `session/follow` for a scripted task, as JSON lines in
+/// `$HOME/dsh-engine-test/follow.jsonl` (the shapes the Code screen's backend reads).
+#[test]
+#[ignore]
+fn probe_follow() {
+    if !enabled("probe_follow") {
+        return;
+    }
+    let rig = rig("probe");
+    let words = std::env::var("LLM_PANEL_DSH_PROBE_WORDS").unwrap_or_else(|_| "Please write a greeting function".into());
+    let s = rig.client.new_session(&rig.workspace).expect("session");
+    let mux = rig.client.mux().expect("mux");
+    let args = serde_json::json!({"request": {"address": {"kind": "session", "sessionId": s}, "activate": true, "assistantStream": true,
+        "maxMessages": 500, "turnWindow": {"minMessages": 50, "minTurns": 2}}});
+    let (_id, rx) = mux.open("session/follow", args).expect("follow");
+    let out = base().join("follow.jsonl");
+    let mut f = std::fs::File::create(&out).unwrap();
+    use std::io::Write;
+    rig.client.prompt(&s, &words, false).expect("prompt");
+    let end = Instant::now() + Duration::from_secs(90);
+    let mut turn_ended = false;
+    while Instant::now() < end {
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(llm_panel_engine::dsh::client::StreamMsg::Item(v)) => {
+                writeln!(f, "{v}").unwrap();
+                if v.pointer("/event/type").and_then(|t| t.as_str()) == Some("turn/end") {
+                    turn_ended = true;
+                }
+            }
+            Ok(other) => {
+                writeln!(f, "{other:?}").unwrap();
+                break;
+            }
+            Err(_) if turn_ended => break,
+            Err(_) => {}
+        }
+    }
+    say(&format!("wrote {}", out.display()));
+}
+
+// ======================================================================= the Code screen's backend
+
+mod backend {
+    use super::*;
+    use llm_panel_engine::agent::{self, ApprovalMode, Cmd, DownReason, Ev, PermissionDecision, QuestionKind, StopReason};
+    use llm_panel_engine::dsh::backend::Dsh;
+    use llm_panel_engine::dsh::gate::Gate;
+    use llm_panel_engine::dsh::policy::Servers;
+    use llm_panel_engine::plan;
+    use std::sync::{Arc, Mutex};
+
+    /// The screen's side: the dsh backend behind `agent::Engine`, as the Code screen runs it.
+    pub struct Agent {
+        pub watch: Arc<Engine>,
+        pub gate: Arc<Gate>,
+        pub eng: agent::Engine,
+        pub project: PathBuf,
+        /// Every event so far, and how far [`Agent::until`] has read.
+        pub evs: Vec<Ev>,
+        at: usize,
+    }
+
+    /// A fresh dsh home and project (README.md, main.py) and the backend started, up to its hello.
+    pub fn agent(name: &str) -> Agent {
+        agent_with(name, |_| {})
+    }
+
+    /// The same, with `after_patch` run on the plugin's folder after each start's patch is written.
+    pub fn agent_with(name: &str, after_patch: fn(&Path)) -> Agent {
+        let a = start(name, after_patch);
+        let mut a = a;
+        a.until(120, |e| matches!(e, Ev::HelloOk { .. }));
+        a
+    }
+
+    pub fn start(name: &str, after_patch: fn(&Path)) -> Agent {
+        say(&format!("{name}: the backend, {}", if scope_mode() { "scope mode" } else { "in the jail" }));
+        let dir = base().join(name);
+        let home = dir.join("dsh-code");
+        let project = dir.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("README.md"), "# demo\n").unwrap();
+        std::fs::write(project.join("main.py"), "print(\"hi\")\n").unwrap();
+        let gate = Gate::new(&home).expect("gate");
+        let g = gate.clone();
+        let plugin_dir = home.join("llm-panel-gate");
+        let cfg_home = home.clone();
+        let setup = Setup {
+            config: Box::new(move || Ok(config(&cfg_home))),
+            home: home.clone(),
+            state_file: dir.join("code-processes.json"),
+            repaint: Repaint::default(),
+        }
+        .with_patch(move || {
+            let p = g.patch()?;
+            after_patch(&plugin_dir);
+            Ok(p)
+        });
+        let watch = Arc::new(Engine::new(setup));
+        let dsh = Dsh::new(watch.clone(), gate.clone(), home.join("approvals.json"), Arc::new(Mutex::new(Servers::new())));
+        let eng = agent::Engine::start(Box::new(dsh), Repaint::default());
+        Agent { watch, gate, eng, project, evs: Vec::new(), at: 0 }
+    }
+
+    impl Agent {
+        /// The next event `pick` takes, after the last one found; panics after `secs`.
+        pub fn until(&mut self, secs: u64, pick: impl Fn(&Ev) -> bool) -> Ev {
+            self.until_or(secs, pick).unwrap_or_else(|| panic!("no such event in {secs} s; the last ones: {:#?}", self.evs.iter().rev().take(12).collect::<Vec<_>>()))
+        }
+
+        pub fn until_or(&mut self, secs: u64, pick: impl Fn(&Ev) -> bool) -> Option<Ev> {
+            let end = Instant::now() + Duration::from_secs(secs);
+            loop {
+                for e in self.eng.poll() {
+                    if std::env::var_os("LLM_PANEL_DSH_TEST_EVENTS").is_some() {
+                        say(&format!("ev {}", serde_json::to_string(&e).unwrap_or_default().chars().take(240).collect::<String>()));
+                    }
+                    self.evs.push(e);
+                }
+                if let Some(i) = self.evs[self.at..].iter().position(&pick) {
+                    self.at += i + 1;
+                    return Some(self.evs[self.at - 1].clone());
+                }
+                if Instant::now() >= end {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+
+        pub fn send(&self, c: Cmd) {
+            self.eng.send(c);
+        }
+
+        /// A new session in the project, in `mode`.
+        pub fn session(&mut self, mode: ApprovalMode) -> String {
+            self.send(Cmd::CreateSession { working_dir: Some(self.project.to_string_lossy().into_owned()) });
+            let Ev::Attached { session } = self.until(30, |e| matches!(e, Ev::Attached { .. })) else { unreachable!() };
+            self.send(Cmd::SetApprovalMode { session_id: session.session_id.clone(), mode });
+            session.session_id
+        }
+
+        pub fn say_to(&self, sid: &str, text: &str) {
+            self.send(Cmd::SendMessage { session_id: sid.into(), content: text.into(), images: vec![] });
+        }
+
+        /// The events since `from` (an index into `evs`).
+        pub fn since(&self, from: usize) -> &[Ev] {
+            &self.evs[from..]
+        }
+
+        pub fn turn_done(&mut self, sid: &str, secs: u64) -> Ev {
+            let sid = sid.to_string();
+            self.until(secs, move |e| matches!(e, Ev::TurnDone { session_id, .. } if *session_id == sid))
+        }
+    }
+
+    /// What the agent said in `evs`: its streamed text joined (a reply comes in many pieces), and
+    /// any text a reply was replaced with.
+    pub fn said(evs: &[Ev]) -> String {
+        let mut out = String::new();
+        for e in evs {
+            match e {
+                Ev::TextDelta { text, .. } => out.push_str(text),
+                Ev::TextReplace { text, .. } => {
+                    out.push('\n');
+                    out.push_str(text);
+                }
+                Ev::TextDone { .. } => out.push('\n'),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    pub fn tool_dones(evs: &[Ev]) -> Vec<(String, Option<String>)> {
+        evs.iter().filter_map(|e| if let Ev::ToolDone { name, error, .. } = e { Some((name.clone(), error.clone())) } else { None }).collect()
+    }
+
+    pub fn cards(evs: &[Ev]) -> Vec<(String, Option<String>)> {
+        evs.iter().filter_map(|e| if let Ev::PermissionRequest { tool_name, reason, .. } = e { Some((tool_name.clone(), reason.clone())) } else { None }).collect()
+    }
+
+    /// A whole task in Turbo: the transcript streams as jcode's does (thinking, text, tool rows with
+    /// their inputs and results, the context size, the title), the files are written, and the
+    /// session lists, reopens and reads back.
+    #[test]
+    fn a_task_streams_and_reads_back() {
+        if !enabled("a_task_streams_and_reads_back") {
+            return;
+        }
+        let mut a = agent("backend-task");
+        let sid = a.session(ApprovalMode::Turbo);
+        let from = a.evs.len();
+        a.say_to(&sid, "Please write a greeting function");
+        let done = a.turn_done(&sid, 120);
+        assert!(matches!(done, Ev::TurnDone { success: Some(true), .. }), "{done:?}");
+        let evs = a.since(from).to_vec();
+        let has = |f: &dyn Fn(&Ev) -> bool| evs.iter().any(f);
+        assert!(has(&|e| matches!(e, Ev::ReasoningDelta { .. })), "no thinking");
+        assert!(said(&evs).contains("look at the project"), "no text: {}", said(&evs));
+        assert!(has(&|e| matches!(e, Ev::ToolCall { name, input, .. } if name == "write" && input["file_path"] == "hello.py")), "no write call");
+        assert!(has(&|e| matches!(e, Ev::TokenUsage { effective_budget: Some(32768), .. })), "no context size");
+        assert!(has(&|e| matches!(e, Ev::SessionRenamed { display_title, .. } if !display_title.is_empty())), "no title");
+        let done = tool_dones(&evs);
+        say(&format!("tools: {done:?}"));
+        assert_eq!(done.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), ["bash", "write", "write", "edit", "edit", "bash"]);
+        assert!(done.iter().all(|d| d.1.is_none()), "{done:?}");
+        assert!(a.project.join("hello.py").is_file() && std::fs::read_to_string(a.project.join("main.py")).unwrap().contains("greet"));
+        // every tool row starts, gets its input, runs, ends: in that order
+        let order: Vec<&str> = evs
+            .iter()
+            .filter_map(|e| match e {
+                Ev::ToolStart { .. } => Some("start"),
+                Ev::ToolCall { .. } => Some("call"),
+                Ev::ToolExec { .. } => Some("exec"),
+                Ev::ToolDone { .. } => Some("done"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order.iter().filter(|o| **o == "start").count(), 6, "{order:?}");
+        assert_eq!(order.iter().filter(|o| **o == "call").count(), 6, "{order:?}");
+
+        // the transcript reads back as jcode's history: the person, the replies, the tool rows
+        a.send(Cmd::GetHistory { session_id: sid.clone() });
+        let Ev::History { messages, .. } = a.until(30, |e| matches!(e, Ev::History { .. })) else { unreachable!() };
+        let roles: Vec<&str> = messages.iter().map(|m| m.role.as_str()).collect();
+        say(&format!("history: {roles:?}"));
+        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[0].content, "Please write a greeting function");
+        assert_eq!(messages.iter().filter(|m| m.role == "user").count(), 1, "dsh's notes leaked into the transcript");
+        let tools: Vec<&str> = messages.iter().filter_map(|m| m.tool.as_ref().map(|t| t.name.as_str())).collect();
+        assert_eq!(tools, ["bash", "write", "write", "edit", "edit", "bash"]);
+        assert!(messages.iter().any(|m| m.tool.as_ref().is_some_and(|t| t.name == "bash") && m.content.contains("Hello")), "no command output");
+        assert!(messages.last().is_some_and(|m| m.role == "assistant" && m.content.contains("hello.py")));
+
+        // listed with its title and folder; reopened, it reads the same
+        a.send(Cmd::ListSessions { limit: Some(50) });
+        let Ev::Sessions { sessions } = a.until(30, |e| matches!(e, Ev::Sessions { .. })) else { unreachable!() };
+        let me = sessions.iter().find(|s| s.session_id == sid).expect("listed");
+        assert!(me.title.as_deref().is_some_and(|t| !t.is_empty()), "{me:?}");
+        assert_eq!(me.working_dir.as_deref(), Some(a.project.to_string_lossy().as_ref()));
+        a.send(Cmd::DetachSession { session_id: sid.clone() });
+        a.send(Cmd::AttachSession { session_id: sid.clone() });
+        let Ev::Attached { session } = a.until(30, |e| matches!(e, Ev::Attached { .. })) else { unreachable!() };
+        assert_eq!(session.session_id, sid);
+        a.send(Cmd::GetHistory { session_id: sid.clone() });
+        let Ev::History { messages: again, .. } = a.until(30, |e| matches!(e, Ev::History { .. })) else { unreachable!() };
+        assert_eq!(again, messages);
+        a.send(Cmd::RuntimeCommand { session_id: sid.clone(), command: "context".into(), args: vec![] });
+        let Ev::RuntimeCommandResult { data, .. } = a.until(30, |e| matches!(e, Ev::RuntimeCommandResult { .. })) else { unreachable!() };
+        let ctx = agent::read_context(&data);
+        assert!(ctx.used.is_some_and(|u| u > 0) && ctx.unfinished.is_empty(), "{data}");
+        // a second message in the same session goes on from the first
+        let from = a.evs.len();
+        a.say_to(&sid, "Thanks, a short answer please");
+        a.turn_done(&sid, 60);
+        assert!(said(a.since(from)).contains("short answer"), "{}", said(a.since(from)));
+    }
+
+    /// Ask: edits and commands ask, "Always allow" covers the rest of the edits, a denied call
+    /// tells the model so. Plan: read-only commands run, nothing else does, and no card shows.
+    #[test]
+    fn approvals_follow_the_modes() {
+        if !enabled("approvals_follow_the_modes") {
+            return;
+        }
+        let mut a = agent("backend-modes");
+        let sid = a.session(ApprovalMode::Ask);
+        let from = a.evs.len();
+        a.say_to(&sid, "Please write a greeting function");
+        let mut answered = Vec::new();
+        loop {
+            let s2 = sid.clone();
+            let e = a.until(120, move |e| matches!(e, Ev::PermissionRequest { .. }) || matches!(e, Ev::TurnDone { session_id, .. } if *session_id == s2));
+            let Ev::PermissionRequest { request_id, tool_name, call_id, reason, input, .. } = e else { break };
+            assert!(call_id.is_some() && reason.is_none() && input.is_some(), "{tool_name}");
+            let d = match (tool_name.as_str(), answered.len()) {
+                ("bash", 0) => PermissionDecision::Allow,
+                ("write", _) => PermissionDecision::AllowAlways,
+                _ => PermissionDecision::Deny,
+            };
+            say(&format!("card: {tool_name} -> {d:?}"));
+            answered.push(tool_name);
+            a.send(Cmd::PermissionResponse { session_id: sid.clone(), request_id, decision: d });
+        }
+        assert_eq!(answered, ["bash", "write", "bash"], "the rule didn't cover the other edits");
+        let evs = a.since(from).to_vec();
+        assert!(evs.iter().any(|e| matches!(e, Ev::AlwaysRules { rules, .. } if rules == &[agent::AlwaysRule::Edits])));
+        let done = tool_dones(&evs);
+        assert_eq!(done.last().map(|d| d.1.as_deref()), Some(Some("The user denied this tool call.")), "{done:?}");
+        assert!(a.project.join("hello.py").is_file());
+
+        // Plan: the look around runs, the writes and the test run don't, and nothing asks
+        let plan = a.session(ApprovalMode::Plan);
+        std::fs::remove_file(a.project.join("hello.py")).unwrap();
+        let from = a.evs.len();
+        a.say_to(&plan, "Please write a greeting function");
+        a.turn_done(&plan, 120);
+        let evs = a.since(from).to_vec();
+        assert!(cards(&evs).is_empty(), "{:?}", cards(&evs));
+        let done = tool_dones(&evs);
+        say(&format!("plan mode: {done:?}"));
+        assert_eq!(done[0], ("bash".to_string(), None), "the read-only look around was refused");
+        assert!(done[1..].iter().all(|d| d.1.as_deref().is_some_and(|e| e.contains("Plan mode"))), "{done:?}");
+        assert!(!a.project.join("hello.py").exists());
+    }
+
+    /// Review and Turbo still ask about what the guard lists (here a recursive delete outside the
+    /// project), with the reason and no Always allow; the sandbox's own escalation asks too.
+    #[test]
+    fn what_always_asks_still_asks() {
+        if !enabled("what_always_asks_still_asks") {
+            return;
+        }
+        let mut a = agent("backend-guard");
+        for mode in [ApprovalMode::Turbo, ApprovalMode::Review] {
+            let sid = a.session(mode);
+            let from = a.evs.len();
+            a.say_to(&sid, "Please clear the build cache");
+            let mut seen = Vec::new();
+            loop {
+                let s2 = sid.clone();
+                let e = a.until(120, move |e| matches!(e, Ev::PermissionRequest { .. }) || matches!(e, Ev::TurnDone { session_id, .. } if *session_id == s2));
+                let Ev::PermissionRequest { request_id, reason, tool_name, .. } = e else { break };
+                say(&format!("{}: card {tool_name}: {reason:?}", mode.key()));
+                seen.push(reason.clone().unwrap_or_default());
+                a.send(Cmd::PermissionResponse { session_id: sid.clone(), request_id, decision: PermissionDecision::Allow });
+            }
+            assert!(seen.first().is_some_and(|r| r.contains("outside the project") || r.contains("deletes")), "{} {seen:?}", mode.key());
+            if mode == ApprovalMode::Review {
+                assert!(seen.iter().any(|r| r.contains("beyond the sandbox")), "no escalation card: {seen:?}");
+            }
+            assert!(said(a.since(from)).contains("Cleared"), "{}", said(a.since(from)));
+        }
+    }
+
+    /// The gate fails closed: a plugin that doesn't load means no hello, so the engine never says
+    /// it's up and dsh is stopped; a gate whose connection goes stops dsh mid-task.
+    #[test]
+    fn the_gate_fails_closed() {
+        if !enabled("the_gate_fails_closed") {
+            return;
+        }
+        // a plugin that throws as dsh loads it
+        let mut a = start("backend-broken-gate", |dir| {
+            std::fs::write(dir.join("llm-panel-gate.mjs"), "throw new Error('broken on purpose')\n").unwrap();
+        });
+        let e = a.until(120, |e| matches!(e, Ev::HelloOk { .. } | Ev::EngineDown { .. }));
+        assert!(matches!(&e, Ev::EngineDown { reason: DownReason::Unreachable, message } if message.contains("gate")), "{e:?}");
+        assert!(wait(20, || a.watch.view().dsh != DshState::Ready), "dsh kept running without its gate");
+        drop(a);
+
+        // the gate's connection goes while a call waits on the user
+        let mut a = agent("backend-gate-gone");
+        let sid = a.session(ApprovalMode::Ask);
+        a.say_to(&sid, "Please write a greeting function");
+        a.until(120, |e| matches!(e, Ev::PermissionRequest { .. }));
+        let llm_before = log_lines();
+        a.gate.close();
+        let e = a.until(30, |e| matches!(e, Ev::EngineDown { .. }));
+        assert!(matches!(&e, Ev::EngineDown { reason: DownReason::Exited, .. }), "{e:?}");
+        assert!(wait(30, || a.watch.view().dsh != DshState::Ready), "dsh kept running without its gate");
+        // the waiting command never ran: the model never saw its output
+        let after = requests_since(llm_before);
+        assert!(!serde_json::to_string(&after).unwrap().contains("README"), "the command ran");
+        assert!(!a.project.join("hello.py").exists());
+    }
+
+    /// Questions and plans: `ask_user_question` shows a question card and the answer reaches the
+    /// model; in Plan mode, `exit_plan_mode` shows the plan, and Build it in Turbo leaves plan mode
+    /// and lets the agent build.
+    #[test]
+    fn questions_and_plans() {
+        if !enabled("questions_and_plans") {
+            return;
+        }
+        let mut a = agent("backend-questions");
+        let sid = a.session(ApprovalMode::Turbo);
+        a.say_to(&sid, "Please run scenario:ask");
+        let Ev::Question { request_id, kind, options, text, .. } = a.until(120, |e| matches!(e, Ev::Question { .. })) else { unreachable!() };
+        assert_eq!((kind, options.as_slice()), (QuestionKind::Ask, ["Rose".to_string(), "Grey".to_string()].as_slice()), "{text}");
+        a.send(Cmd::AnswerQuestion { session_id: sid.clone(), request_id, answer: plan::answered("Rose") });
+        let from = a.evs.len();
+        a.turn_done(&sid, 60);
+        assert!(said(a.since(from)).contains("Rose"), "the answer didn't reach the model: {}", said(a.since(from)));
+
+        // a typed answer goes as the "other" answer
+        a.say_to(&sid, "Please run scenario:ask again");
+        let Ev::Question { request_id, .. } = a.until(120, |e| matches!(e, Ev::Question { .. })) else { unreachable!() };
+        a.send(Cmd::AnswerQuestion { session_id: sid.clone(), request_id, answer: plan::answered("Lilac, please") });
+        let from = a.evs.len();
+        a.turn_done(&sid, 60);
+        assert!(said(a.since(from)).contains("Lilac"), "{}", said(a.since(from)));
+
+        // a plan: shown, then built in Turbo
+        let p = a.session(ApprovalMode::Plan);
+        let from = a.evs.len();
+        a.say_to(&p, "Please plan a --name option");
+        let Ev::Question { request_id, kind, text, .. } = a.until(120, |e| matches!(e, Ev::Question { .. })) else { unreachable!() };
+        assert_eq!(kind, QuestionKind::Plan);
+        assert!(text.contains("--name"), "{text}");
+        a.send(Cmd::SetApprovalMode { session_id: p.clone(), mode: ApprovalMode::Turbo });
+        a.send(Cmd::AnswerQuestion { session_id: p.clone(), request_id, answer: plan::approved(ApprovalMode::Turbo) });
+        a.turn_done(&p, 60);
+        assert!(said(a.since(from)).contains("Plan approved"), "{}", said(a.since(from)));
+        let tools = tool_dones(a.since(from));
+        assert!(tools.iter().any(|t| t.0 == "exit_plan_mode" && t.1.is_none()), "{tools:?}");
+
+        // keep planning with feedback: the agent hears it (as the plan call's result)
+        let p2 = a.session(ApprovalMode::Plan);
+        let from = a.evs.len();
+        a.say_to(&p2, "Please plan a --name option");
+        let Ev::Question { request_id, .. } = a.until(120, |e| matches!(e, Ev::Question { .. })) else { unreachable!() };
+        a.send(Cmd::AnswerQuestion { session_id: p2.clone(), request_id, answer: plan::keep(Some("Call it --who")) });
+        a.turn_done(&p2, 60);
+        let tools = tool_dones(a.since(from));
+        assert!(tools.iter().any(|t| t.0 == "exit_plan_mode" && t.1.as_deref().is_some_and(|e| e.contains("Call it --who"))), "{tools:?}");
+
+        // Stop while the plan waits: the card's call ends and so does the turn
+        let p3 = a.session(ApprovalMode::Plan);
+        a.say_to(&p3, "Please plan a --name option");
+        a.until(120, |e| matches!(e, Ev::Question { .. }));
+        a.send(Cmd::Cancel { session_id: p3.clone() });
+        let done = a.turn_done(&p3, 60);
+        assert!(matches!(done, Ev::TurnDone { stop_reason: Some(StopReason::Interrupted), .. }), "{done:?}");
+    }
+
+    /// The loop guard: the same failing call three times stops the turn and says why.
+    #[test]
+    fn the_loop_guard_stops_a_stuck_turn() {
+        if !enabled("the_loop_guard_stops_a_stuck_turn") {
+            return;
+        }
+        let mut a = agent("backend-loop");
+        let sid = a.session(ApprovalMode::Turbo);
+        let from = a.evs.len();
+        a.say_to(&sid, "Please run scenario:loop times 12");
+        let done = a.turn_done(&sid, 120);
+        let evs = a.since(from).to_vec();
+        let stopped = evs.iter().find_map(|e| if let Ev::TurnStopped { reason: StopReason::Failure, message, .. } = e { Some(message.clone()) } else { None });
+        say(&format!("loop: {stopped:?} {done:?}"));
+        assert!(stopped.as_deref().is_some_and(|m| m.contains("3 times in a row")), "{evs:#?}");
+        let fetches = tool_dones(&evs).iter().filter(|d| d.0 == "web_fetch").count();
+        assert!((3..=4).contains(&fetches), "{fetches} fetches");
+    }
+}
