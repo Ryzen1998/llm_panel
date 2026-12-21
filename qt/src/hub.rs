@@ -49,6 +49,8 @@ pub enum Msg {
     SetProfiles { profiles: Vec<ModelProfile>, active: usize, reply: Sender<Result<(), String>> },
     /// The memory note's new text.
     SetMemory(String),
+    /// Whether the window is in front.
+    Active(bool),
     Toast(String, bool),
     ListNow(Sender<(Vec<ChatItem>, Vec<String>)>),
     /// Message `msg` of the view's chat as the user copies it ("" if there is none).
@@ -235,6 +237,7 @@ impl Qt {
                 let _ = reply.send(s.set_profiles(profiles, active));
             }
             Msg::SetMemory(text) => s.set_memory_text(text),
+            Msg::Active(on) => s.set_active(on),
             Msg::Toast(text, err) => self.dispatch_outs(vec![Out::Toast { text, err }], s),
             Msg::ListNow(reply) => {
                 let _ = reply.send(s.list());
@@ -293,6 +296,13 @@ impl Qt {
                 Out::Found { query, hits } => {
                     if let Some(t) = &self.list {
                         let _ = t.queue(move |m| m.show_found(query, hits));
+                    }
+                }
+                Out::Notify { title, body } => {
+                    if testing() {
+                        println!("notify: {title}");
+                    } else {
+                        llm_panel_engine::apps::notify_desktop(&title, &body);
                     }
                 }
             }

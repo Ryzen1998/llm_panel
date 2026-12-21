@@ -2,7 +2,8 @@ import QtQuick
 import QtQuick.Controls.Basic
 import LlmPanel
 
-// Where a message is written: Enter sends, Shift+Enter starts a new line; Send becomes Stop while a
+// Where a message is written: Enter sends, Shift+Enter starts a new line (with Settings' "Enter sends
+// the message" off, Enter starts a new line and Ctrl+Enter sends); Send becomes Stop while a
 // reply streams, and a message written then waits for the reply to end (`held`, shown over the
 // text, with a way to take it back). Over the text, the files and pictures added to the next
 // message (the paperclip, a drop, or Ctrl+V of a picture or files). Under it, one row of controls:
@@ -15,6 +16,8 @@ Rectangle {
     // the chat's MessageModel: what is attached, what is held
     required property MessageModel model
     property bool streaming: false
+    // Enter sends (else Ctrl+Enter does)
+    property bool enterSends: true
     // the foundation's line under the box; Graphite says this in the status bar, so it isn't drawn here
     property string status: ""
     property string placeholder: qsTr("Message Qwen4")
@@ -319,7 +322,8 @@ Rectangle {
                 }
 
                 Keys.onPressed: event => {
-                    if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) {
+                    const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
+                    if (enter && (c.enterSends ? !(event.modifiers & Qt.ShiftModifier) : (event.modifiers & Qt.ControlModifier))) {
                         c.submit();
                         event.accepted = true;
                     } else if (event.key === Qt.Key_Escape && c.streaming) {
@@ -416,7 +420,8 @@ Rectangle {
                 y: Theme.space6 + 1
                 kind: "primary"
                 text: qsTr("Send")
-                hintIcon: "corner-down-left"
+                hint: c.enterSends ? "" : "Ctrl Enter"
+                hintIcon: c.enterSends ? "corner-down-left" : ""
                 enabled: c.enabled && !c.model.attaching && (input.text.trim() !== "" || c.files.length > 0)
                 onClicked: c.submit()
             }

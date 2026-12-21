@@ -20,6 +20,9 @@ import LlmPanel
 //   move:FOLDER (the chat in the window; "" takes it out)  attach:PATH  retry:MSG  rename:TITLE
 //   startmodel  stopmodel  serverwait:STATE (until the server is in it, up to 30 s)  modelmenu
 //   ctxmenu  ctx:TOKENS  profile:N  serverlog (the log, at its end)
+//   settings:PAGE (Settings on a page; "" the last one)  settingsclose  settingsfind:WORDS
+//   settingsscroll:PX  setting:NAME=JSON  editprofile:N (-1 a new one)  editpreset:N
+//   memorymode:0|1  addfact:TEXT
 // spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
 // comes late is a real drop and not a frame there was nothing new to draw.
 Item {
@@ -39,6 +42,7 @@ Item {
     required property Item chatHeader
     required property Item sidebar
     required property var serverLog
+    required property var settingsPage
     property var steps: []
     property int at: 0
     property bool firstFrame: false
@@ -278,6 +282,9 @@ Item {
             t.sidebar.modelMenu.close();
             t.sidebar.contextMenu.close();
             t.serverLog.close();
+            t.settingsPage.modelSheet.editor.close();
+            t.settingsPage.modelSheet.contextMenu.close();
+            t.settingsPage.chatSheet.presetEditor.close();
             t.commandPalette.close();
             t.rememberDialog.close();
             t.findBar.hide();
@@ -338,6 +345,37 @@ Item {
             break;
         case "serverlog":
             t.serverLog.show();
+            break;
+        case "settings":
+            t.win.openSettings(arg);
+            break;
+        case "settingsclose":
+            t.win.closeSettings();
+            break;
+        case "settingsfind":
+            t.settingsPage.search.text = arg;
+            break;
+        case "settingsscroll":
+            t.settingsPage.flick.contentY = parseInt(arg);
+            break;
+        case "setting":
+            Backend.setSetting(arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1));
+            break;
+        case "editprofile":
+            t.settingsPage.modelSheet.editor.edit(parseInt(arg));
+            break;
+        case "editpreset":
+            t.settingsPage.chatSheet.presetEditor.edit(t.settingsPage.chatSheet.presets, parseInt(arg));
+            break;
+        case "memorymode":
+            if (arg === "1")
+                t.settingsPage.memorySheet.openText();
+            else
+                t.settingsPage.memorySheet.mode = 0;
+            break;
+        case "addfact":
+            if (t.settingsPage.memorySheet.change("add", -1, arg))
+                t.settingsPage.memorySheet.added = t.settingsPage.memorySheet.added.concat([arg]);
             break;
         case "quit":
             log("quit");

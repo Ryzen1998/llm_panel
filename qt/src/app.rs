@@ -4,7 +4,7 @@
 //! (`session::Status`). The status names are the design's (`Placeholders.qml`).
 use crate::hub::{Msg, hub};
 use crate::session::{ServerAct, Status};
-use llm_panel_engine::store::ModelProfile;
+use llm_panel_engine::store::{self, ModelProfile};
 use llm_panel_engine::{memory, server};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
@@ -163,6 +163,37 @@ pub mod qobject {
         /// Saves the memory note's text.
         #[qinvokable]
         fn set_memory_text(self: &Backend, text: &QString);
+        /// Whether the window is in front (a reply that ends while it isn't may be told of).
+        #[qinvokable]
+        fn set_window_active(self: &Backend, active: bool);
+        /// Opens a folder in the file manager: "data" (~/local-llm), "chats", or the folder of the
+        /// model file `file`. Under test it is only logged. False if it couldn't.
+        #[qinvokable]
+        fn open_folder(self: &Backend, which: &QString, file: &QString) -> bool;
+        /// The data folder, as "~/local-llm".
+        #[qinvokable]
+        fn data_folder(self: &Backend) -> QString;
+        /// The saved chats: JSON `{count, bytes}`.
+        #[qinvokable]
+        fn chats_size(self: &Backend) -> QString;
+        /// A local profile's model file (a name in the models folder, or a path): JSON `{path,
+        /// size, found}`.
+        #[qinvokable]
+        fn model_file(self: &Backend, file: &QString) -> QString;
+        /// The memory note's facts: JSON `{facts: [{line, text, out}], tokens, budget, path}`.
+        #[qinvokable]
+        fn memory_facts(self: &Backend) -> QString;
+        /// Changes the memory note: "add" a fact, "edit" or "delete" the fact on `line`, or makes
+        /// `text` the whole note ("text"). The facts after it (as `memoryFacts` gives them), or
+        /// `{error}`.
+        #[qinvokable]
+        fn memory_change(self: &Backend, op: &QString, line: i32, text: &QString) -> QString;
+        /// The model files there are, for a local profile: JSON `{gguf, basalt}`, lists of names.
+        #[qinvokable]
+        fn model_files(self: &Backend) -> QString;
+        /// What About shows: JSON `{version, system, qt, gpu}`.
+        #[qinvokable]
+        fn about(self: &Backend) -> QString;
         /// Something to tell the user for a moment ("Conversation compacted", an error).
         #[qsignal]
         fn toast(self: Pin<&mut Backend>, text: QString, error: bool);
@@ -420,6 +451,87 @@ impl qobject::Backend {
         hub().send(Msg::SetMemory(text.to_string()));
     }
 
+    fn set_window_active(&self, active: bool) {
+        hub().send(Msg::Active(active));
+    }
+
+    fn open_folder(&self, which: &QString, file: &QString) -> bool {
+        let dir = match which.to_string().as_str() {
+            "data" => store::root(),
+            "chats" => store::chat_dir(),
+            "model" => match model_path(&file.to_string()).parent() {
+                Some(d) => d.to_path_buf(),
+                None => return false,
+            },
+            _ => return false,
+        };
+        if self.testing {
+            println!("open: {which} {}", tilde(&dir));
+            return true;
+        }
+        crate::start::ffi::open_local(&dir.to_string_lossy())
+    }
+
+    fn data_folder(&self) -> QString {
+        QString::from(tilde(&store::root()).as_str())
+    }
+
+    fn chats_size(&self) -> QString {
+        let (mut count, mut bytes) = (0u64, 0u64);
+        for e in std::fs::read_dir(store::chat_dir()).into_iter().flatten().flatten() {
+            if e.path().extension().is_some_and(|x| x == "json") {
+                count += 1;
+                bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+        }
+        QString::from(json!({"count": count, "bytes": bytes}).to_string().as_str())
+    }
+
+    fn model_file(&self, file: &QString) -> QString {
+        let path = model_path(&file.to_string());
+        let size = size_of(&path);
+        QString::from(json!({"path": tilde(&path), "size": size.map(gib).unwrap_or_default(), "found": size.is_some()}).to_string().as_str())
+    }
+
+    fn memory_facts(&self) -> QString {
+        QString::from(match memory::read() {
+            Ok(text) => facts_json(&text),
+            Err(e) => json!({"error": e}).to_string(),
+        }.as_str())
+    }
+
+    fn memory_change(&self, op: &QString, line: i32, text: &QString) -> QString {
+        let r = memory::read().and_then(|now| changed_note(&now, &op.to_string(), usize::try_from(line).ok(), &text.to_string()));
+        QString::from(match r.and_then(|new| memory::write(&new).map(|()| new)) {
+            Ok(new) => facts_json(&new),
+            Err(e) => json!({"error": e}).to_string(),
+        }.as_str())
+    }
+
+    fn model_files(&self) -> QString {
+        QString::from(json!({"gguf": server::discover_ggufs(), "basalt": server::discover_basalts()}).to_string().as_str())
+    }
+
+    fn about(&self) -> QString {
+        let os = match std::env::consts::OS {
+            "linux" => "Linux",
+            "windows" => "Windows",
+            "macos" => "macOS",
+            o => o,
+        };
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            a => a,
+        };
+        QString::from(json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "system": format!("{os} {arch}"),
+            "qt": crate::start::ffi::qt_version(),
+            "gpu": gpu_name(),
+        }).to_string().as_str())
+    }
+
     /// From the chat thread: the status as it is now.
     pub fn set_status(mut self: Pin<&mut Self>, st: Status) {
         if self.testing && (self.server_state.to_string() != st.server_state || self.server_note.to_string() != st.server_note) {
@@ -471,6 +583,91 @@ impl qobject::Backend {
     }
 }
 
+/// A model file: a path, or a name in the models folder (a Basalt model in ~/local-llm/models, a
+/// GGUF in its gguf folder).
+fn model_path(file: &str) -> std::path::PathBuf {
+    let p = std::path::PathBuf::from(file);
+    if p.is_absolute() {
+        p
+    } else if file.to_lowercase().ends_with(".basalt") {
+        store::root().join("models").join(p)
+    } else {
+        store::models_dir().join(p)
+    }
+}
+
+/// The bytes of a file, or of everything in a folder (a model can be a folder of files).
+fn size_of(path: &std::path::Path) -> Option<u64> {
+    let m = std::fs::metadata(path).ok()?;
+    if !m.is_dir() {
+        return Some(m.len());
+    }
+    Some(std::fs::read_dir(path).ok()?.flatten().filter_map(|e| size_of(&e.path())).sum())
+}
+
+/// 34359738368 → "32.0 GiB"
+fn gib(bytes: u64) -> String {
+    let g = bytes as f64 / (1u64 << 30) as f64;
+    if g >= 1.0 { format!("{g:.1} GiB") } else { format!("{:.0} MiB", bytes as f64 / (1u64 << 20) as f64) }
+}
+
+/// The graphics card with its memory: "NVIDIA GeForce RTX 5070 Ti · 16 GB" ("" when there is none
+/// nvidia-smi can see). Asked once.
+fn gpu_name() -> String {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| match server::detect_gpu_full() {
+        Some((name, mib, _)) if mib > 0 => format!("{name} · {} GB", (mib as f64 / 1024.0).round()),
+        Some((name, _, _)) => name,
+        None => String::new(),
+    })
+    .clone()
+}
+
+/// The facts of a memory note, for the Memory page.
+fn facts_json(text: &str) -> String {
+    let fit = memory::fit(text);
+    let facts: Vec<Value> = text
+        .lines()
+        .enumerate()
+        .filter_map(|(i, l)| memory::fact_of(l).map(|f| json!({"line": i, "text": f, "out": fit.left_out.contains(&i)})))
+        .collect();
+    json!({"facts": facts, "tokens": fit.tokens, "budget": memory::BUDGET_TOKENS, "path": tilde(&memory::path())}).to_string()
+}
+
+/// The note `now` with one change (`memory_change`), tidied for saving.
+fn changed_note(now: &str, op: &str, line: Option<usize>, text: &str) -> Result<String, String> {
+    let fact = memory::one_line(text);
+    let mut lines: Vec<String> = now.lines().map(String::from).collect();
+    let at = |lines: &Vec<String>| line.filter(|&l| l < lines.len() && memory::fact_of(&lines[l]).is_some()).ok_or_else(|| "That fact has changed: look again".to_string());
+    match op {
+        "add" => {
+            if fact.is_empty() {
+                return Err("There's nothing to remember".into());
+            }
+            let key = |f: &str| memory::one_line(f).to_lowercase();
+            if memory::facts(now).iter().any(|f| key(f) == key(&fact)) {
+                return Err("The note already has that fact".into());
+            }
+            lines.push(format!("- {fact}"));
+        }
+        "edit" if fact.is_empty() => {
+            let l = at(&lines)?;
+            lines.remove(l);
+        }
+        "edit" => {
+            let l = at(&lines)?;
+            lines[l] = format!("- {fact}");
+        }
+        "delete" => {
+            let l = at(&lines)?;
+            lines.remove(l);
+        }
+        "text" => return Ok(memory::normalize(text)),
+        _ => return Err(format!("unknown change {op}")),
+    }
+    Ok(memory::normalize(&lines.join("\n")))
+}
+
 /// A path as the user knows it: the home folder as "~".
 pub fn tilde(p: &std::path::Path) -> String {
     let p = p.to_string_lossy().into_owned();
@@ -501,8 +698,31 @@ fn grouped(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{grouped, note_size};
+    use super::{changed_note, gib, grouped, note_size};
     use llm_panel_engine::memory;
+
+    #[test]
+    fn the_memory_page_changes_one_fact_at_a_time() {
+        let note = "# About me\n- Likes tea.\n\n* Builds with --release.\n";
+        assert_eq!(changed_note(note, "add", None, "  Uses   fish  ").unwrap(), "# About me\n- Likes tea.\n- Builds with --release.\n- Uses fish\n");
+        assert!(changed_note(note, "add", None, "likes TEA.").unwrap_err().contains("already"));
+        assert!(changed_note(note, "add", None, " ").is_err());
+        assert_eq!(changed_note(note, "edit", Some(3), "Builds in debug.").unwrap(), "# About me\n- Likes tea.\n- Builds in debug.\n");
+        assert_eq!(changed_note(note, "edit", Some(1), "").unwrap(), "# About me\n- Builds with --release.\n");
+        assert_eq!(changed_note(note, "delete", Some(1), "").unwrap(), "# About me\n- Builds with --release.\n");
+        // a line that isn't a fact (the heading, a blank line, past the end) is refused
+        for l in [0, 2, 9] {
+            assert!(changed_note(note, "delete", Some(l), "").is_err(), "line {l}");
+        }
+        assert_eq!(changed_note(note, "text", None, "one\n\n- two").unwrap(), "- one\n- two\n");
+    }
+
+    #[test]
+    fn sizes_read_as_the_design_writes_them() {
+        assert_eq!(gib(32 << 30), "32.0 GiB");
+        assert_eq!(gib(1536 << 20), "1.5 GiB");
+        assert_eq!(gib(300 << 20), "300 MiB");
+    }
 
     #[test]
     fn the_notes_size_reads_as_the_design_writes_it() {

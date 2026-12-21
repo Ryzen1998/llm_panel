@@ -31,6 +31,30 @@ ApplicationWindow {
     property int rememberMsg: -1
     // the server is on this machine
     readonly property bool local: /^(127\.|localhost|\[::1\])/.test(Backend.serverAddress)
+    readonly property var settings: JSON.parse(Backend.settings !== "" ? Backend.settings : "{}")
+    // Settings › General › Text size: the egui app's text_size (14.5 px at 100 %), as Theme.zoom
+    readonly property real textSize: settings.text_size !== undefined ? settings.text_size : 14.5
+
+    // the text size's step nearest to a text_size: 90, 100, 110 or 125 %
+    function zoomFor(size: real): real {
+        let best = 1;
+        for (const z of [0.9, 1, 1.1, 1.25])
+            if (Math.abs(z * 14.5 - size) < Math.abs(best * 14.5 - size))
+                best = z;
+        return best;
+    }
+
+    // Settings, on a page ("" for the one shown last)
+    function openSettings(page: string) {
+        settingsPage.show(page);
+    }
+
+    function closeSettings() {
+        if (!settingsPage.visible)
+            return;
+        settingsPage.visible = false;
+        composer.focusInput();
+    }
 
     function toggleMaximized() {
         if (maximized)
@@ -64,6 +88,7 @@ ApplicationWindow {
     }
 
     function newChat() {
+        closeSettings();
         pendingMsg = -1;
         messages.newChat();
         composer.focusInput();
@@ -72,6 +97,7 @@ ApplicationWindow {
     // Opens a chat, and shows message `msg` of it (-1: its end), lit for a moment: the row of it
     // that has `words`, else its first.
     function openChat(id: string, msg: int, words: string) {
+        closeSettings();
         pendingMsg = msg;
         pendingChat = id;
         pendingWords = words;
@@ -150,8 +176,12 @@ ApplicationWindow {
         chatView.openRow = -1;
         paneWide = false;
     }
+    onTextSizeChanged: Theme.zoom = zoomFor(textSize)
+    // a reply that ends while the window isn't in front may be told of (Settings › General)
+    onActiveChanged: Backend.setWindowActive(active)
 
     Component.onCompleted: {
+        Theme.zoom = zoomFor(textSize);
         messages.setLook(Prose.look);
         chats.reload();
         const first = sidebar.chatList.firstChat();
@@ -246,10 +276,15 @@ ApplicationWindow {
         onActivated: cmdPalette.show()
     }
 
+    // in Settings, its search
     Shortcut {
         sequence: "Ctrl+F"
-        onActivated: if (win.messages.messages > 0)
-            findBar.show()
+        onActivated: {
+            if (settingsPage.visible)
+                settingsPage.search.forceActiveFocus(Qt.ShortcutFocusReason);
+            else if (win.messages.messages > 0)
+                findBar.show();
+        }
     }
 
     // a chat's row in the sidebar when it has the focus, else the chat in the window
@@ -266,7 +301,13 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+,"
-        onActivated: Placeholders.todo(qsTr("Settings"))
+        onActivated: settingsPage.visible ? win.closeSettings() : win.openSettings("")
+    }
+
+    // Chat: the only screen there is yet, so it leaves Settings
+    Shortcut {
+        sequence: "Ctrl+1"
+        onActivated: win.closeSettings()
     }
 
     Shortcut {
@@ -274,7 +315,6 @@ ApplicationWindow {
         onActivated: serverLog.opened ? serverLog.close() : serverLog.show()
     }
 
-    // Ctrl+1 is Chat, the only screen there is yet
     Shortcut {
         sequence: "Ctrl+2"
         onActivated: Placeholders.todo(qsTr("The Code screen"))
@@ -316,7 +356,8 @@ ApplicationWindow {
             folded: win.sidebarFolded || win.narrow
             onNewChat: win.newChat()
             onSearchClicked: cmdPalette.show()
-            onSettingsClicked: page => Placeholders.todo(qsTr("Settings"))
+            settingsOpen: settingsPage.visible
+            onSettingsClicked: page => settingsPage.visible && page === "" ? win.closeSettings() : win.openSettings(page)
             onToolsClicked: button => Placeholders.todo(qsTr("Tools"))
             onLogClicked: serverLog.show()
             onFoldClicked: {
@@ -329,6 +370,7 @@ ApplicationWindow {
 
         Connections {
             function onOpened(path) {
+                win.closeSettings();
                 win.pendingMsg = -1;
                 win.messages.load(path);
                 composer.focusInput();
@@ -355,7 +397,7 @@ ApplicationWindow {
             Item {
                 id: chatPane
 
-                visible: width > 0
+                visible: width > 0 && !settingsPage.visible
                 width: parent.width - dock.width
                 height: parent.height - statusBar.height
 
@@ -453,6 +495,7 @@ ApplicationWindow {
                     // with the model stopped and nothing here to start it, it sinks and says why
                     enabled: Backend.canSend
                     streaming: win.messages.streaming
+                    enterSends: win.settings.enter_sends !== false
                     status: win.messages.status
                     placeholder: !Backend.canSend ? Backend.serverNote : streaming ? qsTr("Write the next message: it is sent when this reply ends") : qsTr("Message %1").arg(Backend.modelShort)
                     thinkLevel: Backend.thinkLevel
@@ -496,6 +539,7 @@ ApplicationWindow {
                 x: main.width - width
                 width: artifactPane.active ? (win.paneWide ? main.width : Math.min(room, main.width)) : 0
                 height: parent.height - statusBar.height
+                visible: !settingsPage.visible
 
                 Loader {
                     id: artifactPane
@@ -517,6 +561,16 @@ ApplicationWindow {
                         item.versionPicked.connect(row => win.openArtifact(row, item.showCode));
                     }
                 }
+            }
+
+            SettingsPage {
+                id: settingsPage
+
+                width: parent.width
+                height: parent.height - statusBar.height
+                onClosed: win.closeSettings()
+                onLogAsked: serverLog.show()
+                onToast: (words, bad) => toast.show(words, bad)
             }
 
             StatusBar {
@@ -688,7 +742,7 @@ ApplicationWindow {
                 Placeholders.todo(qsTr("MCP servers"));
                 break;
             case "settings":
-                Placeholders.todo(qsTr("Settings"));
+                win.openSettings("");
                 break;
             }
         }
@@ -796,6 +850,7 @@ ApplicationWindow {
         chatHeader: chatHeader
         sidebar: sidebar
         serverLog: serverLog
+        settingsPage: settingsPage
         z: 70
     }
 }

@@ -19,12 +19,14 @@ Rectangle {
     readonly property alias contextMenu: contextMenu
     readonly property alias toolsButton: toolsButton
     readonly property var profiles: JSON.parse(Backend.profiles)
-    readonly property var contextChoices: JSON.parse(Backend.contextChoices())
 
     signal newChat
     signal foldClicked
     signal searchClicked
-    // a page of Settings ("" for the first)
+    // Settings is open: its buttons show it
+    property bool settingsOpen: false
+
+    // a page of Settings ("" for the one shown last)
     signal settingsClicked(string page)
     signal toolsClicked(Item button)
     signal logClicked
@@ -164,13 +166,23 @@ Rectangle {
                 spacing: Theme.space2
 
                 IconButton {
+                    id: settingsButton
+
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.round(26 * Theme.zoom)
                     height: width
                     iconName: "settings"
                     text: qsTr("Settings")
                     hint: "Ctrl ,"
+                    checkable: true
                     onClicked: side.settingsClicked("")
+
+                    Binding {
+                        target: settingsButton
+                        property: "checked"
+                        value: side.settingsOpen
+                        restoreMode: Binding.RestoreNone
+                    }
                 }
 
                 IconButton {
@@ -264,12 +276,22 @@ Rectangle {
         RailRule {}
 
         IconButton {
+            id: railSettings
+
             anchors.horizontalCenter: parent.horizontalCenter
             size: "lg"
             iconName: "settings"
             text: qsTr("Settings")
             hint: "Ctrl ,"
+            checkable: true
             onClicked: side.settingsClicked("")
+
+            Binding {
+                target: railSettings
+                property: "checked"
+                value: side.settingsOpen
+                restoreMode: Binding.RestoreNone
+            }
         }
 
         IconButton {
@@ -306,18 +328,6 @@ Rectangle {
         width: 1
         height: parent.height
         color: Theme.line
-    }
-
-    component Caption: Text {
-        leftPadding: Theme.space8
-        topPadding: Theme.space4
-        bottomPadding: Theme.space4
-        color: Theme.textFaint
-        font.family: Theme.monoFamily
-        font.pixelSize: Theme.monoSizeCaps
-        font.capitalization: Font.AllUppercase
-        font.letterSpacing: Theme.capsTracking
-        font.wordSpacing: Theme.monoWordSpacing
     }
 
     // the profiles, the one in use ticked; a local one is "local", a remote one its host
@@ -359,33 +369,7 @@ Rectangle {
     }
 
     // the context sizes, largest first; picked while the model runs, it reloads with it
-    PopupMenu {
+    ContextMenu {
         id: contextMenu
-
-        readonly property bool running: Backend.serverState === "ready" || Backend.serverState === "loading"
-
-        minWidth: Math.round(220 * Theme.zoom)
-        startAtTicked: true
-
-        Caption {
-            text: contextMenu.running ? qsTr("Context · reloads the model") : qsTr("Context · for the next start")
-        }
-
-        Repeater {
-            model: side.contextChoices
-
-            MenuRow {
-                required property var modelData
-
-                text: modelData.label
-                note: modelData.hint
-                ticked: Backend.contextChoice === modelData.tokens
-                tickSpace: true
-                onClicked: {
-                    contextMenu.close();
-                    Backend.setContext(modelData.tokens);
-                }
-            }
-        }
     }
 }

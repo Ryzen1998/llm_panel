@@ -188,6 +188,8 @@ pub enum Out {
     /// Remember this: the fact the model suggests for a message.
     Fact { view: u64, msg: usize, fact: String },
     Found { query: String, hits: Vec<FoundChat> },
+    /// A reply ended while the window wasn't in front, and the user asked to be told.
+    Notify { title: String, body: String },
 }
 
 /// A view's command about its own chat.
@@ -338,6 +340,8 @@ pub struct Session {
     reload: Option<u64>,
     /// Under test (`own_server_only`): no local profile may use the owner's server's port.
     test: bool,
+    /// The window is in front (a reply that ends while it isn't may be told of).
+    active: bool,
     has_rule: bool,
     look: Look,
     views: BTreeMap<u64, View>,
@@ -374,6 +378,7 @@ impl Session {
             engines,
             reload: None,
             test: false,
+            active: true,
             has_rule,
             look: Look::default(),
             views: BTreeMap::new(),
@@ -616,6 +621,11 @@ impl Session {
         Ok(())
     }
 
+    /// Whether the window is in front.
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+
     /// The memory note, as typed (the core tidies it).
     pub fn set_memory_text(&mut self, text: String) {
         self.core.handle(SELF, Cmd::SetMemory { text });
@@ -830,10 +840,17 @@ impl Session {
     }
 
     fn on_chat(&mut self, to: Option<u64>, chat: Chat) {
-        // the reply that was streaming has ended: its speed is the last one
+        // the reply that was streaming has ended: its speed is the last one; with the window
+        // elsewhere, a notification says so (Tell me when a reply is done)
         if self.live.as_ref().is_some_and(|l| l.chat_id == chat.id) && self.core.live_chat() != Some(chat.id.as_str()) {
-            if let Some(t) = chat.messages.last().filter(|m| m.role == "assistant").and_then(|m| m.tps) {
+            let reply = chat.messages.last().filter(|m| m.role == "assistant");
+            if let Some(t) = reply.and_then(|m| m.tps) {
                 self.last_speed = Some(t);
+            }
+            let notify = self.state.as_ref().and_then(|s| s.settings.get("notify_done")).and_then(Value::as_bool).unwrap_or(false);
+            if let Some(m) = reply.filter(|m| notify && !self.active && m.error.is_none()) {
+                let body = old_artifacts::to_markdown(&m.content).chars().take(200).collect();
+                self.out.push(Out::Notify { title: format!("Reply ready — {}", chat.title), body });
             }
         }
         for (&id, v) in self.views.iter_mut() {
@@ -1779,6 +1796,34 @@ mod tests {
             assert_eq!(t.chat().messages.len(), 2);
             t.s.server(ServerAct::Stop);
             t.until("stopped", |t| t.last_status().server_state == "stopped");
+        });
+    }
+
+    #[test]
+    fn a_reply_that_ends_while_the_window_is_elsewhere_is_told_of() {
+        isolated("a_reply_that_ends_while_the_window_is_elsewhere_is_told_of", || {
+            let told = |t: &T| -> Vec<(String, String)> {
+                t.other.iter().filter_map(|o| if let Out::Notify { title, body } = o { Some((title.clone(), body.clone())) } else { None }).collect()
+            };
+            let mut s = settings();
+            s.notify_done = true;
+            let mut t = T::with(s);
+            // in front: nothing to tell
+            t.send("[[short]] one");
+            t.done();
+            assert!(told(&t).is_empty(), "the window was in front");
+            t.s.set_active(false);
+            t.send("[[short]] two");
+            t.done();
+            let n = told(&t);
+            assert_eq!(n.len(), 1, "{n:?}");
+            assert_eq!(n[0].0, format!("Reply ready — {}", t.chat().title));
+            assert!(!n[0].1.is_empty() && n[0].1.chars().count() <= 200, "the start of the reply: {:?}", n[0].1);
+            // the setting off: nothing, wherever the window is
+            t.s.set_setting("notify_done", Value::Bool(false));
+            t.send("[[short]] three");
+            t.done();
+            assert_eq!(told(&t).len(), 1);
         });
     }
 
