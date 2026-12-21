@@ -47,8 +47,9 @@ pub enum Msg {
     Server(ServerAct),
     /// The profiles (with their keys, for the editor) and the one in use.
     Profiles(Sender<(Vec<ModelProfile>, usize)>),
-    /// New profiles and the one in use; the answer says why not, if they weren't taken.
-    SetProfiles { profiles: Vec<ModelProfile>, active: usize, reply: Sender<Result<(), String>> },
+    /// New profiles and the one in use, made from `seen` (the ones the editor was shown); the answer
+    /// says why not, if they weren't taken.
+    SetProfiles { profiles: Vec<ModelProfile>, active: usize, seen: (Vec<ModelProfile>, usize), reply: Sender<Result<(), String>> },
     /// Setup finished: its profile becomes the one in use (keeping the user's own fields of a
     /// profile of its name), with its context size.
     SetupDone { profile: ModelProfile, ctx: u64, reply: Sender<Result<(), String>> },
@@ -263,8 +264,8 @@ impl Qt {
             Msg::Profiles(reply) => {
                 let _ = reply.send(s.profiles());
             }
-            Msg::SetProfiles { profiles, active, reply } => {
-                let _ = reply.send(s.set_profiles(profiles, active));
+            Msg::SetProfiles { profiles, active, seen, reply } => {
+                let _ = reply.send(s.edit_profiles(profiles, active, &seen));
             }
             Msg::SetupDone { profile, ctx, reply } => {
                 let _ = reply.send(s.apply_setup(profile, ctx));

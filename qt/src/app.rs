@@ -150,14 +150,16 @@ pub mod qobject {
         /// Changes a setting: `value` is JSON (`true`, `0.7`, `"text"`).
         #[qinvokable]
         fn set_setting(self: &Backend, key: &QString, value: &QString);
-        /// The profiles with every field (keys too), for the editor: JSON `{active, profiles}`.
+        /// The profiles with every field (keys too), for the editor: JSON `{active, profiles}`, or
+        /// `{error}`: then nothing may be saved over them.
         #[qinvokable]
         fn profile_list(self: &Backend) -> QString;
         /// Saves the profiles (JSON, as `profileList` gives them) and the one in use; "" when they
-        /// were taken, else why not.
+        /// were taken, else why not. `seen` is `profileList`'s answer they were made from: if the
+        /// profiles aren't those any more, nothing is saved.
         #[qinvokable]
-        fn save_profiles(self: &Backend, profiles: &QString, active: i32) -> QString;
-        /// The memory note's text.
+        fn save_profiles(self: &Backend, profiles: &QString, active: i32, seen: &QString) -> QString;
+        /// The memory note's text: JSON `{text}`, or `{error}`.
         #[qinvokable]
         fn memory_text(self: &Backend) -> QString;
         /// Saves the memory note's text.
@@ -190,7 +192,7 @@ pub mod qobject {
         /// `text` the whole note ("text"). The facts after it (as `memoryFacts` gives them), or
         /// `{error}`.
         #[qinvokable]
-        fn memory_change(self: &Backend, op: &QString, line: i32, text: &QString) -> QString;
+        fn memory_change(self: &Backend, op: &QString, line: i32, text: &QString, was: &QString) -> QString;
         /// The model files there are, for a local profile: JSON `{gguf, basalt}`, lists of names.
         #[qinvokable]
         fn model_files(self: &Backend) -> QString;
@@ -442,17 +444,19 @@ impl qobject::Backend {
     }
 
     fn profile_list(&self) -> QString {
-        let (profiles, active) = hub().ask(Msg::Profiles, Duration::from_secs(2)).unwrap_or_default();
-        QString::from(json!({"active": active, "profiles": profiles}).to_string().as_str())
+        QString::from(profiles_answer(hub().ask(Msg::Profiles, Duration::from_secs(2))).as_str())
     }
 
-    fn save_profiles(&self, profiles: &QString, active: i32) -> QString {
+    fn save_profiles(&self, profiles: &QString, active: i32, seen: &QString) -> QString {
+        let Some(seen) = seen_profiles(&seen.to_string()) else {
+            return QString::from("The profiles couldn't be read, so nothing was saved. Close this and open it again.");
+        };
         let profiles: Vec<ModelProfile> = match serde_json::from_str(&profiles.to_string()) {
             Ok(p) => p,
             Err(e) => return QString::from(format!("Couldn't read the profiles: {e}").as_str()),
         };
         let active = usize::try_from(active).unwrap_or(0);
-        let r = hub().ask(|reply| Msg::SetProfiles { profiles, active, reply }, Duration::from_secs(5));
+        let r = hub().ask(|reply| Msg::SetProfiles { profiles, active, seen, reply }, Duration::from_secs(5));
         QString::from(match r {
             Some(Ok(())) => String::new(),
             Some(Err(e)) => e,
@@ -461,7 +465,10 @@ impl qobject::Backend {
     }
 
     fn memory_text(&self) -> QString {
-        QString::from(memory::read().unwrap_or_default().as_str())
+        QString::from(match memory::read() {
+            Ok(text) => json!({"text": text}),
+            Err(e) => json!({"error": e}),
+        }.to_string().as_str())
     }
 
     fn set_memory_text(&self, text: &QString) {
@@ -526,9 +533,9 @@ impl qobject::Backend {
         }.as_str())
     }
 
-    fn memory_change(&self, op: &QString, line: i32, text: &QString) -> QString {
-        let r = memory::read().and_then(|now| changed_note(&now, &op.to_string(), usize::try_from(line).ok(), &text.to_string()));
-        QString::from(match r.and_then(|new| memory::write(&new).map(|()| new)) {
+    fn memory_change(&self, op: &QString, line: i32, text: &QString, was: &QString) -> QString {
+        let r = memory::change(|now| changed_note(&now, &op.to_string(), usize::try_from(line).ok(), &text.to_string(), &was.to_string()).map(|new| (Some(new.clone()), new)));
+        QString::from(match r {
             Ok(new) => facts_json(&new),
             Err(e) => json!({"error": e}).to_string(),
         }.as_str())
@@ -679,11 +686,29 @@ fn facts_json(text: &str) -> String {
     json!({"facts": facts, "tokens": fit.tokens, "budget": memory::BUDGET_TOKENS, "path": tilde(&memory::path())}).to_string()
 }
 
-/// The note `now` with one change (`memory_change`), tidied for saving.
-fn changed_note(now: &str, op: &str, line: Option<usize>, text: &str) -> Result<String, String> {
+/// `profile_list`'s JSON: the chat thread's profiles, or why there are none to show.
+fn profiles_answer(answer: Option<(Vec<ModelProfile>, usize)>) -> String {
+    match answer {
+        Some((profiles, active)) => json!({"active": active, "profiles": profiles}),
+        // (never an empty list: the editor would save its one new profile over all of them)
+        None => json!({"error": "The profiles couldn't be read: LLM Panel is busy. Close this and try again."}),
+    }
+    .to_string()
+}
+
+/// The profiles and the one in use that `profile_list` answered with; `None` for its error.
+fn seen_profiles(answer: &str) -> Option<(Vec<ModelProfile>, usize)> {
+    let v: Value = serde_json::from_str(answer).ok()?;
+    let active = usize::try_from(v["active"].as_u64()?).ok()?;
+    Some((serde_json::from_value(v["profiles"].clone()).ok()?, active))
+}
+
+/// The note `now` with one change (`memory_change`), tidied for saving. `was` is the fact the page
+/// showed at `line`: another one there now stays.
+fn changed_note(now: &str, op: &str, line: Option<usize>, text: &str, was: &str) -> Result<String, String> {
     let fact = memory::one_line(text);
     let mut lines: Vec<String> = now.lines().map(String::from).collect();
-    let at = |lines: &Vec<String>| line.filter(|&l| l < lines.len() && memory::fact_of(&lines[l]).is_some()).ok_or_else(|| "That fact has changed: look again".to_string());
+    let at = |lines: &Vec<String>| line.filter(|&l| l < lines.len() && memory::fact_of(&lines[l]) == Some(was)).ok_or_else(|| "That fact has changed: look again".to_string());
     match op {
         "add" => {
             if fact.is_empty() {
@@ -755,23 +780,36 @@ fn grouped(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{changed_note, gib, grouped, note_size};
+    use super::{changed_note, gib, grouped, note_size, profiles_answer, seen_profiles};
     use llm_panel_engine::memory;
+    use llm_panel_engine::store::ModelProfile;
+
+    /// A chat thread too slow to answer is an error for the editor, never "there are no profiles".
+    #[test]
+    fn profiles_that_cant_be_read_are_an_error_not_an_empty_list() {
+        let none: serde_json::Value = serde_json::from_str(&profiles_answer(None)).unwrap();
+        assert!(none["error"].is_string() && none.get("profiles").is_none(), "{none}");
+        assert_eq!(seen_profiles(&none.to_string()), None);
+        let mine = (vec![ModelProfile { name: "Mine".into(), api_key: "sk".into(), ..Default::default() }], 0);
+        assert_eq!(seen_profiles(&profiles_answer(Some(mine.clone()))), Some(mine));
+    }
 
     #[test]
     fn the_memory_page_changes_one_fact_at_a_time() {
         let note = "# About me\n- Likes tea.\n\n* Builds with --release.\n";
-        assert_eq!(changed_note(note, "add", None, "  Uses   fish  ").unwrap(), "# About me\n- Likes tea.\n- Builds with --release.\n- Uses fish\n");
-        assert!(changed_note(note, "add", None, "likes TEA.").unwrap_err().contains("already"));
-        assert!(changed_note(note, "add", None, " ").is_err());
-        assert_eq!(changed_note(note, "edit", Some(3), "Builds in debug.").unwrap(), "# About me\n- Likes tea.\n- Builds in debug.\n");
-        assert_eq!(changed_note(note, "edit", Some(1), "").unwrap(), "# About me\n- Builds with --release.\n");
-        assert_eq!(changed_note(note, "delete", Some(1), "").unwrap(), "# About me\n- Builds with --release.\n");
+        assert_eq!(changed_note(note, "add", None, "  Uses   fish  ", "").unwrap(), "# About me\n- Likes tea.\n- Builds with --release.\n- Uses fish\n");
+        assert!(changed_note(note, "add", None, "likes TEA.", "").unwrap_err().contains("already"));
+        assert!(changed_note(note, "add", None, " ", "").is_err());
+        assert_eq!(changed_note(note, "edit", Some(3), "Builds in debug.", "Builds with --release.").unwrap(), "# About me\n- Likes tea.\n- Builds in debug.\n");
+        assert_eq!(changed_note(note, "edit", Some(1), "", "Likes tea.").unwrap(), "# About me\n- Builds with --release.\n");
+        assert_eq!(changed_note(note, "delete", Some(1), "", "Likes tea.").unwrap(), "# About me\n- Builds with --release.\n");
         // a line that isn't a fact (the heading, a blank line, past the end) is refused
         for l in [0, 2, 9] {
-            assert!(changed_note(note, "delete", Some(l), "").is_err(), "line {l}");
+            assert!(changed_note(note, "delete", Some(l), "", "").is_err(), "line {l}");
         }
-        assert_eq!(changed_note(note, "text", None, "one\n\n- two").unwrap(), "- one\n- two\n");
+        // nor is a line that holds another fact by now than the one the page showed
+        assert!(changed_note(note, "delete", Some(1), "", "Likes coffee.").unwrap_err().contains("has changed"));
+        assert_eq!(changed_note(note, "text", None, "one\n\n- two", "").unwrap(), "- one\n- two\n");
     }
 
     #[test]

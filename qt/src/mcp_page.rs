@@ -208,6 +208,12 @@ fn q(s: &str) -> QString {
     QString::from(s)
 }
 
+/// The user's list as its file has it now: what a change is made to, so that one made elsewhere since
+/// the page was read (by hand, by another window) isn't undone. `None` if it can't be read.
+fn fresh_list() -> Option<mcp::UserList> {
+    mcp::load_user().ok()
+}
+
 impl qobject::Mcp {
     fn reload(mut self: Pin<&mut Self>) {
         let project = current_project();
@@ -279,7 +285,7 @@ impl qobject::Mcp {
 
     fn set_on(self: Pin<&mut Self>, name: &QString, on: bool) -> bool {
         let name = name.to_string();
-        let Some(mut list) = self.list().cloned() else { return false };
+        let Some(mut list) = fresh_list() else { return false };
         let Some(mut s) = list.get(&name).cloned() else { return false };
         s.disabled = !on;
         list.put(Some(&name), s);
@@ -288,7 +294,7 @@ impl qobject::Mcp {
 
     fn remove(mut self: Pin<&mut Self>, name: &QString) {
         let name = name.to_string();
-        let Some(mut list) = self.list().cloned() else { return };
+        let Some(mut list) = fresh_list() else { return };
         if !list.remove(&name) {
             return;
         }
@@ -304,8 +310,10 @@ impl qobject::Mcp {
         let name = name.to_string();
         let Some(dir) = self.project.clone() else { return };
         let Some((ps, _)) = self.proj.rows.iter().find(|(ps, _)| ps.server.name == name).cloned() else { return };
-        self.as_mut().rust_mut().answers.set(&dir, &ps, on);
-        let r = mcp::save_answers(&self.answers);
+        // (read again: the Code screen may have saved an answer since the page was read)
+        let (mut answers, _) = mcp::load_answers();
+        answers.set(&dir, &ps, on);
+        let r = mcp::save_answers(&answers);
         match r {
             Ok(()) => self.as_mut().tell(&format!("{name} is {} for this project.", if on { "allowed" } else { "not allowed" }), false),
             Err(e) => self.as_mut().tell(&e, true),
@@ -347,7 +355,7 @@ impl qobject::Mcp {
         if self.taken(&s.name, old.as_deref()) {
             return q(&format!("You already have a server named {}.", s.name));
         }
-        let Some(mut list) = self.list().cloned() else { return q("Your list can't be read, so it isn't saved over.") };
+        let Some(mut list) = fresh_list() else { return q("Your list can't be read, so it isn't saved over.") };
         let name = s.name.clone();
         list.put(old.as_deref(), s);
         let said = if old.is_some() { format!("Saved {name}.") } else { format!("Added {name}. Press Check to try it.") };
@@ -476,7 +484,7 @@ impl qobject::Mcp {
     }
 
     fn paste_add(self: Pin<&mut Self>, text: &QString) -> QString {
-        let Some(mut list) = self.list().cloned() else { return q(&json!({"error": "Your list can't be read, so nothing is added to it."}).to_string()) };
+        let Some(mut list) = fresh_list() else { return q(&json!({"error": "Your list can't be read, so nothing is added to it."}).to_string()) };
         let fallback = mcp::free_name("server", &|n| list.has(n));
         let v = match mcp::from_snippet(&text.to_string(), &fallback) {
             Ok(v) if v.is_empty() => return q(&json!({"error": "No server found in it."}).to_string()),
@@ -511,7 +519,7 @@ impl qobject::Mcp {
     fn add_found(self: Pin<&mut Self>, section: i32, server: i32) {
         let (Ok(i), Ok(j)) = (usize::try_from(section), usize::try_from(server)) else { return };
         let Some((app, fs)) = self.found.as_ref().and_then(|f| shown_sections(f).into_iter().nth(i)).and_then(|f| Some((f.app, f.servers.get(j)?.clone()))) else { return };
-        let Some(mut list) = self.list().cloned() else { return };
+        let Some(mut list) = fresh_list() else { return };
         if mcp::already_added(&fs, &list) || fs.server.problem().is_some() {
             return;
         }
@@ -656,7 +664,7 @@ impl qobject::Mcp {
             Ok(s) => s,
             Err(e) => return q(&e),
         };
-        let Some(mut list) = self.list().cloned() else { return q("Your list can't be read, so nothing is added to it.") };
+        let Some(mut list) = fresh_list() else { return q("Your list can't be read, so nothing is added to it.") };
         let name = s.name.clone();
         list.put(None, s);
         if self.as_mut().save_list(list, &format!("Added {name}. Press Check to download and try it.")) { QString::default() } else { q("It couldn't be saved.") }

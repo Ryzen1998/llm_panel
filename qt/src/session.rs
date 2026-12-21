@@ -630,6 +630,15 @@ impl Session {
         Ok(())
     }
 
+    /// The profile editor's save: refused if the profiles aren't the ones it was shown (`seen`) any
+    /// more, since saving would drop or undo what changed.
+    pub fn edit_profiles(&mut self, profiles: Vec<ModelProfile>, active: usize, seen: &(Vec<ModelProfile>, usize)) -> Result<(), String> {
+        if self.profiles() != *seen {
+            return Err("The profiles have changed since this was opened, so nothing was saved. Close it and open it again.".into());
+        }
+        self.set_profiles(profiles, active)
+    }
+
     /// Setup's finished profile becomes the one in use (`setup::place_setup_profile`, as the egui
     /// app puts it), and the model gets setup's context size.
     pub fn apply_setup(&mut self, profile: ModelProfile, ctx: u64) -> Result<(), String> {
@@ -2008,6 +2017,30 @@ mod tests {
             t.send("[[short]] three");
             t.done();
             assert_eq!(told(&t).len(), 1);
+        });
+    }
+
+    #[test]
+    fn the_profile_editor_never_drops_profiles_it_didnt_see() {
+        isolated("the_profile_editor_never_drops_profiles_it_didnt_see", || {
+            let mut t = T::new();
+            t.s.own_server_only();
+            let remote = |name: &str| ModelProfile { name: name.into(), ..fake_server::profile() };
+            // the editor was shown nothing, or an older list
+            let seen = t.s.profiles();
+            for old in [(vec![], 0), (seen.0.clone(), 1)] {
+                assert!(t.s.edit_profiles(vec![remote("New")], 0, &old).unwrap_err().contains("have changed"));
+            }
+            assert_eq!(t.s.profiles(), seen);
+            // its own list, with one more: taken, and saved
+            let mut more = seen.0.clone();
+            more.push(remote("New"));
+            t.s.edit_profiles(more.clone(), seen.1, &seen).unwrap();
+            assert_eq!(t.s.profiles().0, more);
+            assert_eq!(Settings::load().profiles, more);
+            // the same dialog again would drop it
+            assert!(t.s.edit_profiles(seen.0.clone(), 0, &seen).is_err());
+            assert_eq!(t.s.profiles().0, more);
         });
     }
 
