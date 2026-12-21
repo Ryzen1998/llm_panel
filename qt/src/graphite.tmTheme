@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- GENERATED from design/system/tokens.toml by design/src/tokens.py. Change the tokens there, then run it again. -->
+<plist version="1.0">
+<dict>
+  <key>name</key><string>Graphite</string>
+  <key>author</key><string>LLM Panel</string>
+  <key>settings</key>
+  <array>
+    <dict><key>settings</key><dict><key>background</key><string>#0c0d0f</string><key>foreground</key><string>#d5d7dc</string><key>caret</key><string>#6e8bff</string><key>selection</key><string>#2b355c</string><key>lineHighlight</key><string>#17181b</string><key>gutterForeground</key><string>#5c616b</string></dict></dict>
+    <dict><key>name</key><string>Comment</string><key>scope</key><string>comment, punctuation.definition.comment</string><key>settings</key><dict><key>foreground</key><string>#6b707b</string></dict></dict>
+    <dict><key>name</key><string>String</string><key>scope</key><string>string, punctuation.definition.string, markup.inline.raw, markup.raw</string><key>settings</key><dict><key>foreground</key><string>#9ad18b</string></dict></dict>
+    <dict><key>name</key><string>Number, boolean</string><key>scope</key><string>constant.numeric, constant.language, constant.character</string><key>settings</key><dict><key>foreground</key><string>#f0a26b</string></dict></dict>
+    <dict><key>name</key><string>Keyword</string><key>scope</key><string>keyword, storage, storage.type, storage.modifier, variable.language, entity.name.tag</string><key>settings</key><dict><key>foreground</key><string>#9aa9ff</string></dict></dict>
+    <dict><key>name</key><string>Function</string><key>scope</key><string>entity.name.function, support.function, meta.function-call entity.name, variable.function</string><key>settings</key><dict><key>foreground</key><string>#7fd6c2</string></dict></dict>
+    <dict><key>name</key><string>Type</string><key>scope</key><string>entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, entity.name.trait, entity.name.namespace, support.type, support.class, entity.other.inherited-class, entity.other.attribute-name, constant.other, support.constant</string><key>settings</key><dict><key>foreground</key><string>#e0b673</string></dict></dict>
+    <dict><key>name</key><string>Operator, punctuation</string><key>scope</key><string>keyword.operator, punctuation</string><key>settings</key><dict><key>foreground</key><string>#d5d7dc</string></dict></dict>
+    <dict><key>name</key><string>Heading</string><key>scope</key><string>markup.heading, entity.name.section</string><key>settings</key><dict><key>foreground</key><string>#e8e9ec</string><key>fontStyle</key><string>bold</string></dict></dict>
+    <dict><key>name</key><string>Bold</string><key>scope</key><string>markup.bold</string><key>settings</key><dict><key>foreground</key><string>#e8e9ec</string><key>fontStyle</key><string>bold</string></dict></dict>
+    <dict><key>name</key><string>Italic</string><key>scope</key><string>markup.italic</string><key>settings</key><dict><key>foreground</key><string>#d5d7dc</string><key>fontStyle</key><string>italic</string></dict></dict>
+    <dict><key>name</key><string>Link</string><key>scope</key><string>markup.underline.link, string.other.link</string><key>settings</key><dict><key>foreground</key><string>#6e8bff</string></dict></dict>
+    <dict><key>name</key><string>Inserted</string><key>scope</key><string>markup.inserted</string><key>settings</key><dict><key>foreground</key><string>#3fcf8e</string></dict></dict>
+    <dict><key>name</key><string>Deleted</string><key>scope</key><string>markup.deleted</string><key>settings</key><dict><key>foreground</key><string>#f06a62</string></dict></dict>
+    <dict><key>name</key><string>Changed</string><key>scope</key><string>markup.changed</string><key>settings</key><dict><key>foreground</key><string>#f0b450</string></dict></dict>
+    <dict><key>name</key><string>Invalid</string><key>scope</key><string>invalid</string><key>settings</key><dict><key>foreground</key><string>#f06a62</string></dict></dict>
+  </array>
+  <key>uuid</key><string>6e8bff00-4c50-4772-6170-686974650001</string>
+  <key>colorSpaceName</key><string>sRGB</string>
+</dict>
+</plist>

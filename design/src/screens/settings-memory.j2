@@ -1,0 +1,40 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_settings.j2" as s %}
+{# Settings · Memory: the note itself. Only you save facts; here you read, change and remove them. #}
+{% block side %}{{ p.sidebar("chat", "ready", foot="settings") }}{% endblock %}
+{% block status %}{{ p.statusbar("chat", speed="") }}{% endblock %}
+{% block panes %}
+{% call s.frame("memory") %}
+<div class="set-col">
+  <div class="sec-h"><h3>Memory</h3><span class="meta">15 facts</span><span class="sp"></span><div class="segs"><button class="on">List</button><button>Text</button></div></div>
+  <div class="srow">
+    <div class="lab"><b>Use memory</b><small>Adds these facts to every chat and coding session. Only you save facts: nothing is added in the background.</small></div>
+    <span class="sw on"></span>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Room used</b><small>Over the budget, the oldest facts are left out first.</small></div>
+    <div class="ctl"><span class="val">431 of 2,048 tokens</span><span style="width:168px">{{ p.bars(21, 24) }}</span></div>
+  </div>
+  <div style="padding-top:8px">
+    {% for f in [
+      "I work mostly in Rust and Python; show Rust first when either would do.",
+      "My desktop is GNOME on Wayland, and my shell is fish.",
+      "Short answers, with one clear recommendation.",
+      "Use British spelling in prose.",
+      "tollbooth is my rate limiter library; it has no async runtime of its own.",
+      "Tests: cargo test for Rust, pytest for Python.",
+      "Don't suggest Docker unless I ask.",
+      "Write dates as 2026-12-21.",
+      "My GPU has 16 GB, so one model at a time.",
+      "I'm learning Japanese: add readings when you write kanji.",
+      "Focus sessions should be 50 minutes, with 10 minute breaks."] %}
+    <div class="fact {{ 'is-hover' if loop.index == 5 }}"><span>{{ f }}</span>{% if loop.last %}<span class="tag acc" style="flex:none">new</span>{% endif %}<button class="ib">{{ icon("pencil") }}</button><button class="ib">{{ icon("trash-2") }}</button></div>
+    {% endfor %}
+  </div>
+  <div style="display:flex;gap:6px;padding-top:12px"><div class="inp lg" style="flex:1"><span class="ph">Add a fact, in one line</span></div><button class="btn lg is-off">Add</button></div>
+  <p class="meta" style="padding-top:12px">Kept in ~/local-llm/memory.md · one fact per line · 4 more facts below</p>
+</div>
+<span class="sbar" style="top:40px;height:420px"></span>
+{% endcall %}
+{% endblock %}

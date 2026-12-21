@@ -1,0 +1,53 @@
+start
+mark loaded
+app wait:1500
+app resize:1442x902
+app wait:700
+app newchat
+app wait:400
+app shot:SHOTS/t01-empty.png
+app open:Pomodoro timer for deep work
+app wait:900
+app art:1
+app wait:900
+mark m1
+where
+settle
+app type:Add a soft chime when a session ends
+app wait:300
+app shot:SHOTS/t02-chat.png
+app open:Pomodoro timer: a chime
+app wait:900
+app art:1
+app wait:1500
+mark m2
+where
+settle
+app shot:SHOTS/t03-notices.png
+app closeart
+app open:Pomodoro timer: cut off
+app type:
+app wait:900
+app shot:SHOTS/t06-error.png
+app open:How a token bucket works
+app wait:900
+app top
+app wait:400
+app shot:SHOTS/t04-prose-top.png
+app end
+app wait:400
+app shot:SHOTS/t05-prose-end.png
+app resize:1000x700
+app wait:900
+app open:Pomodoro timer for deep work
+app wait:900
+app art:1
+app wait:1200
+mark m7
+where
+settle
+app type:Add a soft chime when a session ends
+app wait:300
+app shot:SHOTS/t07-narrow.png
+mark done
+quit

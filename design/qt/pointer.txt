@@ -1,0 +1,167 @@
+# Real input on the private display: what lights up under the pointer, and what a click, a key,
+# the wheel and a drag do. Points are in the window ("@x @y") at 1440 x 900; "find" asks the app
+# where a button is by its name. Every picture is followed by a mark, so the pointer has not
+# moved on when it is taken.
+start
+mark loaded
+app wait:1500
+app resize:1440x900
+app wait:700
+hoverlocate
+app open:Pomodoro timer for deep work
+app wait:900
+mark m0
+# the kit's virtual keyboard loses the first key it sends: spend one
+key a
+wait 0.2
+app type:
+
+# --- under the pointer
+move @125 @95
+wait 0.5
+app shot:SHOTS/p01-hover-new-chat.png
+mark p01
+move @125 @240
+wait 0.5
+app shot:SHOTS/p02-hover-row.png
+mark p02
+find copy Copy:1
+move %copy
+wait 1.3
+app shot:SHOTS/p03-hover-copy-tip.png
+mark p03
+move @760 @402
+wait 0.5
+app shot:SHOTS/p04-hover-reply.png
+mark p04
+move @1416 @19
+wait 0.5
+app shot:SHOTS/p05-hover-close.png
+mark p05
+
+# --- clicks: code buttons, the artifact and its pane
+find wrap Wrap long lines
+click %wrap
+wait 0.4
+find showcode Show its code:1
+click %showcode
+wait 1.2
+app shot:SHOTS/p06-show-code.png
+mark p06
+click @862 @91
+wait 1.5
+app shot:SHOTS/p07-preview.png
+mark p07
+find wide Use the whole width
+click %wide
+wait 0.8
+app shot:SHOTS/p08-wide.png
+mark p08
+find beside Show it beside the chat
+click %beside
+wait 0.6
+find again Run it again
+click %again
+wait 1.0
+key ctrl+backslash
+wait 0.6
+key ctrl+backslash
+wait 0.6
+find paneclose Close
+click %paneclose
+wait 0.6
+app shot:SHOTS/p09-pane-closed.png
+mark p09
+
+# --- the sidebar, new chat, a starter
+find fold Hide the sidebar
+click %fold
+wait 0.6
+app shot:SHOTS/p10-rail.png
+mark p10
+key ctrl+b
+wait 0.6
+key ctrl+2
+wait 0.6
+app shot:SHOTS/p10b-ctrl-2.png
+mark p10b
+key ctrl+n
+wait 0.5
+click @705 @448
+wait 0.5
+app shot:SHOTS/p11-starter.png
+mark p11
+app type:
+
+# --- a row, typing, Enter, Stop, Esc, Send by a click, Tab
+click @125 @184
+wait 0.6
+key h
+key i
+key enter
+wait 1.0
+find stop Stop
+click %stop
+wait 0.8
+key h
+key i
+key enter
+wait 1.0
+key esc
+wait 0.8
+app shot:SHOTS/p12-stopped-twice.png
+mark p12
+find send Send
+key b
+key a
+wait 0.2
+click %send
+wait 0.5
+key a
+key b
+wait 0.3
+app shot:SHOTS/p13-typing-after-send.png
+mark p13
+key esc
+wait 0.5
+app type:
+mark cleared
+key tab
+wait 0.3
+app focus
+app shot:SHOTS/p14-tab.png
+mark p14
+
+# --- selecting text, the wheel over code, the scroll bar, the window
+app open:Pomodoro timer for deep work
+app wait:900
+mark m1
+drag @500 @312 @900 @312
+wait 0.4
+app shot:SHOTS/p15-select.png
+mark p15
+move @860 @520
+wheel -3
+wait 0.8
+app shot:SHOTS/p16-wheel-over-code.png
+mark p16
+app open:Long chat (500 messages)
+app wait:1200
+mark m2
+drag @1431 @760 @1431 @400
+wait 0.6
+app shot:SHOTS/p17-scroll-bar.png
+mark p17
+click @1370 @19
+wait 1.2
+app size
+hoverlocate
+dblclick @400 @19
+wait 1.2
+app size
+hoverlocate
+drag @1438 @300 @1500 @300
+wait 0.8
+app size
+mark done
+quit

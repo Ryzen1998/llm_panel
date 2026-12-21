@@ -1,0 +1,7 @@
+{% extends "screens/chat.j2" %}
+{% import "g/_parts.j2" as p %}
+{% set think_state = "is-open" %}
+{# Chat: the Think menu, open over the composer. The model's own four levels. #}
+{% block over %}
+<div style="position:absolute;left:310px;bottom:74px;z-index:10">{{ p.think_menu("High") }}</div>
+{% endblock %}

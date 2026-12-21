@@ -1,0 +1,30 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_settings.j2" as s %}
+{# Settings · About #}
+{% block side %}{{ p.sidebar("chat", "ready", foot="settings") }}{% endblock %}
+{% block status %}{{ p.statusbar("chat", speed="") }}{% endblock %}
+{% block panes %}
+{% call s.frame("about") %}
+<div class="set-col">
+  <div class="about">{{ p.mark("lg") }}<div><h2>LLM Panel</h2><div class="meta" style="margin-top:2px">version 0.3.0 · Linux x64</div></div><span class="sp"></span><button class="btn">{{ icon("external-link") }}Source on GitHub</button><button class="btn">{{ icon("wand-sparkles") }}Run setup again…</button></div>
+  <div class="sec-h" style="padding-top:8px"><h3>What's running</h3></div>
+  <div class="pairs">
+    <div class="pair"><span>LLM Panel</span><span class="meta">0.3.0 · c8e7b4f</span></div>
+    <div class="pair"><span>Model</span><span class="meta">Qwen4 35B-A3B Unbound (NVFP4)</span></div>
+    <div class="pair"><span>Engine</span><span class="meta">Basalt 0.8.0</span></div>
+    <div class="pair"><span>Coding agent</span><span class="meta">jcode 1.11.5 · LLM Panel's build</span></div>
+    <div class="pair"><span>Qt</span><span class="meta">6.12.1</span></div>
+    <div class="pair"><span>Graphics card</span><span class="meta">NVIDIA GeForce RTX 5070 Ti · 16 GB</span></div>
+  </div>
+  <div class="sec-h"><h3>Open-source parts</h3><span class="meta">shipped inside the app</span><span class="sp"></span><button class="btn sm ghost">{{ icon("file-text") }}All licences</button></div>
+  <div class="pairs">
+    <div class="pair"><span>Qt 6</span><span class="meta">LGPL v3</span></div>
+    <div class="pair"><span>jcode</span><span class="meta">MIT</span></div>
+    <div class="pair"><span>Inter</span><span class="meta">SIL Open Font License 1.1</span></div>
+    <div class="pair"><span>Adwaita Mono</span><span class="meta">SIL Open Font License 1.1</span></div>
+    <div class="pair"><span>Lucide icons</span><span class="meta">ISC</span></div>
+  </div>
+</div>
+{% endcall %}
+{% endblock %}

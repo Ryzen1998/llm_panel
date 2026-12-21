@@ -1,0 +1,14 @@
+{% extends "screens/chat.j2" %}
+{% import "g/_parts.j2" as p %}
+{# Chat: "Remember this" on a message. The dialog starts from the message's words; the fact is yours to edit. #}
+{% block over %}
+<div class="scrim"></div>
+<div class="dialog" style="width:460px">
+  <div class="dlg-h">{{ icon("bookmark-plus") }}Remember this<button class="ib">{{ icon("x") }}</button></div>
+  <div class="dlg-b">
+    <div class="field prose is-focus" style="margin-bottom:6px">Focus sessions should be 50 minutes, with 10 minute breaks.<span class="caret"></span></div>
+    <p style="font-size:12px;color:var(--textMuted);margin-bottom:6px">Saved to your memory note and used in every chat and coding session. 15 facts, 431 of 2,048 tokens.</p>
+  </div>
+  <div class="dlg-f"><button class="btn lg ghost left">{{ icon("wand-sparkles") }}Make it one line</button><button class="btn lg">Cancel</button><button class="btn lg primary">Remember<span class="kbd">{{ icon("corner-down-left") }}</span></button></div>
+</div>
+{% endblock %}

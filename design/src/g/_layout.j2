@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="shot" content="{% block size %}1440x900{% endblock %}">
+<title>LLM Panel · {{ screen }}</title>
+<style>
+{% include "shared/base.css" %}
+{% include "shared/artifact.css" %}
+{% include "g/tokens.css" %}
+{% include "g/g.css" %}
+{% set wh = self.size().split("x") %}body{width:{{ wh[0] }}px;height:{{ wh[1] }}px}
+{% block css %}{% endblock %}
+</style>
+</head>
+<body>
+{% import "g/_parts.j2" as p %}
+{% block body %}
+<div class="win {% block wincls %}{% endblock %}">
+  {% block titlebar %}{{ p.titlebar() }}{% endblock %}
+  {% block side %}{% endblock %}
+  <main class="main">
+    <div class="panes">{% block panes %}{% endblock %}</div>
+    {% block status %}{% endblock %}
+  </main>
+  {% block over %}{% endblock %}
+</div>
+{% endblock %}
+</body>
+</html>

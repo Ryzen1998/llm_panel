@@ -1,39 +1,30 @@
 import QtQuick
 import LlmPanel
 
-// A message the user wrote, as written, in a bubble on the right.
+// A message the user wrote, as written. No bubble: it reads like the reply under it.
 BlockFrame {
     id: b
 
     required property string html
 
     user: true
+    contentHeight: body.height
 
-    Rectangle {
-        readonly property real maxText: b.columnWidth * 0.8 - 28
+    TextEdit {
+        id: body
 
-        anchors.right: parent.right
-        width: Math.min(maxText, t.implicitWidth) + 28
-        height: t.height + 20
-        radius: 14
-        color: Theme.userBubble
-
-        TextEdit {
-            id: t
-
-            x: 14
-            y: 10
-            width: Math.min(parent.maxText, implicitWidth)
-            readOnly: true
-            selectByMouse: true
-            textFormat: TextEdit.RichText
-            wrapMode: TextEdit.Wrap
-            color: Theme.text
-            selectionColor: Theme.selection
-            selectedTextColor: Theme.text
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSize
-            text: b.html
-        }
+        // Qt sets a fixed line's text a pixel lower than the design's pictures do
+        y: -1
+        width: parent.width
+        readOnly: true
+        selectByMouse: true
+        textFormat: TextEdit.RichText
+        wrapMode: TextEdit.Wrap
+        color: Theme.textProse
+        selectionColor: Theme.selection
+        selectedTextColor: Theme.text
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontSizeProse
+        text: Prose.plain(b.html)
     }
 }

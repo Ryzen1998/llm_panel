@@ -1,0 +1,31 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_artpane.j2" as a %}
+{% import "g/_convo.j2" as c %}
+{% import "shared/_data.j2" as d %}
+{# Chat: the reply is streaming and a new version of the artifact is being written; the pane shows its code as it arrives. #}
+{% block side %}{{ p.sidebar("chat", "ready") }}{% endblock %}
+{% block status %}{{ p.statusbar("chat", speed="71 tok/s", label="generating") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_chat(used="4.6K", pct=5) }}
+  <div class="thread">
+    <div class="flow">
+      {{ c.first_turn("old") }}
+      {{ c.second_ask() }}
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          {{ p.ai_head("14:02", thought="6 s", actions=false, speed="71 tok/s") }}
+          <div class="body"><p>Done. Focus sessions now run <b>50 minutes</b>, and the ring starts full and drains as the time runs out.</p></div>
+          {{ p.artrow(state="writing", lines=41) }}
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="dock">{{ p.composer_chat("running") }}</div>
+</section>
+{% call a.artpane("code", ver="v2 · writing") %}
+<div class="codeview"><span class="l"><span class="k">const</span> <span class="v">FOCUS_MIN</span> = <span class="n">50</span>;</span><span class="l"><span class="k">const</span> <span class="v">BREAK_MIN</span> = <span class="n">10</span>;</span><span class="l"><span class="k">const</span> <span class="v">LONG_BREAK_MIN</span> = <span class="n">30</span>;</span><span class="l"><span class="k">const</span> <span class="v">CIRC</span> = <span class="n">2</span> * <span class="t">Math</span>.<span class="v">PI</span> * <span class="n">136</span>;</span><span class="l">&nbsp;</span><span class="l"><span class="k">const</span> ring = document.<span class="f">querySelector</span>(<span class="s">"#ring"</span>);</span><span class="l"><span class="k">const</span> label = document.<span class="f">querySelector</span>(<span class="s">"#time"</span>);</span><span class="l"><span class="k">let</span> phase = <span class="s">"focus"</span>, session = <span class="n">1</span>, deadline = <span class="n">0</span>, total = <span class="n">0</span>;</span><span class="l">&nbsp;</span><span class="l"><span class="k">function</span> <span class="f">start</span>(minutes) {</span><span class="l">  total = minutes * <span class="n">60_000</span>;</span><span class="l">  deadline = <span class="t">Date</span>.<span class="f">now</span>() + total;</span><span class="l">  <span class="f">requestAnimationFrame</span>(tick);</span><span class="l">}</span><span class="l">&nbsp;</span><span class="l"><span class="c">// The ring starts full and drains as the time runs out.</span></span><span class="l"><span class="k">function</span> <span class="f">tick</span>() {</span><span class="l">  <span class="k">const</span> left = <span class="t">Math</span>.<span class="f">max</span>(<span class="n">0</span>, deadline - <span class="t">Date</span>.<span class="f">now</span>());</span><span class="l">  ring.style.strokeDashoffset = <span class="v">CIRC</span> * (<span class="n">1</span> - left / total);</span><span class="l">  label.textContent = <span class="f">format</span>(left);</span><span class="l">  <span class="k">if</span> (left === <span class="n">0</span>) <span class="k">return</span> <span class="f">nextPhase</span>();</span><span class="l">  <span class="f">requestAnimationFrame</span>(tick);</span><span class="l">}</span><span class="l">&nbsp;</span><span class="l"><span class="k">function</span> <span class="f">nextPhase</span>() {</span><span class="l">  <span class="k">if</span> (phase === <span class="s">"focus"</span>) {</span><span class="l">    phase = session % <span class="n">4</span> === <span class="n">0</span> ? <span class="s">"long"</span> : <span class="s">"short"</span>;<span class="stream"></span></span></div>
+{% endcall %}
+{% endblock %}

@@ -1,0 +1,43 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_settings.j2" as s %}
+{# Settings · Code agent: the engine, and what each project is set to. #}
+{% block side %}{{ p.sidebar("code", "ready", foot="settings", live="") }}{% endblock %}
+{% block status %}{{ p.statusbar("ask") }}{% endblock %}
+{% block panes %}
+{% call s.frame("code") %}
+<div class="set-col">
+  <div class="sec-h"><h3>Code agent</h3><span class="meta">the agent on the Code screen</span></div>
+  <div class="srow">
+    <div class="lab"><b>Engine</b><small>jcode 1.11.5 (MIT), LLM Panel's own build, in ~/local-llm/jcode. The approval gate passed its test when the agent last started.</small></div>
+    <div class="ctl"><span class="meta" style="display:flex;gap:7px;align-items:center"><span class="led ok"></span>installed</span><button class="btn">Reinstall</button></div>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Thinking effort</b><small>For coding sessions. Chat keeps its own level.</small></div>
+    <div class="dd">High{{ icon("chevron-down") }}</div>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Memory in coding sessions</b><small>Gives the agent the same memory note as Chat.</small></div>
+    <span class="sw on"></span>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Screenshots</b><small>The agent can look at your screen with its screenshot tool; Ask mode asks first. The newest 20 are kept.</small></div>
+    <button class="btn">{{ icon("folder-open") }}Open folder</button>
+  </div>
+  <div class="sec-h"><h3>Projects</h3><span class="meta">3</span></div>
+  <div class="proj head"><span class="caps">Folder</span><span class="caps">Approval mode</span><span class="caps">Run command</span><span></span></div>
+  <div class="proj"><span><b>tollbooth</b><span class="meta">~/code/tollbooth</span></span><div class="dd">Ask{{ icon("chevron-down") }}</div><div class="inp m">cargo run</div><button class="ib">{{ icon("x") }}</button></div>
+  <div class="proj"><span><b>panel-rs</b><span class="meta">~/local-llm/panel-rs</span></span><div class="dd">Review{{ icon("chevron-down") }}</div><div class="inp m">cargo run --release</div><button class="ib">{{ icon("x") }}</button></div>
+  <div class="proj"><span><b>dotfiles</b><span class="meta">~/dotfiles</span></span><div class="dd">Ask{{ icon("chevron-down") }}</div><div class="inp m"><span class="ph">not set</span></div><button class="ib">{{ icon("x") }}</button></div>
+  <div class="sec-h"><h3>Terminal</h3><span class="meta">the panel on the Code screen</span></div>
+  <div class="srow">
+    <div class="lab"><b>Shell</b><small>From $SHELL. It runs in the project folder, as you: nothing in it asks for approval.</small></div>
+    <span class="val">/usr/bin/fish</span>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>System terminal</b><small>“Open in system terminal” uses the first one found on this computer.</small></div>
+    <span class="val">Ptyxis</span>
+  </div>
+</div>
+{% endcall %}
+{% endblock %}

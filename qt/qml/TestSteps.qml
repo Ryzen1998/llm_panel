@@ -9,6 +9,10 @@ import LlmPanel
 //   shot:PATH  art:N  closeart  max  normal  size  log:TEXT  proxy  spin:1|0  quit
 //   card:N (where artifact N's Open button is)  where (the artifact's page and its link button)
 //   focus (which item has the keyboard focus)  hover (where the pointer is, found without a click)
+//   resize:WxH (not under the smallest size)  newchat  type:TEXT (composer text, not sent)
+//   fold:1|0 (the sidebar)  code:N (artifact N's source)  wide:1|0 (the pane)  toast:TEXT
+//   theme:NAME=VALUE (a Theme value, e.g. zoom=1.25)
+//   rect:TEXT[:N] (where the Nth button named TEXT is: a button's name is its text or tooltip)
 // spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
 // comes late is a real drop and not a frame there was nothing new to draw.
 Item {
@@ -18,6 +22,8 @@ Item {
     required property Item chatList
     required property ListView chatView
     required property Loader artifactPane
+    required property Item composer
+    required property Item toast
     property var steps: []
     property int at: 0
     property bool firstFrame: false
@@ -38,6 +44,17 @@ Item {
                 return found;
         }
         return null;
+    }
+
+    // every button under `item` that is on screen and named `text`, in the order they are drawn
+    function buttons(item, text, out) {
+        if (!item || !item.visible)
+            return out;
+        if (item.text === text && typeof item.clicked === "function" && item.width > 0)
+            out.push(item);
+        for (let i = 0; i < item.children.length; i++)
+            buttons(item.children[i], text, out);
+        return out;
     }
 
     // "x,y,w,h" of an item in the window, or "none"
@@ -83,9 +100,11 @@ Item {
             }
             break;
         case "end":
+            t.chatView.follow = true;
             t.chatView.positionViewAtEnd();
             break;
         case "top":
+            t.chatView.follow = false;
             t.chatView.positionViewAtBeginning();
             break;
         case "scrollup":
@@ -119,6 +138,14 @@ Item {
                 log("card " + arg + " " + rect(named(t.chatView.itemAtIndex(row), "open")));
                 break;
             }
+        case "rect":
+            {
+                const cut = arg.lastIndexOf(":");
+                const nth = cut < 0 ? NaN : parseInt(arg.slice(cut + 1));
+                const found = buttons(t.win.contentItem, isNaN(nth) ? arg : arg.slice(0, cut), []);
+                log("rect " + rect(found[isNaN(nth) ? 0 : nth]) + " of " + found.length);
+                break;
+            }
         case "where":
             log("where web " + rect(named(t.artifactPane.item, "artifactWeb")) + " link " + rect(named(t.artifactPane.item, "openLink")));
             break;
@@ -131,6 +158,40 @@ Item {
         case "closeart":
             t.win.artifact = null;
             break;
+        case "resize":
+            {
+                // never under the window's smallest size: a user can't drag it there either
+                const [w, h] = arg.split("x").map(Number);
+                t.win.width = Math.max(w, t.win.minimumWidth);
+                t.win.height = Math.max(h, t.win.minimumHeight);
+                break;
+            }
+        case "newchat":
+            t.win.newChat();
+            break;
+        case "type":
+            t.composer.text = arg.replace(/\\n/g, "\n");
+            t.composer.focusInput();
+            break;
+        case "fold":
+            t.win.sidebarFolded = arg === "1";
+            break;
+        case "code":
+            t.win.openArtifact(t.win.messages.artifactRow(parseInt(arg)), true);
+            break;
+        case "wide":
+            t.win.paneWide = arg === "1";
+            break;
+        case "toast":
+            t.toast.show(arg);
+            break;
+        case "theme":
+            {
+                const eq = arg.indexOf("=");
+                const value = arg.slice(eq + 1);
+                Theme[arg.slice(0, eq)] = isNaN(Number(value)) ? value : Number(value);
+                break;
+            }
         case "max":
             t.win.showMaximized();
             break;
@@ -227,10 +288,14 @@ Item {
         target: t.win
     }
 
-    // where the pointer is, for the checks that may not click (the first wheel over an artifact)
+    // where the pointer is, for the checks that may not click (the first wheel over an artifact).
+    // It sits on the window's own item, over everything this overlay is beside: a hover handler
+    // on the overlay itself would be the one thing under the pointer, and nothing in the window
+    // would light up under it during a test.
     HoverHandler {
         id: hover
 
+        parent: t.win.contentItem
         enabled: Backend.testing
     }
 

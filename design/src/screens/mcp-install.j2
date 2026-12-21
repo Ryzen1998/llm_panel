@@ -1,0 +1,18 @@
+{% extends "screens/mcp-catalog.j2" %}
+{% set behind = true %}
+{# MCP servers · Catalog: Install asks first, and shows exactly what will run. #}
+{% block over %}
+<div class="scrim"></div>
+<div class="dialog" style="width:520px">
+  <div class="dlg-h">{{ icon("download") }}Install postgres?<button class="ib">{{ icon("x") }}</button></div>
+  <div class="dlg-b">
+    <p>This adds the server to your list. The first time it starts, <b>npx</b> downloads the package from npm and runs it on this computer.</p>
+    <label>Database URL</label>
+    <div class="inp lg m is-focus">postgresql://localhost/tollbooth<span class="caret"></span></div>
+    <label>It will run</label>
+    <div class="field" style="color:var(--textDim)">npx -y @modelcontextprotocol/server-postgres postgresql://localhost/tollbooth</div>
+    <p style="font-size:12px;color:var(--textMuted);margin:10px 0 6px">From the MCP Registry, published by modelcontextprotocol. LLM Panel hasn't checked what it does.</p>
+  </div>
+  <div class="dlg-f"><button class="btn lg">Cancel</button><button class="btn lg primary">Add server</button></div>
+</div>
+{% endblock %}

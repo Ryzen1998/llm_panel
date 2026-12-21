@@ -1,0 +1,21 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{# Code: the coding agent isn't installed yet. One button; the page says what it does. #}
+{% block side %}{{ p.sidebar("codeempty", "ready") }}{% endblock %}
+{% block status %}{{ p.statusbar("none") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  <div class="pane-h"><div class="title">Code</div><span class="sp"></span><button class="ib is-off">{{ icon("square-terminal") }}</button><button class="ib">{{ icon("ellipsis") }}</button></div>
+  <div class="empty">
+    <span class="tile lg">{{ icon("package") }}</span>
+    <h2>Install the coding agent</h2>
+    <p>The Code screen runs jcode 1.11.5, an open-source agent (MIT). LLM Panel comes with its own build, so nothing is downloaded.</p>
+    <div style="display:flex;gap:8px;margin-top:18px"><button class="btn lg primary">{{ icon("download") }}Install</button></div>
+    <div class="does">
+      <div class="sstep wait"><span class="st"></span><div class="who"><b>Copy jcode into ~/local-llm/jcode</b><small>The build that came with LLM Panel, checked against its checksums first.</small></div></div>
+      <div class="sstep wait"><span class="st"></span><div class="who"><b>Write its settings</b><small>The local model, its context size and the tools the agent may use.</small></div></div>
+      <div class="sstep wait"><span class="st"></span><div class="who"><b>Test the approval gate</b><small>The agent only starts if a refused call really is refused.</small></div></div>
+    </div>
+  </div>
+</section>
+{% endblock %}

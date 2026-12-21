@@ -1,0 +1,75 @@
+{% extends "b/_layout.j2" %}
+{% import "b/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{# The sidebar on its own: both modes, search, collapsed, and the model card's states. #}
+{% block body %}
+<div class="board">
+  <div class="shot">
+    <div class="cap"><b>Chat</b>Chat and Code are tabs. Chats by date, each with its time. The toggle sits in the footer.</div>
+    <div class="frame">{{ p.sidebar("chat", "ready") }}</div>
+  </div>
+  <div class="shot">
+    <div class="cap"><b>Code</b>The project, then its sessions. The amber dot marks a session waiting for you.</div>
+    <div class="frame">{{ p.sidebar("code", "loading") }}</div>
+  </div>
+  <div class="shot" style="width:78px">
+    <div class="cap"><b>Collapsed</b>An icon rail.</div>
+    <div class="frame">
+      <div class="rail">
+        <div class="tabv on">{{ icon("message-square") }}</div>
+        <div class="tabv">{{ icon("code-xml") }}</div>
+        <hr>
+        <button class="ib" style="margin-top:4px">{{ icon("plus") }}</button>
+        <button class="ib">{{ icon("search") }}</button>
+        <span class="gap"></span>
+        <button class="ib"><span class="led ok"></span></button>
+        <hr>
+        <button class="ib">{{ icon("settings") }}</button>
+        <button class="ib">{{ icon("wrench") }}</button>
+        <button class="ib">{{ icon("scroll-text") }}</button>
+        <button class="ib">{{ icon("panel-left-open") }}</button>
+      </div>
+    </div>
+  </div>
+  <div class="shot">
+    <div class="cap" style="max-width:400px"><b>Search and commands</b>Ctrl+K opens it under the title bar's field: chats first, with the words you searched for marked, then commands.</div>
+    <div class="pal">
+      <div class="pal-in">{{ icon("search") }}<span>{{ d.search_query }}<span class="caret-bar" style="height:15px"></span></span><span class="sp"></span><span class="kbd">Esc</span></div>
+      <div class="gh">Chats · 3</div>
+      {% for h in d.search_hits %}
+      <div class="pal-hit {{ 'sel' if loop.first }}"><div><b>{{ h.t }}</b><span class="when">{{ h.when }}</span></div><small>{{ h.snip }}</small></div>
+      {% endfor %}
+      <div class="gh">Commands</div>
+      <div class="pal-cmd">{{ icon("plus") }}New chat<span class="sp"></span><span class="kbd">Ctrl N</span></div>
+      <div class="pal-cmd">{{ icon("columns-2") }}Compare two models<span class="sp"></span></div>
+      <div class="pal-cmd">{{ icon("plug") }}MCP servers…<span class="sp"></span></div>
+      <div class="pal-cmd">{{ icon("settings") }}Settings<span class="sp"></span><span class="kbd">Ctrl ,</span></div>
+      <div class="pal-foot"><span><span class="kbd">↑</span><span class="kbd">↓</span>move</span><span><span class="kbd">{{ icon("corner-down-left") }}</span>open</span><span class="sp"></span><span>3 chats</span></div>
+    </div>
+  </div>
+  <div class="shot">
+    <div class="cap"><b>Model card</b>Start and Stop sit beside the name. RAM and VRAM share one row.</div>
+    <div class="states">
+      <div class="lbl">Stopped</div>
+      {{ p.model("stopped") }}
+      <div class="lbl">Loading</div>
+      {{ p.model("loading") }}
+      <div class="lbl">Ready</div>
+      {{ p.model("ready") }}
+      <div class="lbl">Context size</div>
+      <div class="menu">
+        <div class="mi sel">{{ icon("check") }}256K<small>max context</small></div>
+        <div class="mi"><span style="width:12px"></span>128K<small>fast</small></div>
+        <div class="mi"><span style="width:12px"></span>64K<small>for 12 GB GPUs</small></div>
+        <div class="mi"><span style="width:12px"></span>32K<small>lightest</small></div>
+      </div>
+      <div class="lbl">Model</div>
+      <div class="menu">
+        <div class="mi sel">{{ icon("check") }}Qwen4 35B Unbound<small>local</small></div>
+        <div class="mi"><span style="width:12px"></span>Workstation<small>192.168.1.20</small></div>
+        <div class="mi" style="color:var(--tx-3)">{{ icon("plus") }}Models &amp; endpoints…</div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

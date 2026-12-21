@@ -1,0 +1,36 @@
+{# Markup every direction shares; each direction styles it with its own CSS. #}
+
+{# Lines of highlighted code: one block element per line (.l). #}
+{% macro code_lines(lines) -%}
+{% for l in lines %}<span class="l">{{ l if l else "&nbsp;" }}</span>{% endfor %}
+{%- endmacro %}
+
+{# Rows of a unified diff. `two` shows both line-number columns. #}
+{% macro diff_rows(rows, two=true) -%}
+{% for kind, a, b, text in rows %}
+<div class="dl {{ kind }}">{% if two %}<span class="no">{{ a }}</span>{% endif %}<span class="no">{{ b if two else (b if b != "" else a) }}</span><span class="sg">{{ "+" if kind == "add" else ("−" if kind == "del" else "") }}</span><span class="tx">{{ text if text else "&nbsp;" }}</span></div>
+{% endfor %}
+{%- endmacro %}
+
+{# The artifact's own page: a Pomodoro timer the model wrote. It is web content
+   (Qt WebEngine shows it), so it keeps its own look in every direction. #}
+{% macro pomodoro(time="37:12", foot="50 min focus · 10 min break · long break after 4", dash="635.7 854.5", off="-218.8") -%}
+<div class="pomo">
+  <div class="pomo-tabs"><span class="on">Focus</span><span>Short break</span><span>Long break</span></div>
+  <div class="pomo-ring">
+    <svg viewBox="0 0 320 320" width="320" height="320">
+      <circle cx="160" cy="160" r="136" fill="none" stroke="rgba(255,255,255,.07)" stroke-width="12"/>
+      <circle cx="160" cy="160" r="136" fill="none" stroke="#ff6f59" stroke-width="12" stroke-linecap="round"
+              stroke-dasharray="{{ dash }}" stroke-dashoffset="{{ off }}" transform="rotate(-90 160 160)"/>
+    </svg>
+    <div class="pomo-in">
+      <div class="pomo-phase">FOCUS</div>
+      <div class="pomo-time">{{ time }}</div>
+      <div class="pomo-sess">Session 2 of 4</div>
+    </div>
+  </div>
+  <div class="pomo-btns"><span class="p">Pause</span><span>Reset</span><span>Skip</span></div>
+  <div class="pomo-dots"><i class="d"></i><i class="n"></i><i></i><i></i></div>
+  <div class="pomo-foot">{{ foot }}</div>
+</div>
+{%- endmacro %}

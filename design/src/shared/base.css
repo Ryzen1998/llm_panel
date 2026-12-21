@@ -1,0 +1,12 @@
+/* Shared by every direction: a reset, the 1440x900 frame, icon sizing. */
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{width:1440px;height:900px;overflow:hidden;position:relative;font-synthesis:none;text-rendering:optimizeLegibility;-moz-osx-font-smoothing:grayscale}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:default;letter-spacing:inherit}
+p,h1,h2,h3,h4,ul,ol,pre,figure{margin:0;padding:0}
+ul,ol{list-style:none}
+pre,code,kbd{font:inherit}
+svg.i{width:16px;height:16px;flex:none;stroke-width:1.75;display:block}
+.sp{flex:1 1 auto}
+.num{font-variant-numeric:tabular-nums}
+.l{display:block}

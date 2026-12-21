@@ -1,0 +1,58 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_settings.j2" as s %}
+{# Settings · Shortcuts: every key the app answers to, on one page. #}
+{% block side %}{{ p.sidebar("chat", "ready", foot="settings") }}{% endblock %}
+{% block status %}{{ p.statusbar("chat", speed="") }}{% endblock %}
+{% macro k(label, keys) -%}
+<div class="k"><span>{{ label }}</span>{% for key in keys %}<span class="kbd">{{ key }}</span>{% endfor %}</div>
+{%- endmacro %}
+{% block panes %}
+{% call s.frame("keys") %}
+<div class="set-col">
+  <div class="sec-h"><h3>Shortcuts</h3><span class="meta">every key LLM Panel answers to</span></div>
+  <div class="keys">
+    <div>
+      <h4>Everywhere</h4>
+      {{ k("Search chats or run a command", ["Ctrl", "K"]) }}
+      {{ k("Go to Chat", ["Ctrl", "1"]) }}
+      {{ k("Go to Code", ["Ctrl", "2"]) }}
+      {{ k("New chat or session", ["Ctrl", "N"]) }}
+      {{ k("Show or hide the sidebar", ["Ctrl", "B"]) }}
+      {{ k("Settings", ["Ctrl", ","]) }}
+      {{ k("The model server's log", ["Ctrl", "L"]) }}
+      {{ k("Close a menu, a dialog or the pane", ["Esc"]) }}
+      <h4>Writing a message</h4>
+      {{ k("Send", ["Enter"]) }}
+      {{ k("New line", ["Shift", "Enter"]) }}
+      {{ k("Stop the reply or the task", ["Esc"]) }}
+      {{ k("Paste a picture or files", ["Ctrl", "V"]) }}
+      <h4>Chat</h4>
+      {{ k("Find in this chat", ["Ctrl", "F"]) }}
+      {{ k("Temporary chat", ["Ctrl", "Shift", "N"]) }}
+      {{ k("Copy the last reply", ["Ctrl", "Shift", "C"]) }}
+      {{ k("Show or hide the artifact pane", ["Ctrl", "\\"]) }}
+    </div>
+    <div>
+      <h4>Code</h4>
+      {{ k("Open a folder", ["Ctrl", "O"]) }}
+      {{ k("Plan mode on or off", ["Shift", "Tab"]) }}
+      {{ k("Show or hide the terminal", ["Ctrl", "`"]) }}
+      {{ k("Steer the agent while it works", ["Enter"]) }}
+      <h4>When the agent asks</h4>
+      {{ k("Allow", ["Y"]) }}
+      {{ k("Always allow", ["A"]) }}
+      {{ k("Deny", ["N"]) }}
+      {{ k("Pick an answer", ["1", "…", "9"]) }}
+      {{ k("Build in Ask, Review or Turbo", ["1", "2", "3"]) }}
+      {{ k("Build it", ["Y"]) }}
+      {{ k("Keep planning", ["N"]) }}
+      <h4>In the terminal</h4>
+      {{ k("Copy", ["Ctrl", "Shift", "C"]) }}
+      {{ k("Paste", ["Ctrl", "Shift", "V"]) }}
+      {{ k("Every other key goes to the shell", []) }}
+    </div>
+  </div>
+</div>
+{% endcall %}
+{% endblock %}

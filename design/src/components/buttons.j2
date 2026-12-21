@@ -1,0 +1,153 @@
+{% extends "g/_sheet.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_sheetparts.j2" as s %}
+{% set no = 2 %}
+{% set title = "Buttons and chips" %}
+{% set lead = "Everything you press. One height per size, one radius, and the same six states everywhere: default, hover, pressed, focus, disabled, loading. Colour changes take 80 ms; nothing moves or grows." %}
+{% set states = ["Default", "Hover", "Pressed", "Focus", "Disabled", "Loading"] %}
+{% block body %}
+
+{% call s.sec("Push button", "<b>24 px</b> tall, radius 5, 12 px text, 10 px padding, 6 px between icon and label. Default sits on <code>bg3</code> with a <code>lineStrong</code> outline; hover <code>bg4</code>, pressed <code>bg5</code>. Focus is an accent outline plus the 2 px ring. Disabled keeps its place but goes flat and faint. Loading swaps the icon for a spinner and takes no clicks.") %}
+<div class="mx" style="--n:6">
+  {{ s.heads(states) }}
+  <span class="rl">default</span>
+  <button class="btn">{{ icon("download") }}Export</button>
+  <button class="btn is-hover">{{ icon("download") }}Export</button>
+  <button class="btn is-press">{{ icon("download") }}Export</button>
+  <button class="btn is-focus">{{ icon("download") }}Export</button>
+  <button class="btn is-off">{{ icon("download") }}Export</button>
+  <button class="btn is-busy"><span class="spin"></span>Export</button>
+  <span class="rl">primary</span>
+  <button class="btn primary">Accept all</button>
+  <button class="btn primary is-hover">Accept all</button>
+  <button class="btn primary is-press">Accept all</button>
+  <button class="btn primary is-focus">Accept all</button>
+  <button class="btn primary is-off">Accept all</button>
+  <button class="btn primary is-busy"><span class="spin"></span>Accept all</button>
+  <span class="rl">danger</span>
+  <button class="btn danger">Delete chat</button>
+  <button class="btn danger is-hover">Delete chat</button>
+  <button class="btn danger is-press">Delete chat</button>
+  <button class="btn danger is-focus">Delete chat</button>
+  <button class="btn primary is-off">Delete chat</button>
+  <button class="btn danger is-busy" style="background:#d9584f;border-color:#d9584f"><span class="spin" style="border-color:rgba(33,10,8,.25);border-top-color:var(--textOnBad)"></span>Delete chat</button>
+  <span class="rl">ghost</span>
+  <button class="btn ghost">Deny</button>
+  <button class="btn ghost is-hover">Deny</button>
+  <button class="btn ghost is-press">Deny</button>
+  <button class="btn ghost is-focus">Deny</button>
+  <button class="btn ghost is-off">Deny</button>
+  <button class="btn ghost is-busy"><span class="spin"></span>Deny</button>
+</div>
+<div class="rowf" style="margin-top:20px;gap:28px">
+  {% call s.cell("Small · 22") %}<button class="btn sm">{{ icon("undo-2") }}Reject all</button>{% endcall %}
+  {% call s.cell("Regular · 24") %}<button class="btn">{{ icon("plus") }}Add server</button>{% endcall %}
+  {% call s.cell("Large · 28") %}<button class="btn lg">{{ icon("folder") }}Open a folder</button>{% endcall %}
+  {% call s.cell("With its key") %}<div class="rowf" style="gap:6px"><button class="btn primary lg">Allow<span class="kbd">Y</span></button><button class="btn lg">Always allow<span class="kbd">A</span></button><button class="btn ghost lg">Deny<span class="kbd">N</span></button></div>{% endcall %}
+  {% call s.cell("Send") %}<div class="rowf" style="gap:6px"><button class="btn primary">Send<span class="kbd">{{ icon("corner-down-left") }}</span></button><button class="btn primary is-off">Send<span class="kbd">{{ icon("corner-down-left") }}</span></button></div>{% endcall %}
+  {% call s.cell("Stop") %}<div class="rowf" style="gap:6px"><button class="stopb"><i></i>Stop<span class="kbd">Esc</span></button><button class="stopb is-hover"><i></i>Stop<span class="kbd">Esc</span></button></div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Icon button", "A <b>24 px</b> square (22 in headers and rows, 28 on the rail), radius 5, a 14 px icon in <code>textMuted</code>. Hover and pressed are the state tints, with the icon in <code>text</code>. <b>On</b> is a toggle that is active: the select tint stays. Every icon button has a tooltip with its name and key.") %}
+<div class="mx" style="--n:6">
+  {{ s.heads(["Default", "Hover", "Pressed", "On", "Focus", "Disabled"]) }}
+  <span class="rl">24</span>
+  <button class="ib">{{ icon("copy") }}</button>
+  <button class="ib is-hover">{{ icon("copy") }}</button>
+  <button class="ib is-press">{{ icon("copy") }}</button>
+  <button class="ib on">{{ icon("square-terminal") }}</button>
+  <button class="ib is-focus">{{ icon("copy") }}</button>
+  <button class="ib is-off">{{ icon("copy") }}</button>
+  <span class="rl">22</span>
+  <button class="ib sm">{{ icon("check") }}</button>
+  <button class="ib sm is-hover">{{ icon("check") }}</button>
+  <button class="ib sm is-press">{{ icon("check") }}</button>
+  <button class="ib sm on">{{ icon("wrap-text") }}</button>
+  <button class="ib sm is-focus">{{ icon("check") }}</button>
+  <button class="ib sm is-off">{{ icon("check") }}</button>
+</div>
+<div class="rowf" style="margin-top:18px;gap:28px">
+  {% call s.cell("Hover shows its name") %}<div class="rowf" style="gap:8px"><button class="ib is-hover">{{ icon("bookmark-plus") }}</button><span class="tip">Remember this</span></div>{% endcall %}
+  {% call s.cell("… and its key") %}<div class="rowf" style="gap:8px"><button class="ib is-hover">{{ icon("panel-left-close") }}</button><span class="tip">Hide sidebar<span class="kbd">Ctrl B</span></span></div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Chip", "The composer's controls: <b>24 px</b>, radius 5, an outline only. A chip that opens a menu ends in a chevron and shows its value in <code>text</code>. A chip that switches something has a dot: grey when off, accent when on. Open keeps the select tint while its menu is up.") %}
+<div class="mx" style="--n:6;--first:96px">
+  {{ s.heads(["Default", "Hover", "Open", "Focus", "Disabled", ""]) }}
+  <span class="rl">menu</span>
+  {{ p.think_chip("High") }}
+  {{ p.think_chip("High", "is-hover") }}
+  {{ p.think_chip("High", "is-open") }}
+  {{ p.think_chip("High", "is-focus") }}
+  {{ p.think_chip("High", "is-off") }}
+  <span></span>
+  <span class="rl">mode</span>
+  {{ p.mode_chip("Ask") }}
+  {{ p.mode_chip("Review", "is-hover") }}
+  {{ p.mode_chip("Turbo", "is-open") }}
+  {{ p.mode_chip("Plan", "is-focus") }}
+  {{ p.mode_chip("Ask", "is-off") }}
+  <span></span>
+</div>
+<div class="mx" style="--n:6;--first:96px;margin-top:12px">
+  {{ s.heads(["Off", "Off · hover", "On", "On · hover", "Focus", "Disabled"]) }}
+  <span class="rl">switch</span>
+  <button class="chip"><span class="pip"></span>Memory</button>
+  <button class="chip is-hover"><span class="pip"></span>Memory</button>
+  <button class="chip on"><span class="pip"></span>Memory</button>
+  <button class="chip on is-hover"><span class="pip"></span>Memory</button>
+  <button class="chip on is-focus"><span class="pip"></span>Memory</button>
+  <button class="chip is-off"><span class="pip"></span>Memory</button>
+  <span class="rl">icon only</span>
+  <button class="chip bare">{{ icon("paperclip") }}</button>
+  <button class="chip bare is-hover">{{ icon("paperclip") }}</button>
+  <span></span><span></span>
+  <button class="chip bare is-focus">{{ icon("paperclip") }}</button>
+  <button class="chip bare is-off">{{ icon("paperclip") }}</button>
+</div>
+{% endcall %}
+
+{% call s.sec("Segmented control", "Two to four choices that exclude each other, in one outline: <b>22 px</b>, 12 px text. The chosen one is <code>bg4</code> with <code>text</code>. Arrow keys move the choice; the ring goes around the whole control.") %}
+<div class="rowf" style="gap:28px">
+  {% call s.cell("Default") %}<div class="segs"><button class="on">Preview</button><button>Code</button></div>{% endcall %}
+  {% call s.cell("Hover on the other") %}<div class="segs"><button class="on">Preview</button><button class="is-hover">Code</button></div>{% endcall %}
+  {% call s.cell("Focus") %}<div class="segs is-focus"><button>Unified</button><button class="on">Split</button></div>{% endcall %}
+  {% call s.cell("One choice unavailable") %}<div class="segs"><button class="on">Ask</button><button>Review</button><button class="is-off">Turbo</button></div>{% endcall %}
+  {% call s.cell("With keys · 24") %}<div class="segs lg"><button>Ask<span class="kbd">1</span></button><button class="on">Review<span class="kbd">2</span></button><button>Turbo<span class="kbd">3</span></button></div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Window buttons", "The window draws its own: minimise, maximise or restore, close, at the right on Linux and Windows alike. <b>46 × 36</b>, a 10 px glyph of 1 px lines. Close turns red with a white cross. In an inactive window the glyphs go faint.") %}
+<div class="rowf top" style="gap:28px">
+  {% call s.cell("Default") %}<div class="stage dark" style="height:36px">{{ p.winbtns() }}</div>{% endcall %}
+  {% call s.cell("Hover") %}<div class="stage dark" style="height:36px">{{ p.winbtns("max") }}</div>{% endcall %}
+  {% call s.cell("Pressed") %}<div class="stage dark" style="height:36px">{{ p.winbtns("", "min") }}</div>{% endcall %}
+  {% call s.cell("Close · hover") %}<div class="stage dark" style="height:36px">{{ p.winbtns("close") }}</div>{% endcall %}
+  {% call s.cell("Close · pressed") %}<div class="stage dark" style="height:36px">{{ p.winbtns("", "close") }}</div>{% endcall %}
+  {% call s.cell("Maximised") %}<div class="stage dark" style="height:36px">{{ p.winbtns("", "", true) }}</div>{% endcall %}
+  {% call s.cell("Inactive window") %}<div class="stage dark tb inactive" style="height:36px;display:block;border-bottom:1px solid var(--line)">{{ p.winbtns() }}</div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Start and Stop", "The model's own button, beside its name. Start is the accent with a label; Stop is a quiet square whose mark turns red under the pointer, so it is hard to press by accident.") %}
+<div class="rowf" style="gap:28px">
+  {% call s.cell("Start") %}<button class="power start" style="margin:0">{{ icon("play") }}Start</button>{% endcall %}
+  {% call s.cell("Start · hover") %}<button class="power start is-hover" style="margin:0">{{ icon("play") }}Start</button>{% endcall %}
+  {% call s.cell("Stop") %}<button class="power stop" style="margin:0"><i></i></button>{% endcall %}
+  {% call s.cell("Stop · hover") %}<button class="power stop is-hover" style="margin:0"><i></i></button>{% endcall %}
+  {% call s.cell("While loading") %}<div class="rowf" style="gap:8px"><span class="spin warn"></span><button class="power stop" style="margin:0"><i></i></button></div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Key hints, tags, counts", "Small marks set in the mono face. A key hint is 16 px tall on <code>bg4</code>. A tag says what a thing is; a count says how many. Colour only where it carries meaning.") %}
+<div class="rowf" style="gap:28px">
+  {% call s.cell("Key hints") %}<div class="rowf" style="gap:6px"><span class="kbd">Ctrl K</span><span class="kbd">Esc</span><span class="kbd">Y</span><span class="kbd">{{ icon("corner-down-left") }}</span><span class="kbd">Shift Tab</span></div>{% endcall %}
+  {% call s.cell("Tags") %}<div class="rowf" style="gap:6px"><span class="tag">in use</span><span class="tag acc">new</span><span class="tag ok">ready</span><span class="tag warn">terminal</span><span class="tag bad">failed</span></div>{% endcall %}
+  {% call s.cell("Counts") %}<div class="rowf" style="gap:6px"><span class="cnt">4</span><span class="cnt acc">2</span><span class="cnt warn">1</span></div>{% endcall %}
+  {% call s.cell("Status dots") %}<div class="rowf" style="gap:10px"><span class="led"></span><span class="led ok"></span><span class="led busy"></span><span class="led bad"></span><span class="led acc"></span></div>{% endcall %}
+  {% call s.cell("Spinners") %}<div class="rowf" style="gap:10px"><span class="spin"></span><span class="spin acc"></span><span class="spin warn"></span></div>{% endcall %}
+</div>
+{% endcall %}
+{% endblock %}

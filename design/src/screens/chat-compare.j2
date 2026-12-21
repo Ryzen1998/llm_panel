@@ -1,0 +1,52 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{# Chat: Compare. One message goes to two models; their answers sit side by side, each with its own speed. #}
+{% block side %}{{ p.sidebar("chat", "ready", sel=false) }}{% endblock %}
+{% block status %}{{ p.statusbar("chat", speed="") }}{% endblock %}
+{% block panes %}
+<section class="pane" style="flex:1">
+  <div class="pane-h">
+    <div class="title"><span style="display:contents;color:var(--textMuted)">{{ icon("columns-2", size=14) }}</span>Compare</div>
+    <span class="meta" style="margin-left:8px">the same message, two models</span>
+    <span class="sp"></span>
+    <button class="btn sm ghost">{{ icon("rotate-ccw") }}Clear both</button>
+    <button class="ib">{{ icon("x") }}</button>
+  </div>
+  <div class="panes">
+    {% for side in [
+      {"name": "Qwen4 35B Unbound", "where": "local", "think": "High", "thought": "5 s", "speed": "74 tok/s", "stats": "212 tokens · 3.1 s", "pct": 2, "used": "1.1K"},
+      {"name": "Workstation", "where": "192.168.1.20", "think": "Off", "thought": "", "speed": "31 tok/s", "stats": "148 tokens · 4.8 s", "pct": 1, "used": "0.9K"}] %}
+    <section class="pane">
+      <div class="cmp-h">
+        <div class="dd">{{ side.name }}<span class="meta">{{ side.where }}</span>{{ icon("chevron-down") }}</div>
+        {{ p.think_chip(side.think) }}
+        <span class="sp"></span>
+        <div class="stat meta">{{ p.bars(side.pct, 10) }}<span><b>{{ side.used }}</b> / 256K</span></div>
+      </div>
+      <div class="thread top">
+        <div class="flow narrow">
+          <div class="msg">
+            <span class="av">{{ icon("user") }}</span>
+            <div>{{ p.user_head("17:12") }}<div class="body"><p>In two sentences: why does a token bucket allow bursts but a leaky bucket doesn't?</p></div></div>
+          </div>
+          <div class="msg">
+            <span class="av m">{{ icon("sparkles") }}</span>
+            <div>
+              {{ p.ai_head("17:12", thought=side.thought, speed=side.speed) }}
+              {% if loop.first %}
+              <div class="body"><p>A token bucket saves up permission: tokens collect while you are idle, up to the bucket's size, so a burst can spend them all at once. A leaky bucket saves up <b>work</b> instead and lets it out at one fixed rate, so however fast requests arrive, they leave evenly.</p></div>
+              {% else %}
+              <div class="body"><p>A token bucket fills with tokens at a steady rate and lets a request through whenever a token is there, so tokens saved during a quiet spell can be spent in a burst. A leaky bucket queues requests and drains the queue at a constant rate, which smooths every burst away.</p></div>
+              {% endif %}
+              <div class="cmp-foot"><span class="meta">{{ side.stats }}</span><span class="sp"></span><button class="btn sm">{{ icon("message-square") }}Continue with this one</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+    {% endfor %}
+  </div>
+  <div class="dock" style="max-width:880px">{{ p.composer_chat("empty", think="High", send="Send to both", ph="Message both models") }}</div>
+</section>
+{% endblock %}

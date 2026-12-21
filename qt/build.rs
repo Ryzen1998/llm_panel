@@ -5,10 +5,20 @@ use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 fn main() {
     let webengine = std::env::var_os("CARGO_FEATURE_WEBENGINE").is_some();
 
-    let mut qml: Vec<QmlFile> = vec![QmlFile::from("qml/Theme.qml").singleton(true)];
+    // Singletons: the design's tokens and icons (both written by design/src), how the Rust side's
+    // rich text gets its look, and the values the backend doesn't give yet.
+    let mut qml: Vec<QmlFile> = ["Theme", "Icons", "Prose", "Placeholders"]
+        .map(|f| QmlFile::from(format!("qml/{f}.qml")).singleton(true))
+        .into();
     for f in [
-        "Main", "TitleBar", "WindowButton", "ResizeEdges", "ChatList", "ChatView", "BlockFrame", "UserBlock", "TextBlock",
-        "CodeBlock", "ArtifactCard", "Composer", "TestSteps",
+        // the kit (design/system/SPEC.md)
+        "Icon", "Spinner", "FocusRing", "Kbd", "Tag", "StatusDot", "Tip", "Floating", "PushButton", "IconButton", "Chip",
+        "Field", "Toggle", "Check", "Radio", "Segmented", "Meter", "MenuRow", "ListRow", "Mark", "Scroller",
+        // the window
+        "Main", "TitleBar", "WindowButton", "ResizeEdges", "Sidebar", "SidebarTabs", "ModelCard", "StatusBar", "Toast",
+        // Chat
+        "ChatList", "ChatHeader", "ChatView", "EmptyChat", "BlockFrame", "UserBlock", "TextBlock", "CodeBlock",
+        "ArtifactCard", "Composer", "TestSteps",
     ] {
         qml.push(format!("qml/{f}.qml").into());
     }
@@ -26,7 +36,7 @@ fn main() {
         .qt_module("Gui")
         .qt_module("Quick")
         .qt_module("QuickControls2")
-        // the egui app's fonts (the same text on Linux and Windows) and icon
+        // the fonts (the same text on Linux and Windows) and the icon
         .qrc("resources.qrc")
         .cpp_file("cpp/tools.h")
         .cpp_file("cpp/tools.cpp")
