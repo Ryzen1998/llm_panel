@@ -864,6 +864,7 @@ ApplicationWindow {
                 onPaneToggled: win.codePane = !win.codePane
                 onMcpRequested: win.openSettings("mcp")
                 onMemoryRequested: win.openSettings("memory")
+                onModelsRequested: win.openSettings("model")
                 onToast: (words, bad) => toast.show(words, bad)
             }
 
@@ -905,17 +906,23 @@ ApplicationWindow {
             StatusBar {
                 id: statusBar
 
+                // on the Code screen: the model at work there, when it isn't Chat's
+                readonly property var worker: {
+                    const m = win.screen === "code" && !settingsPage.visible ? codeScreen.st.models : null;
+                    return m && m.now && m.list[0].id !== m.now.id ? m.now : null;
+                }
+
                 y: parent.height - height
                 width: parent.width
-                model: Backend.modelId
-                server: Backend.serverState
-                address: Backend.serverAddress
-                engine: Backend.engine
+                model: worker ? worker.name : Backend.modelId
+                server: !worker ? Backend.serverState : worker.off !== "" ? "stopped" : worker.ours ? Backend.sideState || "stopped" : "ready"
+                address: !worker ? Backend.serverAddress : worker.ours ? qsTr("this computer") : worker.goesTo || ""
+                engine: worker ? "" : Backend.engine
                 streaming: win.messages.streaming
                 status: win.messages.status
                 speed: win.messages.streaming ? Backend.liveSpeed : win.messages.messages > 0 ? Backend.lastSpeed : ""
                 thinkSecs: Backend.thinkSecs
-                think: win.screen === "code" && !settingsPage.visible ? (codeScreen.st.think || "high") : Backend.thinkLevel
+                think: win.screen === "code" && !settingsPage.visible ? ((codeScreen.st.models ? codeScreen.st.models.think : codeScreen.st.think) || "high") : Backend.thinkLevel
                 memory: Backend.memory
                 screen: settingsPage.visible ? "chat" : win.screen
                 mode: codeScreen.st.mode || ""
@@ -1085,7 +1092,16 @@ ApplicationWindow {
                 id: level
 
                 required property var modelData
+                // the levels the model in use has
+                readonly property var levels: {
+                    for (const p of JSON.parse(Backend.profiles !== "" ? Backend.profiles : "[]"))
+                        if (p.active)
+                            return p.levels;
+                    return null;
+                }
 
+                visible: !levels || levels.length === 0 || levels.indexOf(modelData.level.toLowerCase()) >= 0
+                enabled: !levels || levels.length > 0
                 text: modelData.name
                 ticked: Backend.thinkLevel === modelData.level
                 tickSpace: true

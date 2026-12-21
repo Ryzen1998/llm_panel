@@ -23,7 +23,21 @@ Rectangle {
     readonly property color edge: amber ? Theme.warn : Theme.accent
     property string buildPick: card && card.build ? card.build : "ask"
 
+    // who builds the plan (code_models.rs, `build_json`), and whether the plan waits for it
+    readonly property var maker: kind === "plan" && card.with ? card.with : null
+    readonly property bool waits: !!maker && maker.waits
+    property int waited: 0
+
     signal act(string name, var args)
+
+    onWaitsChanged: waited = 0
+
+    Timer {
+        interval: 1000
+        repeat: true
+        running: c.waits
+        onTriggered: c.waited++
+    }
 
     visible: kind !== ""
     implicitHeight: col.implicitHeight
@@ -299,6 +313,47 @@ Rectangle {
                 font.pixelSize: Theme.fontSizeSmall
             }
 
+            // who builds it, when it isn't the one that planned, or isn't ready
+            Row {
+                visible: !!c.maker && (c.maker.other === true || c.maker.need !== "")
+                spacing: Theme.space6
+
+                Spinner {
+                    visible: c.waits
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+
+                Icon {
+                    visible: !c.waits
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: c.maker && c.maker.need === "pick" ? "circle-alert" : c.maker && c.maker.goesTo ? "globe" : "cpu"
+                    size: Theme.iconSm
+                    color: c.maker && c.maker.need === "pick" ? Theme.warn : Theme.textMuted
+                }
+
+                Text {
+                    objectName: "plan-maker"
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: {
+                        const m = c.maker;
+                        if (!m)
+                            return "";
+                        if (c.waits)
+                            return qsTr("%1 is loading · %2 s · it builds the plan as soon as it's ready").arg(m.name).arg(c.waited);
+                        if (m.need === "pick")
+                            return qsTr("The model for Build can't be used now: pick another one below.");
+                        if (m.need === "start")
+                            return qsTr("%1 builds it, and isn't running yet").arg(m.name);
+                        if (m.need === "loading")
+                            return qsTr("%1 builds it, and is still loading").arg(m.name);
+                        return m.goesTo ? qsTr("%1 builds it · not on this computer: what it reads goes to %2").arg(m.name).arg(m.goesTo) : qsTr("%1 builds it, on this computer").arg(m.name);
+                    }
+                    color: c.maker && c.maker.need === "pick" ? Theme.warn : Theme.textDim
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                }
+            }
+
             // the buttons
             Flow {
                 visible: c.kind === "question"
@@ -403,8 +458,9 @@ Rectangle {
                     }
 
                     PushButton {
-                        kind: "primary"
-                        text: qsTr("Build it")
+                        kind: c.waits ? "default" : "primary"
+                        enabled: !c.maker || c.maker.need !== "pick"
+                        text: c.waits ? qsTr("Don't wait") : c.maker && c.maker.need === "start" ? qsTr("Start it and build") : qsTr("Build it")
                         hint: "Y"
                         onClicked: c.act("build", {"i": c.card.i})
                     }

@@ -18,6 +18,8 @@ SettingsSheet {
     readonly property bool remote: Backend.remote
     readonly property string server: Backend.serverState
     // a model runs on this computer: the profiles stay as they are until it stops
+    // (the Code screen works with it too: Chat can move on to a model elsewhere)
+    readonly property bool shared: !!active && (s.code_plan_model === active.id || s.code_build_model === active.id)
     readonly property bool running: !remote && (server === "ready" || server === "loading" || server === "stopping")
     readonly property var choices: JSON.parse(Backend.contextChoices())
     readonly property string contextText: {
@@ -162,7 +164,7 @@ SettingsSheet {
                     Text {
                         width: parent.width
                         elide: Text.ElideRight
-                        text: (prof.modelData.remote ? [qsTr("remote"), prof.modelData.url, prof.modelData.model] : [qsTr("on this computer"), prof.modelData.engine, prof.modelData.address, prof.modelData.model]).filter(t => t !== "").join(" · ")
+                        text: (prof.modelData.company !== "" ? [prof.modelData.company, prof.modelData.model, prof.modelData.noKey ? qsTr("no API key") : ""] : prof.modelData.remote ? [qsTr("remote"), prof.modelData.url, prof.modelData.model] : [qsTr("on this computer"), prof.modelData.engine, prof.modelData.address, prof.modelData.model]).filter(t => t !== "").join(" · ")
                         color: Theme.textMuted
                         font.family: Theme.monoFamily
                         font.pixelSize: Theme.monoSizeSmall
@@ -201,7 +203,7 @@ SettingsSheet {
                         visible: !prof.modelData.active
                         size: "sm"
                         text: qsTr("Use")
-                        enabled: !pg.running
+                        enabled: !pg.running || (pg.shared && prof.modelData.remote)
                         onClicked: Backend.selectProfile(prof.index)
                     }
 

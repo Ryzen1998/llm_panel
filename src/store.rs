@@ -239,6 +239,12 @@ pub struct Settings {
     /// Think on the Code screen (the agent reasons before it acts), and how hard while it's on.
     pub code_think: bool,
     pub code_effort: Effort,
+    /// The Code screen's models, by profile id: for Plan mode, and for the others. Unset: the
+    /// profile in use (see `code_models`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_plan_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_build_model: Option<String>,
     /// The Code screen's approval mode per project folder (`review`, `turbo` or `plan`; Ask otherwise).
     pub code_modes: std::collections::BTreeMap<String, String>,
     /// The Code screen terminal's Run command per project folder.
@@ -299,6 +305,8 @@ impl Default for Settings {
             code_projects: vec![],
             code_think: true,
             code_effort: Effort::default(),
+            code_plan_model: None,
+            code_build_model: None,
             code_modes: Default::default(),
             code_run: Default::default(),
             term_height: default_term_height(),
@@ -729,6 +737,13 @@ fn on_white(img: image::DynamicImage) -> image::RgbImage {
 }
 
 pub fn fmt_k(n: u64) -> String {
+    // (the companies count in thousands: "1M", "400K")
+    if n >= 1_000_000 && n.is_multiple_of(10_000) {
+        return format!("{}M", n as f64 / 1e6);
+    }
+    if n >= 100_000 && n.is_multiple_of(1000) && !n.is_multiple_of(1024) {
+        return format!("{}K", n / 1000);
+    }
     if n >= 10_240 {
         format!("{:.0}K", n as f64 / 1024.0)
     } else if n >= 1024 {

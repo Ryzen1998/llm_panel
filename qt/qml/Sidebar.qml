@@ -159,6 +159,9 @@ Rectangle {
             vramUsed: Backend.vramUsed
             vramTotal: Backend.vramTotal
             remote: Backend.remote
+            sideName: Backend.sideName
+            sideState: Backend.sideState
+            onSidePowerClicked: sideRunning ? Backend.stopModel() : Backend.startModel()
             onPowerClicked: {
                 if (running)
                     Backend.stopModel();

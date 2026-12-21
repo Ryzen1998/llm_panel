@@ -14,6 +14,10 @@ Rectangle {
     property alias text: input.text
     readonly property alias thinkChip: think
     readonly property alias modeChip: modeChip
+    readonly property alias modelChip: modelChip
+    // the models (code_models.rs, `json`); null while there is no choice
+    readonly property var models: st.models || null
+    readonly property var worker: models ? models.now : null
     readonly property alias field: input
     readonly property bool running: st.running === true
     readonly property var card: st.card || null
@@ -23,6 +27,7 @@ Rectangle {
     signal act(string name, var args)
     signal thinkMenuRequested
     signal modeMenuRequested
+    signal modelMenuRequested
     signal attachRequested
     // a key the docked card takes (Y, N, A, 1–9) while the composer is empty
     signal cardKey(int key, var event)
@@ -227,7 +232,8 @@ Rectangle {
                     iconName: "lightbulb"
                     text: qsTr("Think")
                     value: {
-                        const t = c.st.think || "high";
+                        // (the level the model at work has, nearest to the one picked)
+                        const t = (c.models ? c.models.think : c.st.think) || "high";
                         return t === "off" ? qsTr("Off") : t === "low" ? qsTr("Low") : t === "max" ? qsTr("Max") : qsTr("High");
                     }
                     menu: true
@@ -245,6 +251,35 @@ Rectangle {
                     menu: true
                     enabled: !!c.st.project
                     onClicked: c.modeMenuRequested()
+                }
+
+                // the model at work, and whether it is on this computer
+                Chip {
+                    id: modelChip
+
+                    readonly property string goesTo: c.worker ? c.worker.goesTo : ""
+                    readonly property string name: c.worker ? c.worker.name : qsTr("Pick a model")
+
+                    objectName: "code-model"
+                    visible: c.models !== null
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: !c.worker ? "circle-alert" : goesTo !== "" ? "globe" : "cpu"
+                    iconColor: !c.worker ? Theme.warn : goesTo !== "" ? Theme.accent : Theme.textMuted
+                    // (a narrow composer keeps the icon)
+                    text: c.width < Math.round(600 * Theme.zoom) ? "" : name.length > 22 ? name.slice(0, 21) + "…" : name
+                    menu: true
+                    Accessible.name: qsTr("Model: %1").arg(name)
+                    onClicked: c.modelMenuRequested()
+
+                    Loader {
+                        anchors.fill: parent
+                        active: modelChip.hovered
+
+                        sourceComponent: Tip {
+                            text: modelChip.goesTo !== "" ? qsTr("%1 · not on this computer: what the agent reads goes to %2").arg(modelChip.name).arg(modelChip.goesTo) : qsTr("%1 · on this computer").arg(modelChip.name)
+                            visible: !modelChip.down
+                        }
+                    }
                 }
             }
 

@@ -137,6 +137,22 @@ pub struct Status {
     pub context_choice: u64,
     /// The settings a window shows (not the profiles): JSON.
     pub settings: String,
+    /// The local model's server, whichever screen uses it (`proto::LocalView`): its profile's id
+    /// ("" for none) and name, its state as `server_state` says it, and its context.
+    pub local_id: String,
+    pub local_name: String,
+    pub local_state: String,
+    pub local_ctx: u64,
+}
+
+fn state_name(s: Server) -> &'static str {
+    match s {
+        Server::Ready => "ready",
+        Server::Loading => "loading",
+        Server::Stopping => "stopping",
+        Server::Stopped => "stopped",
+        Server::Crashed => "failed",
+    }
 }
 
 /// What the model card asks of the model server.
@@ -627,6 +643,20 @@ impl Session {
         self.absorb();
     }
 
+    /// What the Code screen's models come from.
+    pub fn code_settings(&self) -> store::Settings {
+        self.core.code_settings()
+    }
+
+    pub fn set_code_models(&mut self, plan: Option<String>, build: Option<String>) {
+        self.core.set_code_models(plan, build);
+    }
+
+    /// The Code screen's agent works, or not any more.
+    pub fn code_busy(&mut self, busy: bool) {
+        self.core.code_busy = busy;
+    }
+
     /// Under test: the model server is only ever stopped by the pid of the one this session
     /// started (`Core::own_server_only`).
     pub fn own_server_only(&mut self) {
@@ -639,15 +669,22 @@ impl Session {
         (self.profiles.clone(), self.state.as_ref().map(|s| s.active_profile).unwrap_or(0))
     }
 
+    /// The editor's profiles, which hold no keys: each keeps the one saved, or as `edits` says.
+    pub fn edit_profiles(&mut self, mut profiles: Vec<ModelProfile>, edits: &[llm_panel_engine::keys::Edit], active: usize) -> Result<(), String> {
+        llm_panel_engine::keys::edited(&mut profiles, edits, &self.core.profiles().0)?;
+        self.set_profiles(profiles, active)
+    }
+
     /// New profiles and the one in use (Settings, Models). Refused while the local model runs and
     /// the one in use would change, and under test for a local profile on the owner's server's port.
     pub fn set_profiles(&mut self, profiles: Vec<ModelProfile>, active: usize) -> Result<(), String> {
         if self.test && profiles.iter().any(|p| !p.is_remote && p.port == server::PORT) {
             return Err(format!("Under test, no local profile may use port {}: it's the model server's", server::PORT));
         }
-        self.core.set_profiles(profiles.clone(), active)?;
-        self.engines = profiles.iter().map(server::engine_name).collect();
-        self.profiles = profiles;
+        self.core.set_profiles(profiles, active)?;
+        // (with the ids and the shared keys the core gave them)
+        self.profiles = self.core.profiles().0;
+        self.engines = self.profiles.iter().map(server::engine_name).collect();
         // (the state that names them, and the one in use, comes with the core's next look)
         self.core.tick();
         self.absorb();
@@ -751,7 +788,7 @@ impl Session {
 
     /// What quitting would leave running (`tools::running`), and whether a reply is on its way.
     pub fn running(&mut self) -> Value {
-        let local = self.state.as_ref().filter(|s| !s.is_remote && s.status.running()).map(|s| s.profile.clone());
+        let local = self.state.as_ref().and_then(|s| s.local.as_ref()).filter(|l| l.status.running()).map(|l| l.name.clone());
         let items = tools::running(local.as_deref(), &mut self.opened, self.test);
         let live = self.state.as_ref().and_then(|s| s.live_chat.clone());
         let chat = live.as_deref().and_then(|id| self.chats.iter().find(|c| c.id == id)).map(|c| c.title.clone()).unwrap_or_default();
@@ -774,7 +811,7 @@ impl Session {
             ServerAct::Profile(idx) => self.core.handle(SELF, Cmd::SelectProfile { idx }),
             ServerAct::Context(ctx) => {
                 let st = self.state.as_ref();
-                let up = st.is_some_and(|s| !s.is_remote && matches!(s.status, Server::Ready | Server::Loading));
+                let up = st.and_then(|s| s.local.as_ref()).is_some_and(|l| matches!(l.status, Server::Ready | Server::Loading));
                 if !up {
                     self.core.handle(SELF, Cmd::SetCtx { ctx });
                 } else if st.is_some_and(|s| s.ctx_sel != ctx) {
@@ -788,7 +825,7 @@ impl Session {
 
     /// A reload waiting for the model to stop: now that it has, it starts with the new size.
     fn reload_now(&mut self) -> bool {
-        let stopped = self.state.as_ref().is_some_and(|s| matches!(s.status, Server::Stopped | Server::Crashed));
+        let stopped = self.state.as_ref().and_then(|s| s.local.as_ref()).is_some_and(|l| matches!(l.status, Server::Stopped | Server::Crashed));
         let Some(ctx) = self.reload.filter(|_| stopped) else { return false };
         self.reload = None;
         self.core.handle(SELF, Cmd::SetCtx { ctx });
@@ -1292,14 +1329,7 @@ impl Session {
         let (vram_used, vram_total) = st.vram.map(|(u, t)| (gb(u), gb(t))).unwrap_or_default();
         let chat_tokens = self.focus.and_then(|f| self.views.get(&f)).and_then(|v| v.chat.as_ref()).map(|c| c.ctx_tokens).unwrap_or(0);
         Status {
-            server_state: match st.status {
-                Server::Ready => "ready",
-                Server::Loading => "loading",
-                Server::Stopping => "stopping",
-                Server::Stopped => "stopped",
-                Server::Crashed => "failed",
-            }
-            .into(),
+            server_state: state_name(st.status).into(),
             server_note: self.server_note(),
             model_name: st.profile.clone(),
             model_short: st.profile.split_whitespace().next().unwrap_or_default().to_string(),
@@ -1320,7 +1350,13 @@ impl Session {
             vram_total,
             chat_tokens,
             thinking,
-            think_level: Effort::effective(thinking, level).name().to_string(),
+            think_level: match (Effort::effective(thinking, level), profile.facts()) {
+                // (a company's model has its own levels: the nearest, and Off when it has none)
+                (e, Some(m)) => m.level(e).unwrap_or(Effort::Off),
+                (e, None) => e,
+            }
+            .name()
+            .to_string(),
             memory: flag("memory", true),
             // (a window that can't show artifacts gives no rule: the model writes none)
             artifacts: self.has_rule && flag("artifacts", true),
@@ -1340,6 +1376,10 @@ impl Session {
             remote: st.is_remote,
             context_choice: st.ctx_sel,
             settings: st.settings.to_string(),
+            local_id: st.local.as_ref().map(|l| l.id.clone()).unwrap_or_default(),
+            local_name: st.local.as_ref().map(|l| l.name.clone()).unwrap_or_default(),
+            local_state: st.local.as_ref().map(|l| state_name(l.status)).unwrap_or_default().into(),
+            local_ctx: st.local.as_ref().map(|l| l.n_ctx).unwrap_or_default(),
         }
     }
 
@@ -1351,12 +1391,16 @@ impl Session {
             .enumerate()
             .map(|(i, p)| {
                 json!({
+                    "id": p.id,
                     "name": p.name,
                     "remote": p.is_remote,
                     // the menu's hint: "local", or the host of an endpoint elsewhere
-                    "where": if p.is_remote { address(p).split(':').next().unwrap_or_default().to_string() } else { "local".into() },
+                    "where": p.company().map(|v| v.name().to_string()).unwrap_or_else(|| if p.is_remote { address(p).split(':').next().unwrap_or_default().to_string() } else { "local".into() }),
                     "address": address(p),
-                    "url": if p.is_remote { p.base_url.clone() } else { String::new() },
+                    "url": if p.is_remote && p.company().is_none() { p.base_url.clone() } else { String::new() },
+                    "company": p.company().map(|v| v.name()).unwrap_or_default(),
+                    "noKey": p.company().is_some() && p.api_key.trim().is_empty(),
+                    "levels": p.levels().iter().map(|l| l.key()).collect::<Vec<_>>(),
                     "model": p.api_model_id(),
                     "file": if p.is_remote { String::new() } else { p.model.clone() },
                     "engine": self.engines.get(i).cloned().unwrap_or_default(),
@@ -1422,7 +1466,8 @@ fn address(p: &ModelProfile) -> String {
     if !p.is_remote {
         return format!("127.0.0.1:{}", p.port);
     }
-    let rest = p.base_url.split_once("://").map(|(_, r)| r).unwrap_or(&p.base_url);
+    let base = p.address();
+    let rest = base.split_once("://").map_or(base.as_str(), |(_, r)| r);
     rest.split('/').next().unwrap_or_default().to_string()
 }
 
@@ -2084,6 +2129,51 @@ mod tests {
             other.kill().unwrap();
             other.wait().unwrap();
             t.until("stopped", |t| t.last_status().server_state == "stopped");
+        });
+    }
+
+    /// Chat on a company's model while the Code screen builds with the one here: that one starts,
+    /// stops and shows on its own, by the pid this session started, and no setting costs a key.
+    #[test]
+    fn the_code_screens_local_model_runs_beside_a_profile_elsewhere() {
+        isolated("the_code_screens_local_model_runs_beside_a_profile_elsewhere", || {
+            install_test_launchers();
+            let mut s = settings();
+            let mut far = ModelProfile { id: "claude".into(), name: "Claude".into(), is_remote: true, vendor: llm_panel_engine::vendor::Vendor::Anthropic, model: "claude-opus-5-6".into(), api_key: "sk-test-kept".into(), ..Default::default() };
+            crate::vendors::keep_here(&mut far);
+            let mut here = fake_server::local_profile();
+            here.id = "here".into();
+            s.profiles = vec![here, far];
+            let mut t = T::with(s);
+            t.s.own_server_only();
+            t.until("stopped", |t| t.status.last().is_some_and(|s| s.server_state == "stopped"));
+            t.s.server(ServerAct::Start);
+            t.until("ready", |t| t.last_status().server_state == "ready");
+            let pid = logged_pid();
+            // Chat can't move on while the model runs for nobody; once the Code screen has it, it can
+            t.s.server(ServerAct::Profile(1));
+            assert!(!t.last_status().remote);
+            t.s.set_code_models(Some("claude".into()), Some("here".into()));
+            t.s.server(ServerAct::Profile(1));
+            t.until("elsewhere", |t| t.last_status().remote);
+            assert_eq!((t.last_status().context_tokens, t.last_status().local_state.as_str()), (1_000_000, "ready"));
+            assert!(running(pid), "the model that builds was stopped");
+            // a setting changes: the keys stay
+            t.s.set_setting("memory", json!(false));
+            assert_eq!(t.s.code_settings().profiles[1].api_key, "sk-test-kept");
+            // it stops, starts again and comes back to Chat with its own profile
+            t.s.server(ServerAct::Stop);
+            t.until("the local one stopped", |t| t.last_status().local_state == "stopped");
+            assert!(!running(pid) && t.last_status().server_state == "ready");
+            t.s.server(ServerAct::Start);
+            t.until("the local one ready", |t| t.last_status().local_state == "ready");
+            let pid = logged_pid();
+            t.s.server(ServerAct::Profile(0));
+            t.until("back", |t| !t.last_status().remote && t.last_status().server_state == "ready");
+            assert!(running(pid));
+            t.s.server(ServerAct::Stop);
+            t.until("stopped", |t| t.last_status().server_state == "stopped");
+            assert!(!running(pid));
         });
     }
 

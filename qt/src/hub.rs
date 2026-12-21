@@ -49,10 +49,14 @@ pub enum Msg {
     /// The profiles (with their keys, for the editor) and the one in use.
     Profiles(Sender<(Vec<ModelProfile>, usize)>),
     /// New profiles and the one in use; the answer says why not, if they weren't taken.
-    SetProfiles { profiles: Vec<ModelProfile>, active: usize, reply: Sender<Result<(), String>> },
+    SetProfiles { profiles: Vec<ModelProfile>, keys: Vec<llm_panel_engine::keys::Edit>, active: usize, reply: Sender<Result<(), String>> },
     /// Setup finished: its profile becomes the one in use (keeping the user's own fields of a
     /// profile of its name), with its context size.
     SetupDone { profile: ModelProfile, ctx: u64, reply: Sender<Result<(), String>> },
+    /// The Code screen's agent works, or not any more (its local model isn't idle).
+    CodeBusy(bool),
+    /// The models picked for the Code screen's Plan and Build (profile ids).
+    CodeModels(Option<String>, Option<String>),
     /// The memory note's new text.
     SetMemory(String),
     /// Whether the window is in front.
@@ -164,8 +168,19 @@ fn settings() -> Settings {
         eprintln!("locallm-app: couldn't write the test tools: {e}");
     }
     s.profiles = test;
+    // the scripted companies beside it (`tests/dsh/fake_vendors.py`)
+    if crate::code_models::vendors_port().is_some() {
+        use llm_panel_engine::vendor::Vendor;
+        for (id, vendor, model, name) in [("claude", Vendor::Anthropic, "claude-opus-5-6", "Claude Opus 5.6"), ("gpt", Vendor::OpenAI, "gpt-6.1-terra", "GPT-6.1 Terra")] {
+            let mut p = ModelProfile { id: id.into(), name: name.into(), is_remote: true, vendor, model: model.into(), api_key: "sk-test-secret-good".into(), ..Default::default() };
+            crate::vendors::keep_here(&mut p);
+            s.profiles.push(p);
+        }
+    }
+    llm_panel_engine::keys::ensure_ids(&mut s.profiles);
     s.active_profile = 0;
-    s.auto_start = false;
+    // (with them, the local model starts by itself, as it does unless the user says otherwise)
+    s.auto_start = crate::code_models::vendors_port().is_some();
     s.idle_unload_mins = 0;
     s.notify_done = false;
     s
@@ -235,7 +250,7 @@ impl Qt {
             }
             Msg::Backend(t) => {
                 if let Some(st) = s.status() {
-                    crate::code::status(&st);
+                    crate::code::status(&st, s.code_settings());
                     let _ = t.queue(move |b| b.set_status(st));
                 }
                 self.backend = Some(t);
@@ -269,8 +284,10 @@ impl Qt {
             Msg::Profiles(reply) => {
                 let _ = reply.send(s.profiles());
             }
-            Msg::SetProfiles { profiles, active, reply } => {
-                let _ = reply.send(s.set_profiles(profiles, active));
+            Msg::CodeBusy(on) => s.code_busy(on),
+            Msg::CodeModels(plan, build) => s.set_code_models(plan, build),
+            Msg::SetProfiles { profiles, keys, active, reply } => {
+                let _ = reply.send(s.edit_profiles(profiles, &keys, active));
             }
             Msg::SetupDone { profile, ctx, reply } => {
                 let _ = reply.send(s.apply_setup(profile, ctx));
@@ -324,7 +341,7 @@ impl Qt {
                     }
                 }
                 Out::Status(st) => {
-                    crate::code::status(&st);
+                    crate::code::status(&st, s.code_settings());
                     if let Some(t) = &self.backend {
                         if t.queue(move |b| b.set_status(st)).is_err() {
                             self.backend = None;

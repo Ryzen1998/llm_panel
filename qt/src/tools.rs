@@ -96,7 +96,10 @@ impl Launch {
 
 /// The model's address for a tool: the remote profile's, or the local server's.
 pub fn base_url(prof: &ModelProfile) -> String {
-    if prof.is_remote { prof.base_url.trim_end_matches('/').to_string() } else { format!("http://127.0.0.1:{}/v1", prof.port) }
+    if prof.company() == Some(llm_panel_engine::vendor::Vendor::Anthropic) {
+        // its OpenAI-style endpoint, for the tools that speak only that
+        format!("{}/v1", prof.address())
+    } else if prof.is_remote { prof.address().trim_end_matches('/').to_string() } else { format!("http://127.0.0.1:{}/v1", prof.port) }
 }
 
 fn key_or(prof: &ModelProfile, none: &str) -> String {

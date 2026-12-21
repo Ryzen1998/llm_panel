@@ -1,0 +1,56 @@
+# Claude plans and the local model builds, in one turn (run with CODE_VENDORS=PORT code-run.sh):
+# the model menu, the picks, the local model loading while the plan is made, the plan card that
+# waits for it, the switch in the transcript, one model for both again.
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_LOAD_MS=9000
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app wait:3000
+# the local model isn't running
+app shot:SHOTS/model-vendors/code-local-stopped.png
+app codemenu:model
+app wait:300
+app shot:SHOTS/model-vendors/code-model-menu.png
+app closeall
+app codeact:model:{"part":"plan","id":"claude"}
+app codeact:mode:{"mode":"plan"}
+app codewait:ready
+app wait:400
+app codestate
+app shot:SHOTS/model-vendors/code-plan-claude.png
+app codesend:Please run scenario:planbuild
+app codewait:plan
+app wait:300
+app codestate
+app shot:SHOTS/model-vendors/code-plan-card.png
+app codeact:buildIn:{"mode":"turbo"}
+app codeact:build
+app codewait:waits
+app wait:1300
+app codestate
+app shot:SHOTS/model-vendors/code-plan-waits.png
+app codewait:idle
+app wait:500
+app codestate
+app shot:SHOTS/model-vendors/code-built.png
+# back to planning: Claude again
+app codeact:mode:{"mode":"plan"}
+app codesend:Please run scenario:planbuild once more
+app codewait:plan
+app codestate
+app shot:SHOTS/model-vendors/code-plan-again.png
+app codeact:keepPlanning
+app codewait:idle
+app codestate
+# Chat moves to Claude: Build stays on this computer, which the card shows
+app profile:2
+app wait:1500
+app codestate
+app shot:SHOTS/model-vendors/code-side-model.png
+app codeact:model:{"part":"both","id":""}
+app wait:500
+app codestate
+mark done
+quit

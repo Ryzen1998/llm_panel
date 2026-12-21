@@ -189,9 +189,11 @@ impl Setup {
         Setup {
             config: Box::new(|| {
                 let settings = crate::store::Settings::load();
-                let prof = settings.profile().clone();
-                let n_ctx = context_size(&prof);
-                let mut cfg = Config::for_profile(&prof, n_ctx);
+                let profs = crate::code_models::usable(&settings);
+                if profs.is_empty() {
+                    return Err("No model is ready for the coding agent. Set one up in Settings › Model.".into());
+                }
+                let mut cfg = Config::for_profiles(&profs, models_context(&settings, &profs));
                 cfg.agents = crate::memory::for_prompt(&settings);
                 Ok(cfg)
             }),
@@ -203,10 +205,23 @@ impl Setup {
     }
 }
 
+/// The context of the local model among `profs`: what its server says, else what it will start
+/// with; without one, the first profile's.
+pub fn models_context(settings: &crate::store::Settings, profs: &[&crate::store::ModelProfile]) -> u64 {
+    match profs.iter().find(|p| !p.is_remote) {
+        Some(p) => {
+            let mut p = (*p).clone();
+            p.default_ctx = if settings.ctx > 0 { settings.ctx } else { p.default_ctx };
+            context_size(&p)
+        }
+        None => profs.first().map_or(0, |p| context_size(p)),
+    }
+}
+
 /// The model server's context size (`/props`), else the profile's default.
 pub fn context_size(prof: &crate::store::ModelProfile) -> u64 {
     if prof.is_remote {
-        return prof.default_ctx.max(4096);
+        return prof.far_context();
     }
     let ask = || -> Option<u64> {
         let (_, _, body) = super::client::http(prof.port, "GET", "/props", &[], "", Duration::from_millis(1500)).ok()?;
@@ -226,6 +241,7 @@ enum Msg {
     Dismiss(String),
     ClearEnded,
     StopDsh(String),
+    StopIdle(Sender<bool>),
     Quit(Sender<()>),
     Stream(Key, StreamMsg),
     Rescan,
@@ -348,6 +364,13 @@ impl Engine {
     /// Stops dsh at once, and what it runs (its gate failed); `why` is shown until the next start.
     pub fn stop_dsh(&self, why: &str) {
         let _ = self.tx.send(Msg::StopDsh(why.into()));
+    }
+
+    /// Stops dsh so that its next start has other models, unless it works or something it started
+    /// runs (false then). Returns once it's gone.
+    pub fn stop_idle(&self) -> bool {
+        let (tx, rx) = channel();
+        self.tx.send(Msg::StopIdle(tx)).is_ok() && rx.recv_timeout(Duration::from_secs(12)).unwrap_or(false)
     }
 
     /// A client of the running dsh (for the screen's own calls).
@@ -563,6 +586,14 @@ impl Worker {
                 }
                 self.failed = Some(why);
                 self.dirty = true;
+            }
+            Msg::StopIdle(done) => {
+                let busy = self.task_running() || self.live_rows().iter().any(|r| r.mcp_server().is_none() && !r.id.starts_with("last:"));
+                if !busy && self.dsh.is_some() {
+                    self.stop_dsh();
+                    self.publish();
+                }
+                let _ = done.send(!busy);
             }
             Msg::Stream(key, msg) => self.stream(key, msg),
             Msg::Quit(_) => {}

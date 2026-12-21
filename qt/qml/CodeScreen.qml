@@ -22,6 +22,9 @@ Item {
     readonly property alias transcript: list
     readonly property alias modeMenu: modeMenu
     readonly property alias thinkMenu: thinkMenu
+    readonly property alias modelMenu: modelMenu
+    // what the model of this mode still needs: "" | start | loading | pick | restart
+    readonly property string need: st.models ? st.models.need : ""
     readonly property alias moreMenu: moreMenu
     readonly property alias rulesMenu: rulesMenu
     readonly property alias card: card
@@ -42,6 +45,7 @@ Item {
     signal paneToggled
     signal mcpRequested
     signal memoryRequested
+    signal modelsRequested
     signal toast(string text, bool bad)
 
     function act(name: string, args: var) {
@@ -533,7 +537,18 @@ Item {
             Text {
                 x: Theme.space12
                 anchors.verticalCenter: parent.verticalCenter
-                text: qsTr("The model isn't running: start it to give the agent a task.")
+                text: {
+                    const m = scr.st.models;
+                    const name = scr.st.modelName || qsTr("The model");
+                    const part = scr.st.mode === "plan" ? qsTr("Plan") : qsTr("Build");
+                    if (scr.need === "loading")
+                        return qsTr("%1 is loading. You can send once it's ready.").arg(name);
+                    if (scr.need === "pick")
+                        return m && m.now ? qsTr("%1 can't be used for %2: %3.").arg(name).arg(part).arg(m.now.off) : qsTr("The model picked for %1 isn't there any more.").arg(part);
+                    if (scr.need === "restart")
+                        return qsTr("The agent starts again to have %1, once nothing it started runs.").arg(name);
+                    return m && m.split ? qsTr("%1 isn't running: start it to give the agent a task.").arg(name) : qsTr("The model isn't running: start it to give the agent a task.");
+                }
                 color: Theme.warn
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeSmall
@@ -543,9 +558,10 @@ Item {
                 anchors.right: parent.right
                 anchors.rightMargin: Theme.space4
                 anchors.verticalCenter: parent.verticalCenter
+                visible: scr.need !== "loading" && scr.need !== "restart"
                 size: "sm"
-                text: qsTr("Start the model")
-                onClicked: scr.act("startModel", {})
+                text: scr.need === "pick" ? qsTr("Pick a model") : qsTr("Start the model")
+                onClicked: scr.need === "pick" ? modelMenu.openOver(composer.modelChip) : scr.act("startModel", {})
             }
         }
 
@@ -656,6 +672,7 @@ Item {
             }
             onThinkMenuRequested: thinkMenu.openUnder(composer.thinkChip)
             onModeMenuRequested: modeMenu.openUnder(composer.modeChip)
+            onModelMenuRequested: modelMenu.openOver(composer.modelChip)
             onAttachRequested: picDialog.open()
             onCardKey: (key, event) => {
                 if (card.key(key))
@@ -665,6 +682,14 @@ Item {
     }
 
     // ------------------------------------------------------------ menus and dialogs
+    CodeModelMenu {
+        id: modelMenu
+
+        models: scr.st.models || null
+        onPicked: (part, id) => scr.act("model", {"part": part, "id": id})
+        onModelsRequested: scr.modelsRequested()
+    }
+
     PopupMenu {
         id: thinkMenu
 
@@ -682,8 +707,13 @@ Item {
                 required property var modelData
 
                 text: modelData.name
-                note: modelData.note
-                ticked: (scr.st.think || "high") === modelData.level
+                // only the levels the model at work has
+                readonly property var worker: scr.st.models ? scr.st.models.now : null
+
+                visible: !worker || worker.levels.length === 0 || worker.levels.indexOf(modelData.level) >= 0
+                enabled: !worker || worker.levels.length > 0
+                note: enabled ? modelData.note : qsTr("this model doesn't")
+                ticked: ((scr.st.models ? scr.st.models.think : scr.st.think) || "high") === modelData.level
                 tickSpace: true
                 onClicked: {
                     thinkMenu.close();

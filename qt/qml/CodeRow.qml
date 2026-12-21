@@ -130,7 +130,30 @@ Item {
         // ------------------------------------------------------------ the agent's
         Head {
             visible: r.kind !== "user" && r.d.head === true
-            who: r.agent
+            who: r.d.who ? r.d.who : r.agent
+        }
+
+        // the model that works from here, and where what it reads goes
+        Row {
+            visible: r.kind === "model"
+            x: Theme.avatar + Theme.space10
+            height: visible ? Math.round(24 * Theme.zoom) : 0
+            spacing: Theme.space6
+
+            Icon {
+                anchors.verticalCenter: parent.verticalCenter
+                name: r.kind === "model" && r.d.goesTo ? "globe" : "cpu"
+                size: Theme.iconSm
+                color: r.d.goesTo ? Theme.accent : Theme.textFaint
+            }
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: r.kind !== "model" ? "" : r.d.goesTo ? qsTr("%1 works from here · not on this computer: what it reads goes to %2").arg(r.d.name).arg(r.d.goesTo) : qsTr("%1 works from here · on this computer").arg(r.d.name)
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+            }
         }
 
         // its thinking: "› Thought 4 s", open to read it

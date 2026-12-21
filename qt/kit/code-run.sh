@@ -47,5 +47,15 @@ python3 -I "$REPO/tests/dsh/fake_llm.py" "$PORT" "$T/llm.jsonl" > "$T/fake_llm.o
 LLM=$!
 trap 'kill $LLM 2>/dev/null' EXIT INT TERM
 for i in $(seq 1 50); do python3 -I -c "import socket; socket.create_connection(('127.0.0.1',$PORT),0.2).close()" 2>/dev/null && break; sleep 0.1; done
+# CODE_VENDORS=PORT: the scripted companies too (tests/dsh/fake_vendors.py), and with them the choice
+# of a model for Plan and for Build (code-models*.txt, profiles.txt)
+if [ -n "${CODE_VENDORS:-}" ]; then
+  [ "$CODE_VENDORS" != 8080 ] || { echo "refusing: port 8080" >&2; exit 1; }
+  python3 -I -B "$REPO/tests/dsh/fake_vendors.py" "$CODE_VENDORS" "$T/vendors.jsonl" > "$T/fake_vendors.out" 2>&1 &
+  VENDORS=$!
+  trap 'kill $LLM $VENDORS 2>/dev/null' EXIT INT TERM
+  CODE_ENV="LLM_PANEL_QT_CODE_VENDORS=$CODE_VENDORS ${CODE_ENV:-}"
+  sleep 0.5
+fi
 NOGPU_RO="$DSH_DIR" DRIVE_ENV="LLM_PANEL_QT_CODE_LLM=$PORT LLM_PANEL_DSH_PROGRAM=$DSH LLM_PANEL_DSH_TEST_PROXY=http://127.0.0.1:9 ${CODE_ENV:-}" \
   python3 "$KIT/drive.py" "$1"

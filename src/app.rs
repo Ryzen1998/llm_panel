@@ -4961,6 +4961,8 @@ impl App {
         let Some(c) = self.code.as_mut() else { return };
         for out in c.take_out() {
             match out {
+                // (this app has one model for the agent)
+                code::Out::Models(..) => {}
                 code::Out::StartModel => self.acts.push(Act::StartModel),
                 code::Out::Toast(t) => self.toast(t),
                 code::Out::ToastErr(t) => self.toast_err(t),

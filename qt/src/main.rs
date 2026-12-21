@@ -12,6 +12,7 @@ mod artifacts;
 mod assets;
 mod chats;
 mod code;
+mod code_models;
 mod demo;
 mod fake_server;
 mod hub;
@@ -29,6 +30,7 @@ mod setup_page;
 mod standalone;
 mod start;
 mod tools;
+mod vendors;
 
 use llm_panel_engine::{daemon, platform};
 

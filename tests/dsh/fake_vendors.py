@@ -44,6 +44,9 @@ GPT_FIELDS = {"model", "input", "instructions", "max_output_tokens", "stream", "
               "prompt_cache_key", "prompt_cache_retention", "prompt_cache_options", "safety_identifier", "metadata", "service_tier", "temperature", "top_p", "truncation", "stream_options", "previous_response_id"}
 
 
+ThreadingHTTPServer.request_queue_size = 256  # (5 resets a busy test)
+
+
 class Refused(Exception):
     def __init__(self, status, kind, message, code=None, param=None):
         self.status, self.kind, self.message, self.code, self.param = status, kind, message, code, param

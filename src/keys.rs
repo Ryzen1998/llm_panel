@@ -63,7 +63,8 @@ pub fn load() -> Result<Keys, String> {
     let p = path();
     let m = match std::fs::metadata(&p) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Keys::new()),
+        // (a link to a file that isn't there, on a drive not mounted, is a file too)
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::fs::symlink_metadata(&p).is_err() => return Ok(Keys::new()),
         Err(e) => return Err(format!("Couldn't read the API keys in {}: {e}", p.display())),
     };
     if !platform::WINDOWS && platform::fs::mode(&m) & 0o077 != 0 {
@@ -169,7 +170,10 @@ pub fn fill(s: &mut Settings) {
                     p.api_key = k.clone();
                 }
             }
-            *s.keys_seen.0.lock().unwrap() = keys;
+            // only these settings' own: when they're defaults because the file was broken, the keys
+            // of the profiles they lack aren't theirs to remove
+            let mine: std::collections::BTreeSet<String> = s.profiles.iter().map(name_of).collect();
+            *s.keys_seen.0.lock().unwrap() = keys.into_iter().filter(|(n, _)| mine.contains(n)).collect();
         }
         Err(e) => {
             s.load_error.get_or_insert(e);
@@ -259,6 +263,34 @@ pub fn settle(s: &mut Settings) {
     }
 }
 
+/// What an editor of the profiles, which never sees a key, asks for one: keep it, or this one, or
+/// none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Edit {
+    #[default]
+    Keep,
+    Set(String),
+    Remove,
+}
+
+/// Gives edited profiles their keys: `had` are the profiles as they are, `edits` what was asked for
+/// each of `profiles`. One key serves all of a company's models, so a new one takes the key saved.
+pub fn edited(profiles: &mut [ModelProfile], edits: &[Edit], had: &[ModelProfile]) -> Result<(), String> {
+    ensure_ids(profiles);
+    let mut keys: Keys = had.iter().filter(|p| !p.api_key.trim().is_empty()).map(|p| (name_of(p), p.api_key.clone())).collect();
+    for (p, e) in profiles.iter().zip(edits) {
+        match e {
+            Edit::Keep => {}
+            Edit::Set(k) => drop(keys.insert(name_of(p), clean(k)?)),
+            Edit::Remove => drop(keys.remove(&name_of(p))),
+        }
+    }
+    for p in profiles {
+        p.api_key = keys.get(&name_of(p)).cloned().unwrap_or_default();
+    }
+    Ok(())
+}
+
 /// Whether `p` (real: links followed) is the keys' file, its lock, or a copy being written.
 pub fn is_ours(p: &Path) -> bool {
     let mine = path();
@@ -324,6 +356,29 @@ mod tests {
         let mut s = Settings::load();
         s.profiles[1].name = "Far away".into();
         s.save().unwrap();
+        assert_eq!(Settings::load().profiles[1].api_key, "sk-old-key-1");
+
+        // settings that can't be read are replaced by defaults: their save keeps the keys
+        let good = state();
+        std::fs::write(Settings::path(), "{broken").unwrap();
+        let d = Settings::load();
+        assert!(d.load_error.is_some());
+        d.save().unwrap();
+        assert!(load().unwrap().values().any(|k| k == "sk-old-key-1"));
+        std::fs::write(Settings::path(), &good).unwrap();
+        assert_eq!(Settings::load().profiles[1].api_key, "sk-old-key-1");
+
+        // a keys' file that can't be read is never written over, and says so
+        let keys = std::fs::read_to_string(path()).unwrap();
+        std::fs::write(path(), "{broken").unwrap();
+        let mut b = Settings::load();
+        assert!(b.load_error.as_deref().is_some_and(|e| e.contains("API keys")) && b.profiles[1].api_key.is_empty());
+        b.temperature = 0.3;
+        b.save().unwrap();
+        b.profiles[1].api_key = "sk-typed-now".into();
+        assert!(b.save().is_err());
+        assert_eq!(std::fs::read_to_string(path()).unwrap(), "{broken");
+        std::fs::write(path(), keys).unwrap();
         assert_eq!(Settings::load().profiles[1].api_key, "sk-old-key-1");
 
         // an older copy of the settings, saved later, doesn't put the old key back
@@ -426,5 +481,28 @@ mod tests {
         assert!(!hit("grep", json!({"pattern": "sk", "path": home}), &proj), "dsh's grep passes hidden files by");
         assert!(!hit("grep", json!({"pattern": "sk", "include": "*.json"}), &proj));
         assert!(!hit("read", json!({"file_path": "/etc/hosts"}), &proj));
+    }
+
+    #[test]
+    fn an_editor_that_never_saw_a_key_keeps_it() {
+        let p = |id: &str, v: Vendor| ModelProfile { id: id.into(), name: id.into(), is_remote: true, vendor: v, ..Default::default() };
+        let with = |mut p: ModelProfile, k: &str| {
+            p.api_key = k.into();
+            p
+        };
+        let had = [with(p("a", Vendor::Anthropic), "ka"), with(p("x", Vendor::Other), "kx")];
+        let keys = |ps: &[ModelProfile]| ps.iter().map(|p| p.api_key.clone()).collect::<Vec<_>>();
+        // a second Claude model takes the company's key; a new endpoint has none
+        let mut now = vec![p("a", Vendor::Anthropic), p("x", Vendor::Other), p("b", Vendor::Anthropic), p("y", Vendor::Other)];
+        edited(&mut now, &[Edit::Keep, Edit::Keep, Edit::Keep, Edit::Keep], &had).unwrap();
+        assert_eq!(keys(&now), ["ka", "kx", "ka", ""]);
+        // replaced for all of the company's; removed
+        edited(&mut now, &[Edit::Keep, Edit::Remove, Edit::Set(" k2 ".into()), Edit::Keep], &had).unwrap();
+        assert_eq!(keys(&now), ["k2", "", "k2", ""]);
+        // moved to another company: the old one's key doesn't go along
+        now[0].vendor = Vendor::OpenAI;
+        edited(&mut now, &[], &had).unwrap();
+        assert_eq!(keys(&now)[0], "");
+        assert!(edited(&mut now, &[Edit::Set("two words".into())], &had).is_err());
     }
 }

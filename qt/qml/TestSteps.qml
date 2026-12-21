@@ -22,7 +22,7 @@ import LlmPanel
 //   startmodel  stopmodel  serverwait:STATE (until the server is in it, up to 30 s)  modelmenu
 //   ctxmenu  ctx:TOKENS  profile:N  serverlog (the log, at its end)
 //   settings:PAGE (Settings on a page; "" the last one)  settingsclose  settingsfind:WORDS
-//   settingsscroll:PX  setting:NAME=JSON  editprofile:N (-1 a new one)  editpreset:N
+//   settingsscroll:PX  setting:NAME=JSON  editprofile:N (-1 a new one)  editor:ACT[=VALUE] (the one open; see there)  editpreset:N
 //   memorymode:0|1  addfact:TEXT
 //   tools (the Tools menu)  toolspage:KEY (a tool's page)  tool:KEY=DIR (opens a tool: a stand-in)
 //   running (logs what quitting would leave running)  close (the window's close: it may ask)
@@ -345,6 +345,7 @@ Item {
             t.settingsPage.mcp.paste.close();
             t.settingsPage.mcp.installer.close();
             t.win.code.modeMenu.close();
+            t.win.code.modelMenu.close();
             t.win.code.thinkMenu.close();
             t.win.code.moreMenu.close();
             t.win.code.rulesMenu.close();
@@ -500,6 +501,22 @@ Item {
         case "editprofile":
             t.settingsPage.modelSheet.editor.edit(parseInt(arg));
             break;
+        case "editor":
+            {
+                // the profile editor open now: remote, vendor=KEY, key=TEXT, model=ID, name=TEXT, replace, drop, list,
+                // check, menu, save, wait (for a company's answer), state
+                const e = t.settingsPage.modelSheet.editor;
+                if (arg === "wait" && e.asking !== "") {
+                    at--;
+                    wait = 100;
+                    break;
+                }
+                e.step(arg.indexOf("=") < 0 ? arg : arg.slice(0, arg.indexOf("=")), arg.indexOf("=") < 0 ? "" : arg.slice(arg.indexOf("=") + 1));
+                if (arg === "state")
+                    log("editor " + JSON.stringify(e.told()));
+                wait = 200;
+                break;
+            }
         case "editpreset":
             t.settingsPage.chatSheet.presetEditor.edit(t.settingsPage.chatSheet.presets, parseInt(arg));
             break;
@@ -792,6 +809,15 @@ Item {
                 case "failed":
                     ok = t.running.failed >= parseInt(val);
                     break;
+                case "server":
+                    ok = Backend.serverState === val || Backend.sideState === val;
+                    break;
+                case "waits":
+                    ok = !!st.card && !!st.card.with && st.card.with.waits === (val !== "no");
+                    break;
+                case "need":
+                    ok = !!st.models && st.models.need === val;
+                    break;
                 case "pics":
                     ok = (st.pics || []).length >= parseInt(val) && !(st.picsOnWay > 0);
                     break;
@@ -890,6 +916,14 @@ Item {
                     "running": st.running,
                     "mode": st.mode,
                     "think": st.think,
+                    "models": st.models ? {
+                        "now": st.models.now ? st.models.now.name : null,
+                        "need": st.models.need,
+                        "think": st.models.think,
+                        "plan": st.models.plan ? st.models.plan.id : null,
+                        "build": st.models.build ? st.models.build.id : null
+                    } : null,
+                    "builder": st.card && st.card.with ? st.card.with : null,
                     "card": st.card ? st.card.kind : null,
                     "rows": t.win.code.transcript.count,
                     "review": st.review ? st.review.rows.map(r => r.path) : [],
@@ -920,6 +954,8 @@ Item {
                 t.win.code.modeMenu.openUnder(t.win.code.composer.modeChip);
             else if (arg === "think")
                 t.win.code.thinkMenu.openUnder(t.win.code.composer.thinkChip);
+            else if (arg === "model")
+                t.win.code.modelMenu.openOver(t.win.code.composer.modelChip);
             else if (arg === "more")
                 t.win.code.moreMenu.open();
             else if (arg === "rules")

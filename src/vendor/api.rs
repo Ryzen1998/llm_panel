@@ -399,6 +399,22 @@ pub fn explain(v: Vendor, model: &str, code: u16, body: &Value) -> String {
     }
 }
 
+/// A company's error as dsh passes it on ("OpenAI API error (401): {…}", "429 {…}", "401: …"), in
+/// the same plain words as Chat's. `None`: it isn't one, so it stays as it is.
+pub fn explain_dsh(v: Vendor, text: &str) -> Option<String> {
+    let brace = text.find('{');
+    let head = &text[..brace.unwrap_or(text.len())];
+    let digits = |w: &&str| w.len() == 3 && w.bytes().all(|b| b.is_ascii_digit());
+    let code: u16 = head.split(|c: char| !c.is_ascii_alphanumeric()).take(8).find(digits)?.parse().ok().filter(|c| (400..600).contains(c))?;
+    let said = || head.split_once(&code.to_string()).map(|(_, r)| r.trim_matches(|c: char| ") :".contains(c)).to_string()).unwrap_or_default();
+    let body = match brace.and_then(|i| serde_json::from_str::<Value>(text[i..].trim()).ok()) {
+        Some(b) if b["error"].is_null() => json!({"error": b}),
+        Some(b) => b,
+        None => json!({"error": {"message": said()}}),
+    };
+    Some(explain(v, "", code, &body))
+}
+
 /// A request that couldn't be made at all.
 pub fn unreachable(v: Vendor, why: &str) -> String {
     format!("Couldn't reach {}. Check the internet connection. ({why})", v.name())
@@ -520,4 +536,21 @@ fn listed(v: Vendor, i: &Value) -> Option<Model> {
         m.pictures = kinds.iter().any(|k| k == "image");
     }
     Some(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dsh_errors_are_said_plainly() {
+        let say = |v, t: &str| explain_dsh(v, t).unwrap_or_default();
+        assert_eq!(say(Vendor::OpenAI, r#"OpenAI API error (500): {"message":"Internal server error","type":"api_error","param":null,"code":null}"#), "OpenAI refused the request (HTTP 500): Internal server error");
+        assert!(say(Vendor::Anthropic, r#"401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#).contains("didn't accept the API key"));
+        assert!(say(Vendor::OpenAI, "OpenAI API error (429): You exceeded your current quota (insufficient_quota)").contains("no credit left"));
+        assert!(say(Vendor::DeepSeek, "402: Insufficient Balance").contains("no credit left"));
+        // not a company's answer
+        assert_eq!(explain_dsh(Vendor::OpenAI, "Cannot switch to gpt: it doesn't fit"), None);
+        assert_eq!(explain_dsh(Vendor::OpenAI, "LocalLM didn't send this to OpenAI: the model in use now is Claude"), None);
+    }
 }

@@ -147,6 +147,8 @@ pub enum Out {
     OpenMemory,
     /// The terminal's Run commands changed (project folder → command): save them.
     RunCommands(BTreeMap<String, String>),
+    /// The models picked for Plan and Build (profile ids): save them.
+    Models(Option<String>, Option<String>),
     /// Show this picture big (its key and base64 JPEG, as Chat's pictures).
     OpenImage(u64, String),
 }
@@ -453,6 +455,8 @@ pub enum Item {
     Text { text: String, id: Option<String> },
     Step(Box<Step>),
     Note { icon: Glyph, text: String, tone: Tone },
+    /// This model works from here on; `goes_to`: who gets what it reads (`None`: this computer).
+    Model { name: String, goes_to: Option<String> },
     End { secs: f64, ok: bool, steps: usize },
 }
 
@@ -728,6 +732,8 @@ pub struct CodeState {
     /// The engine works with a model on another computer too (DeepSeek Harness; jcode only uses
     /// the local model).
     pub remote_ok: bool,
+    /// The models for Plan and Build (`code_models`).
+    pub models: crate::code_models::CodeModels,
 }
 
 /// An approved plan that builds in Review mode, while the snapshot is taken.
@@ -1029,6 +1035,7 @@ impl CodeState {
             plan_from: BTreeMap::new(),
             build_pick: None,
             pending_build: None,
+            models: Default::default(),
             remote_ok: false,
         }
     }
@@ -1058,7 +1065,7 @@ impl CodeState {
     pub fn ensure_engine(&mut self, env: &Env) {
         self.sync_env(env);
         self.want_engine = true;
-        let settled = env.status == Status::Ready || (env.status != Status::Loading && self.created.elapsed() > Duration::from_secs(2));
+        let settled = env.status == Status::Ready || self.model_up_now() == Some(true) || (env.status != Status::Loading && self.created.elapsed() > Duration::from_secs(2));
         if self.engine.is_none() && (settled || self.is_mock_wanted()) {
             self.start_engine();
         }
@@ -1411,6 +1418,9 @@ impl CodeState {
     /// The model is up, or not needed: the demo engine runs without it unless
     /// `LLM_PANEL_CODE_MOCK=model`.
     pub fn model_ok(&self, env: &Env) -> bool {
+        if let Some(up) = self.model_up_now().filter(|_| !self.is_mock()) {
+            return up;
+        }
         let needs = !self.is_mock() || std::env::var("LLM_PANEL_CODE_MOCK").as_deref() == Ok("model");
         !needs || (env.remote && self.remote_ok) || (env.status == Status::Ready && !env.remote)
     }
@@ -1471,6 +1481,8 @@ impl CodeState {
         if self.mode() == ApprovalMode::Plan {
             content = plan::with_note(&content);
         }
+        self.mark_model();
+        self.warm_up();
         // (jcode now closes the unfinished calls; the rows stay as they are)
         self.unfinished.clear();
         self.ctx_query = None;
@@ -1518,6 +1530,7 @@ impl CodeState {
         // an open question or plan goes at once (LLM Panel tells the agent the task was stopped)
         self.close_asks();
         self.pending_build = None;
+        self.models.building = None;
         // still taking the snapshot: the message never goes, and comes back to the composer
         if let Some(h) = self.held.take() {
             self.running = false;
@@ -1729,6 +1742,9 @@ impl CodeState {
             self.modes.insert(project, m);
         }
         self.save_modes();
+        if self.running {
+            self.mark_model();
+        }
         Some(was)
     }
 
@@ -1750,6 +1766,10 @@ impl CodeState {
 
 
     pub fn set_approval_mode(&mut self, m: ApprovalMode) {
+        if let Some(why) = self.mode_waits(m) {
+            self.out.push(Out::ToastErr(why));
+            return;
+        }
         let Some(was) = self.store_mode(m) else { return };
         // during a task (a new session's first message, waiting for its session, included) the
         // snapshot comes first: the gate hears of Review once it's taken. A snapshot this task
@@ -1989,6 +2009,7 @@ impl CodeState {
         if self.running {
             self.wake_in(Duration::from_millis(250));
         }
+        self.pump_models();
         self.poll_compaction();
         self.poll_ctx_query();
     }
@@ -2049,6 +2070,8 @@ impl CodeState {
             Ev::HelloOk { server, .. } => {
                 self.server = Some(server.clone());
                 self.down = None;
+                self.models.told = None;
+                self.tell_models();
                 self.send_cmd(Cmd::ListSessions { limit: Some(200) });
                 // after Try again: the session shown goes back on, transcript and all. Not when a
                 // message already waits to go (its snapshot was being taken): it starts a session,
@@ -2508,7 +2531,7 @@ impl CodeState {
                     StopReason::Interrupted => None,
                     StopReason::LimitReached => Some(format!("Stopped: limit reached. {message}")),
                     _ if message.trim().is_empty() => Some("The turn stopped unexpectedly".to_string()),
-                    _ => Some(message),
+                    _ => Some(self.why_stopped(message)),
                 };
                 if let Some(text) = text {
                     self.note(Glyph::Warning, text, Tone::Err);
@@ -2898,7 +2921,7 @@ impl CodeState {
             Act::EditMemory => self.out.push(Out::OpenMemory),
             Act::Choose(i, n) => self.choose(i, n),
             Act::BuildIn(m) => self.build_pick = Some(m),
-            Act::Build(i) => self.build(i),
+            Act::Build(i) => self.build_when_ready(i),
             Act::KeepPlanning(i) => {
                 let text = std::mem::take(&mut self.input);
                 self.keep_planning(i, &text);
@@ -4607,6 +4630,103 @@ mod tests {
         panel_call(&mut c, "c3", QuestionKind::Plan, json!({"plan": plan_text}));
         assert!(test_step(&mut c, "KEEPPLANNING:", &env));
         assert_eq!(sent(&log, 7).last(), Some(&answer_cmd("c3", plan::keep(None))));
+    }
+
+    /// Claude plans, the model here builds.
+    fn two_models(c: &mut CodeState, status: Status) {
+        use crate::code_models::{CodeModel, LocalServer};
+        let m = |id: &str, to: Option<&str>| CodeModel { id: id.into(), name: id.into(), goes_to: to.map(str::to_string), levels: Effort::ALL.to_vec(), context: 100_000, ours: to.is_none(), off: String::new() };
+        c.models.list = vec![m("here", None), m("claude", Some("Anthropic"))];
+        c.models.plan = Some("claude".into());
+        c.models.build = Some("here".into());
+        c.models.auto_start = true;
+        c.models.local = Some(LocalServer { id: "here".into(), status, n_ctx: 32_768 });
+        c.server = Some("dsh".into());
+        c.session = Some("s".into());
+        c.projects = vec!["/p".into()];
+        c.project = Some("/p".into());
+    }
+
+    fn starts(c: &mut CodeState) -> usize {
+        c.take_out().iter().filter(|o| matches!(o, Out::StartModel)).count()
+    }
+
+    #[test]
+    fn an_approved_plan_waits_for_the_model_that_builds() {
+        let (mut c, log) = recorded();
+        let env = test_env();
+        two_models(&mut c, Status::Stopped);
+        c.set_approval_mode(ApprovalMode::Turbo);
+        c.toggle_plan();
+        // the plan doesn't wait for the local server, which starts meanwhile
+        assert_eq!(c.model_up_now(), Some(true));
+        c.take_out();
+        c.warm_up();
+        assert_eq!(starts(&mut c), 1);
+        c.models.auto_start = false;
+        c.warm_up();
+        assert_eq!(starts(&mut c), 0, "started though the user said not to");
+        c.running = true;
+        assert!(c.uses_local(), "the model that will build isn't idle while the plan is made");
+        panel_call(&mut c, "c1", QuestionKind::Plan, json!({"plan": "Do it"}));
+        assert!(!c.uses_local(), "an open card keeps the model loaded for ever");
+
+        // unloaded while the card was open: Build starts it and waits; the gate stays in Plan and
+        // the agent hears nothing
+        let before = sent(&log, 3).len();
+        c.act(Act::Build(0), &env);
+        assert_eq!(starts(&mut c), 1);
+        c.models.local.as_mut().unwrap().status = Status::Loading;
+        c.pump_models();
+        assert!(c.models.building.is_some() && c.uses_local());
+        assert_eq!((c.mode(), c.open_question()), (ApprovalMode::Plan, Some((0, QuestionKind::Plan))));
+        std::thread::sleep(Duration::from_millis(50));
+        let told = sent(&log, 0)[before..].to_vec();
+        assert!(!told.iter().any(|m| matches!(m, Cmd::AnswerQuestion { .. } | Cmd::SetApprovalMode { .. })), "{told:?}");
+        // the same button takes the wait back
+        c.act(Act::Build(0), &env);
+        c.models.local.as_mut().unwrap().status = Status::Ready;
+        c.pump_models();
+        assert_eq!(c.mode(), ApprovalMode::Plan);
+        c.models.local.as_mut().unwrap().status = Status::Loading;
+        c.act(Act::Build(0), &env);
+        c.models.local.as_mut().unwrap().status = Status::Ready;
+        c.pump_models();
+        assert_eq!((c.mode(), c.open_question()), (ApprovalMode::Turbo, None));
+        let all = sent(&log, before + 3);
+        let at = |want: &Cmd| all.iter().rposition(|m| m == want).unwrap_or_else(|| panic!("{all:?}"));
+        assert!(at(&Cmd::SetApprovalMode { session_id: "s".into(), mode: ApprovalMode::Turbo }) < at(&answer_cmd("c1", plan::approved(ApprovalMode::Turbo))));
+        assert!(matches!(c.items.last(), Some(Item::Model { name, goes_to: None }) if name == "here"), "the transcript doesn't say who builds");
+    }
+
+    #[test]
+    fn no_model_takes_the_place_of_the_one_picked() {
+        let (mut c, _) = recorded();
+        let env = test_env();
+        two_models(&mut c, Status::Crashed);
+        c.set_approval_mode(ApprovalMode::Plan);
+        c.running = true;
+        panel_call(&mut c, "c1", QuestionKind::Plan, json!({"plan": "Do it"}));
+        // the local model doesn't start: the plan stays, and nobody else builds it
+        c.act(Act::Build(0), &env);
+        c.models.building = Some(Instant::now() - Duration::from_secs(6));
+        c.pump_models();
+        assert!(c.models.building.is_none() && c.mode() == ApprovalMode::Plan && c.open_question().is_some());
+        assert!(c.take_out().iter().any(|o| matches!(o, Out::ToastErr(e) if e.contains("didn't start"))));
+        // the mode can't go to a model that isn't there in the middle of a task
+        c.set_approval_mode(ApprovalMode::Turbo);
+        assert_eq!(c.mode(), ApprovalMode::Plan);
+        // nor can the pick, for the part at work
+        c.pick_model("plan", Some("here".into()));
+        assert_eq!(c.models.plan.as_deref(), Some("claude"));
+        // the model for Build can change at any time, and Plan keeps its own
+        c.pick_model("build", Some("claude".into()));
+        assert_eq!((c.models.plan.as_deref(), c.models.build.as_deref()), (Some("claude"), Some("claude")));
+        c.act(Act::Build(0), &env);
+        assert_ne!(c.mode(), ApprovalMode::Plan);
+        // no key any more: Build says to pick another
+        c.models.list[1].off = "no API key".into();
+        assert_eq!(c.model_up_now(), Some(false));
     }
 
     #[test]

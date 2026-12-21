@@ -129,9 +129,10 @@ fn every_model_takes_every_level() {
         }
         tried
     };
+    let one = &one;
     let tried: usize = std::thread::scope(|s| {
         let all: Vec<_> = COMPANIES.into_iter().flat_map(|v| v.models().into_iter().map(move |m| (v, m))).collect();
-        let runs: Vec<_> = all.into_iter().map(|(v, m)| s.spawn(|| one(v, m))).collect();
+        let runs: Vec<_> = all.into_iter().map(|(v, m)| s.spawn(move || one(v, m))).collect();
         runs.into_iter().map(|r| r.join().unwrap()).sum()
     });
     assert!(tried >= 80, "{tried}");

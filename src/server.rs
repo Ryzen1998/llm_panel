@@ -318,7 +318,7 @@ fn vram() -> Option<(u64, u64)> {
 impl Server {
     pub fn new(ctx: Repaint, profile: ModelProfile, n_ctx: u64) -> Self {
         let is_remote = profile.is_remote;
-        let init_ctx = if is_remote { profile.default_ctx.max(4096) } else { n_ctx };
+        let init_ctx = if is_remote { profile.far_context() } else { n_ctx };
         let s = Server {
             info: Arc::new(Mutex::new(Info {
                 status: if is_remote { Status::Ready } else { Status::Stopped },
@@ -388,7 +388,7 @@ impl Server {
 
     pub fn set_profile(&self, p: ModelProfile) {
         let is_remote = p.is_remote;
-        let def_ctx = p.default_ctx.max(4096);
+        let def_ctx = p.far_context();
         let use_script = p.use_script;
         let was_remote = std::mem::replace(&mut *self.profile.lock().unwrap(), p).is_remote;
         let mut i = self.info.lock().unwrap();
@@ -432,7 +432,7 @@ impl Server {
             let mut i = self.info.lock().unwrap();
             self.epoch.fetch_add(1, Ordering::SeqCst);
             i.status = Status::Ready;
-            i.n_ctx = prof.default_ctx.max(4096);
+            i.n_ctx = prof.far_context();
             i.mtp = false;
             return Ok(());
         }
@@ -617,9 +617,9 @@ impl Server {
             return; // the profile changed meanwhile; the next poll uses the new one
         }
         self.by_panel.store(false, Ordering::Relaxed);
-        let changed = i.status != Status::Ready || i.vram != v || i.n_ctx != prof.default_ctx.max(4096);
+        let changed = i.status != Status::Ready || i.vram != v || i.n_ctx != prof.far_context();
         i.status = Status::Ready;
-        i.n_ctx = prof.default_ctx.max(4096);
+        i.n_ctx = prof.far_context();
         i.mtp = false;
         i.vram = v;
         drop(i);

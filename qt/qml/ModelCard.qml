@@ -13,6 +13,10 @@ Item {
     // "ready" | "loading" | "stopping" | "stopped" | "failed"
     property string server: "stopped"
     property bool remote: false
+    // the model on this computer that the Code screen works with while this one is elsewhere
+    property string sideName: ""
+    property string sideState: ""
+    readonly property bool sideRunning: sideState === "ready" || sideState === "loading" || sideState === "stopping"
     property string context
     property real ramUsed: 0
     property real ramTotal: 1
@@ -28,6 +32,7 @@ Item {
     readonly property alias nameItem: nameText
     readonly property alias contextItem: sub
 
+    signal sidePowerClicked
     signal powerClicked
     signal nameClicked
     signal contextClicked
@@ -258,10 +263,51 @@ Item {
             }
         }
 
+        // "Code: Qwen4 · ready", with its own Start or Stop
+        Item {
+            id: beside
+
+            visible: card.remote && card.sideName !== ""
+            y: sub.y + sub.height + Theme.space6
+            width: body.width
+            height: visible ? Theme.controlSm : 0
+
+            StatusDot {
+                id: sideLed
+
+                anchors.verticalCenter: parent.verticalCenter
+                tone: card.sideState === "ready" ? "ok" : card.sideState === "loading" || card.sideState === "stopping" ? "busy" : card.sideState === "failed" ? "bad" : ""
+            }
+
+            Text {
+                anchors.left: sideLed.right
+                anchors.leftMargin: Math.round(7 * Theme.zoom)
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, sidePower.x - x - Theme.space6)
+                elide: Text.ElideRight
+                text: qsTr("Code: %1 · %2").arg(card.sideName).arg(card.sideState === "failed" ? qsTr("didn't start") : card.sideState)
+                color: card.sideState === "failed" ? Theme.bad : Theme.textDim
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+            }
+
+            IconButton {
+                id: sidePower
+
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                size: "sm"
+                iconName: card.sideRunning ? "x" : "play"
+                enabled: card.sideState !== "stopping"
+                text: card.sideRunning ? qsTr("Stop the Code screen's model") : qsTr("Start the Code screen's model")
+                onClicked: card.sidePowerClicked()
+            }
+        }
+
         Row {
             id: meters
 
-            y: sub.y + sub.height + Theme.space10
+            y: (beside.visible ? beside.y + beside.height : sub.y + sub.height) + Theme.space10
             spacing: Math.round(14 * Theme.zoom)
 
             Gauge {

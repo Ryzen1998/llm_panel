@@ -1625,6 +1625,8 @@ impl CodeScreen {
                                     ui.add(Label::new(RichText::new(text).size(small).color(color)).wrap().selectable(true));
                                 });
                             }
+                            // (this app has one model for the agent)
+                            Item::Model { .. } => {}
                             Item::End { secs, ok, steps } => {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;

@@ -5,7 +5,7 @@ use crate::api::{self, Event, Sampling, Stream};
 use crate::api::estimate_chat_tokens;
 use crate::apps::{aider_pids, dsh_pids, hermes_in_use, notify_desktop, opencode_pids};
 use crate::repaint::Repaint;
-use crate::proto::{ChatMeta, Cmd, Ev, FoundChat, StateView};
+use crate::proto::{ChatMeta, Cmd, Ev, FoundChat, LocalView, StateView};
 use crate::{memory, search};
 use crate::server::{self, CTX_CHOICES, Server, Status};
 use crate::store::{self, Attachment, Chat, Compact, Message, ModelProfile, Settings};
@@ -91,6 +91,12 @@ pub struct Core {
     s: Settings,
     chats: Vec<Chat>,
     server: Server,
+    /// The local model the Code screen works with while the profile in use is elsewhere
+    /// (`code_models::wants_local`): its profile's id and its server.
+    side: Option<(String, Server)>,
+    /// The Code screen's agent works (its app says so): its local model isn't idle.
+    pub code_busy: bool,
+    own_only: bool,
     ctx: Repaint,
     ctx_sel: u64,
     live: Option<Live>,
@@ -145,10 +151,13 @@ impl Core {
     pub fn with(s: Settings, ctx: Repaint) -> Self {
         let ctx_sel = if CTX_CHOICES.iter().any(|c| c.0 == s.ctx) { s.ctx } else { 131072 };
         let server = Server::new(ctx.clone(), s.profile().clone(), ctx_sel);
-        Core {
+        let mut core = Core {
             chats: Chat::load_all(),
             s,
             server,
+            side: None,
+            code_busy: false,
+            own_only: false,
             ctx,
             ctx_sel,
             live: None,
@@ -167,13 +176,112 @@ impl Core {
             stopping_model: false,
             index: search::Index::default(),
             artifacts_rule: None,
+        };
+        core.sync_side();
+        core
+    }
+
+    /// The Code screen's local model gets a server of its own while the profile in use is
+    /// elsewhere. One that runs stays until it's stopped, whatever is picked meanwhile.
+    fn sync_side(&mut self) {
+        if !self.s.profile().is_remote {
+            self.side = None;
+            return;
+        }
+        if self.side.as_ref().is_some_and(|(_, s)| s.info().status.running()) {
+            return;
+        }
+        let want = crate::code_models::local_of(&self.s).filter(|_| crate::code_models::wants_local(&self.s)).cloned();
+        match (want, &mut self.side) {
+            (None, side) => *side = None,
+            (Some(p), Some((id, server))) => {
+                server.set_profile(p.clone());
+                *id = p.id;
+            }
+            (Some(p), None) => {
+                let server = Server::new(self.ctx.clone(), p.clone(), self.ctx_sel);
+                if self.own_only {
+                    server.own_only();
+                }
+                self.side = Some((p.id, server));
+            }
+        }
+    }
+
+    /// The local model's server: the profile in use's, or the Code screen's beside it.
+    fn local_server(&self) -> Option<&Server> {
+        if self.s.profile().is_remote { self.side.as_ref().map(|(_, s)| s) } else { Some(&self.server) }
+    }
+
+    fn local_view(&self) -> Option<LocalView> {
+        let id = if self.s.profile().is_remote { self.side.as_ref()?.0.clone() } else { self.s.profile().id.clone() };
+        let name = self.s.profiles.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
+        let info = self.local_server()?.info();
+        Some(LocalView { id, name, status: info.status, n_ctx: info.n_ctx })
+    }
+
+    /// The profile at `idx` comes into use. The local model running now stays with the Code screen
+    /// when that works with it, and comes back as it is when its own profile does.
+    fn activate(&mut self, idx: usize) -> Result<(), String> {
+        let to = self.s.profiles[idx].clone();
+        let was = self.s.profile().clone();
+        if !was.is_remote && self.server.info().status.running() {
+            let shared = to.is_remote && crate::code_models::wants_local(&self.s) && [&self.s.code_plan_model, &self.s.code_build_model].contains(&&Some(was.id.clone()));
+            if !shared {
+                return Err("Stop the model before switching profile".into());
+            }
+            let server = std::mem::replace(&mut self.server, Server::new(self.ctx.clone(), to, self.ctx_sel));
+            if self.own_only {
+                self.server.own_only();
+            }
+            self.side = Some((was.id, server));
+        } else if !to.is_remote && self.side.as_ref().is_some_and(|(id, _)| *id == to.id) {
+            if let Some((_, server)) = self.side.take() {
+                self.server = server;
+            }
+        } else if !to.is_remote && self.side.as_ref().is_some_and(|(_, s)| s.info().status.running()) {
+            return Err("Stop the model the Code screen uses before switching to another on this computer".into());
+        } else {
+            self.server.set_profile(to);
+        }
+        self.s.active_profile = idx;
+        self.sync_side();
+        Ok(())
+    }
+
+    /// The profiles, keys and all, and the one in use: for an in-process client.
+    pub fn profiles(&self) -> (Vec<ModelProfile>, usize) {
+        (self.s.profiles.clone(), self.s.active_profile)
+    }
+
+    /// The models for the Code screen's Plan and Build (profile ids; `None`: the one in use).
+    pub fn set_code_models(&mut self, plan: Option<String>, build: Option<String>) {
+        (self.s.code_plan_model, self.s.code_build_model) = (plan, build);
+        self.sync_side();
+        self.save_settings();
+    }
+
+    /// What the Code screen's models come from (`code_models`), keys and all.
+    pub fn code_settings(&self) -> Settings {
+        Settings {
+            profiles: self.s.profiles.clone(),
+            active_profile: self.s.active_profile,
+            code_plan_model: self.s.code_plan_model.clone(),
+            code_build_model: self.s.code_build_model.clone(),
+            ctx: self.ctx_sel,
+            auto_start: self.s.auto_start,
+            ..Settings::default()
         }
     }
 
     /// Under test: the model server is stopped only by the pid of the process this core launched,
     /// never one found by its port or model file (`Server::own_only`).
     pub fn own_server_only(&mut self) {
+        self.own_only = true;
         self.server.own_only();
+        if let Some((_, s)) = &self.side {
+            s.own_only();
+        }
     }
 
     /// The folders a tool was last opened in (the Tools menu), newest first.
@@ -211,12 +319,19 @@ impl Core {
         if !before.is_remote && self.server.info().status.running() && profiles[active] != before {
             return Err("Stop the model before changing the profile in use or choosing another".into());
         }
+        if let Some((id, s)) = &self.side
+            && s.info().status.running()
+            && self.s.profiles.iter().find(|p| p.id == *id) != profiles.iter().find(|p| p.id == *id)
+        {
+            return Err("The Code screen's model on this computer is running. Stop it before changing its profile".into());
+        }
         self.s.profiles = profiles;
         self.s.active_profile = active;
         crate::keys::settle(&mut self.s);
         if *self.s.profile() != before {
             self.server.set_profile(self.s.profile().clone());
         }
+        self.sync_side();
         self.save_settings();
         Ok(())
     }
@@ -393,6 +508,7 @@ impl Core {
             profiles: self.s.profiles.iter().map(|p| p.name.clone()).collect(),
             active_profile: self.s.active_profile,
             is_remote: self.s.profile().is_remote,
+            local: self.local_view(),
             live_chat: self.live.as_ref().map(|l| l.chat_id.clone()),
             compacting: self.compacting.as_ref().map(|c| c.chat_id.clone()),
             queued: self.queued.is_some() || self.loading.is_some(),
@@ -759,6 +875,11 @@ impl Core {
             Cmd::Export { chat_id, path, overwrite } => self.export(client, chat_id, path, overwrite),
             Cmd::StartModel => self.start_model(client),
             // a remote server isn't ours to stop: leave the reply and any waiting send alone
+            Cmd::StopModel if self.s.profile().is_remote && self.side.is_some() => {
+                if let Some(s) = self.local_server() {
+                    s.stop();
+                }
+            }
             Cmd::StopModel if self.s.profile().is_remote => self.note(client, "This profile uses a remote server — nothing to stop"),
             Cmd::StopModel => {
                 self.drop_pending("The model was stopped — message not sent");
@@ -769,7 +890,7 @@ impl Core {
                 self.server.stop();
             }
             Cmd::SetCtx { ctx } => {
-                if self.server.info().status.running() {
+                if self.local_server().is_some_and(|s| s.info().status.running()) {
                     self.err(client, "Stop the model before changing the context size");
                 } else if CTX_CHOICES.iter().any(|c| c.0 == ctx) {
                     self.ctx_sel = ctx;
@@ -778,12 +899,11 @@ impl Core {
                 }
             }
             Cmd::SelectProfile { idx } => {
-                if self.server.info().status.running() && !self.s.profile().is_remote {
-                    self.err(client, "Stop the model before switching profile");
-                } else if idx < self.s.profiles.len() && idx != self.s.active_profile {
-                    self.s.active_profile = idx;
-                    self.server.set_profile(self.s.profile().clone());
-                    self.save_settings();
+                if idx < self.s.profiles.len() && idx != self.s.active_profile {
+                    match self.activate(idx) {
+                        Ok(()) => self.save_settings(),
+                        Err(e) => self.err(client, e),
+                    }
                 }
             }
             Cmd::SetSetting { key, value } => {
@@ -803,7 +923,11 @@ impl Core {
                         s.text_size = s.text_size.clamp(12.0, 19.0);
                         // not serialised: carry it over so later clients still hear about it
                         s.load_error = self.s.load_error.take();
+                        // nor are the API keys
+                        s.profiles = std::mem::take(&mut self.s.profiles);
+                        s.keys_seen = std::mem::take(&mut self.s.keys_seen);
                         self.s = s;
+                        self.sync_side();
                         self.save_settings();
                     }
                     Err(e) => self.err(client, format!("Invalid value for {key}: {e}")),
@@ -900,7 +1024,10 @@ impl Core {
         // (a no-op when nothing runs, or for a remote profile)
         if stop_model {
             self.server.stop();
-            self.stopping_model = !self.s.profile().is_remote;
+            if let Some((_, s)) = &self.side {
+                s.stop();
+            }
+            self.stopping_model = self.local_server().is_some();
         }
         self.save_settings();
         self.out.push((None, Ev::Bye));
@@ -911,7 +1038,7 @@ impl Core {
     /// status poll's SIGKILL (10 s after the SIGINT) still happens if it ignores the SIGINT.
     pub fn wait_model_gone(&self) {
         let t0 = Instant::now();
-        while self.stopping_model && t0.elapsed() < Duration::from_secs(14) && self.server.info().status.running() {
+        while self.stopping_model && t0.elapsed() < Duration::from_secs(14) && self.local_server().is_some_and(|s| s.info().status.running()) {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
@@ -945,13 +1072,12 @@ impl Core {
     }
 
     fn start_model(&mut self, client: u64) {
-        if self.s.profile().is_remote || self.server.info().status.running() {
-            return;
-        }
+        let Some(server) = self.local_server().filter(|s| !s.info().status.running()) else { return };
+        let started = server.start(self.ctx_sel);
         self.s.ctx = self.ctx_sel;
         self.save_settings();
         self.last_activity = Instant::now();
-        match self.server.start(self.ctx_sel) {
+        match started {
             Ok(()) => {}
             Err(e) if already_starting(&e) => {}
             Err(e) => self.err(client, e),
@@ -1300,19 +1426,18 @@ impl Core {
         }
 
         // the idle time counts from when the model is ready, however long it took to load
-        let ready = self.server.info().status == Status::Ready;
-        if ready && self.last_state.as_ref().is_some_and(|l| l.status != Status::Ready) {
+        let ready = self.local_server().is_some_and(|s| s.info().status == Status::Ready);
+        if self.code_busy || (ready && self.last_state.as_ref().is_some_and(|l| l.local.as_ref().is_none_or(|l| l.status != Status::Ready))) {
             self.last_activity = Instant::now();
         }
         // unload the local model after the idle timeout, unless an external agent is using it or it
         // was started some other way (it may be serving other clients)
         if self.s.idle_unload_mins > 0
-            && !self.s.profile().is_remote
             && !self.busy()
             && ready
             && self.last_activity.elapsed().as_secs() >= self.s.idle_unload_mins as u64 * 60
         {
-            let external = !self.server.started_by_panel()
+            let external = !self.local_server().is_some_and(Server::started_by_panel)
                 || hermes_in_use()
                 || !opencode_pids().is_empty()
                 || !dsh_pids().is_empty()
@@ -1320,7 +1445,9 @@ impl Core {
             if external {
                 self.last_activity = Instant::now();
             } else {
-                self.server.stop();
+                if let Some(s) = self.local_server() {
+                    s.stop();
+                }
                 self.last_activity = Instant::now();
                 self.toast(format!("Model unloaded after {} min idle", self.s.idle_unload_mins));
             }

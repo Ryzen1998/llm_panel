@@ -227,6 +227,11 @@ impl ModelProfile {
         (self.is_remote && !self.vendor.is_other()).then_some(self.vendor)
     }
 
+    /// The context of a model elsewhere: what is known of it, else what the profile says.
+    pub fn far_context(&self) -> u64 {
+        self.facts().map_or(self.default_ctx, |m| m.context).max(4096)
+    }
+
     /// What its model takes, for a company's profile.
     pub fn facts(&self) -> Option<Model> {
         self.company().map(|v| v.model(&self.model, self.listed.as_ref()))

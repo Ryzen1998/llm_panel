@@ -116,6 +116,10 @@ pub struct StateView {
     pub profiles: Vec<String>,
     pub active_profile: usize,
     pub is_remote: bool,
+    /// The local model's server: the profile in use, or while that is elsewhere, the one the Code
+    /// screen works with. `None`: no local model is in play.
+    #[serde(default)]
+    pub local: Option<LocalView>,
     /// Chat currently receiving a reply.
     pub live_chat: Option<String>,
     /// Chat currently being compacted.
@@ -125,6 +129,16 @@ pub struct StateView {
     /// The settings file, minus model profiles (those can hold API keys).
     pub settings: Value,
     pub clients: usize,
+}
+
+/// The local model's server, whichever screen uses it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LocalView {
+    /// Its profile's id and name.
+    pub id: String,
+    pub name: String,
+    pub status: Status,
+    pub n_ctx: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

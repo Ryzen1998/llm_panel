@@ -143,7 +143,7 @@ pub mod qobject {
 pub enum Msg {
     Wake,
     /// The chat thread's status: the model, its server, Think and memory.
-    Status(Box<Shown>),
+    Status(Box<Shown>, Box<Settings>),
     Code(CxxQtThread<qobject::Code>),
     Items(CxxQtThread<qobject::CodeItems>),
     Procs(CxxQtThread<ProcessListModel>),
@@ -229,14 +229,21 @@ pub fn send(m: Msg) {
 }
 
 /// The chat thread's last status, for the Code thread when it starts.
-static LAST: std::sync::Mutex<Option<Shown>> = std::sync::Mutex::new(None);
+static LAST: std::sync::Mutex<Option<(Shown, Settings)>> = std::sync::Mutex::new(None);
 
 /// Called by the chat thread when its status changes.
-pub fn status(st: &Shown) {
-    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(st.clone());
+/// `models`: what the agent's models come from (`Core::code_settings`), API keys and all: only this
+/// program's own memory holds it.
+pub fn status(st: &Shown, models: Settings) {
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((st.clone(), models.clone()));
     if let Some(h) = HUB.get() {
-        let _ = h.tx.send(Msg::Status(Box::new(st.clone())));
+        let _ = h.tx.send(Msg::Status(Box::new(st.clone()), Box::new(models)));
     }
+}
+
+/// The models' settings the chat thread last told, for a start of dsh.
+fn models_settings() -> Option<Settings> {
+    LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, s)| s.clone())
 }
 
 /// At exit, whatever the quit prompt's answer: stops the agent and everything it started (its
@@ -271,7 +278,13 @@ fn test_config(home: PathBuf) -> watch::Setup {
                 return Err("refusing: the test's model may not be on 127.0.0.1:8080".into());
             }
             let prof = ModelProfile { name: "Scripted coder".into(), is_remote: true, base_url: format!("http://127.0.0.1:{port}/v1"), model: "qwen4-unbound".into(), ..Default::default() };
-            let mut cfg = dsh::run::Config::for_profile(&prof, 32768);
+            let mut cfg = match models_settings().filter(|_| crate::code_models::choice()) {
+                Some(s) => {
+                    let s = crate::code_models::as_given(&s);
+                    dsh::run::Config::for_profiles(&llm_panel_engine::code_models::usable(&s), s.ctx)
+                }
+                None => dsh::run::Config::for_profile(&prof, 32768),
+            };
             cfg.program = std::env::var_os("LLM_PANEL_DSH_PROGRAM").map(PathBuf::from).unwrap_or_else(dsh::program);
             if let Ok(proxy) = std::env::var("LLM_PANEL_DSH_TEST_PROXY") {
                 for k in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY"] {
@@ -333,6 +346,12 @@ struct View {
     procs_seq: u64,
     shown: Option<Shown>,
     settings: Settings,
+    /// What the agent's models come from (`crate::code_models`).
+    models: Settings,
+    /// The chat thread was told that the local model works for the agent.
+    busy: bool,
+    /// When dsh was last asked to start again with other models.
+    renewed: Option<Instant>,
     open: bool,
     console: Console,
 }
@@ -355,8 +374,8 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
     let mut st = CodeState::new(repaint, starter, settings.code_projects.clone(), &settings.code_modes, &settings.code_run);
     st.remote_ok = true;
     st.think = Effort::effective(settings.code_think, settings.code_effort);
-    let shown = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let mut v = View { settings, shown, ..View::default() };
+    let (shown, models) = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone().unzip();
+    let mut v = View { settings, shown, models: models.unwrap_or_default(), ..View::default() };
     let mut wake_at: Option<Instant> = None;
     loop {
         let wait = match wake_at {
@@ -387,6 +406,15 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
         }
         st.term = cs::TermInfo { activity: v.console.activity, busy: v.console.running() };
         let env = env_now(&v, &st);
+        crate::code_models::sync(&mut st, &v.models, v.shown.as_ref(), &watch.view());
+        if v.open && crate::code_models::stale(&st, &v.models, v.shown.as_ref(), &watch.view()) && v.renewed.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+            v.renewed = Some(Instant::now());
+            // (the session shown comes back with the next engine)
+            if watch.stop_idle() {
+                park(&mut st);
+                st.start_engine();
+            }
+        }
         if v.open {
             st.ensure_engine(&env);
         } else if st.engine.is_some() && !st.running && st.waiting().is_none() && st.open_question().is_none() && st.install.is_none() {
@@ -401,6 +429,10 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
         outs(&mut st, &mut v);
         publish(&mut st, &mut v, &env);
         procs(&watch, &mut v);
+        if st.uses_local() != v.busy {
+            v.busy = !v.busy;
+            hub::post(hub::Msg::CodeBusy(v.busy));
+        }
     }
 }
 
@@ -454,7 +486,8 @@ fn park(st: &mut CodeState) {
 fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &Env, m: Msg) {
     match m {
         Msg::Wake | Msg::Quit { .. } => {}
-        Msg::Status(s) => {
+        Msg::Status(s, models) => {
+            v.models = *models;
             if let Ok(f) = serde_json::from_str::<Value>(&s.settings) {
                 if let Some(b) = f["code_think"].as_bool() {
                     v.settings.code_think = b;
@@ -570,6 +603,10 @@ fn act_of(st: &mut CodeState, name: &str, a: &Value) -> Option<Act> {
         "think" => Act::Think(Effort::parse(&s("level")).unwrap_or_default()),
         "revoke" => Act::Revoke(serde_json::from_value::<AlwaysRule>(a["rule"].clone()).ok()?),
         "mode" => Act::Mode(mode_of(&s("mode"))?),
+        "model" => {
+            st.pick_model(&s("part"), a["id"].as_str().filter(|s| !s.is_empty()).map(String::from));
+            return None;
+        }
         "planKey" => {
             if st.plan_key_ok() {
                 st.toggle_plan();
@@ -666,6 +703,10 @@ fn outs(st: &mut CodeState, v: &mut View) {
                 setting("code_think", json!(v.settings.code_think));
                 setting("code_effort", json!(v.settings.code_effort.key()));
             }
+            Out::Models(plan, build) => {
+                (v.models.code_plan_model, v.models.code_build_model) = (plan.clone(), build.clone());
+                hub::post(hub::Msg::CodeModels(plan, build));
+            }
             Out::Modes(m) => setting("code_modes", json!(m)),
             Out::ToggleMemory => {
                 let on = v.shown.as_ref().map(|s| s.memory).unwrap_or(v.settings.memory);
@@ -699,6 +740,8 @@ fn publish(st: &mut CodeState, v: &mut View, env: &Env) {
     let project = st.project.clone();
     // the agent's name heads its first item after each message of yours
     let mut need_head = false;
+    // the model that wrote it, as the rows before it say (`Item::Model`)
+    let mut who = String::new();
     let rows: Vec<String> = st
         .items
         .iter()
@@ -707,7 +750,16 @@ fn publish(st: &mut CodeState, v: &mut View, env: &Env) {
             let mut r = row_json(i, it, project.as_deref());
             match it {
                 Item::User { .. } => need_head = true,
-                Item::Thinking { .. } | Item::Text { .. } | Item::Step(_) => r["head"] = json!(std::mem::take(&mut need_head)),
+                Item::Model { name, .. } => {
+                    who = name.clone();
+                    need_head = true;
+                }
+                Item::Thinking { .. } | Item::Text { .. } | Item::Step(_) => {
+                    if std::mem::take(&mut need_head) {
+                        r["head"] = json!(true);
+                        r["who"] = json!(who);
+                    }
+                }
                 _ => {}
             }
             r.to_string()
@@ -845,6 +897,7 @@ fn row_json(i: usize, it: &Item, project: Option<&str>) -> Value {
         }),
         Item::Text { text, .. } => json!({"i": i, "kind": "text", "text": text}),
         Item::Note { icon, text, tone } => json!({"i": i, "kind": "note", "icon": icon.key(), "text": text, "tone": tone.key()}),
+        Item::Model { name, goes_to } => json!({"i": i, "kind": "model", "name": name, "goesTo": goes_to}),
         Item::End { secs, ok, steps } => json!({
             "i": i, "kind": "end", "ok": ok,
             "text": format!("{} in {}{}", if *ok { "Done" } else { "Stopped" }, secs_label(*secs), if *steps > 0 { format!(" · {steps} step{}", if *steps == 1 { "" } else { "s" }) } else { String::new() }),
@@ -985,6 +1038,7 @@ fn card_json(st: &CodeState) -> Value {
                     "kind": if kind == QuestionKind::Plan { "plan" } else { "question" },
                     "i": i, "text": a.text, "options": a.options,
                     "build": mode_key(st.build_mode()),
+                    "with": crate::code_models::build_json(st),
                 });
             }
         }
@@ -1078,10 +1132,11 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "phase": st.phase,
         "since": st.turn_t0.map(|t| t.elapsed().as_secs()).unwrap_or(0),
         "ctxUsed": st.ctx_used.unwrap_or(0),
-        "budget": st.budget.or(if env.n_ctx > 0 { Some(env.n_ctx) } else { None }).unwrap_or(0),
+        "budget": st.budget.or(st.models.of(st.mode()).map(|m| m.context)).or(Some(env.n_ctx)).unwrap_or(0),
         "mode": mode_key(st.mode()),
         "buildMode": mode_key(st.build_mode()),
         "think": env.think.key(),
+        "models": crate::code_models::json(st, env.think),
         "memory": env.memory,
         "rules": rules,
         "mcpOn": [st.mcp_on.0, st.mcp_on.1],
@@ -1110,7 +1165,7 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "runCommand": st.run_command(),
         "runGuess": st.project.as_deref().map(|d| cs::guess_run_command(std::path::Path::new(d))).unwrap_or_default(),
         "term": v.console.json(),
-        "modelName": env.model_name,
+        "modelName": st.models.of(st.mode()).map_or(env.model_name.clone(), |m| m.name.clone()),
         "modelReady": env.status == Status::Ready || env.remote,
         "visible": st.visible,
     })

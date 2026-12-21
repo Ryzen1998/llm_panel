@@ -4,7 +4,7 @@
 //! (`session::Status`).
 use crate::hub::{Msg, hub};
 use crate::session::{ServerAct, Status};
-use llm_panel_engine::store::{self, ModelProfile};
+use llm_panel_engine::store;
 use llm_panel_engine::{memory, server};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
@@ -33,6 +33,10 @@ pub mod qobject {
         #[qproperty(QString, server_note, READ, NOTIFY)]
         // "127.0.0.1:8080"
         #[qproperty(QString, server_address, READ, NOTIFY)]
+        // The local model's server when the profile in use is elsewhere and the Code screen works
+        // with one here: its profile's name ("" for none) and its state, as serverState says it.
+        #[qproperty(QString, side_name, READ, NOTIFY)]
+        #[qproperty(QString, side_state, READ, NOTIFY)]
         // The profile's name ("Qwen4 35B Unbound"), its first word, and the model id requests use.
         #[qproperty(QString, model_name, READ, NOTIFY)]
         #[qproperty(QString, model_short, READ, NOTIFY)]
@@ -162,13 +166,21 @@ pub mod qobject {
         /// Changes a setting: `value` is JSON (`true`, `0.7`, `"text"`).
         #[qinvokable]
         fn set_setting(self: &Backend, key: &QString, value: &QString);
-        /// The profiles with every field (keys too), for the editor: JSON `{active, profiles}`.
+        /// The profiles for the editor, whether each has a key but never the key: JSON `{active,
+        /// profiles, companies}` (`vendors::for_window`).
         #[qinvokable]
         fn profile_list(self: &Backend) -> QString;
         /// Saves the profiles (JSON, as `profileList` gives them) and the one in use; "" when they
         /// were taken, else why not.
         #[qinvokable]
         fn save_profiles(self: &Backend, profiles: &QString, active: i32) -> QString;
+        /// Asks the company of the profile being edited (JSON, as it would be saved) for its models
+        /// ("list") or for the smallest reply ("check"); `companyAnswered` brings the answer.
+        #[qinvokable]
+        fn ask_company(self: Pin<&mut Backend>, ticket: i32, what: &QString, profile: &QString);
+        /// JSON `{ok, text, models}`.
+        #[qsignal]
+        fn company_answered(self: Pin<&mut Backend>, ticket: i32, answer: QString);
         /// The memory note's text.
         #[qinvokable]
         fn memory_text(self: &Backend) -> QString;
@@ -236,6 +248,8 @@ pub struct BackendRust {
     server_state: QString,
     server_note: QString,
     server_address: QString,
+    side_name: QString,
+    side_state: QString,
     model_name: QString,
     model_short: QString,
     model_id: QString,
@@ -273,6 +287,8 @@ impl Default for BackendRust {
             server_state: QString::from("stopped"),
             server_note: QString::default(),
             server_address: QString::default(),
+            side_name: QString::default(),
+            side_state: QString::default(),
             model_name: QString::default(),
             model_short: QString::default(),
             model_id: QString::default(),
@@ -505,16 +521,25 @@ impl qobject::Backend {
 
     fn profile_list(&self) -> QString {
         let (profiles, active) = hub().ask(Msg::Profiles, Duration::from_secs(2)).unwrap_or_default();
-        QString::from(json!({"active": active, "profiles": profiles}).to_string().as_str())
+        QString::from(crate::vendors::for_window(&profiles, active).to_string().as_str())
+    }
+
+    fn ask_company(self: Pin<&mut Self>, ticket: i32, what: &QString, profile: &QString) {
+        let (qt, what, profile) = (self.qt_thread(), what.to_string(), profile.to_string());
+        std::thread::spawn(move || {
+            let (had, _) = hub().ask(Msg::Profiles, Duration::from_secs(5)).unwrap_or_default();
+            let answer = crate::vendors::ask(&what, &profile, &had).to_string();
+            let _ = qt.queue(move |b| b.company_answered(ticket, QString::from(answer.as_str())));
+        });
     }
 
     fn save_profiles(&self, profiles: &QString, active: i32) -> QString {
-        let profiles: Vec<ModelProfile> = match serde_json::from_str(&profiles.to_string()) {
+        let (profiles, keys) = match crate::vendors::from_window(&profiles.to_string()) {
             Ok(p) => p,
-            Err(e) => return QString::from(format!("Couldn't read the profiles: {e}").as_str()),
+            Err(e) => return QString::from(e.as_str()),
         };
         let active = usize::try_from(active).unwrap_or(0);
-        let r = hub().ask(|reply| Msg::SetProfiles { profiles, active, reply }, Duration::from_secs(5));
+        let r = hub().ask(|reply| Msg::SetProfiles { profiles, keys, active, reply }, Duration::from_secs(5));
         QString::from(match r {
             Some(Ok(())) => String::new(),
             Some(Err(e)) => e,
@@ -648,6 +673,9 @@ impl qobject::Backend {
         put!(self, server_state, server_state_changed, q(&st.server_state));
         put!(self, server_note, server_note_changed, q(&st.server_note));
         put!(self, server_address, server_address_changed, q(&st.server_address));
+        let side = |s: &str| if st.remote { q(s) } else { QString::default() };
+        put!(self, side_name, side_name_changed, side(&st.local_name));
+        put!(self, side_state, side_state_changed, side(&st.local_state));
         put!(self, model_name, model_name_changed, q(&st.model_name));
         put!(self, model_short, model_short_changed, q(&st.model_short));
         put!(self, model_id, model_id_changed, q(&st.model_id));
