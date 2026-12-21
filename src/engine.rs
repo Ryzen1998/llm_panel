@@ -8,6 +8,7 @@
 //! changed through a `repaint::Repaint`.
 
 pub mod agent;
+pub mod agent_use;
 pub mod api;
 pub mod apps;
 pub mod old_artifacts;

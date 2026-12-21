@@ -8,7 +8,8 @@ import QtQuick
 // `model` is the engine's list of the processes it started, oldest first, with the roles
 //   key        string  names the row to Stop and to "take off the list"
 //   kind       string  "background" (a command left running) | "terminal" | "process" (anything else
-//                      the engine started) | "leftover" (still running from last time)
+//                      the engine started) | "leftover" (still running from last time) | "desktop" (an app the
+//                      agent opened on the desktop: only its own Stop ends it)
 //   label      string  what it is: usually the command
 //   project    string  the project's folder; a row shows the folder's name
 //   status     string  "running" | "stopping" | "exited" | "failed" | "stopped" (ended by Stop)
@@ -36,9 +37,11 @@ QtObject {
     property int failed: 0
     // alive, and still running from last time
     property int leftover: 0
+    // apps the agent opened on the desktop, still open: listed, and in none of the counts above
+    property int apps: 0
     // what quitting would stop
     readonly property int alive: running + stopping
-    readonly property int listed: alive + ended
+    readonly property int listed: alive + ended + apps
     // the first `named` that are alive, as plain values: the quit prompt names them
     property var firstAlive: []
     property int named: 4
@@ -89,7 +92,7 @@ QtObject {
     readonly property Timer clock: Timer {
         interval: 1000
         repeat: true
-        running: watch.ticking && watch.alive > 0
+        running: watch.ticking && (watch.alive > 0 || watch.apps > 0)
         triggeredOnStart: true
         onTriggered: watch.now = Date.now()
     }
@@ -116,12 +119,17 @@ QtObject {
         let end = 0;
         let bad = 0;
         let left = 0;
+        let opened = 0;
         const first = [];
         for (let i = 0; i < watch.rows.count; i++) {
             const p = watch.rows.objectAt(i) as Proc;
             if (!p)
                 continue;
             const alive = p.status === "running" || p.status === "stopping";
+            if (alive && p.kind === "desktop") {
+                opened++;
+                continue;
+            }
             if (p.status === "running")
                 run++;
             else if (p.status === "stopping")
@@ -150,6 +158,7 @@ QtObject {
         watch.ended = end;
         watch.failed = watch.model && typeof watch.model.failed === "number" ? watch.model.failed : bad;
         watch.leftover = left;
+        watch.apps = opened;
         watch.firstAlive = first;
     }
 

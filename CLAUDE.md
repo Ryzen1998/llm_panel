@@ -83,6 +83,8 @@ project; ignore it here.
 | `shot.rs` | The Code agent's `screenshot` tool: the delay, taking it (`platform::screen`), saving the full size and a small copy, the texts the agent gets back. |
 | `review.rs` | Review mode's snapshot store: the snapshot before a task, the changed files, Accept / Reject, recovery. |
 | `dsh.rs` | DeepSeek Harness as the launcher button starts it: the patch rewritten at each launch (the profile's model, then `dsh/privacy.patch.yml`) and its environment (`PRIVACY_ENV`). |
+| `dsh/` | The Qt Code screen's engine: `run.rs` (starts dsh), `home.rs` (its settings folder: what may be there), `gate.rs` / `gate.mjs`, `policy.rs` (what a call may do), `typed.rs` (what a terminal's line holds), `backend.rs`, `watch.rs` / `procs.rs` (the Running list), `opened.rs` (apps the agent opened on the desktop), `mcp.rs`, `settings.rs`. |
+| `agent_use.rs` | Whether the Code screen's agent is using the model: it isn't unloaded for idleness then. |
 | `platform/` | All OS code: `mod.rs` picks `linux/*.rs` or `windows/*.rs` for each area (ipc, proc, fs, signals, user, sys, desktop, term, screen). `linux/screen/`: Wayland screen copy, X11, the desktop portal and the small D-Bus client it uses. |
 | `qt/` | LocalLM's window, `locallm-app` (see "Qt app"). |
 | `tests/jcode_gate.rs` | The gate's exit codes and the reaper, run as jcode runs them (Linux and Windows). |
@@ -459,11 +461,11 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22: 34 unit tests in the egui app, one ignored (the terminal's memory use, run by hand); 335 in the
-  engine, three ignored (among them `dsh::tests::write_a_launch`, under Platform); 97 in the Qt app, three ignored (`standalone.rs` writes
-  the canary page; `time_a_streamed_word` and `what_streaming_code_costs`, by hand), 28 of them its chat backend's (`qt/src/session.rs`, each in a child process); 11 in `locallm` (the TUI's) and 3 in
+  (as of 2026-12-22: 34 unit tests in the egui app, one ignored (the terminal's memory use, run by hand); 365 in the
+  engine, three ignored (among them `dsh::tests::write_a_launch`, under Platform); 104 in the Qt app, three ignored (`standalone.rs` writes
+  the canary page; `time_a_streamed_word` and `what_streaming_code_costs`, by hand), 31 of them its chat backend's (`qt/src/session.rs`, each in a child process); 11 in `locallm` (the TUI's) and 3 in
   `cli/tests/command.rs`; 39 in `tests/jcode_gate.rs`, 30 in `tests/plan_mcp.rs`, 39 in `tests/platform.rs` (one ignored:
-  a real screenshot, below), 2 in `tests/platform_boundary.rs` and 34 in `tests/dsh_engine.rs` (two ignored; the real
+  a real screenshot, below), 2 in `tests/platform_boundary.rs` and 40 in `tests/dsh_engine.rs` (two ignored; the real
   dsh, run in the jail by `tests/dsh/run-engine-tests.sh`, ~4 min)). Without `--workspace` the engine's and the Qt app's don't run.
   Keep `XDG_RUNTIME_DIR` short (the Qt app's session tests put sockets under it, and a socket's path is limited to
   about 100 bytes: under a worktree's `target/` the window test fails with "the first window opens"). The
@@ -671,6 +673,24 @@ dsh starts only when the Code screen opens.
     with it: its Running rows end as stopped (clocks stopped; rows from last time keep their Stop) and the processes
     it left are ended (`watch::dsh_gone`); a step's background command reads "stopped with the agent", a call cut
     off in its step "not finished". Try again reopens the same session with its title.
+  - dsh's own settings (`home.rs`): dsh loads code named in `~/local-llm/dsh-code` (patches, `profiles/web/`, a home
+    `cordis.patch.yml`, `node_modules`, `.env`), at its start and about 2 s after a change. `home::check` runs before
+    each start and every 250 ms while it runs: LLM Panel's files must hold what it wrote (write them with
+    `home::write` / `home::saved`), and `profiles/web/cordis.patch.yml` only the Limits page's rows and keys
+    (`only_limits`, from `settings::FIELDS`: a new Limits field needs nothing more, a new row its package in
+    `home::package`). Otherwise dsh is stopped, or not started, and the message names the file.
+  - Review and turns dsh starts itself (a subagent's result, a goal's next round): the backend holds a call that may
+    change files until the screen has noted them (`Ev::SnapshotNeeded` → `Cmd::SnapshotTaken`), and refuses it if that
+    fails. A background command that writes after its turn ended isn't covered until the next turn.
+  - Terminals the agent opened: `typed.rs` keeps the line each may hold and the policy judges it whole. Arrows, Escape
+    and history keys ask in Review and Turbo and are refused in Plan.
+  - `guard::patch_files` follows dsh's own patch parser, held to `tests/dsh/patch-cases.json` (made by
+    `patch-cases.mjs` from dsh's code; run it again when dsh changes). An edit whose files can't be told asks.
+  - An app the agent opened through `xdg-open` or `gio open` is the user's: a "desktop" row with its own Stop, which
+    nothing else ends. KDE's launcher leaves no mark, so apps it starts still end with the command.
+  - Picking Plan judges the calls still waiting on a card again. A message isn't sent until dsh took the mode's sandbox.
+  - The model isn't unloaded for idleness during a turn, a subagent or a compaction (`agent_use.rs`); a card left open
+    past the idle time does let it go.
   - Opening a saved session: dsh keeps only live sessions for `permissionPresets/set`, so `attach` first resumes it
     (`Client::resume`: `commands/execute` `/permission` with the session as agent), then sets the mode's sandbox.
     A prompt's request id carries the backend's start time: dsh skips an id already in the session's log.
@@ -906,8 +926,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (97): `standalone.rs`'s 5, `code.rs`'s 6 (one ignored), `code_rows.rs`'s 4, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 3 (arguments, the editor, the rows' icons), `setup_page.rs`'s 2 (steps on the
-    design's rows, times and sizes); `rows.rs`'s 6 (streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 28 run each in a child process with its own home (`target/qt-test/session/`) and
+  - Unit tests (104): `standalone.rs`'s 5, `code.rs`'s 7 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 4, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 4 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 2 (steps on the
+    design's rows, times and sizes); `rows.rs`'s 6 (streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 31 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
     send while busy, a 400-message chat streaming only its last rows, one window at a time; the scripted model
@@ -930,7 +950,9 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     `code-plan.txt`, `code-settings.txt`, `code-mcp.txt` (`CODE_MCP_ECHO=1`), `code-quit.txt`, `code-more.txt`,
     `code-recent.txt` (recent projects' "N sessions · when"), `code-error.txt` (drive.py's `killdsh` kills the
     test's own dsh by its pid mid-task, then Try again: the same session, ended rows, a new reply),
-    `code-resume.txt` (a session from an earlier start resumed in Turbo, Plan, Review and Ask), `code-failed.txt` (the failed count), `code-refused.txt` (a command Plan mode refused, live and reopened); the
+    `code-resume.txt` (a session from an earlier start resumed in Turbo, Plan, Review and Ask), `code-failed.txt` (the failed count),
+    `code-guard.txt` (an app opened on the desktop, then a plugin written into dsh's settings: stopped, and refused
+    again; its header says what the home needs), `code-refused.txt` (a command Plan mode refused, live and reopened); the
     terminal's (with `CODE_ENV="SHELL=/usr/bin/zsh"`): `code-term.txt` (drawing, keys, links, the mouse),
     `code-term-screen.txt` (vim, nano, less, a resize, selection, paste, an input method, the clipboard kept from
     programs), `code-term-end.txt` (Run and Stop with a server, the ended line, another project, the quit prompt, a
@@ -996,6 +1018,15 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, audit fixes** (branch `claude/audit-fixes`, not merged): the Qt audit's bugs B1 to B20, but B15 (it was
+  in the `Console` the new terminal replaced). Serious ones: the idle unload stopped a Code task; Review missed
+  turns dsh starts itself; an indented patch header changed files outside the project; a plugin could be put into
+  dsh's settings; a command typed into a terminal in parts got past Plan and Turbo; a browser the agent opened was
+  killed at quit; an unreadable `panel-state.json` was replaced by defaults. Small ones: temp names, the memory note
+  (encodings, two programs at once), saved group numbers, the profile editor, the sandbox after a failed set, cards
+  when Plan is picked, Hermes at quit, thinking in the context meter, the MCP list, NAT64, ended apps. The toast shows on every
+  screen now (it was inside the chat, so errors in Settings and Code were never seen). Each has a test;
+  the agent ones run against the real dsh in the jail and in scopes.
 - **2026-12-22, two Code screen fixes** (branch `claude/qt-combine`, not merged): after Rewind a server left running
   read "stopped with the agent" (dsh forks the session; the job stays the first session's, and its fork's
   `session/end-seed` says `inherited`). It reads "in background" now, and its end comes from the first session's

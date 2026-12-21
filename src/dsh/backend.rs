@@ -25,6 +25,7 @@ use super::conv::{self, Conv};
 use super::gate::{self, Gate};
 use super::mcp::Mcp;
 use super::policy::{self, Verdict};
+use super::typed::Line;
 use super::watch::{self, DshState};
 use crate::agent::{
     ApprovalMode, Backend, Background, Cmd, DownReason, Emitter, Ev, HistoryMessage, HistoryTool, Image, Link, PermissionDecision, QuestionKind, SessionInfo, StopReason,
@@ -62,6 +63,7 @@ const DENIED: &str = crate::code_state::USER_DENIED;
 const STOPPED: &str = "The user stopped the task, so this tool call was not run.";
 const CLOSED: &str = "LocalLM closed, so this tool call was not run.";
 const REMOTE: &str = "LocalLM only approves tool calls on this computer.";
+const NO_SNAPSHOT: &str = "LocalLM is in Review mode and couldn't note the project's files first, so this tool call was not run: the user couldn't have undone it. Don't retry it; tell the user.";
 const NO_GATE: &str = "LocalLM's gate didn't load in DeepSeek Harness, so the coding agent wasn't used. Try again; if it keeps happening, DeepSeek Harness may need updating.";
 const GATE_GONE: &str = "LocalLM lost its gate inside DeepSeek Harness, so the coding agent was stopped. Nothing ran without asking.";
 /// The gate went because dsh itself ended (it crashed, or something outside LLM Panel ended it).
@@ -181,6 +183,14 @@ struct Sess {
     inherited: Vec<(String, Background)>,
     /// When that session's events were last read for it.
     looked: Option<Instant>,
+    /// The sandbox dsh last took for the session.
+    sandbox: Option<&'static str>,
+    /// Review: the screen has noted the files since the last turn's end, for what runs now.
+    noted: bool,
+    /// Which [`Ev::SnapshotNeeded`] waits for its answer.
+    asked: Option<u64>,
+    /// Subagents that were let change something since then.
+    helpers: HashSet<String>,
 }
 
 /// Rewound sessions: the screen's session id, and dsh's forks of it standing behind it.
@@ -242,6 +252,16 @@ struct Waiting {
     /// A sandbox escalation (no Always allow).
     escalation: bool,
     call_id: Option<String>,
+    /// The gate's request, judged again when Plan is picked.
+    req: Value,
+}
+
+/// A call that waits for Review mode's snapshot.
+struct Early {
+    gate: u64,
+    session: String,
+    /// The gate's request, judged once the files are noted.
+    req: Value,
 }
 
 /// A call of LLM Panel's own MCP server the gate let through, until the server asks for it.
@@ -286,8 +306,13 @@ struct Worker {
     /// Subagents' sessions: their parent.
     parents: HashMap<String, String>,
     waiting: HashMap<String, Waiting>,
+    /// Calls that wait for Review mode's snapshot.
+    early: Vec<Early>,
+    /// What each of the agent's terminals may hold on its line.
+    lines: HashMap<String, Line>,
     asking: HashMap<String, Asking>,
     rules: RuleBook,
+    rules_path: PathBuf,
     rewinds: Rewinds,
     rewinds_path: PathBuf,
     mcp: Arc<Mcp>,
@@ -313,6 +338,8 @@ fn s(v: &Value, k: &str) -> String {
 impl Worker {
     fn new(d: Dsh, out: Emitter, tx: Sender<In>) -> Worker {
         let rewinds_path = d.rules.with_file_name("rewinds.json");
+        let rules_path = d.rules.clone();
+        super::home::found(&rules_path);
         let (rules, why) = RuleBook::load(d.rules);
         let log = std::env::var_os("LLM_PANEL_DSH_LOG").is_some_and(|v| v != "0");
         if let Some(why) = why {
@@ -326,11 +353,14 @@ impl Worker {
             phase: Phase::Starting { since: Instant::now(), ready_at: None },
             client: None,
             mux: None,
+            rules_path,
             gate_no: None,
             held: VecDeque::new(),
             sessions: HashMap::new(),
             parents: HashMap::new(),
             waiting: HashMap::new(),
+            early: Vec::new(),
+            lines: HashMap::new(),
             asking: HashMap::new(),
             rules,
             rewinds: Rewinds::load(&rewinds_path),
@@ -483,6 +513,15 @@ impl Worker {
 
     fn up(&mut self, client: Client, no: u64) {
         self.gate_no = Some(no);
+        self.lines.clear();
+        // dsh's own files are watched while it runs: a change there could take the gate away
+        let tx = self.tx.clone();
+        super::home::watch(self.watch.home(), self.watch.view().pid, move |why| {
+            let _ = tx.send(In::Done(Box::new(move |w: &mut Worker| {
+                w.watch.stop_dsh(&why);
+                w.down(DownReason::Exited, why);
+            })));
+        });
         self.mux = client.mux().ok();
         self.catalog = client.call("models/catalog", json!({}), CALL).ok().and_then(|v| inner(v).ok());
         self.client = Some(client);
@@ -547,6 +586,10 @@ impl Worker {
             Cmd::CreateSession { working_dir } => self.create_session(working_dir),
             Cmd::AttachSession { session_id } => self.attach(&session_id),
             Cmd::DetachSession { session_id } => {
+                // (off the screen, nobody notes its files)
+                if let Some(sess) = self.sessions.get_mut(&session_id) {
+                    (sess.noted, sess.asked) = (false, None);
+                }
                 if let Some(sess) = self.sessions.get_mut(&session_id)
                     && let Some((_, id)) = sess.follow.take()
                 {
@@ -578,6 +621,7 @@ impl Worker {
                 self.emit(Ev::AlwaysRules { session_id, rules });
             }
             Cmd::SetApprovalMode { session_id, mode } => self.set_mode(&session_id, mode),
+            Cmd::SnapshotTaken { session_id, n, ok } => self.snapshot_taken(&session_id, n, ok),
             Cmd::ListTools { session_id } => {
                 let tools = self.sessions.get(&session_id).map(|x| x.conv.offered.clone()).unwrap_or_default();
                 self.emit(Ev::Tools { session_id, tools });
@@ -928,8 +972,18 @@ impl Worker {
         if content.is_empty() {
             return;
         }
+        // under the mode's own sandbox, or not at all
+        let sandboxed = self.sessions.get(sid).is_some_and(|x| x.sandbox == Some(preset(x.mode)));
+        if !sandboxed && !self.sync_preset(sid) {
+            return self.not_sent(sid, steer, "The message wasn't sent, because the sandbox isn't set. Send it again to try once more.");
+        }
         if !steer {
             self.sync_plan_mode(sid);
+            // (the screen notes the files before it sends)
+            if let Some(x) = self.sessions.get_mut(sid) {
+                (x.noted, x.asked) = (true, None);
+            }
+            self.judge_early(sid);
         }
         self.n += 1;
         let req = json!({"request": {"requestId": request_id(self.started_ms, self.n), "sessionId": sid, "mode": if steer { "steer" } else { "queue" }, "content": content}});
@@ -944,11 +998,14 @@ impl Worker {
                 }
                 self.emit(Ev::MessageAccepted { session_id: sid.to_string() });
             }
-            Err(e) => self.error(format!("DeepSeek Harness didn't take the message: {e}")),
+            Err(e) => self.not_sent(sid, steer, format!("DeepSeek Harness didn't take the message: {e}")),
         }
     }
 
     fn cancel(&mut self, sid: &str) {
+        for e in self.take_early(|e| e.session == sid) {
+            self.gate.send(e.gate, &json!({"id": e.req["id"], "allow": false, "reason": STOPPED}));
+        }
         // what waits on the user in this session gets its answer first
         let keys: Vec<String> = self.waiting.iter().filter(|(_, w)| w.session == sid).map(|(k, _)| k.clone()).collect();
         for k in keys {
@@ -1050,6 +1107,70 @@ impl Worker {
         self.say(&format!("{sid}: mode {} -> {}", was.key(), mode.key()));
         self.sync_preset(sid);
         self.sync_plan_mode(sid);
+        // (nothing waits for a snapshot in another mode)
+        if mode != ApprovalMode::Review {
+            self.judge_early(sid);
+        }
+        // a card still up asked under the mode before: Plan never asks, so it's judged again
+        if mode == ApprovalMode::Plan {
+            let up: Vec<String> = self.waiting.iter().filter(|(_, w)| w.session == sid).map(|(k, _)| k.clone()).collect();
+            for w in up.iter().filter_map(|k| self.waiting.remove(k)).collect::<Vec<_>>() {
+                if w.escalation { self.escalation(w.gate, &w.req) } else { self.pre_tool(w.gate, &w.req) }
+            }
+        }
+    }
+
+    /// Whether a subagent that was let change something in this turn is still at it.
+    fn helpers_work(&self, sid: &str) -> bool {
+        let Some(x) = self.sessions.get(sid).filter(|x| !x.helpers.is_empty()) else { return false };
+        match self.call("session/list", json!({"_request": {}})) {
+            Ok(v) => v["items"].as_array().into_iter().flatten().any(|i| i["running"] == true && i["sessionId"].as_str().is_some_and(|s| x.helpers.contains(s))),
+            // (can't tell: the snapshot there stays)
+            Err(_) => true,
+        }
+    }
+
+    fn take_early(&mut self, pick: impl Fn(&Early) -> bool) -> Vec<Early> {
+        let (out, keep) = std::mem::take(&mut self.early).into_iter().partition(|e| pick(e));
+        self.early = keep;
+        out
+    }
+
+    /// What waited for a snapshot is judged now, as if it had just come.
+    fn judge_early(&mut self, sid: &str) {
+        for e in self.take_early(|e| e.session == sid) {
+            self.pre_tool(e.gate, &e.req);
+        }
+    }
+
+    /// The screen's word on a snapshot asked for. One from before the last turn's end says nothing
+    /// about now: that turn's review took it.
+    fn snapshot_taken(&mut self, sid: &str, n: u64, ok: bool) {
+        let Some(x) = self.sessions.get_mut(sid).filter(|x| x.asked == Some(n)) else { return };
+        x.asked = None;
+        x.noted = ok;
+        self.say(&format!("{sid}: snapshot {n}: {ok}"));
+        if ok {
+            return self.judge_early(sid);
+        }
+        for e in self.take_early(|e| e.session == sid) {
+            self.gate.send(e.gate, &json!({"id": e.req["id"], "allow": false, "reason": NO_SNAPSHOT}));
+        }
+    }
+
+    /// Asks the screen to note the files for what waits.
+    fn need_snapshot(&mut self, sid: &str) {
+        self.n += 1;
+        let n = self.n;
+        if let Some(x) = self.sessions.get_mut(sid) {
+            x.asked = Some(n);
+        }
+        self.say(&format!("{sid}: needs snapshot {n}"));
+        if !self.emit(Ev::SnapshotNeeded { session_id: sid.to_string(), n }) {
+            for e in self.take_early(|e| e.session == sid) {
+                self.gate.send(e.gate, &json!({"id": e.req["id"], "allow": false, "reason": CLOSED}));
+            }
+        }
     }
 
     /// Makes the session live in dsh if it isn't yet (see [`Client::resume`]).
@@ -1064,13 +1185,33 @@ impl Worker {
         Ok(())
     }
 
-    /// dsh's sandbox, as the session's mode says.
-    fn sync_preset(&mut self, sid: &str) {
-        let mode = self.sessions.get(sid).map(|x| x.mode).unwrap_or_default();
-        if let Some(c) = &self.client
-            && let Err(e) = c.set_preset(sid, preset(mode))
-        {
-            self.error(format!("Couldn't set the sandbox: {e}"));
+    /// dsh's sandbox, as the session's mode says. `false` if dsh didn't take it (the screen is
+    /// told): nothing is sent to the session until it does ([`Self::prompt`]).
+    fn sync_preset(&mut self, sid: &str) -> bool {
+        let Some(x) = self.sessions.get_mut(sid) else { return false };
+        let want = preset(x.mode);
+        // (an answer lost on the way may leave either)
+        x.sandbox = None;
+        match self.client.as_ref().map(|c| c.set_preset(sid, want)) {
+            Some(Ok(_)) => {
+                if let Some(x) = self.sessions.get_mut(sid) {
+                    x.sandbox = Some(want);
+                }
+                true
+            }
+            Some(Err(e)) => {
+                self.error(format!("Couldn't set the sandbox: {e}"));
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// A message dsh didn't get: the screen's turn ends (a steer's turn goes on).
+    fn not_sent(&self, sid: &str, steer: bool, why: impl std::fmt::Display) {
+        self.error(why);
+        if !steer {
+            self.emit(Ev::TurnDone { session_id: sid.to_string(), success: Some(false), stop_reason: None });
         }
     }
 
@@ -1138,6 +1279,9 @@ impl Worker {
             } else if sess.steers > 0 {
                 sess.steers -= 1;
                 out.push(Ev::SoftInterruptInjected { session_id: sid.to_string(), content: None, point: "turn_start".into() });
+            } else {
+                // dsh's own: a subagent's result, a goal's next round
+                out.push(Ev::SoftInterruptInjected { session_id: sid.to_string(), content: None, point: "turn_start".into() });
             }
         }
         if noted.steered && sess.steers > 0 {
@@ -1147,6 +1291,11 @@ impl Worker {
         // the loop guard: a call that worked ends a streak
         let mut stuck = None;
         for (tool, err, input) in &noted.ended {
+            if tool == "terminal_send"
+                && let Some(l) = self.lines.get_mut(&s(input, "sessionId"))
+            {
+                l.ended(err.is_none());
+            }
             let Some(err) = err else {
                 sess.failing = None;
                 continue;
@@ -1162,6 +1311,11 @@ impl Worker {
             }
         }
         let ended = noted.turn_ended;
+        // (asked of dsh only when a subagent was let change something since the last snapshot)
+        let helpers = ended && self.sessions[sid].mode == ApprovalMode::Review && self.helpers_work(sid);
+        if helpers {
+            self.emit(Ev::HelpersWork { session_id: sid.to_string() });
+        }
         for e in out {
             self.emit(e);
         }
@@ -1175,12 +1329,21 @@ impl Worker {
         if ended && let Some(x) = self.sessions.get_mut(sid) {
             x.failing = None;
             x.queued = 0;
+            if !helpers {
+                (x.noted, x.asked) = (false, None);
+                x.helpers.clear();
+            }
+            let more = !helpers && self.early.iter().any(|e| e.session == sid);
             // a stopped turn hands dsh's own notes back to the head of its queue, where each would
             // get a turn of its own before the person's next message: they're stale now
             let stale = x.conv.stale();
             for id in stale {
                 let r = self.call("session/updateQueue", json!({"request": {"sessionId": sid, "itemId": id, "action": {"kind": "remove"}}}));
                 self.say(&format!("{sid}: dropped dsh's note {id} from the queue: {}", r.map(|_| "ok".to_string()).unwrap_or_else(|e| e.to_string())));
+            }
+            // a subagent's call waits still: the snapshot asked for was the ended turn's
+            if more {
+                self.need_snapshot(sid);
             }
         }
     }
@@ -1312,6 +1475,9 @@ impl Worker {
             self.panel_calls.retain(|p| p.at.elapsed() < Duration::from_secs(600));
             self.panel_calls.push(PanelCall { session: session.to_string(), call_id, input: input.clone(), at: Instant::now() });
         }
+        if tool == "terminal_send" {
+            self.lines.entry(s(input, "sessionId")).or_default().sent(input["text"].as_str().unwrap_or_default(), policy::submits(input));
+        }
     }
 
     /// A call of LLM Panel's own MCP server: a screenshot the gate let through is taken on a thread
@@ -1371,6 +1537,7 @@ impl Worker {
                     self.gate_no = None;
                     self.waiting.clear();
                     self.asking.clear();
+                    self.early.clear();
                     if self.phase == Phase::Up {
                         // either way dsh and what it runs stop now; the words say which happened
                         // (a dying dsh takes its gate with it, before the watch sees it end and even
@@ -1396,6 +1563,7 @@ impl Worker {
                     Some("cancel") => {
                         let id = s(&v, "id");
                         self.waiting.retain(|_, w| w.id != id);
+                        self.early.retain(|e| e.req["id"] != id);
                         self.asking.retain(|_, a| a.id != id);
                     }
                     _ => {}
@@ -1433,10 +1601,24 @@ impl Worker {
             return deny(self, REMOTE);
         }
         let sess = &self.sessions[&sid];
+        if sess.mode == ApprovalMode::Review && !sess.noted && !policy::changes_nothing(&tool, &input) {
+            let asked = sess.asked.is_some();
+            self.early.push(Early { gate: no, session: sid.clone(), req: v.clone() });
+            if !asked {
+                self.need_snapshot(&sid);
+            }
+            return;
+        }
+        let from = s(v, "sessionId");
+        if from != sid && !policy::changes_nothing(&tool, &input) {
+            self.sessions.get_mut(&sid).unwrap().helpers.insert(from);
+        }
+        let sess = &self.sessions[&sid];
         let cwd = v["cwd"].as_str().filter(|d| Path::new(d).is_absolute()).map(PathBuf::from);
         let rules = self.rules.rules(&sid);
         let servers = self.mcp.servers();
         let on = |g: &policy::Given| crate::mcp::on_now(&g.origin, g.project.as_deref());
+        let line = self.lines.get(&s(&input, "sessionId")).filter(|_| tool == "terminal_send").cloned().unwrap_or_default();
         let verdict = policy::verdict(&policy::Call {
             tool: &tool,
             input: &input,
@@ -1444,6 +1626,7 @@ impl Worker {
             rules: &rules,
             project: sess.project.as_deref(),
             cwd: cwd.as_deref(),
+            line: &line,
             servers: &servers,
             on: &on,
         });
@@ -1467,7 +1650,7 @@ impl Worker {
                     reason: reason.clone(),
                 };
                 if self.emit(ev) {
-                    self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input, reason, escalation: false, call_id });
+                    self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input, reason, escalation: false, call_id, req: v.clone() });
                 } else {
                     deny(self, CLOSED);
                 }
@@ -1501,7 +1684,7 @@ impl Worker {
             reason: Some(reason.clone()),
         };
         if self.emit(ev) {
-            self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input: Value::Null, reason: Some(reason), escalation: true, call_id });
+            self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input: Value::Null, reason: Some(reason), escalation: true, call_id, req: v.clone() });
         } else {
             self.gate.send(no, &json!({"id": id, "allow": false}));
         }
@@ -1552,7 +1735,7 @@ impl Worker {
     }
 
     fn save_rules(&self) {
-        if let Err(e) = self.rules.save() {
+        if let Err(e) = super::home::saved(&self.rules_path, || self.rules.save()) {
             self.error(format!("Couldn't save the Always-allow rules: {e}"));
         }
     }
@@ -1744,5 +1927,75 @@ mod tests {
         assert_eq!((s.session_id.as_str(), s.title.as_deref(), s.working_dir.as_deref(), s.status.as_str(), s.updated_at_ms), ("s1", Some("Fix it"), Some("/p"), "running", Some(1700000000000)));
         let i = json!({"sessionId": "s2", "projections": {"values": {"title": "Plain"}}});
         assert_eq!(session_info(&i).unwrap().title.as_deref(), Some("Plain"));
+    }
+
+    /// What a stand-in dsh was asked, in order; `refuse` of its answers to `permissionPresets/set`
+    /// are errors.
+    fn stand_in(refuse: usize) -> (Client, Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            let mut left = refuse;
+            for s in l.incoming() {
+                let Ok(mut s) = s else { return };
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let (mut first, mut len) = (String::new(), 0usize);
+                let _ = r.read_line(&mut first);
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(n) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = n.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; len];
+                let _ = r.read_exact(&mut body);
+                let what = first.split_whitespace().nth(1).unwrap_or_default().trim_start_matches("/api/").to_string();
+                let no = what == "permissionPresets/set" && left > 0;
+                left -= no as usize;
+                log.lock().unwrap().push(what);
+                let answer = if no { r#"{"result":{"ok":false,"error":{"code":"permission","message":"no live session"}}}"# } else { r#"{"result":{"ok":true,"value":{}}}"# };
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
+            }
+        });
+        (Client::unsigned(port), asked)
+    }
+
+    /// A message goes only under its mode's sandbox: while dsh doesn't take that, nothing is sent
+    /// and the screen's turn ends.
+    #[test]
+    fn nothing_is_sent_until_the_sandbox_is_set() {
+        let home = std::env::temp_dir().join(format!("lp-sandbox-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let watch = Arc::new(watch::Engine::new(watch::Setup {
+            config: Box::new(|| Err("not in this test".into())),
+            home: home.clone(),
+            state_file: home.join("processes.json"),
+            repaint: Default::default(),
+            mcp: None,
+        }));
+        let dsh = Dsh::new(watch, Gate::new(&home).unwrap(), home.join("approvals.json"), Arc::new(Mcp::new(&home, None)));
+        let ((out, evs), (tx, _rx)) = (channel(), channel());
+        let mut w = Worker::new(dsh, Emitter::to(out), tx);
+        let (client, asked) = stand_in(2);
+        w.client = Some(client);
+        let asked = || std::mem::take(&mut *asked.lock().unwrap());
+        w.set_mode("s", ApprovalMode::Ask);
+        assert_eq!(asked(), ["permissionPresets/set"]);
+        w.prompt("s", "hello", &[], false);
+        assert_eq!(asked(), ["permissionPresets/set"], "asked again, refused again, and nothing sent");
+        let got: Vec<Ev> = evs.try_iter().collect();
+        assert!(got.iter().any(|e| matches!(e, Ev::Error { message, .. } if message.contains("wasn't sent"))), "{got:?}");
+        assert!(matches!(got.last(), Some(Ev::TurnDone { success: Some(false), .. })), "{got:?}");
+        w.prompt("s", "hello", &[], false);
+        assert_eq!(asked(), ["permissionPresets/set", "session/prompt"]);
+        w.prompt("s", "more", &[], true);
+        assert_eq!(asked(), ["session/prompt"], "set once");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

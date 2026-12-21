@@ -13,6 +13,9 @@ FormDialog {
 
     property var profiles: []
     property int active: 0
+    // what the profiles were read from, sent back with them; and whether they could be read at all
+    property string seen: ""
+    property bool unread: false
     // the profile being edited, or -1 for a new one
     property int index: -1
     property bool remote: false
@@ -28,13 +31,15 @@ FormDialog {
     readonly property bool locked: running && !Backend.remote && index === active
 
     function edit(i: int) {
-        const all = JSON.parse(Backend.profileList());
-        profiles = all.profiles;
-        active = all.active;
+        seen = Backend.profileList();
+        const all = JSON.parse(seen);
+        unread = all.error !== undefined;
+        profiles = unread ? [] : all.profiles;
+        active = unread ? 0 : all.active;
         index = i;
         found = JSON.parse(Backend.modelFiles());
-        error = "";
-        const p = i >= 0 ? profiles[i] : {
+        error = unread ? all.error : "";
+        const p = i >= 0 && i < profiles.length ? profiles[i] : {
             name: qsTr("Local model"),
             is_remote: false,
             model: found.gguf.length > 0 ? found.gguf[0] : "",
@@ -97,7 +102,7 @@ FormDialog {
     }
 
     function save(list, active) {
-        const err = Backend.saveProfiles(JSON.stringify(list), active);
+        const err = Backend.saveProfiles(JSON.stringify(list), active, seen);
         if (err !== "") {
             error = err;
             return;
@@ -108,7 +113,7 @@ FormDialog {
     title: index < 0 ? qsTr("Add a profile") : qsTr("Edit the profile")
     iconName: remote ? "globe" : "cpu"
     actionText: index < 0 ? qsTr("Add") : qsTr("Save")
-    actionEnabled: nameField.text.trim() !== "" && modelField.text.trim() !== "" && (!remote || baseField.text.trim() !== "")
+    actionEnabled: !unread && nameField.text.trim() !== "" && modelField.text.trim() !== "" && (!remote || baseField.text.trim() !== "")
     canDelete: index >= 0 && profiles.length > 1 && !locked
     onAct: {
         const list = profiles.slice();

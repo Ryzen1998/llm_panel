@@ -166,7 +166,7 @@ Item {
                 x: Theme.space12
                 y: Theme.space10
                 width: parent.width - 2 * Theme.space12
-                text: qsTr("Started by the coding agent, in this project or another. They keep running while you're in Chat; quitting LocalLM stops them.")
+                text: qsTr("Started by the coding agent, in this project or another. They keep running while you're in Chat; quitting LocalLM stops them, but not what's opened on your desktop.")
                 wrapMode: Text.WordWrap
                 lineHeight: Math.round(17 * Theme.zoom)
                 lineHeightMode: Text.FixedHeight

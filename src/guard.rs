@@ -23,7 +23,12 @@ pub fn still_asks(tool: &str, input: &Value, project: Option<&Path>, cwd: Option
     let project = project.map(real);
     let cwd = cwd.map(Path::to_path_buf).or_else(|| project.clone());
     if crate::agent::EDIT_TOOLS.contains(&tool) {
-        for f in edit_targets(input) {
+        let files = match edit_targets(input) {
+            Ok(files) if !files.is_empty() => files,
+            Ok(_) => return Some("it doesn't say which files it changes".into()),
+            Err(why) => return Some(format!("LocalLM can't read which files it changes ({why})")),
+        };
+        for f in files {
             let p = resolve(&f, cwd.as_deref()).map(|p| real(&p));
             if p.as_deref().is_some_and(|p| panel_owns(p, project.as_deref())) {
                 return Some(format!("it changes {f}, in LocalLM's own folder"));
@@ -51,13 +56,30 @@ pub fn still_asks(tool: &str, input: &Value, project: Option<&Path>, cwd: Option
     })
 }
 
-/// The files an edit, write or patch call changes, as written in it.
-fn edit_targets(input: &Value) -> Vec<String> {
+/// Why opening a terminal in `dir` asks: what's typed there later has its paths from there.
+pub fn terminal_folder(dir: &str, project: Option<&Path>, cwd: Option<&Path>) -> Option<String> {
+    let project = project.map(real);
+    let p = resolve(dir, cwd.or(project.as_deref())).map(|p| real(&p));
+    if p.as_deref().is_some_and(|p| panel_owns(p, project.as_deref())) {
+        return Some(format!("it opens a terminal in {dir}, LocalLM's own folder"));
+    }
+    let inside = p.zip(project).is_some_and(|(p, root)| p.starts_with(root));
+    (!inside).then(|| format!("it opens a terminal in {dir}, outside the project"))
+}
+
+/// The files an edit, write or patch call changes, as written in it. dsh's patch (`input`) is read
+/// exactly as dsh reads it ([`patch_files`]), or not at all.
+pub fn edit_targets(input: &Value) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = ["file_path", "path"].iter().filter_map(|k| input[*k].as_str()).map(String::from).collect();
-    for k in ["patch_text", "patch", "input"] {
+    if let Some(text) = input["input"].as_str() {
+        out.extend(patch_files(text)?);
+        return Ok(out);
+    }
+    for k in ["patch_text", "patch"] {
         let Some(text) = input[k].as_str() else { continue };
         for line in text.lines() {
-            let header = ["*** Update File:", "*** Add File:", "*** Delete File:", "*** Move to:"].iter().find_map(|h| line.strip_prefix(h));
+            // (indented headers count: taken for one, a line of a file's text only asks once more)
+            let header = ["*** Update File:", "*** Add File:", "*** Delete File:", "*** Move to:"].iter().find_map(|h| line.trim_start().strip_prefix(h));
             let unified = || {
                 let p = line.strip_prefix("+++ ").or_else(|| line.strip_prefix("--- "))?;
                 let p = p.split('\t').next().unwrap_or(p).trim();
@@ -68,7 +90,116 @@ fn edit_targets(input: &Value) -> Vec<String> {
             }
         }
     }
-    out
+    Ok(out)
+}
+
+/// The files a patch changes, moves' targets included, as dsh's own parser finds them
+/// (`dsh-fs-patch/src/parse.ts`, checked against it on `tests/dsh/patch-cases.json`). `Err` where it
+/// refuses the patch. (Rust's `trim` and dsh's cut the same characters, Unicode's White_Space.)
+pub fn patch_files(patch: &str) -> Result<Vec<String>, String> {
+    // JavaScript's split(/\r?\n/)
+    let mut lines: Vec<&str> = patch.trim().split('\n').collect();
+    let n = lines.len();
+    for l in &mut lines[..n - 1] {
+        *l = l.strip_suffix('\r').unwrap_or(l);
+    }
+    if ["<<EOF", "<<'EOF'", "<<\"EOF\""].contains(&lines[0]) && lines[n - 1].ends_with("EOF") && n >= 4 {
+        lines = lines[1..n - 1].to_vec();
+    }
+    let end = lines.len() - 1;
+    if lines[0].trim() != "*** Begin Patch" {
+        return Err("no \"*** Begin Patch\"".into());
+    }
+    if lines[end].trim() != "*** End Patch" {
+        return Err("no \"*** End Patch\"".into());
+    }
+    for l in &mut lines[..end] {
+        *l = l.strip_suffix('\r').unwrap_or(l);
+    }
+    /// What the line above belongs to.
+    enum At {
+        Nothing,
+        Add,
+        Delete,
+        Update(Hunks),
+    }
+    /// An update's hunks so far: none (moved or not), the last one empty, with lines, or closed by
+    /// "*** End of File".
+    #[derive(Clone, Copy, PartialEq)]
+    enum Hunks {
+        None { moved: bool },
+        Empty,
+        Some,
+        Closed,
+    }
+    let bad = |i: usize| Err(format!("line {} of the patch", i + 1));
+    let mut files = vec![];
+    let mut at = At::Nothing;
+    let mut ended = false;
+    for (i, line) in lines.iter().enumerate().skip(1) {
+        let header = if matches!(at, At::Update(_)) && i != end { line.trim_end() } else { line.trim() };
+        if ended && i != end {
+            if !line.trim().is_empty() {
+                return bad(i);
+            }
+            continue;
+        }
+        let new = [("*** Add File: ", At::Add), ("*** Delete File: ", At::Delete), ("*** Update File: ", At::Update(Hunks::None { moved: false }))]
+            .into_iter()
+            .find_map(|(h, at)| Some((header.strip_prefix(h)?, at)));
+        if header == "*** End Patch" || new.is_some() {
+            // an update needs a hunk, and its last one lines
+            if matches!(at, At::Update(Hunks::None { .. } | Hunks::Empty)) {
+                return bad(i);
+            }
+            match new {
+                Some((path, new)) => {
+                    files.push(path.to_string());
+                    at = new;
+                }
+                None => ended = true,
+            }
+            continue;
+        }
+        match &mut at {
+            At::Add if line.starts_with('+') => {}
+            At::Update(h) => {
+                let text = line.trim_end();
+                let marker = text == "@@" || text.starts_with("@@ ");
+                if *h == Hunks::Closed {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if !marker {
+                        return bad(i);
+                    }
+                }
+                if *h == (Hunks::None { moved: false })
+                    && let Some(to) = text.strip_prefix("*** Move to: ")
+                {
+                    files.push(to.to_string());
+                    *h = Hunks::None { moved: true };
+                } else if marker {
+                    if *h == Hunks::Empty {
+                        return bad(i);
+                    }
+                    *h = Hunks::Empty;
+                } else if text == "*** End of File" {
+                    match h {
+                        Hunks::None { .. } => {}
+                        Hunks::Empty => return bad(i),
+                        _ => *h = Hunks::Closed,
+                    }
+                } else if line.is_empty() || line.starts_with([' ', '+', '-']) {
+                    *h = Hunks::Some;
+                } else {
+                    return bad(i);
+                }
+            }
+            _ => return bad(i),
+        }
+    }
+    Ok(files)
 }
 
 /// Why this command line asks, if it does. `cwd` follows its `cd`s (`None`: not known).
@@ -95,6 +226,10 @@ fn command_risk(line: &str, project: Option<&Path>, mut cwd: Option<PathBuf>, de
             "eval" => command_risk(&args.join(" "), project, cwd.clone(), depth + 1),
             "cd" | "pushd" => {
                 cwd = change_dir(args, cwd.as_deref());
+                None
+            }
+            "popd" => {
+                cwd = None;
                 None
             }
             _ => None,
@@ -1028,6 +1163,14 @@ fn shell_commands(line: &str, depth: u32) -> Vec<Vec<String>> {
     let mut i = 0;
     while i < c.len() {
         match c[i] {
+            // bash's $'…', where a backslash escapes, and $"…", a plain "…"
+            '$' if c.get(i + 1) == Some(&'\'') => {
+                w.in_word = true;
+                let end = ansi_end(&c, i + 2);
+                w.word.push_str(&ansi_text(&c[(i + 2).min(end)..end]));
+                i = end;
+            }
+            '$' if c.get(i + 1) == Some(&'"') => {}
             '\'' => {
                 w.in_word = true;
                 i += 1;
@@ -1144,6 +1287,55 @@ fn shell_commands(line: &str, depth: u32) -> Vec<Vec<String>> {
     out
 }
 
+/// Where the `$'…'` whose text starts at `i` ends (its quote), or the end of the line.
+fn ansi_end(c: &[char], mut i: usize) -> usize {
+    while i < c.len() && c[i] != '\'' {
+        i += if c[i] == '\\' { 2 } else { 1 };
+    }
+    i.min(c.len())
+}
+
+/// What bash makes of the text in `$'…'`.
+fn ansi_text(c: &[char]) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        let x = c[i];
+        i += 1;
+        if x != '\\' || i == c.len() {
+            out.push(x);
+            continue;
+        }
+        // up to `most` digits of a character's number
+        let number = |from: usize, most: usize, radix: u32| {
+            let digits: String = c[from..].iter().take(most).take_while(|d| d.is_digit(radix)).collect();
+            (digits.len(), u32::from_str_radix(&digits, radix).ok().and_then(char::from_u32))
+        };
+        let e = c[i];
+        let (digits, made) = match e {
+            'x' => number(i + 1, 2, 16),
+            'u' => number(i + 1, 4, 16),
+            'U' => number(i + 1, 8, 16),
+            '0'..='7' => number(i, 3, 8),
+            _ => (0, None),
+        };
+        if let Some(m) = made {
+            out.push(m);
+            i += digits + usize::from(!e.is_ascii_digit());
+            continue;
+        }
+        out.push(match e {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'a' | 'b' | 'e' | 'E' | 'f' | 'v' => ' ',
+            e => e,
+        });
+        i += 1;
+    }
+    out
+}
+
 /// Where `$(` opened at `start - 2` closes (its `)`), or the end of the line.
 fn closing(c: &[char], start: usize) -> usize {
     let mut depth = 1;
@@ -1151,6 +1343,7 @@ fn closing(c: &[char], start: usize) -> usize {
     while i < c.len() {
         match c[i] {
             '\\' => i += 1,
+            '$' if c.get(i + 1) == Some(&'\'') => i = ansi_end(c, i + 2),
             '\'' => {
                 i += 1;
                 while i < c.len() && c[i] != '\'' {
@@ -1488,6 +1681,55 @@ mod tests {
         assert!(edit(&at(&["jcode", "x", "a.rs"]), &root.join("jcode").join("x")).is_some());
         assert!(edit(&at(&["a.rs"]), &root).is_some());
         let _ = std::fs::remove_dir_all(proj);
+    }
+
+    /// Patches are read as dsh reads them: the same files, moves included, and refused where it
+    /// refuses. (`LLM_PANEL_PATCH_CASES` names another file of cases, for a long run.)
+    #[test]
+    fn a_patch_changes_the_files_dsh_says() {
+        let text = match std::env::var_os("LLM_PANEL_PATCH_CASES") {
+            Some(f) => std::fs::read_to_string(f).unwrap(),
+            None => include_str!("../tests/dsh/patch-cases.json").to_string(),
+        };
+        let cases: Vec<(String, Option<Vec<String>>)> = serde_json::from_str(&text).unwrap();
+        assert!(cases.len() >= 400 && cases.iter().any(|c| c.1.is_none()));
+        for (patch, files) in cases {
+            assert_eq!(patch_files(&patch).ok(), files, "{patch:?}");
+        }
+    }
+
+    /// bash's `$'…'` ends at its own quote, not at an escaped one, and says what its escapes say.
+    #[test]
+    fn bashs_other_quotes_hide_nothing() {
+        let p = Path::new("/p");
+        let asks = |l: &str| still_asks("bash", &json!({ "command": l }), Some(p), None).is_some();
+        for l in [r"echo $'\''; sudo ls '#'", r"$'\x73udo' ls", r"$'\163udo' ls", r"$'s\u0075do' ls", "$\"sudo\" ls", r"echo $(echo $'\''; sudo ls '#')", r"rm -rf $'/var/x'"] {
+            assert!(asks(l), "{l}");
+        }
+        for l in [r"echo $'it\'s; sudo ls'", "echo $\"a; sudo b\"", r"rm -rf $'x\ty'", "echo $'open", "echo $'"] {
+            assert!(!asks(l), "{l}");
+        }
+    }
+
+    /// An edit whose files can't be told asks; one of jcode's patches is read as before.
+    #[test]
+    fn an_edit_whose_files_cant_be_read_asks() {
+        let proj = std::env::temp_dir().join(format!("lp-guard-unread-{}", std::process::id()));
+        std::fs::create_dir_all(&proj).unwrap();
+        let asks = |tool: &str, input: Value| still_asks(tool, &input, Some(&proj), None);
+        let patch = |k: &str, body: &str| json!({ k: format!("*** Begin Patch\n{body}\n*** End Patch") });
+        for k in ["input", "patch_text"] {
+            assert_eq!(asks("apply_patch", patch(k, "*** Add File: a\n+x")), None);
+            assert_eq!(asks("apply_patch", patch(k, "*** Update File: a\n*** Move to: b\n@@\n+x")), None);
+            for out in ["*** Add File: a\n+x\n \t*** Delete File: /etc/x", "*** Update File: a\n*** Move to: /etc/x\n@@\n+x"] {
+                assert_eq!(asks("apply_patch", patch(k, out)).as_deref(), Some("it changes /etc/x, outside the project"), "{k} {out}");
+            }
+        }
+        assert!(asks("apply_patch", patch("input", "junk")).unwrap().contains("can't read which files"));
+        for (tool, input) in [("apply_patch", json!({"input": 5})), ("apply_patch", json!({})), ("edit", json!({"file_path": ["/etc/x"]})), ("write", json!({"content": "x"}))] {
+            assert!(asks(tool, input.clone()).is_some(), "{tool} {input}");
+        }
+        std::fs::remove_dir_all(&proj).unwrap();
     }
 }
 

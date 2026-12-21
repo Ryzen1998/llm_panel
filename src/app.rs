@@ -4466,7 +4466,8 @@ impl App {
                     });
                 });
                 if ok || r.should_close() {
-                    // acknowledged: from here on saving over the file is fine (the original was copied aside)
+                    // acknowledged: from here on settings are saved, unless the file couldn't be read
+                    // or copied aside (`Settings::keep_file`)
                     self.s.load_error = None;
                     if then_setup {
                         open_setup = true;

@@ -11,6 +11,7 @@ use crate::markdown::Look;
 use crate::markdown::Kind;
 use crate::rows::{self, Colours, Row, RowKind};
 use crate::tools::{self, Launcher, Tool};
+use llm_panel_engine::agent_use::AgentUse;
 use llm_panel_engine::api;
 use llm_panel_engine::core::Core;
 use llm_panel_engine::effort::Effort;
@@ -654,6 +655,15 @@ impl Session {
         Ok(())
     }
 
+    /// The profile editor's save: refused if the profiles aren't the ones it was shown (`seen`) any
+    /// more, since saving would drop or undo what changed.
+    pub fn edit_profiles(&mut self, profiles: Vec<ModelProfile>, active: usize, seen: &(Vec<ModelProfile>, usize)) -> Result<(), String> {
+        if self.profiles() != *seen {
+            return Err("The profiles have changed since this was opened, so nothing was saved. Close it and open it again.".into());
+        }
+        self.set_profiles(profiles, active)
+    }
+
     /// Setup's finished profile becomes the one in use (`setup::place_setup_profile`, as the egui
     /// app puts it), and the model gets setup's context size.
     pub fn apply_setup(&mut self, profile: ModelProfile, ctx: u64) -> Result<(), String> {
@@ -663,6 +673,11 @@ impl Session {
         self.core.handle(SELF, Cmd::SetCtx { ctx });
         self.absorb();
         Ok(())
+    }
+
+    /// The Code screen's word on whether its agent uses the model.
+    pub fn set_agent_use(&mut self, agent: AgentUse) {
+        self.core.agent = agent;
     }
 
     /// Whether the window is in front.
@@ -777,6 +792,10 @@ impl Session {
                 let up = st.is_some_and(|s| !s.is_remote && matches!(s.status, Server::Ready | Server::Loading));
                 if !up {
                     self.core.handle(SELF, Cmd::SetCtx { ctx });
+                } else if st.is_some_and(|s| s.ctx_sel != ctx) && self.core.agent.task() {
+                    // (egui has the model stopped first; here the reload would end the task)
+                    let text = "The coding agent is using the model. Change the context size when its task ends, or stop the task first.".into();
+                    self.out.push(Out::Toast { text, err: true });
                 } else if st.is_some_and(|s| s.ctx_sel != ctx) {
                     self.reload = Some(ctx);
                     self.core.handle(SELF, Cmd::StopModel);
@@ -2115,6 +2134,57 @@ mod tests {
         });
     }
 
+    /// The idle unload waits for the Code screen's agent as it does for a chat, then goes on.
+    #[test]
+    fn the_model_stays_while_the_code_screens_agent_works() {
+        isolated("the_model_stays_while_the_code_screens_agent_works", || {
+            install_test_launchers();
+            let mut s = settings();
+            s.profiles = vec![fake_server::local_profile()];
+            s.idle_unload_mins = 1;
+            let mut t = T::with(s);
+            t.s.own_server_only();
+            let agent = AgentUse::default();
+            t.s.set_agent_use(agent.clone());
+            let state = |t: &T| t.last_status().server_state.clone();
+            let stays = |t: &mut T, for_ms: u64, why: &str| {
+                let t0 = Instant::now();
+                while t0.elapsed() < Duration::from_millis(for_ms) {
+                    t.s.tick();
+                    t.pump();
+                    assert_eq!(state(t), "ready", "{why}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            t.s.server(ServerAct::Start);
+            t.until("ready", |t| t.status.last().is_some_and(|s| s.server_state == "ready"));
+            // (an idle "minute" of 600 ms)
+            t.s.core.idle_minute = Duration::from_millis(600);
+            assert!(agent.begin());
+            stays(&mut t, 1500, "the agent works");
+            // another context size would stop the model under the task
+            t.s.server(ServerAct::Context(65536));
+            stays(&mut t, 100, "a context size picked during a task");
+            assert!(t.other.iter().any(|o| matches!(o, Out::Toast { text, err: true } if text.contains("coding agent is using the model"))));
+            // a card waits for the user: the time counts from then
+            agent.set(true, false);
+            stays(&mut t, 350, "the time counts from the card");
+            agent.set(true, true);
+            stays(&mut t, 800, "answered: it works again");
+            // the end: the model goes once the time is up, and a task coming now hears of it
+            agent.set(false, false);
+            stays(&mut t, 350, "the time counts from the task's end");
+            t.until("unloaded", |t| state(t) != "ready");
+            assert!(!agent.begin());
+            t.until("stopped", |t| state(t) == "stopped");
+            t.s.server(ServerAct::Start);
+            t.until("ready again", |t| state(t) == "ready");
+            assert!(agent.begin());
+            t.s.server(ServerAct::Stop);
+            t.until("stopped", |t| state(t) == "stopped");
+        });
+    }
+
     /// A tool that opens as `sleep` in a process group of its own, as a terminal is started.
     fn sleeper(_: &tools::Launch) -> Result<Child, String> {
         use std::os::unix::process::CommandExt;
@@ -2204,6 +2274,30 @@ mod tests {
     }
 
     #[test]
+    fn the_profile_editor_never_drops_profiles_it_didnt_see() {
+        isolated("the_profile_editor_never_drops_profiles_it_didnt_see", || {
+            let mut t = T::new();
+            t.s.own_server_only();
+            let remote = |name: &str| ModelProfile { name: name.into(), ..fake_server::profile() };
+            // the editor was shown nothing, or an older list
+            let seen = t.s.profiles();
+            for old in [(vec![], 0), (seen.0.clone(), 1)] {
+                assert!(t.s.edit_profiles(vec![remote("New")], 0, &old).unwrap_err().contains("have changed"));
+            }
+            assert_eq!(t.s.profiles(), seen);
+            // its own list, with one more: taken, and saved
+            let mut more = seen.0.clone();
+            more.push(remote("New"));
+            t.s.edit_profiles(more.clone(), seen.1, &seen).unwrap();
+            assert_eq!(t.s.profiles().0, more);
+            assert_eq!(Settings::load().profiles, more);
+            // the same dialog again would drop it
+            assert!(t.s.edit_profiles(seen.0.clone(), 0, &seen).is_err());
+            assert_eq!(t.s.profiles().0, more);
+        });
+    }
+
+    #[test]
     fn a_profile_on_the_model_servers_port_is_refused_under_test() {
         isolated("a_profile_on_the_model_servers_port_is_refused_under_test", || {
             let mut t = T::new();
@@ -2262,10 +2356,18 @@ mod tests {
             assert!(m.reasoning.starts_with("The user wants a short answer."));
             assert!(m.think_secs.is_some());
             assert_eq!(m.content, SHORT);
+            // the context: what the next message will send again, which leaves the thinking out
+            let answer = fake_server::pieces_of(SHORT).len() as u64;
+            assert_eq!(t.saved().ctx_tokens, 512 + answer, "the prompt and the answer's pieces");
+            assert_eq!(t.win().chat_tokens, 512 + answer);
             let last = t.win().rows.last().unwrap();
             assert!(!last.head.thinking && last.head.think_secs.is_some() && !last.head.reasoning.is_empty());
             assert!(t.status.iter().any(|s| s.think_secs >= 0), "the status counted the thinking");
             assert_eq!((t.last_status().think_secs, t.last_status().can_send), (-1, true));
+            t.send("[[short]] and then");
+            assert_eq!(t.done(), "");
+            let sent = fake_server::requests().last().unwrap()["messages"].to_string();
+            assert!(sent.contains(SHORT) && !sent.contains("The user wants a short answer"), "{sent}");
         });
     }
 

@@ -35,7 +35,7 @@ Item {
         return parts.length > 0 ? parts[parts.length - 1] : project;
     }
     readonly property var places: typeof addresses === "string" ? addresses.split(" ").filter(a => a !== "") : addresses ? Array.from(addresses) : []
-    readonly property string kindWord: kind === "terminal" ? qsTr("terminal") : kind === "process" ? qsTr("process") : qsTr("background")
+    readonly property string kindWord: kind === "terminal" ? qsTr("terminal") : kind === "process" ? qsTr("process") : kind === "desktop" ? qsTr("opened on your desktop") : qsTr("background")
     readonly property string statusWord: status === "stopping" ? qsTr("stopping…") : status === "exited" ? (watch.coded(exitCode) ? qsTr("exited %1").arg(exitCode) : qsTr("exited")) : status === "failed" ? qsTr("failed") : status === "stopped" ? qsTr("stopped") : ""
 
     signal stopRequested(key: string)

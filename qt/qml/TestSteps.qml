@@ -528,6 +528,9 @@ Item {
             else
                 t.settingsPage.memorySheet.mode = 0;
             break;
+        case "savememory":
+            t.settingsPage.memorySheet.saveText();
+            break;
         case "addfact":
             if (t.settingsPage.memorySheet.change("add", -1, arg))
                 t.settingsPage.memorySheet.added = t.settingsPage.memorySheet.added.concat([arg]);

@@ -28,14 +28,56 @@ pub fn path() -> PathBuf {
 /// left out; Windows line ends are read like any other.
 pub fn read() -> Result<String, String> {
     match std::fs::read(path()) {
-        Ok(b) => Ok(String::from_utf8_lossy(b.strip_prefix("\u{FEFF}".as_bytes()).unwrap_or(&b)).into_owned()),
+        Ok(b) => Ok(decode(b.strip_prefix("\u{FEFF}".as_bytes()).unwrap_or(&b))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(format!("Couldn't read {}: {e}", path().display())),
     }
 }
 
-/// Replaces the note (atomically: temp file, fsync, rename).
+/// The note's bytes as text: UTF-8, and any byte that isn't is the character Latin-1 has for it (an
+/// old editor's "café"), so saving the note keeps its words.
+fn decode(bytes: &[u8]) -> String {
+    bytes.utf8_chunks().flat_map(|c| c.valid().chars().chain(c.invalid().iter().map(|&b| b as char))).collect()
+}
+
+/// Held while the note is read, changed and written, so changes made at once (Settings, a chat's
+/// Remember this) are all kept.
+static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The same between programs (two LLM Panels, the daemon): a lock on the folder, which goes with the
+/// handle. One that can't be had within a second is done without. A text editor takes no lock: what
+/// it saves in the few milliseconds of a change is lost.
+fn lock_folder() -> Option<std::fs::File> {
+    let f = std::fs::File::open(store::root()).ok()?;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while !crate::platform::fs::try_lock(&f, true).ok()? {
+        if std::time::Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    Some(f)
+}
+
+/// Reads the note, changes it and writes it back, with no other change of LLM Panel's between.
+/// `change` gives the new text, or `None` to leave the note as it is.
+pub fn change<T>(change: impl FnOnce(String) -> Result<(Option<String>, T), String>) -> Result<T, String> {
+    let _held = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    let _folder = lock_folder();
+    let (new, out) = change(read()?)?;
+    if let Some(new) = new {
+        write_held(&new)?;
+    }
+    Ok(out)
+}
+
+/// Replaces the note (atomically: temp file, fsync, rename). A note that can't be read isn't
+/// replaced.
 pub fn write(text: &str) -> Result<(), String> {
+    change(|_| Ok((Some(text.to_string()), ())))
+}
+
+fn write_held(text: &str) -> Result<(), String> {
     store::write_atomic(&path(), text.as_bytes()).map_err(|e| format!("Couldn't save {}: {e}", path().display()))
 }
 
@@ -161,35 +203,35 @@ pub fn add(fact: &str) -> Result<Added, String> {
     if fact.is_empty() {
         return Err("There's nothing to remember".into());
     }
-    let text = read()?;
-    let k = key(&fact);
-    if facts(&text).iter().any(|f| key(f) == k) {
-        return Ok(Added::Already);
-    }
-    let mut out = text;
-    if !out.is_empty() && !out.ends_with('\n') {
+    change(|text| {
+        let k = key(&fact);
+        if facts(&text).iter().any(|f| key(f) == k) {
+            return Ok((None, Added::Already));
+        }
+        let mut out = text;
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("- ");
+        out.push_str(&fact);
         out.push('\n');
-    }
-    out.push_str("- ");
-    out.push_str(&fact);
-    out.push('\n');
-    write(&out)?;
-    Ok(Added::New(fact))
+        Ok((Some(out), Added::New(fact)))
+    })
 }
 
 /// Takes a fact out of the note (its last copy). `Ok(false)` if the note doesn't hold it, for
 /// instance because it was edited since.
 pub fn remove(fact: &str) -> Result<bool, String> {
-    let text = read()?;
-    let k = key(fact);
-    let lines: Vec<&str> = text.lines().collect();
-    let Some(at) = lines.iter().rposition(|l| fact_of(l).is_some_and(|f| key(f) == k)) else { return Ok(false) };
-    let mut out: String = lines.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, l)| format!("{l}\n")).collect();
-    if out.trim().is_empty() {
-        out.clear();
-    }
-    write(&out)?;
-    Ok(true)
+    change(|text| {
+        let k = key(fact);
+        let lines: Vec<&str> = text.lines().collect();
+        let Some(at) = lines.iter().rposition(|l| fact_of(l).is_some_and(|f| key(f) == k)) else { return Ok((None, false)) };
+        let mut out: String = lines.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, l)| format!("{l}\n")).collect();
+        if out.trim().is_empty() {
+            out.clear();
+        }
+        Ok((Some(out), true))
+    })
 }
 
 /// Text to start a "Remember this" from: the message made one line, cut at about `max` chars.
@@ -273,6 +315,7 @@ mod tests {
     /// one refuses to touch the user's own note in case they don't.
     #[test]
     fn add_and_remove_round_trip() {
+        let _g = audit_data::ONE.lock().unwrap_or_else(|e| e.into_inner());
         let home = std::env::var("HOME").unwrap_or_default();
         if home.is_empty() || real_home().is_some_and(|h| h.trim_end_matches('/') == home.trim_end_matches('/')) {
             eprintln!("skipped: HOME is the real home folder; run the tests under a fake HOME");
@@ -297,5 +340,109 @@ mod tests {
         assert!(for_prompt(&s).is_none());
         assert_eq!(prompt_tokens(&s), 0);
         let _ = std::fs::remove_file(path());
+    }
+}
+
+#[cfg(test)]
+mod audit_data {
+    use super::*;
+    use crate::platform::user::real_home;
+
+    fn fake_home_only() -> bool {
+        let home = std::env::var("HOME").unwrap_or_default();
+        !(home.is_empty() || real_home().is_some_and(|h| h.trim_end_matches('/') == home.trim_end_matches('/')))
+    }
+
+    /// One test at a time has the note.
+    pub(super) static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A note saved in another encoding (Windows' ANSI "café" from an old Notepad) keeps its words
+    /// when Remember this adds a fact.
+    #[test]
+    fn remember_keeps_a_notes_other_bytes() {
+        assert!(fake_home_only(), "run under a fake HOME");
+        let _g = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        std::fs::create_dir_all(store::root()).unwrap();
+        std::fs::write(path(), b"- Likes caf\xe9 au lait\n").unwrap();
+        add("Uses KDE").unwrap();
+        let bytes = std::fs::read(path()).unwrap();
+        let _ = std::fs::remove_file(path());
+        assert_eq!(String::from_utf8_lossy(&bytes), "- Likes caf\u{e9} au lait\n- Uses KDE\n");
+    }
+
+    /// A note that can't be read right now isn't replaced, by any change.
+    #[test]
+    #[cfg(unix)]
+    fn a_note_that_cant_be_read_isnt_replaced() {
+        assert!(fake_home_only(), "run under a fake HOME");
+        let _g = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        std::fs::create_dir_all(store::root()).unwrap();
+        std::fs::write(path(), "- Mine\n").unwrap();
+        crate::platform::fs::set_mode(&path(), 0o000).unwrap();
+        let tried = [write("- Other\n").is_err(), add("New").is_err(), remove("Mine").is_err()];
+        crate::platform::fs::set_mode(&path(), 0o600).unwrap();
+        let text = read().unwrap();
+        let _ = std::fs::remove_file(path());
+        assert_eq!((tried, text.as_str()), ([true; 3], "- Mine\n"));
+    }
+
+    /// The same from two programs at once: each fact is kept.
+    #[test]
+    #[cfg(unix)]
+    fn two_programs_at_once_keep_every_fact() {
+        const WHO: &str = "LLM_PANEL_TEST_MEMORY_WRITER";
+        if let Ok(who) = std::env::var(WHO) {
+            for i in 0..60 {
+                add(&format!("{who} fact {i}")).unwrap();
+            }
+            return;
+        }
+        assert!(fake_home_only(), "run under a fake HOME");
+        let home = std::env::temp_dir().join(format!("lp-memory-two-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("local-llm")).unwrap();
+        let run = |who: &str| {
+            crate::platform::command(std::env::current_exe().unwrap())
+                .args(["--exact", "memory::audit_data::two_programs_at_once_keep_every_fact"])
+                .env(WHO, who)
+                .env("HOME", &home)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let both = [run("one"), run("two")];
+        for mut c in both {
+            assert!(c.wait().unwrap().success());
+        }
+        let text = std::fs::read_to_string(home.join("local-llm/memory.md")).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(facts(&text).len(), 120);
+    }
+
+    /// Two "Remember this" at once (the Qt window's Settings › Memory on the GUI thread and a
+    /// chat's Remember this on the chat thread): both facts must be kept.
+    #[test]
+    fn two_adds_at_once_keep_both_facts() {
+        assert!(fake_home_only(), "run under a fake HOME");
+        let _g = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        std::fs::create_dir_all(store::root()).unwrap();
+        let _ = std::fs::remove_file(path());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let hs: Vec<_> = (0..2)
+            .map(|t| {
+                let b = barrier.clone();
+                std::thread::spawn(move || {
+                    b.wait();
+                    for i in 0..100 {
+                        let _ = add(&format!("thread {t} fact {i}"));
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        let text = read().unwrap_or_default();
+        let _ = std::fs::remove_file(path());
+        assert_eq!(facts(&text).len(), 200, "facts lost: {} of 200 kept", facts(&text).len());
     }
 }

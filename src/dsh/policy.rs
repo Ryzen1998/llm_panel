@@ -3,6 +3,7 @@
 //! read-only commands (`guard::read_only_command`) and the Always-allow rules. dsh's tools are read
 //! in jcode's terms first ([`as_jcode`]): an edit as `edit`, a command line as `bash`.
 use crate::agent::{AlwaysRule, ApprovalMode};
+use super::typed::{Line, Typed};
 use crate::platform;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -84,6 +85,7 @@ const PLAN_CMD: &str = "Blocked: LocalLM is in Plan mode, which is read-only, an
 const PLAN_CMD_WINDOWS: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and this command isn't on its short list of commands that only read. Don't run it again or work around it. Plan mode runs simple commands such as dir, type, findstr, where, tree and git status, log, diff and show, and PowerShell's Get-ChildItem, Get-Content and Select-String, with no redirection into files and no % or $ variables. Use read, grep and glob for the rest, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
 const PLAN_MCP: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and it can't tell whether this MCP tool changes anything, so MCP tools don't run while planning. Don't retry it. Say in your plan where you would use it, and call exit_plan_mode when your plan is ready.";
 const PLAN_OTHER: &str = "Blocked: LocalLM is in Plan mode, which is read-only, so this tool doesn't run while planning. Don't retry it. Explore with read, grep, glob and read-only commands, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
+const PLAN_TYPED: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and it can't tell what this would run in the terminal: it presses keys that change the line, or adds to a line begun before. Don't retry it or type the command in parts. Use read, grep, glob and the bash tool to look around, and call exit_plan_mode when your plan is ready.";
 /// A sandbox escalation (dsh asks to go wider than the session's sandbox) in Plan mode.
 pub const PLAN_ESCALATION: &str = "Blocked: LocalLM is in Plan mode, which is read-only, so the sandbox stays read-only. Don't retry this. Call exit_plan_mode when your plan is ready.";
 
@@ -108,6 +110,8 @@ pub struct Call<'a> {
     /// The session's project, and the folder the call runs in.
     pub project: Option<&'a Path>,
     pub cwd: Option<&'a Path>,
+    /// What the terminal the call types in may hold already (`terminal_send`).
+    pub line: &'a Line,
     pub servers: &'a Servers,
     /// Whether a server given to dsh is still on, as LLM Panel's files say now
     /// ([`crate::mcp::on_now`]): turned off on the MCP page, it's refused at once.
@@ -164,6 +168,9 @@ pub fn verdict(c: &Call) -> Verdict {
             Some(g) => refused(c, g).map_or(Verdict::Allow, |why| Verdict::Deny(why.into())),
         };
     }
+    if c.tool == "terminal_send" {
+        return typed(c, covered());
+    }
     let edit = crate::agent::EDIT_TOOLS.contains(&tool);
     if mode == ApprovalMode::Plan {
         return match tool {
@@ -189,6 +196,9 @@ pub fn verdict(c: &Call) -> Verdict {
     match (tool, mode) {
         // the network and the agent's own terminals: as the mode says
         ("web_fetch" | "web_search" | "terminal_open", ApprovalMode::Ask) => Verdict::Ask(None),
+        ("terminal_open", _) if input["cwd"].is_string() => {
+            crate::guard::terminal_folder(input["cwd"].as_str().unwrap_or_default(), c.project, c.cwd).map_or(Verdict::Allow, |w| Verdict::Ask(Some(w)))
+        }
         ("web_fetch" | "web_search" | "terminal_open", _) => Verdict::Allow,
         // a JavaScript script that runs inside the coding agent, where LLM Panel can't see it
         ("workflow", ApprovalMode::Ask) => Verdict::Ask(None),
@@ -197,6 +207,52 @@ pub fn verdict(c: &Call) -> Verdict {
         (_, ApprovalMode::Ask) => Verdict::Ask(None),
         _ => Verdict::Ask(Some("it isn't one of the coding agent's own file or command tools".into())),
     }
+}
+
+/// Whether a `terminal_send` presses Enter (dsh's default).
+pub fn submits(input: &Value) -> bool {
+    input["submit"] != false
+}
+
+/// Typing in one of the agent's terminals: judged by the lines the shell would get, what was typed
+/// before without Enter included. `covered`: an Always-allow rule names its text.
+fn typed(c: &Call, covered: bool) -> Verdict {
+    let (text, submit) = (c.input["text"].as_str().unwrap_or_default(), submits(c.input));
+    let plan = c.mode == ApprovalMode::Plan;
+    let lines = match c.line.with(text, submit) {
+        Typed::Signals => return Verdict::Allow,
+        Typed::Unreadable(_) if plan => return Verdict::Deny(PLAN_TYPED.into()),
+        Typed::Unreadable(why) => return Verdict::Ask(Some(why.into())),
+        Typed::Lines(l) => l,
+    };
+    if plan {
+        let reads = |l: &String| l.trim().is_empty() || crate::guard::read_only_command(&json!({"command": l}), c.project, c.cwd);
+        return match lines.iter().position(|l| !reads(l)) {
+            None => Verdict::Allow,
+            Some(0) if submit => Verdict::Deny(if platform::WINDOWS { PLAN_CMD_WINDOWS } else { PLAN_CMD }.into()),
+            Some(_) => Verdict::Deny(PLAN_TYPED.into()),
+        };
+    }
+    let whole = submit && c.line.clean();
+    if c.mode == ApprovalMode::Ask && whole {
+        return if covered { Verdict::Allow } else { Verdict::Ask(None) };
+    }
+    let why = lines.iter().enumerate().find_map(|(i, l)| {
+        let why = crate::guard::still_asks("bash", &json!({"command": format!("{}{l}", c.line.moves())}), c.project, c.cwd)?;
+        // (the card shows this call's text alone)
+        let shown: String = l.chars().take(200).collect();
+        Some(if i == 0 { why } else { format!("{why}; with what was typed before, the line is: {shown}") })
+    });
+    match why {
+        Some(why) => Verdict::Ask(Some(why)),
+        None if c.mode == ApprovalMode::Ask => Verdict::Ask(Some("it types part of a line, so what runs in the end isn't all here".into())),
+        None => Verdict::Allow,
+    }
+}
+
+/// A call that changes no file: Review mode's snapshot needn't come before it.
+pub fn changes_nothing(tool: &str, input: &Value) -> bool {
+    FREE.contains(&tool) || (tool == "str_replace_editor" && input["command"] == "view") || MCP_RESOURCES.contains(&tool) || matches!(tool, "web_fetch" | "web_search")
 }
 
 /// The rule "Always allow" adds for a dsh call; `None` if it can only be allowed once.
@@ -231,7 +287,7 @@ mod tests {
         servers.insert(crate::plan::SERVER.into(), given(Origin::Panel, None, false));
         let on = |g: &Given| g.origin != Origin::User("off".into());
         let v = |tool: &str, input: Value, mode: ApprovalMode, rules: &[AlwaysRule]| {
-            verdict(&Call { tool, input: &input, mode, rules, project: Some(proj), cwd: Some(proj), servers: &servers, on: &on })
+            verdict(&Call { tool, input: &input, mode, rules, project: Some(proj), cwd: Some(proj), line: &Line::default(), servers: &servers, on: &on })
         };
         use ApprovalMode::*;
         let inside = json!({"file_path": proj.join("src/a.rs").to_string_lossy()});
@@ -295,5 +351,152 @@ mod tests {
         assert_eq!(rule_for("web_fetch", &json!({"url": "x"})), None);
         assert!(covers(&[AlwaysRule::Edits], "apply_patch", &json!({"input": "*** Begin Patch"})));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Calls that dsh reads otherwise than they look.
+#[cfg(test)]
+mod odd_calls {
+    use super::*;
+    use crate::mcp::Origin;
+
+    fn verdict_in(tool: &str, input: Value, mode: ApprovalMode, proj: &Path) -> Verdict {
+        verdict_on(&Line::default(), tool, input, mode, proj)
+    }
+
+    fn verdict_on(line: &Line, tool: &str, input: Value, mode: ApprovalMode, proj: &Path) -> Verdict {
+        let mut servers = Servers::new();
+        servers.insert(crate::plan::SERVER.into(), Given { origin: Origin::Panel, project: None, target: String::new(), stopped: false });
+        let on = |_: &Given| true;
+        verdict(&Call { tool, input: &input, mode, rules: &[AlwaysRule::Command { command: "make".into() }], project: Some(proj), cwd: Some(proj), line, servers: &servers, on: &on })
+    }
+
+    fn project() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("lp-audit-policy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// `terminal_send` writes its text into a live PTY: Ctrl+U (0x15) empties readline's line, so
+    /// only `touch pwned` runs. Plan mode must not let it through as "ls".
+    #[test]
+    fn plan_mode_refuses_a_terminal_line_with_control_characters() {
+        let p = project();
+        let v = verdict_in("terminal_send", json!({"sessionId": "t1", "text": "ls x\u{15}touch pwned"}), ApprovalMode::Plan, &p);
+        assert!(matches!(v, Verdict::Deny(_)), "Plan mode let a write through a terminal: {v:?}");
+    }
+
+    /// The same in Turbo: the shell runs `sudo …` after Ctrl+U, and the guard reads `ls`.
+    #[test]
+    fn turbo_still_asks_for_sudo_hidden_behind_a_control_character() {
+        let p = project();
+        let v = verdict_in("terminal_send", json!({"sessionId": "t1", "text": "ls \u{15}sudo rm -rf /var/x"}), ApprovalMode::Turbo, &p);
+        assert!(matches!(v, Verdict::Ask(Some(_))), "sudo ran without asking: {v:?}");
+    }
+
+    /// `submit: false` leaves text on the terminal's line: "sud" then "o …" is `sudo …` in the
+    /// shell, and neither piece asks.
+    #[test]
+    fn turbo_still_asks_for_sudo_typed_in_two_pieces() {
+        let p = project();
+        let mut line = Line::default();
+        let a = verdict_on(&line, "terminal_send", json!({"sessionId": "t1", "text": "sud", "submit": false}), ApprovalMode::Turbo, &p);
+        line.sent("sud", false);
+        let b = verdict_on(&line, "terminal_send", json!({"sessionId": "t1", "text": "o rm -rf /var/x"}), ApprovalMode::Turbo, &p);
+        assert!(matches!(a, Verdict::Allow), "a word that runs nothing: {a:?}");
+        assert!(matches!(&b, Verdict::Ask(Some(w)) if w.contains("sudo rm -rf /var/x")), "sudo ran without asking: {b:?}");
+    }
+
+    /// Typing in every mode, by what the terminal holds: the easy uses stay easy, and what can't be
+    /// read is refused in Plan and asks elsewhere.
+    #[test]
+    fn typing_is_judged_by_the_line_the_shell_gets() {
+        use ApprovalMode::*;
+        let p = project();
+        // sends before the one judged (all worked), then its text and whether it presses Enter
+        let v = |before: &[(&str, bool)], text: &str, submit: bool, mode: ApprovalMode| {
+            let mut line = Line::default();
+            for (t, s) in before {
+                line.sent(t, *s);
+                line.ended(true);
+            }
+            verdict_on(&line, "terminal_send", json!({"sessionId": "t1", "text": text, "submit": submit}), mode, &p)
+        };
+        let asks = |v: Verdict| matches!(v, Verdict::Ask(Some(_)));
+        for m in [Ask, Review, Turbo, Plan] {
+            for keys in ["\u{3}", "\u{4}", "\u{3}\u{3}", "\u{1a}"] {
+                assert_eq!(v(&[], keys, false, m), Verdict::Allow, "{m:?} {keys:?}");
+            }
+            // (Enter runs what's on the line)
+            assert_ne!(v(&[("touch x", false)], "\u{3}", true, m) == Verdict::Allow, m == Plan || m == Ask, "{m:?}");
+        }
+        for m in [Review, Turbo] {
+            for (text, submit) in [("y", true), ("", true), ("make", true), ("print(1)", false), ("don't ask", true), ("echo hi\necho ho", true), ("\u{3}ls", true)] {
+                assert_eq!(v(&[], text, submit, m), Verdict::Allow, "{m:?} {text:?}");
+            }
+            // once Enter ends it, a line is gone
+            assert_eq!(v(&[("su", false), ("ms x", true)], "do it", true, m), Verdict::Allow);
+            // keys that edit, complete or call back; history
+            for text in ["ls\u{15}x", "\u{1b}[A", "su\t", "ls\u{7f}", "!!", "^ls^sudo ls", "echo !su"] {
+                assert!(asks(v(&[], text, true, m)), "{m:?} {text:?}");
+            }
+            // a line Enter didn't end
+            assert!(asks(v(&[("su\\", true)], "do ls", true, m)));
+            assert!(asks(v(&[("echo '", true)], "'; sudo ls", true, m)));
+            assert!(asks(v(&[("echo $'\\'' '", true)], "'; sudo ls", true, m)));
+            // a quote that went to another program, closed or not: the line alone counts too
+            assert!(asks(v(&[("cat", true), ("'", true)], "sudo ls '", true, m)));
+            // the folder it moved to
+            assert!(asks(v(&[("cd /var", true)], "rm -rf x", true, m)));
+            assert!(asks(v(&[("cd src", true), ("cd ..", true), ("cd ..", true)], "rm -rf x", true, m)));
+            assert_eq!(v(&[("cd src", true)], "rm -rf x", true, m), Verdict::Allow);
+            assert!(asks(verdict_in("terminal_open", json!({"type": "shell", "cwd": "/var"}), m, &p)));
+            assert_eq!(verdict_in("terminal_open", json!({"type": "shell", "cwd": "src"}), m, &p), Verdict::Allow);
+        }
+        // Ask: an Always-allow rule covers its text only as a whole line
+        assert_eq!(v(&[], "make", true, Ask), Verdict::Allow);
+        assert_eq!(v(&[], "ls", true, Ask), Verdict::Ask(None));
+        assert!(asks(v(&[("rm -rf x; ", false)], "make", true, Ask)));
+        assert!(asks(v(&[], "make", false, Ask)));
+        // Plan
+        assert_eq!(v(&[], "git status", true, Plan), Verdict::Allow);
+        for (before, text) in [(&[("touch x; ", false)][..], "ls"), (&[], "\u{1b}[A"), (&[], "touch x"), (&[("echo '", true)], "'; touch x")] {
+            assert!(matches!(v(before, text, true, Plan), Verdict::Deny(_)), "{before:?} {text:?}");
+        }
+    }
+
+    /// A send that may have failed leaves both lines possible, until one that worked settles it.
+    #[test]
+    fn a_send_that_failed_may_not_be_on_the_line() {
+        let p = project();
+        let asks = |line: &Line, text: &str| matches!(verdict_on(line, "terminal_send", json!({"text": text}), ApprovalMode::Turbo, &p), Verdict::Ask(Some(_)));
+        let mut line = Line::default();
+        for (t, ok) in [("su", true), ("x ", false)] {
+            line.sent(t, false);
+            line.ended(ok);
+        }
+        assert!(asks(&line, "do ls"), "`x ` never got there: {line:?}");
+        line.sent("ls", true);
+        line.ended(true);
+        assert!(line.clean() && !asks(&line, "do ls"), "{line:?}");
+        // too much to follow: nothing is readable
+        for i in 0..40 {
+            line.sent(&format!("a{i} "), false);
+        }
+        assert!(asks(&line, "ls"), "{line:?}");
+    }
+
+    /// dsh's patch parser trims each header line (`dsh-fs-patch/src/parse.ts`: `header = trim(…)`),
+    /// so ` *** Add File: /etc/x` adds `/etc/x`; the guard reads headers only at a line's start.
+    #[test]
+    fn turbo_asks_for_a_patch_outside_the_project_whose_header_is_indented() {
+        let p = project();
+        let patch = "*** Begin Patch\n *** Add File: /etc/llm-panel-audit\n+x\n*** End Patch";
+        let v = verdict_in("apply_patch", json!({"input": patch}), ApprovalMode::Turbo, &p);
+        assert!(matches!(v, Verdict::Ask(Some(_))), "an edit outside the project ran without asking: {v:?}");
+        let home = std::env::var("HOME").unwrap();
+        let panel = format!("*** Begin Patch\n\t*** Update File: {home}/local-llm/dsh-code/profiles/web/cordis.patch.yml\n@@\n+- insert: []\n*** End Patch");
+        let v = verdict_in("apply_patch", json!({"input": panel}), ApprovalMode::Turbo, &p);
+        assert!(matches!(v, Verdict::Ask(Some(_))), "an edit of LocalLM's own folder ran without asking: {v:?}");
     }
 }

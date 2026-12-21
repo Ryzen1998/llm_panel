@@ -99,17 +99,6 @@ fn private_dir(p: &Path) -> Result<(), String> {
     platform::fs::set_mode(p, 0o700).map_err(|e| format!("couldn't secure {}: {e}", p.display()))
 }
 
-/// A file only this user can read, written in one step.
-fn private_file(p: &Path, text: &str) -> Result<(), String> {
-    let tmp = p.with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let mut f = platform::fs::with_mode(std::fs::OpenOptions::new().write(true).create_new(true), 0o600)
-        .open(&tmp)
-        .map_err(|e| format!("couldn't write {}: {e}", tmp.display()))?;
-    f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| format!("couldn't write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, p).map_err(|e| format!("couldn't write {}: {e}", p.display()))
-}
-
 /// A fresh nonce. It ties a hello to the patch of this start (an earlier dsh's plugin can't pass
 /// for this one's); it isn't a secret from the user's other programs, which can read the patch.
 fn nonce() -> String {
@@ -180,8 +169,8 @@ impl Gate {
     /// patch's name and text.
     pub fn patch(&self) -> Result<(String, String), String> {
         let plugin = self.dir.join("llm-panel-gate.mjs");
-        private_file(&self.dir.join("package.json"), PACKAGE)?;
-        private_file(&plugin, PLUGIN)?;
+        super::home::write(&self.dir.join("package.json"), PACKAGE.as_bytes())?;
+        super::home::write(&plugin, PLUGIN.as_bytes())?;
         let n = nonce();
         {
             let mut i = lock(&self.inner);

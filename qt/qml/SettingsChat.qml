@@ -328,6 +328,8 @@ SettingsSheet {
             PushButton {
                 iconName: "plus"
                 text: qsTr("New preset")
+                // (not before the settings are here: the dialog saves the whole list)
+                enabled: pg.s.presets !== undefined
                 onClicked: presetDialog.edit(pg.presets, -1)
             }
         ]

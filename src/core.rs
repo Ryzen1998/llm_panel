@@ -100,6 +100,10 @@ pub struct Core {
     /// Title being generated, and the client that asked (`None` for an automatic title).
     title_rx: Option<(Receiver<(String, Result<String, String>)>, Option<u64>)>,
     last_activity: Instant,
+    /// What the Code screen's agent does with the model (the Qt app's; nothing for the daemon).
+    pub agent: crate::agent_use::AgentUse,
+    /// A minute of the idle time (tests: less).
+    pub idle_minute: Duration,
     /// A send waiting for the model to become ready, and when it was queued.
     queued: Option<(PendingSend, Instant)>,
     /// A send whose attachments are being read on a worker thread.
@@ -158,6 +162,8 @@ impl Core {
             asked: HashMap::new(),
             title_rx: None,
             last_activity: Instant::now(),
+            agent: Default::default(),
+            idle_minute: Duration::from_secs(60),
             queued: None,
             loading: None,
             fresh: HashMap::new(),
@@ -818,6 +824,7 @@ impl Core {
                         s.text_size = s.text_size.clamp(12.0, 19.0);
                         // not serialised: carry it over so later clients still hear about it
                         s.load_error = self.s.load_error.take();
+                        s.keep_file = self.s.keep_file;
                         self.s = s;
                         self.save_settings();
                     }
@@ -1318,14 +1325,17 @@ impl Core {
         let ready = self.server.info().status == Status::Ready;
         if ready && self.last_state.as_ref().is_some_and(|l| l.status != Status::Ready) {
             self.last_activity = Instant::now();
+            self.agent.ready();
         }
         // unload the local model after the idle timeout, unless an external agent is using it or it
         // was started some other way (it may be serving other clients)
+        let limit = self.idle_minute * self.s.idle_unload_mins;
         if self.s.idle_unload_mins > 0
             && !self.s.profile().is_remote
             && !self.busy()
             && ready
-            && self.last_activity.elapsed().as_secs() >= self.s.idle_unload_mins as u64 * 60
+            && self.last_activity.elapsed() >= limit
+            && self.agent.idle_for(limit)
         {
             let external = !self.server.started_by_panel()
                 || hermes_in_use()
@@ -1334,8 +1344,7 @@ impl Core {
                 || !aider_pids().is_empty();
             if external {
                 self.last_activity = Instant::now();
-            } else {
-                self.server.stop();
+            } else if self.agent.unload(limit, || self.server.stop()) {
                 self.last_activity = Instant::now();
                 self.toast(format!("Model unloaded after {} min idle", self.s.idle_unload_mins));
             }
@@ -1353,5 +1362,38 @@ impl Core {
             self.last_state = Some(st.clone());
             self.out.push((None, Ev::State(st)));
         }
+    }
+}
+
+#[cfg(test)]
+mod audit_data {
+    use super::*;
+    use crate::platform::user::real_home;
+    use serde_json::json;
+
+    /// `panel-state.json` that can't be read right now (permissions, an I/O error) must not be
+    /// replaced by the defaults: `Settings::load` can't back it up (the backup reads it too), and
+    /// the core saves its settings on shutdown whatever happened, so the user's profiles (and
+    /// their API keys) are gone.
+    #[test]
+    fn unreadable_settings_are_not_saved_over() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        assert!(!home.is_empty() && !real_home().is_some_and(|h| h.trim_end_matches('/') == home.trim_end_matches('/')), "run under a fake HOME");
+        std::fs::create_dir_all(store::root()).unwrap();
+        let path = store::root().join("panel-state.json");
+        let mine = r#"{"profiles":[{"name":"My remote","is_remote":true,"base_url":"https://example.invalid/v1","api_key":"sk-secret","model":"m"}],"system":"be brief"}"#;
+        std::fs::write(&path, mine).unwrap();
+        crate::platform::fs::set_mode(&path, 0o000).unwrap();
+        let mut core = Core::with(Settings::load(), Repaint::default());
+        core.own_server_only();
+        assert!(core.s.load_error.is_some());
+        // a setting changed makes new settings out of these: they stay unsaved too
+        core.handle(1, Cmd::SetSetting { key: "system".into(), value: json!("x") });
+        core.shutdown(false);
+        crate::platform::fs::set_mode(&path, 0o600).unwrap();
+        let now = std::fs::read_to_string(&path).unwrap();
+        let backups: Vec<_> = std::fs::read_dir(store::root()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("corrupt")).collect();
+        let _ = std::fs::remove_file(&path);
+        assert!(now.contains("sk-secret") || !backups.is_empty(), "the user's settings were replaced by the defaults and no copy was kept:\n{}", &now[..now.len().min(200)]);
     }
 }
