@@ -61,6 +61,12 @@ const REFUSED: &[(&str, &str)] = &[
     ("schedule_edit", NO_SCHEDULES),
 ];
 
+/// The tools refused in every mode: the gate's plugin keeps them out of what dsh offers the model.
+/// (A call to one is refused all the same.)
+pub fn hidden() -> impl Iterator<Item = &'static str> {
+    REFUSED.iter().map(|(t, _)| *t)
+}
+
 const NO_PLUGINS: &str = "The coding agent's plugins and insides are managed by LLM Panel, so this tool doesn't run. Do the task with your other tools.";
 const NO_SCHEDULES: &str = "Scheduled tasks don't run in LLM Panel: nothing runs while the user isn't watching. Do the work now, or tell the user what to run later.";
 pub const NOT_OWNED: &str = "LLM Panel only approves tool calls of sessions open on its Code screen.";
@@ -236,6 +242,8 @@ mod tests {
             assert_eq!(v("str_replace_editor", json!({"command": "view", "path": "/x"}), m, &[]), Verdict::Allow);
             assert!(matches!(v("plugin_manager", json!({}), m, &[]), Verdict::Deny(_)));
             assert!(matches!(v("schedule_create", json!({}), m, &[]), Verdict::Deny(_)));
+            // what isn't offered to the model is what is always refused
+            assert!(hidden().count() == REFUSED.len() && hidden().all(|t| matches!(v(t, json!({}), m, &[]), Verdict::Deny(_))));
             assert!(matches!(v("mcp__nobody__x", json!({}), m, &[]), Verdict::Deny(_)));
             assert!(matches!(v("mcp__off__x", json!({}), m, &[]), Verdict::Deny(w) if w == MCP_OFF));
             assert!(matches!(v("mcp__halted__x", json!({}), m, &[]), Verdict::Deny(w) if w == MCP_STOPPED));

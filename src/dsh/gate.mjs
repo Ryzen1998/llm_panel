@@ -107,6 +107,18 @@ export function apply(ctx, config) {
     }
   }
 
+  // The tools LLM Panel always refuses aren't offered to the model, subagents' included: their
+  // descriptions would only take room in every prompt. Only that: a call to one still comes through
+  // the hook below and gets its no, so an agent this fails for is no less guarded.
+  const hide = Array.isArray(config.hide) ? config.hide.map(String) : []
+  ctx.on('agent/created', ({ agent }) => {
+    try {
+      if (hide.length) agent.ctx.get('tools').restrict({ deny: hide })
+    } catch (e) {
+      try { ctx.logger?.warn(`llm-panel-gate: couldn't hide tools: ${e?.message}`) } catch {}
+    }
+  })
+
   // Every tool call, before it runs: allowed only on LLM Panel's yes.
   ctx.on('tools/pre-execute', async (exec, next) => {
     let answer

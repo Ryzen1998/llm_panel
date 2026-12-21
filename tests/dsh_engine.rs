@@ -1965,6 +1965,88 @@ mod backend {
         }
     }
 
+    /// The tools the gate refuses in every mode aren't described to the model, in a new session, a
+    /// subagent or a resumed session; one called all the same still gets the gate's no.
+    #[test]
+    fn tools_that_never_run_are_not_offered() {
+        if !enabled("tools_that_never_run_are_not_offered") {
+            return;
+        }
+        let hidden: Vec<&str> = llm_panel_engine::dsh::policy::hidden().collect();
+        // the tools of each request since `from`: (its messages, names, bytes)
+        let offers = |from: usize| -> Vec<(String, Vec<String>, usize)> {
+            let mut v = Vec::new();
+            for r in requests_since(from) {
+                if let Some(t) = r["body"]["tools"].as_array().filter(|t| !t.is_empty()) {
+                    let names = t.iter().filter_map(|t| t["function"]["name"].as_str().map(String::from)).collect();
+                    v.push((r["body"]["messages"].to_string(), names, serde_json::to_string(t).unwrap().len()));
+                }
+            }
+            v
+        };
+        let check = |what: &str, from: usize| {
+            let v = offers(from);
+            assert!(!v.is_empty(), "{what}: no request with tools");
+            for (_, names, _) in &v {
+                assert!(["bash", "read", "edit", "subagent", "web_fetch"].iter().all(|t| names.iter().any(|n| n == t)) || what == "subagent", "{what}: {names:?}");
+                assert!(!names.iter().any(|n| hidden.contains(&n.as_str())), "{what}: {names:?}");
+            }
+            v
+        };
+        // without the hiding, to see that dsh would offer them (and what they weigh)
+        let mut a = agent_with("backend-unhidden", |dir| {
+            let p = dir.join("llm-panel-gate.mjs");
+            let js = std::fs::read_to_string(&p).unwrap();
+            assert!(js.contains("if (hide.length)"));
+            std::fs::write(&p, js.replace("if (hide.length)", "if (false)")).unwrap();
+        });
+        let from = log_lines();
+        let sid = a.session(ApprovalMode::Turbo);
+        a.say_to(&sid, "Hello there");
+        a.turn_done(&sid, 60);
+        let (_, all, before) = offers(from).remove(0);
+        a.watch.quit(Duration::from_secs(30));
+        drop(a);
+        assert!(["plugin_manager", "cordis_inspect", "schedule_create", "schedule_edit"].iter().all(|t| all.iter().any(|n| n == t)), "{all:?}");
+
+        let name = "backend-hidden";
+        let mut a = agent(name);
+        let from = log_lines();
+        let sid = a.session(ApprovalMode::Turbo);
+        a.say_to(&sid, "Hello there");
+        a.turn_done(&sid, 60);
+        let (_, now, after) = check("a new session", from).remove(0);
+        say(&format!("tools offered: {} in {before} bytes, now {} in {after} bytes", all.len(), now.len()));
+        assert_eq!(all.iter().filter(|n| !hidden.contains(&n.as_str())).collect::<Vec<_>>(), now.iter().collect::<Vec<_>>(), "only those are gone");
+        // called all the same
+        for tool in ["plugin_manager", "schedule_create"] {
+            let (from, ev) = (log_lines(), a.evs.len());
+            a.say_to(&sid, &format!("Please run scenario:mcpcall tool {tool}"));
+            a.turn_done(&sid, 60);
+            let done = tool_dones(a.since(ev));
+            say(&format!("{tool}: {done:?}; the model read: {}", tool_said(from, "scenario:mcpcall")));
+            assert!(matches!(&done[..], [(n, Some(why))] if n == tool && why.contains("LLM Panel")), "{done:?}");
+        }
+        // a subagent
+        let from = log_lines();
+        a.say_to(&sid, "Please run scenario:delegate");
+        a.turn_done(&sid, 90);
+        let subs = check("subagent", from).into_iter().filter(|(m, ..)| m.contains("Reply with one short line.") && !m.contains("scenario:delegate")).count();
+        assert!(subs > 0, "no request of the subagent's own");
+        a.watch.quit(Duration::from_secs(30));
+        drop(a);
+        // the session in another dsh
+        let mut b = agent(name);
+        b.send(Cmd::AttachSession { session_id: sid.clone() });
+        let s2 = sid.clone();
+        b.until(60, move |e| matches!(e, Ev::Attached { session } if session.session_id == s2));
+        let from = log_lines();
+        b.say_to(&sid, "Hello again");
+        b.turn_done(&sid, 60);
+        check("a resumed session", from);
+        b.watch.quit(Duration::from_secs(30));
+    }
+
     /// dsh dies in the middle of a command (SIGKILL, as drive.py's killdsh does) and a new one
     /// opens the session: the listed title is the session's own, and the step that was cut off
     /// doesn't say "in background", in the transcript read back or in the session's stream. Twice:
