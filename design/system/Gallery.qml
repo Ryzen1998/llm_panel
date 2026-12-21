@@ -698,7 +698,17 @@ Window {
                         first: true
                         last: true
                         streaming: false
-                        footer: ""
+                        speed: ""
+                        stopped: false
+                        error: ""
+                        reasoning: ""
+                        thinkSecs: 0
+                        thinking: false
+                        versions: 1
+                        version: 0
+                        files: ""
+                        remembered: ""
+                        compacted: false
                         html: "Make the focus sessions 50 minutes."
                     }
 
@@ -709,7 +719,17 @@ Window {
                         first: true
                         last: true
                         streaming: false
-                        footer: "74.0 tok/s"
+                        speed: "74.0 tok/s"
+                        stopped: false
+                        error: ""
+                        reasoning: ""
+                        thinkSecs: 0
+                        thinking: false
+                        versions: 1
+                        version: 0
+                        files: ""
+                        remembered: ""
+                        compacted: false
                         contentHeight: words.height
 
                         Text {
@@ -728,11 +748,13 @@ Window {
 
                     Composer {
                         width: parent.width
+                        model: MessageModel {}
                         text: "Add a soft chime when a session ends"
                     }
 
                     Composer {
                         width: parent.width
+                        model: MessageModel {}
                         streaming: true
                         artifacts: false
                         placeholder: "Message Qwen4"

@@ -1044,10 +1044,9 @@ private headless display with a fake HOME, `--demo-data` and the foundation's GP
 - no QML warning in any run, and the foundation's GPU check found none of the app's processes on
   the GPU;
 - the kit alone loaded and drew in `python3 design/src/qt_gallery.py` (`system/gallery.png`).
-  **Since the Chat port's Part B that script stops at loading:** the gallery shows `Composer`,
-  which now takes the app's `MessageModel`, and `BlockFrame`, which reads `Backend`; both exist
-  only inside the app. The picture is the one from before. Open: stand-ins for the two in the
-  script, as the Running list and the settings have theirs;
+  The gallery's `Composer` takes the app's `MessageModel` and `BlockFrame` reads `Backend`, which
+  only the app's binary registers: the script adds stand-ins for both from `system/standin/`, as
+  the Running list and the settings have theirs;
 - the four text sizes were set in the running app (`design/qt/zoom.txt`): everything scales
   together, and the smallest window grows with the text (950 × 650 at 1.25);
 - the workspace builds with no warnings and the whole suite passes under a fake HOME

@@ -44,7 +44,7 @@ python3 design/src/icons_qml.py    # src/icons/*.svg -> qt/qml/Icons.qml
 python3 design/src/build.py        # templates -> design/.build/*.html
 design/src/render.sh screens/ components/    # -> design/screens/*.png, design/components/*.png
 python3 design/src/contact.py      # -> design/screens/overview.png
-python3 design/src/qt_gallery.py   # loads the kit (qt/qml) in Qt, checks it, -> system/gallery.png (stops at loading since Part B: see below)
+python3 design/src/qt_gallery.py   # loads the kit (qt/qml) in Qt, checks it, -> system/gallery.png
 python3 design/src/qt_running.py   # the same for the Running list -> system/running*.png (--display: see qt/README.md)
 python3 design/src/qt_settings.py  # and for the coding agent's settings -> system/settings*.png (--display too)
 python3 design/src/qt_compare.py   # design/screens + design/qt/shots -> design/qt/compare/*.png
@@ -86,10 +86,9 @@ that (details and reasons in the spec):
   four text sizes; windows from 1920 × 1080 down to the smallest, 760 × 520. No QML warning in any run.
 - The workspace builds with no warnings and the whole test suite passes (`design/qt/suite.sh`).
 - The kit alone loaded in Qt 6.12 without warnings, and a script checked with a real pointer and keyboard that
-  a button's hover, pressed and focus colours are the tokens' (`qt_gallery.py`). **Since the Chat port's Part B the
-  script stops at loading**: the gallery shows `Composer`, which now takes the app's `MessageModel`, and
-  `BlockFrame`, which reads `Backend`, and only the app has those. `system/gallery.png` is the picture from before.
-  Open: stand-ins for the two in the script.
+  a button's hover, pressed and focus colours are the tokens' (`qt_gallery.py`). The gallery's
+  `Composer` takes the app's `MessageModel` and `BlockFrame` reads `Backend`, which only the app's binary has: the
+  script adds stand-ins for both from `system/standin/` (as the Running list and the settings have theirs).
 - **The Running list** isn't mounted in the app yet, so it was checked in a gallery of its own (`qt_running.py`), on
   the private display with OpenGL and with no screen: a pointer and keyboard over every piece (Stop, Stop all, the
   address, the cross, Tab, Space, Enter, the popover, the quit prompt), a project given as a folder, an exit code

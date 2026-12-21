@@ -18,6 +18,7 @@ import sys
 DESIGN = pathlib.Path(__file__).resolve().parent.parent
 REPO = DESIGN.parent
 QML = REPO / "qt" / "qml"
+STANDIN = DESIGN / "system" / "standin"
 FONTS = [REPO / "assets" / "Inter-Regular.ttf", REPO / "assets" / "Inter-SemiBold.ttf",
          REPO / "assets" / "AdwaitaMono-Regular.ttf"]
 
@@ -26,7 +27,8 @@ def module() -> pathlib.Path:
     """The app's QML files as a module that Qt can import outside the app.
 
     The app compiles qt/qml into its binary; here the same files are linked into
-    design/.build/qml/LlmPanel beside a qmldir written from them.
+    design/.build/qml/LlmPanel beside a qmldir written from them, with design/system/standin's
+    stand-ins for the types the binary registers itself.
     """
     root = DESIGN / ".build" / "qml"
     mod = root / "LlmPanel"
@@ -34,6 +36,14 @@ def module() -> pathlib.Path:
     mod.mkdir(parents=True)
     lines = ["module LlmPanel"]
     for f in sorted(QML.glob("*.qml")):
+        (mod / f.name).symlink_to(f)
+        single = f.read_text().lstrip().startswith("pragma Singleton")
+        lines.append(f"{'singleton ' if single else ''}{f.stem} 1.0 {f.name}")
+    # stand-ins for what only the app's binary registers (its MessageModel, its Backend singleton),
+    # so the kit's wired pieces load here too: design/system/standin, never one qt/qml has itself
+    for f in sorted(STANDIN.glob("*.qml")):
+        if (mod / f.name).exists():
+            continue
         (mod / f.name).symlink_to(f)
         single = f.read_text().lstrip().startswith("pragma Singleton")
         lines.append(f"{'singleton ' if single else ''}{f.stem} 1.0 {f.name}")
