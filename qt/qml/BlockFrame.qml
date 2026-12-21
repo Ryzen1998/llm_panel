@@ -8,7 +8,7 @@ import LlmPanel
 // line where the messages before it were summarised), the avatar and the head: who wrote it; for a
 // reply, "Thinking 4 s" while the model thinks, then a quiet "Thought 6 s" that opens its reasoning;
 // the switch between its versions; and while the pointer is on it, the speed, Copy, Remember this
-// and Try again. The reasoning, and a message's files, sit between the head and the words. Its
+// and Try again (Edit on yours). The reasoning, and a message's files, sit between the head and the words. Its
 // last block carries what came after: "stopped", what went wrong, the facts saved from it.
 // Graphite has no bubbles: your messages and the model's are set the same way.
 //
@@ -60,7 +60,9 @@ Item {
     readonly property var fileList: first && files !== "" ? JSON.parse(files) : []
     readonly property var facts: last && remembered !== "" ? JSON.parse(remembered) : []
     readonly property bool lead: thoughtOpen || fileList.length > 0
-    readonly property bool foot: last && (stopped || error !== "" || facts.length > 0)
+    // the chat's last message, the user's, and nothing on its way: it never got a reply
+    readonly property bool unanswered: user && last && view !== null && index === view.count - 1 && !view.model.streaming
+    readonly property bool foot: last && (stopped || error !== "" || facts.length > 0 || unanswered)
     // the list's match for Search in this chat
     readonly property bool found: view !== null && view.findRow === index
 
@@ -117,7 +119,7 @@ Item {
 
                 anchors.centerIn: parent
                 text: frame.msg === 1 ? qsTr("1 earlier message summarised") : qsTr("%1 earlier messages summarised").arg(frame.msg)
-                color: Theme.textFaint
+                color: markButton.hovered || markButton.visualFocus ? Theme.accent : Theme.textFaint
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.monoSizeCaps
                 font.capitalization: Font.AllUppercase
@@ -131,6 +133,22 @@ Item {
                 width: (parent.width - label.width) / 2 - Theme.space12
                 height: 1
                 color: Theme.line
+            }
+
+            // the summary the model reads in their place
+            AbstractButton {
+                id: markButton
+
+                anchors.fill: label
+                anchors.margins: -Theme.space4
+                hoverEnabled: true
+                focusPolicy: Qt.TabFocus
+                Accessible.name: qsTr("Read the summary")
+                onClicked: frame.act("summary", null)
+
+                HoverHandler {
+                    cursorShape: Qt.PointingHandCursor
+                }
             }
         }
     }
@@ -272,9 +290,9 @@ Item {
         }
     }
 
-    // a reply's speed and actions, there while the pointer is on the message
+    // a reply's speed and actions, or your message's, there while the pointer is on the message
     Loader {
-        active: frame.first && !frame.user && frame.hot && !frame.streaming
+        active: frame.first && frame.hot && !frame.streaming
         x: frame.columnX + frame.columnWidth - width
         y: frame.headTop + Math.round((Theme.avatar - height) / 2)
 
@@ -325,6 +343,16 @@ Item {
             }
 
             IconButton {
+                visible: frame.user && frame.view !== null && !frame.view.model.streaming
+                size: "sm"
+                iconSize: Math.round(13 * Theme.zoom)
+                iconName: "pencil"
+                text: qsTr("Edit: a new version, the old one stays")
+                onClicked: frame.act("edit", null)
+            }
+
+            IconButton {
+                visible: !frame.user
                 size: "sm"
                 iconSize: Math.round(13 * Theme.zoom)
                 iconName: "refresh-cw"
@@ -385,24 +413,52 @@ Item {
             Repeater {
                 model: frame.fileList
 
-                Rectangle {
-                    required property var modelData
+                AbstractButton {
+                    id: fileButton
 
-                    width: chip.implicitWidth + 2 * Theme.space8
-                    height: Math.round(36 * Theme.zoom)
-                    radius: Theme.radius
-                    color: Theme.bg2
-                    border.color: Theme.lineStrong
+                    required property var modelData
+                    required property int index
+                    // a picture shows itself (its data is asked for: a row only names it)
+                    readonly property string picture: modelData.kind === "image" ? frame.view.model.attachmentContent(frame.msg, index) : ""
+
+                    implicitWidth: picture !== "" ? Math.max(Theme.control, Math.min(leadBox.width, Math.round(pictureView.implicitWidth * height / Math.max(1, pictureView.implicitHeight)))) : chip.implicitWidth + 2 * Theme.space8
+                    implicitHeight: picture !== "" ? Math.round(120 * Theme.zoom) : Math.round(36 * Theme.zoom)
+                    hoverEnabled: true
+                    focusPolicy: Qt.TabFocus
+                    Accessible.name: modelData.kind === "image" ? qsTr("Show %1 large").arg(modelData.name) : qsTr("Read %1").arg(modelData.name)
+                    onClicked: frame.act("file", {"index": index, "files": frame.fileList})
+
+                    background: Rectangle {
+                        radius: Theme.radius
+                        color: fileButton.hovered ? Theme.bg3 : Theme.bg2
+                        border.color: fileButton.visualFocus ? Theme.accent : fileButton.hovered ? Theme.lineHover : Theme.lineStrong
+                    }
+
+                    HoverHandler {
+                        cursorShape: Qt.PointingHandCursor
+                    }
+
+                    Image {
+                        id: pictureView
+
+                        visible: fileButton.picture !== ""
+                        anchors.fill: parent
+                        anchors.margins: 1
+                        source: fileButton.picture
+                        fillMode: Image.PreserveAspectFit
+                        mipmap: true
+                    }
 
                     Row {
                         id: chip
 
+                        visible: fileButton.picture === ""
                         anchors.centerIn: parent
                         spacing: Theme.space8
 
                         Icon {
                             anchors.verticalCenter: parent.verticalCenter
-                            name: modelData.kind === "image" ? "paperclip" : "file-text"
+                            name: fileButton.modelData.kind === "image" ? "paperclip" : "file-text"
                             size: Theme.iconSm
                         }
 
@@ -410,7 +466,7 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
 
                             Text {
-                                text: modelData.name
+                                text: fileButton.modelData.name
                                 color: Theme.text
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontSizeSmall
@@ -418,7 +474,7 @@ Item {
 
                             Text {
                                 visible: text !== ""
-                                text: modelData.kind === "image" ? qsTr("picture") : modelData.kind === "pdf" ? "PDF" : Prose.size(modelData.size)
+                                text: fileButton.modelData.kind === "image" ? qsTr("picture") : fileButton.modelData.kind === "pdf" ? "PDF" : Prose.size(fileButton.modelData.size)
                                 color: Theme.textMuted
                                 font.family: Theme.monoFamily
                                 font.pixelSize: Theme.monoSizeSmall
@@ -460,6 +516,16 @@ Item {
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.monoSizeSmall
                 font.wordSpacing: Theme.monoWordSpacing
+            }
+
+            // (the app was closed, or the model stopped, before a reply came)
+            PushButton {
+                visible: frame.unanswered
+                objectName: "getReply"
+                size: "sm"
+                iconName: "corner-down-left"
+                text: qsTr("Get a reply")
+                onClicked: frame.act("reply", null)
             }
 
             // what went wrong, under what failed: the first sentence, then the rest smaller

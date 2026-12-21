@@ -26,7 +26,8 @@ ListView {
 
     signal openArtifact(int row)
     signal openArtifactCode(int row)
-    // "copy", "remember", "retry", "branch" (extra: the version), "forget" (extra: the fact)
+    // "copy", "remember", "retry", "branch" (extra: the version), "forget" (extra: the fact), "edit",
+    // "reply" (to the last message, unanswered), "file" (extra: which), "summary"
     signal action(string what, int msg, var extra)
 
     function act(what: string, msg: int, extra) {

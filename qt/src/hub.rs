@@ -67,6 +67,10 @@ pub enum Msg {
     ListNow(Sender<(Vec<ChatItem>, Vec<String>)>),
     /// Message `msg` of the view's chat as the user copies it ("" if there is none).
     Text { view: u64, msg: usize, reply: Sender<String> },
+    /// Message `msg`'s attachments, whole.
+    Files { view: u64, msg: usize, reply: Sender<Vec<Attachment>> },
+    /// The summary that stands for the view's chat's older messages.
+    Summary { view: u64, reply: Sender<String> },
     /// The window closed: stop what's in flight, save, and say when done.
     Quit(Sender<()>),
 }
@@ -287,6 +291,12 @@ impl Qt {
             Msg::Text { view, msg, reply } => {
                 let _ = reply.send(s.message_text(view, msg).unwrap_or_default());
             }
+            Msg::Files { view, msg, reply } => {
+                let _ = reply.send(s.attachments(view, msg));
+            }
+            Msg::Summary { view, reply } => {
+                let _ = reply.send(s.summary(view));
+            }
         }
     }
 
@@ -326,9 +336,9 @@ impl Qt {
                         let _ = t.queue(move |b| b.show_toast(text, err));
                     }
                 }
-                Out::Rejected { view, text, atts, reason } => {
+                Out::Rejected { view, text, atts, edit, reason } => {
                     if let Some(t) = self.views.get(&view) {
-                        let _ = t.queue(move |m| m.rejected(text, atts, reason));
+                        let _ = t.queue(move |m| m.rejected(text, atts, edit, reason));
                     }
                 }
                 Out::Fact { view, msg, fact } => {

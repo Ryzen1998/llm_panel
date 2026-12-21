@@ -7,7 +7,7 @@ fn main() {
 
     // Singletons: the design's tokens and icons (both written by design/src), how the Rust side's
     // rich text gets its look, the values the backend doesn't give yet, and Settings' search.
-    let mut qml: Vec<QmlFile> = ["Theme", "Icons", "Prose", "Placeholders", "SettingsSearch"]
+    let mut qml: Vec<QmlFile> = ["Theme", "Icons", "Prose", "SettingsSearch"]
         .map(|f| QmlFile::from(format!("qml/{f}.qml")).singleton(true))
         .into();
     for f in [
@@ -57,9 +57,9 @@ fn main() {
         qml.push(format!("qml/{f}.qml").into());
     }
 
-    // What the egui app had that the Qt app gained later (the parity work): a chat's instructions
-    // and the like.
-    for f in ["InstructionsDialog"] {
+    // What the egui app had that the Qt app gained later (the parity work): a chat's instructions,
+    // a picture or a file large, a folder's menu.
+    for f in ["InstructionsDialog", "PictureView", "TextView", "FolderMenu"] {
         qml.push(format!("qml/{f}.qml").into());
     }
 

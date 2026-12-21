@@ -85,8 +85,7 @@ pub struct ChatItem {
     pub collapsed: bool,
 }
 
-/// What the window shows of the app as a whole: `Backend`'s properties. The names are the design's
-/// (its `Placeholders.qml`).
+/// What the window shows of the app as a whole: `Backend`'s properties. The names are the design's.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
     /// "ready", "loading", "stopping", "stopped" or "failed".
@@ -188,8 +187,9 @@ pub enum Out {
     View(u64, ViewUpdate),
     Status(Status),
     Toast { text: String, err: bool },
-    /// A send that didn't reach the chat, given back to the view that sent it.
-    Rejected { view: u64, text: String, atts: Vec<Attachment>, reason: String },
+    /// A send that didn't reach the chat, given back to the view that sent it. `edit`: it was to
+    /// take the place of this message of this chat.
+    Rejected { view: u64, text: String, atts: Vec<Attachment>, edit: Option<(String, usize)>, reason: String },
     /// Remember this: the fact the model suggests for a message.
     Fact { view: u64, msg: usize, fact: String },
     Found { query: String, hits: Vec<FoundChat> },
@@ -201,6 +201,8 @@ pub enum Out {
 pub enum Act {
     Stop,
     Retry(usize),
+    /// A reply to the last message, the user's, when it has none.
+    Reply,
     Branch(usize, usize),
     Compact,
     Remember(usize, String),
@@ -519,7 +521,8 @@ impl Session {
         if let Some(chat_id) = v.chat.as_ref().map(|c| c.id.clone()).filter(|id| busy.contains(id)) {
             if v.held.is_some() {
                 let reason = "Not sent: a message is already waiting for this reply to end".to_string();
-                self.out.push(Out::Rejected { view, text, atts, reason });
+                let edit = edit.map(|i| (chat_id, i));
+                self.out.push(Out::Rejected { view, text, atts, edit, reason });
             } else {
                 v.held = Some(Held { chat_id, text, atts, edit });
             }
@@ -555,7 +558,7 @@ impl Session {
             v.cmd = cmd;
             v.touched = true;
             // something new on its way: the last one's status goes
-            if matches!(act, Act::Retry(_) | Act::Compact) {
+            if matches!(act, Act::Retry(_) | Act::Reply | Act::Compact) {
                 v.status.clear();
                 v.status_err = false;
             }
@@ -563,6 +566,7 @@ impl Session {
         let c = match act {
             Act::Stop => Some(Cmd::Stop),
             Act::Retry(idx) => chat.map(|chat_id| Cmd::Retry { chat_id, idx }),
+            Act::Reply => chat.map(|chat_id| Cmd::Reply { chat_id }),
             Act::Branch(idx, target) => chat.map(|chat_id| Cmd::SwitchBranch { chat_id, idx, target }),
             Act::Compact => chat.map(|chat_id| Cmd::Compact { chat_id }),
             Act::Remember(idx, fact) => chat.map(|chat_id| Cmd::Remember { chat_id, idx, fact }),
@@ -799,6 +803,18 @@ impl Session {
         Some(if m.role == "user" { m.content.clone() } else { llm_panel_engine::old_artifacts::to_markdown(&m.content).into_owned() })
     }
 
+    /// The attachments of message `msg` of the view's chat, pictures' data and all.
+    pub fn attachments(&self, view: u64, msg: usize) -> Vec<Attachment> {
+        let id = self.views.get(&view).and_then(|v| v.chat.as_ref()).map(|c| c.id.as_str());
+        id.map(|id| self.core.attachments(id, msg)).unwrap_or_default()
+    }
+
+    /// The summary the model reads in place of the view's chat's older messages ("" for none).
+    pub fn summary(&self, view: u64) -> String {
+        let c = self.views.get(&view).and_then(|v| v.chat.as_ref()).and_then(|c| c.compact.as_ref());
+        c.map(|c| c.summary.clone()).unwrap_or_default()
+    }
+
     /// The chats something is on its way in: a reply, a send waiting for the model, a compaction.
     fn busy_ids(&self) -> Vec<String> {
         [self.core.live_chat(), self.core.pending_chat(), self.core.compacting_chat()].into_iter().flatten().map(String::from).collect()
@@ -813,7 +829,7 @@ impl Session {
     /// The view's held message goes back to its composer, unsent (`why`: what the window says).
     fn give_back_held(&mut self, view: u64, why: &str) {
         if let Some(h) = self.views.get_mut(&view).and_then(|v| v.held.take()) {
-            self.out.push(Out::Rejected { view, text: h.text, atts: h.atts, reason: why.to_string() });
+            self.out.push(Out::Rejected { view, text: h.text, atts: h.atts, edit: h.edit.map(|i| (h.chat_id, i)), reason: why.to_string() });
             if let Some(v) = self.views.get_mut(&view) {
                 v.touched = true;
             }
@@ -840,7 +856,7 @@ impl Session {
             let (back, go) = (v.give_back.take(), v.release.take());
             v.touched = true;
             if let Some((h, reason)) = back {
-                self.out.push(Out::Rejected { view: id, text: h.text, atts: h.atts, reason });
+                self.out.push(Out::Rejected { view: id, text: h.text, atts: h.atts, edit: h.edit.map(|i| (h.chat_id, i)), reason });
             }
             if let Some(h) = go {
                 v.status.clear();
@@ -949,7 +965,7 @@ impl Session {
                     }
                     self.out.push(Out::Toast { text, err });
                 }
-                Ev::SendRejected { text, attachments, reason, .. } => {
+                Ev::SendRejected { chat_id, text, attachments, edit, reason, .. } => {
                     // refused because the model isn't running: say what to do
                     let reason = match self.state.as_ref().map(|s| &s.status) {
                         Some(Server::Stopped | Server::Crashed) => Some(self.server_note()).filter(|n| !n.is_empty()).unwrap_or(reason),
@@ -961,7 +977,7 @@ impl Session {
                         v.rejected = Some(reason.clone());
                         v.touched = true;
                     }
-                    self.out.push(Out::Rejected { view, text, atts: attachments, reason });
+                    self.out.push(Out::Rejected { view, text, atts: attachments, edit: edit.map(|i| (chat_id, i)), reason });
                 }
                 Ev::NoChat { id } => {
                     if let Some(v) = to.and_then(|c| self.views.get_mut(&c)) {
@@ -1840,6 +1856,90 @@ mod tests {
         });
     }
 
+    fn attachment(name: &str, kind: &str, text: &str, data: &str) -> Attachment {
+        Attachment { name: name.into(), kind: kind.into(), text: text.into(), data: data.into(), data_hash: 0 }
+    }
+
+    #[test]
+    fn a_folder_renamed_or_deleted_keeps_its_chats() {
+        isolated("a_folder_renamed_or_deleted_keeps_its_chats", || {
+            let mut t = T::new();
+            t.send("[[short]] in a folder");
+            assert_eq!(t.done(), "");
+            let id = t.chat().id;
+            for name in ["Work", "Home"] {
+                t.act(Act::Core(Cmd::NewFolder { name: name.into() }));
+            }
+            t.act(Act::Core(Cmd::MoveToFolder { chat_id: id.clone(), folder: Some("Work".into()) }));
+            t.act(Act::ToggleFolder("Work".into()));
+            assert_eq!(t.saved().folder.as_deref(), Some("Work"));
+            // renamed: the chat goes with it, and it stays folded
+            t.act(Act::Core(Cmd::RenameFolder { name: "Work".into(), to: " Projects ".into() }));
+            assert_eq!(t.saved().folder.as_deref(), Some("Projects"));
+            t.until("the list to have it", |t| t.s.list().1 == ["Projects", "Home"]);
+            t.until("it to stay folded", |t| t.s.collapsed() == ["Projects"]);
+            // not onto another folder's name, and not to nothing
+            t.act(Act::Core(Cmd::RenameFolder { name: "Projects".into(), to: "Home".into() }));
+            assert!(t.other.iter().any(|o| matches!(o, Out::Toast { text, err: true } if text.contains("already a folder named Home"))));
+            t.act(Act::Core(Cmd::RenameFolder { name: "Projects".into(), to: "  ".into() }));
+            assert_eq!(t.saved().folder.as_deref(), Some("Projects"));
+            // deleted: the chat is still there, on disk and in the list, out of the folder
+            t.act(Act::Core(Cmd::DeleteFolder { name: "Projects".into() }));
+            t.until("the folder to go", |t| t.s.list().1 == ["Home"]);
+            assert_eq!(saved_files(), vec![format!("{id}.json")]);
+            let c = t.saved();
+            assert_eq!((c.folder, c.messages.len()), (None, 2));
+            assert!(t.s.list().0.iter().any(|i| i.id == id), "still listed");
+        });
+    }
+
+    #[test]
+    fn a_message_edited_branches_and_one_without_a_reply_gets_one() {
+        isolated("a_message_edited_branches_and_one_without_a_reply_gets_one", || {
+            // a chat whose last message never got a reply, with a picture and a file on it
+            let mut c = Chat { title: "Unanswered".into(), ..Default::default() };
+            let atts = vec![attachment("notes.txt", "text", "the notes", ""), attachment("shot.jpg", "image", "", "QUJD")];
+            c.messages.push(Message { role: "user".into(), content: "[[short]] see these".into(), attachments: atts, ..Default::default() });
+            c.save().unwrap();
+            let mut t = T::new();
+            let n = t.cmd();
+            t.s.open(1, &c.id, n);
+            t.pump();
+            // the window's copy has no picture data; asked for, it's whole
+            assert!(t.chat().messages[0].attachments[1].data.is_empty());
+            let whole = t.s.attachments(1, 0);
+            assert_eq!((whole[0].text.as_str(), whole[1].data.as_str()), ("the notes", "QUJD"));
+            assert!(t.s.attachments(1, 9).is_empty());
+            t.act(Act::Reply);
+            assert_eq!(t.done(), "");
+            assert_eq!(t.saved().messages.len(), 2);
+            // (answered now: nothing more to ask for)
+            t.act(Act::Reply);
+            assert!(t.s.core.live_chat().is_none());
+
+            // edited: a new version with its attachments, the old one kept
+            let n = t.cmd();
+            t.s.send(1, "[[short]] edited".into(), whole, Some(0), n);
+            t.pump();
+            assert_eq!(t.done(), "");
+            let c = t.saved();
+            assert_eq!((c.messages.len(), c.messages[0].content.as_str()), (2, "[[short]] edited"));
+            assert_eq!(c.messages[0].attachments[1].data, "QUJD");
+            assert_eq!((c.messages[0].siblings.len(), c.messages[0].sibling_idx), (2, 1));
+            t.act(Act::Branch(0, 0));
+            assert_eq!(t.saved().messages[0].content, "[[short]] see these");
+
+            // an edit that waits for a reply, given back, still knows which message it was for
+            let id = t.chat().id;
+            t.send("[[slow]] tell me");
+            let n = t.cmd();
+            t.s.send(1, "later".into(), vec![], Some(2), n);
+            t.act(Act::Unhold);
+            assert!(t.other.iter().any(|o| matches!(o, Out::Rejected { text, edit: Some((c, 2)), .. } if text == "later" && *c == id)));
+            t.act(Act::Stop);
+        });
+    }
+
     #[test]
     fn stop_keeps_what_came_and_says_stopped() {
         isolated("stop_keeps_what_came_and_says_stopped", || {
@@ -2135,7 +2235,7 @@ mod tests {
             assert_eq!(t.win().status, st.server_note);
             assert!(!t.win().streaming);
             let back = t.other.iter().find_map(|o| match o {
-                Out::Rejected { view, text, atts, reason } => Some((*view, text.clone(), atts.len(), reason.clone())),
+                Out::Rejected { view, text, atts, reason, .. } => Some((*view, text.clone(), atts.len(), reason.clone())),
                 _ => None,
             });
             assert_eq!(back, Some((1, "hello there".to_string(), 1, st.server_note.clone())));

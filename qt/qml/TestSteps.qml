@@ -52,7 +52,13 @@ import LlmPanel
 //   runningstop (the Running list's Stop all); codewait also takes none (nothing runs), failed=N (that many ended badly), pics=N
 //   temp (a temporary chat)  savechat  chatstate (logs the chat's temporary, title, messages, listed,
 //   instructions)  instructions (its dialog)  instructionstext:TEXT  instructionssave  preset:NAME
-//   metermenu (the context meter's menu)  copylast (Ctrl+Shift+C)
+//   metermenu (the context meter's menu)  copylast (Ctrl+Shift+C)  compact
+//   msgreply (Get a reply)  edit:MSG  unfocus (the keyboard on the messages, not the composer)
+//   renamefolder:NAME  deletefolder:NAME  folderlist
+//   editing (logs the composer: the message edited, its words and files)  msgfile:MSG:N (its Nth
+//   file, large; -1 the composer's)  summary  foldermenu:NAME  views (logs which view is open)
+//   zoom (logs the text size)  savepage:N:PATH (artifact N saved there)  outside (the pane's
+//   question)  outsidego (its button)
 // spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
 // comes late is a real drop and not a frame there was nothing new to draw.
 Item {
@@ -322,6 +328,7 @@ Item {
             break;
         case "closeall":
             t.chatMenu.close();
+            t.win.closeViews();
             t.thinkMenu.close();
             t.sidebar.modelMenu.close();
             t.sidebar.contextMenu.close();
@@ -957,6 +964,68 @@ Item {
         case "copylast":
             t.win.copyLastReply();
             log("copylast msg=" + t.win.messages.lastReply() + " " + JSON.stringify(t.win.messages.copyText(t.win.messages.lastReply()).slice(0, 60)));
+            break;
+        case "msgreply":
+            t.chatView.action("reply", t.win.messages.messages - 1, null);
+            break;
+        case "edit":
+            t.chatView.action("edit", parseInt(arg), null);
+            break;
+        case "unfocus":
+            t.chatView.forceActiveFocus();
+            break;
+        case "renamefolder":
+            t.chatList.renameFolder(arg);
+            break;
+        case "deletefolder":
+            t.win.chats.deleteFolder(arg);
+            break;
+        case "folderlist":
+            log("folders " + t.win.chats.folders + " kept=" + (t.win.chats.find("Kept in a folder") >= 0) + " its folder=" + JSON.stringify(JSON.parse(t.win.chats.chat("parity-folder") || "{}").folder));
+            break;
+        case "compact":
+            t.win.messages.compact();
+            break;
+        case "editing":
+            log("editing " + t.win.messages.editing + " " + JSON.stringify(t.composer.text) + " files=" + t.composer.files.length);
+            break;
+        case "msgfile":
+            {
+                const [msg, n] = arg.split(":").map(x => parseInt(x));
+                const row = t.win.messages.firstRow(msg);
+                t.win.showFile(msg, n, msg < 0 ? t.composer.files : JSON.parse(t.win.messages.data(t.win.messages.index(row, 0), 275)));
+                wait = 300;
+                break;
+            }
+        case "summary":
+            t.chatView.action("summary", -1, null);
+            wait = 300;
+            break;
+        case "foldermenu":
+            t.chatList.folderMenuRequested(arg, t.chatList, Math.round(120 * Theme.zoom), Math.round(60 * Theme.zoom));
+            wait = 200;
+            break;
+        case "views":
+            log("views " + t.win.openViews());
+            break;
+        case "zoom":
+            log("zoom " + Theme.zoom + " screen=" + t.win.screen + " streaming=" + t.win.messages.streaming + " pane=" + (t.win.artifact !== null));
+            break;
+        case "savepage":
+            {
+                const n = parseInt(arg);
+                t.win.openArtifact(t.win.messages.artifactRow(n));
+                t.artifactPane.item.saveTo(arg.slice(arg.indexOf(":") + 1));
+                wait = 300;
+                break;
+            }
+        case "outside":
+            t.artifactPane.item.outsideDialog.ask();
+            wait = 300;
+            break;
+        case "outsidego":
+            t.artifactPane.item.outsideDialog.accept();
+            wait = 300;
             break;
         default:
             log("unknown step " + s);

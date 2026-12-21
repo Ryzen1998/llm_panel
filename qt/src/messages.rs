@@ -57,6 +57,8 @@ pub mod qobject {
         // A message sent during a reply, waiting for it to end ("" for none): it goes out when
         // the reply ends well, else back to the composer (`sendRejected`).
         #[qproperty(QString, held, READ, NOTIFY)]
+        // the message being edited (`beginEdit`): the next `send` takes its place, or -1
+        #[qproperty(i32, editing, READ, NOTIFY)]
         type MessageModel = super::MessageRust;
     }
 
@@ -131,6 +133,9 @@ pub mod qobject {
         /// The last reply (the message of the last row that isn't the user's), or -1.
         #[qinvokable]
         fn last_reply(self: &MessageModel) -> i32;
+        /// The last message the user sent, or -1.
+        #[qinvokable]
+        fn last_sent(self: &MessageModel) -> i32;
         /// The first row of message `msg`, or -1.
         #[qinvokable]
         fn first_row(self: &MessageModel, msg: i32) -> i32;
@@ -140,6 +145,27 @@ pub mod qobject {
         /// Sends this text in place of message `msg` (the user's), as a new version of it.
         #[qinvokable]
         fn edit(self: Pin<&mut MessageModel>, msg: i32, text: &QString);
+        /// Starts editing message `msg` (the user's): its words, for the composer, and its
+        /// attachments in place of those added so far. The next `send` makes a new version of it.
+        #[qinvokable]
+        fn begin_edit(self: Pin<&mut MessageModel>, msg: i32) -> QString;
+        /// Leaves the edit; the attachments added before it are back.
+        #[qinvokable]
+        fn cancel_edit(self: Pin<&mut MessageModel>);
+        /// Asks for a reply to the last message when it is the user's and has none.
+        #[qinvokable]
+        fn reply(self: Pin<&mut MessageModel>);
+        /// Attachment `index` of message `msg` (-1: of those added to the next one): a picture as a
+        /// data URL, a file's text.
+        #[qinvokable]
+        fn attachment_content(self: &MessageModel, msg: i32, index: i32) -> QString;
+        /// The summary that stands for the older messages, as JSON `[{"kind", "html"}]`: its
+        /// blocks as rich text.
+        #[qinvokable]
+        fn summary(self: &MessageModel) -> QString;
+        /// The summary as the model wrote it, to copy.
+        #[qinvokable]
+        fn summary_text(self: &MessageModel) -> QString;
         /// Stops the reply (or the compaction, or a send waiting for the model).
         #[qinvokable]
         fn stop(self: Pin<&mut MessageModel>);
@@ -254,6 +280,9 @@ pub struct MessageRust {
     attachments: QString,
     attaching: bool,
     held: QString,
+    editing: i32,
+    /// The attachments added before an edit began: they come back when it ends.
+    stash: Vec<Attachment>,
     /// This model's id with the chat thread.
     view: u64,
     look: Look,
@@ -286,6 +315,8 @@ impl Default for MessageRust {
             attachments: QString::from("[]"),
             attaching: false,
             held: QString::default(),
+            editing: -1,
+            stash: Vec::new(),
             view: 0,
             look: Look::default(),
             rows: Vec::new(),
@@ -480,7 +511,91 @@ impl qobject::MessageModel {
     }
 
     fn send(self: Pin<&mut Self>, text: &QString) {
-        self.send_as(text.to_string(), None);
+        let edit = usize::try_from(self.editing).ok();
+        self.send_as(text.to_string(), edit);
+    }
+
+    fn begin_edit(mut self: Pin<&mut Self>, msg: i32) -> QString {
+        let Ok(m) = usize::try_from(msg) else { return QString::default() };
+        let view = self.view;
+        let Some(atts) = hub().ask(|reply| Msg::Files { view, msg: m, reply }, Duration::from_secs(2)) else { return QString::default() };
+        {
+            let mut r = self.as_mut().rust_mut();
+            let before = std::mem::replace(&mut r.pending, atts);
+            // (from one edit to another: what was added before the first one stays put by)
+            if r.editing < 0 {
+                r.stash = before;
+            }
+        }
+        self.as_mut().put_editing(msg);
+        self.as_mut().put_attachments();
+        self.copy_text(msg)
+    }
+
+    fn cancel_edit(mut self: Pin<&mut Self>) {
+        if self.editing < 0 {
+            return;
+        }
+        self.as_mut().end_edit(false);
+        self.as_mut().put_attachments();
+    }
+
+    /// The edit is over: what was added before it is back (`keep`: after what the edit had).
+    fn end_edit(mut self: Pin<&mut Self>, keep: bool) {
+        {
+            let mut r = self.as_mut().rust_mut();
+            let stash = std::mem::take(&mut r.stash);
+            if !keep {
+                r.pending.clear();
+            }
+            r.pending.extend(stash);
+        }
+        self.as_mut().put_editing(-1);
+    }
+
+    fn put_editing(mut self: Pin<&mut Self>, msg: i32) {
+        if self.editing != msg {
+            self.as_mut().rust_mut().editing = msg;
+            self.editing_changed();
+        }
+    }
+
+    fn reply(mut self: Pin<&mut Self>) {
+        if self.streaming {
+            return;
+        }
+        self.as_mut().rust_mut().update_us.clear();
+        self.act(Act::Reply, true);
+    }
+
+    fn attachment_content(&self, msg: i32, index: i32) -> QString {
+        let Ok(i) = usize::try_from(index) else { return QString::default() };
+        let of = |a: &Attachment| match a.kind.as_str() {
+            "image" if a.data.is_empty() => QString::default(),
+            "image" => QString::from(format!("data:image/jpeg;base64,{}", a.data).as_str()),
+            _ => QString::from(a.text.as_str()),
+        };
+        let Ok(msg) = usize::try_from(msg) else { return self.pending.get(i).map(of).unwrap_or_default() };
+        let view = self.view;
+        let atts = hub().ask(|reply| Msg::Files { view, msg, reply }, Duration::from_secs(2)).unwrap_or_default();
+        atts.get(i).map(of).unwrap_or_default()
+    }
+
+    fn summary_text(&self) -> QString {
+        let view = self.view;
+        QString::from(hub().ask(|reply| Msg::Summary { view, reply }, Duration::from_secs(2)).unwrap_or_default().as_str())
+    }
+
+    fn summary(&self) -> QString {
+        let text = self.summary_text().to_string();
+        let blocks: Vec<_> = markdown::blocks(&text, false, &self.look)
+            .into_iter()
+            .map(|b| match b.kind {
+                Kind::Text => json!({"kind": "text", "html": b.html}),
+                _ => json!({"kind": "code", "html": markdown::highlight(&b.code, &b.lang, &self.look)}),
+            })
+            .collect();
+        QString::from(json!(blocks).to_string().as_str())
     }
 
     fn edit(self: Pin<&mut Self>, msg: i32, text: &QString) {
@@ -497,6 +612,9 @@ impl qobject::MessageModel {
             return;
         }
         let atts = std::mem::take(&mut self.as_mut().rust_mut().pending);
+        if self.editing >= 0 {
+            self.as_mut().end_edit(false);
+        }
         let cmd = self.as_mut().next_cmd();
         {
             let mut r = self.as_mut().rust_mut();
@@ -552,6 +670,10 @@ impl qobject::MessageModel {
 
     fn last_reply(&self) -> i32 {
         self.rows.iter().rev().find(|r| r.kind != RowKind::User).map(|r| r.msg as i32).unwrap_or(-1)
+    }
+
+    fn last_sent(&self) -> i32 {
+        self.rows.iter().rev().find(|r| r.kind == RowKind::User).map(|r| r.msg as i32).unwrap_or(-1)
     }
 
     fn first_row(&self, msg: i32) -> i32 {
@@ -794,6 +916,11 @@ impl qobject::MessageModel {
             }
         }
         self.as_mut().put_title(&u.title);
+        // an edit was of the chat before: what it had stays in the composer as a new message
+        if self.editing >= 0 && self.chat_id.to_string() != u.chat_id {
+            self.as_mut().end_edit(true);
+            self.as_mut().put_attachments();
+        }
         self.as_mut().put_chat_id(&u.chat_id);
         self.as_mut().put_instructions(&u.system);
         if self.temporary != u.temporary {
@@ -817,7 +944,15 @@ impl qobject::MessageModel {
     }
 
     /// From the chat thread: a message that wasn't sent. Its attachments go back to the composer.
-    pub fn rejected(mut self: Pin<&mut Self>, text: String, atts: Vec<Attachment>, reason: String) {
+    /// `edit`: it was to take the place of this message of this chat.
+    pub fn rejected(mut self: Pin<&mut Self>, text: String, atts: Vec<Attachment>, edit: Option<(String, usize)>, reason: String) {
+        if let Some((_, msg)) = edit.filter(|(c, _)| self.editing < 0 && *c == self.chat_id.to_string()) {
+            // still an edit of that message
+            let mut r = self.as_mut().rust_mut();
+            r.stash = std::mem::take(&mut r.pending);
+            drop(r);
+            self.as_mut().put_editing(msg as i32);
+        }
         if !atts.is_empty() {
             let mut r = self.as_mut().rust_mut();
             let later = std::mem::take(&mut r.pending);
