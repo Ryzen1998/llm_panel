@@ -12,7 +12,7 @@ Window {
 
     // for qt_settings.py
     readonly property QtObject tokens: Theme
-    readonly property SettingWords words: SettingWords {}
+    readonly property AgentSettingWords words: AgentSettingWords {}
     // how a stored value is written
     readonly property var written: [[60000, "ms"], [120000, "ms"], [1500, "ms"], [64000, "bytes"], [500000, "bytes"], [2000000, "bytes"], [1500000, "bytes"], [1234567, "bytes"], [999999, "bytes"], [10, ""], [null, "ms"]].map(v => words.shown(v[0], v[1]))
     // what is typed, as the number the engine stores ("no": not one)

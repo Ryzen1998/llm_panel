@@ -18,7 +18,7 @@ Field {
     readonly property string rest: words.shown(value, unit)
     // why what was typed isn't taken; "" when nothing is wrong
     property string refusal: ""
-    readonly property SettingWords words: SettingWords {}
+    readonly property AgentSettingWords words: AgentSettingWords {}
     readonly property color edge: !enabled ? Theme.line : refusal !== "" ? Theme.bad : activeFocus ? Theme.accent : hovered ? Theme.bg5 : Theme.lineStrong
 
     signal picked(stored: real)

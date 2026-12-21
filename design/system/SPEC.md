@@ -371,6 +371,9 @@ a time. Section 7 says why they are a tab, section 8 has the words, section 9 wh
 - **Keyboard**: Tab goes down the page, in a row Reset first, then the control; a control that
   can't be used is passed. Space presses. A menu takes Up, Down, Enter and Esc. When Reset, or a
   note's cross, goes away on being pressed, the keyboard moves to the control beside it.
+- **Settings' search** finds these as it finds every setting: by a setting's name, its hint, or
+  its section's heading (which brings the whole section). What is found shows under its heading,
+  and works as ever. A page with nothing found takes no room.
 
 ## 7. Screens
 
@@ -589,7 +592,7 @@ Graphite is in the Qt app (`qt/`, the program `llm-panel-qt`). The kit that Step
 | `RunningPane`, `RunningChip`, `RunningPopover`, `RunningQuitPrompt` | where the list shows: the Code pane's tab, the status bar's item, its popover, the quit prompt |
 | `RunningStandIn` | a stand-in for the engine's list of processes (below) |
 | `AgentSettings` | the coding agent's settings: the Limits tab of Settings › Code agent |
-| `SettingRow`, `SettingNumber`, `SettingChoice`, `SettingModels`, `SettingWords` | its parts: one setting's frame, a number with its unit, a dropdown, the list of models, how a value is written and read |
+| `AgentSettingRow`, `AgentSettingNumber`, `AgentSettingChoice`, `AgentSettingModels`, `AgentSettingWords` | its parts: one setting's frame, a number with its unit, a dropdown, the list of models, how a value is written and read |
 | `AgentSettingsStandIn` | a stand-in for the engine's settings (below) |
 | `TestSteps` | the test hooks of `--steps` (the foundation's, with a few more steps) |
 
@@ -759,11 +762,28 @@ What the pieces ask for, as signals:
   that died should be noticed from Chat, a toast would say so without a row to clear.
 
 **The agent's settings: built, not mounted.** `AgentSettings` is the body of the Limits tab
-(section 6). The Settings page isn't built in the app yet, so nothing shows it;
-`design/system/SettingsGallery.qml` does (`python3 design/src/qt_settings.py`). The port step
-mounts it under the Code agent section's tab strip (General · Limits, with the note "a change
-applies from the agent's next step" at its right end), as wide as the page's column, 704 at most.
-The strip is the Settings page's own.
+(section 6). Nothing in the window shows it yet; `design/system/SettingsGallery.qml` does
+(`python3 design/src/qt_settings.py`). Its files all start with `AgentSetting`, so none shares a
+name with the Settings page's own (`SettingRow`, `SettingHead`, `Settings…`).
+
+Where the port step mounts it: the foundation's Settings page (`SettingsPage`, on
+`claude/qt-foundation`) still has a stand-in for Code agent, `SettingsLater { key: "code" }`. The
+Code agent sheet that replaces it gets the tab strip (General · Limits, with the note "a change
+applies from the agent's next step" at its right end), General's sections, and for Limits:
+
+```qml
+AgentSettings {
+    width: parent.width           // the page's column, 704 at most
+    find: SettingsSearch.words    // Settings' search
+    settings: …; choices: …; phase: …; failure: …; writable: …; conflict: …
+}
+```
+
+It is one item of the sheet's column. As a `SettingSection` does, it says in `shown` whether
+anything of it shows, which is what `SettingsSheet` reads of its children to know whether the
+search found something on the sheet. While the search has words the sheet shows both tabs' finds,
+one under the other, as every sheet does, so `AgentSettings` is visible then whichever tab is
+picked; with nothing found it takes no room.
 
 It reads two models. `settings` is the engine's ten settings in the engine's order, one row each
 (`Settings.sections`, then each section's `settings`, in `src/dsh/settings.rs` on
@@ -786,9 +806,10 @@ It reads two models. `settings` is the engine's ten settings in the engine's ord
 `choices` is the models the agent offers (`ModelChoice::read`), with the roles `provider`, `model`
 and `name`. Every role of both models is required: without one of them no rows show.
 
-Beside the models the page takes four properties: `phase` (`"reading"`, `"ready"` or `"failed"`),
-`failure` (why reading failed, shown as it is), `writable` (`Settings.writable`) and `conflict`
-(the settings changed elsewhere and were read again).
+Beside the models the page takes five properties: `phase` (`"reading"`, `"ready"` or `"failed"`),
+`failure` (why reading failed, shown as it is), `writable` (`Settings.writable`), `conflict` (the
+settings changed elsewhere and were read again) and `find` (the search's words, `""` for none). It
+gives one: `shown`.
 
 What it asks for, as signals:
 
@@ -837,8 +858,17 @@ What it asks for, as signals:
 - **Not there:** "Reset all"; a control for what fetches or searches (one possible value each);
   a way to add a model (they are LLM Panel's profiles).
 - The kit's `Field` shows a red outline only together with its own error text, which hangs under
-  the field. Here the sentence stands under the hint, so `SettingNumber` repeats `Field`'s
+  the field. Here the sentence stands under the hint, so `AgentSettingNumber` repeats `Field`'s
   background to get the outline. A `bad` flag on `Field` would remove that.
+- **Beside the Settings page's own rows.** `AgentSettingRow` is a row of its own, because it has
+  what `SettingRow` doesn't: the dot, the default and Reset, the spinner, and the lines for what a
+  switch needs and why a change didn't land. Its headings sit as `SettingHead`'s do (51 from a
+  row's line to the next heading's; measured). Its rows follow the sheet: a hint's lines are 17
+  apart. `SettingRow` sets a hint at the font's own line height, about 15, so with the same words
+  its rows are 51, 66 and 81 high for a hint of one, two and three lines, where the sheet's and
+  these are 51, 68 and 85. One of the two has to move for General and Limits to match line for
+  line. And `NumberField` pulls a number that is out of range to the nearest that fits, where
+  this page says what fits and sends nothing: the engine's limits aren't ones a person would know.
 
 **Notes for whoever builds on it**
 
@@ -922,6 +952,8 @@ over it:
 - reading; couldn't be read, and Try again; read-only; a part the agent isn't running; no models;
 - Tab's way down the page; Space on Reset, after which the field has the keyboard; the note's
   cross by keyboard;
+- the search: a word in two sections' headings, one in three hints, one setting's name, the Web
+  line's own words, nothing found (no room taken), and a found setting changed;
 - 400 wide: the default goes to Reset's tip. The largest text size: everything grows, and the
   words keep their room;
 - no QML warning, `qmllint` finds nothing in the new files, and two runs give the same pictures.

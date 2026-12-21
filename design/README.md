@@ -95,8 +95,8 @@ that (details and reasons in the spec):
 - **The coding agent's settings** (the Limits tab) aren't mounted either, and were checked the same way
   (`qt_settings.py`): typing numbers with their units, Enter, Esc and leaving a field, a number that doesn't fit,
   Reset, the model's menu by pointer and keyboard, the models list and its rules, a change on its way, refused,
-  out of reach and changed elsewhere, the tab's states, Tab's order, 400 wide and the largest text size, and no QML
-  warning. Its left column sits on the design's picture line for line.
+  out of reach and changed elsewhere, the tab's states, Tab's order, Settings' search, 400 wide and the largest text
+  size, and no QML warning. Its left column sits on the design's picture line for line.
 - **Not checked:** Windows, a real GPU (the private display and the gallery draw in software, which leaves out
   shadows and glows in the gallery), a HiDPI screen. The screens the app doesn't have yet (Code, Review, Settings,
   MCP, setup, menus) exist only as design pictures. The Running list and the agent's settings have never run on a

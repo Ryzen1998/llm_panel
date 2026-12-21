@@ -37,7 +37,7 @@ fn main() {
     // The coding agent's own settings (design/components/settings.png): the Limits tab of Settings ›
     // Code agent. AgentSettingsStandIn is its stand-in for the engine's settings, until the port
     // step wires it.
-    for f in ["SettingWords", "SettingNumber", "SettingChoice", "SettingModels", "SettingRow", "AgentSettings", "AgentSettingsStandIn"] {
+    for f in ["AgentSettingWords", "AgentSettingNumber", "AgentSettingChoice", "AgentSettingModels", "AgentSettingRow", "AgentSettings", "AgentSettingsStandIn"] {
         qml.push(format!("qml/{f}.qml").into());
     }
 

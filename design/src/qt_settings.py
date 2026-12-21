@@ -17,6 +17,9 @@ Pictures, in design/system/:
     settings-tab.png      the tab's own states: changed elsewhere, reading, couldn't be read,
                           read-only, a part the agent isn't running
 
+Two more go to design/.build/ for a look, not into git: settings-find.png (a search) and
+settings-zoom.png (the largest text size).
+
 The pictures in git are made with --display (qt_bench.py says why).
 """
 from qt_bench import DESIGN, launch
@@ -41,7 +44,7 @@ def body(b):
     bad = b.colour(b.theme("bad"))
 
     def rows(page):
-        return {r.objectName(): r for r in inside(page, "SettingRow") if r.isVisible()}
+        return {r.objectName(): r for r in inside(page, "AgentSettingRow") if r.isVisible()}
 
     def asked(stand):
         return list(stand.property("asked").toVariant())
@@ -51,24 +54,24 @@ def body(b):
         return said[-1] if said else ""
 
     def field(row):
-        return inside(row, "SettingNumber")[0]
+        return inside(row, "AgentSettingNumber")[0]
 
     def switch(row):
         return inside(row, "Toggle")[0]
 
     def choice(row):
-        return inside(row, "SettingChoice")[0]
+        return inside(row, "AgentSettingChoice")[0]
 
     def models(row):
         """The lines of the models list: (name, id, note, on, can be pressed)."""
         out = []
-        for flip in inside(inside(row, "SettingModels")[0], "Toggle"):
+        for flip in inside(inside(row, "AgentSettingModels")[0], "Toggle"):
             words = [t.property("text") for t in flip.parentItem().childItems()[1].childItems() if t.isVisible()]
             out.append((words[0], words[1], words[2] if len(words) > 2 else "", flip.property("checked"), flip.isEnabled()))
         return out
 
     def flips(row):
-        return inside(inside(row, "SettingModels")[0], "Toggle")
+        return inside(inside(row, "AgentSettingModels")[0], "Toggle")
 
     def edge(item):
         return b.colour(item.property("edge"))
@@ -112,7 +115,7 @@ def body(b):
         """What has the keyboard: its setting, and what it is."""
         item = b.win.activeFocusItem()
         row = item
-        while row is not None and b.kind(row) != "SettingRow":
+        while row is not None and b.kind(row) != "AgentSettingRow":
             row = row.parentItem()
         return (row.objectName() if row else "", "Reset" if item.objectName() == "reset" else b.kind(item))
 
@@ -135,7 +138,7 @@ def body(b):
     a = rows(page_a)
     check("the five sections", [h.property("text") for h in inside(page_a, "Head") if h.isVisible()], ["Agent loop", "Subagents", "Subagent models", "Commands", "Web"])
     check("the eight settings, in the engine's order", list(a), KEYS)
-    check("the numbers", {k: field(a[k]).property("text") for k in KEYS if inside(a[k], "SettingNumber")},
+    check("the numbers", {k: field(a[k]).property("text") for k in KEYS if inside(a[k], "AgentSettingNumber")},
           {"maxParallelToolCalls": "10", "maxDepth": "2", "maxActiveSubagents": "8", "timeoutMs": "120 s", "maxOutputBytes": "64 KB"})
     check("two aren't at their default, and say what it is", {k: v for k, v in marks(page_a).items() if v}, {"maxDepth": "1", "timeoutMs": "60 s"})
     check("Reset shows only on those", [k for k in KEYS if named("reset", a[k]).isVisible()], ["maxDepth", "timeoutMs"])
@@ -414,7 +417,7 @@ def body(b):
     n = rows(page_b)
     lock = named("readOnly", page_b)
     check("read-only: a note says so", (lock.isVisible(), lock.property("text")), (True, "The agent's profile is read-only, so these can't be changed here."))
-    controls = [field(n[k]) for k in KEYS if inside(n[k], "SettingNumber")] + [switch(n["enabled"]), choice(n["defaultModel"])] + flips(n["allowedModels"])
+    controls = [field(n[k]) for k in KEYS if inside(n[k], "AgentSettingNumber")] + [switch(n["enabled"]), choice(n["defaultModel"])] + flips(n["allowedModels"])
     check("and nothing can be pressed", ([c.isEnabled() for c in controls], [named("reset", n[k]).isEnabled() for k in ("maxDepth", "timeoutMs")]), ([False] * 8, [False, False]))
     check("the values still show", (field(n["timeoutMs"]).property("text"), marks(page_b)["timeoutMs"]), ("120 s", "60 s"))
     b.crop("Read-only", lock, below=51 + n["maxParallelToolCalls"].height() + 51 + n["maxDepth"].height(), left=20)
@@ -430,7 +433,7 @@ def body(b):
     print("no models to offer")
     scene(stand_b, "nomodels")
     n = rows(page_b)
-    check("the list says so", [t.property("text") for t in inside(inside(n["allowedModels"], "SettingModels")[0], "QQuickText") if t.isVisible()], ["The agent has no models to offer now."])
+    check("the list says so", [t.property("text") for t in inside(inside(n["allowedModels"], "AgentSettingModels")[0], "QQuickText") if t.isVisible()], ["The agent has no models to offer now."])
     check("the dropdown has the agent's own only", len(choice(n["defaultModel"]).property("options").toVariant()), 1)
     scene(stand_b, "choosing")
 
@@ -443,15 +446,15 @@ def body(b):
         key(Qt.Key.Key_Tab)
         way.append(where())
     check("Tab goes down the page; in a row, Reset comes before its control; a switch that can't be pressed is passed", way,
-          [("maxParallelToolCalls", "SettingNumber"), ("maxDepth", "Reset"), ("maxDepth", "SettingNumber"), ("maxActiveSubagents", "SettingNumber"),
-           ("defaultModel", "SettingChoice"), ("allowedModels", "Toggle"), ("timeoutMs", "Reset"), ("timeoutMs", "SettingNumber"), ("maxOutputBytes", "SettingNumber")])
+          [("maxParallelToolCalls", "AgentSettingNumber"), ("maxDepth", "Reset"), ("maxDepth", "AgentSettingNumber"), ("maxActiveSubagents", "AgentSettingNumber"),
+           ("defaultModel", "AgentSettingChoice"), ("allowedModels", "Toggle"), ("timeoutMs", "Reset"), ("timeoutMs", "AgentSettingNumber"), ("maxOutputBytes", "AgentSettingNumber")])
     check("and nothing was asked on the way", asked(stand_a), [])
     key(Qt.Key.Key_Backtab)
     key(Qt.Key.Key_Backtab)
     key(Qt.Key.Key_Space)
     wait(60)
     check("Shift+Tab goes back; Space presses Reset", (last(stand_a), marks(page_a)["timeoutMs"]), ("reset timeoutMs", ""))
-    check("Reset has gone, and its field has the keyboard", where(), ("timeoutMs", "SettingNumber"))
+    check("Reset has gone, and its field has the keyboard", where(), ("timeoutMs", "AgentSettingNumber"))
     key(Qt.Key.Key_Space)
     wait(60)
     check("so Space asks for nothing more", len(asked(stand_a)), 1)
@@ -463,8 +466,43 @@ def body(b):
     cross.forceActiveFocus(Qt.FocusReason.TabFocusReason)
     key(Qt.Key.Key_Space)
     wait(60)
-    check("the note's cross, pressed by the keyboard: the note goes and the first control has the keyboard", (named("conflict", page_b).isVisible(), where()), (False, ("maxParallelToolCalls", "SettingNumber")))
+    check("the note's cross, pressed by the keyboard: the note goes and the first control has the keyboard", (named("conflict", page_b).isVisible(), where()), (False, ("maxParallelToolCalls", "AgentSettingNumber")))
     scene(stand_b, "choosing")
+    b.away()
+
+    print("Settings' search")
+    scene(stand_a, "page")
+
+    def found(words_):
+        page_a.setProperty("find", words_)
+        wait(60)
+        web = [w for w in b.all_named("web", page_a) if w.isVisible()]
+        return ([h.property("text") for h in inside(page_a, "Head") if h.isVisible()], list(rows(page_a)), [w.property("text") for w in web] == [WEB], page_a.property("shown"))
+
+    check("subagent: the two sections with it in their heading, whole", found("subagent"),
+          (["Subagents", "Subagent models"], ["maxDepth", "maxActiveSubagents", "defaultModel", "enabled", "allowedModels"], False, True))
+    check("a heading keeps its room over the first one found", [round(h.height()) for h in inside(page_a, "Head") if h.isVisible()], [51, 51])
+    check("time: three settings, each under its heading", found("time"),
+          (["Agent loop", "Subagents", "Commands"], ["maxParallelToolCalls", "maxActiveSubagents", "timeoutMs"], False, True))
+    b.grab().save(str(BUILD / "settings-find.png"))
+    check("kept per: one setting", found("kept per"), (["Commands"], ["maxOutputBytes"], False, True))
+    check("capitals and spaces around the words don't matter", found("  Kept PER "), (["Commands"], ["maxOutputBytes"], False, True))
+    check("web: the Web section's line", found("web"), (["Web"], [], True, True))
+    check("deepseek: the line's own words find it", found("deepseek"), (["Web"], [], True, True))
+    check("nothing here has the words: nothing shows, and the page says so", (found("temperature"), round(page_a.height())), (([], [], False, False), 0))
+    enter(field(rows(page_a)["timeoutMs"]) if found("time limit")[1] == ["timeoutMs"] else field(rows(page_a)["maxDepth"]), "90")
+    check("a setting found by the search works as ever", (last(stand_a), field(rows(page_a)["timeoutMs"]).property("text")), ("save timeoutMs 90000", "90 s"))
+    check("no words: the whole page again", (found(""), round(page_a.height())),
+          ((["Agent loop", "Subagents", "Subagent models", "Commands", "Web"], KEYS, True, True), 839))
+    scene(stand_a, "page", writable=False)
+    check("read-only, and found: its note stays over what is found", (found("time limit")[1], named("readOnly", page_a).isVisible()), (["timeoutMs"], True))
+    check("read-only, and not found: no note, no room", (found("temperature")[3], named("readOnly", page_a).isVisible(), round(page_a.height())), (False, False, 0))
+    scene(stand_a, "page", phase="failed", failure="dsh didn't start")
+    check("not read, with words in the search: nothing to show", (page_a.property("shown"), named("failed", page_a).isVisible(), round(page_a.height())), (False, False, 0))
+    page_a.setProperty("find", "")
+    wait(60)
+    check("not read, no words: the note is back", (page_a.property("shown"), named("failed", page_a).isVisible()), (True, True))
+    scene(stand_a, "page")
     b.away()
 
     print("the largest text size")
@@ -477,7 +515,7 @@ def body(b):
         r = rows(page)
         check(name + ": a field grows with the text", (field(r["timeoutMs"]).width(), field(r["timeoutMs"]).height()), (90.0, 30.0))
         check(name + ": every control still ends at the page's right edge",
-              [round(c.mapToItem(page, 0, 0).x() + c.width()) for c in [field(r[k]) for k in KEYS if inside(r[k], "SettingNumber")] + [switch(r["enabled"]), choice(r["defaultModel"])]],
+              [round(c.mapToItem(page, 0, 0).x() + c.width()) for c in [field(r[k]) for k in KEYS if inside(r[k], "AgentSettingNumber")] + [switch(r["enabled"]), choice(r["defaultModel"])]],
               [round(page.width())] * 7)
         check(name + ": the words keep their room in every row, and nothing is cut", overlaps(page), [])
     check("520 at this size: the model's default goes to Reset's tip", rows(page_b)["defaultModel"].property("tight"), True)

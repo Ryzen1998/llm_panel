@@ -30,6 +30,9 @@ import LlmPanel
 //
 // `choices` is the models the agent offers, with the roles provider and model (the two that name a
 // model to the engine) and name (what it is called).
+//
+// Settings' search reaches it through `find` (the words searched for) and `shown` (whether
+// anything here has them), which is what the Settings page's own sections say of themselves.
 Item {
     id: page
 
@@ -47,22 +50,24 @@ Item {
     property var facts: ({
             "allowed": []
         })
-    // by row: it starts a section; it draws the Web section's line
+    // Settings' search: the words it holds; "" while it holds none. With words, a setting shows
+    // only if its name, its hint or its section's heading has them (as one piece of text, in
+    // capitals or not), and a heading only over a setting that shows.
+    property string find: ""
+    readonly property string sought: find.trim().toLowerCase()
+    // something here shows. False while the search has words and no setting here has them (or
+    // the settings aren't read): the page then takes no room
+    readonly property bool shown: sought === "" || (phase === "ready" && hits.indexOf(true) >= 0)
+    // by row: it draws its section's heading; it draws the Web section's line; the search finds it
     property var heads: []
     property var lines: []
+    property var hits: []
     // the models the agent offers, as plain values: { provider, model, name }
     property var offered: []
-    readonly property SettingWords words: SettingWords {}
+    readonly property AgentSettingWords words: AgentSettingWords {}
     // the settings that only matter while subagents are on
     readonly property var forSubagents: ["maxActiveSubagents", "defaultModel", "enabled", "allowedModels"]
-    readonly property string webLine: {
-        const said = [];
-        if (facts.hasFetch)
-            said.push(facts.fetch === "http" ? qsTr("Web pages are fetched directly from this computer.") : facts.fetch ? qsTr("Web pages are fetched through %1.").arg(facts.fetch) : qsTr("The agent can't fetch web pages."));
-        if (facts.hasSearch)
-            said.push(facts.search ? qsTr("Web search uses %1.").arg(facts.search) : qsTr("Web search isn't available: DeepSeek's search is off."));
-        return said.join(" ");
-    }
+    readonly property string webLine: webWords(facts)
 
     // `value` is JSON: a number, true or false, null, a model or a list of models
     signal saveRequested(section: string, key: string, value: string)
@@ -78,6 +83,16 @@ Item {
     function passOn(button: Item) {
         if (!button.visible && button.activeFocus)
             page.nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason);
+    }
+
+    // the Web section's line, from how pages are fetched and searched
+    function webWords(facts: var): string {
+        const said = [];
+        if (facts.hasFetch)
+            said.push(facts.fetch === "http" ? qsTr("Web pages are fetched directly from this computer.") : facts.fetch ? qsTr("Web pages are fetched through %1.").arg(facts.fetch) : qsTr("The agent can't fetch web pages."));
+        if (facts.hasSearch)
+            said.push(facts.search ? qsTr("Web search uses %1.").arg(facts.search) : qsTr("Web search isn't available: DeepSeek's search is off."));
+        return said.join(" ");
     }
 
     function parsed(text: string): var {
@@ -133,22 +148,12 @@ Item {
         const facts = {
             "allowed": []
         };
-        const heads = [];
-        const lines = [];
-        let section = null;
-        let web = false;
+        const rows = [];
         for (let i = 0; i < scan.count; i++) {
             const f = scan.objectAt(i) as Fact;
             if (!f)
                 continue;
-            const first = f.section !== section;
-            section = f.section;
-            if (first)
-                web = false;
-            const isWeb = f.kind.toLowerCase().startsWith("provider");
-            heads.push(first);
-            lines.push(isWeb && !web);
-            web = web || isWeb;
+            rows.push(f);
             const v = page.parsed(f.value);
             if (f.key === "maxDepth" && page.words.has(v))
                 facts.depth = Number(v);
@@ -164,9 +169,34 @@ Item {
                 facts.search = v || "";
             }
         }
+        const web = page.webWords(facts);
+        const has = texts => page.sought === "" || texts.some(t => t.toLowerCase().indexOf(page.sought) >= 0);
+        const heads = [];
+        const lines = [];
+        const hits = [];
+        let section = null;
+        let headed = false;
+        let lined = false;
+        for (const f of rows) {
+            if (f.section !== section) {
+                section = f.section;
+                headed = false;
+                lined = false;
+            }
+            const isWeb = f.kind.toLowerCase().startsWith("provider");
+            // the Web section's rows draw one line between them: the first has it
+            const line = isWeb && !lined;
+            lined = lined || isWeb;
+            const hit = isWeb ? line && has([f.title, web]) : has([f.title, f.label, f.hint]);
+            heads.push(hit && !headed);
+            headed = headed || hit;
+            lines.push(line);
+            hits.push(hit);
+        }
         page.facts = facts;
         page.heads = heads;
         page.lines = lines;
+        page.hits = hits;
     }
 
     function offer() {
@@ -185,11 +215,15 @@ Item {
 
     implicitWidth: Math.round(704 * Theme.zoom)
     implicitHeight: body.height
+    onSoughtChanged: gather()
 
     // what the page reads of a row to know the rows together
     component Fact: QtObject {
         required property string section
+        required property string title
         required property string key
+        required property string label
+        required property string hint
         required property string kind
         required property string value
     }
@@ -328,6 +362,9 @@ Item {
 
         delegate: Fact {
             onSectionChanged: page.gather()
+            onTitleChanged: page.gather()
+            onLabelChanged: page.gather()
+            onHintChanged: page.gather()
             onKindChanged: page.gather()
             onValueChanged: page.gather()
         }
@@ -354,7 +391,7 @@ Item {
 
         // reading
         Item {
-            visible: page.phase === "reading"
+            visible: page.phase === "reading" && page.shown
             width: parent.width
             height: Math.round(26 * Theme.zoom) + Math.round(17 * Theme.zoom)
 
@@ -381,7 +418,7 @@ Item {
         // couldn't be read
         Note {
             objectName: "failed"
-            visible: page.phase === "failed"
+            visible: page.phase === "failed" && page.shown
             tone: "bad"
             text: qsTr("The agent's settings couldn't be read.")
             detail: page.failure
@@ -397,7 +434,7 @@ Item {
 
         Note {
             objectName: "conflict"
-            visible: page.phase === "ready" && page.conflict
+            visible: page.phase === "ready" && page.conflict && page.shown
             text: qsTr("These settings changed elsewhere, so they were read again. Your last change wasn't saved: make it again if you still want it.")
 
             IconButton {
@@ -414,7 +451,7 @@ Item {
 
         Note {
             objectName: "readOnly"
-            visible: page.phase === "ready" && !page.writable
+            visible: page.phase === "ready" && !page.writable && page.shown
             tone: "info"
             iconName: "info"
             text: qsTr("The agent's profile is read-only, so these can't be changed here.")
@@ -533,6 +570,8 @@ Item {
                     page.resetRequested(e.section, e.key);
                 }
 
+                // a setting the search doesn't find takes no room
+                visible: page.hits[index] !== false
                 width: parent ? parent.width : 0
                 onBusyChanged: {
                     if (!busy)
@@ -553,7 +592,8 @@ Item {
 
                 Head {
                     visible: e.starts
-                    first: e.index === 0 && !page.conflict && page.writable
+                    // under a search the page follows other sections, so every heading keeps its room
+                    first: e.index === 0 && !page.conflict && page.writable && page.sought === ""
                     text: e.title
                 }
 
@@ -587,7 +627,7 @@ Item {
                     }
                 }
 
-                SettingRow {
+                AgentSettingRow {
                     id: row
 
                     objectName: e.key
@@ -597,7 +637,7 @@ Item {
                     hint: e.hint
                     limit: e.type === "whole" ? page.words.ceiling(e.unit, e.max) : ""
                     need: e.lacksModels && !e.off ? qsTr("Choose at least one model below first.") : ""
-                    problem: number.item && (number.item as SettingNumber).refusal !== "" ? (number.item as SettingNumber).refusal : e.problem
+                    problem: number.item && (number.item as AgentSettingNumber).refusal !== "" ? (number.item as AgentSettingNumber).refusal : e.problem
                     standard: page.written(e.type, e.base, e.unit)
                     changed: !e.isWeb && !page.same(e.type, e.showing, e.base)
                     // the list can't go back to none while agents choose from it
@@ -614,7 +654,7 @@ Item {
 
                         active: e.type === "whole"
 
-                        sourceComponent: SettingNumber {
+                        sourceComponent: AgentSettingNumber {
                             value: e.showing
                             unit: e.unit
                             min: e.min
@@ -645,7 +685,7 @@ Item {
                     Loader {
                         active: e.type === "model"
 
-                        sourceComponent: SettingChoice {
+                        sourceComponent: AgentSettingChoice {
                             enabled: !e.off
                             options: e.modelOptions
                             current: {
@@ -661,7 +701,7 @@ Item {
                         active: e.type === "models"
                         width: active ? row.width : 0
 
-                        sourceComponent: SettingModels {
+                        sourceComponent: AgentSettingModels {
                             lines: e.modelLines
                             off: e.off
                             onFlipped: (index, on) => {
