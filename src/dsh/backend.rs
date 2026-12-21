@@ -56,7 +56,7 @@ pub const STUCK_AFTER: usize = 3;
 /// How many older pages of a session's events the transcript reads at most.
 const HISTORY_PAGES: usize = 40;
 
-const DENIED: &str = "The user denied this tool call.";
+const DENIED: &str = crate::code_state::USER_DENIED;
 const STOPPED: &str = "The user stopped the task, so this tool call was not run.";
 const CLOSED: &str = "LocalLM closed, so this tool call was not run.";
 const REMOTE: &str = "LocalLM only approves tool calls on this computer.";

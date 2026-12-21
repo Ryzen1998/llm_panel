@@ -2683,6 +2683,12 @@ impl CodeState {
                         s.output.clear();
                         s.state = StepState::Denied;
                         s.error = Some(why.trim().to_string());
+                    } else if let Some(why) = m.content.strip_prefix("Error: ").filter(|w| w.starts_with(USER_DENIED) || w.trim_end().ends_with(NOT_RUN)) {
+                        // the user said no, or stopped the task while its card was up (dsh)
+                        s.output.clear();
+                        s.state = StepState::Denied;
+                        s.decision = why.starts_with(USER_DENIED).then_some(PermissionDecision::Deny);
+                        s.error = Some(why.trim().to_string());
                     } else if m.content.trim_start_matches("Error: ").starts_with(TOOL_MISSING) {
                         // the stand-in result jcode gives a call that never finished
                         s.output.clear();
@@ -3250,6 +3256,11 @@ pub fn compact_refusal(message: &str) -> Option<String> {
     }
     Some(reason.trim().to_string())
 }
+
+/// What the agent is told of a call the user said no to (`dsh::backend`).
+pub const USER_DENIED: &str = "The user denied this tool call.";
+/// How LocalLM's words for a call it never let run end (`dsh::backend`, `dsh::gate`).
+const NOT_RUN: &str = "so this tool call was not run.";
 
 /// The words of Plan mode's refusals at the gate (`dsh::policy`, `jcode`): "Blocked: LocalLM is in
 /// Plan mode, which is read-only, …" (or LLM Panel, in sessions from before the rename).
@@ -4662,6 +4673,13 @@ mod tests {
             let Item::Step(s) = &c.items[1] else { panic!("{:?}", c.items.len()) };
             assert_eq!(s.state, StepState::Denied);
             assert!(s.refused_in_plan() && s.output.is_empty(), "{old}");
+            // so do a command the user denied, and one stopped while its card was up
+            for (said, decision) in [(USER_DENIED, Some(PermissionDecision::Deny)), ("The user stopped the task, so this tool call was not run.", None)] {
+                let mut c = screen();
+                c.rebuild(vec![tool_msg("c1", "bash", serde_json::json!({"command": "touch x"}), &format!("Error: {said}"))]);
+                let Item::Step(s) = &c.items[0] else { panic!() };
+                assert!(s.state == StepState::Denied && s.decision == decision && !s.refused_in_plan(), "{said}");
+            }
             // a command that ran and failed is still a command that ran
             let Item::Step(s) = &c.items[2] else { panic!() };
             assert!(s.state == StepState::Done && !s.refused_in_plan());

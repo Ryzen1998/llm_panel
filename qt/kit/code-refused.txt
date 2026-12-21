@@ -1,0 +1,35 @@
+# A command Plan mode refuses reads as refused ("refused · Plan mode"), not as a command that ran
+# ("exit 0"): live, and after the session is reopened in a new run. Run with code-run.sh.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:newSession
+app codeact:mode:{"mode":"plan"}
+app wait:300
+app codesend:Please write a greeting function
+app codewait:idle
+app wait:600
+app shot:SHOTS/qt-switch/code-refused-live.png
+app codestate
+app log:LIVEDONE
+waitfor LIVEDONE 200
+quit
+start
+mark again
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app coderesume:0
+app codewait:ready
+app wait:1200
+app shot:SHOTS/qt-switch/code-refused-reopened.png
+app codestate
+app log:REOPENDONE
+waitfor REOPENDONE 200
+quit
