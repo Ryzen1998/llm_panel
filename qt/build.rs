@@ -14,7 +14,7 @@ fn main() {
         // the kit (design/system/SPEC.md)
         "Icon", "Spinner", "FocusRing", "Kbd", "Tag", "StatusDot", "Tip", "Floating", "PushButton", "IconButton", "Chip",
         "Field", "Toggle", "Check", "Radio", "Segmented", "Meter", "MenuRow", "MenuRule", "PopupMenu", "AskDialog",
-        "ListRow", "Mark", "Scroller", "ValueSlider", "NumberField", "Dropdown", "FormDialog", "FormRow",
+        "ListRow", "Mark", "Scroller", "ValueSlider", "NumberField", "Dropdown", "FormDialog", "FormRow", "DialogPopup",
         // the window
         "Main", "TitleBar", "WindowButton", "ResizeEdges", "Sidebar", "SidebarTabs", "ModelCard", "StatusBar", "Toast",
         // Chat
@@ -28,8 +28,10 @@ fn main() {
         "ToolsMenu", "QuitPrompt",
         // artifacts installed as apps (CLAUDE.md, "Artifact apps"): their dialogs, Settings › Apps,
         // and the app's own window
-        "AppIcon", "DialogPopup", "MenuPopup", "ArtifactBanner", "InstallAppDialog", "AppTitleBar", "AppFrame",
+        "AppIcon", "MenuPopup", "ArtifactBanner", "InstallAppDialog", "AppTitleBar", "AppFrame",
         "InstalledAppRow", "InstalledApps", "AppUpdateOffer", "AppInstallButton", "SettingsApps",
+        // the MCP page and the setup wizard
+        "McpPage", "McpEditor", "McpPaste", "McpInstall", "SetupPage",
     ] {
         qml.push(format!("qml/{f}.qml").into());
     }
@@ -53,7 +55,7 @@ fn main() {
         qml.push(format!("qml/{f}.qml").into());
     }
 
-    let mut files = vec!["src/start.rs", "src/app.rs", "src/chats.rs", "src/messages.rs", "src/apps.rs", "src/app_window.rs"];
+    let mut files = vec!["src/start.rs", "src/app.rs", "src/chats.rs", "src/messages.rs", "src/apps.rs", "src/app_window.rs", "src/mcp_page.rs", "src/setup_page.rs"];
     if webengine {
         files.push("src/artifacts.rs");
     }

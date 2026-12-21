@@ -4543,19 +4543,8 @@ impl App {
             close = true;
         }
         if let Some((profile, ctx_size)) = setup_finished {
-            if self.s.profiles.iter().any(|p| p.name == profile.name) {
-                // keep the user's edits to an existing profile; setup only owns a few of its fields
-                self.s.active_profile = crate::setup::merge_setup_profile(&mut self.s.profiles, profile.clone());
-            } else {
-                // Replace default unused script profile on fresh install if start-server.sh doesn't exist
-                if self.s.profiles.len() == 1 && self.s.profiles[0].use_script && !setup::start_script().is_file() {
-                    self.s.profiles[0] = profile.clone();
-                    self.s.active_profile = 0;
-                } else {
-                    self.s.profiles.push(profile.clone());
-                    self.s.active_profile = self.s.profiles.len() - 1;
-                }
-            }
+            // keeps the user's edits to an existing profile; setup only owns a few of its fields
+            self.s.active_profile = setup::place_setup_profile(&mut self.s.profiles, profile);
             self.s.ctx = ctx_size;
             self.ctx_sel = ctx_size;
             self.server.set_profile(self.s.profile().clone());

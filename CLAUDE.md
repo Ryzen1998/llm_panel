@@ -417,10 +417,12 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (251 unit tests: 95 in the app, one of them ignored (the terminal's memory use, run by hand), and 156 in
-  the engine, one of them ignored (`dsh::tests::write_a_launch`, under Platform); plus 32 in `tests/jcode_gate.rs`, 23 in `tests/plan_mcp.rs`, 32 in `tests/platform.rs` (one ignored: a real
-  screenshot, below) and 2 in `tests/platform_boundary.rs`; the Qt app's 47, 14 of them its chat backend's
-  (`qt/src/session.rs`, each in a child process)). Without `--workspace` the engine's 156 and the Qt app's don't run. The
+  (285 unit tests: 95 in the app, one of them ignored (the terminal's memory use, run by hand), and 190 in
+  the engine, three of them ignored (among them `dsh::tests::write_a_launch`, under Platform); plus 33 in `tests/jcode_gate.rs`, 24 in `tests/plan_mcp.rs`, 33 in `tests/platform.rs` (one ignored: a real
+  screenshot, below) and 2 in `tests/platform_boundary.rs`; the Qt app's 64, 24 of them its chat backend's
+  (`qt/src/session.rs`, each in a child process)). Without `--workspace` the engine's and the Qt app's don't run.
+  Keep `XDG_RUNTIME_DIR` short (the Qt app's session tests put sockets under it, and a socket's path is limited to
+  about 100 bytes: under a worktree's `target/` the window test fails with "the first window opens"). The
   platform layer's own tests run in each test program that includes it. The Qt app needs Qt 6's development files
   (qt6-base, qt6-declarative, and for its default build qt6-webengine with qt6-webchannel and qt6-positioning).
   - The two Code screen `try_again` tests only do something with `LLM_PANEL_CODE_MOCK=1` (without it they print "left
@@ -552,16 +554,17 @@ tok/s, attachments and pasted pictures, compaction, memory, thinking effort, sav
 reply's Copy, Remember this and Try again; the chat's menu: pin, move to a folder, rename, make a title, export,
 delete; Search in this chat; Ctrl+K's search and commands; a message typed during a reply goes when it ends), and
 artifacts in the window through Qt WebEngine, with their versions (the egui app dropped artifacts on 2026-12-21; the
-Qt app keeps them), Settings as a page (every setting the egui app has; Code agent and MCP servers are stand-ins), the
+Qt app keeps them), Settings as a page (every setting the egui app has; Code agent is a stand-in), the MCP page, the
+setup wizard, the
 model card (Start and Stop, the model and context menus, RAM and VRAM, the server log, the engine in the status bar)
-and Tools (each tool in a terminal for a project; quitting asks as egui does). Not yet: the Code screen, the MCP page,
-the setup wizard, every other screen. The owner decided (2026-12-21): the Qt Code screen is our own Graphite
+and Tools (each tool in a terminal for a project; quitting asks as egui does). Not yet: the Code screen and every other
+screen. The owner decided (2026-12-21): the Qt Code screen is our own Graphite
 screen with DeepSeek Harness as its only engine (no jcode), and dsh starts only when the Code screen opens.
 - Build: `cargo build --release -p llm-panel-qt` (artifacts through Qt WebEngine, the default feature `webengine`;
   `--no-default-features` leaves it out: chat only, and every start about 30 ms quicker). 0 warnings.
 - Layout: `src/main.rs` (entry; `--version`, `--demo-data`; the single window), `app.rs` (`Backend`: the status
   properties, links, test hooks, artifacts), `chats.rs` / `messages.rs` (the list models), `hub.rs` (the chat
-  thread and its messages), `session.rs` (`Session`: the core, per-window views, the status, the tools opened), `tools.rs` (Tools: what each
+  thread and its messages), `session.rs` (`Session`: the core, per-window views, the status, the tools opened), `mcp_page.rs` (`Mcp`: the MCP page), `setup_page.rs` (`Setup`: the setup wizard), `tools.rs` (Tools: what each
 tool runs, what quitting lists and stops), `rows.rs` (a message's
   rows), `markdown.rs` (Markdown → Qt rich text, one row per top-level block;
   code coloured by syntect), `fake_server.rs` (scripted OpenAI stream on 127.0.0.1:0), `demo.rs`, `artifacts.rs`
@@ -623,7 +626,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     lands on the row with the words, lit for 2 s (`ChatView.jumpTo`: queued "stay at the end" moves check `follow`
     when they run, so they never undo a jump).
   - Stand-ins: `Placeholders.qml` keeps only `todo(what)`, the toast of the controls of later steps (the Code screen,
-    comparing two models, the MCP page, the setup wizard, the pane's Save as and Open in the browser). Not in the store, so not shown: a message's time, a sent
+    comparing two models, the pane's Save as and Open in the browser). Not in the store, so not shown: a message's time, a sent
     message's pictures (`Ev::Chat` strips attachment data: they show as a "picture" chip), renaming a folder.
 - The model card (`ModelCard.qml`, the sidebar's foot): Start and Stop (the seconds it loads; "didn't start · see
   log", which opens it), the model menu (the profiles, then Models and endpoints…), the context menu
@@ -632,13 +635,35 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   names the engine (`server::engine_name`: Basalt and its BUILD.json version, llama.cpp, remote).
 - Settings (`SettingsPage.qml`, per `design/screens/settings-*.png` and SPEC section 7) takes the chat's place
   (Ctrl+,, the sidebar's gear, the palette; Esc, Ctrl+1 or opening a chat leave it). Pages General, Chat, Model,
-  Memory, Shortcuts, About; Code agent and MCP servers are stand-ins (`SettingsLater.qml`). The header's search
+  Memory, Shortcuts, About, MCP servers (below); Code agent is a stand-in (`SettingsLater.qml`). The header's search
   (Ctrl+F there) shows every section with the words (`SettingsSearch.qml`: a row's label, description and `words`).
   A page is a `SettingsSheet` of `SettingSection`s and `SettingRow`s; values go out through `Backend.setSetting` (the
   core's SETTABLE keys) and come back in `Backend.settings`. The text size is `Theme.zoom` (90, 100, 110, 125 % ↔
   `text_size` 14.5 × zoom). The profile and preset editors are `FormDialog`s (`ProfileEditor`, `PresetEditor`): the
   running model's profile can't change how it starts or be deleted, as in egui. Kit pieces it added: `ValueSlider`,
   `NumberField`, `Dropdown`, `FormDialog`, `FormRow`.
+- The MCP page (`McpPage.qml`, `McpEditor.qml`, `McpPaste.qml`, `McpInstall.qml`; `mcp_page.rs`, the QML singleton
+  `Mcp`; `design/screens/mcp*.png`): Settings › MCP servers fills Settings' content (the search still finds it). The
+  egui page's behaviour on the same files: the user's list `~/local-llm/mcp.json` (switch, Check, edit, remove, Add
+  server, Paste JSON: one server opens in the editor, several are added at once), the most recent project's own
+  servers (`Settings.recent[0]`) with their answers in `mcp-projects.json` (an answer now keeps its date,
+  `mcp::Answer::at`, "allowed on 21 Dec"), On this machine (other apps' settings, read only; Add copies), Catalog (the
+  registry, only when the tab opens; Install adds the server, its runtime fetches it on the first start). Check runs
+  `jcode mcp test` in a private home as egui does (Check stays on jcode until the Code screen's dsh can test a
+  server). Not wired into any coding agent here. Under test the catalog is read from `LLM_PANEL_MCP_CATALOG` only
+  (never the network) and Check runs a stand-in script written into the fake home (`filesystem` 14 tools, `fetch` 1,
+  `sqlite` 30 s, `playwright`/`fail` don't start).
+- The setup wizard (`SetupPage.qml`; `setup_page.rs`, the QML singleton `Setup`; `design/screens/setup*.png`): over
+  the window below the title bar (no search there), at the first run (`setup::needs_setup`) and from Settings ›
+  Setup wizard… and About. It runs the engine's `setup::run_setup` with `install_self` false (the egui app's step
+  that copies its own binary to `~/local-llm/bin` is left out: it would put the Qt app there), with the design's
+  four rows (Basalt, cuBLAS, the model with its bar, OpenCode), the last five log lines, Cancel (downloads kept), Try
+  again, and Start chatting, which puts the new profile in place as egui does (`setup::place_setup_profile`, through
+  the chat thread: `hub::Msg::SetupDone`). Without an RTX 50-series card: "Use a model on another computer…" opens
+  a new remote profile in Settings › Model. The first run also has egui's Skip for now. The GPU is probed
+  (nvidia-smi) only while the wizard shows. Under test nothing is downloaded or installed: `LLM_PANEL_QT_FAKE_SETUP`
+  (`ok`, `fail`: the model's download stops at 41 %, `nogpu`) scripts the same events with made-up machines, and
+  `Start chatting` gives the profile a test port (39117), never 8080; `_SPEED` scales its pauses.
 - Tools (`ToolsMenu.qml`, `tools.rs`; the design has no picture: a menu in the kit's style): Hermes TUI, and
   OpenCode, DeepSeek Harness and Aider with a page of the recent projects (`Settings.recent`,
   `Core::remember_project`) and Open folder…, each in a terminal (`platform::desktop::launch_in_terminal`) wired to
@@ -729,6 +754,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
   - Unit tests (61): `session.rs`'s 24 run each in a child process with its own home (`target/qt-test/session/`) and
+  - Unit tests (64): `mcp_page.rs`'s 3 (arguments, the editor, the rows' icons), `setup_page.rs`'s 2 (steps on the
+    design's rows, times and sizes); `session.rs`'s 24 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
     send while busy, a 400-message chat streaming only its last rows, one window at a time; the scripted model
@@ -753,7 +780,9 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     model card's states, its menus, the log, a failed start, a remote profile), `partc-settings.txt` (every page, the
     search, the editors, the memory note's two modes, a larger text, Enter sends off), `partc-tools.txt` (the Tools
     menu, tools opened as stand-ins, the quit prompt), `partc-fixes.txt`, and `partc-compare.py` (the compare sheets,
-    into `design-shots/`); drive.py's `waitexit` waits for an app that quits by itself; `one-window.sh`: the egui and
+    into `design-shots/`); the MCP page's `mcp.txt` (on a home seeded by `mcp-seed.py` after `--demo-data`, the
+    catalog from `mcp-catalog.json`) and the wizard's `setup.txt`, `setup-fail.txt`, `setup-nogpu.txt`, with
+    `mcp-setup-compare.py` (sheets into `design-shots/qt-mcp-setup/compare/`); `QTKIT` in a scenario line is `qt/kit`; drive.py's `waitexit` waits for an app that quits by itself; `one-window.sh`: the egui and
     Qt apps both ways round, the second launch raising the first. drive.py types with `text WORDS`, right-clicks
     with `rclick`, and `key` takes any one character; the app's `rect:` step finds buttons in menus and dialogs too.
   - For the owner's own try on the real screen, `qt/kit/try.sh` runs the built app on a throwaway home with the demo
@@ -804,6 +833,14 @@ Windows PC).
   the GPU wall, with a fake HOME and its XDG folders: `apps_drive.py`'s 85 checks pass with no QML
   warning (launchers only in the fake home; storage kept per app and across restarts; every canary row
   blocked off and on, the local listener heard nothing; nothing left after Remove).
+- **2026-12-21, Qt MCP page and setup wizard** (branch `claude/qt-mcp-setup-9dd9ce`, not merged): Settings › MCP
+  servers is the real page (three tabs, the editor, Paste JSON, Install, the project's servers and answers) and the
+  setup wizard runs at the first run and from Settings, every design state (see "Qt app"). Engine: `mcp::Answer::at`;
+  a flag naming "path" is no longer masked as a secret (`secret_word`: "pat" only as a word, egui too);
+  `setup::download_detail`, `setup::place_setup_profile`, `run_setup`'s `install_self`; `platform::sys::disk_free`.
+  On a private headless mutter in the GPU wall: the four scenarios pass with no QML warning, nothing reached the
+  network or installed anything (catalog from a file, Check and every setup step scripted); compare sheets in
+  `design-shots/qt-mcp-setup/compare/`.
 - **2026-12-21, Qt Settings, model card and Tools** (branch `claude/qt-foundation`, not merged): Settings as a page
   with every setting the egui app has (Code agent and MCP servers stand-ins), the model card's Start and Stop, its
   two menus, the server log and the engine in the status bar, Tools (Hermes TUI, OpenCode, DeepSeek Harness with job

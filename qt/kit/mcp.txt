@@ -1,0 +1,73 @@
+# The MCP page (design/screens/mcp*.png) on a fake home seeded by mcp-seed.py, the catalog from
+# mcp-catalog.json (LLM_PANEL_MCP_CATALOG), Check by a stand-in for jcode: nothing reaches the network,
+# nothing is installed. Paths are the kit's: SHOTS is the shots folder.
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_MCP_CATALOG=QTKIT/mcp-catalog.json
+mark loaded
+app wait:800
+app resize:1442x902
+app wait:400
+app mcp
+app wait:500
+# the project's answers: fetch allowed, postgres not
+app mcpanswer:fetch=1
+app mcpanswer:postgres=0
+app mcpcheck:user:filesystem
+app mcpcheck:user:playwright
+app mcpcheck:project:fetch
+app mcpwait
+app mcpcheck:user:sqlite
+app wait:900
+app shot:SHOTS/mcp/mcp.png
+mark installed
+app mcpstate
+# the editor, with a check
+app mcpedit:filesystem
+app wait:300
+app mcpfield:args=-y @modelcontextprotocol/server-filesystem ~/code
+app mcpcheck:
+app mcpwait:editor
+app wait:300
+app shot:SHOTS/mcp/mcp-edit.png
+app closeall
+# on this machine
+app mcptab:machine
+app wait:500
+app shot:SHOTS/mcp/mcp-machine.png
+# the catalog
+app mcptab:catalog
+app wait:200
+app mcpsearch:database
+app mcpcatwait
+app wait:300
+app shot:SHOTS/mcp/mcp-catalog.png
+app mcpinstall:0
+app wait:300
+app mcpvalue:0=postgresql://localhost/tollbooth
+app wait:300
+app shot:SHOTS/mcp/mcp-install.png
+app mcpinstalladd
+app wait:400
+# paste JSON
+app mcppaste:{"mcpServers": {"time": {"command": "uvx", "args": ["mcp-server-time", "--local-timezone=UTC"]}, "git": { "command": "uvx", "args": ["mcp-server-git"] }}}
+app wait:500
+app shot:SHOTS/mcp/mcp-paste.png
+app mcppasteadd
+app wait:400
+# a new server through the editor, then switched off and removed
+app mcpedit:
+app wait:200
+app mcpfield:name=everything
+app mcpfield:command=npx
+app mcpfield:args=-y @modelcontextprotocol/server-everything
+app mcpsave
+app mcpon:everything=0
+app mcpremove:everything
+app wait:300
+app shot:SHOTS/mcp/mcp-after.png
+app mcpstate
+# the search finds the page
+app settingsfind:registry
+app wait:300
+app shot:SHOTS/mcp/mcp-search.png
+mark done
+quit

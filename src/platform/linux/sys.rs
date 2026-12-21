@@ -27,6 +27,22 @@ pub fn ram_mib() -> Option<(u64, u64)> {
     Some((total.saturating_sub(available) / 1024, total / 1024))
 }
 
+/// Bytes free for this user on the disk that holds `path` (the nearest folder of it that exists),
+/// or None when it can't be read.
+pub fn disk_free(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = path.ancestors().find(|p| p.exists())?;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a zeroed structure the call fills, and a path that ends in NUL
+    unsafe {
+        let mut st: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(c.as_ptr(), &mut st) != 0 {
+            return None;
+        }
+        Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+    }
+}
+
 /// Running under Wine (only Windows builds can be). For tests/platform.rs.
 #[cfg(test)]
 #[allow(dead_code)]

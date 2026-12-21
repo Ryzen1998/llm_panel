@@ -38,6 +38,18 @@ pub fn ram_mib() -> Option<(u64, u64)> {
     }
 }
 
+/// Bytes free for this user on the disk that holds `path` (the nearest folder of it that exists),
+/// or None when it can't be read.
+pub fn disk_free(path: &Path) -> Option<u64> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let dir = path.ancestors().find(|p| p.exists())?;
+    let name = super::win::wide(dir.as_os_str());
+    let mut free = 0u64;
+    // SAFETY: a NUL-ended wide path, and the one count asked for (the others may be null)
+    let ok = unsafe { GetDiskFreeSpaceExW(name.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(free)
+}
+
 /// Running under Wine, not Windows: tests leave out what Wine does differently (tests/platform.rs:
 /// ACLs a Unix mode can't hold).
 #[cfg(test)]
