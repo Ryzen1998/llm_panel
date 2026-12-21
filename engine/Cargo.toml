@@ -26,6 +26,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 sha2 = "0.10"
 # Codex's MCP settings, for the MCP page's "On this machine"
 toml = "0.9"
+# the Code screen's diffs (code_state)
+similar = { version = "2", default-features = false, features = ["text"] }
 
 # the platform layer's Linux body (src/platform/linux)
 [target.'cfg(unix)'.dependencies]
