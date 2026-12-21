@@ -249,7 +249,7 @@ fn artifact_blocks() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use llm_panel_engine::artifact::{self, Seg};
+    use llm_panel_engine::old_artifacts::{self as artifact, Seg};
 
     #[test]
     fn the_long_chat_has_500_messages_and_every_artifact_parses_whole() {

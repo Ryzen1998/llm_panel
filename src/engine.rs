@@ -10,7 +10,7 @@
 pub mod agent;
 pub mod api;
 pub mod apps;
-pub mod artifact;
+pub mod old_artifacts;
 pub mod core;
 pub mod daemon;
 pub mod effort;

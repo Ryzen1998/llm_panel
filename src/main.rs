@@ -4,7 +4,6 @@
 
 // the screens (egui); everything else is the engine's (`llm_panel_engine`, listed in src/engine.rs)
 mod app;
-mod artifact_ui;
 mod code;
 mod effort_ui;
 mod mcp_page;
@@ -14,10 +13,9 @@ mod setup_ui;
 mod terminal;
 mod theme;
 mod tui;
-mod viewer;
 
 // the engine's modules, under the names the screens have always used (`crate::store` and so on)
-use llm_panel_engine::{agent, api, apps, artifact, daemon, effort, jcode, links, mcp, memory, plan, platform, proto, repaint, review, search, server, setup, shot, store};
+use llm_panel_engine::{agent, api, apps, daemon, effort, jcode, links, mcp, memory, old_artifacts, plan, platform, proto, repaint, review, search, server, setup, shot, store};
 
 /// What the engine calls when something changed: a repaint of this window.
 fn waker(ctx: &egui::Context) -> repaint::Repaint {

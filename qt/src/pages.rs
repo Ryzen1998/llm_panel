@@ -65,7 +65,6 @@ pub struct Version {
     pub title: String,
     pub kind: Kind,
     pub source: String,
-    pub done: bool,
 }
 
 impl Version {
@@ -738,7 +737,7 @@ import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.mi
 
     #[test]
     fn versions_are_named_by_their_text() {
-        let v = |s: &str| Version { title: "t".into(), kind: Kind::Html, source: s.into(), done: true };
+        let v = |s: &str| Version { title: "t".into(), kind: Kind::Html, source: s.into() };
         assert_eq!(v("a").hash(), v("a").hash());
         assert_ne!(v("a").hash(), v("b").hash());
         let mut svg = v("a");

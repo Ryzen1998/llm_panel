@@ -4,10 +4,7 @@
 mod app;
 #[cfg(any(feature = "webengine", test))]
 mod artifacts;
-// the viewer's own page code, shared until the viewer goes (only part of it is used here)
 #[cfg(any(feature = "webengine", test))]
-#[allow(dead_code)]
-#[path = "../../viewer/src/assets.rs"]
 mod assets;
 mod chats;
 mod demo;
@@ -15,8 +12,6 @@ mod fake_server;
 mod markdown;
 mod messages;
 #[cfg(any(feature = "webengine", test))]
-#[allow(dead_code)]
-#[path = "../../viewer/src/pages.rs"]
 mod pages;
 mod start;
 

@@ -1,8 +1,5 @@
-//! Artifacts: pages, small apps, charts, diagrams and documents the model writes in a tagged block
-//! of its reply. Chat shows each block as a card, and Open shows it in LLM Panel's viewer (the
-//! `llm-panel-viewer` program, driven by `viewer.rs`).
-//!
-//! The block is plain text in the message, on its own lines:
+//! Artifact blocks in older chats. LLM Panel no longer has artifacts, but replies from before they
+//! were removed still hold their tagged blocks, which stayed in `Message::content`:
 //!
 //! ```text
 //! <artifact id="pomodoro-timer" type="html" title="Pomodoro timer">
@@ -10,18 +7,15 @@
 //! </artifact>
 //! ```
 //!
-//! Nothing else is stored: the block stays in `Message::content`, so a chat keeps its JSON format,
-//! old chats load as they are, and artifacts survive restarts with the chat. The versions of an
-//! artifact are its blocks with the same id along the chat's messages, in order ([`index`]).
-//!
-//! Models don't always write the block the same way, so [`split`] takes the attributes in any order
-//! and quoting, `identifier` for `id`, Claude's MIME types for `type` (or none: the kind is then
-//! guessed from the source), and a code fence inside the block or around it. A block still being
-//! streamed parses too: while its opening tag is unfinished it is [`State::Opening`], and until its
-//! closing tag arrives it is [`State::Writing`].
-use std::collections::HashMap;
+//! [`to_markdown`] turns such a reply into Markdown, each block its title and a fenced code block,
+//! for the chat, Copy and Export. Models didn't always write the block the same way, so [`split`]
+//! takes the attributes in any order and quoting, Claude's MIME types for `type` (or none: the kind
+//! is then guessed from the source), and a code fence inside the block or around it. A block still
+//! being streamed parses too: while its opening tag is unfinished it is [`State::Opening`], and
+//! until its closing tag arrives it is [`State::Writing`].
+use std::borrow::Cow;
 
-/// What an artifact is, which decides how the viewer shows it.
+/// What a block holds, which decides its code block's language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// A complete web page (CSS and JavaScript inline).
@@ -37,7 +31,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// The name shown on the card and in the viewer.
+    /// The title of a block that has none.
     pub fn label(self) -> &'static str {
         match self {
             Kind::Html => "HTML",
@@ -45,17 +39,6 @@ impl Kind {
             Kind::Svg => "SVG",
             Kind::Mermaid => "Diagram",
             Kind::Markdown => "Document",
-        }
-    }
-
-    /// The name the viewer knows it by (and the one the system prompt teaches).
-    pub fn key(self) -> &'static str {
-        match self {
-            Kind::Html => "html",
-            Kind::React => "react",
-            Kind::Svg => "svg",
-            Kind::Mermaid => "mermaid",
-            Kind::Markdown => "markdown",
         }
     }
 
@@ -82,21 +65,6 @@ impl Kind {
             "markdown" | "md" | "text/markdown" | "document" | "doc" | "text" | "text/plain" => Kind::Markdown,
             _ => return None,
         })
-    }
-
-    /// The kind of an artifact or code block from its fence language (for the Open button on code
-    /// cards); `None` for languages the viewer has nothing to show for.
-    pub fn of_code(lang: &str, code: &str) -> Option<Kind> {
-        match lang.trim().to_ascii_lowercase().as_str() {
-            "html" | "htm" | "xhtml" => Some(Kind::Html),
-            "svg" => Some(Kind::Svg),
-            "xml" if code.trim_start().to_ascii_lowercase().contains("<svg") => Some(Kind::Svg),
-            "mermaid" => Some(Kind::Mermaid),
-            "jsx" | "tsx" if code.contains("export default") => Some(Kind::React),
-            "" if Kind::sniff(code) == Kind::Svg && code.trim_end().ends_with("</svg>") => Some(Kind::Svg),
-            "" if starts_ci(code.trim_start(), "<!doctype html") => Some(Kind::Html),
-            _ => None,
-        }
     }
 
     /// A guess from the source, for a block without a usable `type`.
@@ -132,36 +100,10 @@ pub enum State {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Artifact {
-    pub id: String,
     pub kind: Kind,
     pub title: String,
     pub source: String,
     pub state: State,
-}
-
-impl Artifact {
-    /// The source's line count, for the card while it streams.
-    pub fn lines(&self) -> usize {
-        self.source.lines().count()
-    }
-
-    /// A one-off artifact from a code block of an ordinary reply (the Open button on code cards).
-    pub fn from_code(kind: Kind, code: &str) -> Artifact {
-        let title = guess_title(kind, code).unwrap_or_else(|| match kind {
-            Kind::Html => "Web page".into(),
-            Kind::React => "React component".into(),
-            Kind::Svg => "SVG image".into(),
-            Kind::Mermaid => "Diagram".into(),
-            Kind::Markdown => "Document".into(),
-        });
-        Artifact {
-            id: format!("code-{:016x}", crate::store::hash_str(code)),
-            kind,
-            title,
-            source: code.to_string(),
-            state: State::Done,
-        }
-    }
 }
 
 /// A piece of a message: text to render as Markdown, or an artifact block.
@@ -178,7 +120,7 @@ pub fn may_have(content: &str) -> bool {
 }
 
 /// Splits a message into text and artifact blocks. `streaming` hides a tail that may be the start
-/// of a block (`<arti…`), so it doesn't flash up as text before the card replaces it.
+/// of a block (`<arti…`), so it doesn't flash up as text.
 pub fn split(content: &str, streaming: bool) -> Vec<Seg> {
     let mut segs = Vec::new();
     if !may_have(content) && !streaming {
@@ -281,24 +223,12 @@ fn push_text(segs: &mut Vec<Seg>, text: &str) {
     }
 }
 
-/// The ids of a chat's artifacts, each with the places of its versions (message, segment) in order.
-pub fn index<'a>(messages: impl IntoIterator<Item = (usize, &'a [Seg])>) -> HashMap<String, Vec<(usize, usize)>> {
-    let mut out: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
-    for (mi, segs) in messages {
-        for (si, s) in segs.iter().enumerate() {
-            if let Seg::Art(a) = s {
-                out.entry(a.id.clone()).or_default().push((mi, si));
-            }
-        }
-    }
-    out
-}
 
-/// A message as Markdown for Copy and Export: each block becomes a bold title line and a fenced
-/// code block with the whole source. `version` gives a block's version number, when known.
-pub fn to_markdown(content: &str, mut version: impl FnMut(&Artifact) -> Option<usize>) -> String {
+/// A reply as Markdown: each block becomes its title in bold and a fenced code block with the whole
+/// source. A reply without blocks comes back as it is.
+pub fn to_markdown(content: &str) -> Cow<'_, str> {
     if !may_have(content) {
-        return content.to_string();
+        return Cow::Borrowed(content);
     }
     let mut out = String::new();
     for s in split(content, false) {
@@ -308,16 +238,15 @@ pub fn to_markdown(content: &str, mut version: impl FnMut(&Artifact) -> Option<u
                 if !out.is_empty() && !out.ends_with("\n\n") {
                     out.push_str(if out.ends_with('\n') { "\n" } else { "\n\n" });
                 }
-                let v = version(&a).map(|v| format!(", version {v}")).unwrap_or_default();
-                let unfinished = if a.state == State::Done { "" } else { ", unfinished" };
-                out.push_str(&format!("**{}** ({} artifact `{}`{v}{unfinished})\n\n", a.title, a.kind.label(), a.id));
+                let unfinished = if a.state == State::Done { "" } else { " (unfinished)" };
+                out.push_str(&format!("**{}**{unfinished}\n\n", a.title));
                 let longest = a.source.split(|c| c != '`').map(str::len).max().unwrap_or(0);
                 let fence = "`".repeat((longest + 1).max(3));
                 out.push_str(&format!("{fence}{}\n{}\n{fence}\n\n", a.kind.code_lang(), a.source));
             }
         }
     }
-    out.trim_end().to_string()
+    Cow::Owned(out.trim_end().to_string())
 }
 
 // ---------------------------------------------------------------- the tag
@@ -365,11 +294,10 @@ fn parse_block(content: &str, at: usize, streaming: bool) -> (Artifact, usize) {
     let (attrs, tag_end) = parse_open_tag(&content[at..]);
     let attr = |names: &[&str]| attrs.iter().find(|(k, _)| names.contains(&k.as_str())).map(|(_, v)| v.trim().to_string());
     let Some(tag_end) = tag_end else {
-        // the opening tag isn't finished: what it has so far, for the card
+        // the opening tag isn't finished: what it has so far
         let kind = attr(&["type"]).and_then(|t| Kind::parse(&t)).unwrap_or(Kind::Html);
         let title = attr(&["title"]).filter(|t| !t.is_empty()).unwrap_or_default();
-        let id = attr(&["id", "identifier"]).unwrap_or_default();
-        let art = Artifact { id, kind, title, source: String::new(), state: State::Opening };
+        let art = Artifact { kind, title, source: String::new(), state: State::Opening };
         return (art, content.len());
     };
     let self_closing = content[at..at + tag_end].trim_end_matches('>').trim_end().ends_with('/');
@@ -405,10 +333,6 @@ fn parse_block(content: &str, at: usize, streaming: bool) -> (Artifact, usize) {
         .filter(|t| !t.is_empty())
         .or_else(|| guess_title(kind, &source))
         .unwrap_or_else(|| kind.label().to_string());
-    let id = attr(&["id", "identifier"])
-        .map(|i| i.trim().to_string())
-        .filter(|i| !i.is_empty())
-        .unwrap_or_else(|| slug(&title));
     // the rest of the closing tag's line goes with the block when it's blank
     let mut end = end;
     if state == State::Done {
@@ -418,7 +342,7 @@ fn parse_block(content: &str, at: usize, streaming: bool) -> (Artifact, usize) {
             end = (end + line.len() + 1).min(content.len());
         }
     }
-    (Artifact { id, kind, title, source, state }, end)
+    (Artifact { kind, title, source, state }, end)
 }
 
 /// The attributes of an opening tag (`tag` starts at `<artifact`), and the length of the tag up to
@@ -571,20 +495,6 @@ fn guess_title(kind: Kind, source: &str) -> Option<String> {
     (!t.is_empty()).then(|| t.chars().take(80).collect())
 }
 
-/// `Pomodoro Timer!` → `pomodoro-timer`.
-fn slug(title: &str) -> String {
-    let mut s = String::new();
-    for c in title.chars().flat_map(char::to_lowercase) {
-        if c.is_alphanumeric() {
-            s.push(c);
-        } else if !s.is_empty() && !s.ends_with('-') {
-            s.push('-');
-        }
-    }
-    let s = s.trim_end_matches('-').to_string();
-    if s.is_empty() { "artifact".into() } else { s }
-}
-
 /// The source starts like a Mermaid diagram (after any front matter and `%%` lines).
 fn is_mermaid(source: &str) -> bool {
     const STARTS: [&str; 27] = [
@@ -632,7 +542,7 @@ mod tests {
         assert_eq!(segs.len(), 3);
         assert_eq!(segs[0], Seg::Text("Here it is:\n\n".into()));
         let Seg::Art(a) = &segs[1] else { panic!() };
-        assert_eq!((a.id.as_str(), a.kind, a.title.as_str(), a.state), ("timer", Kind::Html, "Pomodoro timer", State::Done));
+        assert_eq!((a.kind, a.title.as_str(), a.state), (Kind::Html, "Pomodoro timer", State::Done));
         assert_eq!(a.source, PAGE);
         assert_eq!(segs[2], Seg::Text("\nEnjoy!".into()));
     }
@@ -642,22 +552,22 @@ mod tests {
         let msg = "<artifact title='Tom &amp; Jerry' type=\"application/vnd.ant.react\" identifier=cats>\nexport default function A() { return <b/> }\n</artifact>";
         let segs = split(msg, false);
         let a = arts(&segs)[0];
-        assert_eq!((a.id.as_str(), a.kind, a.title.as_str()), ("cats", Kind::React, "Tom & Jerry"));
+        assert_eq!((a.kind, a.title.as_str()), (Kind::React, "Tom & Jerry"));
         // Claude's own tag name, upper case, and MIME types
         let msg = "<antArtifact identifier=\"d\" type=\"image/svg+xml\" title=\"Dot\">\n<svg></svg>\n</antArtifact>";
         let a = split(msg, false).into_iter().next().unwrap();
         assert!(matches!(a, Seg::Art(Artifact { kind: Kind::Svg, state: State::Done, .. })));
         let msg = "<ARTIFACT ID=\"x\" TYPE=\"MERMAID\">\ngraph TD; A-->B\n</ARTIFACT>";
         let a = arts(&split(msg, false))[0].clone();
-        assert_eq!((a.id.as_str(), a.kind), ("x", Kind::Mermaid));
+        assert_eq!(a.kind, Kind::Mermaid);
     }
 
     #[test]
     fn missing_attributes_are_guessed() {
         let a = arts(&split(&format!("<artifact>\n{PAGE}\n</artifact>"), false))[0].clone();
-        assert_eq!((a.kind, a.title.as_str(), a.id.as_str()), (Kind::Html, "Timer", "timer"));
+        assert_eq!((a.kind, a.title.as_str()), (Kind::Html, "Timer"));
         let a = arts(&split("<artifact title=\"Flow!\">\nflowchart LR\n  a --> b\n</artifact>", false))[0].clone();
-        assert_eq!((a.kind, a.id.as_str()), (Kind::Mermaid, "flow"));
+        assert_eq!((a.kind, a.title.as_str()), (Kind::Mermaid, "Flow!"));
         let a = arts(&split("<artifact>\n# Plan\n\nSteps.\n</artifact>", false))[0].clone();
         assert_eq!((a.kind, a.title.as_str()), (Kind::Markdown, "Plan"));
         let a = arts(&split("<artifact type=\"python\">\nimport React from 'react'\nexport default () => null\n</artifact>", false))[0].clone();
@@ -705,12 +615,11 @@ mod tests {
         let segs = split("Here:\n<artifact id=\"pomodoro\" type=\"html\" title=\"Pomo", true);
         assert_eq!(segs[0], Seg::Text("Here:\n".into()));
         let a = arts(&segs)[0];
-        assert_eq!((a.id.as_str(), a.kind, a.title.as_str(), a.state), ("pomodoro", Kind::Html, "", State::Opening));
+        assert_eq!((a.kind, a.title.as_str(), a.state), (Kind::Html, "", State::Opening));
         // the body streaming in, with a closing tag cut off
         let segs = split("<artifact id=\"t\" type=\"html\" title=\"T\">\n<!DOCTYPE html>\n<p>one</p>\n</arti", true);
         let a = arts(&segs)[0];
         assert_eq!((a.state, a.source.as_str()), (State::Writing, "<!DOCTYPE html>\n<p>one</p>"));
-        assert_eq!(a.lines(), 2);
         // a fence opened before the tag, tag not there yet
         assert_eq!(split("Sure.\n```html\n<artif", true), vec![Seg::Text("Sure.\n".into())]);
         // a stopped reply keeps an unfinished block
@@ -723,38 +632,19 @@ mod tests {
         let msg = "<artifact id=\"a\" type=\"svg\" title=\"A\">\n<svg/>\n</artifact>\nand\n<artifact id=\"b\" type=\"markdown\" title=\"B\">\n# B\n</artifact>";
         let segs = split(msg, false);
         assert_eq!(segs.len(), 3);
-        assert_eq!(arts(&segs).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(arts(&segs).iter().map(|a| a.title.as_str()).collect::<Vec<_>>(), ["A", "B"]);
         assert_eq!(segs[1], Seg::Text("and\n".into()));
-    }
-
-    #[test]
-    fn versions_follow_the_messages() {
-        let v1 = split("<artifact id=\"t\" type=\"html\" title=\"T\">\n<p>1</p>\n</artifact>", false);
-        let other = split("<artifact id=\"o\" type=\"svg\" title=\"O\">\n<svg/>\n</artifact>", false);
-        let v2 = split("Changed it.\n<artifact id=\"t\" type=\"html\" title=\"T\">\n<p>2</p>\n</artifact>", false);
-        let idx = index([(1, v1.as_slice()), (3, other.as_slice()), (5, v2.as_slice())]);
-        assert_eq!(idx["t"], vec![(1, 0), (5, 1)]);
-        assert_eq!(idx["o"], vec![(3, 0)]);
     }
 
     #[test]
     fn markdown_keeps_the_source() {
         let msg = "Here:\n<artifact id=\"t\" type=\"markdown\" title=\"Notes\">\n# Notes\n```js\nx()\n```\n</artifact>\nBye.";
-        let md = to_markdown(msg, |_| Some(2));
-        assert_eq!(md, "Here:\n\n**Notes** (Document artifact `t`, version 2)\n\n````markdown\n# Notes\n```js\nx()\n```\n````\n\nBye.");
-        assert_eq!(to_markdown("plain", |_| None), "plain");
-    }
-
-    #[test]
-    fn kinds_of_code_blocks() {
-        assert_eq!(Kind::of_code("html", "<p>"), Some(Kind::Html));
-        assert_eq!(Kind::of_code("xml", "<svg viewBox='0 0 1 1'/>"), Some(Kind::Svg));
-        assert_eq!(Kind::of_code("mermaid", "graph TD"), Some(Kind::Mermaid));
-        assert_eq!(Kind::of_code("jsx", "const a = 1"), None);
-        assert_eq!(Kind::of_code("rust", "fn main() {}"), None);
-        assert_eq!(Kind::of_code("", "<svg width='2'>\n</svg>"), Some(Kind::Svg));
-        let a = Artifact::from_code(Kind::Html, PAGE);
-        assert_eq!((a.title.as_str(), a.state), ("Timer", State::Done));
+        assert_eq!(to_markdown(msg), "Here:\n\n**Notes**\n\n````markdown\n# Notes\n```js\nx()\n```\n````\n\nBye.");
+        assert!(matches!(to_markdown("plain"), Cow::Borrowed("plain")));
+        // a stopped reply's block, and an example inside a code block (left as it is)
+        assert_eq!(to_markdown("<artifact type=\"svg\" title=\"Dot\">\n<svg>"), "**Dot** (unfinished)\n\n```xml\n<svg>\n```");
+        let example = "The format:\n\n```\nSome text first\n<artifact id=\"x\" type=\"html\">\n...\n</artifact>\n```";
+        assert_eq!(to_markdown(example), example);
     }
 
     #[test]

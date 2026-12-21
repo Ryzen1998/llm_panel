@@ -2,7 +2,7 @@
 // `import * as THREE from "three"` (and d3, chart.js, react, react-dom, mermaid) offline from
 // the same copy their <script> tags load. Run it after updating a library:
 //
-//     node viewer/vendor/gen-esm.cjs
+//     node qt/vendor/gen-esm.cjs
 //
 // Each shim imports the UMD file (which sets its global) and re-exports the global's members.
 const path = require('path'), vm = require('vm'), fs = require('fs');

@@ -285,22 +285,6 @@ fn self_install_panel(tx: &Sender<SetupEvent>, ctx: &Repaint) {
                 }
             }
         }
-        // the artifact viewer, when it sits beside the launched binary: Chat's Open starts the one
-        // beside the installed binary
-        let viewer = format!("llm-panel-viewer{}", std::env::consts::EXE_SUFFIX);
-        if let Some(src) = exe.parent().map(|p| p.join(&viewer)).filter(|p| p.is_file()) {
-            let dst = bin_dir.join(&viewer);
-            let same = platform::fs::canonicalize(&src).ok().zip(platform::fs::canonicalize(&dst).ok()).is_some_and(|(a, b)| a == b);
-            if !same {
-                match copy_file(&src, &dst) {
-                    Ok(()) => {
-                        let _ = platform::fs::set_mode(&dst, 0o755);
-                        send_log(tx, ctx, format!("Installed the artifact viewer to {}", dst.display()));
-                    }
-                    Err(e) => send_log(tx, ctx, format!("Couldn't install the artifact viewer: {e}")),
-                }
-            }
-        }
     }
     platform::desktop::install_launcher(&home, &target_bin, &dest.join("llm-panel.svg"));
 }
@@ -1155,12 +1139,12 @@ mod tests {
         let d = std::env::temp_dir().join(format!("llm-panel-copy-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let (src, dst) = (d.join("new"), d.join("llm-panel-viewer"));
-        std::fs::write(&src, b"new viewer").unwrap();
-        std::fs::write(&dst, b"old viewer, longer than the new one").unwrap();
+        let (src, dst) = (d.join("new"), d.join("program"));
+        std::fs::write(&src, b"new program").unwrap();
+        std::fs::write(&dst, b"old program, longer than the new one").unwrap();
         copy_file(&src, &dst).unwrap();
-        assert_eq!(std::fs::read(&dst).unwrap(), b"new viewer");
-        assert!(!d.join(".llm-panel-viewer.part").exists());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new program");
+        assert!(!d.join(".program.part").exists());
         // nothing to copy: the old program stays as it was
         std::fs::write(&dst, b"old").unwrap();
         assert!(copy_file(&d.join("missing"), &dst).is_err());

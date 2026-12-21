@@ -1,4 +1,4 @@
-// LLM Panel viewer: the first script of every artifact page. It tells the window around the
+// LLM Panel's artifact pages: the first script of every one. It tells the window around the
 // frame about errors, blocked requests and links, which the frame can't follow itself: an
 // external link opens only when the user clicks "Open in browser" in the window's bar.
 (function () {
