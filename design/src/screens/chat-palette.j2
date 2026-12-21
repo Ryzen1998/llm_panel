@@ -1,0 +1,20 @@
+{% extends "screens/chat.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{# Chat: search. Ctrl+K opens the palette under the title bar's field: matching chats first, then commands. #}
+{% block over %}
+<div class="scrim" style="top:36px"></div>
+<div class="pal at">
+  <div class="pal-in">{{ icon("search") }}<span>{{ d.search_query }}<span class="caret" style="height:15px"></span></span><span class="sp"></span><span class="kbd">Esc</span></div>
+  <div class="gh"><span class="caps">Chats · 3</span></div>
+  {% for h in d.search_hits %}
+  <div class="pal-hit {{ 'sel' if loop.first }}"><div><b>{{ h.t }}</b><span class="meta">{{ h.when }}</span></div><small>{{ h.snip }}</small></div>
+  {% endfor %}
+  <div class="gh"><span class="caps">Commands</span></div>
+  <div class="pal-cmd">{{ icon("plus") }}New chat<span class="sp"></span><span class="kbd">Ctrl N</span></div>
+  <div class="pal-cmd">{{ icon("columns-2") }}Compare two models<span class="sp"></span></div>
+  <div class="pal-cmd">{{ icon("plug") }}MCP servers…<span class="sp"></span></div>
+  <div class="pal-cmd">{{ icon("settings") }}Settings<span class="sp"></span><span class="kbd">Ctrl ,</span></div>
+  <div class="pal-foot meta"><span><span class="kbd">↑</span><span class="kbd">↓</span>move</span><span><span class="kbd">{{ icon("corner-down-left") }}</span>open</span><span class="sp"></span><span>3 chats</span></div>
+</div>
+{% endblock %}

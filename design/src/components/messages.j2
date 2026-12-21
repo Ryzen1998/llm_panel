@@ -1,0 +1,131 @@
+{% extends "g/_sheet.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_sheetparts.j2" as s %}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+{% set no = 6 %}
+{% set title = "Message parts" %}
+{% set lead = "A conversation is a column of blocks, not bubbles. Each message starts with a 22 px avatar, a name and a time; a hairline separates one message from the next. The model's words are 14 / 22 in Inter; everything the machine did is set in the mono face." %}
+{% block css %}.sx-b .flow{padding:0 16px}.sx-b .stage{max-width:800px}{% endblock %}
+{% block body %}
+
+{% call s.sec("Message", "Avatar <b>22 px</b>, radius 6: grey for you, the soft accent for the model. Name in semibold, time in mono. The actions (copy, remember, regenerate) appear at the right while the pointer is on the message or it has focus. Your own message has no bubble: the same column, the same type.") %}
+<div class="stage">
+  <div class="flow">
+    <div class="msg">
+      <span class="av">{{ icon("user") }}</span>
+      <div>{{ p.user_head("14:02") }}<div class="body"><p>Make the focus sessions 50 minutes, and have the ring drain instead of fill.</p></div></div>
+    </div>
+    <div class="msg">
+      <span class="av m">{{ icon("sparkles") }}</span>
+      <div>{{ p.ai_head("14:02", thought="6 s", speed="74 tok/s") }}<div class="body"><p>Done. Focus sessions now run <b>50 minutes</b>, and the ring starts full and drains as the time runs out.</p></div></div>
+    </div>
+  </div>
+</div>
+{% endcall %}
+
+{% call s.sec("While it answers", "First the model thinks: an accent pill with a spinner counts the seconds, and its reasoning shows underneath if Show thinking is on. Then the words arrive, with a 7 × 15 block cursor at the end. When it is done the pill becomes a quiet “Thought 6 s” you can open, and the speed and the actions appear.") %}
+<div class="stage">
+  <div class="flow">
+    <div class="msg">
+      <span class="av m">{{ icon("sparkles") }}</span>
+      <div>{{ p.ai_head("14:02", thought="4 s", live=true, actions=false) }}
+        <div class="thought"><p>The ring fills by raising stroke-dashoffset from the circumference to zero. To drain, start at zero and go up to the circumference, so the factor is 1 − left / total</p></div>
+      </div>
+    </div>
+    <div class="msg">
+      <span class="av m">{{ icon("sparkles") }}</span>
+      <div>{{ p.ai_head("14:02", thought="6 s", actions=false) }}
+        <div class="body"><p>Done. Focus sessions now run <b>50 minutes</b>, and the ring starts full<span class="stream"></span></p></div>
+      </div>
+    </div>
+    <div class="msg">
+      <span class="av m">{{ icon("sparkles") }}</span>
+      <div>{{ p.ai_head("14:02", thought="6 s", open=true, speed="74 tok/s") }}
+        <div class="thought"><p>The ring fills by raising stroke-dashoffset from the circumference to zero. To drain, start at zero and go up to the circumference, so the factor is 1 − left / total.</p><p>FOCUS_MIN is the only constant that sets the length. The break should scale with it: 10 minutes.</p></div>
+        <div class="body"><p>Done. Focus sessions now run <b>50 minutes</b>, and the ring starts full and drains as the time runs out.</p></div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endcall %}
+
+{% call s.sec("Prose", "Markdown, drawn plainly. Headings are semibold at the text's own size. <b>Bold</b> is <code>text</code>, a step brighter than the prose around it. Inline code sits on <code>bg3</code> with a hairline. Links are the accent, underlined. Lists use square marks; tables have a caps header row and hairlines, no boxes.") %}
+<div class="stage pad" style="padding:14px 16px 4px">
+  <div class="body">
+    <h4 style="margin-top:0">What changed</h4>
+    <p>The timer now compares against a <b>deadline</b> instead of counting ticks, so it stays right in the background. See <a>requestAnimationFrame on MDN</a>, and change <code>FOCUS_MIN</code> for other lengths.</p>
+    <ul><li>Focus sessions run 50 minutes.</li><li>The ring starts full and drains.</li></ul>
+    <ol><li>Open the artifact.</li><li>Press <code>Space</code> to start.</li></ol>
+    <blockquote>A long break follows every fourth session.</blockquote>
+    <table><tr><th>Phase</th><th>Length</th><th>Ring</th></tr><tr><td>Focus</td><td class="mono" style="font-size:12px">50 min</td><td>coral</td></tr><tr><td>Short break</td><td class="mono" style="font-size:12px">10 min</td><td>teal</td></tr></table>
+  </div>
+</div>
+{% endcall %}
+
+{% call s.sec("Code block", "A well on <code>inset</code> with a <b>28 px</b> header: the language in caps, then wrap and copy. Line numbers in <code>textFaint</code>, code at 12 / 19. Copy answers in place with a green “copied” for 1.5 s. Long lines scroll sideways unless wrap is on.") %}
+<div class="rowf top" style="gap:20px">
+  <div style="width:390px">{{ p.code_block("javascript", d.code_consts) }}</div>
+  <div style="width:390px">{{ p.code_block("javascript", d.code_consts, copied=true) }}</div>
+</div>
+{% endcall %}
+
+{% call s.sec("Artifact row", "A page, app, chart or diagram the model made shows as one <b>38 px</b> row in the reply; the thing itself opens in the pane on the right. Open: accent outline and bar. An earlier version is quieter. While it is being written the row counts lines and a thin bar runs along its edge.") %}
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px 20px;max-width:800px">
+  {% call s.cell("Open in the pane") %}<div style="width:100%">{{ p.artrow(state="open") }}</div>{% endcall %}
+  {% call s.cell("Closed") %}<div style="width:100%">{{ p.artrow(state="closed") }}</div>{% endcall %}
+  {% call s.cell("Closed, under the pointer") %}<div style="width:100%"><div class="artrow is-hover">{{ icon("app-window", "lead") }}<b>Pomodoro Timer</b><span class="meta">app · v2 of 2</span><span class="sp"></span><button class="btn sm ghost is-hover">{{ icon("panel-right") }}Open</button><button class="ib">{{ icon("code-xml") }}</button></div></div>{% endcall %}
+  {% call s.cell("An earlier version") %}<div style="width:100%">{{ p.artrow(ver="v1 of 2", state="old") }}</div>{% endcall %}
+  {% call s.cell("Being written") %}<div style="width:100%">{{ p.artrow(state="writing", lines=41) }}</div>{% endcall %}
+  {% call s.cell("Another kind") %}<div style="width:100%">{{ p.artrow("Sessions per day", "chart", "v1 of 1", "closed", icon_name="shapes") }}</div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Pictures, files, memory", "Pictures in a message are <b>120 px</b> high, radius 6; a click shows one large. A file is a chip with its name and size. A fact you saved from a message is noted under it, with Undo.") %}
+<div class="stage">
+  <div class="flow">
+    <div class="msg">
+      <span class="av">{{ icon("user") }}</span>
+      <div>{{ p.user_head("14:09") }}
+        <div class="pics"><div class="pic err" style="width:190px"></div><div class="pic chart" style="width:150px"></div><div class="filechip" style="align-self:flex-end">{{ icon("file-text") }}<div><b>build.log</b><span class="meta">48 KB</span></div></div></div>
+        <div class="body"><p>What does the error in the first one mean? Remember that I build with <code>--release</code>.</p></div>
+        <div class="remembered meta">{{ icon("bookmark-plus") }}Remembered: “Builds with --release.”<u>Undo</u></div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endcall %}
+
+{% call s.sec("When something goes wrong", "A failure that belongs to the conversation stays in it, where it happened, with the one thing you can do about it. Red: it failed. Amber: it stopped itself or needs care. A thin labelled line marks where older messages were summarised.") %}
+<div class="stage pad" style="padding:12px 16px">
+  <div class="errrow">{{ icon("info") }}<div>The reply was cut off.<small>The model server closed the connection after 312 tokens.</small></div><button class="btn sm">{{ icon("refresh-cw") }}Try again</button></div>
+  <div class="errrow">{{ icon("info") }}<div>The model isn't running.<small>Start it to send this message. Your text is still in the box.</small></div><button class="btn sm primary">{{ icon("play") }}Start the model</button></div>
+  <div class="errrow warn">{{ icon("info") }}<div>The agent stopped itself.<small>The same call failed the same way 3 times in a row.</small></div><button class="btn sm">Continue anyway</button></div>
+  <div class="divider" style="margin:12px 0 4px"><span class="caps">41 earlier messages summarised · 96K → 1.2K tokens</span></div>
+</div>
+{% endcall %}
+
+{% call s.sec("The agent's steps", "On the Code screen each thing the agent does is one <b>25 px</b> line: a caps verb, what it touched in mono, and the result at the right. Amber waits for you, red failed, a struck line was refused. A command's output opens under its line. Clicking an Edit shows its diff in the pane.") %}
+<div class="stage pad" style="padding:8px 16px 10px">
+  <div class="steps" style="margin:0 0 0 2px">
+    {{ p.step("Read", "src/bucket.rs", "142 lines") }}
+    {{ p.step("Grep", "try_take", "6 matches · 3 files") }}
+    {{ p.step("Edit", "src/bucket.rs", '<span class="ok">+12</span><span class="bad">−6</span>') }}
+    <div class="step"><span class="verb caps">Plan</span><span class="dim">4 steps</span><span class="meta">2 of 4 done</span></div>
+    {{ p.plan_list(d.plan_items, 2) }}
+    {{ p.step("MCP", "fetch · fetch  docs.rs/tokio/latest", "200 · 14 KB") }}
+    <div class="step tall"><span class="verb caps">Shot</span><code>screenshot-2026-12-21-1521.png</code><span class="meta"><span class="shotpic"><span class="pic shot"></span></span>2560 × 1440</span></div>
+    <div class="step"><span class="verb caps acc">Run</span><code>cargo test --test bucket</code><span class="meta"><span class="run"><span class="spin acc" style="width:10px;height:10px"></span>running · 3 s</span></span></div>
+    <div class="step"><span class="verb caps warn">Run</span><code>cargo test --test bucket</code><span class="meta"><span class="wait"><span class="led busy"></span>needs your OK</span></span></div>
+    {{ p.step("Run", "cargo test --test bucket", "exit 0 · 3.4 s") }}
+    <div class="out">{{ m.code_lines(d.test_out) }}</div>
+    {{ p.step("Run", "cargo clippy -- -D warnings", "exit 101 · 2.1 s", "bad") }}
+    <div class="out"><span class="l"><span class="bad">error</span>: unused variable: `need`</span><span class="l">  --&gt; src/bucket.rs:68:13</span></div>
+    {{ p.step("Run", "git push origin main", "you said no", "off") }}
+    {{ p.step("Edit", "src/lib.rs", "not finished", "off") }}
+  </div>
+  <div class="endline meta" style="margin-left:2px">{{ icon("circle-check") }}Task ended · 4 files to review</div>
+  <div class="endline is-warn meta" style="margin-left:2px">{{ icon("info") }}Stopped by you after 9 steps</div>
+</div>
+{% endcall %}
+{% endblock %}

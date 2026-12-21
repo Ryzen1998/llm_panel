@@ -1,0 +1,21 @@
+/* The Pomodoro artifact's own page (web content, the same in every direction). */
+.pomo{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;
+  background:radial-gradient(120% 90% at 50% 38%,#17181c 0%,#0e0f12 70%);color:#f3f4f6;
+  font-family:"Noto Sans",sans-serif;letter-spacing:0}
+.pomo-tabs{display:flex;gap:4px;padding:4px;border-radius:999px;background:rgba(255,255,255,.05);font-size:13px;color:#9aa0aa}
+.pomo-tabs span{padding:6px 14px;border-radius:999px}
+.pomo-tabs .on{background:rgba(255,255,255,.1);color:#fff}
+.pomo-ring{position:relative;width:320px;height:320px}
+.pomo-ring svg{display:block;filter:drop-shadow(0 0 22px rgba(255,111,89,.22))}
+.pomo-in{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.pomo-phase{font-size:12px;letter-spacing:.22em;color:#ff8a76;font-weight:600}
+.pomo-time{font-size:76px;line-height:1.1;font-weight:300;font-variant-numeric:tabular-nums;letter-spacing:-.02em;margin:2px 0 4px}
+.pomo-sess{font-size:13.5px;color:#9aa0aa}
+.pomo-btns{display:flex;gap:10px;font-size:14px;font-weight:500}
+.pomo-btns span{padding:10px 22px;border-radius:999px;border:1px solid rgba(255,255,255,.14);color:#d7dae0}
+.pomo-btns .p{background:#ff6f59;border-color:#ff6f59;color:#1b0f0c;font-weight:600;padding:10px 34px}
+.pomo-dots{display:flex;gap:8px}
+.pomo-dots i{width:8px;height:8px;border-radius:50%;background:rgba(255,255,255,.14)}
+.pomo-dots .d{background:#ff6f59}
+.pomo-dots .n{background:transparent;box-shadow:0 0 0 2px #ff6f59 inset}
+.pomo-foot{font-size:12px;color:#6f7580}

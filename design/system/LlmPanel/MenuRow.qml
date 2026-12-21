@@ -1,0 +1,77 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import LlmPanel
+
+// A row of a menu. A menu is a bg2 panel with radius Theme.radiusLg, 4 px of padding, the popup
+// shadow and these rows; a 1 px Theme.line separates groups; a destructive row comes last.
+AbstractButton {
+    id: r
+
+    property string iconName: ""
+    property string hint: ""
+    // the current choice of a group gets a tick; its siblings set `tickSpace` so the labels line up
+    property bool ticked: false
+    property bool tickSpace: false
+    property bool danger: false
+    readonly property bool lit: enabled && (hovered || visualFocus || down)
+    readonly property color ink: !enabled ? Theme.textFaint : danger ? Theme.bad : lit ? Theme.text : Theme.textDim
+
+    implicitHeight: Math.round(26 * Theme.zoom)
+    implicitWidth: row.implicitWidth + 2 * Theme.space8 + (hint !== "" ? key.implicitWidth + Theme.space16 : 0)
+    hoverEnabled: true
+
+    background: Rectangle {
+        radius: Theme.radiusSm
+        color: !r.lit ? "transparent" : r.danger ? Theme.badSoft : Theme.selectTint
+    }
+
+    contentItem: Item {
+        Row {
+            id: row
+
+            x: Theme.space8
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Theme.space8
+
+            Item {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: r.ticked || r.tickSpace
+                implicitWidth: Math.round(13 * Theme.zoom)
+                implicitHeight: implicitWidth
+
+                Icon {
+                    visible: r.ticked
+                    name: "check"
+                    size: parent.implicitWidth
+                    color: Theme.accent
+                }
+            }
+
+            Icon {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: r.iconName !== ""
+                name: r.iconName
+                size: Math.round(13 * Theme.zoom)
+                color: !r.enabled ? Theme.bg5 : r.danger ? Theme.bad : r.lit ? Theme.textDim : Theme.textMuted
+            }
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: r.text
+                color: r.ink
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSize
+            }
+        }
+
+        Kbd {
+            id: key
+
+            anchors.right: parent.right
+            anchors.rightMargin: Theme.space8
+            anchors.verticalCenter: parent.verticalCenter
+            visible: r.hint !== ""
+            text: r.hint
+        }
+    }
+}

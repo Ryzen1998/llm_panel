@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LLM Panel · B · {{ screen }}</title>
+<style>
+{% include "shared/base.css" %}
+{% include "shared/artifact.css" %}
+{% include "b/b.css" %}
+{% block css %}{% endblock %}
+</style>
+</head>
+<body>
+{% import "b/_parts.j2" as p %}
+{% block body %}
+<div class="win">
+  {{ p.titlebar() }}
+  {% block side %}{% endblock %}
+  <main class="main">
+    <div class="panes">{% block panes %}{% endblock %}</div>
+    {% block status %}{% endblock %}
+  </main>
+</div>
+{% block over %}{% endblock %}
+{% endblock %}
+</body>
+</html>

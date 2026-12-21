@@ -1,0 +1,57 @@
+{% extends "a/_layout.j2" %}
+{% import "a/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+{# Settings: a sheet over the app, sections on the left. #}
+{% block side %}{{ p.sidebar("chat", "ready") }}{% endblock %}
+{% block bar %}{{ p.bar_chat() }}{% endblock %}
+{% block stage %}{% include "a/_chat_stage.j2" %}{% endblock %}
+{% block over %}
+<div class="scrim"></div>
+<div class="dialog">
+  <nav class="set-nav">
+    <h2>Settings</h2>
+    <div class="row">{{ icon("sliders-horizontal") }}General</div>
+    <div class="row sel">{{ icon("message-circle") }}Chat</div>
+    <div class="row">{{ icon("cpu") }}Model</div>
+    <div class="row">{{ icon("code-xml") }}Code agent</div>
+    <div class="row">{{ icon("plug") }}MCP servers</div>
+    <div class="row">{{ icon("brain") }}Memory</div>
+    <div class="row">{{ icon("keyboard") }}Shortcuts</div>
+    <div class="sep"></div>
+    <div class="row">{{ icon("wand-sparkles") }}Setup wizard…</div>
+    <div class="row">{{ icon("info") }}About</div>
+  </nav>
+  <div class="set-body">
+    <div class="set-head"><h3>Chat</h3><p>What the model is told, and how it answers.</p><span class="sp"></span><button class="ib">{{ icon("x") }}</button></div>
+    <div class="set-row col">
+      <div class="lab"><b>System prompt</b><small>Used in every chat. A chat can add its own instructions on top.</small></div>
+      <div class="field ta">You are a concise senior engineer. Prefer Rust and Python.<br>Say so when you aren't sure.</div>
+    </div>
+    <div class="set-row">
+      <div class="lab"><b>Temperature</b><small>Lower is more exact, higher more varied.</small></div>
+      <div class="slider"><i style="width:35%"></i><u style="left:35%"></u></div><span class="val num">0.70</span><span class="switch" style="visibility:hidden"></span>
+    </div>
+    <div class="set-row">
+      <div class="lab"><b>Auto-compact</b><small>Summarise older messages at this fill level.</small></div>
+      <div class="slider"><i style="width:85%"></i><u style="left:85%"></u></div><span class="val num">85%</span><span class="switch on"></span>
+    </div>
+    <div class="set-row">
+      <div class="lab"><b>Memory</b><small>Use the facts you saved in every chat.</small></div>
+      <button class="btn sm">Edit memory…</button><span class="switch on"></span>
+    </div>
+    <div class="set-row">
+      <div class="lab"><b>Artifacts</b><small>Let the model make pages, small apps, charts and diagrams.</small></div>
+      <span class="switch on"></span>
+    </div>
+    <div class="set-row">
+      <div class="lab"><b>Show thinking</b><small>Open the model's reasoning while it thinks.</small></div>
+      <span class="switch"></span>
+    </div>
+    <div class="more">{{ icon("chevron-right") }}Advanced sampling<small>Top-p, Min-p, repeat penalty, seed, max tokens</small></div>
+    <div class="more" style="box-shadow:none">{{ icon("chevron-right") }}Prompt presets<small>3 presets</small></div>
+    <span class="sp"></span>
+    <div style="display:flex;justify-content:flex-end;padding:0 0 20px"><button class="btn primary" style="padding:0 22px">Done</button></div>
+  </div>
+</div>
+{% endblock %}

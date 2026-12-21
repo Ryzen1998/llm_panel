@@ -1,0 +1,144 @@
+{% extends "g/_sheet.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_sheetparts.j2" as s %}
+{% import "shared/_data.j2" as d %}
+{% set no = 5 %}
+{% set title = "Lists, tabs and meters" %}
+{% set lead = "Rows are 28 px and flat: no cards, no rounded pills. The selected row has the select tint and a 2 px accent bar at its left edge, and that pair means “this is the one you are in” everywhere in the app." %}
+{% block body %}
+
+{% call s.sec("Sidebar row", "<b>28 px</b>, 13 px text in <code>textDim</code>, the time at the right in the mono face. Hover: the hover tint, <code>text</code>, and the time gives way to a “…” button. Selected: select tint, accent bar, <code>text</code>. Keyboard focus is a 2 px ring inside the row. A dot replaces the time while a session works (accent) or waits for you (amber).") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Default · hover · selected · focus") %}
+  <div class="stage dark" style="width:252px">
+    <div class="gh"><span class="caps">Today</span></div>
+    <div class="it"><span class="nm">VRAM budget for a 35B model</span><span class="meta">11:40</span></div>
+    <div class="it is-hover"><span class="nm">Regex for ISO 8601 dates</span><button class="ib sm is-hover">{{ icon("ellipsis") }}</button></div>
+    <div class="it sel"><span class="nm">Pomodoro timer for deep work</span><span class="meta">14:02</span></div>
+    <div class="it is-focus"><span class="nm">Sourdough starter schedule</span><span class="meta">Sat</span></div>
+    <div class="it is-off"><span class="nm">A chat that is being deleted</span><span class="spin" style="width:10px;height:10px"></span></div>
+  </div>
+  {% endcall %}
+  {% call s.cell("Pinned, folders") %}
+  <div class="stage dark" style="width:252px">
+    <div class="gh"><span class="caps">Pinned</span></div>
+    <div class="it"><span class="nm">Rust lifetimes in struct fields</span>{{ icon("pin") }}</div>
+    <div class="gh"><span class="caps">Folders</span></div>
+    <div class="it">{{ icon("chevron-down", "chev") }}{{ icon("folder") }}<span class="nm">Rust notes</span><span class="meta">3</span></div>
+    <div class="it sub"><span class="nm">Borrowing across await points</span><span class="meta">Fri</span></div>
+    <div class="it sub"><span class="nm">Send and Sync, in plain words</span><span class="meta">2w</span></div>
+    <div class="it sub"><span class="nm">Pinning, with pictures</span><span class="meta">3w</span></div>
+    <div class="it">{{ icon("chevron-right", "chev") }}{{ icon("folder") }}<span class="nm">Work</span><span class="meta">11</span></div>
+  </div>
+  {% endcall %}
+  {% call s.cell("Sessions: working, waiting, idle") %}
+  <div class="stage dark" style="width:252px">
+    <div class="gh"><span class="caps">Sessions</span></div>
+    <div class="it sel"><span class="nm">Add try_take_n to the bucket</span><span class="live"></span></div>
+    <div class="it"><span class="nm">Speed up the refill math</span><span class="work"></span></div>
+    <div class="it"><span class="nm">Add serde support behind a feature</span><span class="meta">6d</span></div>
+    <div class="it"><span class="nm">Document the burst parameter</span><span class="meta">2w</span></div>
+  </div>
+  {% endcall %}
+  {% call s.cell("Nothing to list") %}
+  <div class="stage dark" style="width:200px;height:170px;display:grid;place-items:center;text-align:center;color:var(--textMuted);font-size:12px;line-height:17px;padding:0 20px">No chats yet.<br>Ctrl N starts one.</div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Tabs", "Three kinds, one rule: the current tab gets a <b>2 px accent bar</b> and <code>text</code>; the weight doesn't change, so labels never shift. The sidebar's two tabs fill its width. Pane tabs sit on <code>bg0</code> and the current one joins the pane below it. Page tabs are underlined.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Sidebar: Chat and Code") %}
+  <div class="stage dark" style="width:252px"><div class="tabs2" style="border-bottom:0"><button class="on">{{ icon("message-square") }}Chat</button><button>{{ icon("code-xml") }}Code</button></div></div>
+  {% endcall %}
+  {% call s.cell("The other, under the pointer") %}
+  <div class="stage dark" style="width:252px"><div class="tabs2" style="border-bottom:0"><button class="on">{{ icon("message-square") }}Chat</button><button class="is-hover">{{ icon("code-xml") }}Code</button></div></div>
+  {% endcall %}
+  {% call s.cell("Keyboard focus") %}
+  <div class="stage dark" style="width:252px"><div class="tabs2" style="border-bottom:0"><button>{{ icon("message-square") }}Chat</button><button class="on is-focus">{{ icon("code-xml") }}Code</button></div></div>
+  {% endcall %}
+</div>
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Pane tabs: current, with a count, hover, closable") %}
+  <div class="stage" style="width:560px"><div class="ptabs" style="border-bottom:1px solid var(--line)">
+    <div class="ptab on">{{ icon("eye") }}Review<span class="cnt acc">4</span></div>
+    <div class="ptab">{{ icon("square-terminal") }}Terminal</div>
+    <div class="ptab is-hover">{{ icon("app-window") }}Pomodoro Timer{{ icon("x", "x") }}</div>
+    <div class="end"><button class="ib">{{ icon("maximize-2") }}</button><button class="ib is-hover">{{ icon("panel-right-close") }}</button></div>
+  </div><div style="height:26px"></div></div>
+  {% endcall %}
+  {% call s.cell("Page tabs") %}
+  <div class="stage" style="width:420px"><div class="utabs" style="padding:0 8px"><button class="on">Installed<span class="cnt">3</span></button><button class="is-hover">On this machine<span class="cnt">7</span></button><button>Catalog</button></div><div style="height:26px"></div></div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("File row", "A changed file in Review: its state letter (<b>M</b> amber, <b>A</b> green, <b>D</b> red), the folder in <code>textMuted</code> and the name in <code>text</code>, the counts, then Reject and Accept. Once answered, the row goes quiet and says which. A file you may have changed yourself carries the amber tag.") %}
+<div class="stage" style="width:620px">
+  <div class="frow"><span class="st m">M</span><span><em>src/</em>bucket.rs</span><span class="cn"><span class="ok">+12</span><span class="bad">−6</span></span><button class="ib">{{ icon("undo-2") }}</button><button class="ib">{{ icon("check") }}</button></div>
+  <div class="frow is-hover"><span class="st m">M</span><span><em>tests/</em>bucket.rs</span><span class="cn"><span class="ok">+22</span></span><button class="ib">{{ icon("undo-2") }}</button><button class="ib is-hover">{{ icon("check") }}</button></div>
+  <div class="frow sel"><span class="st m">M</span><span>README.md</span><span class="cn"><span class="ok">+5</span><span class="bad">−1</span></span><button class="ib">{{ icon("undo-2") }}</button><button class="ib">{{ icon("check") }}</button></div>
+  <div class="frow"><span class="st a">A</span><span>TODO.md</span><span class="tag warn">terminal</span><span class="cn"><span class="ok">+1</span></span><button class="ib">{{ icon("undo-2") }}</button><button class="ib">{{ icon("check") }}</button></div>
+  <div class="frow"><span class="st d">D</span><span><em>src/</em>legacy.rs</span><span class="cn"><span class="bad">−48</span></span><button class="ib">{{ icon("undo-2") }}</button><button class="ib">{{ icon("check") }}</button></div>
+  <div class="frow done"><span class="st m">M</span><span><em>src/</em>lib.rs</span><span class="cn"><span>+2</span></span><span class="res ok">accepted</span></div>
+  <div class="frow done"><span class="st m">M</span><span><em>benches/</em>refill.rs</span><span class="cn"><span>+9</span><span>−9</span></span><span class="res no">rejected · put back</span></div>
+  <div class="frow done" style="border-bottom:0"><span class="st m">M</span><span><em>assets/</em>fixtures.bin</span><span class="tag">9.2 MB</span><span class="cn"></span><span class="res no">too large to reject</span></div>
+</div>
+{% endcall %}
+
+{% call s.sec("Setting row", "A label with one line of explanation, and its control at the right edge, on a hairline. At least <b>44 px</b>. A row that doesn't apply right now stays where it is, faint, and says why. Tall controls (a text area) go under the label.") %}
+<div class="stage pad" style="width:680px;padding:0 16px">
+  <div class="srow"><div class="lab"><b>Send with Enter</b><small>Shift+Enter starts a new line.</small></div><span class="sw on"></span></div>
+  <div class="srow"><div class="lab"><b>Temperature</b><small>Lower is more exact, higher more varied.</small></div><div class="slider"><i style="width:35%"></i><u style="left:35%"></u></div><div class="inp num" style="width:64px">0.70</div></div>
+  <div class="srow"><div class="lab"><b>Text size</b><small>Scales every screen.</small></div><div class="segs"><button>90 %</button><button class="on">100 %</button><button>110 %</button><button>125 %</button></div></div>
+  <div class="srow is-off" style="border-bottom:0"><div class="lab"><b>Unload when idle</b><small>Only for a model on this machine. This profile is a remote endpoint.</small></div><div class="dd is-off">Never{{ icon("chevron-down") }}</div></div>
+</div>
+{% endcall %}
+
+{% call s.sec("Server row", "An MCP server, a model profile, a catalogue entry: a 28 px tile, the name in semibold with its tags, one mono line of what it runs, then its actions and its switch. Off dims the name. A failure says what failed, in red, in place of the command.") %}
+<div class="stage pad" style="width:760px;padding:0 16px">
+  <div class="srv"><span class="tile">{{ icon("plug") }}</span><div class="who"><b>filesystem<span class="tag ok">4 tools</span></b><small>npx -y @modelcontextprotocol/server-filesystem ~/code</small></div><button class="btn sm ghost">Check</button><button class="ib">{{ icon("pencil") }}</button><span class="sw on"></span></div>
+  <div class="srv"><span class="tile">{{ icon("plug") }}</span><div class="who"><b>fetch<span class="spin" style="width:10px;height:10px"></span><span class="meta">checking…</span></b><small>uvx mcp-server-fetch</small></div><button class="btn sm ghost is-off">Check</button><button class="ib">{{ icon("pencil") }}</button><span class="sw on"></span></div>
+  <div class="srv"><span class="tile">{{ icon("plug") }}</span><div class="who"><b>postgres<span class="tag bad">didn't start</span></b><small style="color:var(--bad)">uvx: command not found</small></div><button class="btn sm ghost">Check</button><button class="ib">{{ icon("pencil") }}</button><span class="sw on"></span></div>
+  <div class="srv is-off" style="border-bottom:0"><span class="tile">{{ icon("plug") }}</span><div class="who"><b>github</b><small>docker run -i --rm ghcr.io/github/github-mcp-server</small></div><button class="btn sm ghost">Check</button><button class="ib">{{ icon("pencil") }}</button><span class="sw"></span></div>
+</div>
+{% endcall %}
+
+{% call s.sec("Meter", "Memory and context are shown as <b>cells</b>, not a smooth bar: you read them at a glance and they don't flicker. 12 cells for RAM and VRAM, 10 for context, more where a Settings page gives it the width. Grey while fine. Amber when it is getting tight: RAM from 85 %, context from 80 %. Red when it is about to fail: RAM and context from 95 %, video memory from 96 % (a loaded model fills most of the card, so video memory has no amber). The number beside it is always there, in the mono face.") %}
+<div class="rowf top" style="gap:30px">
+  {% for label, pct, tone, val in [("Low", 20, "", "6.2 GB"), ("In use", 58, "", "9.2 GB"), ("Getting tight", 86, "w", "26.7 GB"), ("About to fail", 97, "x", "15.6 GB")] %}
+  {% call s.cell(label, "width:150px") %}<div style="width:150px"><div class="meter-h"><span class="caps">{{ "VRAM" if loop.last else "RAM" }}</span><b>{{ val }}</b></div>{{ p.bars(pct, 12, tone) }}</div>{% endcall %}
+  {% endfor %}
+  {% call s.cell("Context, in a header") %}<div class="stat meta" style="padding:0">{{ p.bars(9, 10) }}<span><b>18.4K</b> / 256K</span></div>{% endcall %}
+  {% call s.cell("Nearly full") %}<div class="stat meta" style="padding:0">{{ p.bars(88, 10, "w") }}<span><b class="warn">225K</b> / 256K</span></div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Progress and waiting", "A known amount is a <b>4 px</b> bar with its number. An unknown wait is the same bar with a piece sliding along it, or a 12 px spinner beside the words. Finished turns green for a moment; a failure turns red and stays.") %}
+<div class="rowf top" style="gap:30px">
+  {% call s.cell("Known", "width:230px") %}<div class="rowf" style="gap:10px;width:230px"><div class="prog"><i style="width:43%"></i></div><span class="meta"><b>13.8</b> / 32.0 GiB</span></div>{% endcall %}
+  {% call s.cell("Unknown", "width:160px") %}<div class="prog ind" style="width:160px;flex:none"><i></i></div>{% endcall %}
+  {% call s.cell("Done", "width:160px") %}<div class="prog ok" style="width:160px;flex:none"><i style="width:100%"></i></div>{% endcall %}
+  {% call s.cell("Failed", "width:160px") %}<div class="prog bad" style="width:160px;flex:none"><i style="width:61%"></i></div>{% endcall %}
+  {% call s.cell("Thin, on a card's edge", "width:160px") %}<div class="prog thin ind" style="width:160px;flex:none"><i></i></div>{% endcall %}
+  {% call s.cell("Spinner with words") %}<div class="rowf" style="gap:8px"><span class="spin acc"></span><span class="meta" style="color:var(--accent)">working · 0:41</span></div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Scrollbar and splitter", "The scrollbar lies <b>over</b> the content, 6 px wide, 2 px from the edge, and shows only while you scroll or point at that edge. The line between two panes is 1 px; pointing at it lights a 3 px accent line you can drag. A double click puts the pane back to its own width.") %}
+<div class="rowf top" style="gap:20px">
+  {% for label, cls in [("Scrolling", ""), ("Pointer on it", "is-hover"), ("Dragging", "is-press")] %}
+  {% call s.cell(label) %}<div class="stage" style="width:190px;height:96px"><div style="padding:8px 12px;font-size:12px;line-height:17px;color:var(--textMuted);white-space:nowrap">Trip plan: Kyoto in March<br>DuckDB window functions<br>Wayland drag and drop notes<br>Cover letter, second draft<br>A systemd user service</div><span class="sbar {{ cls }}" style="top:{{ 8 if loop.first else 26 }}px;height:38px{{ ';width:8px' if cls }}"></span></div>{% endcall %}
+  {% endfor %}
+  {% call s.cell("Splitter: at rest") %}<div class="stage" style="width:150px;height:96px;display:flex"><div style="flex:1"></div><div style="width:60px;border-left:1px solid var(--line);background:var(--bg1)"></div></div>{% endcall %}
+  {% call s.cell("Pointer on it") %}<div class="stage" style="width:150px;height:96px;display:flex"><div style="flex:1"></div><div style="width:60px;border-left:1px solid var(--line);position:relative"><span class="split"></span></div></div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Status bar", "<b>24 px</b>, mono 11, on <code>bg0</code>. Left: the model, where it listens, the engine. Right: facts about this screen. Everything in it is a fact you can read, not a button; the mode's word carries the mode's colour.") %}
+<div class="stage" style="width:1000px">{{ p.statusbar("chat") }}</div>
+<div class="stage" style="width:1000px;margin-top:8px">{{ p.statusbar("review") }}</div>
+<div class="stage" style="width:1000px;margin-top:8px">{{ p.statusbar("turbo", "loading") }}</div>
+<div class="stage" style="width:1000px;margin-top:8px">{{ p.statusbar("plan", "off") }}</div>
+{% endcall %}
+{% endblock %}

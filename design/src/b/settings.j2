@@ -1,0 +1,72 @@
+{% extends "b/_layout.j2" %}
+{% import "b/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{# Settings: a page in the main area, sections on the left, every value in view. #}
+{% block side %}{{ p.sidebar("chat", "ready", settings=true) }}{% endblock %}
+{% block status %}{{ p.statusbar("chat") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  <div class="pane-h">
+    <div class="title">{{ icon("settings") }}Settings</div>
+    <span class="sp"></span>
+    <div class="sfind">{{ icon("search") }}Search settings</div>
+    <button class="ib">{{ icon("x") }}</button>
+  </div>
+  <div class="set">
+    <nav class="set-nav">
+      <div class="it">{{ icon("sliders-horizontal") }}<span class="t">General</span></div>
+      <div class="it sel">{{ icon("message-square") }}<span class="t">Chat</span></div>
+      <div class="it">{{ icon("cpu") }}<span class="t">Model</span></div>
+      <div class="it">{{ icon("code-xml") }}<span class="t">Code agent</span></div>
+      <div class="it">{{ icon("plug") }}<span class="t">MCP servers</span><span class="when">2</span></div>
+      <div class="it">{{ icon("brain") }}<span class="t">Memory</span><span class="when">14</span></div>
+      <div class="it">{{ icon("keyboard") }}<span class="t">Shortcuts</span></div>
+      <div class="sep"></div>
+      <div class="it">{{ icon("wand-sparkles") }}<span class="t">Setup wizard…</span></div>
+      <div class="it">{{ icon("info") }}<span class="t">About</span><span class="when">0.3.0</span></div>
+    </nav>
+    <div class="set-body">
+      <div class="set-col">
+        <div class="sec-h"><h3>Chat</h3><small>what the model is told, and how it answers</small></div>
+        <div class="srow col">
+          <div class="lab"><b>System prompt</b><small>Used in every chat. A chat can add its own instructions on top.</small></div>
+          <div class="field ta">You are a concise senior engineer. Prefer Rust and Python.<br>Say so when you aren't sure.</div>
+        </div>
+        <div class="srow">
+          <div class="lab"><b>Temperature</b><small>Lower is more exact, higher more varied.</small></div>
+          <div class="slider"><i style="width:35%"></i><u style="left:35%"></u></div><div class="inp">0.70</div><span class="sw" style="visibility:hidden"></span>
+        </div>
+        <div class="srow">
+          <div class="lab"><b>Auto-compact</b><small>Summarise older messages at this fill level.</small></div>
+          <div class="slider"><i style="width:85%"></i><u style="left:85%"></u></div><div class="inp">85 %</div><span class="sw on"></span>
+        </div>
+        <div class="srow">
+          <div class="lab"><b>Memory</b><small>Use the facts you saved in every chat. 14 facts, 412 of 2,048 tokens.</small></div>
+          <button class="btn sm">Edit memory…</button><span class="sw on"></span>
+        </div>
+        <div class="srow">
+          <div class="lab"><b>Artifacts</b><small>Let the model make pages, small apps, charts and diagrams.</small></div>
+          <span class="sw on"></span>
+        </div>
+        <div class="srow">
+          <div class="lab"><b>Show thinking</b><small>Open the model's reasoning while it thinks.</small></div>
+          <span class="sw"></span>
+        </div>
+        <div class="sec-h"><h3>Sampling</h3><small>advanced</small><span class="sp"></span><button class="btn sm ghost" style="align-self:center">{{ icon("rotate-ccw") }}Reset</button></div>
+        <div class="g2">
+          <div class="srow"><div class="lab"><b>Top-p</b></div><div class="inp">0.95</div></div>
+          <div class="srow"><div class="lab"><b>Min-p</b></div><div class="inp">0.05</div></div>
+          <div class="srow"><div class="lab"><b>Top-k</b></div><div class="inp">40</div></div>
+          <div class="srow"><div class="lab"><b>Repeat penalty</b></div><div class="inp">1.05</div></div>
+          <div class="srow"><div class="lab"><b>Max tokens</b></div><div class="inp">8192</div></div>
+          <div class="srow"><div class="lab"><b>Seed</b></div><div class="inp dim">random</div></div>
+        </div>
+        <div class="sec-h"><h3>Prompt presets</h3><small>3</small><span class="sp"></span><button class="btn sm" style="align-self:center">{{ icon("plus") }}New preset</button></div>
+        <div class="preset"><b>Concise engineer</b><span class="d">You are a concise senior engineer. Prefer Rust and Python. Say so when you aren't sure.</span><span class="tag">in use</span><button class="ib">{{ icon("pencil") }}</button></div>
+        <div class="preset"><b>Patient tutor</b><span class="d">Explain step by step. Ask one question at a time and wait for the answer.</span><button class="ib">{{ icon("pencil") }}</button></div>
+        <div class="preset"><b>Editor</b><span class="d">Edit for clarity and length. Keep the author's voice. Show changes as a list.</span><button class="ib">{{ icon("pencil") }}</button></div>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

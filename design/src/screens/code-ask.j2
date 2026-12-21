@@ -1,0 +1,38 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_convo.j2" as c %}
+{% import "shared/_data.j2" as d %}
+{# Code, Ask mode: the agent wants to run a command. The approval docks above the composer; the changes so far are in the pane. #}
+{% block side %}{{ p.sidebar("code", "ready") }}{% endblock %}
+{% block status %}{{ p.statusbar("ask") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_code(1, compact=true) }}
+  <div class="thread">
+    <div class="flow">
+      {{ c.task_ask() }}
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          {{ p.ai_head("15:21", thought="3 s", actions=false, right='<span class="meta">step 7</span>') }}
+          <div class="body"><p>I'll read the bucket and its tests first.</p></div>
+          <div class="steps">{{ c.steps_read() }}{{ c.steps_edits(2) }}</div>
+          <div class="body"><p>Both edits are in. Next I'll run the bucket's tests.</p></div>
+          <div class="steps" style="margin-bottom:0">
+            <div class="step"><span class="verb caps warn">Run</span><code>cargo test --test bucket</code><span class="meta"><span class="wait"><span class="led busy"></span>needs your OK</span></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="dock">
+    {% call p.gate("Approval needed · run a command", "Ask mode · asks before every change") %}
+    <p>Run the bucket tests, the two new ones included.</p>
+    <div class="cmd"><em>$</em>cargo test --test bucket<button class="ib">{{ icon("copy") }}</button></div>
+    {{ p.allow_row(why="Covers this exact command.") }}
+    {% endcall %}
+    {{ p.composer_code("waiting", "Ask") }}
+  </div>
+</section>
+{% call c.codepane("changes", 2) %}{{ c.changes_body() }}{% endcall %}
+{% endblock %}

@@ -1,0 +1,210 @@
+{% extends "g/_sheet.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_sheetparts.j2" as s %}
+{% import "shared/_data.j2" as d %}
+{% set no = 4 %}
+{% set title = "Menus and overlays" %}
+{% set lead = "Whatever floats over the window. These are the only parts with a shadow. They fade in over 140 ms where they are; they don't slide or scale. Esc closes the topmost one and gives focus back to what opened it." %}
+{% block body %}
+
+{% call s.sec("Menu", "<code>bg2</code>, radius 8, 4 px padding, rows of <b>26 px</b> with radius 5. The row under the pointer or the arrow keys gets the select tint. A tick marks the current choice; a key hint sits at the right; a destructive row is red and comes last, after a separator. A menu is never wider than it needs and never taller than the window.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("A chat's menu") %}
+  <div class="menu" style="width:256px">
+    {{ p.mi("Rename", "pencil", kbd="F2") }}
+    {{ p.mi("Pin", "pin") }}
+    <div class="mi is-hover">{{ icon("folder") }}Move to folder<span class="end">{{ icon("chevron-right", size=12) }}</span></div>
+    {{ p.mi("Chat instructions…", "sliders-horizontal") }}
+    <div class="sep"></div>
+    {{ p.mi("Copy as Markdown", "copy", kbd="Ctrl Shift C") }}
+    {{ p.mi("Export…", "download") }}
+    {{ p.mi("Compact now", "list-checks", cls="is-off") }}
+    <div class="sep"></div>
+    {{ p.mi("Delete chat", "x", cls="danger") }}
+  </div>
+  {% endcall %}
+  {% call s.cell("Its submenu") %}
+  <div class="menu" style="width:180px;margin-top:52px">
+    {{ p.mi("Rust notes", "folder", check=false) }}
+    {{ p.mi("Work", "folder", check=false) }}
+    <div class="sep"></div>
+    {{ p.mi("New folder…", "plus", check=false) }}
+  </div>
+  {% endcall %}
+  {% call s.cell("Thinking effort") %}{{ p.think_menu("High") }}{% endcall %}
+  {% call s.cell("Approval mode") %}{{ p.mode_menu("Ask") }}{% endcall %}
+</div>
+<div class="rowf top" style="gap:20px;margin-top:18px">
+  {% call s.cell("Context size") %}
+  <div class="menu" style="width:214px">
+    <div class="mh2"><span class="caps">Context · reloads the model</span></div>
+    {{ p.mi("256K", end="max", check=true, cls="sel") }}
+    {{ p.mi("128K", end="faster to load", check=false) }}
+    {{ p.mi("64K", end="12 GB GPUs", check=false) }}
+    {{ p.mi("32K", end="lightest", check=false) }}
+  </div>
+  {% endcall %}
+  {% call s.cell("An artifact's versions") %}
+  <div class="menu" style="width:200px">
+    <div class="mh2"><span class="caps">Versions</span></div>
+    {{ p.mi("v2", end="14:02 · latest", check=true, cls="sel") }}
+    {{ p.mi("v1", end="13:58", check=false) }}
+  </div>
+  {% endcall %}
+  {% call s.cell("Model and endpoint") %}
+  <div class="menu" style="width:240px">
+    {{ p.mi("Qwen4 35B Unbound", end="local", check=true, cls="sel") }}
+    {{ p.mi("Workstation", end="192.168.1.20", check=false) }}
+    <div class="sep"></div>
+    {{ p.mi("Models and endpoints…", "settings", check=none) }}
+  </div>
+  {% endcall %}
+  {% call s.cell("The Code screen's menu") %}
+  <div class="menu" style="width:250px">
+    {{ p.mi("New session", "plus", kbd="Ctrl N") }}
+    <div class="mi">{{ icon("rotate-ccw") }}Resume session<span class="end">{{ icon("chevron-right", size=12) }}</span></div>
+    {{ p.mi("Rewind last turn", "undo-2") }}
+    {{ p.mi("Undo rewind", "rotate-cw", cls="is-off") }}
+    {{ p.mi("Compact", "list-checks") }}
+    <div class="sep"></div>
+    <div class="mi">{{ icon("brain") }}Memory<span class="end"><span class="sw on"></span></span></div>
+    {{ p.mi("Edit memory…", "pencil") }}
+    <div class="sep"></div>
+    {{ p.mi("MCP servers…", "plug") }}
+    {{ p.mi("Terminal", "square-terminal", kbd="Ctrl `") }}
+    {{ p.mi("Open in system terminal", "external-link") }}
+  </div>
+  {% endcall %}
+  {% call s.cell("A message's menu (right click)") %}
+  <div class="menu" style="width:200px">
+    {{ p.mi("Copy", "copy", kbd="Ctrl C") }}
+    {{ p.mi("Remember this…", "bookmark-plus") }}
+    {{ p.mi("Edit and resend", "pencil") }}
+    {{ p.mi("Regenerate", "refresh-cw") }}
+    <div class="sep"></div>
+    {{ p.mi("Delete from here", "x", cls="danger is-hover") }}
+  </div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Tooltip", "Appears after the pointer rests for 500 ms, at once when moving between neighbours. <code>bg4</code>, 24 px, 12 px text, the key at the right. At most 280 px wide; longer text wraps. Never holds anything you need to click.") %}
+<div class="rowf top" style="gap:28px">
+  {% call s.cell("A name") %}<span class="tip">Copy</span>{% endcall %}
+  {% call s.cell("A name and its key") %}<span class="tip">New chat<span class="kbd">Ctrl N</span></span>{% endcall %}
+  {% call s.cell("A value in full") %}<span class="tip"><span class="mono" style="font-size:11px">~/code/tollbooth/tests/bucket.rs</span></span>{% endcall %}
+  {% call s.cell("Two lines") %}<span class="tip" style="height:auto;padding:5px 8px;white-space:normal;width:268px;line-height:17px;display:block">Context in use: 18.4K of 256K tokens. Older messages are summarised at 85 %.</span>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Dialog", "For a question that must be answered before anything else. Centred over a scrim, <b>460 px</b> wide, radius 8. Title bar 40 px, the buttons at the bottom right with the main one last. Enter presses the main button, except when it destroys something: then focus starts on Cancel.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Confirm something destructive") %}
+  <div class="dialog static" style="width:400px">
+    <div class="dlg-h">Delete this chat?<button class="ib">{{ icon("x") }}</button></div>
+    <div class="dlg-b"><p><b>Pomodoro timer for deep work</b> and its 2 artifacts will be deleted. This can't be undone.</p></div>
+    <div class="dlg-f"><button class="btn lg is-focus">Cancel</button><button class="btn lg danger">Delete chat</button></div>
+  </div>
+  {% endcall %}
+  {% call s.cell("Ask for one thing") %}
+  <div class="dialog static" style="width:420px">
+    <div class="dlg-h">{{ icon("bookmark-plus") }}Remember this<button class="ib">{{ icon("x") }}</button></div>
+    <div class="dlg-b">
+      <div class="field prose is-focus" style="margin-bottom:6px">Focus sessions should be 50 minutes, with 10 minute breaks.<span class="caret"></span></div>
+      <p style="font-size:12px;color:var(--textMuted);margin-bottom:6px">Saved to your memory note and used in every chat. 15 facts, 431 of 2,048 tokens.</p>
+    </div>
+    <div class="dlg-f"><button class="btn lg ghost left">{{ icon("wand-sparkles") }}Make it one line</button><button class="btn lg">Cancel</button><button class="btn lg primary">Remember<span class="kbd">{{ icon("corner-down-left") }}</span></button></div>
+  </div>
+  {% endcall %}
+</div>
+<div class="rowf top" style="gap:20px;margin-top:18px">
+  {% call s.cell("While it works") %}
+  <div class="dialog static" style="width:400px">
+    <div class="dlg-h">{{ icon("bookmark-plus") }}Remember this<button class="ib">{{ icon("x") }}</button></div>
+    <div class="dlg-b">
+      <div class="field prose is-off" style="margin-bottom:6px;color:var(--textMuted)">Make the focus sessions 50 minutes, and have the ring drain instead of fill.</div>
+      <p style="font-size:12px;color:var(--textMuted);margin-bottom:6px">Asking the model for one line…</p>
+    </div>
+    <div class="dlg-f"><button class="btn lg ghost left is-busy"><span class="spin"></span>Make it one line</button><button class="btn lg">Cancel</button><button class="btn lg primary is-off">Remember</button></div>
+  </div>
+  {% endcall %}
+  {% call s.cell("Over the window") %}
+  <div class="stage" style="width:420px;height:178px">
+    <div style="padding:14px 16px;color:var(--textMuted);line-height:22px;font-size:14px">The timekeeping didn't need to change. It compares against a deadline instead of counting ticks, so it stays right while the window is in the background.</div>
+    <div class="scrim"></div>
+    <div class="dialog" style="width:300px"><div class="dlg-h">Delete this chat?</div><div class="dlg-f" style="padding-top:12px"><button class="btn lg">Cancel</button><button class="btn lg danger">Delete chat</button></div></div>
+  </div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Toast", "Says what just happened, bottom centre, above the composer. Stays 4 s, or while the pointer is on it; one at a time. It can carry one action, which undoes or opens. Errors that need a decision are not toasts: they stay in the conversation.") %}
+<div class="rowf top" style="gap:16px">
+  {% call s.cell("Done") %}<div class="toast ok">{{ icon("circle-check") }}Remembered.<button class="btn sm">Undo</button></div>{% endcall %}
+  {% call s.cell("For your information") %}<div class="toast">{{ icon("info") }}Copied the conversation as Markdown.</div>{% endcall %}
+  {% call s.cell("Take care") %}<div class="toast warn">{{ icon("info") }}<div>Nothing was sent.<small>The chat you were in was closed while the model started.</small></div></div>{% endcall %}
+  {% call s.cell("Failed") %}<div class="toast bad">{{ icon("info") }}<div>Couldn't save the export.<small>~/Documents is read-only.</small></div><button class="btn sm">Save as…</button></div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Banner", "A message that belongs to one pane and stays until its cause is gone: under the pane's header, full width, with at most one button. Grey informs, amber asks for care, red reports a failure.") %}
+<div class="stage" style="width:620px">
+  <div class="note info">{{ icon("info") }}<span>A newer version of this artifact is being written. This is v2.</span></div>
+  <div class="note">{{ icon("square-terminal") }}<span>TODO.md changed while you were using the terminal, so it may be your own work. Reject all leaves it alone.</span></div>
+  <div class="note bad" style="border-bottom:0">{{ icon("info") }}<span>The model stopped while the agent was working. Nothing more was changed.</span><button class="btn sm">Start the model</button></div>
+</div>
+{% endcall %}
+
+{% call s.sec("Popover", "A small card that opens from a control in a bar and holds a list you can act on. Same surface and shadow as a menu; a 32 px title row; it closes on Esc or a click outside.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Always-allow rules, under the shield") %}
+  <div class="pop">
+    <div class="pop-h">{{ icon("shield-check") }}Allowed in this session<span class="sp"></span><button class="btn sm ghost">Remove all</button></div>
+    <div class="pop-b">
+      <div class="rule"><span class="caps" style="width:34px">Edit</span><code>files in this project</code><button class="ib sm">{{ icon("x") }}</button></div>
+      <div class="rule is-hover"><span class="caps" style="width:34px">Run</span><code>cargo test --test bucket</code><button class="ib sm is-hover">{{ icon("x") }}</button></div>
+      <div class="rule"><span class="caps" style="width:34px">MCP</span><code>fetch · fetch</code><button class="ib sm">{{ icon("x") }}</button></div>
+    </div>
+    <div class="pop-f">These apply in Ask mode only, and end with the session.</div>
+  </div>
+  {% endcall %}
+  {% call s.cell("None yet") %}
+  <div class="pop" style="width:300px">
+    <div class="pop-h">{{ icon("shield") }}Allowed in this session</div>
+    <div class="pop-f" style="border-top:0">Nothing yet. “Always allow” on an approval adds a rule here.</div>
+  </div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Command palette", "Ctrl+K, or a click on the title bar's field: it opens there, <b>560 px</b> wide, over a scrim. Chats that match come first, with the words you typed marked; then commands. Arrow keys move, Enter opens, Esc closes.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Searching chats") %}
+  <div class="pal">
+    <div class="pal-in">{{ icon("search") }}<span>{{ d.search_query }}<span class="caret" style="height:15px"></span></span><span class="sp"></span><span class="kbd">Esc</span></div>
+    <div class="gh"><span class="caps">Chats · 3</span></div>
+    {% for h in d.search_hits %}
+    <div class="pal-hit {{ 'sel' if loop.first }}"><div><b>{{ h.t }}</b><span class="meta">{{ h.when }}</span></div><small>{{ h.snip }}</small></div>
+    {% endfor %}
+    <div class="gh"><span class="caps">Commands</span></div>
+    <div class="pal-cmd">{{ icon("plus") }}New chat<span class="sp"></span><span class="kbd">Ctrl N</span></div>
+    <div class="pal-cmd">{{ icon("settings") }}Settings<span class="sp"></span><span class="kbd">Ctrl ,</span></div>
+    <div class="pal-foot meta"><span><span class="kbd">↑</span><span class="kbd">↓</span>move</span><span><span class="kbd">{{ icon("corner-down-left") }}</span>open</span><span class="sp"></span><span>3 chats</span></div>
+  </div>
+  {% endcall %}
+  {% call s.cell("Nothing typed: commands and recent chats") %}
+  <div class="pal" style="width:500px">
+    <div class="pal-in">{{ icon("search") }}<span class="caret" style="height:15px;margin:0"></span><span style="color:var(--textMuted)">Search chats or run a command</span><span class="sp"></span><span class="kbd">Esc</span></div>
+    <div class="gh"><span class="caps">Commands</span></div>
+    <div class="pal-cmd sel">{{ icon("plus") }}New chat<span class="sp"></span><span class="kbd">Ctrl N</span></div>
+    <div class="pal-cmd">{{ icon("columns-2") }}Compare two models<span class="sp"></span></div>
+    <div class="pal-cmd">{{ icon("code-xml") }}Go to Code<span class="sp"></span><span class="kbd">Ctrl 2</span></div>
+    <div class="pal-cmd">{{ icon("plug") }}MCP servers…<span class="sp"></span></div>
+    <div class="pal-cmd">{{ icon("brain") }}Edit memory…<span class="sp"></span></div>
+    <div class="pal-cmd">{{ icon("settings") }}Settings<span class="sp"></span><span class="kbd">Ctrl ,</span></div>
+    <div class="pal-foot meta"><span><span class="kbd">↑</span><span class="kbd">↓</span>move</span><span><span class="kbd">{{ icon("corner-down-left") }}</span>run</span></div>
+  </div>
+  {% endcall %}
+</div>
+{% endcall %}
+{% endblock %}

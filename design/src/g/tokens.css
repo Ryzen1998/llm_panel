@@ -1,0 +1,37 @@
+/* GENERATED from design/system/tokens.toml by design/src/tokens.py. Change the tokens there, then run it again. */
+:root{
+  /* Surfaces */
+  --bg0:#0c0d0f; --bg1:#111214; --bg2:#17181b; --bg3:#1d1f23; --bg4:#26282e; --bg5:#30333a; --inset:var(--bg0); --scrim:rgba(6,7,10,0.62);
+  /* Lines */
+  --line:#1f2126; --lineStrong:#2b2e35; --lineHover:#353942; --windowBorder:var(--bg5);
+  /* State tints */
+  --hoverTint:rgba(200,210,235,0.055); --selectTint:rgba(200,210,235,0.09); --pressTint:rgba(200,210,235,0.12);
+  /* Text */
+  --text:#e8e9ec; --textProse:#dcdde1; --textCode:#d5d7dc; --textDim:#a4a8b0; --textMuted:#7b808a; --textFaint:#5c616b;
+  /* Accent */
+  --accent:#6e8bff; --accentHover:#8299ff; --accentPressed:#5d79ee; --textOnAccent:#0a0e1f; --accentSoft:rgba(110,139,255,0.13); --accentSoftHover:rgba(110,139,255,0.2); --accentLine:rgba(110,139,255,0.55); --accentDim:#47579a; --focusRing:rgba(110,139,255,0.45); --selection:rgba(110,139,255,0.32);
+  /* Meaning */
+  --ok:#3fcf8e; --okSoft:rgba(63,207,142,0.1); --textOnOk:#07140e; --okLine:rgba(63,207,142,0.45); --warn:#f0b450; --warnSoft:rgba(240,180,80,0.1); --warnLine:rgba(240,180,80,0.5); --bad:#f06a62; --badHover:#f58178; --badPressed:#d9584f; --badSoft:rgba(240,106,98,0.11); --badLine:rgba(240,106,98,0.5); --textOnBad:#210a08; --closeHover:#d9453d; --closePressed:#b8372f; --hunk:rgba(110,139,255,0.07);
+  /* Code modes */
+  --modeAsk:var(--textDim); --modeReview:#5fd0d6; --modeTurbo:var(--warn); --modePlan:var(--accent);
+  /* Code colours */
+  --synText:var(--textCode); --synKeyword:#9aa9ff; --synFunction:#7fd6c2; --synType:#e0b673; --synNumber:#f0a26b; --synString:#9ad18b; --synComment:#6b707b;
+  /* Terminal colours */
+  --termBlack:#1d1f23; --termRed:#f06a62; --termGreen:#3fcf8e; --termYellow:#f0b450; --termBlue:#6e8bff; --termMagenta:#c08cf5; --termCyan:#5fd0d6; --termWhite:#a4a8b0; --termBrightBlack:#5c616b; --termBrightRed:#ff8f88; --termBrightGreen:#74e3ad; --termBrightYellow:#ffcb7a; --termBrightBlue:#97abff; --termBrightMagenta:#d6b3ff; --termBrightCyan:#8fe3e8; --termBrightWhite:#e8e9ec;
+  /* Type: families and weights */
+  --fontFamily:"Inter"; --monoFamily:"Adwaita Mono"; --weightRegular:400; --weightStrong:600; --iconStroke:1.75;
+  /* Type: sizes */
+  --fontSize:13px; --fontSizeSmall:12px; --fontSizeProse:14px; --fontSizeTitle:15px; --fontSizeDisplay:20px; --monoSize:12px; --monoSizeSmall:11px; --monoSizeCaps:10px; --lineHeightProse:22px; --lineHeightCode:19px; --capsTracking:0.9px; --monoWordSpacing:-2.4px;
+  /* Sizes */
+  --titleBarHeight:36px; --barHeight:36px; --subBarHeight:28px; --statusBarHeight:24px; --rowHeight:28px; --controlSm:22px; --control:24px; --controlLg:28px; --windowButtonWidth:46px; --resizeBorder:6px; --sidebarWidth:252px; --railWidth:44px; --dockWidth:620px; --dockMinWidth:380px; --contentWidth:800px; --pagePadding:20px; --settingsNavWidth:200px; --iconSm:12px; --icon:14px; --iconLg:16px; --avatar:22px; --blockGap:10px; --messageGap:13px; --focusWidth:2px;
+  /* Spacing */
+  --space2:2px; --space4:4px; --space6:6px; --space8:8px; --space10:10px; --space12:12px; --space16:16px; --space20:20px; --space24:24px; --space32:32px;
+  /* Corners */
+  --radiusXs:3px; --radiusSm:5px; --radius:6px; --radiusLg:8px;
+  /* Shadows */
+  --shadowPopupColor:rgba(0,0,0,0.5); --shadowPopupBlur:34; --shadowPopupY:14; --shadowDialogColor:rgba(0,0,0,0.6); --shadowDialogBlur:60; --shadowDialogY:24; --shadowDockColor:rgba(0,0,0,0.35); --shadowDockBlur:30; --shadowDockY:10;
+  /* Motion */
+  --durFast:80; --dur:140; --durSlow:220; --durSpin:900; --durPulse:1400; --durBlink:530;
+  /* Names the foundation already uses */
+  --bg:var(--bg1); --sidebar:var(--bg0); --titleBar:var(--bg0); --surface:var(--bg2); --hover:var(--bg3); --selected:var(--bg4); --border:var(--line); --userBubble:var(--bg2); --codeBg:var(--inset); --inlineCode:var(--text); --danger:var(--bad); --syntaxTheme:"graphite";
+}

@@ -1,0 +1,35 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_settings.j2" as s %}
+{# MCP servers · Catalog: the official MCP Registry, fetched only when this tab is opened. Install shows the command and asks first. #}
+{% block side %}{{ p.sidebar("code", "ready", foot="settings", live="") }}{% endblock %}
+{% block status %}{{ p.statusbar("ask") }}{% endblock %}
+{% macro entry(name, by, text, cmd, ic="box", hot=false, have=false) -%}
+<div class="srv {{ 'is-hover' if hot }}">
+  <span class="tile">{{ icon(ic) }}</span>
+  <div class="who"><b>{{ name }}<span class="meta">{{ by }}</span></b><small class="prose">{{ text }}</small><small>{{ cmd }}</small></div>
+  {% if have %}<span class="meta" style="display:flex;gap:6px;align-items:center;color:var(--ok)">{{ icon("check", size=12) }}in your list</span>{% else %}<button class="btn sm {{ 'is-hover' if hot }}">{{ icon("download") }}Install</button>{% endif %}
+</div>
+{%- endmacro %}
+{% block panes %}
+{% call s.frame("mcp") %}
+{{ s.mcp_tabs("catalog") }}
+<div class="page">
+  <div class="page-col">
+    <div style="display:flex;align-items:center;gap:12px;padding:14px 0 6px">
+      <div class="inp lg {{ "" if behind else "is-focus" }}" style="flex:1">{{ icon("search") }}<span>database</span>{% if not behind %}<span class="caret"></span>{% endif %}</div>
+      <span class="meta">MCP Registry · 23 results</span>
+    </div>
+    {{ entry("postgres", "modelcontextprotocol", "Read-only access to a PostgreSQL database: lists the schema and runs queries.", "npx -y @modelcontextprotocol/server-postgres", "database", true) }}
+    {{ entry("sqlite", "modelcontextprotocol", "Query and change a SQLite file, and keep notes of what it finds.", "uvx mcp-server-sqlite", "database", false, true) }}
+    {{ entry("duckdb", "motherduck", "Run SQL on local files and DuckDB databases: Parquet, CSV and JSON.", "uvx mcp-server-motherduck --db-path :memory:", "database") }}
+    {{ entry("redis", "redis", "Read and write keys, lists, hashes and streams of a Redis server.", "uvx --from redis-mcp-server@latest redis-mcp-server", "layers") }}
+    {{ entry("mongodb", "mongodb-js", "Browse collections, run queries and look at indexes of a MongoDB deployment.", "npx -y mongodb-mcp-server --readOnly", "database") }}
+    {{ entry("clickhouse", "ClickHouse", "List tables and run read-only SQL on a ClickHouse cluster.", "uvx mcp-clickhouse", "layers") }}
+    {{ entry("neo4j-cypher", "neo4j-contrib", "Read the graph's schema and run Cypher queries.", "uvx mcp-neo4j-cypher", "share-2") }}
+    {{ entry("qdrant", "qdrant", "Store and search text by meaning in a Qdrant collection.", "uvx mcp-server-qdrant", "layers") }}
+  </div>
+  <span class="sbar" style="top:8px;height:300px"></span>
+</div>
+{% endcall %}
+{% endblock %}

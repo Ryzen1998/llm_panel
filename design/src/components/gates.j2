@@ -1,0 +1,148 @@
+{% extends "g/_sheet.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_sheetparts.j2" as s %}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+{% set no = 7 %}
+{% set title = "Approvals, questions and plans" %}
+{% set lead = "When the agent needs you, one card docks above the composer and stays until you answer. Amber means it is waiting to do something; the accent means it is asking or proposing. The card always shows exactly what would run or change, and every answer has a key." %}
+{% block css %}.gw{width:760px}.gw .gate{margin-bottom:0}.g2c{display:grid;grid-template-columns:1fr 1fr;gap:16px 20px}.g2c .gate{margin-bottom:0}.g2c .gate.is-off{align-self:start}{% endblock %}
+{% block body %}
+
+{% call s.sec("Approval", "Radius 8 on <code>bg2</code>, an amber outline and a 3 px amber bar, a 28 px header that says what kind it is and which mode asked. The body shows the thing itself in a well. <b>Allow</b> is the main button (Y), <b>Always allow</b> says what it will cover (A), <b>Deny</b> is quiet (N). The keys work unless you are typing.") %}
+<div class="gw">
+  {% call p.gate("Approval needed · run a command", "Ask mode · asks before every change") %}
+  <p>Run the bucket tests, the two new ones included.</p>
+  <div class="cmd"><em>$</em>cargo test --test bucket<button class="ib">{{ icon("copy") }}</button></div>
+  {{ p.allow_row(why="Always allow covers this exact command, for this session.") }}
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("What it can ask for", "One frame, five bodies. A command shows the line. An edit shows the file and its diff. A new file shows its size. An MCP tool shows the server, the tool and its arguments. A screenshot shows nothing to inspect, so it says what will be captured.") %}
+<div class="g2c">
+  {% call p.gate("Approval needed · edit a file", "1 of 2 waiting") %}
+  <div class="file">{{ icon("file-pen-line", size=13) }}<span><em>src/</em>bucket.rs</span><span class="ok">+12</span><span class="bad">−6</span></div>
+  <div class="minidiff"><div class="diff" style="flex:none">{{ m.diff_rows(d.diff_bucket[4:12], two=false) }}</div></div>
+  {{ p.allow_row(why="Covers edits in this project.") }}
+  {% endcall %}
+  <div style="display:flex;flex-direction:column;gap:16px">
+  {% call p.gate("Approval needed · create a file", "Ask mode") %}
+  <div class="file" style="margin-bottom:10px">{{ icon("file-plus", size=13) }}<span><em>tests/</em>take_n.rs</span><span class="meta">new · 22 lines</span><span class="sp"></span><button class="btn sm ghost">{{ icon("eye") }}Show it</button></div>
+  {{ p.allow_row(why="Covers edits in this project.") }}
+  {% endcall %}
+  {% call p.gate("Approval needed · screenshot", "Ask mode", icon_name="eye") %}
+  <p class="lead">Allow a screenshot of your screen?</p>
+  <p>Every monitor, as it looks in 3 s. Your desktop may ask you as well.</p>
+  {{ p.allow_row(why="Covers screenshots in this session.") }}
+  {% endcall %}
+  </div>
+  {% call p.gate("Approval needed · MCP tool", "Ask mode", icon_name="plug") %}
+  <div class="file">{{ icon("plug", size=13) }}<span>fetch<em> · </em>fetch</span><span class="tag">project server</span></div>
+  <div class="args">{
+  <span class="k">"url"</span>: <span class="s">"https://docs.rs/tokio/latest/tokio/time/"</span>,
+  <span class="k">"max_length"</span>: 8000
+}</div>
+  {{ p.allow_row(why="Covers this tool.", always_label="Always allow") }}
+  {% endcall %}
+  {% call p.gate("Not run · nobody answered", "asked yesterday, 15:21", "is-off") %}
+  <div class="cmd" style="color:var(--textMuted)"><em>$</em>cargo publish --dry-run</div>
+  <p style="margin:0">Nobody answered for a day, so this call was not run. The agent was told.</p>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("What asks in every mode", "Some calls ask even in Review and Turbo. The card then gives the <b>reason</b> in amber, above the buttons, and has no Always allow: each one is answered on its own.") %}
+<div class="g2c">
+  {% call p.gate("Approval needed · run a command", "Turbo mode · this still asks") %}
+  <div class="cmd"><em>$</em>git push origin main</div>
+  <div class="reason">{{ icon("info") }}Pushes your commits to a remote. That can't be taken back from here.</div>
+  {{ p.allow_row(always=false, why="") }}
+  {% endcall %}
+  {% call p.gate("Approval needed · run a command", "Review mode · this still asks") %}
+  <div class="cmd"><em>$</em>sudo systemctl restart nginx</div>
+  <div class="reason">{{ icon("info") }}Runs as administrator.</div>
+  {{ p.allow_row(always=false, why="") }}
+  {% endcall %}
+  {% call p.gate("Approval needed · edit a file", "Turbo mode · this still asks") %}
+  <div class="file">{{ icon("file-pen-line", size=13) }}<span><em>~/.config/fish/</em>config.fish</span><span class="ok">+1</span></div>
+  <div class="reason">{{ icon("info") }}This file is outside the project.</div>
+  {{ p.allow_row(always=false, why="") }}
+  {% endcall %}
+  {% call p.gate("Approval needed · run a command", "Turbo mode · this still asks") %}
+  <div class="cmd"><em>$</em>rm -rf ~/local-llm/jcode/home/sessions</div>
+  <div class="reason">{{ icon("info") }}Names LLM Panel's own folder, and deletes a folder outside the project.</div>
+  {{ p.allow_row(always=false, why="") }}
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("After the answer", "The card goes away and the step's own line records what you said, so the conversation keeps the history. A refused call is struck through; the agent is told and carries on.") %}
+<div class="stage pad" style="width:760px;padding:6px 16px">
+  <div class="steps" style="margin:0 0 0 2px">
+    {{ p.step("Run", "cargo test --test bucket", 'allowed<span class="faint">·</span>exit 0 · 3.4 s') }}
+    {{ p.step("Edit", "src/bucket.rs", 'always allowed<span class="faint">·</span><span class="ok">+12</span><span class="bad">−6</span>') }}
+    {{ p.step("Run", "git push origin main", "you said no", "off") }}
+  </div>
+</div>
+{% endcall %}
+
+{% call s.sec("A question (Plan mode)", "The same frame in the accent. Each option is a full-width row with its number key; the first is the agent's suggestion. You can also type your own answer in the composer and press Enter. Stop answers it for you with “no answer”.") %}
+<div class="gw">
+  {% call p.gate("The agent asks", "Plan mode · nothing changes yet", "acc", "message-circle") %}
+  <p class="lead">When there are fewer than n tokens, what should try_take_n do?</p>
+  <div class="opt on"><span class="kbd">1</span>Take none and return false<small>all or nothing · suggested</small></div>
+  <div class="opt is-hover"><span class="kbd">2</span>Take what is there and return how many</div>
+  <div class="opt" style="margin-bottom:0"><span class="kbd">3</span>Wait until n tokens are available</div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("A plan (Plan mode)", "The plan itself, readable, then one decision. <b>Build in</b> picks the mode the work will run in (keys 1 to 3; it starts on the mode you had before Plan). <b>Build it</b> (Y) starts in the same session. <b>Keep planning</b> (N) sends back what you typed, or waits for your next message.") %}
+<div class="gw">
+  {% call p.gate("The agent's plan", "Plan mode · nothing changes until you say so", "acc", "list-checks") %}
+  <div class="plan-doc">
+    <h5>Add try_take_n to the bucket</h5>
+    <ol>
+      <li>Add <code>try_take_n(&amp;mut self, n: u32) -&gt; bool</code> next to <code>try_take</code> in <code>src/bucket.rs</code>: refill, then take n or nothing.</li>
+      <li>Make <code>try_take</code> call it with 1, so there is one code path.</li>
+      <li>Two tests in <code>tests/bucket.rs</code>: all or nothing, and tokens that refill between calls.</li>
+      <li>Run <code>cargo test</code>, then list the method in the README.</li>
+    </ol>
+  </div>
+  <div class="gate-row">
+    <span class="meta" style="margin-right:2px">Build in</span>
+    <div class="segs lg"><button>Ask<span class="kbd">1</span></button><button class="on">Review<span class="kbd">2</span></button><button>Turbo<span class="kbd">3</span></button></div>
+    <span class="sp"></span>
+    <button class="btn ghost lg">Keep planning<span class="kbd">N</span></button>
+    <button class="btn primary lg">Build it<span class="kbd">Y</span></button>
+  </div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("A project's own MCP servers", "Asked once, the first time a project that brings its own servers is opened; nothing of it starts before the answer. The card names each server and exactly what it would run. If a server's command changes later, it asks again.") %}
+<div class="gw">
+  {% call p.gate("This project has its own MCP servers", ".mcp.json · 2 servers", "", "plug") %}
+  <p>They are programs from the project's files. Allow them only if you trust this project.</p>
+  <div class="args" style="padding:2px 10px;white-space:normal">
+    <div class="srvmini"><b>fetch</b><span>uvx mcp-server-fetch</span></div>
+    <div class="srvmini" style="border-top:1px solid var(--line)"><b>postgres</b><span>npx -y @modelcontextprotocol/server-postgres postgresql://localhost/tollbooth</span></div>
+  </div>
+  <div class="gate-row">
+    <button class="btn primary lg">Allow it</button>
+    <button class="btn ghost lg">Don't allow</button>
+    <span class="why">You can switch each one on or off later, on the MCP page.</span>
+  </div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Rejecting your own work", "In Review, a file the terminal may have changed is tagged. Rejecting it asks first, in a dialog, because it could throw away something you wrote yourself.") %}
+<div class="dialog static" style="width:440px">
+  <div class="dlg-h">Reject TODO.md?<button class="ib">{{ icon("x") }}</button></div>
+  <div class="dlg-b"><p><b>TODO.md</b> changed while you were using the terminal, so the change may be yours and not the agent's. Rejecting deletes the file: it didn't exist before the task.</p></div>
+  <div class="dlg-f"><button class="btn lg is-focus">Keep it</button><button class="btn lg danger">Reject anyway</button></div>
+</div>
+{% endcall %}
+{% endblock %}

@@ -1,0 +1,50 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_settings.j2" as s %}
+{# Settings · Chat: what the model is told, and how it answers. #}
+{% block side %}{{ p.sidebar("chat", "ready", foot="settings") }}{% endblock %}
+{% block status %}{{ p.statusbar("chat", speed="") }}{% endblock %}
+{% block panes %}
+{% call s.frame("chat") %}
+<div class="set-col">
+  <div class="sec-h"><h3>Chat</h3><span class="meta">what the model is told, and how it answers</span></div>
+  <div class="srow col">
+    <div class="lab"><b>System prompt</b><small>Used in every chat. A chat can add its own instructions on top.</small></div>
+    <div class="field prose">You are a concise senior engineer. Prefer Rust and Python.<br>Say so when you aren't sure.</div>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Temperature</b><small>Lower is more exact, higher more varied.</small></div>
+    <div class="ctl"><div class="slider"><i style="width:35%"></i><u style="left:35%"></u></div><div class="inp num">0.70</div><span class="sw" style="visibility:hidden"></span></div>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Auto-compact</b><small>Summarises older messages when the context is this full.</small></div>
+    <div class="ctl"><div class="slider"><i style="width:85%"></i><u style="left:85%"></u></div><div class="inp num">85 %</div><span class="sw on"></span></div>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Memory</b><small>Uses the facts you saved in every chat. 15 facts, 431 of 2,048 tokens.</small></div>
+    <div class="ctl"><button class="btn">Edit memory…</button><span class="sw on"></span></div>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Artifacts</b><small>Lets the model make pages, small apps, charts and diagrams, shown in a pane beside the chat.</small></div>
+    <span class="sw on"></span>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Show thinking</b><small>Opens the model's reasoning while it thinks.</small></div>
+    <span class="sw"></span>
+  </div>
+  <div class="sec-h"><h3>Sampling</h3><span class="meta">advanced</span><span class="sp"></span><button class="btn sm ghost">{{ icon("rotate-ccw") }}Reset</button></div>
+  <div class="g2">
+    <div class="srow"><div class="lab"><b>Top-p</b></div><div class="inp num">0.95</div></div>
+    <div class="srow"><div class="lab"><b>Min-p</b></div><div class="inp num">0.05</div></div>
+    <div class="srow"><div class="lab"><b>Repeat penalty</b></div><div class="inp num">1.05</div></div>
+    <div class="srow"><div class="lab"><b>Max tokens</b></div><div class="inp num">8192</div></div>
+    <div class="srow"><div class="lab"><b>Seed</b></div><div class="inp num"><span class="ph">random</span></div></div>
+    <div class="srow"></div>
+  </div>
+  <div class="sec-h"><h3>Prompt presets</h3><span class="meta">3</span><span class="sp"></span><button class="btn sm">{{ icon("plus") }}New preset</button></div>
+  <div class="preset"><b>Concise engineer</b><span class="d">You are a concise senior engineer. Prefer Rust and Python. Say so when you aren't sure.</span><span class="tag acc">in use</span><button class="ib">{{ icon("pencil") }}</button></div>
+  <div class="preset"><b>Patient tutor</b><span class="d">Explain step by step. Ask one question at a time and wait for the answer.</span><button class="ib">{{ icon("pencil") }}</button></div>
+  <div class="preset"><b>Editor</b><span class="d">Edit for clarity and length. Keep the author's voice. Show changes as a list.</span><button class="ib">{{ icon("pencil") }}</button></div>
+</div>
+{% endcall %}
+{% endblock %}

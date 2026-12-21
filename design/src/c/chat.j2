@@ -1,0 +1,7 @@
+{% extends "c/_layout.j2" %}
+{% import "c/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+{% block side %}{{ p.sidebar("chat", "ready") }}{% endblock %}
+{% block top %}{{ p.top_chat() }}{% endblock %}
+{% block stage %}{% include "c/_chat_stage.j2" %}{% endblock %}

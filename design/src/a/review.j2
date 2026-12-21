@@ -1,0 +1,67 @@
+{% extends "a/_layout.j2" %}
+{% import "a/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+{# The Code screen after a task in Review mode: the changed files, one diff open. #}
+{% block side %}{{ p.sidebar("code", "ready", live=false) }}{% endblock %}
+{% block bar %}{{ p.bar_code(0) }}{% endblock %}
+{% block stage %}
+<div class="col">
+  <div class="thread">
+    <div class="flow">
+      <div class="tool">{{ icon("file-pen-line") }}<span>Edited</span><code>src/bucket.rs</code><span class="meta num"><span class="add">+12</span><span class="del">−6</span>{{ icon("chevron-right") }}</span></div>
+      <div class="tool">{{ icon("file-pen-line") }}<span>Edited</span><code>tests/bucket.rs</code><span class="meta num"><span class="add">+22</span>{{ icon("chevron-right") }}</span></div>
+      <div class="prose" style="margin-top:6px"><p>Both edits are in. Next I'll run the bucket's tests.</p></div>
+      <div class="tool">{{ icon("terminal") }}<span>Ran</span><code>cargo test --test bucket</code><span class="meta num">3.4 s{{ icon("chevron-down") }}</span></div>
+      <div class="out">{{ m.code_lines(d.test_out) }}</div>
+      <div class="plan">
+        <div class="plan-h">{{ icon("list-checks") }}Plan<span class="num">4 of 4</span></div>
+        <ul>
+          {% for it in d.plan_items %}<li class="done">{{ icon("circle-check") }}{{ it }}</li>{% endfor %}
+        </ul>
+      </div>
+      <div class="prose">
+        <p>Done. <code>Bucket::try_take_n</code> takes <code>n</code> tokens at once, or none if fewer are available.</p>
+        <ul>
+          <li><b>src/bucket.rs</b>: the new method. <code>try_take</code> now calls it with 1.</li>
+          <li><b>tests/bucket.rs</b>: two tests, for the all-or-nothing rule and for tokens that refill between calls.</li>
+          <li><b>README.md</b>: the method is listed under “Taking tokens”.</li>
+        </ul>
+        <p><code>cargo test</code> passes: 7 tests, 0 failures.</p>
+      </div>
+      <div class="endline">{{ icon("circle-check") }}Done in 48 s · 11 steps</div>
+    </div>
+  </div>
+  {{ p.composer_code(running=false, mode="Review", mode_icon="eye") }}
+</div>
+<aside class="sheet">
+  <div class="sheet-h">
+    {{ icon("eye", "lead") }}<b>Review changes</b>
+    <span class="ver num">4 files</span>
+    <span class="sp"></span>
+    <button class="btn sm ghost">{{ icon("undo-2") }}Reject all</button>
+    <button class="btn sm primary">{{ icon("check") }}Accept all</button>
+    <span class="rule"></span>
+    <button class="ib">{{ icon("x") }}</button>
+  </div>
+  <div class="rv-note">{{ icon("square-terminal") }}<span>TODO.md changed while you were using the terminal, so it may be your own work. Reject all leaves it alone.</span></div>
+  <div class="files">
+    {% for f in d.review_files %}
+    <div class="file {{ 'sel' if f.sel }}">
+      {{ icon("file-plus" if f.kind == "new" else "file-pen-line") }}
+      <span class="path"><em>{{ f.dir }}</em>{{ f.name }}</span>
+      {% if f.terminal %}<span class="tag warn">terminal</span>{% endif %}
+      {% if f.kind == "new" %}<span class="tag">new</span>{% endif %}
+      <span class="cnt num"><span class="a">+{{ f.add }}</span>{% if f.del %}<span class="d">−{{ f.del }}</span>{% endif %}</span>
+      <button class="ib">{{ icon("undo-2") }}</button>
+      <button class="ib">{{ icon("check") }}</button>
+    </div>
+    {% endfor %}
+  </div>
+  <div class="rv-diff">
+    <div class="rv-diff-h"><code>src/bucket.rs</code><span class="num" style="color:var(--ok)">+12</span><span class="num" style="color:var(--bad)">−6</span><span class="sp"></span><span class="num" style="color:var(--tx-3)">1 of 4</span><button class="ib">{{ icon("chevron-up") }}</button><button class="ib">{{ icon("chevron-down") }}</button></div>
+    <div class="hunk">{{ d.diff_hunk }}</div>
+    {{ m.diff_rows(d.diff_bucket) }}
+  </div>
+</aside>
+{% endblock %}

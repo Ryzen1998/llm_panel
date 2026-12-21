@@ -1,0 +1,38 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_settings.j2" as s %}
+{# Settings · General #}
+{% block side %}{{ p.sidebar("chat", "ready", foot="settings") }}{% endblock %}
+{% block status %}{{ p.statusbar("chat", speed="") }}{% endblock %}
+{% block panes %}
+{% call s.frame("general") %}
+<div class="set-col">
+  <div class="sec-h"><h3>General</h3><span class="meta">how LLM Panel looks and behaves</span></div>
+  <div class="srow">
+    <div class="lab"><b>Text size</b><small>Scales everything together: text, rows and spacing.</small></div>
+    <div class="ctl"><span class="val">100 %</span><div class="segs lg"><button>Small</button><button class="on">Default</button><button>Large</button><button>Larger</button></div></div>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Enter sends the message</b><small>When off, Enter starts a new line and Ctrl+Enter sends.</small></div>
+    <span class="sw on"></span>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Tell me when a reply is done</b><small>A desktop notification, only while LLM Panel isn't in front.</small></div>
+    <span class="sw on"></span>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Name new chats</b><small>Asks the model for a short title after the first reply.</small></div>
+    <span class="sw on"></span>
+  </div>
+  <div class="sec-h"><h3>Your data</h3><span class="meta">everything stays on this computer</span></div>
+  <div class="srow">
+    <div class="lab"><b>Data folder</b><small>Chats, settings, the memory note, the engine and the model.</small></div>
+    <div class="ctl"><span class="val">~/local-llm</span><button class="btn">{{ icon("folder-open") }}Open folder</button></div>
+  </div>
+  <div class="srow">
+    <div class="lab"><b>Chats</b><small>128 chats in 3 folders, 6.4 MB. Each chat is one JSON file.</small></div>
+    <div class="ctl"><button class="btn">{{ icon("folder-open") }}Show chats</button></div>
+  </div>
+</div>
+{% endcall %}
+{% endblock %}

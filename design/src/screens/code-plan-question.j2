@@ -1,0 +1,41 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_convo.j2" as c %}
+{% import "shared/_data.j2" as d %}
+{# Code, Plan mode: read-only. The agent has a question; the card gives the options, and the composer takes any other answer. #}
+{% block side %}{{ p.sidebar("code", "ready") }}{% endblock %}
+{% block status %}{{ p.statusbar("plan") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_code(0, used="6.2K", pct=3) }}
+  <div class="thread">
+    <div class="flow">
+      <div class="msg">
+        <span class="av">{{ icon("user") }}</span>
+        <div><div class="mh"><b>You</b><span class="meta faint">15:21</span><span class="tag acc">Plan</span></div><div class="body"><p>Add <code>try_take_n(n)</code> to the bucket: take n tokens at once, or none if fewer are left. Cover it with tests.</p></div></div>
+      </div>
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          {{ p.ai_head("15:21", thought="4 s", actions=false, right='<span class="meta">step 4</span>') }}
+          <div class="body"><p>I'm planning, so I'll only read. First the bucket and its tests.</p></div>
+          <div class="steps">{{ c.steps_read() }}</div>
+          <div class="body"><p>One thing decides the design, so I'd rather ask than guess.</p></div>
+          <div class="steps" style="margin-bottom:0">
+            <div class="step"><span class="verb caps acc">Ask</span><span class="q">When there are fewer than n tokens, what should try_take_n do?</span><span class="meta"><span class="wait" style="color:var(--accent)"><span class="led acc"></span>needs your answer</span></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="dock">
+    {% call p.gate("The agent asks", "Plan mode · nothing changes yet", "acc", "message-circle") %}
+    <p class="lead">When there are fewer than n tokens, what should try_take_n do?</p>
+    <div class="opt on"><span class="kbd">1</span>Take none and return false<small>all or nothing · suggested</small></div>
+    <div class="opt"><span class="kbd">2</span>Take what is there and return how many</div>
+    <div class="opt" style="margin-bottom:0"><span class="kbd">3</span>Wait until n tokens are available</div>
+    {% endcall %}
+    {{ p.composer_code("answer", "Plan", wait="0:12") }}
+  </div>
+</section>
+{% endblock %}

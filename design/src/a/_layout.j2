@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LLM Panel · A · {{ screen }}</title>
+<style>
+{% include "shared/base.css" %}
+{% include "shared/artifact.css" %}
+{% include "a/a.css" %}
+{% block css %}{% endblock %}
+</style>
+</head>
+<body>
+{% block body %}
+<div class="win">
+  {% block side %}{% endblock %}
+  <main class="main">
+    <header class="bar">{% block bar %}{% endblock %}</header>
+    <div class="stage">{% block stage %}{% endblock %}</div>
+  </main>
+</div>
+{% block over %}{% endblock %}
+{% endblock %}
+</body>
+</html>

@@ -1,0 +1,54 @@
+{# Chat with a reply that has code blocks, and the artifact open in the sheet. #}
+<div class="col">
+  <div class="thread">
+    <div class="flow">
+      <div class="u">Make the focus sessions 50 minutes, and have the ring drain instead of fill.</div>
+      <div class="thought">{{ icon("chevron-right") }}Thought for 6 seconds</div>
+      <div class="prose">
+        <p>Done. Focus sessions now run <b>50 minutes</b>, and the ring starts full and drains as the time runs out.</p>
+      </div>
+      <div class="art open">
+        <span class="art-ico">{{ icon("app-window") }}</span>
+        <div><b>Pomodoro Timer</b><small>App · Version 2 of 2</small></div>
+        <span class="sp"></span>
+        <button class="ib">{{ icon("code-xml") }}</button>
+        <span class="showing">{{ icon("panel-right") }}Showing</span>
+      </div>
+      <div class="prose">
+        <p>The timekeeping didn't need to change. It compares against a deadline instead of counting ticks, so it stays right while the window is in the background:</p>
+      </div>
+      <div class="code">
+        <div class="code-h"><span class="lang">javascript</span><span class="sp"></span><button class="cbtn">{{ icon("wrap-text") }}Wrap</button><button class="cbtn">{{ icon("copy") }}Copy</button></div>
+        <pre>{{ m.code_lines(d.code_tick) }}</pre>
+      </div>
+      <div class="prose">
+        <p>For other lengths, change the two constants at the top:</p>
+      </div>
+      <div class="code">
+        <div class="code-h"><span class="lang">javascript</span><span class="sp"></span><button class="cbtn">{{ icon("copy") }}Copy</button></div>
+        <pre>{{ m.code_lines(d.code_consts) }}</pre>
+      </div>
+      <div class="acts">
+        <button class="ib">{{ icon("copy") }}</button>
+        <button class="ib">{{ icon("bookmark-plus") }}</button>
+        <button class="ib">{{ icon("refresh-cw") }}</button>
+        <span class="stat num">74 tokens/s</span>
+      </div>
+    </div>
+  </div>
+  {{ p.composer_chat() }}
+</div>
+<aside class="sheet">
+  <div class="sheet-h">
+    {{ icon("app-window", "lead") }}<b>Pomodoro Timer</b>
+    <span class="ver">v2{{ icon("chevron-down") }}</span>
+    <span class="sp"></span>
+    <div class="seg sm"><button class="on">Preview</button><button>Code</button></div>
+    <span class="rule"></span>
+    <button class="ib">{{ icon("rotate-cw") }}</button>
+    <button class="ib">{{ icon("copy") }}</button>
+    <button class="ib">{{ icon("external-link") }}</button>
+    <button class="ib">{{ icon("x") }}</button>
+  </div>
+  {{ m.pomodoro() }}
+</aside>
