@@ -49,6 +49,7 @@ import LlmPanel
 //   termidle, termended)  termscreen (logs the terminal's screen)  clip:TEXT (copies it)  compose:PREEDIT|COMMIT
 //   quitinfo (what the quit prompt lists of the agent's and the terminal's)  codestate (logs what it shows)  codepane:TAB
 //   (changes, terminal, running; "" closes it)  codemenu:mode|think|more|rules|project
+//   codescroll:MS:PX (the transcript, up)  codeend (its end, followed again)
 //   runningpop (the status bar's Running popover)  codeall:allow|deny (answers every approval card
 //   until the turn ends)  codeattach:PATH (a picture, as the paperclip's dialog gives it)
 //   runningstop (the Running list's Stop all); codewait also takes none (nothing runs), failed=N (that many ended badly), pics=N
@@ -183,6 +184,22 @@ Item {
                 scroll.start();
                 break;
             }
+        case "codescroll":
+            {
+                // the Code screen's transcript, PX up (negative: down) over MS
+                const [ms, px] = arg.split(":").map(Number);
+                const tr = t.win.code.transcript;
+                codeScroll.from = tr.contentY;
+                codeScroll.to = tr.contentY - px;
+                codeScroll.duration = ms;
+                tr.follow = false;
+                codeScroll.start();
+                break;
+            }
+        case "codeend":
+            t.win.code.transcript.follow = true;
+            t.win.code.transcript.positionViewAtEnd();
+            break;
         case "frames":
             Tools.resetFrames();
             break;
@@ -810,7 +827,7 @@ Item {
                 case "text":
                     for (let r = 0; r < items.count && !ok; r++) {
                         const it = items.itemAtIndex(r);
-                        if (it && it.row && it.row.indexOf(val) >= 0)
+                        if (it && it.row && (it.row.indexOf(val) >= 0 || it.text.indexOf(val) >= 0))
                             ok = true;
                     }
                     if (!ok)
@@ -886,9 +903,8 @@ Item {
                 for (let r = 0; r < tr.count; r++) {
                     const it = tr.itemAtIndex(r);
                     if (it && it.row && it.row.indexOf('"tone":"err"') >= 0) {
-                        const row = JSON.parse(it.row);
-                        if (row.kind === "note")
-                            errors.push(row.text);
+                        if (it.kind === "note")
+                            errors.push(it.text);
                     }
                 }
                 // the steps' background lines ("in background", "stopped with the agent")
@@ -916,7 +932,7 @@ Item {
                     "card": st.card ? st.card.kind : null,
                     "rows": t.win.code.transcript.count,
                     "review": st.review ? st.review.rows.map(r => r.path) : [],
-                    "changes": (st.changes || []).length,
+                    "changes": st.changes ? st.changes.n : 0,
                     "sessions": (st.sessions || []).length,
                     "down": st.down || null,
                     "rules": (st.rules || []).length,
@@ -1094,6 +1110,15 @@ Item {
             to: 360
             duration: 1000
         }
+    }
+
+    NumberAnimation {
+        id: codeScroll
+
+        target: t.win.code.transcript
+        property: "contentY"
+        easing.type: Easing.Linear
+        onFinished: t.log("code scrolled to " + Math.round(t.win.code.transcript.contentY))
     }
 
     Connections {

@@ -16,6 +16,7 @@ use crate::repaint::Repaint;
 use crate::review;
 use crate::server::Status;
 use crate::shot::Phase;
+use crate::transcript::Items;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -160,7 +161,7 @@ pub enum Out {
 pub struct Pic {
     /// MIME type and plain base64, as jcode takes them.
     pub mime: String,
-    pub data: String,
+    pub data: Arc<str>,
     /// Its small copy's key (the same as Chat's for the same picture).
     pub key: u64,
     /// Width and height in pixels, from the file's header; 0 if it couldn't be read.
@@ -176,7 +177,7 @@ impl Pic {
             .ok()
             .and_then(|b| image::ImageReader::new(std::io::Cursor::new(b)).with_guessed_format().ok()?.into_dimensions().ok())
             .map_or([0, 0], |(w, h)| [w, h]);
-        Pic { mime: mime.into(), data, key, size }
+        Pic { mime: mime.into(), data: data.into(), key, size }
     }
 
     /// From a pasted, dropped or picked picture.
@@ -185,7 +186,7 @@ impl Pic {
     }
 
     pub fn image(&self) -> agent::Image {
-        (self.mime.clone(), self.data.clone())
+        (self.mime.clone(), self.data.to_string())
     }
 }
 
@@ -311,7 +312,7 @@ pub struct Step {
     pub open: bool,
     /// Show the whole output or diff instead of a preview.
     pub all: bool,
-    pub diff: Option<Diff>,
+    pub diff: Option<Arc<Diff>>,
     /// The permission request waiting on this step.
     pub request: Option<String>,
     pub description: String,
@@ -374,8 +375,12 @@ impl Step {
         if self.input.is_null() && !self.raw.trim().is_empty() {
             self.input = serde_json::from_str(&self.raw).unwrap_or_else(|_| Value::String(self.raw.clone()));
         }
+        if !self.input.is_null() {
+            // (a file written is long: once is enough)
+            self.raw = String::new();
+        }
         if self.diff.is_none() {
-            self.diff = diff_for(&self.name, &self.input, project);
+            self.diff = diff_for(&self.name, &self.input, project).map(Arc::new);
         }
     }
 
@@ -617,7 +622,7 @@ pub struct CodeState {
     pub session: Option<String>,
     pub title: Option<String>,
     pub model: Option<String>,
-    pub items: Vec<Item>,
+    pub items: Items,
     pub running: bool,
     pub turn_t0: Option<Instant>,
     pub turn_steps: usize,
@@ -812,7 +817,7 @@ pub struct Review {
 pub struct Row {
     pub change: review::Change,
     /// `None` for binary files and files too big to show.
-    pub diff: Option<Diff>,
+    pub diff: Option<Arc<Diff>>,
     pub open: bool,
     pub all: bool,
     /// Changed while the user used the terminal, and not by an edit of the agent's: it may hold
@@ -829,7 +834,7 @@ impl Row {
             (Text(a), Missing) => Some(unified(a, "", true)),
             _ => None,
         };
-        Row { change, diff, open: false, all: false, yours: false }
+        Row { change, diff: diff.map(Arc::new), open: false, all: false, yours: false }
     }
 }
 
@@ -966,7 +971,7 @@ impl CodeState {
             session: None,
             title: None,
             model: None,
-            items: vec![],
+            items: Items::default(),
             running: false,
             turn_t0: None,
             turn_steps: 0,
@@ -1594,11 +1599,14 @@ impl CodeState {
     }
 
     pub fn close_asks(&mut self) {
-        for it in &mut self.items {
-            if let Item::Step(s) = it {
-                s.ask = None;
-            }
-        }
+        self.items.change(
+            |_, it| matches!(it, Item::Step(s) if s.ask.is_some()),
+            |_, it| {
+                if let Item::Step(s) = it {
+                    s.ask = None;
+                }
+            },
+        );
     }
 
     /// Answers the question of step `i` with its `n`-th option.
@@ -2031,12 +2039,18 @@ impl CodeState {
         }
     }
 
-    /// The step for `call_id`; an empty id means the newest one.
+    /// Where the step for `call_id` is; an empty id means the newest one.
+    pub fn step_at(&self, call_id: &str) -> Option<usize> {
+        self.items.iter().rposition(|it| matches!(it, Item::Step(s) if call_id.is_empty() || s.call_id == call_id))
+    }
+
+    /// The step for `call_id`, to change it (its row is made again); an empty id means the newest one.
     pub fn step_mut(&mut self, call_id: &str) -> Option<&mut Step> {
-        self.items.iter_mut().rev().find_map(|it| match it {
-            Item::Step(s) if call_id.is_empty() || s.call_id == call_id => Some(s.as_mut()),
+        let i = self.step_at(call_id)?;
+        match self.items.get_mut(i) {
+            Some(Item::Step(s)) => Some(s),
             _ => None,
-        })
+        }
     }
 
     pub fn note(&mut self, icon: Glyph, text: impl Into<String>, tone: Tone) {
@@ -2069,24 +2083,19 @@ impl CodeState {
                 // ran was cut short (code-error.png)
                 if self.running {
                     self.close_thinking(None);
-                    for it in &mut self.items {
-                        if let Item::Step(s) = it {
-                            s.ask = None;
-                            if !s.finished() {
-                                s.request = None;
-                                s.state = if s.state == StepState::Waiting { StepState::Denied } else { StepState::Stopped };
-                            }
-                        }
-                    }
+                    self.end_open_steps();
                 }
                 // and what went on in the background ended with it (its row's clock stops too)
-                for it in &mut self.items {
-                    if let Item::Step(s) = it
-                        && let Some(bg) = s.background.as_mut()
-                    {
-                        bg.end_with_agent();
-                    }
-                }
+                self.items.change(
+                    |_, it| matches!(it, Item::Step(s) if s.background.as_ref().is_some_and(agent::Background::running)),
+                    |_, it| {
+                        if let Item::Step(s) = it
+                            && let Some(bg) = s.background.as_mut()
+                        {
+                            bg.end_with_agent();
+                        }
+                    },
+                );
                 self.running = false;
                 return;
             }
@@ -2286,8 +2295,9 @@ impl CodeState {
                 }
             }
             Ev::TextDelta { text, message_id, .. } => {
-                match self.items.last_mut() {
-                    Some(Item::Text { text: t, id }) if message_id.is_none() || *id == message_id => t.push_str(&text),
+                let goes_on = matches!(self.items.last(), Some(Item::Text { id, .. }) if message_id.is_none() || *id == message_id);
+                match self.items.last_mut().filter(|_| goes_on) {
+                    Some(Item::Text { text: t, .. }) => t.push_str(&text),
                     _ => self.items.push(Item::Text { text, id: message_id }),
                 }
                 self.close_thinking(None);
@@ -2323,10 +2333,11 @@ impl CodeState {
                 self.items.push(Item::Step(Box::new(s)));
             }
             Ev::ToolInputDelta { call_id, delta, .. } => {
-                if let Some(s) = self.step_mut(&call_id) {
+                // (what comes once the input is known adds nothing)
+                if let Some(s) = self.step_mut(&call_id).filter(|s| s.input.is_null()) {
                     s.raw.push_str(&delta);
                     // complete JSON: read the file for the diff now, before the tool changes it
-                    if s.input.is_null() && s.raw.trim_end().ends_with('}') {
+                    if s.raw.trim_end().ends_with('}') {
                         if let Ok(v) = serde_json::from_str::<Value>(&s.raw) {
                             s.input = v;
                             s.settle_input(project.as_deref());
@@ -2335,7 +2346,7 @@ impl CodeState {
                 }
             }
             Ev::ToolCall { call_id, name, input, .. } => {
-                if self.step_mut(&call_id).is_none() {
+                if self.step_at(&call_id).is_none() {
                     self.turn_steps += 1;
                     self.items.push(Item::Step(Box::new(Step::new(call_id.clone(), name))));
                 }
@@ -2418,7 +2429,7 @@ impl CodeState {
                 let reason = reason.map(|r| format!("Asks even in {} mode, because {r}.", mode_text(self.mode()).0));
                 self.close_thinking(None);
                 let found = match &call_id {
-                    Some(c) => self.step_mut(c).is_some(),
+                    Some(c) => self.step_at(c).is_some(),
                     None => self.items.iter().any(|it| matches!(it, Item::Step(s) if s.name == tool_name && !s.finished())),
                 };
                 if !found {
@@ -2430,10 +2441,11 @@ impl CodeState {
                     _ => String::new(),
                 };
                 let step = if target.is_empty() {
-                    self.items.iter_mut().rev().find_map(|it| match it {
-                        Item::Step(s) if s.name == tool_name && !s.finished() => Some(s.as_mut()),
+                    let at = self.items.iter().rposition(|it| matches!(it, Item::Step(s) if s.name == tool_name && !s.finished()));
+                    match at.and_then(|i| self.items.get_mut(i)) {
+                        Some(Item::Step(s)) => Some(s.as_mut()),
                         _ => None,
-                    })
+                    }
                 } else {
                     self.step_mut(&target)
                 };
@@ -2517,18 +2529,8 @@ impl CodeState {
                 self.close_thinking(None);
                 // anything still waiting or running won't finish now
                 self.pending_build = None;
-                for it in &mut self.items {
-                    if let Item::Step(s) = it {
-                        s.ask = None;
-                        if !s.finished() {
-                            s.request = None;
-                            s.state = if s.state == StepState::Waiting { StepState::Denied } else { StepState::Stopped };
-                        }
-                    }
-                    if let Item::User { queued, .. } = it {
-                        *queued = false;
-                    }
-                }
+                self.end_open_steps();
+                self.unqueue();
                 let secs = self.turn_t0.take().map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
                 if self.running {
                     self.items.push(Item::End { secs, ok: success != Some(false), steps: self.turn_steps });
@@ -2553,11 +2555,7 @@ impl CodeState {
             Ev::SoftInterruptInjected { point, .. } => {
                 // the user had their say: a fresh start for the loop guard
                 self.stuck = None;
-                for it in &mut self.items {
-                    if let Item::User { queued, .. } = it {
-                        *queued = false;
-                    }
-                }
+                self.unqueue();
                 if point == "turn_start" && !self.running {
                     self.running = true;
                     self.turn_t0 = Some(Instant::now());
@@ -2584,13 +2582,42 @@ impl CodeState {
         }
     }
 
+    /// Steps that won't finish now: one that waited for a yes wasn't run, one that ran was cut short.
+    fn end_open_steps(&mut self) {
+        self.items.change(
+            |_, it| matches!(it, Item::Step(s) if s.ask.is_some() || !s.finished()),
+            |_, it| {
+                if let Item::Step(s) = it {
+                    s.ask = None;
+                    if !s.finished() {
+                        s.request = None;
+                        s.state = if s.state == StepState::Waiting { StepState::Denied } else { StepState::Stopped };
+                    }
+                }
+            },
+        );
+    }
+
+    /// The messages sent during the task reached the agent (or won't).
+    fn unqueue(&mut self) {
+        self.items.change(
+            |_, it| matches!(it, Item::User { queued: true, .. }),
+            |_, it| {
+                if let Item::User { queued, .. } = it {
+                    *queued = false;
+                }
+            },
+        );
+    }
+
     /// The plan shows under its newest update; older ones fold away.
     pub fn show_plan(&mut self) {
         let Some(todos) = self.todos.clone() else { return };
         let newest = self.items.iter().rposition(|it| matches!(it, Item::Step(s) if s.kind() == Kind::Todo && s.state == StepState::Done));
-        for (i, it) in self.items.iter_mut().enumerate() {
-            if let Item::Step(s) = it {
-                if s.kind() == Kind::Todo {
+        self.items.change(
+            |i, it| matches!(it, Item::Step(s) if s.kind() == Kind::Todo && (Some(i) == newest || s.open)),
+            |i, it| {
+                if let Item::Step(s) = it {
                     if Some(i) == newest {
                         s.open = !todos.is_empty();
                         s.todos = Some(todos.clone());
@@ -2598,19 +2625,17 @@ impl CodeState {
                         s.open = false;
                     }
                 }
-            }
-        }
+            },
+        );
     }
 
     pub fn close_thinking(&mut self, secs: Option<f64>) {
-        for it in self.items.iter_mut().rev() {
-            if let Item::Thinking { live, secs: s, t0, .. } = it {
-                if *live {
-                    *live = false;
-                    *s = Some(secs.unwrap_or_else(|| t0.elapsed().as_secs_f64()));
-                }
-                break;
-            }
+        // (only the newest thought can be live)
+        let newest = self.items.iter().rposition(|it| matches!(it, Item::Thinking { .. }));
+        let live = newest.filter(|i| matches!(self.items[*i], Item::Thinking { live: true, .. }));
+        if let Some(Item::Thinking { live, secs: s, t0, .. }) = live.and_then(|i| self.items.get_mut(i)) {
+            *live = false;
+            *s = Some(secs.unwrap_or_else(|| t0.elapsed().as_secs_f64()));
         }
     }
 
@@ -2852,7 +2877,7 @@ impl CodeState {
             Act::OpenPic(i, j) => {
                 if let Some(Item::User { pics, .. }) = self.items.get(i) {
                     if let Some(p) = pics.get(j) {
-                        self.out.push(Out::OpenImage(p.key, p.data.clone()));
+                        self.out.push(Out::OpenImage(p.key, p.data.to_string()));
                     }
                 }
             }
@@ -3295,7 +3320,7 @@ pub fn compaction_note(content: &str) -> Option<String> {
 
 /// Hides plan updates that failed when a later one in the same turn worked (jcode retries them;
 /// the failure is noise once it's fixed). Returns how many were hidden.
-pub fn drop_retried_plans(items: &mut Vec<Item>) -> usize {
+pub fn drop_retried_plans(items: &mut Items) -> usize {
     let mut drop = vec![false; items.len()];
     let mut later_ok = false;
     for (i, it) in items.iter().enumerate().rev() {
@@ -3339,7 +3364,7 @@ pub fn failed_what(s: &Step) -> String {
 
 /// Of the last `n` calls this turn that failed and are `same`, keeps only the last: the rest were
 /// tries at the same thing. Returns how many went.
-pub fn drop_failed(items: &mut Vec<Item>, same: impl Fn(&Step) -> bool, n: usize) -> usize {
+pub fn drop_failed(items: &mut Items, same: impl Fn(&Step) -> bool, n: usize) -> usize {
     let start = items.iter().rposition(|it| matches!(it, Item::User { .. })).map_or(0, |i| i + 1);
     let same: Vec<usize> = (start..items.len()).filter(|&i| matches!(&items[i], Item::Step(s) if s.state == StepState::Failed && same(s))).collect();
     let Some((_, earlier)) = same[same.len().saturating_sub(n)..].split_last() else { return 0 };
@@ -4123,13 +4148,7 @@ mod tests {
             c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: "bash".into() });
         }
         c.on_event(Ev::ToolExec { session_id: "s".into(), call_id: "c1".into(), name: "bash".into() });
-        for it in &mut c.items {
-            if let Item::Step(s) = it
-                && s.call_id == "c2"
-            {
-                s.state = StepState::Waiting;
-            }
-        }
+        c.step_mut("c2").expect("the second call").state = StepState::Waiting;
         c.on_event(Ev::EngineDown { reason: DownReason::Exited, message: "DeepSeek Harness stopped.".into() });
         let st = steps(&c);
         assert_eq!(st.iter().map(|s| s.state).collect::<Vec<_>>(), [StepState::Stopped, StepState::Denied], "the running one was cut short, the waiting one never ran");
@@ -4274,7 +4293,7 @@ mod tests {
         let notes = c.items.iter().filter(|it| matches!(it, Item::Note { text, .. } if text.contains("compacted"))).count();
         assert_eq!(notes, 1);
         // after a turn: above its footer
-        c.items = vec![Item::User { text: "go".into(), pics: vec![], steer: false, queued: false }, Item::End { secs: 1.0, ok: true, steps: 1 }];
+        c.items = vec![Item::User { text: "go".into(), pics: vec![], steer: false, queued: false }, Item::End { secs: 1.0, ok: true, steps: 1 }].into();
         c.hist.push_back(Hist::Count);
         c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("system", &note.replace('4', "9")), msg("user", "a")] });
         assert!(matches!(&c.items[1], Item::Note { .. }) && matches!(&c.items[2], Item::End { .. }));

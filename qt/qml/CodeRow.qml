@@ -5,14 +5,22 @@ import LlmPanel
 
 // One item of the Code screen's transcript (`CodeItems`): your message, the agent's thinking, its
 // words, a step (one tool call: READ, EDIT, RUN, ASK…), a note, or the line that ends a turn.
-// `row` is the Code thread's JSON for it (code.rs, `row_json`).
+// The Code thread's (code_rows.rs): `row` is its short parts as JSON; what can be long comes apart,
+// so a word added to a message changes `text` alone.
 Item {
     id: r
 
     required property int index
     required property string kind
     required property string row
+    // a message, a thought, a note; an open step's output
+    required property string text
+    // a message's pictures (a JSON array of data URLs) and an open step's diff (CodeDiff's JSON), or ""
+    required property string pics
+    required property string diff
     readonly property var d: JSON.parse(row)
+    readonly property var shownPics: pics !== "" ? JSON.parse(pics) : []
+    readonly property var shownDiff: diff !== "" ? JSON.parse(diff) : null
     // the agent's name over its first item after yours
     property string agent: qsTr("Qwen4")
     readonly property real rail: Math.round(14 * Theme.zoom)
@@ -81,13 +89,13 @@ Item {
         }
 
         Flow {
-            visible: r.kind === "user" && r.d.pics && r.d.pics.length > 0
+            visible: r.shownPics.length > 0
             x: Theme.avatar + Theme.space10
             width: parent.width - x
             spacing: Theme.space6
 
             Repeater {
-                model: r.kind === "user" && r.d.pics ? r.d.pics : []
+                model: r.shownPics
 
                 Image {
                     id: pic
@@ -104,7 +112,7 @@ Item {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         onClicked: r.act("openPic", {
-                            "i": r.d.i,
+                            "i": r.index,
                             "n": pic.index
                         })
                     }
@@ -113,14 +121,14 @@ Item {
         }
 
         TextEdit {
-            visible: r.kind === "user" && r.d.text !== ""
+            visible: r.kind === "user" && r.text !== ""
             x: Theme.avatar + Theme.space10
             width: parent.width - x
             readOnly: true
             selectByMouse: true
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: r.kind === "user" ? r.d.text : ""
+            text: r.kind === "user" ? r.text : ""
             color: r.d.queued ? Theme.textMuted : Theme.textProse
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeProse
@@ -147,7 +155,7 @@ Item {
                 width: thoughtRow.implicitWidth + 2 * Theme.space6
                 hoverEnabled: true
                 onClicked: r.act("thought", {
-                    "i": r.d.i
+                    "i": r.index
                 })
 
                 background: Rectangle {
@@ -184,7 +192,7 @@ Item {
                 width: parent.width
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
-                text: r.kind === "think" ? r.d.text : ""
+                text: r.kind === "think" ? r.text : ""
                 color: Theme.textMuted
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeSmall
@@ -201,7 +209,7 @@ Item {
             selectByMouse: true
             wrapMode: Text.Wrap
             textFormat: TextEdit.MarkdownText
-            text: r.kind === "text" ? r.flat(r.d.text) : ""
+            text: r.kind === "text" ? r.flat(r.text) : ""
             color: Theme.textProse
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeProse
@@ -237,7 +245,7 @@ Item {
                     hoverEnabled: r.kind === "step" && r.d.details
                     enabled: r.kind === "step" && r.d.details
                     onClicked: r.act("toggle", {
-                        "i": r.d.i
+                        "i": r.index
                     })
 
                     background: Rectangle {
@@ -411,16 +419,16 @@ Item {
                     bottomPadding: Theme.space6
 
                     CodeDiff {
-                        visible: r.kind === "step" && r.d.diff !== null && r.d.diff !== undefined
+                        visible: r.shownDiff !== null
                         width: parent.width
-                        diff: r.kind === "step" && r.d.open ? r.d.diff : null
+                        diff: r.shownDiff
                         onShowAll: r.act("showAll", {
-                            "i": r.d.i
+                            "i": r.index
                         })
                     }
 
                     Rectangle {
-                        visible: r.kind === "step" && r.d.open && r.d.output !== "" && (r.d.diff === null || r.d.diff === undefined)
+                        visible: r.kind === "step" && r.d.open && r.text !== "" && r.shownDiff === null
                         width: parent.width
                         height: out.implicitHeight + 2 * Theme.space8
                         radius: Theme.radiusSm
@@ -437,7 +445,7 @@ Item {
                             textFormat: Text.PlainText
                             maximumLineCount: r.d.all ? 100000 : 24
                             elide: Text.ElideRight
-                            text: r.kind === "step" ? r.d.output : ""
+                            text: r.kind === "step" ? r.text : ""
                             color: Theme.textCode
                             font.family: Theme.monoFamily
                             font.pixelSize: Theme.monoSizeSmall
@@ -492,7 +500,7 @@ Item {
             Text {
                 width: parent.width - Theme.iconSm - Theme.space8
                 wrapMode: Text.Wrap
-                text: r.kind === "note" ? r.d.text : ""
+                text: r.kind === "note" ? r.text : ""
                 color: r.d.tone === "err" ? Theme.bad : r.d.tone === "warn" ? Theme.warn : Theme.textMuted
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeSmall
@@ -505,7 +513,7 @@ Item {
             x: Theme.avatar + Theme.space10
             topPadding: Theme.space4
             bottomPadding: Theme.space4
-            text: r.kind === "end" ? r.d.text : ""
+            text: r.kind === "end" ? r.text : ""
             color: Theme.textFaint
             font.family: Theme.monoFamily
             font.pixelSize: Theme.monoSizeSmall

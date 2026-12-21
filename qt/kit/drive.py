@@ -27,6 +27,7 @@ Scenario lines (# comments):
   key SPEC                 keys held together, e.g. ctrl+k (a name below, or one character)
   text WORDS               types the rest of the line, one key a character (lower case)
   pss NAME                 memory of the app and its child processes
+  cpu NAME                 processor time the app's threads used since the last cpu line (window, Code, render)
   wait S
   quit                     ask the app to quit, wait for it
   (SHOTS in a line is the shots folder, QTKIT this folder, HOMEDIR the test home)
@@ -55,6 +56,7 @@ T = os.environ["T"]
 # nothing under the app may reach the NVIDIA GPU (the model server's): nogpu.py
 NO_GPU = nogpu.env(T)
 rects = {}
+cpu_seen = {}
 canary = {"hits": [], "port": 0}
 
 
@@ -561,6 +563,20 @@ def run(step):
     elif cmd == "pss":
         total, parts = pss(app.pid)
         log("PSS %s %.1f MB (%s)" % (args[0], total / 1024, ", ".join(parts)))
+    elif cmd == "cpu":
+        me, now = main_pid(), {}
+        for t in os.listdir(f"/proc/{me}/task"):
+            try:
+                f = open(f"/proc/{me}/task/{t}/stat").read()
+            except OSError:
+                continue
+            who = "window" if int(t) == me else f[f.index("(") + 1:f.rindex(")")]
+            v = f.rsplit(")", 1)[1].split()
+            now[who] = now.get(who, 0) + int(v[11]) + int(v[12])
+        ms = 1000 / os.sysconf("SC_CLK_TCK")
+        used = {k: (v - cpu_seen.get(k, 0)) * ms for k, v in now.items()}
+        cpu_seen.update(now)
+        log("CPU %s window %d ms, code %d ms, render %d ms" % (args[0], used.get("window", 0), used.get("code", 0), used.get("QSGRenderThread", 0)))
     elif cmd == "wait":
         time.sleep(float(args[0]))
     elif cmd == "quit":

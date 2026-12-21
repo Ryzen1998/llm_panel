@@ -70,6 +70,7 @@ project; ignore it here.
 | `search.rs` | Chat search: an in-memory inverted index over saved chats (BM25, word starts), snippets with marked words. |
 | `theme.rs` | Palette, type, radii, custom-painted controls. |
 | `code_state.rs` | The Code screen's state, shared by both apps (engine): sessions, steps, cards, modes, Review, the run commands, `guess_run_command`. |
+| `transcript.rs` | `Items`: the transcript's items with a revision each (`Mark`), so a view makes again only the rows that changed. |
 | `code.rs` | The Code screen: drawing (the state is `code_state.rs`), the review panel, the project MCP card, the loop guard, pictures in the composer and transcript. |
 | `terminal.rs` | The egui Code screen's terminal: drawing, egui's keys and mouse, on the engine's `term_core`. |
 | `term_core.rs` | The Code screen's terminal, all but the drawing (engine, both apps): the shell on its PTY (`alacritty_terminal`), the session (project, Run command, pending input, activity, restart, clean end), the palette, key, paste, mouse and wheel bytes, Ctrl+click links, the environment the shell doesn't get. OS code in `platform::term`. |
@@ -441,9 +442,9 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22: 34 unit tests in the egui app, one ignored (the terminal's memory use, run by hand); 325 in the
-  engine, three ignored (among them `dsh::tests::write_a_launch`, under Platform); 81 in the Qt app, one ignored (`standalone.rs` writes
-  the canary page), 27 of them its chat backend's (`qt/src/session.rs`, each in a child process); 11 in `locallm` (the TUI's) and 3 in
+  (as of 2026-12-22: 34 unit tests in the egui app, one ignored (the terminal's memory use, run by hand); 327 in the
+  engine, three ignored (among them `dsh::tests::write_a_launch`, under Platform); 89 in the Qt app, two ignored (`standalone.rs` writes
+  the canary page; `time_a_streamed_word`, by hand), 27 of them its chat backend's (`qt/src/session.rs`, each in a child process); 11 in `locallm` (the TUI's) and 3 in
   `cli/tests/command.rs`; 38 in `tests/jcode_gate.rs`, 29 in `tests/plan_mcp.rs`, 38 in `tests/platform.rs` (one ignored:
   a real screenshot, below), 2 in `tests/platform_boundary.rs` and 31 in `tests/dsh_engine.rs` (two ignored; the real
   dsh, run in the jail by `tests/dsh/run-engine-tests.sh`, ~4 min)). Without `--workspace` the engine's and the Qt app's don't run.
@@ -602,6 +603,23 @@ dsh starts only when the Code screen opens.
   changed files with Accept / Reject, a project's own MCP servers asked first, compact, rewind and undo, Think and the
   modes, pictures by paste, the paperclip and a drop, the pane's Changes, Terminal (a full one, below) and
   Running tabs. A Write step's diff is from an empty file when dsh had written it already (`diff_for`).
+  - **Long sessions stay quick: only what changed is made, sent and drawn.** Rules for code that touches it:
+    - `CodeState::items` is `transcript::Items`. Reading gives `&Item`; `get_mut`, `last_mut`, `items[i] = …`, `step_mut`
+      and `change(which, change)` give the item a new revision, and there's no `iter_mut`, so a change can't be missed.
+      Look first (`get`, `iter`, `step_at`) and take `&mut` only to change: each one makes the row again. A whole new
+      transcript is `vec![…].into()`. No `Cell`, `Mutex` or the like inside an `Item`: a change through one isn't seen.
+    - `code_rows.rs` makes the rows. A row may show its item, whether the agent's name heads it, the project's folder,
+      and the time if `ticks` says so (an unfinished step, a running thought). A row that shows anything else (a
+      setting, another item) needs that in `Seen` and compared in `List::sync`, or it goes stale.
+    - A row's roles: `kind`, `row` (short parts, JSON), `text`, `pics`, `diff`. Long things never go in `row`; pictures
+      and diffs are the item's own `Arc`s, turned to JSON only for rows on screen. The Changes tab is a second
+      `CodeItems` list (`show("changes")`) that draws only the diffs near the part on show.
+    - `Code.state` is remade at each update, so nothing in it may grow with the session. `Code.review` and `Code.pics`
+      are apart; Review's JSON is made from `Reviewed` alone: a new thing it shows goes in there.
+    - `Pace`: what the user does shows at once; what the agent streams is joined to one update a frame, and waits for
+      the window to take the last one (a second at most). Work that must run at every wake goes outside `publish`.
+    - The tests compare the rows with a full rebuild after each kind of change (add new kinds there) and count the rows
+      and bytes a streamed word makes.
   - Running (`running.rs`, `ProcessListModel`; `RunningPane`, `RunningChip`, `RunningPopover`): every process dsh
     starts, its time (a 1 s clock while any run), Stop and Stop all; the status bar's "N running"; rows from last time
     (after a crash) with their own Stop. dsh's processes are its children and end with it (see Quitting below).
@@ -861,7 +879,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (81): `standalone.rs`'s 5, `code.rs`'s 2, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 3 (arguments, the editor, the rows' icons), `setup_page.rs`'s 2 (steps on the
+  - Unit tests (89): `standalone.rs`'s 5, `code.rs`'s 6 (one ignored), `code_rows.rs`'s 4, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 3 (arguments, the editor, the rows' icons), `setup_page.rs`'s 2 (steps on the
     design's rows, times and sizes); `session.rs`'s 27 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
@@ -892,7 +910,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     crash: `killapp`; it leaves one `sleep 7773` detached per part on purpose), `code-term-load.txt` (processor time,
     memory, frames under a flood), `code-term-look.txt` (125 %, Review's tag; `code-plan.txt` needs a picture `shot.png` in the test home), `code-term-keep.txt` (with the
     keyboard in the terminal the app's shortcuts, a waiting card's keys and Esc go to the shell); `code-run.sh` writes the test home's `.zshrc`; drive.py's `do` waits for a step,
-    `find`, `cpu`, `procs`, `hold`, `mclick` and `tplclick` help; `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`.
+    `find`, `cpu`, `procs`, `hold`, `mclick` and `tplclick` help; `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`. `code-long.txt` measures a session of any length (drive.py alone, with the scripted agent of `code_script.rs`; its header says how). `code-plan.txt` needs a picture at `HOMEDIR/shot.png` and port 18093 free.
   - Parity scenarios: `parity-temp.txt` (temporary chats, instructions, presets, Compact's menu), `parity-chat.txt` (on
     a home seeded by `parity-seed.py`, run with `design/qt/drive.py`: edit, Get a reply, files and summary in full,
     folders, text size, Esc, artifacts saved), `parity-code.txt` (with `code-run.sh`: the Code screen's keys).
@@ -951,6 +969,11 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, long Code sessions** (branch `claude/code-speed`, not merged): a session got slower as it grew: each
+  streamed word made every row again, and each edit rebuilt every diff of the hidden Changes tab. Now only changed rows
+  are made (see "Long sessions stay quick" under "Qt app"). At 1,200 rows a streamed word costs the Code thread 17 to
+  29 µs (was 30 to 34 ms, 49 to 56 with steps open); opening takes the window 0.15 to 0.18 s of CPU (was 3.9), ten
+  edits 0.1 s (was over 47, not finished in a minute), and the app ended at 247 MB (was 6.8 GB).
 - **2026-12-22, MCP servers in the Running list** (branch `claude/qt-combine`, not merged): a server could read "exited"
   for good while it ran: dsh starts it as a short probe, then for real, with one row id, and a scan between the two
   ended the row. A later process now brings it back (`watch::servers_back`), also after a Stop and turning it on again.
