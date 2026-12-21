@@ -2025,7 +2025,7 @@ mod backend {
             a.turn_done(&sid, 60);
             let done = tool_dones(a.since(ev));
             say(&format!("{tool}: {done:?}; the model read: {}", tool_said(from, "scenario:mcpcall")));
-            assert!(matches!(&done[..], [(n, Some(why))] if n == tool && why.contains("LLM Panel")), "{done:?}");
+            assert!(matches!(&done[..], [(n, Some(why))] if n == tool && why.contains("n't run")), "{done:?}");
         }
         // a subagent
         let from = log_lines();

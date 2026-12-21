@@ -2208,9 +2208,12 @@ mod tests {
             t.act(Act::Stop);
             t.done();
             assert!(coloured(&t, 2) > 0);
-            t.send("and again");
-            assert_eq!(t.done(), "");
-            assert!(coloured(&t, 4) > 0);
+            // (the scripted server's third reply is an artifact, its fourth the first again)
+            for from in [4, 6] {
+                t.send("and again");
+                assert_eq!(t.done(), "");
+                assert_eq!(coloured(&t, from) > 0, from == 6);
+            }
             t.check_rows();
         });
     }

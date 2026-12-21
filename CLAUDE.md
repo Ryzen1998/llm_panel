@@ -903,7 +903,7 @@ Windows PC).
 - **2026-12-22, chat speed** (branch `claude/chat-speed`, not merged): four things that did work twice. A compaction's
   request now starts with the last reply's whole prompt (it shared 46 characters before), so the model server reads
   only the last answer and the question for the summary (see "Compaction"). A streaming code block colours only its
-  new lines (20 KB of code: 34.9 → 0.11 ms an update), and a finished reply keeps those colours, so the window's thread
+  new lines (20 KB of code: 35 → about 0.2 ms an update), and a finished reply keeps those colours, so the window's thread
   doesn't colour it again (30 ms for 20 KB). Four tools the agent may never use are no longer described to it (39.1 →
   31.5 KB of tool descriptions). Not tried with the real model: whether the memory note stays out of a summary, and the
   cache hit in `server.log`.

@@ -52,6 +52,12 @@ pub const FREE: &[&str] = &[
     "exit_plan_mode",
 ];
 
+/// The tools refused in every mode: the gate's plugin keeps them out of what dsh offers the model.
+/// (A call to one is refused all the same.)
+pub fn hidden() -> impl Iterator<Item = &'static str> {
+    REFUSED.iter().map(|(t, _)| *t)
+}
+
 /// Tools that change dsh itself (its plugins, its insides) or act later with nobody watching.
 const REFUSED: &[(&str, &str)] = &[
     ("plugin_manager", NO_PLUGINS),
@@ -60,12 +66,6 @@ const REFUSED: &[(&str, &str)] = &[
     ("schedule_create", NO_SCHEDULES),
     ("schedule_edit", NO_SCHEDULES),
 ];
-
-/// The tools refused in every mode: the gate's plugin keeps them out of what dsh offers the model.
-/// (A call to one is refused all the same.)
-pub fn hidden() -> impl Iterator<Item = &'static str> {
-    REFUSED.iter().map(|(t, _)| *t)
-}
 
 const NO_PLUGINS: &str = "The coding agent's plugins and insides are managed by LLM Panel, so this tool doesn't run. Do the task with your other tools.";
 const NO_SCHEDULES: &str = "Scheduled tasks don't run in LLM Panel: nothing runs while the user isn't watching. Do the work now, or tell the user what to run later.";
