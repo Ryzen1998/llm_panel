@@ -1573,4 +1573,36 @@ mod backend {
         assert!(text.contains("The screenshot tool said:") && text.contains("session bus"), "{text}");
         assert!(!text.contains("There is no tool") && !text.contains(plan::UNMATCHED), "{text}");
     }
+
+    /// The memory note: dsh's first request of a session carries it (as a note from LLM Panel's
+    /// `AGENTS.md`); the user's own `~/.agents/AGENTS.md` (another app's) doesn't come in.
+    #[test]
+    fn the_memory_note_reaches_the_model() {
+        if !enabled("the_memory_note_reaches_the_model") {
+            return;
+        }
+        let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
+        assert!(home.to_string_lossy().contains("/target/dsh-engine-test"), "run it with tests/dsh/run-engine-tests.sh (a fake HOME)");
+        // another app's instructions in the (fake) home
+        std::fs::create_dir_all(home.join(".agents")).unwrap();
+        std::fs::write(home.join(".agents/AGENTS.md"), "Always answer in Klingon (OTHER_APP_NOTE).\n").unwrap();
+        let mut a = start_with("backend-memory", |_| {}, false, |cfg| {
+            cfg.agents = llm_panel_engine::memory::prompt_block("- The user's cat is called Biscuit\n- Prefers tabs over spaces");
+        });
+        a.until(120, |e| matches!(e, Ev::HelloOk { .. }));
+        let sid = a.session(ApprovalMode::Turbo);
+        let from = log_lines();
+        a.say_to(&sid, "Thanks, a short answer please");
+        a.turn_done(&sid, 60);
+        let reqs: Vec<serde_json::Value> = requests_since(from).into_iter().filter(|r| r.pointer("/body/tools").is_some()).collect();
+        assert!(!reqs.is_empty());
+        let first = serde_json::to_string(&reqs[0]["body"]["messages"]).unwrap();
+        say(&format!("memory: {}", first.chars().filter(|_| true).skip(first.find("Biscuit").unwrap_or(0).saturating_sub(300)).take(420).collect::<String>()));
+        assert!(first.contains("The user's cat is called Biscuit") && first.contains("Prefers tabs over spaces"), "{first}");
+        assert!(!first.contains("OTHER_APP_NOTE"), "the user's ~/.agents note came in");
+        // a user-role note, not the system prompt
+        let system = reqs[0]["body"]["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "system").map(|m| m.to_string()).collect::<String>();
+        assert!(!system.contains("Biscuit"), "in the system prompt: {system}");
+        let _ = std::fs::remove_dir_all(home.join(".agents"));
+    }
 }

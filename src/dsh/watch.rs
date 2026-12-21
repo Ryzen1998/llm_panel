@@ -177,7 +177,9 @@ impl Setup {
                 let settings = crate::store::Settings::load();
                 let prof = settings.profile().clone();
                 let n_ctx = context_size(&prof);
-                Ok(Config::for_profile(&prof, n_ctx))
+                let mut cfg = Config::for_profile(&prof, n_ctx);
+                cfg.agents = crate::memory::for_prompt(&settings);
+                Ok(cfg)
             }),
             home: super::code_home(),
             state_file: crate::store::root().join("code-processes.json"),

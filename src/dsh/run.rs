@@ -1,6 +1,9 @@
 //! The Code screen's dsh process: started as `dsh web` on 127.0.0.1 under its own `DSH_HOME`,
 //! signed in with the token it prints, and stopped so that its own clean-up runs.
 //!
+//! - **Memory:** the memory note goes into `DSH_HOME`'s `AGENTS.md` (dsh gives it to a session's
+//!   first request, as a note); `DSH_AGENTS_HOME` is a folder of LLM Panel's, so the user's
+//!   `~/.agents` (another app's instructions and skills) stays out.
 //! - **Start:** the patches (model, privacy, terminals) are written into `DSH_HOME`, then
 //!   `dsh web --patch … --host 127.0.0.1 --port <free> --no-open` starts with a cleared
 //!   environment: what jcode keeps (`jcode::kept_env`, the desktop session included), the model
@@ -39,6 +42,8 @@ pub struct Config {
     pub cwd: PathBuf,
     /// (file name, text): written into `home` and given with `--patch`, in this order.
     pub patches: Vec<(String, String)>,
+    /// `home`'s `AGENTS.md`: the memory note when memory is on (else the file goes).
+    pub agents: Option<String>,
     /// The environment besides the mark and `DSH_HOME` (the environment is cleared first).
     pub env: Vec<(String, OsString)>,
     /// How long dsh may take to print its address.
@@ -57,6 +62,7 @@ impl Config {
             home: super::code_home(),
             cwd: crate::store::root(),
             patches: super::code_patches(prof, n_ctx).into_iter().map(|(n, t)| (n.to_string(), t)).collect(),
+            agents: None,
             env,
             ready_within: Duration::from_secs(90),
         }
@@ -100,6 +106,12 @@ pub fn hide_token(line: &str) -> String {
     }
 }
 
+/// The file of `home` dsh reads the memory note from.
+pub const AGENTS_FILE: &str = "AGENTS.md";
+/// The folder `DSH_AGENTS_HOME` names (in `home`; LLM Panel puts nothing there).
+pub const AGENTS_HOME: &str = "agents";
+
+/// Writes the patches and the memory note into `home`, and makes the `DSH_AGENTS_HOME` folder.
 fn write_patches(cfg: &Config) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(&cfg.home).map_err(|e| format!("Couldn't make {}: {e}", cfg.home.display()))?;
     let _ = platform::fs::set_mode(&cfg.home, 0o700);
@@ -109,6 +121,17 @@ fn write_patches(cfg: &Config) -> Result<Vec<PathBuf>, String> {
         crate::store::write_atomic(&p, text.as_bytes())?;
         out.push(p);
     }
+    let note = cfg.home.join(AGENTS_FILE);
+    match &cfg.agents {
+        Some(text) => crate::mcp::write_private(&note, format!("{text}\n").as_bytes())?,
+        None => match std::fs::remove_file(&note) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("Couldn't remove {}: {e}", note.display())),
+            _ => {}
+        },
+    }
+    let agents = cfg.home.join(AGENTS_HOME);
+    std::fs::create_dir_all(&agents).map_err(|e| format!("Couldn't make {}: {e}", agents.display()))?;
+    let _ = platform::fs::set_mode(&agents, 0o700);
     Ok(out)
 }
 
@@ -131,7 +154,7 @@ impl Instance {
         for (k, v) in &cfg.env {
             cmd.env(k, v);
         }
-        cmd.env("DSH_HOME", &cfg.home).env(MARK_ENV, &cfg.home);
+        cmd.env("DSH_HOME", &cfg.home).env("DSH_AGENTS_HOME", cfg.home.join(AGENTS_HOME)).env(MARK_ENV, &cfg.home);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = platform::proc::spawn_owned(&mut cmd).map_err(|e| format!("Couldn't start DeepSeek Harness: {e}"))?;
         let pid = child.id() as i32;
@@ -302,10 +325,38 @@ mod tests {
             home: std::env::temp_dir().join("lp-dsh-none"),
             cwd: std::env::temp_dir(),
             patches: vec![],
+            agents: None,
             env: vec![],
             ready_within: Duration::from_secs(1),
         };
         let e = Instance::start(&cfg, &Default::default()).err().unwrap();
         assert!(e.contains("isn't installed"), "{e}");
+    }
+
+    #[test]
+    fn the_memory_note_is_written_and_removed_with_the_switch() {
+        let home = std::env::temp_dir().join(format!("lp-dsh-agents-{}", std::process::id()));
+        let mut cfg = Config {
+            program: PathBuf::from("/nonexistent/dsh"),
+            home: home.clone(),
+            cwd: std::env::temp_dir(),
+            patches: vec![("a.patch.yml".into(), "- id: x\n".into())],
+            agents: Some("## Memory\n- The cat is called Biscuit".into()),
+            env: vec![],
+            ready_within: Duration::from_secs(1),
+        };
+        let written = write_patches(&cfg).unwrap();
+        assert_eq!(written, [home.join("a.patch.yml")]);
+        assert_eq!(std::fs::read_to_string(home.join(AGENTS_FILE)).unwrap(), "## Memory\n- The cat is called Biscuit\n");
+        assert!(home.join(AGENTS_HOME).is_dir());
+        if !platform::WINDOWS {
+            let m = std::fs::metadata(home.join(AGENTS_FILE)).unwrap();
+            assert_eq!(platform::fs::mode(&m) & 0o777, 0o600);
+        }
+        cfg.agents = None;
+        write_patches(&cfg).unwrap();
+        assert!(!home.join(AGENTS_FILE).exists(), "memory off: no note");
+        write_patches(&cfg).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
