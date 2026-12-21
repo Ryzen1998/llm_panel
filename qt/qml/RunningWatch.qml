@@ -30,7 +30,9 @@ QtObject {
     property int running: 0
     property int stopping: 0
     property int ended: 0
-    // ended badly: failed, or a known exit code other than 0
+    // ended badly: never started, or a known exit code other than 0. The engine's count when the
+    // model has one (`ProcessListModel.failed`), so the chip and the engine never differ; a
+    // stand-in model without it is counted here, by the same rule.
     property int failed: 0
     // alive, and still running from last time
     property int leftover: 0
@@ -70,6 +72,16 @@ QtObject {
             onLabelChanged: watch.recount()
             onProjectChanged: watch.recount()
             onStartedMsChanged: watch.recount()
+        }
+    }
+
+    // the engine's count can change on its own
+    readonly property Connections engineCount: Connections {
+        target: watch.model
+        ignoreUnknownSignals: true
+
+        function onFailedChanged() {
+            watch.recount();
         }
     }
 
@@ -136,7 +148,7 @@ QtObject {
         watch.running = run;
         watch.stopping = stop;
         watch.ended = end;
-        watch.failed = bad;
+        watch.failed = watch.model && typeof watch.model.failed === "number" ? watch.model.failed : bad;
         watch.leftover = left;
         watch.firstAlive = first;
     }

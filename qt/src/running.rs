@@ -37,6 +37,9 @@ pub mod qobject {
         #[qproperty(QString, leftover_note, READ, NOTIFY)]
         #[qproperty(bool, stop_all_shown, READ, NOTIFY)]
         #[qproperty(bool, clear_ended_shown, READ, NOTIFY)]
+        // Processes that ended badly, the engine's count (`watch::Counts::failed`): RunningWatch
+        // takes it rather than counting its own.
+        #[qproperty(i32, failed, READ, NOTIFY)]
         type ProcessListModel = super::ProcessListRust;
     }
 
@@ -87,6 +90,7 @@ pub struct ProcessListRust {
     leftover_note: QString,
     stop_all_shown: bool,
     clear_ended_shown: bool,
+    failed: i32,
     rows: Vec<Row>,
 }
 
@@ -205,6 +209,11 @@ impl qobject::ProcessListModel {
         if self.clear_ended_shown != ended {
             self.as_mut().rust_mut().clear_ended_shown = ended;
             self.as_mut().clear_ended_shown_changed();
+        }
+        let failed = e["failed"].as_i64().unwrap_or(0) as i32;
+        if self.failed != failed {
+            self.as_mut().rust_mut().failed = failed;
+            self.as_mut().failed_changed();
         }
     }
 

@@ -49,7 +49,7 @@ import LlmPanel
 //   (changes, terminal, running; "" closes it)  codemenu:mode|think|more|rules|project
 //   runningpop (the status bar's Running popover)  codeall:allow|deny (answers every approval card
 //   until the turn ends)  codeattach:PATH (a picture, as the paperclip's dialog gives it)
-//   runningstop (the Running list's Stop all); codewait also takes none (nothing runs), pics=N
+//   runningstop (the Running list's Stop all); codewait also takes none (nothing runs), failed=N (that many ended badly), pics=N
 // spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
 // comes late is a real drop and not a frame there was nothing new to draw.
 Item {
@@ -779,6 +779,9 @@ Item {
                 case "none":
                     ok = t.running.alive === 0;
                     break;
+                case "failed":
+                    ok = t.running.failed >= parseInt(val);
+                    break;
                 case "pics":
                     ok = (st.pics || []).length >= parseInt(val) && !(st.picsOnWay > 0);
                     break;
@@ -858,6 +861,8 @@ Item {
                     "server": st.server,
                     "modelOk": st.modelOk,
                     "alive": t.running.alive,
+                    "failed": t.running.failed,
+                    "engineFailed": t.running.model ? t.running.model.failed : null,
                     "term": st.term ? st.term.exit : null
                 }));
                 break;

@@ -77,6 +77,8 @@ pub struct Counts {
     /// Running or stopping: what quitting would stop.
     pub alive: usize,
     pub ended: usize,
+    /// Ended badly: never started, or ended by itself with a known exit code other than 0 (one
+    /// whose code isn't known isn't taken for a failure). The design's rule (`RunningWatch`).
     pub failed: usize,
     /// Rows from last time still alive.
     pub leftover: usize,
@@ -100,6 +102,7 @@ impl View {
                 Status::Running => c.running += 1,
                 Status::Stopping => c.stopping += 1,
                 Status::Failed => c.failed += 1,
+                Status::Exited(Some(code)) if code > 0 => c.failed += 1,
                 Status::Exited(_) | Status::Stopped => {}
             }
             if r.status.live() {
@@ -1383,7 +1386,7 @@ mod tests {
         v.rows.push(row("c", Kind::Background, Status::Exited(Some(1))));
         v.rows.push(row("d", Kind::Background, Status::Failed));
         v.rows.push(row("e", Kind::Terminal, Status::Stopped));
-        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 3, failed: 1, leftover: 1, servers: 0 });
+        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 3, failed: 2, leftover: 1, servers: 0 }, "exit 1 and never started");
         assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");
         assert!(v.clear_ended_shown());
         // MCP servers: listed, counted apart, never in the quit prompt or Stop all
@@ -1393,8 +1396,22 @@ mod tests {
         assert_eq!(v.rows[5].mcp_server(), Some("files"));
         assert_eq!(v.rows[7].mcp_server(), Some("old"));
         assert_eq!(v.rows[0].mcp_server(), None);
-        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 4, failed: 1, leftover: 1, servers: 2 });
+        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 4, failed: 2, leftover: 1, servers: 2 });
         assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");
         assert!(!v.stop_all_shown());
+    }
+
+    #[test]
+    fn failed_is_what_the_running_list_calls_failed() {
+        // RunningWatch.endedBadly: "failed", or "exited" with a known code other than 0
+        let row = |id: &str, status| Row { id: id.into(), kind: Kind::Background, label: String::new(), project: String::new(), status, started_ms: 0, ended_ms: 0, ports: vec![] };
+        let cases = [(Status::Failed, 1), (Status::Exited(Some(2)), 1), (Status::Exited(Some(0)), 0), (Status::Exited(None), 0), (Status::Exited(Some(-1)), 0), (Status::Stopped, 0), (Status::Running, 0)];
+        for (status, want) in cases {
+            let v = View { rows: vec![row("a", status.clone())], ..Default::default() };
+            assert_eq!(v.counts().failed, want, "{status:?}");
+        }
+        // an MCP server that ended badly is a server, not a failed process
+        let v = View { rows: vec![row("mcp:x:1", Status::Exited(Some(1)))], ..Default::default() };
+        assert_eq!((v.counts().failed, v.counts().ended), (0, 1));
     }
 }

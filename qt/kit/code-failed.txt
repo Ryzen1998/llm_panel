@@ -1,0 +1,24 @@
+# The Running list's "failed" count is the engine's: a background command that exits 3, then one
+# that exits 0. The chip says "1 failed" and codestate's failed and engineFailed agree.
+# Run with code-run.sh.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"turbo"}
+app codeact:newSession
+app codesend:scenario:bgexit secs 1 code 3
+app codewait:failed=1
+app codesend:scenario:bgexit secs 1 code 0
+app codewait:idle
+app wait:2500
+app codepane:running
+app wait:600
+app shot:SHOTS/qt-small-fixes/code-failed.png
+app codestate
+app log:SCENARIODONE
+waitfor SCENARIODONE 400
+quit

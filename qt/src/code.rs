@@ -762,6 +762,7 @@ fn procs(watch: &watch::Engine, v: &mut View) {
             "stopAll": view.stop_all_shown(),
             "clearEnded": view.clear_ended_shown(),
             "servers": counts.servers,
+            "failed": counts.failed,
             "taskRunning": view.task_running,
         })
         .to_string();
