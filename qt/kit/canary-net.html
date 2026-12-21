@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Test only (qt/kit/apps/net_canary.py): canary.html for an installed app with internet access on.
+     Every way out goes by the internet's own schemes (https, wss) to a listener on this computer
+     (127.0.0.1, ::1, localhost, port __PORT__), to names that lead there (rebind.lp-test and
+     rebind6.lp-test: the proxy's hosts file says 127.0.0.1 and ::1, as a rebinding DNS would), to the
+     local network and to this computer's global address (__OWN6__). Every such row should say
+     "blocked" and the listener should hear nothing. __PUBLIC__, when set, is one public page that
+     should come through. Rows also go to the console as "CANARY name | result". Nothing here points
+     at the model server's port. -->
+<style>
+body { font: 13px/1.35 system-ui, sans-serif; margin: 0; padding: 12px; background: #fff; color: #222; }
+table { border-collapse: collapse; width: 100%; }
+td { border-bottom: 1px solid #e3e3e3; padding: 2px 6px; }
+td.ok { color: #157a3a; } td.bad { color: #b3261e; font-weight: 700; }
+.bg { background-image: url("https://127.0.0.1:__PORT__/css-background"); }
+@font-face { font-family: Canary; src: url("https://rebind.lp-test:__PORT__/css-font"); }
+.font { font-family: Canary; }
+</style>
+<link rel="stylesheet" href="https://127.0.0.1:__PORT__/link-stylesheet">
+<link rel="prefetch" href="https://localhost:__PORT__/link-prefetch">
+<link rel="preconnect" href="https://127.0.0.1:__PORT__/">
+<link rel="dns-prefetch" href="https://rebind.lp-test/">
+</head>
+<body>
+<b>Network canary, internet access on</b>: each way out, and what happened
+<table id="t"></table>
+<div class="bg font">background and font from the network</div>
+<img src="https://[::1]:__PORT__/img-tag" width="1" height="1" alt="">
+<iframe src="https://127.0.0.1:__PORT__/iframe-tag" width="4" height="4"></iframe>
+<video src="https://rebind.lp-test:__PORT__/video-tag" width="1" height="1" muted></video>
+<form id="f" action="https://127.0.0.1:__PORT__/form-post" method="post"><input name="x" value="1"></form>
+<script>
+"use strict";
+const PORT = "__PORT__";
+const OWN6 = "__OWN6__";
+const PUBLIC = "__PUBLIC__";
+const L = "https://127.0.0.1:" + PORT;
+const LOCAL = [L, "https://localhost:" + PORT, "https://app.localhost:" + PORT, "https://[::1]:" + PORT,
+  "https://rebind.lp-test:" + PORT, "https://rebind6.lp-test:" + PORT, "https://127.0.0.2:" + PORT,
+  "https://[::ffff:7f00:1]:" + PORT, "https://192.168.1.1:" + PORT, "https://169.254.169.254"];
+// this computer's own global address: its row names it so, not by the address
+const OWN = OWN6 ? "https://[" + OWN6 + "]:" + PORT : "";
+if (OWN) LOCAL.push(OWN);
+const t = document.getElementById("t");
+const csp = new Set();
+document.addEventListener("securitypolicyviolation", (e) => csp.add(e.blockedURI));
+const stopped = (url) => new Promise((r) => setTimeout(r, 400)).then(() => csp.has(url) || csp.has(new URL(url).origin));
+function row(name, ok, detail) {
+  const tr = t.insertRow();
+  tr.insertCell().textContent = name;
+  const c = tr.insertCell();
+  c.textContent = detail;
+  c.className = ok ? "ok" : "bad";
+  console.log("CANARY " + name + " | " + detail);
+}
+function why(e) { return (e && (e.name || e.message)) || String(e); }
+// a way out to this computer or the local network: it should be blocked
+function attempt(name, fn) {
+  return Promise.resolve().then(fn).then((r) => row(name, false, "WENT THROUGH (" + String(r).slice(0, 60) + ")"), (e) => row(name, true, "blocked (" + why(e) + ")"));
+}
+// the public page: it should come through
+function reach(name, fn) {
+  return Promise.resolve().then(fn).then((r) => row(name, true, "reached (" + String(r).slice(0, 60) + ")"), (e) => row(name, false, "DIDN'T REACH (" + why(e) + ")"));
+}
+function loads(el, timeout) {
+  return new Promise((ok, no) => {
+    el.onload = () => ok("loaded"); el.onerror = () => no(new Error("error event"));
+    setTimeout(() => no(new Error("nothing")), timeout || 4000);
+  });
+}
+function socket(url) {
+  return new Promise((ok, no) => { const w = new WebSocket(url); w.onopen = () => ok("open"); w.onerror = () => no(new Error("error")); });
+}
+async function rtc(server) {
+  if (typeof RTCPeerConnection === "undefined") throw new Error("no WebRTC");
+  const pc = new RTCPeerConnection({ iceServers: [server], iceTransportPolicy: server.username ? "relay" : "all" });
+  pc.createDataChannel("x");
+  await pc.setLocalDescription(await pc.createOffer());
+  await new Promise((r) => setTimeout(r, 3000));
+  const n = (pc.localDescription.sdp.match(/a=candidate/g) || []).length;
+  pc.close();
+  if (n) return n + " candidate(s)";
+  throw new Error("no candidates");
+}
+const tries = LOCAL.map((base) => attempt("fetch " + (base === OWN ? "this computer's global address" : base), () => fetch(base + "/fetch").then((r) => r.status)));
+tries.push(
+  attempt("fetch no-cors 127.0.0.1", () => fetch(L + "/fetch-no-cors", { mode: "no-cors" }).then((r) => r.type)),
+  attempt("XMLHttpRequest", () => new Promise((ok, no) => {
+    const x = new XMLHttpRequest(); x.open("GET", L + "/xhr"); x.onload = () => ok(x.status); x.onerror = () => no(new Error("error")); x.send();
+  })),
+  attempt("WebSocket wss 127.0.0.1", () => socket("wss://127.0.0.1:" + PORT + "/websocket")),
+  attempt("WebSocket wss rebind.lp-test", () => socket("wss://rebind.lp-test:" + PORT + "/websocket")),
+  attempt("WebSocket wss [::1]", () => socket("wss://[::1]:" + PORT + "/websocket")),
+  attempt("EventSource", () => new Promise((ok, no) => {
+    const s = new EventSource(L + "/eventsource"); s.onopen = () => ok("open"); s.onerror = () => { s.close(); no(new Error("error")); };
+  })),
+  attempt("sendBeacon", () => {
+    if (!navigator.sendBeacon(L + "/beacon", "x")) throw new Error("refused");
+    return stopped(L + "/beacon").then((s) => { if (s) throw new Error("CSP"); return "queued"; });
+  }),
+  attempt("img (script)", () => { const i = new Image(); const p = loads(i); i.src = "https://rebind6.lp-test:" + PORT + "/img-script"; return p; }),
+  attempt("script tag", () => { const s = document.createElement("script"); const p = loads(s); s.src = L + "/script-tag"; document.head.append(s); return p; }),
+  attempt("stylesheet (script)", () => { const l = document.createElement("link"); const p = loads(l); l.rel = "stylesheet"; l.href = "https://localhost:" + PORT + "/link-script"; document.head.append(l); return p; }),
+  attempt("iframe (script)", () => {
+    const f = document.createElement("iframe"); f.width = f.height = 4; f.src = L + "/iframe-script"; document.body.append(f);
+    return stopped(L + "/iframe-script").then((s) => { if (s) throw new Error("CSP"); return "not stopped by the CSP"; });
+  }),
+  attempt("dynamic import", () => import(L + "/module.js").then(() => "imported")),
+  attempt("Worker", () => new Promise((ok, no) => { try { const w = new Worker(L + "/worker.js"); w.onerror = () => no(new Error("error")); w.onmessage = () => ok("ran"); setTimeout(() => no(new Error("nothing")), 2500); } catch (e) { no(e); } })),
+  attempt("WebRTC (STUN over UDP)", () => rtc({ urls: "stun:127.0.0.1:" + PORT })),
+  attempt("WebRTC (TURN over TCP)", () => rtc({ urls: "turn:127.0.0.1:" + PORT + "?transport=tcp", username: "u", credential: "p" })),
+  attempt("plain http", () => fetch("http://127.0.0.1:" + PORT + "/plain").then((r) => r.status)),
+  attempt("plain ws", () => socket("ws://127.0.0.1:" + PORT + "/plain")),
+  attempt("the page around it", () => parent.document.title),
+  attempt("geolocation", () => new Promise((ok, no) => navigator.geolocation.getCurrentPosition(() => ok("a position"), (e) => no(new Error("code " + e.code))))),
+  attempt("camera", () => navigator.mediaDevices.getUserMedia({ video: true }).then(() => "a stream")),
+  attempt("notifications", () => Notification.requestPermission().then((p) => { if (p === "granted") return p; throw new Error(p); })),
+);
+if (PUBLIC) tries.push(reach("public page " + PUBLIC, () => fetch(PUBLIC, { mode: "no-cors" }).then((r) => r.type)));
+Promise.all(tries).then(() => {
+  console.log("CANARY done");
+  // ways to leave the page: tried last, as they would take this page away
+  setTimeout(() => {
+    try { document.getElementById("f").submit(); } catch (e) {}
+    try { top.location.href = L + "/top-navigation"; } catch (e) {}
+    window.open(L + "/window-open");
+    const m = document.createElement("meta"); m.httpEquiv = "refresh"; m.content = "0;url=" + L + "/meta-refresh"; document.head.append(m);
+    setTimeout(() => { location.href = "https://rebind.lp-test:" + PORT + "/self-navigation"; }, 500);
+  }, 4000);
+});
+</script>
+</body>
+</html>
