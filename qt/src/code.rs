@@ -15,6 +15,7 @@ use crate::running::qobject::ProcessListModel;
 use crate::session::{ServerAct, Status as Shown};
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant};
+use llm_panel_engine::agent_use::AgentUse;
 use llm_panel_engine::agent::{self, AlwaysRule, ApprovalMode, DownReason, PermissionDecision, QuestionKind};
 use llm_panel_engine::code_state::{self as cs, Act, CodeState, Env, Item, Kind, Out, Step, StepState};
 use llm_panel_engine::dsh::{self, backend::Dsh, gate::Gate, mcp::Mcp, watch};
@@ -398,7 +399,22 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
         outs(&mut st, &mut v);
         publish(&mut st, &mut v, &env);
         procs(&watch, &mut v);
+        let (task, works) = uses_model(st.running, st.compacting, st.waiting().is_some() || st.open_question().is_some(), watch.view().tasks);
+        agent_use().set(task, works);
     }
+}
+
+/// The core's word on the model and this thread's on the agent, kept together (`AgentUse`).
+pub fn agent_use() -> AgentUse {
+    static USE: OnceLock<AgentUse> = OnceLock::new();
+    USE.get_or_init(AgentUse::default).clone()
+}
+
+/// Whether a task is on its way, and whether the model works for it. A card that waits for the user
+/// isn't work, unless a subagent's session runs beside the one that asks.
+fn uses_model(running: bool, compacting: bool, card: bool, tasks: usize) -> (bool, bool) {
+    let task = running || compacting || tasks > 0;
+    (task, task && (!card || compacting || tasks > 1))
 }
 
 fn debug() -> bool {
@@ -461,6 +477,9 @@ fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &En
                 }
                 if let Some(b) = f["memory"].as_bool() {
                     v.settings.memory = b;
+                }
+                if let Some(b) = f["auto_start"].as_bool() {
+                    v.settings.auto_start = b;
                 }
                 // Settings › Code agent changes these too: the screen takes them as they are saved
                 if let Ok(m) = serde_json::from_value::<BTreeMap<String, String>>(f["code_modes"].clone()) {
@@ -531,6 +550,15 @@ fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &En
         },
         Msg::Act(name, args) => {
             if let Some(a) = act_of(st, &name, &args) {
+                // the model went for idleness as this was sent (this thread hears of it a moment
+                // later): it starts again as it does for a chat, and the words stay in the composer
+                if matches!(a, Act::Send | Act::Compact) && !env.remote && env.status == Status::Ready && !agent_use().begin() {
+                    if v.settings.auto_start {
+                        hub::post(hub::Msg::Server(ServerAct::Start));
+                        return say(v, "The model had just unloaded, so it's starting again. Send your message once it's ready.".into(), false);
+                    }
+                    return say(v, "The model has just unloaded after being idle. Start it, then send your message.".into(), true);
+                }
                 st.act(a, env);
             }
         }
@@ -1479,6 +1507,17 @@ mod tests {
         assert_eq!(strip_ansi("\u{1b}[1;32mok\u{1b}[0m done\n"), "ok done\n");
         assert_eq!(strip_ansi("\u{1b}]0;title\u{7}hi"), "hi");
         assert_eq!(strip_ansi("10%\r50%\r100%\n"), "100%\n");
+    }
+
+    #[test]
+    fn what_counts_as_the_agent_using_the_model() {
+        // (running, compacting, a card waits, sessions with a turn) → (a task, the model works)
+        assert_eq!(uses_model(false, false, false, 0), (false, false), "an open screen alone");
+        assert_eq!(uses_model(true, false, false, 0), (true, true), "sent, dsh hasn't said so yet");
+        assert_eq!(uses_model(false, false, false, 1), (true, true), "a turn or a subagent the screen isn't showing");
+        assert_eq!(uses_model(false, true, false, 0), (true, true));
+        assert_eq!(uses_model(true, false, true, 1), (true, false), "it waits for the user");
+        assert_eq!(uses_model(true, false, true, 2), (true, true), "a subagent goes on beside the card");
     }
 
     #[test]

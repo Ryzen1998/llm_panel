@@ -173,6 +173,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
     });
     let rule = cfg!(feature = "webengine").then(|| ARTIFACT_RULE.to_string());
     let mut s = Session::new(settings(), repaint, rule);
+    s.set_agent_use(crate::code::agent_use());
     if testing() {
         s.own_server_only();
         s.set_launcher(tools::stand_in);

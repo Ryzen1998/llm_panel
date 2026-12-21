@@ -62,6 +62,8 @@ pub struct View {
     pub rows: Vec<Row>,
     /// A session of the Code screen's is working.
     pub task_running: bool,
+    /// How many sessions have a turn on its way, subagents' included.
+    pub tasks: usize,
     /// dsh's address (127.0.0.1) while it runs.
     pub port: u16,
     /// dsh's process while it runs (0 when it doesn't).
@@ -864,6 +866,7 @@ impl Worker {
             v.rows.clear();
             v.dsh = DshState::Off;
             v.task_running = false;
+            v.tasks = 0;
             v.port = 0;
         });
     }
@@ -1219,6 +1222,7 @@ impl Worker {
         rows.extend(self.ended.iter().cloned());
         rows.sort_by(|a, b| (a.started_ms, &a.id).cmp(&(b.started_ms, &b.id)));
         let task = self.task_running();
+        let tasks = self.sessions.values().filter(|s| s.running).count();
         let dsh = match (&self.dsh, &self.failed) {
             (Some(_), _) => DshState::Ready,
             (None, Some(why)) => DshState::Failed(why.clone()),
@@ -1228,12 +1232,13 @@ impl Worker {
         let pid = self.dsh.as_ref().map_or(0, |d| d.inst.pid);
         let changed = {
             let v = self.view.lock().unwrap_or_else(|e| e.into_inner());
-            v.rows != rows || v.task_running != task || v.dsh != dsh || v.port != port || v.pid != pid
+            v.rows != rows || v.task_running != task || v.tasks != tasks || v.dsh != dsh || v.port != port || v.pid != pid
         };
         if changed {
             self.set_view(|v| {
                 v.rows = rows;
                 v.task_running = task;
+                v.tasks = tasks;
                 v.dsh = dsh;
                 v.port = port;
                 v.pid = pid;
