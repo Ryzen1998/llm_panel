@@ -602,6 +602,10 @@ Small mono text (times, counts, the status bar) has `font.wordSpacing: Theme.mon
 property of the singleton `qt/qml/Placeholders.qml`, and nowhere else. The Chat port replaces each
 with the real value and deletes the name:
 
+> **Status (2026-12-21, the Chat port's Part B):** all of these are wired to `Backend` now, and the
+> names are gone; `Placeholders.qml` keeps only `engine` ("Basalt 0.8.0": nothing reports the
+> server's engine yet) and `todo(what)`. The table stays as the record of what was stood in for.
+
 | Name, type | What it stands for | Value now | Where it is shown |
 |---|---|---|---|
 | `modelName`, string | the model's name | "Qwen4 35B Unbound" | the model card (`Sidebar` → `ModelCard`), the new chat's line (`Main` → `EmptyChat`) |
@@ -631,6 +635,21 @@ versions.
 **Drawn but not wired.** Each of these shows the toast "…: not wired up in this build yet."
 (`Placeholders.todo`), so nothing looks as if it worked:
 
+> **Status (Part B):** wired now: the search-and-commands field (Ctrl+K), search in this chat, the
+> "…" menu, a reply's Copy, Remember this and Try again, the paperclip, the Think chip and its menu,
+> the Memory and Artifacts switches, a new chat, a message held during a reply, Ctrl+V with a
+> picture or files. Still the toast: the Code tab and Ctrl+2, the model's Start/Stop, its profile
+> and context menus, Settings, Tools, the server's log, and the pane's Save as… and Open in the
+> browser.
+>
+> **Status (Part C):** wired now: the model's Start/Stop, its profile and context menus, the
+> engine's name, Settings (its Code agent and MCP servers pages are stand-ins), Tools (a menu in
+> the kit's style: the design has no picture of it), the server's log (the kit's dialog: no picture
+> either), and a quit prompt for what LLM Panel started (egui's three choices, drawn as
+> `quit-running`; the Running list's own prompt comes with the Code screen). Still the toast: the
+> Code tab and Ctrl+2, the setup wizard, the MCP page, comparing two models, and the pane's Save as…
+> and Open in the browser.
+
 - title bar and rail: the search-and-commands field (Ctrl+K);
 - sidebar: the Code tab, the model's Start/Stop, its profile menu and context menu, Settings, Tools,
   the server's log;
@@ -645,7 +664,9 @@ there at all: a message typed while a reply is written is not sent by itself whe
 composer says "send it when this reply ends"; the design sends it), and Ctrl+V pastes text only, no
 picture or file.
 
-**Stopgaps in QML, and the change on the Rust side that removes each.** The Rust side (`qt/src/`,
+**Stopgaps in QML, and the change on the Rust side that removes each.** (Part B removed the footer
+stopgap and the speed under the last block: speed, stopped and error are roles, and the speed is in
+the head. The others stand.) The Rust side (`qt/src/`,
 `engine/`) and the artifact pages were not this work's to change, so where the design needs other
 HTML or data than they give, QML works around it for now:
 
@@ -673,7 +694,8 @@ Other changes for the Rust side, listed, not made:
 - The composer's lines are 17 px apart (the font's own), the design's 22: a `TextArea` has no line
   height of its own, so only the room around the text was matched.
 
-**The artifact pages in Graphite** (the change listed above, in full; none of it is made):
+**The artifact pages in Graphite** (the change listed above, in full; made in Part B, as written
+here):
 
 | Where | Now | Graphite |
 |---|---|---|

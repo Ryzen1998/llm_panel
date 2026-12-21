@@ -1,0 +1,53 @@
+# Part C: the model card's states with the scripted local server (LLM_PANEL_QT_FAKE=local), its
+# two menus, a reply from it, the server log, a start that fails, and a remote profile
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_LOAD_MS=4000
+mark loaded
+app wait:1200
+app resize:1442x902
+app wait:500
+app newchat
+app wait:300
+app serverwait:stopped
+app wait:300
+app shot:SHOTS/partc/card-stopped.png
+app ctxmenu
+app wait:400
+app shot:SHOTS/partc/ctxmenu-stopped.png
+app closeall
+app modelmenu
+app wait:400
+app shot:SHOTS/partc/modelmenu.png
+app closeall
+app startmodel
+app serverwait:loading
+app wait:2300
+app shot:SHOTS/partc/card-loading.png
+app serverwait:ready
+app wait:400
+app shot:SHOTS/partc/card-ready.png
+app ctxmenu
+app wait:400
+app shot:SHOTS/partc/ctxmenu-ready.png
+app closeall
+app send:[[short]] Hello from the local model
+app waitreply
+app wait:400
+app shot:SHOTS/partc/local-reply.png
+app serverlog
+app wait:900
+app shot:SHOTS/partc/log.png
+app closeall
+app ctx:262144
+app serverwait:stopping
+app serverwait:failed
+app wait:500
+app shot:SHOTS/partc/card-failed.png
+app serverlog
+app wait:900
+app shot:SHOTS/partc/log-failed.png
+app closeall
+app profile:1
+app wait:900
+app shot:SHOTS/partc/card-remote.png
+mark done
+quit

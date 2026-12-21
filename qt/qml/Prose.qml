@@ -180,25 +180,21 @@ QtObject {
         return codeSheet + swapped;
     }
 
-    // Stopgap: a reply's footer comes as one string, "68.4 tok/s · Stopped · <error>". The design
-    // shows the three differently, so they are taken apart here. MessageModel should give them as
-    // roles of their own.
-    function footer(text: string): var {
-        const out = {
-            "speed": "",
-            "stopped": false,
-            "error": ""
-        };
-        if (text === "")
-            return out;
-        const parts = text.split(" · ");
-        if (parts.length > 0 && /^[0-9.]+ tok\/s$/.test(parts[0]))
-            out.speed = parts.shift();
-        if (parts.length > 0 && parts[0] === "Stopped") {
-            out.stopped = true;
-            parts.shift();
-        }
-        out.error = parts.join(" · ");
-        return out;
+    // A size as the design writes it: "48 KB", "1.2 MB" ("" when unknown).
+    function size(bytes: real): string {
+        if (!(bytes > 0))
+            return "";
+        if (bytes < 1000)
+            return Math.round(bytes) + " B";
+        if (bytes < 1000 * 1000)
+            return Math.max(1, Math.round(bytes / 1000)) + " KB";
+        return (bytes / 1000 / 1000).toFixed(1) + " MB";
+    }
+
+    // A search result's words, with the words searched for (in <b>, from the Rust side) marked
+    // as the palette marks them: accent on its soft tint.
+    function marked(html: string, ground: color): string {
+        const tint = Qt.tint(ground, Theme.accentSoft);
+        return html.replace(/<b>/g, "<span style=\"background-color:" + tint + "; color:" + Theme.accent + "\">").replace(/<\/b>/g, "</span>");
     }
 }

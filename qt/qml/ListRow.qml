@@ -10,6 +10,10 @@ AbstractButton {
     property bool selected: false
     property string iconName: ""
     property string meta: ""
+    // an icon in place of `meta` (a pinned chat's pin)
+    property string tailIcon: ""
+    // how far in it is set (a chat in a folder)
+    property int indent: 0
     // "" | "waiting" (it needs you: amber) | "working" (accent)
     property string live: ""
     readonly property bool lit: enabled && (selected || hovered)
@@ -43,7 +47,7 @@ AbstractButton {
         Icon {
             id: lead
 
-            x: Theme.space12
+            x: Theme.space12 + r.indent
             anchors.verticalCenter: parent.verticalCenter
             visible: r.iconName !== ""
             name: r.iconName
@@ -53,7 +57,7 @@ AbstractButton {
 
         Text {
             anchors.left: parent.left
-            anchors.leftMargin: Theme.space12 + (lead.visible ? lead.width + Theme.space8 : 0)
+            anchors.leftMargin: Theme.space12 + r.indent + (lead.visible ? lead.width + Theme.space8 : 0)
             anchors.right: tail.left
             anchors.rightMargin: Theme.space8
             anchors.verticalCenter: parent.verticalCenter
@@ -81,9 +85,17 @@ AbstractButton {
                 color: r.live === "working" ? Theme.accent : Theme.warn
             }
 
+            Icon {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: r.tailIcon !== ""
+                name: r.tailIcon
+                size: Theme.iconSm
+                color: Theme.textFaint
+            }
+
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                visible: r.meta !== ""
+                visible: r.meta !== "" && r.tailIcon === ""
                 text: r.meta
                 color: Theme.textFaint
                 font.family: Theme.monoFamily

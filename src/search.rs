@@ -7,7 +7,9 @@
 //! finds "script". Results are ranked with BM25; title words count three times, and holding the
 //! whole query as written counts extra. Chats that hold the query only inside words ("script" in
 //! "javascript") come after, as the old plain substring search found them.
+use crate::old_artifacts;
 use crate::store::{Chat, fold_char, fold_lower};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Bound;
@@ -260,6 +262,17 @@ fn find_folded(text: &str, q: &str) -> Option<(usize, usize)> {
     Some((src[p].0, src[p + q.len() - 1].1))
 }
 
+/// A message as a snippet shows it: an artifact block as its title and source, not its tags.
+fn shown(content: &str) -> Cow<'_, str> {
+    old_artifacts::to_markdown(content)
+}
+
+/// `s` starts with a code fence's line (```` ```rust ````, `~~~`).
+fn is_fence(s: &str) -> bool {
+    let t = s.trim_start_matches(' ');
+    s.len() - t.len() <= 3 && (t.starts_with("```") || t.starts_with("~~~"))
+}
+
 /// About [`SNIPPET_LEN`] characters of `text` on one line, starting a little before `focus` (a byte
 /// offset), with `ranges` moved into it.
 fn excerpt(text: &str, ranges: &[(usize, usize)], focus: usize) -> (String, Vec<(usize, usize)>) {
@@ -284,7 +297,17 @@ fn excerpt(text: &str, ranges: &[(usize, usize)], focus: usize) -> (String, Vec<
     // byte offset in `text` (from `start`) → byte offset in `out`, at character boundaries
     let mut map = vec![usize::MAX; end - start + 1];
     let mut space = false;
+    let mut line_start = start == 0 || text[..start].ends_with('\n');
+    let mut fence = false;
     for (i, c) in text[start..end].char_indices() {
+        if std::mem::replace(&mut line_start, c == '\n') {
+            fence = is_fence(&text[start + i..]);
+        }
+        if fence && c != '\n' {
+            // a code fence and its language: noise, as the marks below are
+            map[i] = out.len();
+            continue;
+        }
         if c.is_whitespace() {
             // a run of whitespace becomes one space, written before the next word: a mark ending
             // here ends before it
@@ -324,7 +347,7 @@ fn excerpt(text: &str, ranges: &[(usize, usize)], focus: usize) -> (String, Vec<
 /// The start of the chat's first message, for a chat found by its title only.
 fn opening(chat: &Chat) -> Snippet {
     let text = chat.messages.iter().map(|m| m.content.as_str()).find(|t| !t.trim().is_empty()).unwrap_or("");
-    Snippet { text: excerpt(text, &[], 0).0, ..Default::default() }
+    Snippet { text: excerpt(&shown(text), &[], 0).0, ..Default::default() }
 }
 
 /// The message of `chat` that best matches `query` (most query words, then the whole query as
@@ -336,9 +359,10 @@ pub fn snippet(chat: &Chat, query: &str) -> Snippet {
     // (message, words found, has the phrase, matches, ranges)
     let mut best: Option<(usize, usize, bool, usize, Vec<(usize, usize)>)> = None;
     for (i, m) in chat.messages.iter().enumerate() {
+        let text = shown(&m.content);
         let mut found = vec![false; q.len()];
         let mut ranges = vec![];
-        for (s, e, w) in words(&m.content) {
+        for (s, e, w) in words(&text) {
             let mut hit = false;
             for (qi, t) in q.iter().enumerate() {
                 if w.starts_with(t.as_str()) {
@@ -354,15 +378,15 @@ pub fn snippet(chat: &Chat, query: &str) -> Snippet {
         if distinct == 0 {
             continue;
         }
-        let phrase = multi && find_folded(&m.content, &phrase_q).is_some();
+        let phrase = multi && find_folded(&text, &phrase_q).is_some();
         if best.as_ref().is_none_or(|b| (distinct, phrase, ranges.len()) > (b.1, b.2, b.3)) {
             best = Some((i, distinct, phrase, ranges.len(), ranges));
         }
     }
     let Some((i, _, phrase, _, ranges)) = best else { return opening(chat) };
-    let content = &chat.messages[i].content;
+    let content = shown(&chat.messages[i].content);
     let focus = ranges.first().map(|r| r.0).unwrap_or(0);
-    let (text, marks) = excerpt(content, &ranges, focus);
+    let (text, marks) = excerpt(&content, &ranges, focus);
     let find = if phrase {
         phrase_q
     } else {
@@ -376,8 +400,9 @@ pub fn snippet(chat: &Chat, query: &str) -> Snippet {
 fn substring_snippet(chat: &Chat, query: &str) -> Snippet {
     let q = fold_lower(query.trim());
     for (i, m) in chat.messages.iter().enumerate() {
-        if let Some((s, e)) = find_folded(&m.content, &q) {
-            let (text, marks) = excerpt(&m.content, &[(s, e)], s);
+        let shown = shown(&m.content);
+        if let Some((s, e)) = find_folded(&shown, &q) {
+            let (text, marks) = excerpt(&shown, &[(s, e)], s);
             return Snippet { msg: Some(i), text, marks, find: q, phrase: true };
         }
     }
@@ -550,6 +575,24 @@ mod tests {
         // the title alone matched: the chat's opening line, nothing marked
         let s = snippet(&c, "talk");
         assert_eq!((s.msg, s.text.as_str(), s.marks.len()), (None, "hello", 0));
+    }
+
+    #[test]
+    fn snippets_show_an_artifact_as_its_title_and_source() {
+        let reply = "Here it is:\n\n<artifact id=\"pomodoro\" type=\"html\" title=\"Pomodoro timer\">\n<p>Start the timer</p>\n</artifact>\n\nEnjoy!";
+        let c = chat("a", "Timers", &["make a timer", reply]);
+        for s in [snippet(&c, "pomodoro"), snippet(&c, "start timer"), substring_snippet(&c, "the tim")] {
+            assert_eq!(s.msg, Some(1), "{s:?}");
+            assert!(!s.text.contains("artifact") && !s.text.contains("```") && !s.text.contains(" html "), "{}", s.text);
+            assert!(s.text.contains("timer <p>Start the timer</p> Enjoy!"), "{}", s.text);
+            assert!(!s.marks.is_empty(), "{s:?}");
+        }
+        let s = snippet(&c, "pomodoro");
+        assert!(s.text.starts_with("Here it is: Pomodoro timer <p>"), "{}", s.text);
+        assert_eq!(&s.text[s.marks[0].0..s.marks[0].1], "Pomodoro");
+        // a code block's fence and language are left out as well
+        let c = chat("b", "Code", &["```rust\nfn main() {}\n```"]);
+        assert_eq!(snippet(&c, "main").text, "fn main() {}");
     }
 
     #[test]

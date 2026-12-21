@@ -1,6 +1,7 @@
 //! LLM Panel in Qt Quick: the foundation for moving the screens from egui (CLAUDE.md, "Qt app").
 //! The engine (`llm_panel_engine`) is the egui app's own; this crate adds the QML screens, the
-//! QObjects they use, and artifacts inside the window (Qt WebEngine, feature `webengine`).
+//! QObjects they use, the chat thread that runs the engine's core for them, and artifacts inside
+//! the window (Qt WebEngine, feature `webengine`).
 mod app;
 #[cfg(any(feature = "webengine", test))]
 mod artifacts;
@@ -9,11 +10,17 @@ mod assets;
 mod chats;
 mod demo;
 mod fake_server;
+mod hub;
 mod markdown;
 mod messages;
 #[cfg(any(feature = "webengine", test))]
 mod pages;
+mod rows;
+mod session;
 mod start;
+mod tools;
+
+use llm_panel_engine::{daemon, platform};
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
@@ -24,10 +31,81 @@ fn main() {
         Some("--demo-data") => std::process::exit(demo::run()),
         _ => {}
     }
+    // the data folder is `$HOME/local-llm` (on Windows `HOME` becomes `%USERPROFILE%` if unset)
+    platform::user::init_home();
+    // under test, Start runs this program as the scripted model server (`fake_server.rs`)
+    if std::env::var_os("LLM_PANEL_QT_SERVE").is_some() {
+        if std::env::var_os("LLM_PANEL_QT_FAKE").is_none() || demo::not_real_home().is_err() {
+            eprintln!("llm-panel-qt: refusing: the scripted model server runs only under test, in a fake home");
+            std::process::exit(2);
+        }
+        std::process::exit(fake_server::serve_as_model());
+    }
+    // under test, a tool the Tools menu opens is this program, standing in for it
+    if std::env::var_os("LLM_PANEL_QT_TOOL").is_some() {
+        if std::env::var_os("LLM_PANEL_QT_FAKE").is_none() || demo::not_real_home().is_err() {
+            eprintln!("llm-panel-qt: refusing: a tool's stand-in runs only under test, in a fake home");
+            std::process::exit(2);
+        }
+        std::process::exit(fake_server::stand_in_tool());
+    }
+    if let Err(e) = check_test_setup() {
+        eprintln!("llm-panel-qt: {e}");
+        std::process::exit(2);
+    }
+    // one window on the chats and settings, of either app: the egui app's lock and socket. A
+    // second launch brings the open window forward instead.
+    let (window, listener) = match daemon::start_window() {
+        daemon::WindowStart::Raised => return,
+        daemon::WindowStart::Refused(msg) => {
+            eprintln!("llm-panel-qt: {msg}");
+            platform::desktop::alert("LLM Panel didn't open", &msg);
+            std::process::exit(1);
+        }
+        daemon::WindowStart::Open(lock, listener) => (lock, listener),
+    };
+    if let Some(l) = listener {
+        // (a test window says so, for the kit's checks)
+        let say = std::env::var_os("LLM_PANEL_QT_FAKE").is_some();
+        daemon::serve_raises(l, move || {
+            if say {
+                println!("raise: another launch asked for this window");
+            }
+            start::ffi::raise_window();
+        });
+    }
     cxx_qt::init_crate!(cxx_qt_lib);
     cxx_qt::init_crate!(llm_panel_qt);
     cxx_qt::init_qml_module!("LlmPanel");
     #[cfg(feature = "webengine")]
     artifacts::before_qt();
-    std::process::exit(start::ffi::run());
+    let code = start::ffi::run();
+    // a reply still streaming is saved as far as it came
+    hub::shutdown();
+    drop(window);
+    std::process::exit(code);
+}
+
+/// Test windows talk only to the scripted server, in a home and a runtime folder of their own:
+/// they never reach a model server, the owner's chats, or the owner's open window.
+fn check_test_setup() -> Result<(), String> {
+    let fake = std::env::var_os("LLM_PANEL_QT_FAKE").is_some();
+    if std::env::var_os("LLM_PANEL_QT_STEPS").is_some() && !fake {
+        return Err("refusing: a test window (LLM_PANEL_QT_STEPS) needs LLM_PANEL_QT_FAKE, so it never reaches a model server".into());
+    }
+    if !fake {
+        return Ok(());
+    }
+    demo::not_real_home().map_err(|e| format!("LLM_PANEL_QT_FAKE: {e}"))?;
+    #[cfg(target_os = "linux")]
+    {
+        let real = std::path::PathBuf::from(format!("/run/user/{}", platform::user::id())).join("llm-panel.sock");
+        if daemon::window_sock_path() == real {
+            return Err(format!(
+                "refusing: LLM_PANEL_QT_FAKE with the real window socket ({}); set LLM_PANEL_SOCK or another XDG_RUNTIME_DIR",
+                real.display()
+            ));
+        }
+    }
+    Ok(())
 }

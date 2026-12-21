@@ -7,8 +7,9 @@
 # It never reads or writes your real data: ~/local-llm (chats, settings, memory, MCP, jcode) and
 # ~/.claude.json stay untouched, because the app's home (and its config, data, cache and state
 # folders) is the throwaway one. It never talks to the model server: this app's replies come from a
-# scripted server inside it, and artifacts can't reach the network at all. "Open in browser" opens
-# the link in your own browser, as you.
+# scripted server inside it (LLM_PANEL_QT_FAKE), and artifacts can't reach the network at all. It
+# has a window socket of its own, so it never brings your open LLM Panel forward or waits for it.
+# "Open in browser" opens the link in your own browser, as you.
 #
 #   qt/kit/try.sh                        the app as built (cargo build --release -p llm-panel-qt)
 #   LLM_PANEL_QT_NO_GPU=1 qt/kit/try.sh  the same, with artifacts drawn without the GPU
@@ -26,7 +27,9 @@ fi
 
 mkdir -p "$root/target/qt-try"
 home=$(mktemp -d "$root/target/qt-try/home.XXXXXX")
-trap 'rm -rf "$home"' EXIT
+# the window's socket in a folder of its own (a short path: socket paths are limited in length)
+run=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/lp-try.XXXXXX")
+trap 'rm -rf "$home" "$run"' EXIT
 trap 'exit 130' INT TERM HUP
 
 # "Open in browser" runs xdg-open: this one runs the real one as you (your home, your settings,
@@ -49,10 +52,12 @@ if opener=$(command -v xdg-open); then
     PATH="$home/bin:$PATH"
 fi
 
-# the app's home, config, data, cache and state all in the throwaway folder, and no test hooks
+# the app's home, config, data, cache and state all in the throwaway folder, the scripted
+# server, its own window socket, and no test hooks
 unset LLM_PANEL_QT_STEPS
 export HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" \
-    XDG_CACHE_HOME="$home/.cache" XDG_STATE_HOME="$home/.local/state" PATH
+    XDG_CACHE_HOME="$home/.cache" XDG_STATE_HOME="$home/.local/state" PATH \
+    LLM_PANEL_QT_FAKE=1 LLM_PANEL_SOCK="$run/llm-panel.sock"
 if [ -n "${WAYLAND_DISPLAY:-}" ]; then
     export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
 fi

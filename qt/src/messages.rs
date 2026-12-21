@@ -1,24 +1,23 @@
-//! `MessageModel`: one chat's messages as rows of blocks (text, code, artifact card, or a user's
-//! message), and a reply streamed into the last rows.
+//! `MessageModel`: one chat as rows of blocks (text, code, an artifact card, a user's message),
+//! and what the Chat screen does with it: send (with files and pasted pictures), stop, try again,
+//! versions, edits, compacting, Remember this, the chat's instructions and its title.
 //!
-//! Streaming goes through the engine's own `api::stream_reply`, here against the scripted server
-//! in `fake_server.rs`, never a model server. A worker thread per reply takes what the stream
-//! sends and, at most every `TICK`, renders the reply's rows (Markdown and code colouring
-//! included); Qt's thread then only swaps in the rows that changed. So the window's thread never
-//! parses or colours a reply while it streams, and as each top-level block is a row of its own,
-//! it lays out only the last paragraph each time.
-use crate::markdown::{self, Block, Kind, Look};
-use cxx_qt::{CxxQtThread, CxxQtType, Threading};
+//! The chat itself is on the chat thread (`hub.rs`: the engine's core, in `session.rs`). This
+//! model sends it commands and takes in what comes back: the rows that changed, made (Markdown
+//! parsed, a streaming reply's code coloured) over there. So the window's thread never reads,
+//! parses or colours a chat while a reply streams, and as each top-level block is a row of its
+//! own, it lays out only the last paragraph each time.
+use crate::hub::{self, Msg, hub};
+use crate::markdown::{self, Kind, Look};
+use crate::rows::{Row, RowKind};
+use crate::session::{Act, ViewUpdate};
+use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QList, QModelIndex, QString, QVariant};
-use llm_panel_engine::api::{self, Event, Sampling};
-use llm_panel_engine::repaint::Repaint;
-use llm_panel_engine::store::{Chat, Message};
+use llm_panel_engine::store::{self, Attachment};
 use serde_json::json;
-use std::cell::RefCell;
+use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Receiver;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 #[cxx_qt::bridge]
@@ -47,10 +46,20 @@ pub mod qobject {
         #[qproperty(bool, streaming, READ, NOTIFY)]
         #[qproperty(i32, messages, READ, NOTIFY)]
         #[qproperty(QString, status, READ, NOTIFY)]
+        #[qproperty(QString, chat_id, READ, NOTIFY)]
+        #[qproperty(QString, instructions, READ, NOTIFY)]
+        #[qproperty(i32, chat_tokens, READ, NOTIFY)]
+        #[qproperty(bool, compacting, READ, NOTIFY)]
+        #[qproperty(QString, attachments, READ, NOTIFY)]
+        #[qproperty(bool, attaching, READ, NOTIFY)]
+        // A message sent during a reply, waiting for it to end ("" for none): it goes out when
+        // the reply ends well, else back to the composer (`sendRejected`).
+        #[qproperty(QString, held, READ, NOTIFY)]
         type MessageModel = super::MessageRust;
     }
 
     impl cxx_qt::Threading for MessageModel {}
+    impl cxx_qt::Initialize for MessageModel {}
 
     #[auto_cxx_name]
     unsafe extern "RustQt" {
@@ -84,15 +93,85 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_override]
         fn row_count(self: &MessageModel, parent: &QModelIndex) -> i32;
-        /// Shows the chat saved in this file.
+        /// Shows the chat saved in this file (`ChatListModel.path`).
         #[qinvokable]
         fn load(self: Pin<&mut MessageModel>, path: &QString);
-        /// Sends a message and streams the (scripted) reply.
+        /// Shows the chat with this id (`ChatListModel`'s `chatId`).
+        #[qinvokable]
+        fn open(self: Pin<&mut MessageModel>, id: &QString);
+        /// A new, empty chat (it is saved once it has a message).
+        #[qinvokable]
+        fn new_chat(self: Pin<&mut MessageModel>);
+        /// Sends a message with the attachments added so far (starting a chat if none is shown).
+        /// During a reply it is held, and goes out when the reply ends (`held`).
         #[qinvokable]
         fn send(self: Pin<&mut MessageModel>, text: &QString);
-        /// Stops the reply.
+        /// The held message back to the composer, unsent (`sendRejected` with no reason).
+        #[qinvokable]
+        fn unhold(self: Pin<&mut MessageModel>);
+        /// Message `msg` as the user copies it: a reply as Markdown, its artifacts as code.
+        #[qinvokable]
+        fn copy_text(self: &MessageModel, msg: i32) -> QString;
+        /// What Remember this starts from: the words of message `msg` (its prose: not its code or an
+        /// artifact's source) made one line, cut as the egui app cuts it.
+        #[qinvokable]
+        fn draft_fact(self: &MessageModel, msg: i32) -> QString;
+        /// The versions of the artifact with this id, in order: JSON `[{"row", "version"}]`.
+        #[qinvokable]
+        fn artifact_versions(self: &MessageModel, id: &QString) -> QString;
+        /// The first row of message `msg`, or -1.
+        #[qinvokable]
+        fn first_row(self: &MessageModel, msg: i32) -> i32;
+        /// The rows whose words hold this text (any case), in order: JSON `[row, …]`.
+        #[qinvokable]
+        fn find(self: &MessageModel, text: &QString) -> QString;
+        /// Sends this text in place of message `msg` (the user's), as a new version of it.
+        #[qinvokable]
+        fn edit(self: Pin<&mut MessageModel>, msg: i32, text: &QString);
+        /// Stops the reply (or the compaction, or a send waiting for the model).
         #[qinvokable]
         fn stop(self: Pin<&mut MessageModel>);
+        /// Asks for a new version of reply `msg`.
+        #[qinvokable]
+        fn retry(self: Pin<&mut MessageModel>, msg: i32);
+        /// Shows version `version` (from 0) of message `msg`.
+        #[qinvokable]
+        fn switch_branch(self: Pin<&mut MessageModel>, msg: i32, version: i32);
+        /// Compacts the chat: the model summarizes it, and later replies see the summary.
+        #[qinvokable]
+        fn compact(self: Pin<&mut MessageModel>);
+        /// Adds this fact, from message `msg`, to the memory note.
+        #[qinvokable]
+        fn remember(self: Pin<&mut MessageModel>, msg: i32, fact: &QString);
+        /// Takes a fact saved from message `msg` out of the memory note.
+        #[qinvokable]
+        fn forget(self: Pin<&mut MessageModel>, msg: i32, fact: &QString);
+        /// Asks the model to write message `msg` as one fact for the memory note (`factSuggested`).
+        #[qinvokable]
+        fn suggest_fact(self: Pin<&mut MessageModel>, msg: i32);
+        /// The chat's own instructions (its system prompt).
+        #[qinvokable]
+        fn set_instructions(self: Pin<&mut MessageModel>, text: &QString);
+        /// Asks the model for a title for the chat.
+        #[qinvokable]
+        fn gen_title(self: Pin<&mut MessageModel>);
+        /// Saves the chat as Markdown to this file (a path or a file URL).
+        #[qinvokable]
+        fn export_chat(self: Pin<&mut MessageModel>, path: &QString, overwrite: bool);
+        /// Adds files (paths or file URLs, one a line) to the next message.
+        #[qinvokable]
+        fn attach(self: Pin<&mut MessageModel>, urls: &QString);
+        /// Adds the picture or files on the clipboard to the next message; false if it holds
+        /// neither (then paste the text as usual).
+        #[qinvokable]
+        fn paste_attachments(self: Pin<&mut MessageModel>) -> bool;
+        #[qinvokable]
+        fn remove_attachment(self: Pin<&mut MessageModel>, index: i32);
+        /// A picture added so far, as a data URL for its thumbnail ("" for a file).
+        #[qinvokable]
+        fn attachment_preview(self: &MessageModel, index: i32) -> QString;
+        #[qinvokable]
+        fn clear_attachments(self: Pin<&mut MessageModel>);
         /// The colours and fonts of the rich text, as JSON from `Theme.qml`.
         #[qinvokable]
         fn set_look(self: Pin<&mut MessageModel>, json: &QString);
@@ -105,14 +184,21 @@ pub mod qobject {
         /// How long the window's thread spent on each update of the reply, for the test log.
         #[qinvokable]
         fn render_stats(self: &MessageModel) -> QString;
-        /// The reply ended: "" or the error.
+        /// What was on its way (a reply, a send, a compaction) ended: "" or what went wrong.
         #[qsignal]
         fn reply_done(self: Pin<&mut MessageModel>, error: QString);
+        /// A message wasn't sent: its text, to put back in the composer (its attachments are back
+        /// in `attachments`), and why.
+        #[qsignal]
+        fn send_rejected(self: Pin<&mut MessageModel>, text: QString, reason: QString);
+        /// The fact the model suggests for message `msg` (`suggestFact`).
+        #[qsignal]
+        fn fact_suggested(self: Pin<&mut MessageModel>, msg: i32, fact: QString);
     }
 }
 
-/// How often a streaming reply is re-rendered, at most.
-const TICK: Duration = Duration::from_millis(33);
+/// How long opening a chat waits for its rows before it lets the window go on (they come later).
+const OPEN_WAIT: Duration = Duration::from_secs(3);
 
 const KIND: i32 = 256;
 const HTML: i32 = 257;
@@ -126,53 +212,49 @@ const MSG: i32 = 264;
 const TITLE: i32 = 265;
 const STATE: i32 = 266;
 const LINES: i32 = 267;
-const FOOTER: i32 = 268;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RowKind {
-    User,
-    Block(Kind),
-}
-
-struct Row {
-    kind: RowKind,
-    block: Block,
-    msg: usize,
-    first: bool,
-    last: bool,
-    streaming: bool,
-    footer: String,
-    /// The highlighted code, made the first time the row is shown.
-    code_html: RefCell<Option<String>>,
-}
-
-impl Row {
-    fn same(&self, o: &Row) -> bool {
-        self.kind == o.kind
-            && self.block == o.block
-            && (self.msg, self.first, self.last, self.streaming) == (o.msg, o.first, o.last, o.streaming)
-            && self.footer == o.footer
-    }
-}
+const REASONING: i32 = 269;
+const THINK_SECS: i32 = 270;
+const THINKING: i32 = 271;
+const SPEED: i32 = 272;
+const VERSIONS: i32 = 273;
+const VERSION: i32 = 274;
+const FILES: i32 = 275;
+const REMEMBERED: i32 = 276;
+const ERROR: i32 = 277;
+const STOPPED: i32 = 278;
+const COMPACTED: i32 = 279;
+const ART_ID: i32 = 280;
+/// Remember this starts from at most this much of the message (as in the egui app).
+const DRAFT_CHARS: usize = 280;
+const ART_VERSION: i32 = 281;
+const ART_VERSIONS: i32 = 282;
 
 pub struct MessageRust {
     title: QString,
     streaming: bool,
     messages: i32,
     status: QString,
+    chat_id: QString,
+    instructions: QString,
+    chat_tokens: i32,
+    compacting: bool,
+    attachments: QString,
+    attaching: bool,
+    held: QString,
+    /// This model's id with the chat thread.
+    view: u64,
     look: Look,
-    chat: Option<Chat>,
     rows: Vec<Row>,
-    /// The reply being streamed (as far as it has been shown), its message's index and the row
-    /// where its rows start.
-    reply: Message,
-    reply_msg: usize,
-    reply_row: usize,
-    /// Stops the reply's stream (and its worker).
-    cancel: Option<Arc<AtomicBool>>,
-    /// Which reply updates are for: an update from a reply that was stopped is dropped.
-    reply_ticket: u64,
-    started: Option<Instant>,
+    /// The last update taken in, and whether a full one was asked for (one went missing).
+    seq: u64,
+    resyncing: bool,
+    /// Commands are numbered: an update says which it has seen.
+    cmd: u64,
+    /// A command that puts something on its way (a send): `streaming` until an update has seen it.
+    awaiting: Option<u64>,
+    /// The attachments for the next message, and how many loads of them are still running.
+    pending: Vec<Attachment>,
+    loading: usize,
     update_us: Vec<u32>,
 }
 
@@ -183,72 +265,87 @@ impl Default for MessageRust {
             streaming: false,
             messages: 0,
             status: QString::default(),
+            chat_id: QString::default(),
+            instructions: QString::default(),
+            chat_tokens: 0,
+            compacting: false,
+            attachments: QString::from("[]"),
+            attaching: false,
+            held: QString::default(),
+            view: 0,
             look: Look::default(),
-            chat: None,
             rows: Vec::new(),
-            reply: Message::default(),
-            reply_msg: 0,
-            reply_row: 0,
-            cancel: None,
-            reply_ticket: 0,
-            started: None,
+            seq: 0,
+            resyncing: false,
+            cmd: 0,
+            awaiting: None,
+            pending: Vec::new(),
+            loading: 0,
             update_us: Vec::new(),
         }
     }
 }
 
-/// The rows of one message.
-fn rows_of(m: &Message, msg: usize, streaming: bool, look: &Look) -> Vec<Row> {
-    let row = |kind: RowKind, block: Block| Row {
-        kind,
-        block,
-        msg,
-        first: false,
-        last: false,
-        streaming,
-        footer: String::new(),
-        code_html: RefCell::new(None),
-    };
-    let mut rows: Vec<Row> = if m.role == "user" {
-        let html = markdown::plain_html(&m.content);
-        vec![row(RowKind::User, Block { kind: Kind::Text, html, code: String::new(), lang: String::new(), title: String::new(), state: "" })]
-    } else {
-        markdown::blocks(&m.content, streaming, look).into_iter().map(|b| row(RowKind::Block(b.kind), b)).collect()
-    };
-    if rows.is_empty() {
-        // a reply that hasn't said anything yet (or an empty one): one row to hold its place
-        rows.push(row(RowKind::Block(Kind::Text), Block { kind: Kind::Text, html: String::new(), code: String::new(), lang: String::new(), title: String::new(), state: "" }));
+impl Drop for MessageRust {
+    fn drop(&mut self) {
+        if self.view != 0 {
+            hub::post(Msg::Gone(self.view));
+        }
     }
-    rows[0].first = true;
-    let last = rows.len() - 1;
-    rows[last].last = true;
-    if m.role != "user" {
-        rows[last].footer = footer(m, streaming);
-    }
-    rows
 }
 
-fn footer(m: &Message, streaming: bool) -> String {
-    if streaming {
-        return String::new();
+impl cxx_qt::Initialize for qobject::MessageModel {
+    fn initialize(mut self: Pin<&mut Self>) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.as_mut().rust_mut().view = id;
+        hub().send(Msg::View(id, self.qt_thread()));
     }
-    let mut parts = Vec::new();
-    if let Some(t) = m.tps {
-        parts.push(format!("{t:.1} tok/s"));
+}
+
+/// Where the files to attach come from.
+enum Source {
+    Files(Vec<PathBuf>),
+    Png(Vec<u8>),
+}
+
+/// A local path from a path or a `file://` URL (as QML's file dialogs give them).
+pub fn local_path(s: &str) -> Option<PathBuf> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
     }
-    if m.stopped {
-        parts.push("Stopped".to_string());
+    let Some(rest) = s.strip_prefix("file://") else { return Some(PathBuf::from(s)) };
+    // file:///home/… (or file://localhost/…); percent-escapes decoded
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (bytes[i], bytes.get(i + 1).copied().and_then(hex), bytes.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
     }
-    if let Some(e) = &m.error {
-        parts.push(e.clone());
-    }
-    parts.join(" · ")
+    let s = String::from_utf8_lossy(&out).into_owned();
+    // file:///C:/… is C:/… on Windows
+    #[cfg(windows)]
+    let s = s.strip_prefix('/').filter(|r| r.as_bytes().get(1) == Some(&b':')).map(String::from).unwrap_or(s);
+    Some(PathBuf::from(s))
 }
 
 impl qobject::MessageModel {
     fn data(&self, index: &QModelIndex, role: i32) -> QVariant {
         let Some(r) = usize::try_from(index.row()).ok().and_then(|i| self.rows.get(i)) else { return QVariant::default() };
         let s = |v: &str| QVariant::from(&QString::from(v));
+        let h = &r.head;
         match role {
             KIND => s(match r.kind {
                 RowKind::User => "user",
@@ -274,7 +371,20 @@ impl qobject::MessageModel {
             TITLE => s(&r.block.title),
             STATE => s(r.block.state),
             LINES => QVariant::from(&(r.block.code.lines().count() as i32)),
-            FOOTER => s(&r.footer),
+            REASONING => s(&h.reasoning),
+            THINK_SECS => QVariant::from(&h.think_secs.unwrap_or(-1.0)),
+            THINKING => QVariant::from(&h.thinking),
+            SPEED => s(&h.speed),
+            VERSIONS => QVariant::from(&(h.versions as i32)),
+            VERSION => QVariant::from(&(h.version as i32)),
+            FILES => s(&h.files),
+            REMEMBERED => s(&h.remembered),
+            ERROR => s(&h.error),
+            STOPPED => QVariant::from(&h.stopped),
+            COMPACTED => QVariant::from(&h.compacted),
+            ART_ID => s(&r.block.id),
+            ART_VERSION => QVariant::from(&(r.art_version as i32)),
+            ART_VERSIONS => QVariant::from(&(r.art_versions as i32)),
             _ => QVariant::default(),
         }
     }
@@ -294,7 +404,20 @@ impl qobject::MessageModel {
             (TITLE, "title"),
             (STATE, "artState"),
             (LINES, "lines"),
-            (FOOTER, "footer"),
+            (REASONING, "reasoning"),
+            (THINK_SECS, "thinkSecs"),
+            (THINKING, "thinking"),
+            (SPEED, "speed"),
+            (VERSIONS, "versions"),
+            (VERSION, "version"),
+            (FILES, "files"),
+            (REMEMBERED, "remembered"),
+            (ERROR, "error"),
+            (STOPPED, "stopped"),
+            (COMPACTED, "compacted"),
+            (ART_ID, "artId"),
+            (ART_VERSION, "artVersion"),
+            (ART_VERSIONS, "artVersions"),
         ] {
             h.insert(role, QByteArray::from(name));
         }
@@ -305,185 +428,243 @@ impl qobject::MessageModel {
         self.rows.len() as i32
     }
 
-    fn load(mut self: Pin<&mut Self>, path: &QString) {
-        self.as_mut().stop();
-        let chat = std::fs::read_to_string(path.to_string())
-            .ok()
-            .and_then(|s| serde_json::from_str::<Chat>(&s).ok());
-        let look = self.look.clone();
-        let rows: Vec<Row> = chat
-            .as_ref()
-            .map(|c| c.messages.iter().enumerate().flat_map(|(i, m)| rows_of(m, i, false, &look)).collect())
-            .unwrap_or_default();
-        let title = chat.as_ref().map(|c| c.title.clone()).unwrap_or_default();
-        let n = chat.as_ref().map(|c| c.messages.len()).unwrap_or(0) as i32;
-        self.as_mut().begin_reset_model();
-        {
-            let mut r = self.as_mut().rust_mut();
-            r.rows = rows;
-            r.chat = chat;
-        }
-        self.as_mut().end_reset_model();
-        self.as_mut().put_title(&title);
-        self.as_mut().put_messages(n);
-        self.as_mut().put_status("");
+    fn next_cmd(mut self: Pin<&mut Self>) -> u64 {
+        let mut r = self.as_mut().rust_mut();
+        r.cmd += 1;
+        r.cmd
     }
 
-    fn send(mut self: Pin<&mut Self>, text: &QString) {
-        let text = text.to_string();
-        if self.streaming || text.trim().is_empty() || self.chat.is_none() {
+    fn load(self: Pin<&mut Self>, path: &QString) {
+        let path = path.to_string();
+        let id = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        self.open(&QString::from(id.as_str()));
+    }
+
+    fn open(mut self: Pin<&mut Self>, id: &QString) {
+        let (id, view) = (id.to_string(), self.view);
+        let cmd = self.as_mut().next_cmd();
+        // waits for the rows, so the window shows the chat as soon as it is asked to
+        if let Some(u) = hub().ask(|reply| Msg::Open { view, id, cmd, reply }, OPEN_WAIT) {
+            self.as_mut().apply(u);
+        }
+    }
+
+    fn new_chat(mut self: Pin<&mut Self>) {
+        let cmd = self.as_mut().next_cmd();
+        hub().send(Msg::NewChat { view: self.view, cmd });
+    }
+
+    fn send(self: Pin<&mut Self>, text: &QString) {
+        self.send_as(text.to_string(), None);
+    }
+
+    fn edit(self: Pin<&mut Self>, msg: i32, text: &QString) {
+        let Ok(msg) = usize::try_from(msg) else { return };
+        self.send_as(text.to_string(), Some(msg));
+    }
+
+    fn send_as(mut self: Pin<&mut Self>, text: String, edit: Option<usize>) {
+        if self.attaching {
+            self.as_mut().put_status("Wait for the attachments to load");
             return;
         }
-        // the user's message, in this window only (the slice doesn't save)
-        let user = Message::user(text, vec![]);
-        let (msg, history) = {
+        if text.trim().is_empty() && self.pending.is_empty() {
+            return;
+        }
+        let atts = std::mem::take(&mut self.as_mut().rust_mut().pending);
+        let cmd = self.as_mut().next_cmd();
+        {
             let mut r = self.as_mut().rust_mut();
-            let chat = r.chat.as_mut().unwrap();
-            chat.messages.push(user.clone());
-            let history: Vec<serde_json::Value> = chat
-                .messages
-                .iter()
-                .rev()
-                .take(8)
-                .rev()
-                .map(|m| json!({"role": m.role, "content": m.content}))
-                .collect();
-            (chat.messages.len() - 1, history)
-        };
-        let look = self.look.clone();
-        let mut rows = rows_of(&user, msg, false, &look);
-        let reply = Message { role: "assistant".into(), ..Default::default() };
-        let reply_row = self.rows.len() + rows.len();
-        rows.extend(rows_of(&reply, msg + 1, true, &look));
-        self.as_mut().insert_rows(rows);
-
-        // the engine streams it, from the scripted server
-        let profile = crate::fake_server::profile();
-        let sampling = Sampling {
-            temperature: 0.7,
-            top_p: 1.0,
-            min_p: 0.0,
-            repeat_penalty: 1.0,
-            max_tokens: 0,
-            seed: None,
-            thinking: false,
-            effort: Default::default(),
-        };
-        let api::Stream { rx, cancel } = api::stream_reply(profile, history, sampling, Repaint::new(|| {}));
-        let ticket = {
-            let mut r = self.as_mut().rust_mut();
-            r.reply = reply;
-            r.reply_msg = msg + 1;
-            r.reply_row = reply_row;
-            r.cancel = Some(cancel.clone());
-            r.reply_ticket += 1;
-            r.started = Some(Instant::now());
+            r.awaiting = Some(cmd);
             r.update_us.clear();
-            r.reply_ticket
-        };
-        self.as_mut().put_streaming(true);
-        self.as_mut().put_messages(msg as i32 + 2);
-        self.as_mut().put_status("Writing…");
-        let (qt, look) = (self.qt_thread(), self.look.clone());
-        std::thread::spawn(move || render_reply_as_it_comes(rx, cancel, msg + 1, look, ticket, qt));
-    }
-
-    /// From the reply's worker: the reply so far and its rows. Swaps in the rows that changed.
-    fn update(mut self: Pin<&mut Self>, ticket: u64, u: Update) {
-        if ticket != self.reply_ticket || !self.streaming {
-            return;
         }
-        let t = Instant::now();
-        let start = self.reply_row;
-        self.as_mut().rust_mut().reply = u.reply;
-        self.as_mut().replace_from(start, u.rows);
-        let us = t.elapsed().as_micros().min(u32::MAX as u128) as u32;
-        self.as_mut().rust_mut().update_us.push(us);
-        if let Some(end) = u.ended {
-            self.as_mut().finish(end.err(), false);
-        }
-    }
-
-    fn stop(mut self: Pin<&mut Self>) {
+        self.as_mut().put_attachments();
+        // (during a reply it is held: the reply's status stays)
         if !self.streaming {
+            self.as_mut().put_streaming(true);
+            self.as_mut().put_status("Sending…");
+        }
+        hub().send(Msg::Send { view: self.view, text, atts, edit, cmd });
+    }
+
+    fn attachment_preview(&self, index: i32) -> QString {
+        let a = usize::try_from(index).ok().and_then(|i| self.pending.get(i));
+        match a {
+            Some(a) if a.kind == "image" && !a.data.is_empty() => QString::from(format!("data:image/jpeg;base64,{}", a.data).as_str()),
+            _ => QString::default(),
+        }
+    }
+
+    fn unhold(self: Pin<&mut Self>) {
+        self.act(Act::Unhold, false);
+    }
+
+    fn copy_text(&self, msg: i32) -> QString {
+        let Ok(msg) = usize::try_from(msg) else { return QString::default() };
+        let view = self.view;
+        let text = hub().ask(|reply| Msg::Text { view, msg, reply }, Duration::from_secs(2)).unwrap_or_default();
+        QString::from(text.as_str())
+    }
+
+    fn draft_fact(&self, msg: i32) -> QString {
+        let Ok(m) = usize::try_from(msg) else { return QString::default() };
+        // a message of nothing but code: all of it, as the egui app drafts
+        let text = draft_words(&self.rows, m).unwrap_or_else(|| self.copy_text(msg).to_string());
+        QString::from(llm_panel_engine::memory::draft_from(&text, DRAFT_CHARS).as_str())
+    }
+
+    fn artifact_versions(&self, id: &QString) -> QString {
+        let id = id.to_string();
+        let v: Vec<_> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.kind == RowKind::Block(Kind::Artifact) && r.block.id == id)
+            .map(|(i, r)| json!({"row": i, "version": r.art_version}))
+            .collect();
+        QString::from(json!(v).to_string().as_str())
+    }
+
+    fn first_row(&self, msg: i32) -> i32 {
+        let Ok(msg) = usize::try_from(msg) else { return -1 };
+        self.rows.iter().position(|r| r.msg == msg).map(|i| i as i32).unwrap_or(-1)
+    }
+
+    fn find(&self, text: &QString) -> QString {
+        let rows = find_rows(&self.rows, &text.to_string());
+        QString::from(json!(rows).to_string().as_str())
+    }
+
+    /// A command about this chat. `busy`: it puts something on its way (`streaming` from now).
+    fn act(mut self: Pin<&mut Self>, act: Act, busy: bool) {
+        let cmd = self.as_mut().next_cmd();
+        if busy && !self.streaming {
+            self.as_mut().rust_mut().awaiting = Some(cmd);
+            self.as_mut().put_streaming(true);
+        }
+        hub().send(Msg::Act { view: self.view, cmd, act });
+    }
+
+    fn stop(self: Pin<&mut Self>) {
+        self.act(Act::Stop, false);
+    }
+
+    fn retry(mut self: Pin<&mut Self>, msg: i32) {
+        let Ok(msg) = usize::try_from(msg) else { return };
+        if self.streaming {
             return;
         }
-        {
-            let mut r = self.as_mut().rust_mut();
-            if let Some(c) = &r.cancel {
-                c.store(true, Ordering::Relaxed);
-            }
-            // an update already on its way is dropped: the reply ends as far as it was shown
-            r.reply_ticket += 1;
-            r.reply.stopped = true;
-        }
-        let (start, new) = (self.reply_row, rows_of(&self.reply, self.reply_msg, false, &self.look));
-        self.as_mut().replace_from(start, new);
-        self.as_mut().finish(None, true);
+        self.as_mut().rust_mut().update_us.clear();
+        self.act(Act::Retry(msg), true);
     }
 
-    /// The reply ended (its last rows are already shown): it joins the chat.
-    fn finish(mut self: Pin<&mut Self>, error: Option<String>, stopped: bool) {
-        {
-            let mut r = self.as_mut().rust_mut();
-            r.cancel = None;
-            r.reply_ticket += 1;
-            r.reply.stopped = stopped;
-            r.reply.error = error.clone();
-            let reply = r.reply.clone();
-            if let Some(chat) = r.chat.as_mut() {
-                chat.messages.push(reply);
-            }
-        }
-        let secs = self.started.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
-        let status = match &error {
-            Some(e) => e.clone(),
-            None if stopped => "Stopped".to_string(),
-            None => format!("Done in {secs:.1} s"),
-        };
-        self.as_mut().put_streaming(false);
-        self.as_mut().put_status(&status);
-        self.as_mut().reply_done(QString::from(error.as_deref().unwrap_or("")));
+    fn switch_branch(self: Pin<&mut Self>, msg: i32, version: i32) {
+        let (Ok(msg), Ok(version)) = (usize::try_from(msg), usize::try_from(version)) else { return };
+        self.act(Act::Branch(msg, version), false);
     }
 
-    fn insert_rows(mut self: Pin<&mut Self>, rows: Vec<Row>) {
-        if rows.is_empty() {
+    fn compact(self: Pin<&mut Self>) {
+        if self.streaming {
             return;
         }
-        let first = self.rows.len() as i32;
-        let last = first + rows.len() as i32 - 1;
-        self.as_mut().begin_insert_rows(&QModelIndex::default(), first, last);
-        self.as_mut().rust_mut().rows.extend(rows);
-        self.as_mut().end_insert_rows();
+        self.act(Act::Compact, true);
     }
 
-    /// Rows `start..` become `new`: changed rows in place, then any added or removed at the end.
-    fn replace_from(mut self: Pin<&mut Self>, start: usize, new: Vec<Row>) {
-        let old = self.rows.len().saturating_sub(start);
-        let common = old.min(new.len());
-        let mut new = new.into_iter();
-        let (mut lo, mut hi) = (usize::MAX, 0usize);
-        for i in 0..common {
-            let row = new.next().unwrap();
-            if !self.rows[start + i].same(&row) {
-                self.as_mut().rust_mut().rows[start + i] = row;
-                lo = lo.min(start + i);
-                hi = start + i;
+    fn remember(self: Pin<&mut Self>, msg: i32, fact: &QString) {
+        let Ok(msg) = usize::try_from(msg) else { return };
+        self.act(Act::Remember(msg, fact.to_string()), false);
+    }
+
+    fn forget(self: Pin<&mut Self>, msg: i32, fact: &QString) {
+        let Ok(msg) = usize::try_from(msg) else { return };
+        self.act(Act::Forget(msg, fact.to_string()), false);
+    }
+
+    fn suggest_fact(self: Pin<&mut Self>, msg: i32) {
+        let Ok(msg) = usize::try_from(msg) else { return };
+        self.act(Act::SuggestFact(msg), false);
+    }
+
+    fn set_instructions(self: Pin<&mut Self>, text: &QString) {
+        self.act(Act::Instructions(text.to_string()), false);
+    }
+
+    fn gen_title(self: Pin<&mut Self>) {
+        self.act(Act::GenTitle, false);
+    }
+
+    fn export_chat(self: Pin<&mut Self>, path: &QString, overwrite: bool) {
+        let Some(p) = local_path(&path.to_string()) else { return };
+        self.act(Act::Export(p.to_string_lossy().into_owned(), overwrite), false);
+    }
+
+    fn attach(self: Pin<&mut Self>, urls: &QString) {
+        let paths: Vec<PathBuf> = urls.to_string().lines().filter_map(local_path).collect();
+        if !paths.is_empty() {
+            self.load_attachments(Source::Files(paths));
+        }
+    }
+
+    fn paste_attachments(self: Pin<&mut Self>) -> bool {
+        let png = crate::start::ffi::clipboard_image_png();
+        if !png.is_empty() {
+            self.load_attachments(Source::Png(png));
+            return true;
+        }
+        let files: Vec<PathBuf> = crate::start::ffi::clipboard_files().lines().map(PathBuf::from).collect();
+        if files.is_empty() {
+            return false;
+        }
+        self.load_attachments(Source::Files(files));
+        true
+    }
+
+    /// Reads attachments on a thread of their own (a PDF or a big picture takes a while).
+    fn load_attachments(mut self: Pin<&mut Self>, src: Source) {
+        let qt = self.qt_thread();
+        self.as_mut().rust_mut().loading += 1;
+        self.as_mut().put_attaching(true);
+        std::thread::spawn(move || {
+            let got: Vec<Result<Attachment, String>> = match src {
+                Source::Files(paths) => paths.iter().map(|p| store::attachment_from_path(p)).collect(),
+                // (the egui app's name for a pasted picture: it is sent as a JPEG)
+                Source::Png(bytes) => vec![store::image_attachment_from_bytes(&bytes, "pasted image.jpg".into())],
+            };
+            let _ = qt.queue(move |m| m.attachments_loaded(got));
+        });
+    }
+
+    fn attachments_loaded(mut self: Pin<&mut Self>, got: Vec<Result<Attachment, String>>) {
+        let mut errors = Vec::new();
+        {
+            let mut r = self.as_mut().rust_mut();
+            r.loading = r.loading.saturating_sub(1);
+            for a in got {
+                match a {
+                    Ok(a) => r.pending.push(a),
+                    Err(e) => errors.push(e),
+                }
             }
         }
-        if lo != usize::MAX {
-            let a = self.index(lo as i32, 0, &QModelIndex::default());
-            let b = self.index(hi as i32, 0, &QModelIndex::default());
-            self.as_mut().data_changed(&a, &b, &QList::<i32>::default());
+        for e in errors {
+            hub().send(Msg::Toast(format!("Couldn't attach {e}"), true));
         }
-        if old > common {
-            let (first, last) = ((start + common) as i32, (start + old - 1) as i32);
-            self.as_mut().begin_remove_rows(&QModelIndex::default(), first, last);
-            self.as_mut().rust_mut().rows.truncate(start + common);
-            self.as_mut().end_remove_rows();
+        let busy = self.loading > 0;
+        self.as_mut().put_attaching(busy);
+        self.as_mut().put_attachments();
+    }
+
+    fn remove_attachment(mut self: Pin<&mut Self>, index: i32) {
+        let Ok(i) = usize::try_from(index) else { return };
+        if i < self.pending.len() {
+            self.as_mut().rust_mut().pending.remove(i);
+            self.as_mut().put_attachments();
         }
-        let rest: Vec<Row> = new.collect();
-        self.as_mut().insert_rows(rest);
+    }
+
+    fn clear_attachments(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().pending.clear();
+        self.as_mut().put_attachments();
     }
 
     fn set_look(mut self: Pin<&mut Self>, json: &QString) {
@@ -491,8 +672,9 @@ impl qobject::MessageModel {
         if look == self.look {
             return;
         }
-        self.as_mut().rust_mut().look = look;
-        // rows already made keep their old colours until the chat is shown again
+        self.as_mut().rust_mut().look = look.clone();
+        // the chat thread makes the rows again with it
+        hub().send(Msg::Look(look));
     }
 
     fn artifact(&self, row: i32) -> QString {
@@ -500,7 +682,16 @@ impl qobject::MessageModel {
         if r.kind != RowKind::Block(Kind::Artifact) {
             return QString::default();
         }
-        let v = json!({"kind": r.block.lang, "title": r.block.title, "source": r.block.code, "state": r.block.state});
+        let v = json!({
+            "kind": r.block.lang,
+            "title": r.block.title,
+            "source": r.block.code,
+            "state": r.block.state,
+            "id": r.block.id,
+            "version": r.art_version,
+            "versions": r.art_versions,
+            "row": row,
+        });
         QString::from(v.to_string().as_str())
     }
 
@@ -532,11 +723,156 @@ impl qobject::MessageModel {
         QString::from(s.as_str())
     }
 
+    /// From the chat thread: the chat as it changed.
+    pub fn apply(mut self: Pin<&mut Self>, u: ViewUpdate) {
+        let ack = u.ack.clone();
+        self.as_mut().take_in(u);
+        ack.store(true, Ordering::Release);
+    }
+
+    fn take_in(mut self: Pin<&mut Self>, u: ViewUpdate) {
+        if u.seq <= self.seq {
+            return; // older than one already taken in
+        }
+        if !u.reset && u.seq != self.seq + 1 {
+            // one went missing: all the rows again, please (until then, nothing from here on)
+            if !self.resyncing {
+                self.as_mut().rust_mut().resyncing = true;
+                hub().send(Msg::Resync(self.view));
+            }
+            return;
+        }
+        let t = Instant::now();
+        if u.reset {
+            self.as_mut().begin_reset_model();
+            self.as_mut().rust_mut().rows = u.rows;
+            self.as_mut().end_reset_model();
+        } else {
+            self.as_mut().replace_from(u.start, u.rows);
+            if u.streaming || u.done.is_some() {
+                let us = t.elapsed().as_micros().min(u32::MAX as u128) as u32;
+                self.as_mut().rust_mut().update_us.push(us);
+            }
+        }
+        {
+            let mut r = self.as_mut().rust_mut();
+            r.seq = u.seq;
+            if u.reset {
+                r.resyncing = false;
+            }
+            if r.awaiting.is_some_and(|a| u.cmd >= a) {
+                r.awaiting = None;
+            }
+        }
+        self.as_mut().put_title(&u.title);
+        self.as_mut().put_chat_id(&u.chat_id);
+        self.as_mut().put_instructions(&u.system);
+        self.as_mut().put_messages(u.messages as i32);
+        self.as_mut().put_chat_tokens(u.chat_tokens.min(i32::MAX as u64) as i32);
+        self.as_mut().put_compacting(u.compacting);
+        self.as_mut().put_status(&u.status);
+        let held = QString::from(u.held.as_str());
+        if self.held != held {
+            self.as_mut().rust_mut().held = held;
+            self.as_mut().held_changed();
+        }
+        let busy = u.streaming || self.awaiting.is_some();
+        self.as_mut().put_streaming(busy);
+        if let Some(e) = u.done {
+            self.as_mut().reply_done(QString::from(e.as_str()));
+        }
+    }
+
+    /// From the chat thread: a message that wasn't sent. Its attachments go back to the composer.
+    pub fn rejected(mut self: Pin<&mut Self>, text: String, atts: Vec<Attachment>, reason: String) {
+        if !atts.is_empty() {
+            let mut r = self.as_mut().rust_mut();
+            let later = std::mem::take(&mut r.pending);
+            r.pending = atts;
+            r.pending.extend(later);
+        }
+        self.as_mut().put_attachments();
+        self.as_mut().send_rejected(QString::from(text.as_str()), QString::from(reason.as_str()));
+    }
+
+    /// From the chat thread: the fact suggested for a message.
+    pub fn fact(self: Pin<&mut Self>, msg: usize, fact: String) {
+        self.fact_suggested(msg as i32, QString::from(fact.as_str()));
+    }
+
+    fn insert_rows(mut self: Pin<&mut Self>, rows: Vec<Row>) {
+        if rows.is_empty() {
+            return;
+        }
+        let first = self.rows.len() as i32;
+        let last = first + rows.len() as i32 - 1;
+        self.as_mut().begin_insert_rows(&QModelIndex::default(), first, last);
+        self.as_mut().rust_mut().rows.extend(rows);
+        self.as_mut().end_insert_rows();
+    }
+
+    /// Rows `start..` become `new`: changed rows in place, then any added or removed at the end.
+    fn replace_from(mut self: Pin<&mut Self>, start: usize, new: Vec<Row>) {
+        let start = start.min(self.rows.len());
+        let old = self.rows.len() - start;
+        let common = old.min(new.len());
+        let mut new = new.into_iter();
+        let (mut lo, mut hi) = (usize::MAX, 0usize);
+        for i in 0..common {
+            let row = new.next().unwrap();
+            if !self.rows[start + i].same(&row) {
+                self.as_mut().rust_mut().rows[start + i] = row;
+                lo = lo.min(start + i);
+                hi = start + i;
+            }
+        }
+        if lo != usize::MAX {
+            let a = self.index(lo as i32, 0, &QModelIndex::default());
+            let b = self.index(hi as i32, 0, &QModelIndex::default());
+            self.as_mut().data_changed(&a, &b, &QList::<i32>::default());
+        }
+        if old > common {
+            let (first, last) = ((start + common) as i32, (start + old - 1) as i32);
+            self.as_mut().begin_remove_rows(&QModelIndex::default(), first, last);
+            self.as_mut().rust_mut().rows.truncate(start + common);
+            self.as_mut().end_remove_rows();
+        }
+        let rest: Vec<Row> = new.collect();
+        self.as_mut().insert_rows(rest);
+    }
+
+    fn put_attachments(mut self: Pin<&mut Self>) {
+        // (a picture's bytes are base64)
+        let size = |a: &Attachment| if a.kind == "image" { a.data.len() / 4 * 3 } else { a.text.len() };
+        let v: Vec<_> = self.pending.iter().map(|a| json!({"name": a.name, "kind": a.kind, "size": size(a)})).collect();
+        let s = QString::from(json!(v).to_string().as_str());
+        if self.attachments != s {
+            self.as_mut().rust_mut().attachments = s;
+            self.attachments_changed();
+        }
+    }
+
     fn put_title(mut self: Pin<&mut Self>, t: &str) {
         let t = QString::from(t);
         if self.title != t {
             self.as_mut().rust_mut().title = t;
             self.title_changed();
+        }
+    }
+
+    fn put_chat_id(mut self: Pin<&mut Self>, t: &str) {
+        let t = QString::from(t);
+        if self.chat_id != t {
+            self.as_mut().rust_mut().chat_id = t;
+            self.chat_id_changed();
+        }
+    }
+
+    fn put_instructions(mut self: Pin<&mut Self>, t: &str) {
+        let t = QString::from(t);
+        if self.instructions != t {
+            self.as_mut().rust_mut().instructions = t;
+            self.instructions_changed();
         }
     }
 
@@ -547,10 +883,31 @@ impl qobject::MessageModel {
         }
     }
 
+    fn put_compacting(mut self: Pin<&mut Self>, on: bool) {
+        if self.compacting != on {
+            self.as_mut().rust_mut().compacting = on;
+            self.compacting_changed();
+        }
+    }
+
+    fn put_attaching(mut self: Pin<&mut Self>, on: bool) {
+        if self.attaching != on {
+            self.as_mut().rust_mut().attaching = on;
+            self.attaching_changed();
+        }
+    }
+
     fn put_messages(mut self: Pin<&mut Self>, n: i32) {
         if self.messages != n {
             self.as_mut().rust_mut().messages = n;
             self.messages_changed();
+        }
+    }
+
+    fn put_chat_tokens(mut self: Pin<&mut Self>, n: i32) {
+        if self.chat_tokens != n {
+            self.as_mut().rust_mut().chat_tokens = n;
+            self.chat_tokens_changed();
         }
     }
 
@@ -563,107 +920,140 @@ impl qobject::MessageModel {
     }
 }
 
-impl Drop for MessageRust {
-    fn drop(&mut self) {
-        if let Some(c) = &self.cancel {
-            c.store(true, Ordering::Relaxed);
-        }
+/// The rows whose words hold `text` (any case): a message's words, a code block's code, an
+/// artifact's title.
+fn find_rows(rows: &[Row], text: &str) -> Vec<usize> {
+    let want = text.trim().to_lowercase();
+    if want.is_empty() {
+        return Vec::new();
     }
-}
-
-/// What a reply's worker hands to Qt's thread: the reply so far, its rows, and its end if it came.
-struct Update {
-    reply: Message,
-    rows: Vec<Row>,
-    ended: Option<Result<(), String>>,
-}
-
-/// A reply's worker: takes what the stream sends; when something came, lets a `TICK`'s worth
-/// gather, renders the reply's rows (code coloured here, not in the window) and queues them to
-/// Qt's thread. While an update hasn't been shown yet it keeps gathering, so a busy window is
-/// never sent a backlog.
-fn render_reply_as_it_comes(rx: Receiver<Event>, cancel: Arc<AtomicBool>, msg: usize, look: Look, ticket: u64, qt: CxxQtThread<qobject::MessageModel>) {
-    let mut reply = Message { role: "assistant".into(), ..Default::default() };
-    let mut ended: Option<Result<(), String>> = None;
-    let mut colours = Colours::default();
-    let shown = Arc::new(AtomicBool::new(true));
-    let mut last = Instant::now();
-    let take = |ev: Event, reply: &mut Message, ended: &mut Option<Result<(), String>>| match ev {
-        Event::Content(c) => reply.content.push_str(&c),
-        Event::Reasoning(t) => reply.reasoning.push_str(&t),
-        Event::Speed(t) => reply.tps = Some(t),
-        Event::Usage { .. } => {}
-        Event::Done(res) => *ended = Some(res),
-    };
-    let gather = |reply: &mut Message, ended: &mut Option<Result<(), String>>| {
-        while ended.is_none() {
-            match rx.try_recv() {
-                Ok(ev) => take(ev, reply, ended),
-                Err(_) => break,
-            }
-        }
-    };
-    loop {
-        match rx.recv() {
-            Ok(ev) => take(ev, &mut reply, &mut ended),
-            // the stream's thread ended without saying how: keep what came
-            Err(_) => ended = ended.or(Some(Ok(()))),
-        }
-        if ended.is_none() {
-            std::thread::sleep(TICK.saturating_sub(last.elapsed()));
-            gather(&mut reply, &mut ended);
-        }
-        while !shown.load(Ordering::Acquire) && !cancel.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(4));
-            gather(&mut reply, &mut ended);
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return;
-        }
-        if let Some(Err(e)) = &ended {
-            reply.error = Some(e.clone());
-        }
-        let rows = rows_of(&reply, msg, ended.is_none(), &look);
-        colours.fill(&rows, &look);
-        last = Instant::now();
-        shown.store(false, Ordering::Release);
-        let (s2, u) = (shown.clone(), Update { reply: reply.clone(), rows, ended: ended.clone() });
-        let queued = qt.queue(move |m| {
-            s2.store(true, Ordering::Release);
-            m.update(ticket, u);
-        });
-        if queued.is_err() || ended.is_some() {
-            return;
-        }
-    }
-}
-
-/// The colouring of a reply's code blocks, kept between renders: only a block that changed
-/// (in practice the one still streaming) is coloured again.
-#[derive(Default)]
-struct Colours(Vec<(String, String, String)>);
-
-impl Colours {
-    fn fill(&mut self, rows: &[Row], look: &Look) {
-        let mut n = 0;
-        for r in rows.iter().filter(|r| r.kind == RowKind::Block(Kind::Code)) {
-            let (lang, code) = (&r.block.lang, &r.block.code);
-            let html = match self.0.get(n) {
-                Some((l, c, h)) if l == lang && c == code => h.clone(),
-                _ => {
-                    let h = markdown::highlight(code, lang, look);
-                    let entry = (lang.clone(), code.clone(), h.clone());
-                    if n < self.0.len() {
-                        self.0[n] = entry;
-                    } else {
-                        self.0.push(entry);
-                    }
-                    h
-                }
+    rows.iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            let words = match r.kind {
+                RowKind::User | RowKind::Block(Kind::Text) => plain(&r.block.html),
+                RowKind::Block(Kind::Code) => r.block.code.clone(),
+                RowKind::Block(Kind::Artifact) => r.block.title.clone(),
             };
-            *r.code_html.borrow_mut() = Some(html);
-            n += 1;
+            words.to_lowercase().contains(&want)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The words of the rich text the rows hold: tags out, the entities `markdown.rs` writes decoded.
+fn plain(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(c),
+            _ => {}
         }
-        self.0.truncate(n);
+    }
+    words(&out)
+}
+
+/// The words of a row as they read: as `plain`, but a tag inside a line (bold, a link, inline code)
+/// leaves no space, so "<b>50 minutes</b>," reads "50 minutes,".
+fn prose(html: &str) -> String {
+    const BLOCK: &[&str] = &[
+        "p", "br", "li", "ul", "ol", "td", "th", "tr", "table", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "div", "pre", "hr",
+    ];
+    let mut out = String::with_capacity(html.len());
+    let mut tag: Option<String> = None;
+    for c in html.chars() {
+        match tag.as_mut() {
+            None if c == '<' => tag = Some(String::new()),
+            None => out.push(c),
+            Some(t) if c == '>' => {
+                let name: String = t.trim_start_matches('/').chars().take_while(char::is_ascii_alphanumeric).collect();
+                if BLOCK.contains(&name.to_ascii_lowercase().as_str()) {
+                    out.push(' ');
+                }
+                tag = None;
+            }
+            Some(t) => t.push(c),
+        }
+    }
+    words(&out)
+}
+
+/// The entities `markdown.rs` writes decoded, and the whitespace made single spaces.
+fn words(text: &str) -> String {
+    let out = text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ");
+    let out = out.replace("&amp;", "&");
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What Remember this drafts from: the words of message `msg` a person reads (its prose, lists,
+/// quotes and tables), not its code or an artifact's source; `None` when it has none.
+fn draft_words(rows: &[Row], msg: usize) -> Option<String> {
+    let text: Vec<String> = rows
+        .iter()
+        .filter(|r| r.msg == msg && matches!(r.kind, RowKind::User | RowKind::Block(Kind::Text)))
+        .map(|r| prose(&r.block.html))
+        .filter(|w| !w.is_empty())
+        .collect();
+    (!text.is_empty()).then(|| text.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{draft_words, find_rows, plain, prose};
+    use crate::markdown::{Look, blocks};
+    use crate::rows::rows_of;
+    use llm_panel_engine::store::Message;
+    use super::local_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn file_urls_become_paths() {
+        assert_eq!(local_path("file:///home/me/My%20notes.txt"), Some(PathBuf::from("/home/me/My notes.txt")));
+        assert_eq!(local_path("file://localhost/tmp/a%2Bb.md"), Some(PathBuf::from("/tmp/a+b.md")));
+        assert_eq!(local_path("/home/me/plain.txt"), Some(PathBuf::from("/home/me/plain.txt")));
+        assert_eq!(local_path("file:///tmp/%zz"), Some(PathBuf::from("/tmp/%zz")));
+        assert_eq!(local_path("  "), None);
+    }
+
+    #[test]
+    fn find_looks_at_the_words_not_the_tags() {
+        assert_eq!(plain("<p>Fish &amp; <b>chips</b> &lt;3</p>"), "Fish & chips <3");
+        let look = Look::default();
+        let reply = Message { role: "assistant".into(), content: "Use **span** here.\n\n```rust\nlet style = 1;\n```".into(), ..Default::default() };
+        let mut rows = rows_of(&Message::user("What is a span?".into(), vec![]), 0, false, false, &look);
+        rows.extend(rows_of(&reply, 1, false, false, &look));
+        assert_eq!(rows.len(), 3);
+        assert_eq!(find_rows(&rows, "SPAN"), [0, 1]);
+        // inside the code, and never in a tag's name or attributes
+        assert_eq!(find_rows(&rows, "let style"), [2]);
+        assert_eq!(find_rows(&rows, "style"), [2]);
+        assert!(find_rows(&rows, "  ").is_empty());
+        assert_eq!(blocks("x", false, &look).len(), 1);
+    }
+
+    #[test]
+    fn remember_drafts_from_the_prose() {
+        assert_eq!(prose("<p>Now <b>50 minutes</b>, <a href=\"x\">see</a> <code>tick()</code>.</p><ul><li>one</li><li>two</li></ul>"), "Now 50 minutes, see tick(). one two");
+        let look = Look::default();
+        let reply = Message {
+            role: "assistant".into(),
+            content: "Done: **50 minutes** now.\n\n<artifact id=\"t\" type=\"html\" title=\"Timer\">\n<p>const LONG = 30;</p>\n</artifact>\n\n```js\nconst FOCUS = 50;\n```\n\n- Keep the *deadline*.".into(),
+            ..Default::default()
+        };
+        let mut rows = rows_of(&Message::user("Make it 50 &amp; <b>drain</b>".into(), vec![]), 0, false, false, &look);
+        rows.extend(rows_of(&reply, 1, false, false, &look));
+        rows.extend(rows_of(&Message { role: "assistant".into(), content: "```sh\nls\n```".into(), ..Default::default() }, 2, false, false, &look));
+        assert_eq!(draft_words(&rows, 1).as_deref(), Some("Done: 50 minutes now. Keep the deadline."));
+        // a user's message is its own words, tags and all
+        assert_eq!(draft_words(&rows, 0).as_deref(), Some("Make it 50 &amp; <b>drain</b>"));
+        // nothing but code: no words of its own (the caller drafts from the whole message)
+        assert_eq!(draft_words(&rows, 2), None);
+        assert_eq!(draft_words(&rows, 9), None);
     }
 }

@@ -1,0 +1,21 @@
+# Part C fixes: a numbered list split by a code block; search snippets of an artifact reply
+start
+mark loaded
+app wait:1500
+app newchat
+app wait:400
+app send:How do I read a file line by line?
+app waitreply
+app wait:500
+app scrollup:420
+app wait:500
+app shot:SHOTS/partc/c-fix-list.png
+app closeall
+app wait:300
+app palette:porting plan
+app wait:900
+app shot:SHOTS/partc/c-fix-palette.png
+app closeall
+app wait:300
+mark done
+quit

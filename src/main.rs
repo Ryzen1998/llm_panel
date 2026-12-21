@@ -15,7 +15,7 @@ mod theme;
 mod tui;
 
 // the engine's modules, under the names the screens have always used (`crate::store` and so on)
-use llm_panel_engine::{agent, api, apps, daemon, effort, jcode, links, mcp, memory, old_artifacts, plan, platform, proto, repaint, review, search, server, setup, shot, store};
+use llm_panel_engine::{agent, api, apps, daemon, dsh, effort, jcode, links, mcp, memory, old_artifacts, plan, platform, proto, repaint, review, search, server, setup, shot, store};
 
 /// What the engine calls when something changed: a repaint of this window.
 fn waker(ctx: &egui::Context) -> repaint::Repaint {
@@ -23,18 +23,8 @@ fn waker(ctx: &egui::Context) -> repaint::Repaint {
     repaint::Repaint::new(move || ctx.request_repaint())
 }
 
-use std::io::{Read, Write};
-use platform::ipc::{Listener, Stream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-fn socket_path() -> std::path::PathBuf {
-    // tests point a second instance at its own socket so it doesn't just raise the running app
-    if let Ok(p) = std::env::var("LLM_PANEL_SOCK") {
-        return std::path::PathBuf::from(p);
-    }
-    daemon::runtime_dir().join("llm-panel.sock")
-}
 
 const USAGE: &str = "\
 llm-panel                  open the desktop app
@@ -101,32 +91,19 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
-    // single instance: a second launch just raises the running window
-    let sock = socket_path();
-    if let Ok(mut s) = Stream::connect(&sock) {
-        // (Windows lets only the program the user just started bring a window to the front)
-        platform::desktop::allow_raise();
-        let _ = s.write_all(b"raise");
-        return Ok(());
-    }
-    // the daemon and the window keep the same chats and settings in memory: only one may run
-    let testing = std::env::var("LLM_PANEL_SOCK").is_ok() || std::env::var("LLM_PANEL_SHOT").is_ok();
-    let _lock = if testing {
-        None
-    } else {
-        match daemon::try_lock() {
-            Ok(l) => Some(l),
-            Err(e) => {
-                let msg = daemon::window_lock_message(e);
-                eprintln!("llm-panel: {msg}");
-                platform::desktop::alert("LLM Panel didn't open", &msg);
-                return Ok(());
-            }
+    // single instance: a second launch just raises the running window (this app's or the Qt
+    // app's: they share the socket and the lock); the daemon and a window keep the same chats and
+    // settings in memory, so only one may run
+    let (_window, listener) = match daemon::start_window() {
+        daemon::WindowStart::Raised => return Ok(()),
+        daemon::WindowStart::Refused(msg) => {
+            eprintln!("llm-panel: {msg}");
+            platform::desktop::alert("LLM Panel didn't open", &msg);
+            return Ok(());
         }
+        daemon::WindowStart::Open(lock, listener) => (lock, listener),
     };
-    let _ = std::fs::remove_file(&sock);
     let raise = Arc::new(AtomicBool::new(false));
-    let listener = Listener::bind(&sock).ok();
 
     let saved_size = store::Settings::load().win_size.unwrap_or([1280.0, 840.0]);
     let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).ok().map(|i| {
@@ -148,18 +125,14 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             if let Some(l) = listener {
                 let (raise, ctx) = (raise.clone(), cc.egui_ctx.clone());
-                std::thread::spawn(move || {
-                    for mut c in l.incoming().flatten() {
-                        let mut b = [0u8; 8];
-                        let _ = c.read(&mut b);
-                        raise.store(true, Ordering::Relaxed);
-                        ctx.request_repaint();
-                    }
+                daemon::serve_raises(l, move || {
+                    raise.store(true, Ordering::Relaxed);
+                    ctx.request_repaint();
                 });
             }
             Ok(Box::new(app::App::new(cc, raise)))
         }),
     );
-    let _ = std::fs::remove_file(socket_path());
+    // (dropping `_window` removes the socket)
     r
 }

@@ -55,7 +55,17 @@ fn a_lock_keeps_its_file_readable() {
     assert!(!platform::fs::try_lock(&b, true).unwrap(), "already held");
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "4242\n", "the owner line stays readable");
     drop(a);
-    assert!(platform::fs::try_lock(&b, true).unwrap(), "free once its holder closes the file");
+    // Another test's child can still hold the file for a moment: between its fork and its exec it
+    // has a copy of every descriptor (they close at the exec), and the lock goes with the last one.
+    let mut free = false;
+    for _ in 0..100 {
+        free = platform::fs::try_lock(&b, true).unwrap();
+        if free {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(free, "free once its holder closes the file (and other tests' children have exec'd)");
     drop(b);
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -316,13 +326,13 @@ fn terminal_child() {
     let Some(mark) = std::env::var_os("LLM_PANEL_TEST_TERMINAL") else { return };
     let mark = std::path::PathBuf::from(mark);
     assert_eq!(std::env::var_os("PATH").as_deref(), mark.parent().map(|d| d.as_os_str()), "PATH must hold only the fake terminal");
-    let mut c = platform::desktop::launch_in_terminal("/", "t", std::path::Path::new("/opt/x/aider"), &["a b"], "LLM_PANEL_TEST_KEY", "v 1")
+    let mut c = platform::desktop::launch_in_terminal("/", "t", std::path::Path::new("/opt/x/aider"), &["a b"], &[("LLM_PANEL_TEST_KEY", "v 1"), ("LLM_PANEL_TEST_OTHER", "2")])
         .expect("the terminal on the PATH");
     assert!(c.wait().unwrap().success());
 }
 
 /// The terminal is looked for on the `PATH`, started with the program's arguments as they are,
-/// and gets the extra environment variable.
+/// and gets the extra environment variables.
 #[cfg(unix)]
 #[test]
 fn a_terminal_on_the_path_is_started() {
@@ -331,13 +341,13 @@ fn a_terminal_on_the_path_is_started() {
     let mark = d.join("ran");
     let fake = d.join("ptyxis");
     // shell builtins only: the PATH holds nothing else
-    std::fs::write(&fake, format!("#!/bin/sh\nprintf '%s\\n' \"$LLM_PANEL_TEST_KEY\" \"$@\" > '{}'\n", mark.display())).unwrap();
+    std::fs::write(&fake, format!("#!/bin/sh\nprintf '%s\\n' \"$LLM_PANEL_TEST_KEY\" \"$LLM_PANEL_TEST_OTHER\" \"$@\" > '{}'\n", mark.display())).unwrap();
     platform::fs::set_mode(&fake, 0o755).unwrap();
     let out = child_of_this_test("terminal_child", &[("LLM_PANEL_TEST_TERMINAL", mark.to_str().unwrap())]).env("PATH", &d).output().unwrap();
     let ran = std::fs::read_to_string(&mark).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&d);
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert_eq!(ran.lines().collect::<Vec<_>>(), ["v 1", "--standalone", "--new-window", "--working-directory=/", "--", "/opt/x/aider", "a b"]);
+    assert_eq!(ran.lines().collect::<Vec<_>>(), ["v 1", "2", "--standalone", "--new-window", "--working-directory=/", "--", "/opt/x/aider", "a b"]);
 }
 
 #[cfg(unix)]

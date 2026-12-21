@@ -1,0 +1,12 @@
+# A model server that isn't running (LLM_PANEL_QT_FAKE=down: a local model on a dead port, which
+# this app may not start): the note in the status line, and a send it gives back.
+start LLM_PANEL_QT_FAKE=down
+mark loaded2
+app open:Weekend hiking plan
+app wait:1500
+app shot:SHOTS/chat-06-server-stopped.png
+app send:Is it still on?
+app wait:600
+app shot:SHOTS/chat-07-given-back.png
+mark done2
+quit

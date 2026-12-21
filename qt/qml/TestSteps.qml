@@ -13,6 +13,19 @@ import LlmPanel
 //   fold:1|0 (the sidebar)  code:N (artifact N's source)  wide:1|0 (the pane)  toast:TEXT
 //   theme:NAME=VALUE (a Theme value, e.g. zoom=1.25)
 //   rect:TEXT[:N] (where the Nth button named TEXT is: a button's name is its text or tooltip)
+//   submit:TEXT (typed and sent from the composer)  held (the message waiting for the reply)
+//   palette:QUERY  pick:N (the palette's Nth entry)  find:TEXT  findnext  chatmenu  folders
+//   listmenu:ROW  thinkmenu  remember:MSG  closeall  hot:MSG (the pointer on message MSG)
+//   thought:MSG (its reasoning opened or closed)  folder:NAME (folded or unfolded)  pin
+//   move:FOLDER (the chat in the window; "" takes it out)  attach:PATH  retry:MSG  rename:TITLE
+//   startmodel  stopmodel  serverwait:STATE (until the server is in it, up to 30 s)  modelmenu
+//   ctxmenu  ctx:TOKENS  profile:N  serverlog (the log, at its end)
+//   settings:PAGE (Settings on a page; "" the last one)  settingsclose  settingsfind:WORDS
+//   settingsscroll:PX  setting:NAME=JSON  editprofile:N (-1 a new one)  editpreset:N
+//   memorymode:0|1  addfact:TEXT
+//   tools (the Tools menu)  toolspage:KEY (a tool's page)  tool:KEY=DIR (opens a tool: a stand-in)
+//   running (logs what quitting would leave running)  close (the window's close: it may ask)
+//   quitchoice:cancel|leave|stop (the quit prompt's answer)
 // spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
 // comes late is a real drop and not a frame there was nothing new to draw.
 Item {
@@ -24,9 +37,22 @@ Item {
     required property Loader artifactPane
     required property Item composer
     required property Item toast
+    required property var commandPalette
+    required property var findBar
+    required property var chatMenu
+    required property var thinkMenu
+    required property var rememberDialog
+    required property Item chatHeader
+    required property Item sidebar
+    required property var serverLog
+    required property var settingsPage
+    required property var toolsMenu
+    required property var quitPrompt
     property var steps: []
     property int at: 0
     property bool firstFrame: false
+    // when a step that waits for something began (0: none is waiting)
+    property double waitingSince: 0
 
     function log(s) {
         Backend.log("qt: " + s);
@@ -142,7 +168,9 @@ Item {
             {
                 const cut = arg.lastIndexOf(":");
                 const nth = cut < 0 ? NaN : parseInt(arg.slice(cut + 1));
-                const found = buttons(t.win.contentItem, isNaN(nth) ? arg : arg.slice(0, cut), []);
+                const name = isNaN(nth) ? arg : arg.slice(0, cut);
+                // the window, then its menus and dialogs
+                const found = buttons(Overlay.overlay, name, buttons(t.win.contentItem, name, []));
                 log("rect " + rect(found[isNaN(nth) ? 0 : nth]) + " of " + found.length);
                 break;
             }
@@ -209,6 +237,177 @@ Item {
             break;
         case "proxy":
             log("proxy-hits " + Backend.proxyHits());
+            break;
+        case "submit":
+            t.composer.text = arg;
+            t.composer.submit();
+            break;
+        case "held":
+            log("held " + JSON.stringify(t.win.messages.held));
+            break;
+        case "palette":
+            t.commandPalette.show();
+            t.commandPalette.type(arg);
+            wait = 400;
+            break;
+        case "pick":
+            t.commandPalette.pick(parseInt(arg));
+            wait = 300;
+            break;
+        case "find":
+            t.findBar.show();
+            t.findBar.type(arg);
+            log("find " + t.findBar.rows.length + " at " + t.findBar.at + " row " + t.chatView.findRow);
+            break;
+        case "findnext":
+            t.findBar.step(1);
+            log("find at " + t.findBar.at + " row " + t.chatView.findRow);
+            break;
+        case "chatmenu":
+            t.win.chatMenuAt(true);
+            break;
+        case "folders":
+            t.chatMenu.page = "folders";
+            break;
+        case "listmenu":
+            {
+                const row = parseInt(arg);
+                t.chatList.menuRequested(t.win.chats.chatId(row), t.chatList, Math.round(120 * Theme.zoom), Math.round((row + 1.5) * Theme.rowHeight));
+                break;
+            }
+        case "thinkmenu":
+            t.thinkMenu.openUnder(t.composer.thinkChip);
+            break;
+        case "remember":
+            t.win.remember(parseInt(arg));
+            break;
+        case "closeall":
+            t.chatMenu.close();
+            t.thinkMenu.close();
+            t.sidebar.modelMenu.close();
+            t.sidebar.contextMenu.close();
+            t.serverLog.close();
+            t.settingsPage.modelSheet.editor.close();
+            t.settingsPage.modelSheet.contextMenu.close();
+            t.settingsPage.chatSheet.presetEditor.close();
+            t.toolsMenu.close();
+            t.quitPrompt.close();
+            t.commandPalette.close();
+            t.rememberDialog.close();
+            t.findBar.hide();
+            break;
+        case "hot":
+            t.chatView.hoveredMsg = parseInt(arg);
+            break;
+        case "thought":
+            t.chatView.toggleThought(parseInt(arg), false);
+            break;
+        case "folder":
+            t.win.chats.toggleFolder(arg);
+            break;
+        case "pin":
+            t.win.chats.togglePin(t.win.messages.chatId);
+            break;
+        case "move":
+            t.win.chats.moveToFolder(t.win.messages.chatId, arg);
+            break;
+        case "attach":
+            t.win.messages.attach(arg);
+            break;
+        case "retry":
+            t.chatView.follow = true;
+            t.win.messages.retry(parseInt(arg));
+            break;
+        case "rename":
+            t.win.chats.rename(t.win.messages.chatId, arg);
+            break;
+        case "startmodel":
+            Backend.startModel();
+            break;
+        case "stopmodel":
+            Backend.stopModel();
+            break;
+        case "serverwait":
+            if (Backend.serverState !== arg && Date.now() - (waitingSince || Date.now()) < 30000) {
+                if (!waitingSince)
+                    waitingSince = Date.now();
+                at--;
+                wait = 100;
+                break;
+            }
+            log("server " + Backend.serverState + (Backend.serverState === arg ? "" : " (waited for " + arg + ")") + " after " + Math.round((Date.now() - (waitingSince || Date.now())) / 100) / 10 + " s");
+            waitingSince = 0;
+            break;
+        case "modelmenu":
+            t.sidebar.modelMenu.openUnder(t.sidebar.modelCard.nameItem);
+            break;
+        case "ctxmenu":
+            t.sidebar.contextMenu.openUnder(t.sidebar.modelCard.contextItem);
+            break;
+        case "ctx":
+            Backend.setContext(parseInt(arg));
+            break;
+        case "profile":
+            Backend.selectProfile(parseInt(arg));
+            break;
+        case "serverlog":
+            t.serverLog.show();
+            break;
+        case "settings":
+            t.win.openSettings(arg);
+            break;
+        case "settingsclose":
+            t.win.closeSettings();
+            break;
+        case "settingsfind":
+            t.settingsPage.search.text = arg;
+            break;
+        case "settingsscroll":
+            t.settingsPage.flick.contentY = parseInt(arg);
+            break;
+        case "setting":
+            Backend.setSetting(arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1));
+            break;
+        case "editprofile":
+            t.settingsPage.modelSheet.editor.edit(parseInt(arg));
+            break;
+        case "editpreset":
+            t.settingsPage.chatSheet.presetEditor.edit(t.settingsPage.chatSheet.presets, parseInt(arg));
+            break;
+        case "memorymode":
+            if (arg === "1")
+                t.settingsPage.memorySheet.openText();
+            else
+                t.settingsPage.memorySheet.mode = 0;
+            break;
+        case "addfact":
+            if (t.settingsPage.memorySheet.change("add", -1, arg))
+                t.settingsPage.memorySheet.added = t.settingsPage.memorySheet.added.concat([arg]);
+            break;
+        case "tools":
+            t.toolsMenu.prepare();
+            t.toolsMenu.openOver(t.sidebar.toolsButton);
+            break;
+        case "toolspage":
+            t.toolsMenu.page = arg;
+            break;
+        case "tool":
+            Backend.openTool(arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1));
+            break;
+        case "running":
+            log("running: " + Backend.running());
+            break;
+        case "close":
+            log("close");
+            t.win.close();
+            break;
+        case "quitchoice":
+            log("quit prompt: " + arg);
+            t.quitPrompt.close();
+            if (arg === "leave")
+                t.quitPrompt.leaveRequested();
+            else if (arg === "stop")
+                t.quitPrompt.stopRequested();
             break;
         case "quit":
             log("quit");

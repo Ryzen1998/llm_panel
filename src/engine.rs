@@ -13,6 +13,7 @@ pub mod apps;
 pub mod old_artifacts;
 pub mod core;
 pub mod daemon;
+pub mod dsh;
 pub mod effort;
 pub mod guard;
 pub mod jcode;

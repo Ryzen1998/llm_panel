@@ -118,16 +118,34 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// Fonts and colours shared by the pages made here (as LLM Panel looks).
-const BASE_CSS: &str = r#"
+/// A thin neutral scroll bar, for light pages and dark ones (Chromium's own is light on a page that
+/// names no colour scheme): 10 px, no track. A page's own scroll bar rules come later and win.
+macro_rules! scrollbar_css {
+    () => {
+        "::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(128, 134, 148, 0.45) padding-box; border: 2px solid transparent; border-radius: 5px; }
+::-webkit-scrollbar-thumb:hover { background-color: rgba(128, 134, 148, 0.65); }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+"
+    };
+}
+const SCROLLBAR_CSS: &str = scrollbar_css!();
+
+/// Fonts and colours shared by the pages made here: Graphite (`design/system/SPEC.md`), the
+/// window's own values (`qt/qml/Theme.qml`): bg1, bg2, bg3, line, lineStrong, textProse, text,
+/// textDim, textMuted, accent, inset, bad.
+const BASE_CSS: &str = concat!(
+    r#"
 @font-face { font-family: Inter; src: url(/fonts/Inter-Regular.ttf); font-weight: 400; }
 @font-face { font-family: Inter; src: url(/fonts/Inter-SemiBold.ttf); font-weight: 600; }
-@font-face { font-family: "JetBrains Mono"; src: url(/fonts/JetBrainsMono.ttf); }
-:root { color-scheme: dark; --bg: #1a1e26; --surface: #222732; --raised: #2a303e; --border: #2c3240;
-  --border-strong: #3a4254; --text: #dadfea; --strong: #eef1f8; --muted: #9aa3b8; --faint: #6a738a;
-  --rose: #e58fbd; --lilac: #b4a1db; --code: #12151c; --err: #e7707d; }
+@font-face { font-family: "Adwaita Mono"; src: url(/fonts/AdwaitaMono-Regular.ttf); }
+:root { color-scheme: dark; --bg: #111214; --surface: #17181b; --raised: #1d1f23; --border: #1f2126;
+  --border-strong: #2b2e35; --text: #dcdde1; --strong: #e8e9ec; --muted: #a4a8b0; --faint: #7b808a;
+  --accent: #6e8bff; --code: #0c0d0f; --err: #f06a62; }
 html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 Inter, system-ui, sans-serif; }
-"#;
+"#,
+    scrollbar_css!()
+);
 
 // ------------------------------------------------------------------ html
 
@@ -142,7 +160,7 @@ pub fn html_page(source: &str) -> String {
             "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n</head>\n<body>\n{doc}\n</body>\n</html>\n"
         );
     }
-    let mut head = format!("<script>{HELPER}</script>");
+    let mut head = format!("<style>{SCROLLBAR_CSS}</style><script>{HELPER}</script>");
     match merge_import_map(&doc) {
         Some(merged) => doc = merged,
         None => head.push_str(&import_map()),
@@ -416,10 +434,12 @@ pub fn react_page(title: &str, source: &str) -> String {
 <style>
 @font-face {{ font-family: Inter; src: url(/fonts/Inter-Regular.ttf); font-weight: 400; }}
 @font-face {{ font-family: Inter; src: url(/fonts/Inter-SemiBold.ttf); font-weight: 600; }}
+@font-face {{ font-family: "Adwaita Mono"; src: url(/fonts/AdwaitaMono-Regular.ttf); }}
+{SCROLLBAR_CSS}
 html, body {{ margin: 0; }}
 body {{ font-family: Inter, system-ui, sans-serif; }}
 #lp-error {{ margin: 24px; padding: 14px 16px; border-radius: 10px; background: #fdecee; color: #9b1c2c;
-  font: 13px/1.5 "JetBrains Mono", ui-monospace, monospace; white-space: pre-wrap; }}
+  font: 13px/1.5 "Adwaita Mono", ui-monospace, monospace; white-space: pre-wrap; }}
 </style>
 </head>
 <body>
@@ -471,44 +491,44 @@ fn mermaid_init() -> &'static str {
   fontFamily: "Inter, system-ui, sans-serif",
   themeVariables: {
     darkMode: true,
-    background: "#1a1e26",
+    background: "#111214",
     fontFamily: "Inter, system-ui, sans-serif",
     fontSize: "15px",
-    primaryColor: "#2a303e",
-    primaryTextColor: "#eef1f8",
-    primaryBorderColor: "#b4a1db",
-    secondaryColor: "#2f2a3a",
-    secondaryTextColor: "#eef1f8",
-    secondaryBorderColor: "#e58fbd",
-    tertiaryColor: "#222732",
-    tertiaryTextColor: "#dadfea",
-    tertiaryBorderColor: "#3a4254",
-    lineColor: "#9aa3b8",
-    textColor: "#dadfea",
-    mainBkg: "#2a303e",
-    nodeBorder: "#b4a1db",
-    clusterBkg: "#222732",
-    clusterBorder: "#3a4254",
-    titleColor: "#eef1f8",
-    edgeLabelBackground: "#222732",
-    noteBkgColor: "#3a3346",
-    noteTextColor: "#eef1f8",
-    noteBorderColor: "#e58fbd",
-    actorBkg: "#2a303e",
-    actorBorder: "#b4a1db",
-    actorTextColor: "#eef1f8",
-    signalColor: "#dadfea",
-    signalTextColor: "#dadfea",
-    labelBoxBkgColor: "#2a303e",
-    labelBoxBorderColor: "#b4a1db",
-    labelTextColor: "#eef1f8",
-    loopTextColor: "#dadfea",
-    activationBkgColor: "#3a3346",
-    activationBorderColor: "#e58fbd",
-    sequenceNumberColor: "#1a1e26",
-    pie1: "#b4a1db", pie2: "#e58fbd", pie3: "#63c895", pie4: "#f0c674", pie5: "#7fb4e6", pie6: "#e7707d",
-    pieTitleTextColor: "#eef1f8", pieSectionTextColor: "#1a1e26", pieLegendTextColor: "#dadfea", pieStrokeColor: "#1a1e26",
-    git0: "#b4a1db", git1: "#e58fbd", git2: "#63c895", git3: "#f0c674",
+    primaryColor: "#1d1f23",
+    primaryTextColor: "#e8e9ec",
+    primaryBorderColor: "#2b2e35",
+    secondaryColor: "#26282e",
+    secondaryTextColor: "#e8e9ec",
+    secondaryBorderColor: "#2b2e35",
+    tertiaryColor: "#17181b",
+    tertiaryTextColor: "#dcdde1",
+    tertiaryBorderColor: "#2b2e35",
+    lineColor: "#7b808a",
+    textColor: "#dcdde1",
+    mainBkg: "#1d1f23",
+    nodeBorder: "#2b2e35",
+    clusterBkg: "#17181b",
+    clusterBorder: "#2b2e35",
+    titleColor: "#e8e9ec",
+    edgeLabelBackground: "#17181b",
+    noteBkgColor: "#26282e",
+    noteTextColor: "#e8e9ec",
+    noteBorderColor: "#6e8bff",
+    actorBkg: "#1d1f23",
+    actorBorder: "#2b2e35",
+    actorTextColor: "#e8e9ec",
+    signalColor: "#dcdde1",
+    signalTextColor: "#dcdde1",
+    labelBoxBkgColor: "#1d1f23",
+    labelBoxBorderColor: "#2b2e35",
+    labelTextColor: "#e8e9ec",
+    loopTextColor: "#dcdde1",
+    activationBkgColor: "#26282e",
+    activationBorderColor: "#6e8bff",
+    sequenceNumberColor: "#111214",
+    pie1: "#6e8bff", pie2: "#7fd6c2", pie3: "#3fcf8e", pie4: "#f0b450", pie5: "#9aa9ff", pie6: "#f06a62",
+    pieTitleTextColor: "#e8e9ec", pieSectionTextColor: "#111214", pieLegendTextColor: "#dcdde1", pieStrokeColor: "#111214",
+    git0: "#6e8bff", git1: "#7fd6c2", git2: "#3fcf8e", git3: "#f0b450",
   },
 });"##
 }
@@ -527,10 +547,10 @@ body {{ box-sizing: border-box; min-height: 100vh; padding: 32px; display: flex;
 #out {{ width: 100%; display: flex; justify-content: center; }}
 #out svg {{ max-width: 100%; height: auto; }}
 .lp-wait {{ color: var(--muted); margin-top: 20vh; }}
-.lp-fail {{ max-width: 720px; width: 100%; margin-top: 8vh; padding: 16px 18px; border-radius: 12px; border: 1px solid #5a3440;
-  background: #2a1f26; color: var(--text); }}
+.lp-fail {{ max-width: 720px; width: 100%; margin-top: 8vh; padding: 16px 18px; border-radius: 12px;
+  border: 1px solid rgba(240, 106, 98, 0.5); background: rgba(240, 106, 98, 0.11); color: var(--text); }}
 .lp-fail b {{ color: var(--err); font-weight: 600; }}
-.lp-fail pre {{ margin: 10px 0 0; font: 13px/1.5 "JetBrains Mono", ui-monospace, monospace; white-space: pre-wrap; color: var(--muted); }}
+.lp-fail pre {{ margin: 10px 0 0; font: 13px/1.5 "Adwaita Mono", ui-monospace, monospace; white-space: pre-wrap; color: var(--muted); }}
 </style>
 <script src="/lib/mermaid.js"></script>
 </head>
@@ -604,21 +624,21 @@ h1 {{ font-size: 1.9em; margin-top: 0.2em; }}
 h2 {{ font-size: 1.45em; padding-bottom: 0.3em; border-bottom: 1px solid var(--border); }}
 h3 {{ font-size: 1.2em; }}
 p, ul, ol, table, blockquote, pre {{ margin: 0 0 1em; }}
-a {{ color: var(--rose); text-decoration: none; }}
+a {{ color: var(--accent); text-decoration: none; }}
 a:hover {{ text-decoration: underline; }}
 strong {{ color: var(--strong); font-weight: 600; }}
-code {{ font: 0.88em "JetBrains Mono", ui-monospace, monospace; background: var(--raised); padding: 0.15em 0.4em; border-radius: 6px; }}
+code {{ font: 0.88em "Adwaita Mono", ui-monospace, monospace; background: var(--raised); padding: 0.15em 0.4em; border-radius: 6px; }}
 pre {{ background: var(--code); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; overflow: auto; }}
 pre code {{ background: none; padding: 0; font-size: 13px; line-height: 1.55; }}
 pre.mermaid {{ background: none; border: none; text-align: center; font-family: Inter, sans-serif; }}
-blockquote {{ margin-left: 0; padding: 2px 16px; border-left: 3px solid var(--lilac); color: var(--muted); }}
+blockquote {{ margin-left: 0; padding: 2px 16px; border-left: 3px solid var(--border-strong); color: var(--muted); }}
 table {{ border-collapse: collapse; width: 100%; font-size: 14px; }}
 th, td {{ border: 1px solid var(--border-strong); padding: 7px 11px; text-align: left; }}
 th {{ background: var(--surface); color: var(--strong); font-weight: 600; }}
 hr {{ border: none; border-top: 1px solid var(--border); margin: 2em 0; }}
 img {{ max-width: 100%; }}
 li {{ margin: 0.2em 0; }}
-input[type=checkbox] {{ accent-color: var(--rose); }}
+input[type=checkbox] {{ accent-color: var(--accent); }}
 </style>
 </head>
 <body>
