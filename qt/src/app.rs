@@ -55,6 +55,11 @@ pub mod qobject {
         #[qproperty(QString, activity, READ, NOTIFY)]
         // A reply, a compaction or a send waiting for the model is on its way (in any chat).
         #[qproperty(bool, busy, READ, NOTIFY)]
+        // A message sent now can go out (the model is ready or loading, or sending starts it);
+        // when it can't, `serverNote` says why.
+        #[qproperty(bool, can_send, READ, NOTIFY)]
+        // How long the reply streaming now has been thinking, in seconds (-1 when it isn't).
+        #[qproperty(i32, think_secs, READ, NOTIFY)]
         type Backend = super::BackendRust;
     }
 
@@ -132,6 +137,8 @@ pub struct BackendRust {
     live_speed: QString,
     activity: QString,
     busy: bool,
+    can_send: bool,
+    think_secs: i32,
 }
 
 impl Default for BackendRust {
@@ -161,6 +168,8 @@ impl Default for BackendRust {
             live_speed: QString::default(),
             activity: QString::default(),
             busy: false,
+            can_send: true,
+            think_secs: -1,
         }
     }
 }
@@ -297,6 +306,8 @@ impl qobject::Backend {
         put!(self, live_speed, live_speed_changed, q(&st.live_speed));
         put!(self, activity, activity_changed, q(&st.activity));
         put!(self, busy, busy_changed, st.busy);
+        put!(self, can_send, can_send_changed, st.can_send);
+        put!(self, think_secs, think_secs_changed, st.think_secs.clamp(-1, i32::MAX as i64) as i32);
     }
 
     /// From the chat thread: a toast.

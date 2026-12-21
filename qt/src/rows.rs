@@ -49,6 +49,10 @@ pub struct Row {
     pub streaming: bool,
     pub footer: String,
     pub head: Arc<Head>,
+    /// An artifact's version (from 1) and how many the chat has of it; 0 for other rows. The
+    /// session sets them, as they depend on the whole chat.
+    pub art_version: usize,
+    pub art_versions: usize,
     /// The highlighted code, made the first time the row is shown (or by `Colours` while a reply
     /// streams, so the window never colours code then).
     pub code_html: RefCell<Option<String>>,
@@ -61,6 +65,7 @@ impl Row {
             && (self.msg, self.first, self.last, self.streaming) == (o.msg, o.first, o.last, o.streaming)
             && self.footer == o.footer
             && self.head == o.head
+            && (self.art_version, self.art_versions) == (o.art_version, o.art_versions)
     }
 }
 
@@ -110,9 +115,11 @@ pub fn rows_of(m: &Message, msg: usize, streaming: bool, compacted: bool, look: 
         streaming,
         footer: String::new(),
         head: head.clone(),
+        art_version: 0,
+        art_versions: 0,
         code_html: RefCell::new(None),
     };
-    let empty = || Block { kind: Kind::Text, html: String::new(), code: String::new(), lang: String::new(), title: String::new(), state: "" };
+    let empty = || Block { kind: Kind::Text, html: String::new(), code: String::new(), lang: String::new(), title: String::new(), id: String::new(), state: "" };
     let mut rows: Vec<Row> = if m.role == "user" {
         let html = markdown::plain_html(&m.content);
         vec![row(RowKind::User, Block { html, ..empty() })]

@@ -52,6 +52,9 @@ pub mod qobject {
         #[qproperty(bool, compacting, READ, NOTIFY)]
         #[qproperty(QString, attachments, READ, NOTIFY)]
         #[qproperty(bool, attaching, READ, NOTIFY)]
+        // A message sent during a reply, waiting for it to end ("" for none): it goes out when
+        // the reply ends well, else back to the composer (`sendRejected`).
+        #[qproperty(QString, held, READ, NOTIFY)]
         type MessageModel = super::MessageRust;
     }
 
@@ -100,8 +103,24 @@ pub mod qobject {
         #[qinvokable]
         fn new_chat(self: Pin<&mut MessageModel>);
         /// Sends a message with the attachments added so far (starting a chat if none is shown).
+        /// During a reply it is held, and goes out when the reply ends (`held`).
         #[qinvokable]
         fn send(self: Pin<&mut MessageModel>, text: &QString);
+        /// The held message back to the composer, unsent (`sendRejected` with no reason).
+        #[qinvokable]
+        fn unhold(self: Pin<&mut MessageModel>);
+        /// Message `msg` as the user copies it: a reply as Markdown, its artifacts as code.
+        #[qinvokable]
+        fn copy_text(self: &MessageModel, msg: i32) -> QString;
+        /// The versions of the artifact with this id, in order: JSON `[{"row", "version"}]`.
+        #[qinvokable]
+        fn artifact_versions(self: &MessageModel, id: &QString) -> QString;
+        /// The first row of message `msg`, or -1.
+        #[qinvokable]
+        fn first_row(self: &MessageModel, msg: i32) -> i32;
+        /// The rows whose words hold this text (any case), in order: JSON `[row, …]`.
+        #[qinvokable]
+        fn find(self: &MessageModel, text: &QString) -> QString;
         /// Sends this text in place of message `msg` (the user's), as a new version of it.
         #[qinvokable]
         fn edit(self: Pin<&mut MessageModel>, msg: i32, text: &QString);
@@ -198,6 +217,9 @@ const REMEMBERED: i32 = 276;
 const ERROR: i32 = 277;
 const STOPPED: i32 = 278;
 const COMPACTED: i32 = 279;
+const ART_ID: i32 = 280;
+const ART_VERSION: i32 = 281;
+const ART_VERSIONS: i32 = 282;
 
 pub struct MessageRust {
     title: QString,
@@ -210,6 +232,7 @@ pub struct MessageRust {
     compacting: bool,
     attachments: QString,
     attaching: bool,
+    held: QString,
     /// This model's id with the chat thread.
     view: u64,
     look: Look,
@@ -240,6 +263,7 @@ impl Default for MessageRust {
             compacting: false,
             attachments: QString::from("[]"),
             attaching: false,
+            held: QString::default(),
             view: 0,
             look: Look::default(),
             rows: Vec::new(),
@@ -351,6 +375,9 @@ impl qobject::MessageModel {
             ERROR => s(&h.error),
             STOPPED => QVariant::from(&h.stopped),
             COMPACTED => QVariant::from(&h.compacted),
+            ART_ID => s(&r.block.id),
+            ART_VERSION => QVariant::from(&(r.art_version as i32)),
+            ART_VERSIONS => QVariant::from(&(r.art_versions as i32)),
             _ => QVariant::default(),
         }
     }
@@ -382,6 +409,9 @@ impl qobject::MessageModel {
             (ERROR, "error"),
             (STOPPED, "stopped"),
             (COMPACTED, "compacted"),
+            (ART_ID, "artId"),
+            (ART_VERSION, "artVersion"),
+            (ART_VERSIONS, "artVersions"),
         ] {
             h.insert(role, QByteArray::from(name));
         }
@@ -428,9 +458,6 @@ impl qobject::MessageModel {
     }
 
     fn send_as(mut self: Pin<&mut Self>, text: String, edit: Option<usize>) {
-        if self.streaming {
-            return;
-        }
         if self.attaching {
             self.as_mut().put_status("Wait for the attachments to load");
             return;
@@ -446,9 +473,45 @@ impl qobject::MessageModel {
             r.update_us.clear();
         }
         self.as_mut().put_attachments();
-        self.as_mut().put_streaming(true);
-        self.as_mut().put_status("Sending…");
+        // (during a reply it is held: the reply's status stays)
+        if !self.streaming {
+            self.as_mut().put_streaming(true);
+            self.as_mut().put_status("Sending…");
+        }
         hub().send(Msg::Send { view: self.view, text, atts, edit, cmd });
+    }
+
+    fn unhold(self: Pin<&mut Self>) {
+        self.act(Act::Unhold, false);
+    }
+
+    fn copy_text(&self, msg: i32) -> QString {
+        let Ok(msg) = usize::try_from(msg) else { return QString::default() };
+        let view = self.view;
+        let text = hub().ask(|reply| Msg::Text { view, msg, reply }, Duration::from_secs(2)).unwrap_or_default();
+        QString::from(text.as_str())
+    }
+
+    fn artifact_versions(&self, id: &QString) -> QString {
+        let id = id.to_string();
+        let v: Vec<_> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.kind == RowKind::Block(Kind::Artifact) && r.block.id == id)
+            .map(|(i, r)| json!({"row": i, "version": r.art_version}))
+            .collect();
+        QString::from(json!(v).to_string().as_str())
+    }
+
+    fn first_row(&self, msg: i32) -> i32 {
+        let Ok(msg) = usize::try_from(msg) else { return -1 };
+        self.rows.iter().position(|r| r.msg == msg).map(|i| i as i32).unwrap_or(-1)
+    }
+
+    fn find(&self, text: &QString) -> QString {
+        let rows = find_rows(&self.rows, &text.to_string());
+        QString::from(json!(rows).to_string().as_str())
     }
 
     /// A command about this chat. `busy`: it puts something on its way (`streaming` from now).
@@ -598,7 +661,16 @@ impl qobject::MessageModel {
         if r.kind != RowKind::Block(Kind::Artifact) {
             return QString::default();
         }
-        let v = json!({"kind": r.block.lang, "title": r.block.title, "source": r.block.code, "state": r.block.state});
+        let v = json!({
+            "kind": r.block.lang,
+            "title": r.block.title,
+            "source": r.block.code,
+            "state": r.block.state,
+            "id": r.block.id,
+            "version": r.art_version,
+            "versions": r.art_versions,
+            "row": row,
+        });
         QString::from(v.to_string().as_str())
     }
 
@@ -678,6 +750,11 @@ impl qobject::MessageModel {
         self.as_mut().put_chat_tokens(u.chat_tokens.min(i32::MAX as u64) as i32);
         self.as_mut().put_compacting(u.compacting);
         self.as_mut().put_status(&u.status);
+        let held = QString::from(u.held.as_str());
+        if self.held != held {
+            self.as_mut().rust_mut().held = held;
+            self.as_mut().held_changed();
+        }
         let busy = u.streaming || self.awaiting.is_some();
         self.as_mut().put_streaming(busy);
         if let Some(e) = u.done {
@@ -744,7 +821,9 @@ impl qobject::MessageModel {
     }
 
     fn put_attachments(mut self: Pin<&mut Self>) {
-        let v: Vec<_> = self.pending.iter().map(|a| json!({"name": a.name, "kind": a.kind})).collect();
+        // (a picture's bytes are base64)
+        let size = |a: &Attachment| if a.kind == "image" { a.data.len() / 4 * 3 } else { a.text.len() };
+        let v: Vec<_> = self.pending.iter().map(|a| json!({"name": a.name, "kind": a.kind, "size": size(a)})).collect();
         let s = QString::from(json!(v).to_string().as_str());
         if self.attachments != s {
             self.as_mut().rust_mut().attachments = s;
@@ -820,8 +899,53 @@ impl qobject::MessageModel {
     }
 }
 
+/// The rows whose words hold `text` (any case): a message's words, a code block's code, an
+/// artifact's title.
+fn find_rows(rows: &[Row], text: &str) -> Vec<usize> {
+    let want = text.trim().to_lowercase();
+    if want.is_empty() {
+        return Vec::new();
+    }
+    rows.iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            let words = match r.kind {
+                RowKind::User | RowKind::Block(Kind::Text) => plain(&r.block.html),
+                RowKind::Block(Kind::Code) => r.block.code.clone(),
+                RowKind::Block(Kind::Artifact) => r.block.title.clone(),
+            };
+            words.to_lowercase().contains(&want)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The words of the rich text the rows hold: tags out, the entities `markdown.rs` writes decoded.
+fn plain(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ");
+    let out = out.replace("&amp;", "&");
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{find_rows, plain};
+    use crate::markdown::{Look, blocks};
+    use crate::rows::rows_of;
+    use llm_panel_engine::store::Message;
     use super::local_path;
     use std::path::PathBuf;
 
@@ -832,5 +956,21 @@ mod tests {
         assert_eq!(local_path("/home/me/plain.txt"), Some(PathBuf::from("/home/me/plain.txt")));
         assert_eq!(local_path("file:///tmp/%zz"), Some(PathBuf::from("/tmp/%zz")));
         assert_eq!(local_path("  "), None);
+    }
+
+    #[test]
+    fn find_looks_at_the_words_not_the_tags() {
+        assert_eq!(plain("<p>Fish &amp; <b>chips</b> &lt;3</p>"), "Fish & chips <3");
+        let look = Look::default();
+        let reply = Message { role: "assistant".into(), content: "Use **span** here.\n\n```rust\nlet style = 1;\n```".into(), ..Default::default() };
+        let mut rows = rows_of(&Message::user("What is a span?".into(), vec![]), 0, false, false, &look);
+        rows.extend(rows_of(&reply, 1, false, false, &look));
+        assert_eq!(rows.len(), 3);
+        assert_eq!(find_rows(&rows, "SPAN"), [0, 1]);
+        // inside the code, and never in a tag's name or attributes
+        assert_eq!(find_rows(&rows, "let style"), [2]);
+        assert_eq!(find_rows(&rows, "style"), [2]);
+        assert!(find_rows(&rows, "  ").is_empty());
+        assert_eq!(blocks("x", false, &look).len(), 1);
     }
 }

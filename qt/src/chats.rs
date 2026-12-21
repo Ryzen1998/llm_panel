@@ -1,6 +1,7 @@
-//! `ChatListModel`: the saved chats, pinned first and then newest, grouped by day (Today,
-//! Yesterday, …) like the egui sidebar, and what the sidebar does with them: rename, delete, pin,
-//! folders, search. The list comes from the chat thread (`hub.rs`), which keeps it current.
+//! `ChatListModel`: the saved chats as the egui sidebar lists them (the pinned ones; the folders,
+//! each with its chats unless it is folded; the rest by day: Today, Yesterday, …), and what the
+//! sidebar does with them: rename, delete, pin, folders, search. The list comes from the chat
+//! thread (`hub.rs`), which keeps it current.
 use crate::hub::{Msg, hub};
 use crate::session::{self, Act, ChatItem};
 use cxx_qt::{CxxQtType, Threading};
@@ -23,6 +24,8 @@ pub mod qobject {
         type QHash_i32_QByteArray = cxx_qt_lib::QHash<cxx_qt_lib::QHashPair_i32_QByteArray>;
         include!("cxx-qt-lib/qstring.h");
         type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/qlist.h");
+        type QList_i32 = cxx_qt_lib::QList<i32>;
     }
 
     #[auto_cxx_name]
@@ -45,6 +48,11 @@ pub mod qobject {
         fn begin_reset_model(self: Pin<&mut ChatListModel>);
         #[inherit]
         fn end_reset_model(self: Pin<&mut ChatListModel>);
+        #[inherit]
+        fn index(self: &ChatListModel, row: i32, column: i32, parent: &QModelIndex) -> QModelIndex;
+        #[inherit]
+        #[qsignal]
+        fn data_changed(self: Pin<&mut ChatListModel>, top_left: &QModelIndex, bottom_right: &QModelIndex, roles: &QList_i32);
     }
 
     #[auto_cxx_name]
@@ -87,10 +95,14 @@ pub mod qobject {
         fn new_folder(self: &ChatListModel, name: &QString);
         #[qinvokable]
         fn delete_folder(self: &ChatListModel, name: &QString);
+        /// Folds the folder in the list, or unfolds it (kept in the settings, as the egui app does).
+        #[qinvokable]
+        fn toggle_folder(self: &ChatListModel, name: &QString);
         /// Searches the chats' titles and messages; the answer comes as `found`.
         #[qinvokable]
         fn search(self: &ChatListModel, query: &QString);
-        /// Search results as JSON: `[{"id", "title", "msg" (-1 for the title), "snippet"}]`.
+        /// Search results as JSON: `[{"id", "title", "msg" (-1 for the title), "snippet", "when"}]`;
+        /// `snippet` is rich text with the words searched for in `<b>`.
         #[qsignal]
         fn found(self: Pin<&mut ChatListModel>, query: QString, results: QString);
     }
@@ -110,6 +122,11 @@ const MESSAGES: i32 = 259;
 const ID: i32 = 260;
 const PINNED: i32 = 261;
 const FOLDER: i32 = 262;
+const KIND: i32 = 263;
+const WHEN: i32 = 264;
+const LIVE: i32 = 265;
+const COUNT: i32 = 266;
+const COLLAPSED: i32 = 267;
 
 impl cxx_qt::Initialize for qobject::ChatListModel {
     fn initialize(self: Pin<&mut Self>) {
@@ -134,6 +151,11 @@ impl qobject::ChatListModel {
             ID => s(&it.id),
             PINNED => QVariant::from(&it.pinned),
             FOLDER => s(&it.folder),
+            KIND => s(it.kind),
+            WHEN => s(&it.when),
+            LIVE => QVariant::from(&it.live),
+            COUNT => QVariant::from(&(it.count as i32)),
+            COLLAPSED => QVariant::from(&it.collapsed),
             _ => QVariant::default(),
         }
     }
@@ -148,6 +170,11 @@ impl qobject::ChatListModel {
             (ID, "chatId"),
             (PINNED, "pinned"),
             (FOLDER, "folder"),
+            (KIND, "kind"),
+            (WHEN, "when"),
+            (LIVE, "live"),
+            (COUNT, "count"),
+            (COLLAPSED, "collapsed"),
         ] {
             h.insert(role, QByteArray::from(name));
         }
@@ -166,7 +193,17 @@ impl qobject::ChatListModel {
 
     /// From the chat thread: the list as it is now.
     pub fn set_items(mut self: Pin<&mut Self>, items: Vec<ChatItem>, folders: Vec<String>) {
-        if items != self.items {
+        let same_rows = items.len() == self.items.len() && items.iter().zip(&self.items).all(|(a, b)| (a.kind, &a.id, a.group) == (b.kind, &b.id, b.group) && (a.kind == "chat" || a.title == b.title));
+        if same_rows {
+            // the same rows in the same places (a time, a title, a dot changed): only those change,
+            // so the list keeps where it was scrolled to
+            let changed: Vec<usize> = items.iter().zip(&self.items).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+            self.as_mut().rust_mut().items = items;
+            for i in changed {
+                let at = self.index(i as i32, 0, &QModelIndex::default());
+                self.as_mut().data_changed(&at, &at, &cxx_qt_lib::QList::<i32>::default());
+            }
+        } else {
             let n = items.len() as i32;
             self.as_mut().begin_reset_model();
             self.as_mut().rust_mut().items = items;
@@ -185,9 +222,18 @@ impl qobject::ChatListModel {
 
     /// From the chat thread: search results.
     pub fn show_found(self: Pin<&mut Self>, query: String, hits: Vec<FoundChat>) {
+        let when = |id: &str| self.items.iter().find(|it| it.id == id).map(|it| it.when.clone()).unwrap_or_default();
         let v: Vec<_> = hits
             .iter()
-            .map(|h| json!({"id": h.id, "title": h.title, "msg": h.idx.map(|i| i as i64).unwrap_or(-1), "snippet": h.snippet}))
+            .map(|h| {
+                json!({
+                    "id": h.id,
+                    "title": h.title,
+                    "msg": h.idx.map(|i| i as i64).unwrap_or(-1),
+                    "snippet": marked(&h.snippet, &query),
+                    "when": when(&h.id),
+                })
+            })
             .collect();
         self.found(QString::from(query.as_str()), QString::from(json!(v).to_string().as_str()));
     }
@@ -241,5 +287,55 @@ impl qobject::ChatListModel {
 
     fn search(&self, query: &QString) {
         command(Cmd::Search { query: query.to_string() });
+    }
+
+    fn toggle_folder(&self, name: &QString) {
+        hub().send(Msg::Act { view: session::SELF, cmd: 0, act: Act::ToggleFolder(name.to_string()) });
+    }
+}
+
+/// `text` as rich text, with each word of `query` in it (any ASCII case) in `<b>`.
+pub fn marked(text: &str, query: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for w in query.split_whitespace().map(str::to_ascii_lowercase).filter(|w| !w.is_empty()) {
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(&w) {
+            spans.push((from + i, from + i + w.len()));
+            from += i + w.len();
+        }
+    }
+    spans.sort_unstable();
+    // words that overlap or touch are one mark
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in spans {
+        match merged.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let (mut out, mut at) = (String::new(), 0);
+    for (a, b) in merged {
+        out.push_str(&esc(&text[at..a]));
+        out.push_str("<b>");
+        out.push_str(&esc(&text[a..b]));
+        out.push_str("</b>");
+        at = b;
+    }
+    out.push_str(&esc(&text[at..]));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::marked;
+
+    #[test]
+    fn search_words_are_marked_and_the_rest_escaped() {
+        assert_eq!(marked("winit has no <drop> events on Wayland", "wayland drop"), "winit has no &lt;<b>drop</b>&gt; events on <b>Wayland</b>");
+        assert_eq!(marked("WAYLAND_DISPLAY", "wayland"), "<b>WAYLAND</b>_DISPLAY");
+        assert_eq!(marked("abcabc", "abc bca"), "<b>abcabc</b>");
+        assert_eq!(marked("plain", ""), "plain");
     }
 }

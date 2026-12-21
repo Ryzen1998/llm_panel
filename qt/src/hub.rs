@@ -39,6 +39,8 @@ pub enum Msg {
     Setting(String, Value),
     Toast(String, bool),
     ListNow(Sender<(Vec<ChatItem>, Vec<String>)>),
+    /// Message `msg` of the view's chat as the user copies it ("" if there is none).
+    Text { view: u64, msg: usize, reply: Sender<String> },
     /// The window closed: stop what's in flight, save, and say when done.
     Quit(Sender<()>),
 }
@@ -202,6 +204,9 @@ impl Qt {
             Msg::Toast(text, err) => self.dispatch_outs(vec![Out::Toast { text, err }], s),
             Msg::ListNow(reply) => {
                 let _ = reply.send(s.list());
+            }
+            Msg::Text { view, msg, reply } => {
+                let _ = reply.send(s.message_text(view, msg).unwrap_or_default());
             }
         }
     }

@@ -5,7 +5,8 @@
 //!
 //! The last user message can ask for something on purpose: `[[think]]` thinks first,
 //! `[[short]]` is answered in one line, `[[slow]]` sends a piece every 120 ms, `[[error]]` gets an
-//! HTTP 500, and `[[drop]]` loses the connection halfway. Every request is kept (`requests()`).
+//! HTTP 500, `[[drop]]` loses the connection halfway, and `[[artifact]]` is answered with a small
+//! page in an artifact block (the same id each time: each is a new version of it). Every request is kept (`requests()`).
 use llm_panel_engine::store::ModelProfile;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -83,7 +84,9 @@ fn serve(mut s: TcpStream) {
     if s.write_all(head.as_bytes()).is_err() {
         return;
     }
-    let reply = if ask.contains("[[short]]") || ask.contains("[[think]]") || ask.contains("[[drop]]") || ask.contains("[[slow]]") {
+    let reply = if ask.contains("[[artifact]]") {
+        ARTIFACT
+    } else if ask.contains("[[short]]") || ask.contains("[[think]]") || ask.contains("[[drop]]") || ask.contains("[[slow]]") {
         SHORT
     } else {
         static N: AtomicUsize = AtomicUsize::new(0);
@@ -172,6 +175,9 @@ fn pieces_of(text: &str) -> Vec<String> {
 const THOUGHTS: &str = "The user wants a short answer. I'll think it over for a moment, then reply in one line.";
 
 const SHORT: &str = "Here is a short scripted reply, written in a few small pieces so it streams for a moment.";
+
+/// `[[artifact]]`: a page in an artifact block, between two lines of text.
+const ARTIFACT: &str = "Here it is: a timer you can keep open.\n\n<artifact id=\"pomodoro-timer\" type=\"html\" title=\"Pomodoro timer\">\n<!DOCTYPE html>\n<html>\n<body style=\"font-family: sans-serif\">\n<h1 id=\"t\">25:00</h1>\n<button onclick=\"start()\">Start</button>\n<script>\nlet left = 25 * 60;\nfunction start() {\n  setInterval(() => {\n    left -= 1;\n    document.getElementById('t').textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');\n  }, 1000);\n}\n</script>\n</body>\n</html>\n</artifact>\n\nSpace starts it.";
 
 const REPLIES: &[&str] = &[
     r#"## Reading a file line by line in Rust

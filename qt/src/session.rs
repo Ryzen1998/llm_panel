@@ -8,10 +8,12 @@
 //! `out` to the QObjects. So the window's thread never reads, saves or renders a chat, and the
 //! tests drive a session directly (against the scripted server, in a home of their own).
 use crate::markdown::Look;
-use crate::rows::{self, Colours, Row};
+use crate::markdown::Kind;
+use crate::rows::{self, Colours, Row, RowKind};
 use llm_panel_engine::api;
 use llm_panel_engine::core::Core;
 use llm_panel_engine::effort::Effort;
+use llm_panel_engine::old_artifacts;
 use llm_panel_engine::proto::{ChatMeta, Cmd, Ev, FoundChat, StateView};
 use llm_panel_engine::repaint::Repaint;
 use llm_panel_engine::server::Status as Server;
@@ -54,20 +56,30 @@ Write it on its own lines, like this:
 by name and can use Tailwind classes. Nothing else loads: no CDNs, fonts or images from the internet.
 - To change an artifact, write the whole new version with the same id. Don't repeat its code outside the block.";
 
-/// A saved chat as the list shows it.
+/// A row of the chat list: a saved chat, or a folder. As in the egui sidebar: the pinned chats,
+/// then the folders, each followed by its chats unless it is folded, then the other chats by day.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatItem {
+    /// "chat", or "folder" (`title` is its name).
+    pub kind: &'static str,
     pub id: String,
     pub title: String,
-    /// "Pinned", or its day ("Today", "Yesterday", …) as the egui sidebar groups them.
+    /// Its section: "Pinned", "Folders", or a day ("Today", "Yesterday", …).
     pub group: &'static str,
     /// Its file in the store.
     pub path: String,
     pub messages: usize,
     pub pinned: bool,
-    /// Its folder, "" for none.
+    /// Its folder, "" for none (a folder's row: its own name).
     pub folder: String,
     pub updated: f64,
+    /// When it last changed, short: "14:02" today, "Sat" this week, "Nov 3" this year, "Nov 2024".
+    pub when: String,
+    /// A reply, a compaction or a send waiting for the model is on its way in it.
+    pub live: bool,
+    /// A folder's row: how many chats it has, and whether it is folded.
+    pub count: usize,
+    pub collapsed: bool,
 }
 
 /// What the window shows of the app as a whole: `Backend`'s properties. The names are the design's
@@ -107,6 +119,10 @@ pub struct Status {
     pub activity: String,
     /// A reply, a compaction or a waiting send is in flight (in any chat).
     pub busy: bool,
+    /// A message sent now can go out: the model is ready or loading, or a send starts it.
+    pub can_send: bool,
+    /// How long the reply streaming now has been thinking, in seconds (-1 when it isn't).
+    pub think_secs: i64,
 }
 
 /// A view's chat as it changed, for its `MessageModel`.
@@ -130,6 +146,8 @@ pub struct ViewUpdate {
     pub streaming: bool,
     pub compacting: bool,
     pub status: String,
+    /// A message sent while something was on its way, waiting for it to end ("" for none).
+    pub held: String,
     /// That something ended: "" or what went wrong.
     pub done: Option<String>,
     /// The window sets it once it has taken this update in; a streaming reply waits for it.
@@ -161,8 +179,32 @@ pub enum Act {
     Instructions(String),
     GenTitle,
     Export(String, bool),
+    /// The held message back to the composer, unsent.
+    Unhold,
+    /// Folds a folder of the list, or unfolds it.
+    ToggleFolder(String),
     /// Any other command, as it is (the list's, the settings', search).
     Core(Cmd),
+}
+
+/// A message sent while a reply (or a compaction, or a send waiting for the model) was on its way
+/// in the same chat: it goes out when that ends well, else back to the composer.
+struct Held {
+    chat_id: String,
+    text: String,
+    atts: Vec<Attachment>,
+    edit: Option<usize>,
+}
+
+impl Held {
+    /// What the window shows of it.
+    fn shown(&self) -> String {
+        match (self.text.trim(), self.atts.len()) {
+            ("", 1) => "1 attachment".into(),
+            ("", n) => format!("{n} attachments"),
+            (t, _) => t.to_string(),
+        }
+    }
 }
 
 /// What a view had on its way.
@@ -199,6 +241,7 @@ struct Meta {
     streaming: bool,
     compacting: bool,
     status: String,
+    held: String,
 }
 
 /// One window showing a chat.
@@ -228,6 +271,11 @@ struct View {
     /// A send of this view's was given back: the reason, for the end it makes.
     rejected: Option<String>,
     sent: Option<Meta>,
+    held: Option<Held>,
+    /// What becomes of the held message, decided when what it waited for ends: it goes out, or
+    /// back to the composer with why.
+    release: Option<Held>,
+    give_back: Option<(Held, String)>,
 }
 
 impl View {
@@ -250,6 +298,9 @@ impl View {
             status_err: false,
             rejected: None,
             sent: None,
+            held: None,
+            release: None,
+            give_back: None,
         }
     }
 }
@@ -263,6 +314,9 @@ pub struct Session {
     views: BTreeMap<u64, View>,
     list: Vec<ChatItem>,
     folders: Vec<String>,
+    /// The chats as the core lists them, and the chats something is on its way in (for the list).
+    chats: Vec<ChatMeta>,
+    live_ids: Vec<String>,
     state: Option<StateView>,
     live: Option<Live>,
     last_speed: Option<f64>,
@@ -292,6 +346,8 @@ impl Session {
             views: BTreeMap::new(),
             list: Vec::new(),
             folders: Vec::new(),
+            chats: Vec::new(),
+            live_ids: Vec::new(),
             state: None,
             live: None,
             last_speed: None,
@@ -361,6 +417,7 @@ impl Session {
 
     /// Shows this chat in the view.
     pub fn open(&mut self, view: u64, chat_id: &str, cmd: u64) {
+        self.give_back_held(view, "Not sent: you opened another chat");
         let Some(v) = self.views.get_mut(&view) else { return };
         v.cmd = cmd;
         v.status.clear();
@@ -373,6 +430,7 @@ impl Session {
 
     /// A new, empty chat in the view (saved once it has a message).
     pub fn new_chat(&mut self, view: u64, cmd: u64) {
+        self.give_back_held(view, "Not sent: you started a new chat");
         let Some(v) = self.views.get_mut(&view) else { return };
         v.cmd = cmd;
         v.status.clear();
@@ -384,11 +442,24 @@ impl Session {
     }
 
     /// Sends a message to the view's chat (starting one if it has none): `edit` sends it in place
-    /// of that message instead, as a new version.
+    /// of that message instead, as a new version. While a reply (a compaction, a send waiting for
+    /// the model) is on its way in that chat, the message is held and goes out when it ends.
     pub fn send(&mut self, view: u64, text: String, atts: Vec<Attachment>, edit: Option<usize>, cmd: u64) {
+        let busy = self.busy_ids();
         let Some(v) = self.views.get_mut(&view) else { return };
         v.cmd = cmd;
         v.touched = true;
+        self.focus = Some(view);
+        if let Some(chat_id) = v.chat.as_ref().map(|c| c.id.clone()).filter(|id| busy.contains(id)) {
+            if v.held.is_some() {
+                let reason = "Not sent: a message is already waiting for this reply to end".to_string();
+                self.out.push(Out::Rejected { view, text, atts, reason });
+            } else {
+                v.held = Some(Held { chat_id, text, atts, edit });
+            }
+            self.absorb();
+            return;
+        }
         v.status.clear();
         v.status_err = false;
         self.focus = Some(view);
@@ -437,6 +508,19 @@ impl Session {
                 self.suggest_fact(view, idx);
                 None
             }
+            Act::Unhold => {
+                self.give_back_held(view, "");
+                None
+            }
+            Act::ToggleFolder(name) => {
+                let mut folded = self.collapsed();
+                if folded.contains(&name) {
+                    folded.retain(|f| *f != name);
+                } else {
+                    folded.push(name);
+                }
+                Some(Cmd::SetSetting { key: "collapsed_folders".into(), value: json!(folded) })
+            }
             Act::Core(c) => Some(c),
         };
         let deleted = match &c {
@@ -470,6 +554,69 @@ impl Session {
     pub fn set_setting(&mut self, key: &str, value: Value) {
         self.core.handle(SELF, Cmd::SetSetting { key: key.to_string(), value });
         self.absorb();
+    }
+
+    /// Message `msg` of the view's chat as the user would copy it: a reply as Markdown, its
+    /// artifacts as code blocks (as the egui app copies them); `None` if there is no such message.
+    pub fn message_text(&self, view: u64, msg: usize) -> Option<String> {
+        let m = self.views.get(&view)?.chat.as_ref()?.messages.get(msg)?;
+        Some(if m.role == "user" { m.content.clone() } else { llm_panel_engine::old_artifacts::to_markdown(&m.content).into_owned() })
+    }
+
+    /// The chats something is on its way in: a reply, a send waiting for the model, a compaction.
+    fn busy_ids(&self) -> Vec<String> {
+        [self.core.live_chat(), self.core.pending_chat(), self.core.compacting_chat()].into_iter().flatten().map(String::from).collect()
+    }
+
+    /// The folders folded in the list (the settings').
+    fn collapsed(&self) -> Vec<String> {
+        let v = self.state.as_ref().and_then(|s| s.settings.get("collapsed_folders").cloned());
+        v.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+    }
+
+    /// The view's held message goes back to its composer, unsent (`why`: what the window says).
+    fn give_back_held(&mut self, view: u64, why: &str) {
+        if let Some(h) = self.views.get_mut(&view).and_then(|v| v.held.take()) {
+            self.out.push(Out::Rejected { view, text: h.text, atts: h.atts, reason: why.to_string() });
+            if let Some(v) = self.views.get_mut(&view) {
+                v.touched = true;
+            }
+        }
+    }
+
+    /// The list again, if what it shows has changed (the chats, the folders, what is folded,
+    /// where something is on its way).
+    fn relist(&mut self) {
+        let items = items(&self.chats, &self.folders, &self.collapsed(), &self.live_ids);
+        if items != self.list {
+            self.list = items.clone();
+            self.out.push(Out::List(items, self.folders.clone()));
+        }
+    }
+
+    /// What was decided for held messages when what they waited for ended: send them, or give
+    /// them back.
+    fn release_held(&mut self) {
+        let ids: Vec<u64> = self.views.iter().filter(|(_, v)| v.release.is_some() || v.give_back.is_some()).map(|(&id, _)| id).collect();
+        let mut sent = false;
+        for id in ids {
+            let Some(v) = self.views.get_mut(&id) else { continue };
+            let (back, go) = (v.give_back.take(), v.release.take());
+            v.touched = true;
+            if let Some((h, reason)) = back {
+                self.out.push(Out::Rejected { view: id, text: h.text, atts: h.atts, reason });
+            }
+            if let Some(h) = go {
+                v.status.clear();
+                v.status_err = false;
+                self.core.send_with(id, h.chat_id, h.text, h.atts, h.edit);
+                sent = true;
+            }
+        }
+        if sent {
+            self.absorb_events();
+            self.flush();
+        }
     }
 
     /// Stops what is in flight and saves what there is (the window is closing). The model server
@@ -529,14 +676,14 @@ impl Session {
                     for v in self.views.values_mut() {
                         v.touched = true;
                     }
+                    // (what is folded is a setting)
+                    self.relist();
                 }
                 Ev::Chats { chats, folders } => {
-                    let items = items(chats);
-                    if items != self.list || folders != self.folders {
-                        self.list = items.clone();
-                        self.folders = folders.clone();
-                        self.out.push(Out::List(items, folders));
-                    }
+                    // (every folder has a row: a change of folders changes the list)
+                    self.chats = chats;
+                    self.folders = folders;
+                    self.relist();
                 }
                 Ev::Chat { chat } => self.on_chat(to, *chat),
                 Ev::Delta { chat_id, reasoning, content } => self.on_delta(&chat_id, &reasoning, &content),
@@ -629,12 +776,18 @@ impl Session {
 
     fn flush(&mut self) {
         self.sync_live();
+        let busy = self.busy_ids();
+        if busy != self.live_ids {
+            self.live_ids = busy;
+            self.relist();
+        }
         let ids: Vec<u64> = self.views.iter().filter(|(_, v)| v.touched).map(|(&id, _)| id).collect();
         for id in ids {
             if let Some(u) = self.view_update(id) {
                 self.out.push(Out::View(id, u));
             }
         }
+        self.release_held();
     }
 
     fn view_update(&mut self, id: u64) -> Option<ViewUpdate> {
@@ -682,6 +835,24 @@ impl Session {
             v.cache.truncate(msgs.len());
             first_changed.get_or_insert(msgs.len());
         }
+        // each artifact's version: its blocks with the same id along the chat (a new version
+        // changes the cards of the ones before it)
+        let places = v.cache.iter().enumerate().flat_map(|(mi, (_, rows))| {
+            rows.iter().enumerate().filter(|(_, r)| r.kind == RowKind::Block(Kind::Artifact) && !r.block.id.is_empty()).map(move |(ri, r)| ((mi, ri), r.block.id.as_str()))
+        });
+        let mut numbered: Vec<(usize, usize, usize, usize)> = Vec::new();
+        for versions in old_artifacts::index_by(places).into_values() {
+            let n = versions.len();
+            numbered.extend(versions.into_iter().enumerate().map(|(k, (mi, ri))| (mi, ri, k + 1, n)));
+        }
+        for (mi, ri, ver, of) in numbered {
+            let r = &mut v.cache[mi].1[ri];
+            if (r.art_version, r.art_versions) != (ver, of) {
+                r.art_version = ver;
+                r.art_versions = of;
+                first_changed = Some(first_changed.map_or(mi, |f| f.min(mi)));
+            }
+        }
         let from = if reset { 0 } else { first_changed.unwrap_or(msgs.len()) };
         let start: usize = v.cache[..from].iter().map(|(_, r)| r.len()).sum();
         let rows: Vec<Row> = v.cache[from..].iter().flat_map(|(_, r)| r.iter().cloned()).collect();
@@ -702,22 +873,40 @@ impl Session {
         } else if let Some(t0) = v.busy_since.take() {
             let reply = last.filter(|m| m.role == "assistant");
             let err = reply.and_then(|m| m.error.clone());
+            // why a held message doesn't go out ("" if it does)
+            let not_sent: String;
             if let Some(why) = v.rejected.take() {
                 v.status = why.clone();
+                not_sent = format!("Not sent: {why}");
                 done = Some(why);
             } else if v.busy == Busy::Compact {
                 // its toast says how it went ("Conversation compacted", "Compact failed: …"); none: stopped
                 if v.status.is_empty() {
                     v.status = "Stopped".into();
                 }
+                let well = !v.status_err && v.status != "Stopped";
+                not_sent = if well { String::new() } else { "Not sent: the compaction didn't finish".into() };
                 done = Some(if v.status_err { v.status.clone() } else { String::new() });
             } else {
-                v.status = match (&err, reply.is_some_and(|m| m.stopped)) {
+                let stopped = reply.is_some_and(|m| m.stopped);
+                v.status = match (&err, stopped) {
                     (Some(e), _) => e.clone(),
                     (None, true) => "Stopped".into(),
                     _ => format!("Done in {:.1} s", t0.elapsed().as_secs_f64()),
                 };
+                not_sent = match (&err, stopped) {
+                    (Some(_), _) => "Not sent: the reply failed".into(),
+                    (None, true) => "Not sent: you stopped the reply".into(),
+                    _ => String::new(),
+                };
                 done = Some(err.unwrap_or_default());
+            }
+            if let Some(h) = v.held.take() {
+                if not_sent.is_empty() && h.chat_id == chat_id {
+                    v.release = Some(h);
+                } else {
+                    v.give_back = Some((h, if not_sent.is_empty() { "Not sent".into() } else { not_sent }));
+                }
             }
         } else if let Some(why) = v.rejected.take() {
             // given back before it was on its way at all
@@ -750,6 +939,7 @@ impl Session {
             streaming: busy,
             compacting: compact_now,
             status,
+            held: v.held.as_ref().map(Held::shown).unwrap_or_default(),
         };
         v.dirty = false;
         // nothing the window shows has changed (a server poll, a piece that renders the same)
@@ -775,6 +965,7 @@ impl Session {
             streaming: meta.streaming,
             compacting: meta.compacting,
             status: meta.status,
+            held: meta.held,
             done,
             ack: v.shown.clone(),
         })
@@ -798,7 +989,9 @@ impl Session {
             return;
         }
         // while a reply streams its time and speed change all the time: a few times a second
-        let only_time = self.sent.as_ref().is_some_and(|s| Status { activity: st.activity.clone(), live_speed: st.live_speed.clone(), ..s.clone() } == st);
+        let only_time = self.sent.as_ref().is_some_and(|s| {
+            Status { activity: st.activity.clone(), live_speed: st.live_speed.clone(), think_secs: st.think_secs, ..s.clone() } == st
+        });
         if only_time && self.status_at.elapsed() < STATUS_EVERY {
             return;
         }
@@ -848,6 +1041,12 @@ impl Session {
             live_speed: self.live.as_ref().map(|l| self.live_speed(l)).unwrap_or_default(),
             activity: self.activity(),
             busy: st.live_chat.is_some() || st.compacting.is_some() || st.queued,
+            can_send: match st.status {
+                Server::Ready | Server::Loading => true,
+                Server::Stopping => false,
+                Server::Stopped | Server::Crashed => !st.is_remote && st.settings.get("auto_start").and_then(Value::as_bool).unwrap_or(true),
+            },
+            think_secs: self.live.as_ref().filter(|l| l.answered == 0 && l.thought > 0).map(|l| l.t0.elapsed().as_secs() as i64).unwrap_or(-1),
         }
     }
 
@@ -914,22 +1113,71 @@ fn address(p: &ModelProfile) -> String {
     rest.split('/').next().unwrap_or_default().to_string()
 }
 
-fn items(chats: Vec<ChatMeta>) -> Vec<ChatItem> {
-    let today = chrono::Local::now().date_naive();
+/// The list as the egui sidebar has it: the pinned chats; the folders, each with its chats (not the
+/// pinned ones) unless it is folded; then the other chats by day. Newest first in each; chats with
+/// no message yet are left out.
+fn items(chats: &[ChatMeta], folders: &[String], collapsed: &[String], live: &[String]) -> Vec<ChatItem> {
+    let now = chrono::Local::now();
     let dir = store::chat_dir();
-    chats
-        .into_iter()
-        .map(|c| ChatItem {
-            group: if c.pinned { "Pinned" } else { day_group(today, c.updated) },
-            path: dir.join(format!("{}.json", c.id)).to_string_lossy().into_owned(),
-            messages: c.messages,
-            pinned: c.pinned,
-            folder: c.folder.unwrap_or_default(),
-            updated: c.updated,
-            title: c.title,
-            id: c.id,
-        })
-        .collect()
+    let mut chats: Vec<&ChatMeta> = chats.iter().filter(|c| c.messages > 0).collect();
+    chats.sort_by(|a, b| b.updated.total_cmp(&a.updated));
+    let item = |c: &ChatMeta, group: &'static str| ChatItem {
+        kind: "chat",
+        id: c.id.clone(),
+        title: c.title.clone(),
+        group,
+        path: dir.join(format!("{}.json", c.id)).to_string_lossy().into_owned(),
+        messages: c.messages,
+        pinned: c.pinned,
+        folder: c.folder.clone().unwrap_or_default(),
+        updated: c.updated,
+        when: short_time(now, c.updated),
+        live: live.contains(&c.id),
+        count: 0,
+        collapsed: false,
+    };
+    let mut out: Vec<ChatItem> = chats.iter().filter(|c| c.pinned).map(|c| item(c, "Pinned")).collect();
+    for f in folders {
+        let inside: Vec<&&ChatMeta> = chats.iter().filter(|c| !c.pinned && c.folder.as_deref() == Some(f.as_str())).collect();
+        let folded = collapsed.contains(f);
+        out.push(ChatItem {
+            kind: "folder",
+            id: String::new(),
+            title: f.clone(),
+            group: "Folders",
+            path: String::new(),
+            messages: 0,
+            pinned: false,
+            folder: f.clone(),
+            updated: 0.0,
+            when: String::new(),
+            live: inside.iter().any(|c| live.contains(&c.id)),
+            count: inside.len(),
+            collapsed: folded,
+        });
+        if !folded {
+            out.extend(inside.into_iter().map(|c| item(c, "Folders")));
+        }
+    }
+    let filed = |c: &ChatMeta| c.folder.as_ref().is_some_and(|f| folders.contains(f));
+    out.extend(chats.iter().filter(|c| !c.pinned && !filed(c)).map(|c| item(c, day_group(now.date_naive(), c.updated))));
+    out
+}
+
+/// A chat's time as the list shows it: "14:02" today, the day's name this week ("Sat"), "Nov 3"
+/// this year, "Nov 2024" before.
+pub fn short_time(now: chrono::DateTime<chrono::Local>, ts: f64) -> String {
+    let Some(then) = chrono::DateTime::from_timestamp(ts as i64, 0).map(|d| d.with_timezone(&chrono::Local)) else { return String::new() };
+    let days = (now.date_naive() - then.date_naive()).num_days();
+    if days <= 0 {
+        then.format("%H:%M").to_string()
+    } else if days < 7 {
+        then.format("%a").to_string()
+    } else if then.format("%Y").to_string() == now.format("%Y").to_string() {
+        then.format("%b %-d").to_string()
+    } else {
+        then.format("%b %Y").to_string()
+    }
 }
 
 /// The sidebar's day groups (the egui app's `day_group`).
@@ -1005,6 +1253,7 @@ mod tests {
         streamed: Vec<(usize, usize)>,
         saw_thinking: bool,
         statuses: Vec<String>,
+        held: String,
     }
 
     impl Window {
@@ -1032,6 +1281,7 @@ mod tests {
                 self.statuses.push(u.status.clone());
             }
             self.status = u.status;
+            self.held = u.held;
             if let Some(d) = u.done {
                 self.done.push(d);
             }
@@ -1151,12 +1401,34 @@ mod tests {
                 .enumerate()
                 .flat_map(|(i, m)| rows::rows_of(m, i, false, upto.is_some_and(|u| u > 0 && u == i), &Look::default()))
                 .collect();
+            let mut fresh = fresh;
+            number(&mut fresh);
             let rows = &self.win().rows;
             assert_eq!(rows.len(), fresh.len(), "as many rows as a fresh render");
             for (i, (a, b)) in rows.iter().zip(&fresh).enumerate() {
                 assert!(a.same(b), "row {i} is as a fresh render makes it");
             }
         }
+    }
+
+    /// Numbers the artifacts of a chat's rows, all at once, as the engine's index does.
+    fn number(rows: &mut [Row]) {
+        let ids: Vec<(usize, String)> = rows.iter().enumerate().filter(|(_, r)| r.kind == RowKind::Block(Kind::Artifact)).map(|(i, r)| (i, r.block.id.clone())).collect();
+        for versions in old_artifacts::index_by(ids.iter().map(|(i, id)| (*i, id.as_str()))).into_values() {
+            let n = versions.len();
+            for (k, i) in versions.into_iter().enumerate() {
+                (rows[i].art_version, rows[i].art_versions) = (k + 1, n);
+            }
+        }
+    }
+
+    /// The artifact rows of the window: (id, version, of).
+    fn cards(t: &T) -> Vec<(String, usize, usize)> {
+        t.win().rows.iter().filter(|r| r.kind == RowKind::Block(Kind::Artifact)).map(|r| (r.block.id.clone(), r.art_version, r.art_versions)).collect()
+    }
+
+    fn rejected(t: &T) -> Vec<(String, String)> {
+        t.other.iter().filter_map(|o| if let Out::Rejected { view: 1, text, reason, .. } = o { Some((text.clone(), reason.clone())) } else { None }).collect()
     }
 
     /// The text of every message of a request, system prompt included.
@@ -1278,6 +1550,7 @@ mod tests {
             assert!(st.server_note.starts_with("The model server isn't running. This app can't start it yet"), "{st:?}");
             assert_eq!(st.server_address, "127.0.0.1:9");
             assert_eq!(st.model_name, "Stopped model");
+            assert!(!st.can_send, "nothing can start it here");
             assert_eq!(t.win().status, st.server_note, "an idle view shows the note");
             let file = Attachment { name: "notes.txt".into(), kind: "text".into(), text: "some notes".into(), ..Default::default() };
             // (refused at once: the answer comes with the send)
@@ -1309,6 +1582,8 @@ mod tests {
             assert_eq!(m.content, SHORT);
             let last = t.win().rows.last().unwrap();
             assert!(!last.head.thinking && last.head.think_secs.is_some() && !last.head.reasoning.is_empty());
+            assert!(t.status.iter().any(|s| s.think_secs >= 0), "the status counted the thinking");
+            assert_eq!((t.last_status().think_secs, t.last_status().can_send), (-1, true));
         });
     }
 
@@ -1464,6 +1739,156 @@ mod tests {
             assert!(t.win().streaming, "view 1's reply goes on");
             t.act(Act::Stop);
             t.done();
+        });
+    }
+
+    #[test]
+    fn a_message_sent_during_a_reply_waits_for_it_and_then_goes_out() {
+        isolated("a_message_sent_during_a_reply_waits_for_it_and_then_goes_out", || {
+            let mut t = T::new();
+            t.send("[[slow]] first");
+            t.until("the reply", |t| t.s.core.live_chat().is_some());
+            t.send("[[short]] and then this");
+            assert_eq!(t.win().held, "[[short]] and then this");
+            assert!(rejected(&t).is_empty(), "held, not given back");
+            // one at a time: another goes back to the composer
+            t.send("and this too");
+            assert!(rejected(&t).iter().any(|(text, why)| text == "and this too" && why.contains("already waiting")));
+            // the first reply ends: the held one goes out by itself, and is answered
+            t.until("both replies", |t| t.chat().messages.len() == 4 && !t.win().streaming);
+            let m = &t.saved().messages;
+            assert_eq!((m[2].role.as_str(), m[2].content.as_str()), ("user", "[[short]] and then this"));
+            assert!(m[3].error.is_none() && !m[3].content.is_empty());
+            assert_eq!(t.win().held, "");
+            assert_eq!(t.win().done, ["", ""]);
+            t.check_rows();
+        });
+    }
+
+    #[test]
+    fn a_held_message_comes_back_when_the_reply_stops_or_it_is_taken_back() {
+        isolated("a_held_message_comes_back_when_the_reply_stops_or_it_is_taken_back", || {
+            let mut t = T::new();
+            t.send("[[slow]] first");
+            t.until("the reply", |t| t.s.core.live_chat().is_some());
+            let file = Attachment { name: "a.txt".into(), kind: "text".into(), text: "x".into(), ..Default::default() };
+            t.send_with(1, "next", vec![file]);
+            assert_eq!(t.win().held, "next");
+            t.act(Act::Stop);
+            t.done();
+            t.until("the held one back", |t| !rejected(t).is_empty());
+            assert_eq!(rejected(&t), [("next".to_string(), "Not sent: you stopped the reply".to_string())]);
+            assert!(t.other.iter().any(|o| matches!(o, Out::Rejected { atts, .. } if atts.len() == 1)), "with its file");
+            assert_eq!((t.chat().messages.len(), t.win().held.as_str()), (2, ""));
+            // taken back by the user: no reason to show
+            t.other.clear();
+            t.send("[[slow]] again");
+            t.until("the reply", |t| t.s.core.live_chat().is_some());
+            t.send("later");
+            t.act(Act::Unhold);
+            assert_eq!(rejected(&t), [("later".to_string(), String::new())]);
+            t.pump();
+            assert_eq!(t.win().held, "");
+            // opening another chat gives it back too
+            t.other.clear();
+            t.send("later again");
+            let c = t.cmd();
+            t.s.new_chat(1, c);
+            t.pump();
+            assert_eq!(rejected(&t), [("later again".to_string(), "Not sent: you started a new chat".to_string())]);
+            t.act(Act::Stop);
+            t.until("the end", |t| t.s.core.live_chat().is_none());
+        });
+    }
+
+    #[test]
+    fn the_list_has_the_pinned_chats_the_folders_and_the_days() {
+        isolated("the_list_has_the_pinned_chats_the_folders_and_the_days", || {
+            let day = 24.0 * 3600.0;
+            let now = store::now();
+            let chat = |title: &str, pinned: bool, folder: Option<&str>, ago: f64| {
+                let mut c = Chat { title: title.into(), pinned, folder: folder.map(String::from), ..Default::default() };
+                c.messages.push(Message::user("Hi".into(), vec![]));
+                c.updated = now - ago;
+                c.save_keep_time().unwrap();
+                c
+            };
+            let pinned = chat("Pinned one", true, Some("Rust notes"), 5.0 * day);
+            let older = chat("Older in a folder", false, Some("Rust notes"), 2.0 * day);
+            let newer = chat("Newer in a folder", false, Some("Rust notes"), 60.0);
+            let today = chat("Today's", false, None, 30.0);
+            let week = chat("This week's", false, None, 3.0 * day);
+            let mut s = settings();
+            s.folders = vec!["Rust notes".into(), "Empty".into()];
+            let mut t = T::with(s);
+            let list = |t: &T| t.s.list().0.iter().map(|i| (i.kind, i.title.clone(), i.group)).collect::<Vec<_>>();
+            let row = |k: &'static str, title: &str, g: &'static str| (k, title.to_string(), g);
+            assert_eq!(
+                list(&t),
+                [
+                    row("chat", "Pinned one", "Pinned"),
+                    row("folder", "Rust notes", "Folders"),
+                    row("chat", "Newer in a folder", "Folders"),
+                    row("chat", "Older in a folder", "Folders"),
+                    row("folder", "Empty", "Folders"),
+                    row("chat", "Today's", "Today"),
+                    row("chat", "This week's", "Previous 7 days"),
+                ]
+            );
+            let items = t.s.list().0;
+            assert_eq!((items[1].count, items[1].collapsed, items[4].count), (2, false, 0));
+            let local = |ts: f64| chrono::DateTime::from_timestamp(ts as i64, 0).unwrap().with_timezone(&chrono::Local);
+            assert_eq!(items[5].when, local(today.updated).format("%H:%M").to_string());
+            assert_eq!(items[6].when, local(week.updated).format("%a").to_string());
+            assert!(items.iter().all(|i| !i.live));
+            // a folder folds, and stays folded (a setting)
+            t.act(Act::ToggleFolder("Rust notes".into()));
+            t.until("the folder folded", |t| t.s.list().0.len() == 5);
+            assert_eq!(list(&t)[1..3], [row("folder", "Rust notes", "Folders"), row("folder", "Empty", "Folders")]);
+            assert!(t.s.list().0[1].collapsed);
+            assert_eq!(Settings::load().collapsed_folders, ["Rust notes"]);
+            t.act(Act::ToggleFolder("Rust notes".into()));
+            t.until("the folder open again", |t| t.s.list().0.len() == 7);
+            // a chat with a reply on its way says so
+            let c = t.cmd();
+            t.s.open(1, &today.id, c);
+            t.send("[[slow]] more");
+            t.until("the reply", |t| t.s.core.live_chat().is_some());
+            t.pump();
+            assert!(t.s.list().0.iter().any(|i| i.id == today.id && i.live));
+            t.act(Act::Stop);
+            t.until("the end", |t| t.s.list().0.iter().all(|i| !i.live));
+            let _ = (pinned, older, newer);
+        });
+    }
+
+    #[test]
+    fn an_artifact_is_numbered_along_the_chat_and_a_new_version_renumbers_it() {
+        isolated("an_artifact_is_numbered_along_the_chat_and_a_new_version_renumbers_it", || {
+            let art = |id: &str, body: &str| format!("Here.\n\n<artifact id=\"{id}\" type=\"html\" title=\"T\">\n<p>{body}</p>\n</artifact>");
+            let mut c = Chat { title: "Arts".into(), ..Default::default() };
+            c.messages.push(Message::user("Make it".into(), vec![]));
+            c.messages.push(Message { role: "assistant".into(), content: art("pomodoro-timer", "1"), ..Default::default() });
+            c.messages.push(Message::user("And a picture".into(), vec![]));
+            c.messages.push(Message { role: "assistant".into(), content: format!("{}\n\n{}", art("other", "x"), art("pomodoro-timer", "2")), ..Default::default() });
+            c.save().unwrap();
+            let mut t = T::new();
+            let c2 = t.cmd();
+            t.s.open(1, &c.id, c2);
+            t.pump();
+            let card = |id: &str, v: usize, of: usize| (id.to_string(), v, of);
+            assert_eq!(cards(&t), [card("pomodoro-timer", 1, 2), card("other", 1, 1), card("pomodoro-timer", 2, 2)]);
+            t.check_rows();
+            // a third version: the cards before it say "of 3" now
+            t.send("[[artifact]] once more");
+            assert_eq!(t.done(), "");
+            assert_eq!(cards(&t), [card("pomodoro-timer", 1, 3), card("other", 1, 1), card("pomodoro-timer", 2, 3), card("pomodoro-timer", 3, 3)]);
+            t.check_rows();
+            // Copy: a reply as Markdown, its artifact as code
+            let copied = t.s.message_text(1, 5).unwrap();
+            assert!(copied.starts_with("Here it is") && copied.contains("```html\n<!DOCTYPE html>"), "{copied}");
+            assert_eq!(t.s.message_text(1, 4).as_deref(), Some("[[artifact]] once more"));
+            assert_eq!(t.s.message_text(1, 9), None);
         });
     }
 

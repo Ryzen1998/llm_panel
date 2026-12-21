@@ -50,7 +50,7 @@ struct PendingSend {
 }
 
 /// Settings a client may change with `Cmd::SetSetting`.
-const SETTABLE: [&str; 18] = [
+const SETTABLE: [&str; 19] = [
     "memory",
     "temperature",
     "top_p",
@@ -69,6 +69,8 @@ const SETTABLE: [&str; 18] = [
     "idle_unload_mins",
     "auto_title",
     "artifacts",
+    // the sidebar's folded folders (the egui app saves them itself)
+    "collapsed_folders",
 ];
 
 /// How long a queued send tolerates a Stopped/Crashed status right after launching the model:
