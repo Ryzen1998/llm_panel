@@ -1791,4 +1791,56 @@ mod backend {
             assert!(model_saw(from_log).contains("ELDER"));
         }
     }
+
+    /// A step whose command goes on in the background is marked with its Running-list row, and
+    /// when the command ends the step says how and after how long: an exit with its code, and a
+    /// server ended by the row's Stop. The history keeps both.
+    #[test]
+    fn background_steps_are_marked_with_their_row_and_end() {
+        if !enabled("background_steps_are_marked_with_their_row_and_end") {
+            return;
+        }
+        let mut a = agent("backend-bg");
+        let sid = a.session(ApprovalMode::Turbo);
+        let marked = |a: &mut Agent, secs, pred: fn(&agent::Background) -> bool| -> (String, agent::Background) {
+            let Ev::ToolBackground { call_id, background, .. } = a.until(secs, move |e| matches!(e, Ev::ToolBackground { background, .. } if pred(background))) else { unreachable!() };
+            (call_id, background)
+        };
+        // an exit with a code
+        a.say_to(&sid, "Please run scenario:bgexit secs 3 code 3");
+        let (call, bg) = marked(&mut a, 60, |b| b.status == "running");
+        say(&format!("marked: {call} {bg:?}"));
+        assert_eq!(bg.text, "in background");
+        assert!(bg.row_id.starts_with("job:session-"), "{}", bg.row_id);
+        let row = bg.row_id.clone();
+        assert!(wait(10, || a.watch.view().rows.iter().any(|r| r.id == row)), "no row {row}: {:?}", a.watch.view().rows);
+        let (call2, end) = marked(&mut a, 30, |b| b.status != "running");
+        say(&format!("ended: {end:?}"));
+        assert_eq!((call2.as_str(), end.row_id.as_str(), end.status.as_str(), end.exit_code), (call.as_str(), row.as_str(), "exited", Some(3)));
+        assert!(end.text.starts_with("exited with code 3 after ") && end.ran_ms.is_some_and(|ms| (2_500..10_000).contains(&ms)), "{end:?}");
+        // (the Running list hears it from its own stream, a moment later)
+        assert!(wait(10, || a.watch.view().rows.iter().any(|r| r.id == row && r.status == Status::Exited(Some(3)))), "{:?}", a.watch.view().rows);
+
+        // a server, ended by the row's Stop
+        a.say_to(&sid, "Please run scenario:bgserver port 18811");
+        let (call3, bg) = marked(&mut a, 60, |b| b.status == "running");
+        let row3 = bg.row_id.clone();
+        assert!(wait(10, || a.watch.view().rows.iter().any(|r| r.id == row3 && r.status == Status::Running)), "no row {row3}");
+        a.watch.stop(&row3);
+        let (call4, end) = marked(&mut a, 30, |b| b.status != "running");
+        say(&format!("stopped: {end:?}"));
+        assert_eq!((call4.as_str(), end.status.as_str(), end.exit_code), (call3.as_str(), "stopped", None));
+        assert!(end.text.starts_with("stopped after "), "{end:?}");
+
+        // the history
+        a.turn_done(&sid, 60);
+        a.send(Cmd::GetHistory { session_id: sid.clone() });
+        let s2 = sid.clone();
+        let Ev::History { messages, .. } = a.until(30, move |e| matches!(e, Ev::History { session_id, .. } if *session_id == s2)) else { unreachable!() };
+        let bgs: Vec<(String, String)> = messages.iter().filter_map(|m| m.tool.as_ref()).filter_map(|t| Some((t.id.clone(), t.background.as_ref()?.text.clone()))).collect();
+        say(&format!("history: {bgs:?}"));
+        assert_eq!(bgs.len(), 2, "{bgs:?}");
+        assert!(bgs[0].0 == call && bgs[0].1.starts_with("exited with code 3 after "), "{bgs:?}");
+        assert!(bgs[1].0 == call3 && bgs[1].1.starts_with("stopped after "), "{bgs:?}");
+    }
 }

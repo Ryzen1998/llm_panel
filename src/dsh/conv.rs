@@ -7,7 +7,7 @@
 //! `block-end`, the usage, the finish), the durable `assistant/message`, then the stream's `end`
 //! (committed, with the message's seq, or abandoned). Then a `tool/call` and a `tool/result` per
 //! call, and at last `turn/end`.
-use crate::agent::{Ev, HistoryMessage, HistoryTool, Image, StopReason, TodoItem, TodoSnapshot, ToolInfo};
+use crate::agent::{Background, Ev, HistoryMessage, HistoryTool, Image, StopReason, TodoItem, TodoSnapshot, ToolInfo};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -25,9 +25,78 @@ struct Attempt {
     committed: Option<u64>,
 }
 
+/// The commands a session's steps started (dsh registers a job for each command, tied to its
+/// tool call): a command still running when its step's result came went on in the background,
+/// and its `job/settled` says how it ended.
+#[derive(Default)]
+struct Jobs {
+    /// By job id: (call id, the Running list's row id, started ms, in the background).
+    open: HashMap<String, (String, String, u64, bool)>,
+}
+
+impl Jobs {
+    /// Takes in one durable event of session `sid`; a step whose command went to the background,
+    /// or whose background command ended, comes back with what the step shows.
+    fn feed(&mut self, sid: &str, e: &Value) -> Option<(String, Background)> {
+        let d = &e["data"];
+        match e["type"].as_str()? {
+            "job/registered" => {
+                let call = d.pointer("/toolCall/callId").and_then(Value::as_str)?;
+                if !matches!(d["kind"].as_str(), Some("bash" | "pwsh")) {
+                    return None;
+                }
+                let owner = d["owner"].as_str().unwrap_or(sid);
+                let job = s(d, "jobId");
+                let row = format!("job:{owner}:{job}");
+                self.open.insert(job, (call.to_string(), row, d["startedAt"].as_u64().unwrap_or(0), false));
+                None
+            }
+            "tool/result" => {
+                if e.pointer("/surfaceOp/op").and_then(Value::as_str) == Some("replace") {
+                    return None;
+                }
+                let call = d.pointer("/message/toolCallId").and_then(Value::as_str)?;
+                let (_, (call, row, _, bg)) = self.open.iter_mut().find(|(_, t)| t.0 == call && !t.3)?;
+                *bg = true;
+                Some((call.clone(), Background { row_id: row.clone(), status: "running".into(), exit_code: None, ran_ms: None, text: "in background".into() }))
+            }
+            "job/settled" => {
+                let (call, row, started, bg) = self.open.remove(d["jobId"].as_str()?)?;
+                if !bg {
+                    return None;
+                }
+                Some((call, ended(row, d, started)))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// How a background command ended, from its `job/settled`: dsh's `completed` is an exit (its
+/// code is in `detail`, "exit code: 3", when known), `killed` a stop, `failed` a command that
+/// never ran.
+fn ended(row_id: String, d: &Value, started: u64) -> Background {
+    let ran_ms = d["finishedAt"].as_u64().map(|f| f.saturating_sub(d["startedAt"].as_u64().unwrap_or(started)));
+    let after = ran_ms.map(|ms| format!(" after {}", super::procs::elapsed_text(ms))).unwrap_or_default();
+    let exit_code = d["exitCode"].as_i64().or_else(|| d["detail"].as_str()?.split("exit code: ").nth(1)?.split(|c: char| !c.is_ascii_digit() && c != '-').next()?.parse().ok()).and_then(|c| i32::try_from(c).ok());
+    let (status, exit_code, text) = match d["status"].as_str() {
+        Some("killed") => ("stopped", None, format!("stopped{after}")),
+        Some("failed") => ("failed", None, "failed".to_string()),
+        _ => match exit_code {
+            Some(c) => ("exited", Some(c), format!("exited with code {c}{after}")),
+            None => ("exited", None, format!("exited{after}")),
+        },
+    };
+    Background { row_id, status: status.into(), exit_code, ran_ms: if status == "failed" { None } else { ran_ms }, text }
+}
+
 /// One session's translation state.
 #[derive(Default)]
 pub struct Conv {
+    /// The commands its steps started, and which went on in the background.
+    jobs: Jobs,
+    /// What [`Jobs`] said about the last event, for [`Conv::event`] to pass on.
+    job_news: Option<(String, Background)>,
     attempt: Option<Attempt>,
     /// Tool names by call id, for `tool/result` (which names only the call).
     tools: HashMap<String, String>,
@@ -163,6 +232,8 @@ impl Conv {
                     } else {
                         self.quiet(e);
                         self.past_call(e);
+                        // (what's in the background goes on being followed)
+                        self.jobs.feed(sid, e);
                     }
                 }
                 if let Some(seq) = frame["cursor"].as_u64() {
@@ -407,6 +478,7 @@ impl Conv {
             return noted;
         }
         self.quiet(e);
+        self.job_news = self.jobs.feed(sid, e);
         let d = &e["data"];
         match e["type"].as_str() {
             Some("turn/start") => noted.turn_started = true,
@@ -554,6 +626,9 @@ impl Conv {
             Some("compaction/summary") => noted.compacted = true,
             _ => {}
         }
+        if let Some((call_id, background)) = self.job_news.take() {
+            out.push(Ev::ToolBackground { session_id: sid.into(), call_id, background });
+        }
         noted
     }
 }
@@ -607,10 +682,17 @@ pub fn history(records: &[Value], images: &HashMap<String, Image>) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     // tool calls waiting for their result: row index by call id
     let mut calls: HashMap<String, usize> = HashMap::new();
+    let mut jobs = Jobs::default();
     for r in records {
         let e = &r["event"];
         let d = &e["data"];
         let seq = e["seq"].as_u64().unwrap_or(0);
+        if let Some((call, bg)) = jobs.feed("", e)
+            && let Some(&i) = calls.get(&call)
+            && let Some(t) = rows[i].0.tool.as_mut()
+        {
+            t.background = Some(bg);
+        }
         let replace = e["surfaceOp"].get("op").and_then(Value::as_str) == Some("replace");
         match e["type"].as_str() {
             Some("user/message") if typed(d) => {
@@ -640,7 +722,7 @@ pub fn history(records: &[Value], images: &HashMap<String, Image>) -> Vec<Row> {
                 }
                 for b in msg["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool-call") {
                     let id = s(b, "id");
-                    let tool = HistoryTool { id: id.clone(), name: screen_tool(&s(b, "name")).to_string(), input: screen_input(&s(b, "name"), b["arguments"].as_str().unwrap_or("")) };
+                    let tool = HistoryTool { id: id.clone(), name: screen_tool(&s(b, "name")).to_string(), input: screen_input(&s(b, "name"), b["arguments"].as_str().unwrap_or("")), background: None };
                     calls.insert(id, rows.len());
                     rows.push((HistoryMessage::new("tool", String::new(), Some(tool)), seq));
                 }
@@ -714,7 +796,7 @@ pub fn unfinished(records: &[Value]) -> Vec<HistoryTool> {
         for b in r["event"]["data"]["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool-call") {
             let id = s(b, "id");
             if !answered.contains(&id) {
-                out.push(HistoryTool { id, name: screen_tool(&s(b, "name")).to_string(), input: screen_input(&s(b, "name"), b["arguments"].as_str().unwrap_or("")) });
+                out.push(HistoryTool { id, name: screen_tool(&s(b, "name")).to_string(), input: screen_input(&s(b, "name"), b["arguments"].as_str().unwrap_or("")), background: None });
             }
         }
     }
@@ -727,6 +809,60 @@ mod tests {
 
     fn ev(seq: u64, kind: &str, data: Value) -> Value {
         json!({"type": "event", "event": {"type": kind, "seq": seq, "time": 0, "data": data}})
+    }
+
+    /// A step whose command outlives it is marked "in background" with its row; its end comes
+    /// later with how and after how long. A command that ends within its step isn't marked.
+    #[test]
+    fn a_command_left_running_is_marked_and_its_end_follows() {
+        let reg = |seq, job: &str, call: &str| ev(seq, "job/registered", json!({"jobId": job, "owner": "s", "kind": "bash", "label": "x", "startedAt": 1_000, "toolCall": {"callId": call}}));
+        let res = |seq, call: &str| ev(seq, "tool/result", json!({"message": {"toolCallId": call, "isError": false, "content": [{"type": "text", "text": "started background job"}]}}));
+        let settled = |seq, job: &str, status: &str, detail: &str| ev(seq, "job/settled", json!({"jobId": job, "owner": "s", "status": status, "startedAt": 1_000, "finishedAt": 5_000, "detail": detail}));
+        let call = |seq, id: &str| ev(seq, "tool/call", json!({"callId": id, "name": "bash", "arguments": "{\"command\":\"x\"}"}));
+        let frames = [
+            call(1, "c1"), reg(2, "bash-1", "c1"), res(3, "c1"),
+            call(4, "c2"), reg(5, "bash-2", "c2"), settled(6, "bash-2", "completed", "exit code: 0"), res(7, "c2"),
+            call(8, "c3"), reg(9, "bash-3", "c3"), res(10, "c3"),
+            settled(11, "bash-1", "completed", "exit code: 3"),
+            settled(12, "bash-3", "killed", "signal: SIGTERM; cancelled by the user"),
+        ];
+        let mut c = Conv::default();
+        let mut out = Vec::new();
+        for f in &frames {
+            c.frame("s", f, &mut out);
+        }
+        let marks: Vec<(String, String, String, Option<i32>)> = out
+            .iter()
+            .filter_map(|e| match e {
+                Ev::ToolBackground { call_id, background: b, .. } => Some((call_id.clone(), b.row_id.clone(), b.text.clone(), b.exit_code)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                ("c1".to_string(), "job:s:bash-1".to_string(), "in background".to_string(), None),
+                ("c3".into(), "job:s:bash-3".into(), "in background".into(), None),
+                ("c1".into(), "job:s:bash-1".into(), "exited with code 3 after 4s".into(), Some(3)),
+                ("c3".into(), "job:s:bash-3".into(), "stopped after 4s".into(), None),
+            ]
+        );
+        // the ToolBackground comes after the step's ToolDone
+        let done = out.iter().position(|e| matches!(e, Ev::ToolDone { call_id, .. } if call_id == "c1")).unwrap();
+        let bg = out.iter().position(|e| matches!(e, Ev::ToolBackground { call_id, .. } if call_id == "c1")).unwrap();
+        assert!(done < bg);
+        // the history keeps the end
+        let assistant = |seq, id: &str| json!({"type": "event", "event": {"type": "assistant/message", "seq": seq, "time": 0, "data": {"message": {"content": [{"type": "tool-call", "id": id, "name": "bash", "arguments": "{\"command\":\"x\"}"}]}}}});
+        let records: Vec<Value> = [assistant(0, "c1"), reg(2, "bash-1", "c1"), res(3, "c1"), assistant(4, "c2"), reg(5, "bash-2", "c2"), settled(6, "bash-2", "completed", "exit code: 0"), res(7, "c2"), settled(11, "bash-1", "failed", "")]
+            .into_iter()
+            .map(|f| json!({"event": f["event"]}))
+            .collect();
+        let rows = history(&records, &HashMap::new());
+        let bgs: Vec<Option<String>> = rows.iter().filter_map(|(m, _)| m.tool.as_ref()).map(|t| t.background.as_ref().map(|b| format!("{} {}", b.status, b.text))).collect();
+        assert_eq!(bgs, [Some("failed failed".to_string()), None]);
+        // a dsh that names the code itself; an exit with no code
+        assert_eq!(ended("r".into(), &json!({"status": "completed", "exitCode": 2, "startedAt": 0, "finishedAt": 185_000}), 0).text, "exited with code 2 after 3m 05s");
+        assert_eq!(ended("r".into(), &json!({"status": "completed", "startedAt": 0, "finishedAt": 1_000}), 0).text, "exited after 1s");
     }
 
     #[test]
