@@ -1605,4 +1605,81 @@ mod backend {
         assert!(!system.contains("Biscuit"), "in the system prompt: {system}");
         let _ = std::fs::remove_dir_all(home.join(".agents"));
     }
+
+    /// A picture for a message, as the screen makes one (a JPEG of 1,280 px at most).
+    fn picture(w: u32, h: u32) -> agent::Image {
+        let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / w) as u8, (y * 255 / h) as u8, 160]));
+        let a = llm_panel_engine::store::image_attachment(image::DynamicImage::ImageRgb8(img), "pasted image.jpg".into()).expect("a JPEG");
+        ("image/jpeg".to_string(), a.data)
+    }
+
+    /// The pictures (data URLs) of each user message of a request that has some (dsh's own notes
+    /// come as user messages too).
+    fn pictures_sent(req: &serde_json::Value) -> Vec<Vec<String>> {
+        req["body"]["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["role"] == "user")
+            .map(|m| {
+                m["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| p["type"] == "image_url")
+                    .filter_map(|p| p.pointer("/image_url/url").and_then(|u| u.as_str()).map(String::from))
+                    .collect()
+            })
+            .filter(|m: &Vec<String>| !m.is_empty())
+            .collect()
+    }
+
+    /// Pictures: a message's pictures reach the model as data URLs (with its words, or alone, and
+    /// with a steer), and the session's history gives them back on their messages.
+    #[test]
+    fn pictures_reach_the_model_and_come_back() {
+        if !enabled("pictures_reach_the_model_and_come_back") {
+            return;
+        }
+        let mut a = agent("backend-pictures");
+        let sid = a.session(ApprovalMode::Turbo);
+        let from = log_lines();
+        a.send(Cmd::SendMessage { session_id: sid.clone(), content: "Thanks, what is in this picture?".into(), images: vec![picture(64, 48)] });
+        a.turn_done(&sid, 60);
+        let reqs: Vec<serde_json::Value> = requests_since(from).into_iter().filter(|r| r.pointer("/body/tools").is_some()).collect();
+        let sent = pictures_sent(reqs.last().expect("a request"));
+        say(&format!("pictures: {:?}", sent.iter().map(|m| m.iter().map(|u| u.chars().take(40).collect::<String>()).collect::<Vec<_>>()).collect::<Vec<_>>()));
+        assert_eq!(sent.iter().map(Vec::len).collect::<Vec<_>>(), [1], "one message with one picture");
+        let url = &sent[0][0];
+        assert!(url.starts_with("data:image/jpeg;base64,") || url.starts_with("data:image/webp;base64,"), "{}", &url[..40.min(url.len())]);
+
+        // pictures alone, no words
+        let from = log_lines();
+        a.send(Cmd::SendMessage { session_id: sid.clone(), content: String::new(), images: vec![picture(40, 40), picture(30, 60)] });
+        a.turn_done(&sid, 60);
+        let reqs: Vec<serde_json::Value> = requests_since(from).into_iter().filter(|r| r.pointer("/body/tools").is_some()).collect();
+        let sent = pictures_sent(reqs.last().expect("a request"));
+        assert_eq!(sent.iter().map(Vec::len).collect::<Vec<_>>(), [1, 2], "the first message's picture, then the two");
+
+        // the history gives them back, each on its message
+        let from = a.evs.len();
+        a.send(Cmd::GetHistory { session_id: sid.clone() });
+        let Ev::History { messages, .. } = a.until(30, |e| matches!(e, Ev::History { .. })) else { unreachable!() };
+        let users: Vec<(String, Vec<String>)> =
+            messages.iter().filter(|m| m.role == "user").map(|m| (m.content.clone(), m.images.iter().map(|i| i.0.clone()).collect())).collect();
+        say(&format!("history: {users:?}"));
+        assert_eq!(users.len(), 2, "{users:?}");
+        assert_eq!(users[0].0, "Thanks, what is in this picture?");
+        assert_eq!((users[0].1.len(), users[1].1.len()), (1, 2), "{users:?}");
+        assert!(users[1].0.is_empty(), "no words: {:?}", users[1].0);
+        assert!(users.iter().flat_map(|u| &u.1).all(|m| m.starts_with("image/")), "{users:?}");
+        let pics: Vec<&agent::Image> = messages.iter().flat_map(|m| m.images.iter()).collect();
+        assert!(pics.iter().all(|p| image::load_from_memory(&base64_decode(&p.1)).is_ok()), "a picture doesn't decode");
+        assert!(!a.since(from).iter().any(|e| matches!(e, Ev::Error { .. })), "{:#?}", a.since(from));
+    }
+
+    fn base64_decode(s: &str) -> Vec<u8> {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.decode(s).expect("base64")
+    }
 }
