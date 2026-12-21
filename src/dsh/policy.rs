@@ -193,6 +193,11 @@ pub fn verdict(c: &Call) -> Verdict {
     }
 }
 
+/// A call that changes no file: Review mode's snapshot needn't come before it.
+pub fn changes_nothing(tool: &str, input: &Value) -> bool {
+    FREE.contains(&tool) || (tool == "str_replace_editor" && input["command"] == "view") || MCP_RESOURCES.contains(&tool) || matches!(tool, "web_fetch" | "web_search")
+}
+
 /// The rule "Always allow" adds for a dsh call; `None` if it can only be allowed once.
 pub fn rule_for(tool: &str, input: &Value) -> Option<AlwaysRule> {
     let (t, i) = as_jcode(tool, input);

@@ -784,6 +784,13 @@ pub struct Review {
     pub running: Option<(Job, Receiver<JobDone>)>,
     /// The turn in flight is reviewed when it ends.
     pub armed: bool,
+    /// The turn in flight isn't the screen's: a subagent works on after its turn. Reviewed when the
+    /// next turn ends (its result starts one), or before the next message goes.
+    pub helper: bool,
+    /// The turn about to end leaves a subagent at work ([`Ev::HelpersWork`]).
+    pub stays: bool,
+    /// The engine holds the agent's calls until the snapshot being taken is done (its number).
+    pub asked: Option<u64>,
     /// When the last reviewed turn ended.
     pub last_end: Option<Instant>,
     /// Where the transcript of the task in flight begins.
@@ -1252,6 +1259,7 @@ impl CodeState {
         }
         self.items.clear();
         self.running = false;
+        (self.review.helper, self.review.asked) = (false, None);
         self.compacting = false;
         self.title = None;
         // the next session's level is never assumed: its first message carries the Think level
@@ -1483,6 +1491,12 @@ impl CodeState {
             self.phase = "snapshot".into();
             let id = h.id;
             self.held = Some(h);
+            // (what a subagent changed since the last turn is listed first: a snapshot on its own
+            // would take it for the user's)
+            if std::mem::take(&mut self.review.helper) && std::mem::take(&mut self.review.armed) {
+                self.note_review_task();
+                self.queue_job(Job::Finish);
+            }
             self.queue_job(Job::Prepare(Then::Send(id)));
             return;
         }
@@ -1816,6 +1830,35 @@ impl CodeState {
 
     /// A reviewed task begins: notes where its transcript starts and the terminal's activity, so
     /// files changed from the terminal during it can be told apart.
+    /// What runs now is reviewed: with the snapshot it has, else a new one.
+    fn cover(&mut self) {
+        if self.review.armed || self.preparing() {
+            return;
+        }
+        self.arm_review();
+        // jcode doesn't wait for a snapshot, so a turn right after another keeps that one's: a new
+        // one could be too late. dsh holds the agent's calls until it's taken.
+        let holds = self.engine.as_ref().is_some_and(|e| e.name == "dsh");
+        if holds || !self.review.last_end.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+            self.queue_job(Job::Prepare(Then::Nothing));
+        }
+    }
+
+    /// A snapshot is being taken, or is about to be.
+    fn preparing(&self) -> bool {
+        self.review.running.iter().map(|(j, _)| j).chain(&self.review.jobs).any(|j| matches!(j, Job::Prepare(_)))
+    }
+
+    /// Tells the engine that its calls may run (`ok`) or can't, once no snapshot is on its way.
+    fn answer_snapshot(&mut self, ok: bool) {
+        if self.preparing() {
+            return;
+        }
+        if let (Some(n), Some(sid)) = (self.review.asked.take(), self.session.clone()) {
+            self.send_cmd(Cmd::SnapshotTaken { session_id: sid, n, ok });
+        }
+    }
+
     pub fn arm_review(&mut self) {
         if self.review.armed {
             return;
@@ -1867,6 +1910,7 @@ impl CodeState {
         if matches!(job, Job::Finish | Job::Load) && !self.review.rows.is_empty() {
             self.review.collapsed = false;
         }
+        let noted = matches!(job, Job::Prepare(_)).then_some(done.result.is_ok());
         match (job, done.result) {
             (Job::Prepare(Then::Send(id)), Ok(())) => match self.held.take_if(|h| h.id == id) {
                 Some(h) => {
@@ -1937,7 +1981,9 @@ impl CodeState {
             }
             (Job::Prepare(Then::Nothing), Err(e)) => {
                 self.review.armed = false;
-                self.note(Glyph::Warning, format!("Review mode couldn't take its snapshot, so this turn's changes can't be reviewed. {e}"), Tone::Err);
+                self.review.helper = false;
+                let what = if self.engine.as_ref().is_some_and(|e| e.name == "dsh") { "the agent can't change anything in this turn" } else { "this turn's changes can't be reviewed" };
+                self.note(Glyph::Warning, format!("Review mode couldn't take its snapshot, so {what}. {e}"), Tone::Err);
             }
             (Job::Reject(_), r) => {
                 for f in done.done {
@@ -1951,6 +1997,9 @@ impl CodeState {
             }
             (_, Err(e)) => self.out.push(Out::ToastErr(e)),
             _ => {}
+        }
+        if let Some(ok) = noted {
+            self.answer_snapshot(ok);
         }
     }
 
@@ -1974,7 +2023,7 @@ impl CodeState {
         for ev in evs {
             self.on_event(ev);
         }
-        if self.review.armed && !self.running {
+        if self.review.armed && !self.running && !self.review.helper {
             self.review.armed = false;
             self.review.last_end = Some(Instant::now());
             self.note_review_task();
@@ -2083,7 +2132,12 @@ impl CodeState {
                     }
                 }
                 self.running = false;
+                (self.review.helper, self.review.asked) = (false, None);
                 return;
+            }
+            // a session that isn't the one shown: nobody notes its files
+            Ev::SnapshotNeeded { session_id, n } if self.session.as_deref() != Some(session_id.as_str()) => {
+                return self.send_cmd(Cmd::SnapshotTaken { session_id: session_id.clone(), n: *n, ok: false });
             }
             Ev::Sessions { sessions } => {
                 self.sessions = sessions.clone();
@@ -2502,6 +2556,13 @@ impl CodeState {
                 }
             }
             Ev::TurnDone { success, .. } => {
+                self.review.helper = std::mem::take(&mut self.review.stays) && self.review.armed;
+                if self.review.helper {
+                    // what's changed so far is listed; the next end of a turn lists the rest
+                    self.note_review_task();
+                    self.review.term_mark = Some(self.term.activity);
+                    self.queue_job(Job::Finish);
+                }
                 self.close_thinking(None);
                 // anything still waiting or running won't finish now
                 self.pending_build = None;
@@ -2550,14 +2611,21 @@ impl CodeState {
                     self.running = true;
                     self.turn_t0 = Some(Instant::now());
                     self.turn_steps = 0;
-                    // reviewed with the last turn's snapshot when it just ended, else a new one
                     if self.mode() == ApprovalMode::Review {
-                        self.arm_review();
-                        if !self.review.last_end.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
-                            self.queue_job(Job::Prepare(Then::Nothing));
-                        }
+                        self.cover();
                     }
                 }
+            }
+            Ev::HelpersWork { .. } => self.review.stays = true,
+            Ev::SnapshotNeeded { session_id, n } => {
+                if self.mode() != ApprovalMode::Review {
+                    // (the mode is on its way to the engine)
+                    return self.send_cmd(Cmd::SnapshotTaken { session_id, n, ok: true });
+                }
+                self.review.helper |= !self.running;
+                self.cover();
+                self.review.asked = Some(n);
+                self.answer_snapshot(true);
             }
             Ev::SessionStatus { status, .. } => {
                 if status == "compacting" {
@@ -5233,4 +5301,137 @@ mod tests {
     }
 
 
+}
+
+/// Audit (safety): turns dsh starts by itself (a background subagent's result, a goal's next
+/// round) in Review mode.
+#[cfg(test)]
+mod own_turns {
+    use super::*;
+
+    struct Recorder(Arc<Mutex<Vec<Cmd>>>);
+
+    impl agent::Backend for Recorder {
+        fn name(&self) -> &'static str {
+            "dsh"
+        }
+        fn run(self: Box<Self>, link: agent::Link) {
+            while let Ok(c) = link.recv() {
+                self.0.lock().unwrap().push(c);
+            }
+        }
+    }
+
+    fn env() -> Env {
+        Env {
+            status: Status::Ready,
+            n_ctx: 32_768,
+            model_name: "m".into(),
+            model_id: "qwen4-unbound".into(),
+            sizes: (14.0, 13.0, 12.0),
+            sidebar_open: true,
+            port: 8080,
+            remote: false,
+            think: Effort::High,
+            memory: false,
+        }
+    }
+
+    fn settle(c: &mut CodeState) {
+        let t0 = Instant::now();
+        while !c.review_idle() && t0.elapsed() < Duration::from_secs(10) {
+            c.pump_review();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(c.review_idle(), "the review store is stuck");
+    }
+
+    fn wait_for_message(log: &Arc<Mutex<Vec<Cmd>>>) {
+        let t0 = Instant::now();
+        while !log.lock().unwrap().iter().any(|c| matches!(c, Cmd::SendMessage { .. })) && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// In Review, the dsh backend tells the screen of a turn only when the screen's own message or
+    /// steer starts it (`backend.rs` `frame`: `queued`, `steers`). A turn dsh starts by itself
+    /// changes files with no snapshot taken: they should still be listed for review.
+    #[test]
+    fn a_turn_dsh_starts_by_itself_is_reviewed_too() {
+        let dir = {
+            let d = std::env::temp_dir().join(format!("lp-audit-review-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            crate::platform::fs::canonicalize(&d).unwrap().to_string_lossy().into_owned()
+        };
+        let path = |f: &str| Path::new(&dir).join(f);
+        std::fs::write(path("a.txt"), "the user's text\n").unwrap();
+        let env = env();
+        let log = Arc::new(Mutex::new(vec![]));
+        let mut c = CodeState::new(Repaint::default(), jcode_starter(), vec![], &BTreeMap::new(), &BTreeMap::new());
+        c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), Repaint::default()));
+        c.server = Some("recorder".into());
+        c.projects = vec![dir.clone()];
+        c.open_project(dir.clone());
+        settle(&mut c);
+        c.set_approval_mode(ApprovalMode::Review);
+        c.session = Some("s".into());
+        c.input = "start the work, with a subagent".into();
+        c.send(&env);
+        settle(&mut c);
+        wait_for_message(&log);
+        assert!(c.review.armed);
+        // the turn the user started: one change, reviewed and accepted
+        std::fs::write(path("a.txt"), "the agent's text\n").unwrap();
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env);
+        settle(&mut c);
+        assert_eq!(c.review.rows.iter().map(|r| r.change.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+        c.act(Act::Accept(vec!["a.txt".into()]), &env);
+        settle(&mut c);
+        assert!(c.review.rows.is_empty());
+        // later, dsh's own next turn (the subagent's result came back), told of as the backend does
+        let answers = |log: &Arc<Mutex<Vec<Cmd>>>| -> Vec<(u64, bool)> {
+            std::thread::sleep(Duration::from_millis(50));
+            log.lock().unwrap().iter().filter_map(|c| if let Cmd::SnapshotTaken { n, ok, .. } = c { Some((*n, *ok)) } else { None }).collect()
+        };
+        c.on_event(Ev::SoftInterruptInjected { session_id: "s".into(), content: None, point: "turn_start".into() });
+        c.on_event(Ev::SnapshotNeeded { session_id: "s".into(), n: 7 });
+        assert!(c.running && answers(&log).is_empty(), "the agent's calls wait for the snapshot");
+        settle(&mut c);
+        assert_eq!(answers(&log), [(7, true)]);
+        std::fs::write(path("b.txt"), "written by the agent's next turn\n").unwrap();
+        // it ends with a subagent still at work: what's there is listed, the snapshot stays
+        c.on_event(Ev::HelpersWork { session_id: "s".into() });
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env);
+        settle(&mut c);
+        let rows = |c: &CodeState| c.review.rows.iter().map(|r| r.change.path.clone()).collect::<Vec<_>>();
+        assert_eq!(rows(&c), ["b.txt"]);
+        assert!(!c.running && c.review.armed);
+        std::fs::write(path("a.txt"), "the subagent's text\n").unwrap();
+        // the next message: the subagent's change is listed before the new snapshot
+        c.input = "go on".into();
+        c.send(&env);
+        settle(&mut c);
+        assert_eq!(rows(&c), ["a.txt", "b.txt"]);
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env);
+        settle(&mut c);
+        assert_eq!(rows(&c), ["a.txt", "b.txt"]);
+        // a session that isn't the one shown gets a no; so does one whose files can't be noted
+        c.on_event(Ev::SnapshotNeeded { session_id: "other".into(), n: 8 });
+        assert_eq!(answers(&log).last(), Some(&(8, false)));
+        c.on_event(Ev::SnapshotNeeded { session_id: "s".into(), n: 9 });
+        // (its store can't be written)
+        let name = Path::new(&dir).file_name().unwrap().to_string_lossy().into_owned();
+        let store = std::fs::read_dir(crate::store::root().join("code-review")).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with(&name)).unwrap();
+        std::fs::remove_dir_all(&store).unwrap();
+        std::fs::write(&store, "").unwrap();
+        settle(&mut c);
+        std::fs::remove_file(&store).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(answers(&log).last(), Some(&(9, false)));
+        assert!(!c.review.armed && !c.review.helper);
+    }
 }

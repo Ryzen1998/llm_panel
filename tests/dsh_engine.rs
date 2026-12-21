@@ -932,6 +932,7 @@ fn probe_follow() {
 
 mod backend {
     use super::*;
+    use llm_panel_engine::code_state::{CodeState, Env};
     use llm_panel_engine::agent::{self, ApprovalMode, Cmd, DownReason, Ev, PermissionDecision, QuestionKind, StopReason};
     use llm_panel_engine::dsh::backend::Dsh;
     use llm_panel_engine::dsh::gate::Gate;
@@ -2136,5 +2137,80 @@ mod backend {
         let me = sessions.iter().find(|s| s.session_id == sid).expect("listed");
         assert_eq!(me.title.as_deref(), Some(display_title.as_str()));
         b.watch.quit(Duration::from_secs(30));
+    }
+
+    /// The Code screen's own state on this backend, in the project, in `mode`.
+    fn screen(a: Agent, mode: ApprovalMode) -> (CodeState, Env, Arc<Engine>, PathBuf) {
+        let env = Env {
+            status: llm_panel_engine::server::Status::Ready,
+            n_ctx: 32_768,
+            model_name: "Scripted".into(),
+            model_id: "qwen4-unbound".into(),
+            sizes: (14.0, 13.0, 12.0),
+            sidebar_open: true,
+            port: 18080,
+            remote: false,
+            think: llm_panel_engine::effort::Effort::High,
+            memory: false,
+        };
+        let project = a.project.clone();
+        // (a repository of its own: the tests' folder is one git ignores)
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&project).status().unwrap().success());
+        let dir = project.to_string_lossy().into_owned();
+        let mut c = CodeState::new(Repaint::default(), Box::new(|_| unreachable!("the engine is given")), vec![dir.clone()], &Default::default(), &Default::default());
+        c.engine = Some(a.eng);
+        c.server = Some("dsh".into());
+        c.open_project(dir);
+        c.set_approval_mode(mode);
+        (c, env, a.watch, project)
+    }
+
+    fn pump_until(c: &mut CodeState, env: &Env, secs: u64, ok: impl Fn(&CodeState) -> bool) -> bool {
+        wait_ms(secs * 1000, || {
+            c.pump(env);
+            ok(c)
+        })
+    }
+
+    fn wait_ms(ms: u64, mut ok: impl FnMut() -> bool) -> bool {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            if ok() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        ok()
+    }
+
+    /// Review: a background subagent writes over a file after the task's turn has ended, and its
+    /// result starts a turn by itself (dsh's guidance to the model) that writes over another. Both
+    /// are listed, and Reject brings the user's text back.
+    #[test]
+    fn review_sees_what_runs_after_the_turn_the_user_started() {
+        if !enabled("review_sees_what_runs_after_the_turn_the_user_started") {
+            return;
+        }
+        let (mut c, env, watch, project) = screen(agent("backend-wakeup"), ApprovalMode::Review);
+        for f in ["child.txt", "woken.txt"] {
+            std::fs::write(project.join(f), "the user's text\n").unwrap();
+        }
+        c.input = "Please run scenario:wakeup".into();
+        c.send(&env);
+        let read = |f: &str| std::fs::read_to_string(project.join(f)).unwrap_or_default();
+        assert!(pump_until(&mut c, &env, 60, |c| c.session.is_some() && c.running), "the task starts");
+        assert!(pump_until(&mut c, &env, 60, |c| !c.running), "its turn ends");
+        say(&format!("the first turn ended; child.txt: {:?}", read("child.txt")));
+        assert!(pump_until(&mut c, &env, 60, |_| read("woken.txt").contains("turn after")), "dsh starts no turn by itself: {:?}", read("child.txt"));
+        say(&format!("dsh's own turn wrote its part; the screen says running: {}", c.running));
+        pump_until(&mut c, &env, 10, |c| !c.running && c.review_idle() && c.review.rows.len() >= 2);
+        assert!(!c.running, "the turn's end reaches the screen");
+        let rows: Vec<String> = c.review.rows.iter().map(|r| r.change.path.clone()).collect();
+        say(&format!("listed for review: {rows:?}"));
+        assert_eq!(rows, ["child.txt", "woken.txt"]);
+        c.act(llm_panel_engine::code_state::Act::Reject(rows), &env);
+        assert!(pump_until(&mut c, &env, 10, |c| c.review_idle() && c.review.rows.is_empty()));
+        assert_eq!((read("child.txt").as_str(), read("woken.txt").as_str()), ("the user's text\n", "the user's text\n"));
+        watch.quit(Duration::from_secs(30));
     }
 }

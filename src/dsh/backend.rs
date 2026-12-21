@@ -60,6 +60,7 @@ const DENIED: &str = "The user denied this tool call.";
 const STOPPED: &str = "The user stopped the task, so this tool call was not run.";
 const CLOSED: &str = "LLM Panel closed, so this tool call was not run.";
 const REMOTE: &str = "LLM Panel only approves tool calls on this computer.";
+const NO_SNAPSHOT: &str = "LLM Panel is in Review mode and couldn't note the project's files first, so this tool call was not run: the user couldn't have undone it. Don't retry it; tell the user.";
 const NO_GATE: &str = "LLM Panel's gate didn't load in DeepSeek Harness, so the coding agent wasn't used. Try again; if it keeps happening, DeepSeek Harness may need updating.";
 const GATE_GONE: &str = "LLM Panel lost its gate inside DeepSeek Harness, so the coding agent was stopped. Nothing ran without asking.";
 /// The gate went because dsh itself ended (it crashed, or something outside LLM Panel ended it).
@@ -174,6 +175,12 @@ struct Sess {
     /// dsh holds the session live (made by this dsh, or resumed by [`Worker::resume`]): only then
     /// does it take a sandbox.
     live: bool,
+    /// Review: the screen has noted the files since the last turn's end, for what runs now.
+    noted: bool,
+    /// Which [`Ev::SnapshotNeeded`] waits for its answer.
+    asked: Option<u64>,
+    /// Subagents that were let change something since then.
+    helpers: HashSet<String>,
 }
 
 /// Rewound sessions: the screen's session id, and dsh's forks of it standing behind it.
@@ -237,6 +244,14 @@ struct Waiting {
     call_id: Option<String>,
 }
 
+/// A call that waits for Review mode's snapshot.
+struct Early {
+    gate: u64,
+    session: String,
+    /// The gate's request, judged once the files are noted.
+    req: Value,
+}
+
 /// A call of LLM Panel's own MCP server the gate let through, until the server asks for it.
 struct PanelCall {
     session: String,
@@ -279,6 +294,8 @@ struct Worker {
     /// Subagents' sessions: their parent.
     parents: HashMap<String, String>,
     waiting: HashMap<String, Waiting>,
+    /// Calls that wait for Review mode's snapshot.
+    early: Vec<Early>,
     asking: HashMap<String, Asking>,
     rules: RuleBook,
     rewinds: Rewinds,
@@ -324,6 +341,7 @@ impl Worker {
             sessions: HashMap::new(),
             parents: HashMap::new(),
             waiting: HashMap::new(),
+            early: Vec::new(),
             asking: HashMap::new(),
             rules,
             rewinds: Rewinds::load(&rewinds_path),
@@ -539,6 +557,10 @@ impl Worker {
             Cmd::CreateSession { working_dir } => self.create_session(working_dir),
             Cmd::AttachSession { session_id } => self.attach(&session_id),
             Cmd::DetachSession { session_id } => {
+                // (off the screen, nobody notes its files)
+                if let Some(sess) = self.sessions.get_mut(&session_id) {
+                    (sess.noted, sess.asked) = (false, None);
+                }
                 if let Some(sess) = self.sessions.get_mut(&session_id)
                     && let Some((_, id)) = sess.follow.take()
                 {
@@ -570,6 +592,7 @@ impl Worker {
                 self.emit(Ev::AlwaysRules { session_id, rules });
             }
             Cmd::SetApprovalMode { session_id, mode } => self.set_mode(&session_id, mode),
+            Cmd::SnapshotTaken { session_id, n, ok } => self.snapshot_taken(&session_id, n, ok),
             Cmd::ListTools { session_id } => {
                 let tools = self.sessions.get(&session_id).map(|x| x.conv.offered.clone()).unwrap_or_default();
                 self.emit(Ev::Tools { session_id, tools });
@@ -863,6 +886,11 @@ impl Worker {
         }
         if !steer {
             self.sync_plan_mode(sid);
+            // (the screen notes the files before it sends)
+            if let Some(x) = self.sessions.get_mut(sid) {
+                (x.noted, x.asked) = (true, None);
+            }
+            self.judge_early(sid);
         }
         self.n += 1;
         let req = json!({"request": {"requestId": request_id(self.started_ms, self.n), "sessionId": sid, "mode": if steer { "steer" } else { "queue" }, "content": content}});
@@ -882,6 +910,9 @@ impl Worker {
     }
 
     fn cancel(&mut self, sid: &str) {
+        for e in self.take_early(|e| e.session == sid) {
+            self.gate.send(e.gate, &json!({"id": e.req["id"], "allow": false, "reason": STOPPED}));
+        }
         // what waits on the user in this session gets its answer first
         let keys: Vec<String> = self.waiting.iter().filter(|(_, w)| w.session == sid).map(|(k, _)| k.clone()).collect();
         for k in keys {
@@ -983,6 +1014,63 @@ impl Worker {
         self.say(&format!("{sid}: mode {} -> {}", was.key(), mode.key()));
         self.sync_preset(sid);
         self.sync_plan_mode(sid);
+        // (nothing waits for a snapshot in another mode)
+        if mode != ApprovalMode::Review {
+            self.judge_early(sid);
+        }
+    }
+
+    /// Whether a subagent that was let change something in this turn is still at it.
+    fn helpers_work(&self, sid: &str) -> bool {
+        let Some(x) = self.sessions.get(sid).filter(|x| !x.helpers.is_empty()) else { return false };
+        match self.call("session/list", json!({"_request": {}})) {
+            Ok(v) => v["items"].as_array().into_iter().flatten().any(|i| i["running"] == true && i["sessionId"].as_str().is_some_and(|s| x.helpers.contains(s))),
+            // (can't tell: the snapshot there stays)
+            Err(_) => true,
+        }
+    }
+
+    fn take_early(&mut self, pick: impl Fn(&Early) -> bool) -> Vec<Early> {
+        let (out, keep) = std::mem::take(&mut self.early).into_iter().partition(|e| pick(e));
+        self.early = keep;
+        out
+    }
+
+    /// What waited for a snapshot is judged now, as if it had just come.
+    fn judge_early(&mut self, sid: &str) {
+        for e in self.take_early(|e| e.session == sid) {
+            self.pre_tool(e.gate, &e.req);
+        }
+    }
+
+    /// The screen's word on a snapshot asked for. One from before the last turn's end says nothing
+    /// about now: that turn's review took it.
+    fn snapshot_taken(&mut self, sid: &str, n: u64, ok: bool) {
+        let Some(x) = self.sessions.get_mut(sid).filter(|x| x.asked == Some(n)) else { return };
+        x.asked = None;
+        x.noted = ok;
+        self.say(&format!("{sid}: snapshot {n}: {ok}"));
+        if ok {
+            return self.judge_early(sid);
+        }
+        for e in self.take_early(|e| e.session == sid) {
+            self.gate.send(e.gate, &json!({"id": e.req["id"], "allow": false, "reason": NO_SNAPSHOT}));
+        }
+    }
+
+    /// Asks the screen to note the files for what waits.
+    fn need_snapshot(&mut self, sid: &str) {
+        self.n += 1;
+        let n = self.n;
+        if let Some(x) = self.sessions.get_mut(sid) {
+            x.asked = Some(n);
+        }
+        self.say(&format!("{sid}: needs snapshot {n}"));
+        if !self.emit(Ev::SnapshotNeeded { session_id: sid.to_string(), n }) {
+            for e in self.take_early(|e| e.session == sid) {
+                self.gate.send(e.gate, &json!({"id": e.req["id"], "allow": false, "reason": CLOSED}));
+            }
+        }
     }
 
     /// Makes the session live in dsh if it isn't yet (see [`Client::resume`]).
@@ -1071,6 +1159,9 @@ impl Worker {
             } else if sess.steers > 0 {
                 sess.steers -= 1;
                 out.push(Ev::SoftInterruptInjected { session_id: sid.to_string(), content: None, point: "turn_start".into() });
+            } else {
+                // dsh's own: a subagent's result, a goal's next round
+                out.push(Ev::SoftInterruptInjected { session_id: sid.to_string(), content: None, point: "turn_start".into() });
             }
         }
         if noted.steered && sess.steers > 0 {
@@ -1095,6 +1186,11 @@ impl Worker {
             }
         }
         let ended = noted.turn_ended;
+        // (asked of dsh only when a subagent was let change something since the last snapshot)
+        let helpers = ended && self.sessions[sid].mode == ApprovalMode::Review && self.helpers_work(sid);
+        if helpers {
+            self.emit(Ev::HelpersWork { session_id: sid.to_string() });
+        }
         for e in out {
             self.emit(e);
         }
@@ -1108,12 +1204,21 @@ impl Worker {
         if ended && let Some(x) = self.sessions.get_mut(sid) {
             x.failing = None;
             x.queued = 0;
+            if !helpers {
+                (x.noted, x.asked) = (false, None);
+                x.helpers.clear();
+            }
+            let more = !helpers && self.early.iter().any(|e| e.session == sid);
             // a stopped turn hands dsh's own notes back to the head of its queue, where each would
             // get a turn of its own before the person's next message: they're stale now
             let stale = x.conv.stale();
             for id in stale {
                 let r = self.call("session/updateQueue", json!({"request": {"sessionId": sid, "itemId": id, "action": {"kind": "remove"}}}));
                 self.say(&format!("{sid}: dropped dsh's note {id} from the queue: {}", r.map(|_| "ok".to_string()).unwrap_or_else(|e| e.to_string())));
+            }
+            // a subagent's call waits still: the snapshot asked for was the ended turn's
+            if more {
+                self.need_snapshot(sid);
             }
         }
     }
@@ -1304,6 +1409,7 @@ impl Worker {
                     self.gate_no = None;
                     self.waiting.clear();
                     self.asking.clear();
+                    self.early.clear();
                     if self.phase == Phase::Up {
                         // either way dsh and what it runs stop now; the words say which happened
                         // (a dying dsh takes its gate with it, before the watch sees it end)
@@ -1328,6 +1434,7 @@ impl Worker {
                     Some("cancel") => {
                         let id = s(&v, "id");
                         self.waiting.retain(|_, w| w.id != id);
+                        self.early.retain(|e| e.req["id"] != id);
                         self.asking.retain(|_, a| a.id != id);
                     }
                     _ => {}
@@ -1363,6 +1470,19 @@ impl Worker {
         let Some(sid) = self.owner(v) else { return deny(self, policy::NOT_OWNED) };
         if v["host"].as_str().is_some_and(|h| !h.is_empty() && h != "local") {
             return deny(self, REMOTE);
+        }
+        let sess = &self.sessions[&sid];
+        if sess.mode == ApprovalMode::Review && !sess.noted && !policy::changes_nothing(&tool, &input) {
+            let asked = sess.asked.is_some();
+            self.early.push(Early { gate: no, session: sid.clone(), req: v.clone() });
+            if !asked {
+                self.need_snapshot(&sid);
+            }
+            return;
+        }
+        let from = s(v, "sessionId");
+        if from != sid && !policy::changes_nothing(&tool, &input) {
+            self.sessions.get_mut(&sid).unwrap().helpers.insert(from);
         }
         let sess = &self.sessions[&sid];
         let cwd = v["cwd"].as_str().filter(|d| Path::new(d).is_absolute()).map(PathBuf::from);

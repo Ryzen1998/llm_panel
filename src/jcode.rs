@@ -1467,6 +1467,7 @@ fn cmd_session(c: &Cmd) -> Option<&str> {
         | Cmd::RuntimeCommand { session_id, .. }
         | Cmd::RevokeRule { session_id, .. }
         | Cmd::SetApprovalMode { session_id, .. }
+        | Cmd::SnapshotTaken { session_id, .. }
         | Cmd::ListTools { session_id }
         | Cmd::AnswerQuestion { session_id, .. } => Some(session_id),
         Cmd::CreateSession { .. } | Cmd::ListSessions { .. } => None,
@@ -1780,6 +1781,10 @@ impl Live {
             if self.modes.insert(session_id.clone(), *mode).unwrap_or_default() != *mode {
                 self.log.line("gate", &format!("{session_id}: mode {}", mode.key()));
             }
+            return;
+        }
+        // (jcode's calls don't wait for one)
+        if matches!(cmd, Cmd::SnapshotTaken { .. }) {
             return;
         }
         // answers go to LLM Panel's own MCP server, not to jcode

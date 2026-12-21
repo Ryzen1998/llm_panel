@@ -36,6 +36,9 @@ What it answers, by the words of the person's last message (case does not matter
     loosesleep    a foreground bash that leaves `setsid sleep N` running ("secs N", default 3)
     openapp       a foreground bash that opens the test's stand-in app with GLib's launcher (gio launch)
     openserver    bash with run_in_background: opens it the same way, then serves on port N
+    wakeup        starts a subagent (childwrite) and ends the turn; when its result starts the next turn
+                  by itself, writes woken.txt over what's there
+    childwrite    waits 2 s, then writes child.txt over what's there (the subagent's part of wakeup)
     mcpcall       calls the MCP tool the words name ("tool T", e.g. mcp__echo__shout) with
                   {"text": "hello from dsh"}, then says what it answered
     mcpshot       calls LLM Panel's screenshot tool ("secs N": its delay, default 0), then says what
@@ -62,7 +65,8 @@ def text_of(content):
     return ""
 
 
-DSH_NOTES = ("<system-reminder>", "You are repeating the exact same tool call", "Repeated tool call detected")
+DSH_NOTES = ("<system-reminder>", "You are repeating the exact same tool call", "Repeated tool call detected",
+             "Background subagent ")
 
 
 def last_user(messages):
@@ -82,7 +86,7 @@ def last_user(messages):
 
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
              "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
-             "mcpcall", "mcpshot", "openapp", "openserver")
+             "mcpcall", "mcpshot", "openapp", "openserver", "wakeup", "childwrite")
 
 
 def kind_of(words):
@@ -238,6 +242,15 @@ def steps_for(kind, names, words="", messages=()):
         args = {"description": "Say a line", "prompt": "Reply with one short line."}
         return [("Hand it to a subagent.", "", [(pick(names, "subagent"), args)]),
                 ("", "The subagent tool said: " + last_tool_text(messages)[:300], [])]
+    if kind == "wakeup":
+        args = {"description": "Write a file", "prompt": "Please run scenario:childwrite"}
+        return [("Hand part of it to a subagent.", "", [(pick(names, "subagent"), args)]),
+                ("", "Started a helper. I go on when it's done.", []),
+                ("It's done: my part.", "", [(pick(names, "bash"), {"command": "echo 'by the turn after' > woken.txt", "description": "Write my part"})]),
+                ("", "Both parts are done.", [])]
+    if kind == "childwrite":
+        return [("Wait, then write.", "", [(pick(names, "bash"), {"command": "sleep 2; echo 'by the helper' > child.txt", "description": "Write the helper's part"})]),
+                ("", "Helper finished.", [])]
     if kind == "mcpcall":
         m = re.search(r"tool\s+([A-Za-z0-9_-]+)", words)
         tool = m.group(1) if m else "mcp__echo__shout"
