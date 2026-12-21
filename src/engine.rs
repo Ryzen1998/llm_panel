@@ -14,6 +14,7 @@ pub mod old_artifacts;
 pub mod artifact_apps;
 pub mod app_net;
 pub mod code_state;
+pub mod transcript;
 pub mod core;
 pub mod daemon;
 pub mod dsh;
