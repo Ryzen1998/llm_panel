@@ -44,10 +44,26 @@ fn decode(bytes: &[u8]) -> String {
 /// Remember this) are all kept.
 static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Reads the note, changes it and writes it back, with no other change of this process between.
+/// The same between programs (two LLM Panels, the daemon): a lock on the folder, which goes with the
+/// handle. One that can't be had within a second is done without. A text editor takes no lock: what
+/// it saves in the few milliseconds of a change is lost.
+fn lock_folder() -> Option<std::fs::File> {
+    let f = std::fs::File::open(store::root()).ok()?;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while !crate::platform::fs::try_lock(&f, true).ok()? {
+        if std::time::Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    Some(f)
+}
+
+/// Reads the note, changes it and writes it back, with no other change of LLM Panel's between.
 /// `change` gives the new text, or `None` to leave the note as it is.
 pub fn change<T>(change: impl FnOnce(String) -> Result<(Option<String>, T), String>) -> Result<T, String> {
     let _held = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    let _folder = lock_folder();
     let (new, out) = change(read()?)?;
     if let Some(new) = new {
         write_held(&new)?;
@@ -368,6 +384,38 @@ mod audit_data {
         let text = read().unwrap();
         let _ = std::fs::remove_file(path());
         assert_eq!((tried, text.as_str()), ([true; 3], "- Mine\n"));
+    }
+
+    /// The same from two programs at once: each fact is kept.
+    #[test]
+    #[cfg(unix)]
+    fn two_programs_at_once_keep_every_fact() {
+        const WHO: &str = "LLM_PANEL_TEST_MEMORY_WRITER";
+        if let Ok(who) = std::env::var(WHO) {
+            for i in 0..60 {
+                add(&format!("{who} fact {i}")).unwrap();
+            }
+            return;
+        }
+        assert!(fake_home_only(), "run under a fake HOME");
+        let home = std::env::temp_dir().join(format!("lp-memory-two-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("local-llm")).unwrap();
+        let run = |who: &str| {
+            crate::platform::command(std::env::current_exe().unwrap())
+                .args(["--exact", "memory::audit_data::two_programs_at_once_keep_every_fact"])
+                .env(WHO, who)
+                .env("HOME", &home)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let both = [run("one"), run("two")];
+        for mut c in both {
+            assert!(c.wait().unwrap().success());
+        }
+        let text = std::fs::read_to_string(home.join("local-llm/memory.md")).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(facts(&text).len(), 120);
     }
 
     /// Two "Remember this" at once (the Qt window's Settings › Memory on the GUI thread and a
