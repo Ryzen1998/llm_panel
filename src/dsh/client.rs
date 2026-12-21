@@ -203,6 +203,19 @@ impl Client {
         self.request("session/cancel", json!({"sessionId": session}))
     }
 
+    /// Makes a saved session live, as dsh's own page does when it opens one: `commands/execute`
+    /// resolves the session's agent first (resuming it from its log, once, however many ask), and
+    /// `/permission` with no preset only says which one is set. `permissionPresets/set` refuses a
+    /// session dsh doesn't hold live, and `session/follow`'s `activate` only starts that in the
+    /// background.
+    pub fn resume(&self, session: &str) -> Result<(), CallError> {
+        let v = self.call("commands/execute", json!({"agentId": session, "line": "/permission", "submittedAttachments": []}), Duration::from_secs(30)).and_then(inner)?;
+        match v.pointer("/result/kind").and_then(Value::as_str) {
+            Some("error") => Err(CallError { code: "session/resume".into(), message: v.pointer("/result/text").and_then(Value::as_str).unwrap_or("DeepSeek Harness refused").to_string() }),
+            _ => Ok(()),
+        }
+    }
+
     /// The session's permission preset: `read-only`, `workspace-write` or `danger-full-access`.
     pub fn set_preset(&self, session: &str, preset: &str) -> Result<Value, CallError> {
         self.request("permissionPresets/set", json!({"sessionId": session, "preset": preset}))

@@ -844,7 +844,19 @@ Item {
         case "codestate":
             {
                 const st = t.win.code.st;
+                // the transcript's red notes ("Couldn't set the sandbox: …")
+                const errors = [];
+                const tr = t.win.code.transcript;
+                for (let r = 0; r < tr.count; r++) {
+                    const it = tr.itemAtIndex(r);
+                    if (it && it.row && it.row.indexOf('"tone":"err"') >= 0) {
+                        const row = JSON.parse(it.row);
+                        if (row.kind === "note")
+                            errors.push(row.text);
+                    }
+                }
                 log("codestate " + JSON.stringify({
+                    "errors": errors,
                     "project": st.projectName,
                     "session": st.session,
                     "title": st.title,

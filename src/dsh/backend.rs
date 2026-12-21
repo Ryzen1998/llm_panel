@@ -171,6 +171,9 @@ struct Sess {
     failing: Option<(String, usize)>,
     /// The events of the last transcript read (for `context`'s unfinished calls).
     records: Vec<Value>,
+    /// dsh holds the session live (made by this dsh, or resumed by [`Worker::resume`]): only then
+    /// does it take a sandbox.
+    live: bool,
 }
 
 /// Rewound sessions: the screen's session id, and dsh's forks of it standing behind it.
@@ -291,6 +294,8 @@ struct Worker {
     /// dsh's model catalog, read once up.
     catalog: Option<Value>,
     n: u64,
+    /// When this backend started (in the messages' request ids, [`request_id`]).
+    started_ms: i64,
     log: bool,
 }
 
@@ -331,6 +336,7 @@ impl Worker {
             mcp_ready: None,
             catalog: None,
             n: 0,
+            started_ms: now_ms(),
             log,
         }
     }
@@ -609,6 +615,7 @@ impl Worker {
         self.say(&format!("session {sid} in {dir}"));
         let sess = self.sessions.entry(sid.clone()).or_default();
         sess.project = Some(PathBuf::from(&dir));
+        sess.live = true;
         self.watch.track(&sid, &dir);
         self.sync_preset(&sid);
         self.follow(&sid);
@@ -631,6 +638,11 @@ impl Worker {
         if let Some(d) = &info.working_dir {
             sess.project = Some(PathBuf::from(d));
             self.watch.track(sid, d);
+        }
+        // a session saved by an earlier dsh (or before this one started) is only on disk: it
+        // takes a sandbox once it's live again
+        if let Err(e) = self.resume(sid) {
+            return self.error(format!("Couldn't open the session: {e}"));
         }
         self.sync_preset(sid);
         self.follow(sid);
@@ -802,6 +814,10 @@ impl Worker {
             self.rules.add(to, r);
         }
         self.save_rules();
+        // a fork is only on disk until it's resumed
+        if let Err(e) = self.resume(to) {
+            self.error(format!("Couldn't open the session: {e}"));
+        }
         self.sync_preset(to);
         self.follow(to);
         self.sync_plan_mode(to);
@@ -834,7 +850,7 @@ impl Worker {
             self.sync_plan_mode(sid);
         }
         self.n += 1;
-        let req = json!({"request": {"requestId": format!("lp-{}-{}", std::process::id(), self.n), "sessionId": sid, "mode": if steer { "steer" } else { "queue" }, "content": content}});
+        let req = json!({"request": {"requestId": request_id(self.started_ms, self.n), "sessionId": sid, "mode": if steer { "steer" } else { "queue" }, "content": content}});
         match self.call("session/prompt", req) {
             Ok(_) => {
                 if let Some(x) = self.sessions.get_mut(sid) {
@@ -952,6 +968,18 @@ impl Worker {
         self.say(&format!("{sid}: mode {} -> {}", was.key(), mode.key()));
         self.sync_preset(sid);
         self.sync_plan_mode(sid);
+    }
+
+    /// Makes the session live in dsh if it isn't yet (see [`Client::resume`]).
+    fn resume(&mut self, sid: &str) -> Result<(), CallError> {
+        if self.sessions.get(sid).is_some_and(|x| x.live) {
+            return Ok(());
+        }
+        let c = self.client.as_ref().ok_or_else(not_running)?;
+        c.resume(sid)?;
+        self.say(&format!("{sid}: resumed"));
+        self.sessions.entry(sid.to_string()).or_default().live = true;
+        Ok(())
     }
 
     /// dsh's sandbox, as the session's mode says.
@@ -1534,6 +1562,13 @@ impl Worker {
     }
 }
 
+/// A message's request id. dsh takes a prompt whose id the session's log already holds as said
+/// (it answers "accepted" and runs nothing), so the id names this backend's start as well as the
+/// process: after Try again, or in a later dsh, a resumed session has the earlier ids in its log.
+fn request_id(started_ms: i64, n: u64) -> String {
+    format!("lp-{}-{started_ms}-{n}", std::process::id())
+}
+
 fn not_running() -> CallError {
     CallError { code: "io".into(), message: "DeepSeek Harness isn't running.".into() }
 }
@@ -1594,6 +1629,15 @@ mod tests {
         std::fs::write(&path, "not json").unwrap();
         assert!(Rewinds::load(&path).is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A message's id is new to a session that a backend before this one wrote to: dsh runs
+    /// nothing for an id its log holds.
+    #[test]
+    fn request_ids_differ_from_one_start_to_the_next() {
+        assert_ne!(request_id(1_000, 3), request_id(9_000, 3));
+        assert_ne!(request_id(1_000, 3), request_id(1_000, 4));
+        assert!(request_id(1_000, 3).starts_with(&format!("lp-{}-", std::process::id())));
     }
 
     #[test]

@@ -1,0 +1,76 @@
+# A session from an earlier run of the app (and so of DeepSeek Harness) opens and works, in each
+# mode: before the fix it said "Couldn't set the sandbox: permission: no live session", and its next
+# message was taken and never run. Run with code-run.sh. codestate's "errors" must stay [].
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"ask"}
+app codeact:newSession
+app codesend:Hello there
+app codewait:text=short answer
+app codewait:idle
+app codestate
+app log:FIRSTDONE
+waitfor FIRSTDONE 200
+quit
+# a new run: the session is only on disk now. Turbo, then Plan and Review in the same dsh
+start
+mark again
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"turbo"}
+app coderesume:0
+app codewait:ready
+app codewait:text=short answer
+app wait:800
+app codestate
+app codesend:scenario:sleep secs 1
+app codewait:text=Done waiting
+app codewait:idle
+app wait:600
+app shot:SHOTS/code-resume-fixes/code-resume-turbo.png
+app codestate
+app codeact:mode:{"mode":"plan"}
+app codesend:scenario:sleep secs 1 again
+app codewait:running
+app codewait:idle
+app codestate
+app codeact:mode:{"mode":"review"}
+app codesend:scenario:sleep secs 1 once more
+app codewait:running
+app codewait:idle
+app codestate
+app log:SECONDDONE
+waitfor SECONDDONE 300
+quit
+# and a run that opens it in Ask (the project's mode, kept from the last run): the command asks
+start
+mark third
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"ask"}
+app coderesume:0
+app codewait:ready
+app wait:800
+app codestate
+app codesend:scenario:sleep secs 1 in ask
+app codewait:approval
+app shot:SHOTS/code-resume-fixes/code-resume-ask-card.png
+app codeact:allow
+app codewait:idle
+app wait:600
+app shot:SHOTS/code-resume-fixes/code-resume-ask.png
+app codestate
+app log:SCENARIODONE
+waitfor SCENARIODONE 300
+quit

@@ -1897,4 +1897,71 @@ mod backend {
         assert!(bgs[0].0 == call && bgs[0].1.starts_with("exited with code 3 after "), "{bgs:?}");
         assert!(bgs[1].0 == call3 && bgs[1].1.starts_with("stopped after "), "{bgs:?}");
     }
+
+    /// The preset dsh holds the live session to, as its `/permission` command says it.
+    fn preset_now(a: &Agent, sid: &str) -> String {
+        let c = a.watch.client().expect("dsh's client");
+        let v = c.call("commands/execute", serde_json::json!({"agentId": sid, "line": "/permission", "submittedAttachments": []}), Duration::from_secs(30)).expect("/permission");
+        let v = llm_panel_engine::dsh::client::inner(v).expect("/permission's answer");
+        let text = v.pointer("/result/text").and_then(|t| t.as_str()).unwrap_or_default().to_string();
+        text.strip_prefix("current preset ").and_then(|t| t.split_whitespace().next()).unwrap_or(&text).to_string()
+    }
+
+    /// A session saved by an earlier dsh opens in a later one, in every mode: no "Couldn't set
+    /// the sandbox" (dsh's `permissionPresets/set` refuses a session it doesn't hold live), the
+    /// mode's sandbox is the one in force, and a step runs.
+    #[test]
+    fn a_saved_session_resumes_in_every_mode() {
+        if !enabled("a_saved_session_resumes_in_every_mode") {
+            return;
+        }
+        let name = "backend-resume";
+        let mut a = agent(name);
+        let sid = a.session(ApprovalMode::Ask);
+        a.say_to(&sid, "Hello there");
+        let done = a.turn_done(&sid, 60);
+        assert!(matches!(done, Ev::TurnDone { success: Some(true), .. }), "{done:?}");
+        assert_eq!(preset_now(&a, &sid), "workspace-write");
+        a.watch.quit(Duration::from_secs(30));
+        drop(a);
+        // each mode in a dsh of its own, so the session is only on disk when it's opened
+        for mode in [ApprovalMode::Turbo, ApprovalMode::Plan, ApprovalMode::Review, ApprovalMode::Ask] {
+            let mut b = agent(name);
+            let from = b.evs.len();
+            b.send(Cmd::AttachSession { session_id: sid.clone() });
+            let s2 = sid.clone();
+            b.until(60, move |e| matches!(e, Ev::Attached { session } if session.session_id == s2));
+            b.send(Cmd::SetApprovalMode { session_id: sid.clone(), mode });
+            b.send(Cmd::GetHistory { session_id: sid.clone() });
+            let s2 = sid.clone();
+            let Ev::History { messages, .. } = b.until(30, move |e| matches!(e, Ev::History { session_id, .. } if *session_id == s2)) else { unreachable!() };
+            assert!(messages.iter().any(|m| m.role == "user" && m.content == "Hello there"), "{}: the transcript: {messages:?}", mode.key());
+            let errors: Vec<&Ev> = b.since(from).iter().filter(|e| matches!(e, Ev::Error { .. })).collect();
+            assert!(errors.is_empty(), "{}: {errors:?}", mode.key());
+            assert_eq!(preset_now(&b, &sid), llm_panel_engine::dsh::backend::preset(mode), "{}", mode.key());
+            // a step: the command runs, but in Plan mode, which only reads
+            let from = b.evs.len();
+            b.say_to(&sid, "Please run scenario:sleep secs 1");
+            if mode == ApprovalMode::Ask {
+                let Ev::PermissionRequest { request_id, tool_name, .. } = b.until(60, |e| matches!(e, Ev::PermissionRequest { .. })) else { unreachable!() };
+                assert_eq!(tool_name, "bash");
+                b.send(Cmd::PermissionResponse { session_id: sid.clone(), request_id, decision: PermissionDecision::Allow });
+            }
+            let done = b.turn_done(&sid, 90);
+            assert!(matches!(done, Ev::TurnDone { .. }), "{done:?}");
+            let evs = b.since(from).to_vec();
+            let tools = tool_dones(&evs);
+            say(&format!("{}: {tools:?}", mode.key()));
+            assert_eq!(tools.len(), 1, "{}: {tools:?}", mode.key());
+            assert_eq!(tools[0].0, "bash");
+            if mode == ApprovalMode::Plan {
+                assert!(tools[0].1.as_deref().is_some_and(|e| e.contains("Plan mode")), "{tools:?}");
+            } else {
+                assert!(tools[0].1.is_none(), "{}: {tools:?}", mode.key());
+                assert!(said(&evs).contains("slept"), "{}: {}", mode.key(), said(&evs));
+            }
+            assert!(!evs.iter().any(|e| matches!(e, Ev::Error { .. })), "{}: {:?}", mode.key(), evs.iter().filter(|e| matches!(e, Ev::Error { .. })).collect::<Vec<_>>());
+            b.watch.quit(Duration::from_secs(30));
+        }
+    }
 }
