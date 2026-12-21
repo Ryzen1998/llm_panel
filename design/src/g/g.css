@@ -5,7 +5,7 @@
    .is-busy .is-err .is-open, and .on for "selected / switched on". */
 @font-face{font-family:"LP Inter";src:url("../../../assets/Inter-Regular.ttf");font-weight:400}
 @font-face{font-family:"LP Inter";src:url("../../../assets/Inter-SemiBold.ttf");font-weight:600}
-@font-face{font-family:"LP Mono";src:url("../../system/fonts/AdwaitaMono-Regular.ttf");font-weight:400}
+@font-face{font-family:"LP Mono";src:url("../../../assets/AdwaitaMono-Regular.ttf");font-weight:400}
 :root{--ui:"LP Inter",sans-serif;--mono:"LP Mono",monospace}
 body{background:var(--bg1);color:var(--text);font:400 13px/18px var(--ui)}
 b,strong{font-weight:600}
@@ -747,3 +747,57 @@ svg.i{width:14px;height:14px;stroke-width:1.75}
 .setup .foot .meta{margin-left:6px}
 .setup .slog{margin-top:14px;height:98px}
 .sstep .cb{margin:0 1px}
+/* ---- the Running list: what the coding agent started and is still alive ------- */
+.cnt.ok{background:var(--okSoft);color:var(--ok)}
+.cnt.bad{background:var(--badSoft);color:var(--bad)}
+.rrow{display:flex;align-items:center;gap:9px;min-height:44px;padding:5px 8px 5px 12px;border-bottom:1px solid var(--line);min-width:0;position:relative}
+.rrow .st{width:14px;height:17px;display:grid;place-items:center;flex:none;align-self:flex-start}
+.rrow .what{flex:1;min-width:0}
+.rrow .lab{font:400 12px/17px var(--mono);color:var(--text);white-space:nowrap;overflow:hidden}
+.rrow .sub{display:flex;align-items:center;gap:10px;height:21px;margin:-2px -4px -3px;padding:3px 4px;font:400 11px/15px var(--mono);color:var(--textMuted);word-spacing:-2.4px;white-space:nowrap;overflow:hidden}
+.rrow .sub>*{flex:none}
+.rrow .sub>span:last-child{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rrow .addr{color:var(--accent);display:inline-flex;align-items:center;gap:4px;border-radius:3px}
+.rrow .addr .i{width:10px;height:10px;stroke-width:2}
+.rrow .addr.is-hover{color:var(--accentHover);text-decoration:underline;text-decoration-color:var(--accentLine);text-underline-offset:3px}
+.rrow .addr.is-focus{box-shadow:0 0 0 2px var(--focusRing)}
+.rrow .t{font:400 11px/14px var(--mono);color:var(--textDim);min-width:50px;text-align:right;flex:none;word-spacing:-2.4px}
+.rrow .act{width:57px;display:flex;justify-content:flex-end;flex:none}
+.rrow .act .ib{width:22px;height:22px}
+.rrow.is-hover{background:var(--hoverTint)}
+.rrow.stopping .lab{color:var(--textDim)}
+.rrow.ended .lab{color:var(--textMuted)}
+.rrow.ended .t{color:var(--textFaint)}
+/* Stop, beside one thing that runs: quiet until the pointer is on it, as on the model card */
+.rstop{height:22px;padding:0 8px;border-radius:5px;border:1px solid var(--lineStrong);background:var(--bg3);display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text);flex:none;white-space:nowrap}
+.rstop i{width:7px;height:7px;border-radius:1.5px;background:var(--textDim);flex:none}
+.rstop.is-hover{background:var(--bg4);border-color:var(--lineHover)}
+.rstop.is-press{background:var(--bg5);border-color:var(--lineHover)}
+.rstop.is-hover i,.rstop.is-press i{background:var(--bad)}
+.rstop.is-focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--focusRing)}
+.rstop.is-off{color:var(--textFaint);background:var(--bg2);border-color:var(--line)}
+.rstop.is-off i{background:var(--textFaint)}
+.rlist{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.rfoot{padding:10px 12px 0;font-size:12px;line-height:17px;color:var(--textMuted)}
+.rempty{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;color:var(--textMuted);padding:0 40px 80px}
+.rempty b{color:var(--text);font-weight:600;margin:12px 0 4px}
+.rempty p{max-width:330px;font-size:12px;line-height:17px}
+/* the same list as a popover, over the status bar's item */
+.pop.procs{width:440px}
+.pop.procs .pop-h{gap:8px;padding-right:5px}
+.pop.procs .rrow{padding-right:5px}
+.pop.procs .rrow:last-child{border-bottom:0}
+.pop.procs .pop-f{padding:8px 12px 9px}
+.sb .sbi{height:18px;padding:0 6px;margin:0 -6px;border-radius:4px}
+.sb .sbi.is-hover{background:var(--hoverTint)}
+.sb .sbi.is-open{background:var(--selectTint)}
+.sb .sbi.is-hover b,.sb .sbi.is-open b{color:var(--text)}
+.sb .sbi.is-focus{box-shadow:0 0 0 2px var(--focusRing)}
+/* the quit prompt names what would stop */
+.qrows{border:1px solid var(--lineStrong);border-radius:6px;background:var(--inset);margin:0 0 12px;overflow:hidden}
+.qrows .rrow{min-height:42px;padding:4px 10px}
+.qrows .rrow:last-child{border-bottom:0}
+.qrows .more{height:26px;display:flex;align-items:center;padding:0 10px 0 33px;font:400 11px/14px var(--mono);color:var(--textMuted);word-spacing:-2.4px}
+/* a command the agent left running, in the conversation */
+.step .bgrun{color:var(--textDim);display:flex;align-items:center;gap:7px}
+.step .bgrun.is-hover{color:var(--text);text-decoration:underline;text-decoration-color:var(--lineHover);text-underline-offset:3px}

@@ -1,0 +1,12 @@
+{% extends "screens/chat.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_running.j2" as r %}
+{# Quitting while processes run: the prompt says so and names them. Without anything running, quitting doesn't ask. #}
+{% block status %}{{ p.statusbar("chat", tail=r.sbi(2)) }}{% endblock %}
+{% block over %}
+<div class="scrim"></div>
+{% call r.quit(2) %}
+{{ r.row("npm run dev --prefix site", "47m 31s", addrs=["localhost:5173"], plain=true) }}
+{{ r.row('cargo watch -x "test --test bucket"', "47m 28s", plain=true) }}
+{% endcall %}
+{% endblock %}
