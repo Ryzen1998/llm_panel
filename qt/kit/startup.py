@@ -49,6 +49,6 @@ q = [qt() for _ in range(n)]
 e = [egui(i) for i in range(n)]
 print("qt   first frame ms:", [round(x) for x in q], "median", round(statistics.median(q)))
 print("egui first frame (screenshot written) ms:", [round(x) if x else None for x in e], "median", round(statistics.median([x for x in e if x])))
-for name, prog in (("llm-panel", f"{root}/target/release/llm-panel"), ("llm-panel-qt", qt_app)):
+for name, prog in (("llm-panel (egui)", f"{root}/target/release/llm-panel"), ("locallm", f"{root}/target/release/locallm"), ("locallm-app", qt_app)):
     v = [version(prog) for _ in range(20)]
     print(f"{name} --version ms: median {statistics.median(v):.1f} min {min(v):.1f}")
