@@ -366,18 +366,31 @@ changed or removed. On the Rust side only two things changed: `qt/build.rs` name
 Windows) in greyscale: Qt Quick's default is softer at 11 to 14 px and colours the glyphs' edges.
 Small mono text (times, counts, the status bar) has `font.wordSpacing: Theme.monoWordSpacing`.
 
-**Stand-ins** (`Placeholders.qml`; the Chat port replaces each with the real value):
+**Stand-ins.** Every value the window shows that the backend doesn't give yet is a read-only
+property of the singleton `qt/qml/Placeholders.qml`, and nowhere else. The Chat port replaces each
+with the real value and deletes the name:
 
-| Name | Shown in | The egui app has it in |
-|---|---|---|
-| `modelName`, `modelShort`, `modelId` | the model card, over a reply and in "Message Qwen4", the status bar | the profile |
-| `serverState` (`ready`, `loading`, `stopped`, `failed`) | the model card's dot and line, the status bar's dot | `server.rs` |
-| `serverAddress`, `engine` | the status bar | the profile, `/props` |
-| `contextSize`, `contextTokens` | the model card, the chat's meter | `/props` (`n_ctx`) |
-| `ramUsed`, `ramTotal`, `vramUsed`, `vramTotal` | the model card's meters | `server::Info`, `nvidia-smi` |
-| `chatTokens` | the meter in the chat's bar | the chat's token count |
-| `thinkLevel`, `memory`, `artifacts` | the composer's chips, the status bar | `Settings` |
-| `lastSpeed`, `liveSpeed` | the status bar | the last reply's and the running reply's tokens per second |
+| Name, type | What it stands for | Value now | Where it is shown |
+|---|---|---|---|
+| `modelName`, string | the model's name | "Qwen4 35B Unbound" | the model card (`Sidebar` → `ModelCard`), the new chat's line (`Main` → `EmptyChat`) |
+| `modelShort`, string | its short name | "Qwen4" | over each reply (`BlockFrame.who`), the composer's "Message Qwen4" (`Main`) |
+| `modelId`, string | the id the server serves it as | "qwen4-unbound" | the status bar (`Main` → `StatusBar`) |
+| `serverState`, string: `ready`, `loading`, `stopped` or `failed` | the model server's state | "ready" | the model card's dot and line, the rail's dot (`Sidebar`), the status bar's dot (`Main`) |
+| `serverAddress`, string | the server's host and port | "127.0.0.1:8080" | the status bar |
+| `engine`, string | the engine and its version | "Basalt 0.8.0" | the status bar |
+| `contextSize`, string | the context window as it is written | "256K" | the model card, the meter in the chat's bar, the new chat's line |
+| `contextTokens`, int | the context window in tokens | 262144 | the meter in the chat's bar (its full length) |
+| `chatTokens`, int | the open chat's size in tokens | 5700 | the meter in the chat's bar (0 in a new chat) |
+| `ramUsed`, `ramTotal`, real, GB | memory in use, and the machine's | 13.5, 31.1 | the model card's RAM meter |
+| `vramUsed`, `vramTotal`, real, GB | GPU memory in use, and the card's | 14.9, 15.9 | the model card's VRAM meter |
+| `thinkLevel`, string: Off, Low, High or Max | Chat's Think level | "High" | the composer's Think chip, the status bar |
+| `memory`, bool | the memory switch | true | the composer's Memory chip, the status bar |
+| `artifacts`, bool | the artifacts switch | true | the composer's Artifacts chip |
+| `lastSpeed`, string | the last reply's speed, as it is written | "74 tok/s" | the status bar, when no reply is running |
+| `liveSpeed`, string | the running reply's speed | "71 tok/s" | the status bar, while a reply is written |
+
+`Placeholders` also has the signal `notWired(what)` and `todo(what)`, which is not data: it is how a
+control that isn't wired says so (below).
 
 Nothing else in `qt/qml` invents data. What the backend has no role for is left out, not faked: a
 message's time, "Thought 6 s", pinned chats and folders, a chat's time in the list, an artifact's
@@ -401,7 +414,7 @@ composer says "send it when this reply ends"; the design sends it), and Ctrl+V p
 picture or file.
 
 **Stopgaps in QML, and the change on the Rust side that removes each.** The Rust side (`qt/src/`,
-`engine/`) and the viewer's pages were not this work's to change, so where the design needs other
+`engine/`) and the artifact pages were not this work's to change, so where the design needs other
 HTML or data than they give, QML works around it for now:
 
 | Stopgap | Where | Goes when |
@@ -413,7 +426,7 @@ HTML or data than they give, QML works around it for now:
 | The footer string is taken apart ("68.4 tok/s · Stopped · error") | `Prose.footer` | `MessageModel` gives speed, stopped and error as roles of their own |
 | The speed sits under a reply's last block | `BlockFrame` | the reply's first row carries its speed too (the design shows it in the head) |
 
-Other changes for the Rust side and the viewer, listed, not made:
+Other changes for the Rust side, listed, not made:
 
 - `MessageModel`: a message's time and thinking time; `ChatListModel`: a chat's time, pinned,
   folders; a call that makes a new chat, and a draft per chat (today the composer keeps its text
@@ -421,14 +434,32 @@ Other changes for the Rust side and the viewer, listed, not made:
 - Model and server state, RAM and VRAM, the context size, the speeds (the stand-ins above).
 - Artifacts: versions ("v2 of 2" on the row and a menu in the pane); the code of an artifact that is
   still being written, for the pane.
-- `artifacts.rs`: the web view's background `BG` is `#18181b`; Graphite's is `bg1`, `#111214`.
-- The viewer's pages (`pages.rs`): still the Lilac & Rose palette, a white stage behind a picture, a
-  plain page and an app, Chromium's light scroll bar, JetBrains Mono. They need Graphite's colours
-  and Adwaita Mono.
+- The artifact pages still have the old viewer's Lilac & Rose look (`qt/src/pages.rs`,
+  `qt/src/assets.rs`, `qt/src/artifacts.rs`): the table below says what to change.
 - A task list's item shows a bullet and then a box character: `markdown.rs` should leave the bullet
   out.
 - The composer's lines are 17 px apart (the font's own), the design's 22: a `TextArea` has no line
   height of its own, so only the room around the text was matched.
+
+**The artifact pages in Graphite** (the change listed above, in full; none of it is made):
+
+| Where | Now | Graphite |
+|---|---|---|
+| `pages.rs`, `:root` in `BASE_CSS` | `--bg #1a1e26`, `--surface #222732`, `--raised #2a303e` | `bg1 #111214`, `bg2 #17181b`, `bg3 #1d1f23` |
+| | `--border #2c3240`, `--border-strong #3a4254` | `line #1f2126`, `lineStrong #2b2e35` |
+| | `--text #dadfea`, `--strong #eef1f8`, `--muted #9aa3b8`, `--faint #6a738a` | `textProse #dcdde1`, `text #e8e9ec`, `textDim #a4a8b0`, `textMuted #7b808a` |
+| | `--rose #e58fbd` (links, checkboxes), `--lilac #b4a1db` (a quote's bar) | `accent #6e8bff`; the quote's bar `lineStrong #2b2e35` |
+| | `--code #12151c`, `--err #e7707d` | `inset #0c0d0f`, `bad #f06a62` |
+| `pages.rs`, the Mermaid theme | the same old colours, node borders in lilac, notes in rose | nodes `bg3` with `lineStrong` borders, clusters `bg2`, lines `textMuted`, text `text` and `textProse`, notes `bg4 #26282e` with an `accent` border; pie and git colours `#6e8bff`, `#7fd6c2`, `#3fcf8e`, `#f0b450`, `#9aa9ff`, `#f06a62` |
+| `pages.rs`, `.lp-fail` | border `#5a3440`, fill `#2a1f26` | `bad` at 50 % and at 11 % (`badLine`, `badSoft`) on `bg1` |
+| `pages.rs` (the `@font-face` and three `font` rules), `assets.rs` (the font list) | JetBrains Mono, `/fonts/JetBrainsMono.ttf` | Adwaita Mono, `/fonts/AdwaitaMono-Regular.ttf` |
+| `artifacts.rs`, `BG` | `#18181b` | `bg1 #111214` (and the test beside it) |
+| every artifact page | Chromium's own scroll bar, light on a page that names no colour scheme | a thin neutral one that suits light and dark pages: 10 px, thumb `rgba(128,134,148,.45)`, no track |
+
+White behind a plain page, an app and a picture stays as it is: a page that leaves its background to
+the browser expects white. A picture's page can also be dark or a checker (`data-lp-bg`), but
+nothing sends that choice now: the pane could get a small switch for it, and `artifact-frame.html`
+would pass it on.
 
 **Notes for whoever builds on it**
 
