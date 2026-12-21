@@ -642,10 +642,21 @@ fn settings_change_live_and_last() {
     }
     // a second model on the scripted server, so that a subagent's model shows
     let rig = rig_with("settings", |cfg| {
-        // after the first model's entry, the line that names the next patch
+        // a copy of the first model's entry, Think levels included (dsh gives a subagent its
+        // parent's level, and a model without levels refuses it), after that entry
         let model = &mut cfg.patches[0].1;
-        let at = model.find("\n\n- id:").expect("the model patch's second entry") + 1;
-        model.insert_str(at, "          - id: \"qwen4-other\"\n            name: \"Other\"\n            contextWindow: 32768\n            maxTokens: 16384\n");
+        let start = model.find("          - id: \"qwen4-unbound\"").expect("the model patch's model");
+        let end = model[start..].find("\n\n- id:").expect("the model patch's second entry") + start + 1;
+        let entry: String = model[start..end]
+            .lines()
+            .map(|l| match l.trim_start() {
+                t if t.starts_with("- id: ") => "          - id: \"qwen4-other\"\n".to_string(),
+                t if t.starts_with("name: ") => "            name: \"Other\"\n".to_string(),
+                _ => format!("{l}\n"),
+            })
+            .collect();
+        assert!(entry.contains("reasoningEfforts:"), "{entry}");
+        model.insert_str(end, &entry);
     });
     let all = rig.client.call("settings/describe", json!({}), Duration::from_secs(20)).expect("settings/describe");
     std::fs::write(base().join("settings-describe.json"), serde_json::to_string_pretty(&all).unwrap()).unwrap();

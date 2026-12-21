@@ -1564,6 +1564,32 @@ fn session_info(i: &Value) -> Option<SessionInfo> {
 mod tests {
     use super::*;
 
+    /// The screen sees a rewound session once, under its own id, as its newest fork; the session it
+    /// came from, older forks and forks taken back are left out; a file it can't read is no map.
+    #[test]
+    fn rewound_sessions_show_once_under_the_screens_id() {
+        let mut r = Rewinds::default();
+        r.rewound.insert("s1".into(), vec!["f1".into(), "f2".into()]);
+        r.undone.insert("f3".into());
+        assert_eq!(r.behind("s1"), "f2");
+        assert_eq!(r.behind("s9"), "s9");
+        assert_eq!(r.shown_as("f2").as_deref(), Some("s1"));
+        assert_eq!(r.shown_as("f1"), None);
+        let info = |id: &str| SessionInfo { session_id: id.into(), ..SessionInfo::default() };
+        let mut list: Vec<SessionInfo> = ["s1", "f1", "f2", "f3", "s9"].into_iter().map(info).collect();
+        r.list(&mut list);
+        assert_eq!(list.iter().map(|s| s.session_id.as_str()).collect::<Vec<_>>(), ["s1", "s9"]);
+        // kept and read back
+        let d = std::env::temp_dir().join(format!("llm-panel-rewinds-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("rewinds.json");
+        std::fs::write(&path, serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(Rewinds::load(&path).behind("s1"), "f2");
+        std::fs::write(&path, "not json").unwrap();
+        assert!(Rewinds::load(&path).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn levels_and_sandboxes() {
         assert_eq!(ApprovalMode::ALL.map(preset), ["workspace-write", "workspace-write", "danger-full-access", "read-only"]);
