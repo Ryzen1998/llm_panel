@@ -95,6 +95,8 @@ pub struct Core {
     ctx_sel: u64,
     live: Option<Live>,
     compacting: Option<Compacting>,
+    /// How each chat's last reply was asked for, by chat id: a summary of it is asked for likewise.
+    asked: HashMap<String, api::Asked>,
     /// Title being generated, and the client that asked (`None` for an automatic title).
     title_rx: Option<(Receiver<(String, Result<String, String>)>, Option<u64>)>,
     last_activity: Instant,
@@ -151,6 +153,7 @@ impl Core {
             ctx_sel,
             live: None,
             compacting: None,
+            asked: HashMap::new(),
             title_rx: None,
             last_activity: Instant::now(),
             queued: None,
@@ -226,6 +229,13 @@ impl Core {
     /// The artifact rule for the next reply, if any.
     fn reply_rule(&self) -> Option<&str> {
         self.artifacts_rule.as_deref().filter(|_| self.s.artifacts)
+    }
+
+    /// What a reply's system message gets besides the instructions: the memory block, then the
+    /// artifact rule (a client's own, while its switch is on).
+    fn reply_extra(&self) -> Option<String> {
+        let extra: Vec<String> = memory::for_prompt(&self.s).into_iter().chain(self.reply_rule().map(String::from)).collect();
+        (!extra.is_empty()).then(|| extra.join("\n\n"))
     }
 
     /// Tokens the artifact rule adds to every reply's request right now.
@@ -978,10 +988,8 @@ impl Core {
         }
         let n = self.chats[ci].messages.len();
         let start = self.chats[ci].compact.as_ref().map(|c| c.upto).unwrap_or(0).min(n - 1);
-        // the memory block, then the artifact rule (a client's own, while its switch is on)
-        let extra: Vec<String> = memory::for_prompt(&self.s).into_iter().chain(self.reply_rule().map(String::from)).collect();
-        let extra = (!extra.is_empty()).then(|| extra.join("\n\n"));
-        let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..n - 1], extra.as_deref());
+        let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..n - 1], self.reply_extra().as_deref());
+        self.asked.insert(chat_id.clone(), api::Asked::new(&profile, &self.chats[ci], &msgs, &sampling));
         let stream = api::stream_reply(profile, msgs, sampling, self.ctx.clone());
         self.live = Some(Live { chat_id, stream, t0: Instant::now(), t_answer: None, usage: None, speed: None });
         self.changed(ci);
@@ -1084,10 +1092,11 @@ impl Core {
         let chat = &self.chats[ci];
         let upto = chat.messages.len() - if then_reply { 1 } else { 0 };
         let start = chat.compact.as_ref().map(|c| c.upto).unwrap_or(0).min(upto);
-        // (the summary is of the conversation: the memory note stays out of it)
-        let msgs = api::api_messages(&self.s, chat, &chat.messages[start..upto], None);
+        // asked for as the last reply was, for the server's prompt cache (the prompt keeps the memory
+        // note out of the summary)
+        let ask = api::summary_ask(&self.s, chat, &chat.messages[start..upto], self.reply_extra().as_deref(), self.asked.get(chat_id));
         let cancel = Arc::new(AtomicBool::new(false));
-        let rx = api::compact(self.s.profile().clone(), msgs, cancel.clone(), self.ctx.clone());
+        let rx = api::compact(self.s.profile().clone(), ask, cancel.clone(), self.ctx.clone());
         self.compacting = Some(Compacting { chat_id: chat_id.to_string(), upto, then_reply, client, rx, cancel });
     }
 

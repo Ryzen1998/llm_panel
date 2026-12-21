@@ -2143,6 +2143,7 @@ mod tests {
     #[test]
     fn compacting_summarizes_and_later_replies_get_the_summary() {
         isolated("compacting_summarizes_and_later_replies_get_the_summary", || {
+            llm_panel_engine::memory::write("- Likes pears\n").unwrap();
             let mut t = T::new();
             t.send("[[short]] first question about apples");
             t.done();
@@ -2157,6 +2158,14 @@ mod tests {
             let cp = c.compact.clone().expect("a summary");
             assert_eq!((cp.upto, cp.summary.as_str()), (4, "- The user asked for scripted replies and got them."));
             assert!(t.other.iter().any(|o| matches!(o, Out::Toast { text, .. } if text == "Conversation compacted")));
+            // the summary's request starts with all of the last reply's: the note and the rule too
+            let reqs = fake_server::requests();
+            let [.., reply, sum] = &reqs[..] else { panic!("two requests") };
+            let (reply, sum) = (reply["messages"].as_array().unwrap(), sum["messages"].as_array().unwrap());
+            assert_eq!(sum[..reply.len()], reply[..]);
+            assert_eq!(sum.len(), reply.len() + 2, "the answer and the question for the summary");
+            let system = reply[0]["content"].as_str().unwrap();
+            assert!(system.contains("Likes pears") && system.contains("Artifacts: for something"), "{system}");
             t.send("[[short]] third");
             t.done();
             // the next request: the summary instead of the old messages
