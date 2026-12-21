@@ -40,7 +40,16 @@ fn profile() -> ModelProfile {
 }
 
 fn config(home: &Path) -> Config {
-    let mut cfg = Config::for_profile(&profile(), 32768);
+    config_for(&profile(), home)
+}
+
+/// The scripted model as a remote profile: dsh's model entry gets no Think levels.
+fn remote_profile() -> ModelProfile {
+    ModelProfile { name: "Scripted remote".into(), is_remote: true, base_url: "http://127.0.0.1:18080/v1".into(), model: "qwen4-unbound".into(), ..Default::default() }
+}
+
+fn config_for(prof: &ModelProfile, home: &Path) -> Config {
+    let mut cfg = Config::for_profile(prof, 32768);
     cfg.program = PathBuf::from(std::env::var("LLM_PANEL_DSH_PROGRAM").expect("LLM_PANEL_DSH_PROGRAM"));
     cfg.home = home.to_path_buf();
     cfg.cwd = home.parent().unwrap().to_path_buf();
@@ -837,13 +846,20 @@ mod backend {
 
     /// The same, with `after_patch` run on the plugin's folder after each start's patch is written.
     pub fn agent_with(name: &str, after_patch: fn(&Path)) -> Agent {
-        let a = start(name, after_patch);
+        let a = start(name, after_patch, false);
         let mut a = a;
         a.until(120, |e| matches!(e, Ev::HelloOk { .. }));
         a
     }
 
-    pub fn start(name: &str, after_patch: fn(&Path)) -> Agent {
+    /// The backend on the scripted model as a remote profile.
+    pub fn remote_agent(name: &str) -> Agent {
+        let mut a = start(name, |_| {}, true);
+        a.until(120, |e| matches!(e, Ev::HelloOk { .. }));
+        a
+    }
+
+    pub fn start(name: &str, after_patch: fn(&Path), remote: bool) -> Agent {
         say(&format!("{name}: the backend, {}", if scope_mode() { "scope mode" } else { "in the jail" }));
         let dir = base().join(name);
         let home = dir.join("dsh-code");
@@ -856,7 +872,7 @@ mod backend {
         let plugin_dir = home.join("llm-panel-gate");
         let cfg_home = home.clone();
         let setup = Setup {
-            config: Box::new(move || Ok(config(&cfg_home))),
+            config: Box::new(move || Ok(if remote { config_for(&remote_profile(), &cfg_home) } else { config(&cfg_home) })),
             home: home.clone(),
             state_file: dir.join("code-processes.json"),
             repaint: Repaint::default(),
@@ -1115,7 +1131,7 @@ mod backend {
         // a plugin that throws as dsh loads it
         let mut a = start("backend-broken-gate", |dir| {
             std::fs::write(dir.join("llm-panel-gate.mjs"), "throw new Error('broken on purpose')\n").unwrap();
-        });
+        }, false);
         let e = a.until(120, |e| matches!(e, Ev::HelloOk { .. } | Ev::EngineDown { .. }));
         assert!(matches!(&e, Ev::EngineDown { reason: DownReason::Unreachable, message } if message.contains("gate")), "{e:?}");
         assert!(wait(20, || a.watch.view().dsh != DshState::Ready), "dsh kept running without its gate");
@@ -1246,6 +1262,58 @@ mod backend {
         assert!(!evs.iter().any(|e| matches!(e, Ev::Question { .. })), "a plan card after leaving Plan");
         let done = tool_dones(&evs);
         assert!(done.iter().any(|d| d.0 == "write" && d.1.is_none()), "{done:?}");
+    }
+
+    /// The Think levels: dsh's catalog lists the local model's own four, each level the screen
+    /// sets comes back as the session's, and the model gets it as Chat sends it.
+    #[test]
+    fn think_levels_reach_the_model() {
+        use llm_panel_engine::dsh::client::inner;
+        if !enabled("think_levels_reach_the_model") {
+            return;
+        }
+        let mut a = agent("backend-think");
+        let c = a.watch.client().expect("client");
+        let cat = inner(c.call("models/catalog", serde_json::json!({}), Duration::from_secs(30)).expect("catalog")).expect("catalog");
+        let model = cat["groups"].as_array().into_iter().flatten().flat_map(|g| g["models"].as_array().cloned().unwrap_or_default()).find(|m| m["id"] == "qwen4-unbound").expect("the model");
+        let efforts: Vec<&str> = model.pointer("/reasoning/efforts").and_then(|e| e.as_array()).into_iter().flatten().filter_map(|e| e["id"].as_str()).collect();
+        say(&format!("catalog: {efforts:?}, default {:?}; default route {}", model.pointer("/reasoning/defaultEffort"), cat["default"]));
+        assert_eq!(efforts, ["off", "low", "high", "max"]);
+        assert_eq!(model.pointer("/reasoning/defaultEffort").and_then(|e| e.as_str()), Some("high"));
+
+        let sid = a.session(ApprovalMode::Turbo);
+        for level in ["none", "low", "high", "max", "high"] {
+            a.send(Cmd::SetReasoningEffort { session_id: sid.clone(), effort: level.into() });
+            let s2 = sid.clone();
+            let Ev::ModelInfo { reasoning_effort, model, .. } = a.until(30, move |e| matches!(e, Ev::ModelInfo { session_id, .. } if *session_id == s2)) else { unreachable!() };
+            assert_eq!((reasoning_effort.as_deref(), model.as_deref()), (Some(level), Some("qwen4-unbound")));
+            let from = log_lines();
+            a.say_to(&sid, "Thanks, a short answer please");
+            a.turn_done(&sid, 60);
+            let sent: Vec<String> = requests_since(from).iter().filter(|r| r.pointer("/body/tools").is_some()).map(|r| r["body"]["reasoning_effort"].to_string()).collect();
+            say(&format!("{level}: the model got reasoning_effort {sent:?}"));
+            assert!(!sent.is_empty() && sent.iter().all(|e| *e == format!("\"{level}\"")), "{level}: {sent:?}");
+        }
+    }
+
+    /// A remote profile's model has no Think levels in dsh's catalog: the level the screen sets
+    /// comes back as it is, and the model gets none, as in Chat.
+    #[test]
+    fn a_remote_model_gets_no_think_level() {
+        if !enabled("a_remote_model_gets_no_think_level") {
+            return;
+        }
+        let mut a = remote_agent("backend-remote");
+        let sid = a.session(ApprovalMode::Turbo);
+        a.send(Cmd::SetReasoningEffort { session_id: sid.clone(), effort: "low".into() });
+        let Ev::ModelInfo { reasoning_effort, .. } = a.until(30, |e| matches!(e, Ev::ModelInfo { .. })) else { unreachable!() };
+        assert_eq!(reasoning_effort.as_deref(), Some("low"));
+        let from = log_lines();
+        a.say_to(&sid, "Thanks, a short answer please");
+        a.turn_done(&sid, 60);
+        let reqs: Vec<serde_json::Value> = requests_since(from).into_iter().filter(|r| r.pointer("/body/tools").is_some()).collect();
+        assert!(!reqs.is_empty() && reqs.iter().all(|r| r["body"].get("reasoning_effort").is_none()), "{:?}", reqs.iter().map(|r| &r["body"]["reasoning_effort"]).collect::<Vec<_>>());
+        assert!(!a.evs.iter().any(|e| matches!(e, Ev::Error { .. })), "{:#?}", a.evs);
     }
 
     /// The loop guard: the same failing call three times stops the turn and says why.

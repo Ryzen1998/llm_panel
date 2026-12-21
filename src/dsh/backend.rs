@@ -642,6 +642,12 @@ impl Worker {
         let Some((provider, model)) = self.route(sid) else {
             return self.error("DeepSeek Harness has no model to set the Think level on.");
         };
+        // a model with no levels (a remote profile's, as in Chat) gets none: the level stays the
+        // screen's choice for when it has them
+        if self.catalog.as_ref().is_some_and(|c| model_efforts(c, &provider, &model).is_none()) {
+            self.out.emit(Ev::ModelInfo { session_id: sid.to_string(), provider: Some(provider), model: Some(model), reasoning_effort: Some(effort.to_string()) });
+            return;
+        }
         let want = dsh_effort(effort);
         let r = self.call("session/selectModel", json!({"request": {"sessionId": sid, "provider": provider, "model": model, "reasoningEffort": want}}));
         match r {
@@ -1102,6 +1108,16 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
+/// The Think levels dsh's catalog lists for a model (dsh's names), `None` when it lists none.
+pub fn model_efforts(catalog: &Value, provider: &str, model: &str) -> Option<Vec<String>> {
+    let groups = catalog["groups"].as_array()?;
+    let in_group = |g: &&Value| g["models"].as_array().is_some_and(|ms| ms.iter().any(|m| m["id"] == model));
+    let group = groups.iter().filter(in_group).find(|g| g["id"] == provider).or_else(|| groups.iter().find(in_group))?;
+    let m = group["models"].as_array()?.iter().find(|m| m["id"] == model)?;
+    let efforts: Vec<String> = m.pointer("/reasoning/efforts")?.as_array()?.iter().filter_map(|e| e["id"].as_str().map(str::to_string)).collect();
+    (!efforts.is_empty()).then_some(efforts)
+}
+
 /// An item of `session/list` as the screen lists it.
 fn session_info(i: &Value) -> Option<SessionInfo> {
     let id = i["sessionId"].as_str()?.to_string();
@@ -1114,4 +1130,32 @@ fn session_info(i: &Value) -> Option<SessionInfo> {
         status: if i["running"].as_bool().unwrap_or(false) { "running".into() } else { "idle".into() },
         updated_at_ms: updated,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn levels_and_sandboxes() {
+        assert_eq!(ApprovalMode::ALL.map(preset), ["workspace-write", "workspace-write", "danger-full-access", "read-only"]);
+        assert_eq!(["none", "off", "low", "high", "max", "xhigh"].map(dsh_effort), ["off", "off", "low", "high", "max", "high"]);
+        assert_eq!(["off", "low", "high", "max"].map(screen_effort), ["none", "low", "high", "max"]);
+        let catalog = json!({"groups": [
+            {"id": "llamacpp", "models": [{"id": "qwen4-unbound", "reasoning": {"efforts": [{"id": "off"}, {"id": "low"}, {"id": "high"}, {"id": "max"}], "defaultEffort": "high"}}]},
+            {"id": "remote", "models": [{"id": "qwen3:32b"}]}
+        ]});
+        assert_eq!(model_efforts(&catalog, "llamacpp", "qwen4-unbound").unwrap(), ["off", "low", "high", "max"]);
+        assert_eq!(model_efforts(&catalog, "remote", "qwen3:32b"), None);
+        assert_eq!(model_efforts(&catalog, "llamacpp", "nope"), None);
+    }
+
+    #[test]
+    fn sessions_list_as_the_screen_lists_them() {
+        let i = json!({"sessionId": "s1", "cwd": "/p", "running": true, "updatedAt": 1700000000000_i64, "projections": {"values": {"title": {"title": "Fix it"}}}});
+        let s = session_info(&i).unwrap();
+        assert_eq!((s.session_id.as_str(), s.title.as_deref(), s.working_dir.as_deref(), s.status.as_str(), s.updated_at_ms), ("s1", Some("Fix it"), Some("/p"), "running", Some(1700000000000)));
+        let i = json!({"sessionId": "s2", "projections": {"values": {"title": "Plain"}}});
+        assert_eq!(session_info(&i).unwrap().title.as_deref(), Some("Plain"));
+    }
 }
