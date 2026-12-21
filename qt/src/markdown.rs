@@ -130,6 +130,95 @@ fn esc(s: &str) -> String {
     o
 }
 
+/// A list, list item or quote open in the row being built. A code block is a row of its own, so
+/// one inside them closes them at the end of the row before it and opens them again in the row
+/// after: an ordered list then goes on from the number it had come to.
+#[derive(Clone, Copy)]
+enum Open {
+    Quote { bottom: u32 },
+    /// `next`: the number the next item gets; `cont`: shown as the unnumbered wrapper that holds
+    /// the rest of an item a code block split
+    List { ordered: bool, next: u64, bottom: u32, cont: bool },
+    /// `cut`: a code block split it, so the rest of it has no number of its own
+    Item { cut: bool },
+}
+
+const ITEM: &str = "<li style=\"margin-bottom:3px\">";
+
+/// The open lists, items and quotes, each with whether the row being built has it open.
+struct Nest(Vec<(Open, bool)>);
+
+impl Nest {
+    /// Opens again in `html` what a code block closed, so what comes next sits inside it.
+    fn show(&mut self, html: &mut String, look: &Look) {
+        for i in 0..self.0.len() {
+            if self.0[i].1 {
+                continue;
+            }
+            let cut_item = matches!(self.0.get(i + 1), Some((Open::Item { cut: true }, _)));
+            match &mut self.0[i].0 {
+                Open::Quote { bottom } => html.push_str(&quote_tag(*bottom, look)),
+                Open::List { ordered, next, bottom, cont } => {
+                    *cont = cut_item;
+                    if cut_item {
+                        html.push_str(&format!("<ul style=\"list-style-type:none; margin-top:0; margin-bottom:{bottom}px\">"));
+                    } else {
+                        html.push_str(&list_tag(ordered.then_some(*next), *bottom));
+                    }
+                }
+                Open::Item { .. } => html.push_str(ITEM),
+            }
+            self.0[i].1 = true;
+        }
+    }
+
+    /// Closes in `html` all that is open, for a code block; the items open become cut.
+    fn cut(&mut self, html: &mut String) {
+        for (open, shown) in self.0.iter_mut().rev() {
+            if std::mem::take(shown) {
+                html.push_str(close_tag(open));
+            }
+            if let Open::Item { cut } = open {
+                *cut = true;
+            }
+        }
+    }
+
+    /// The end of a list, item or quote: its closing tag if the row has it open.
+    fn end(&mut self, html: &mut String) {
+        let Some((open, shown)) = self.0.pop() else { return };
+        if shown {
+            html.push_str(close_tag(&open));
+        }
+        // the wrapper that held the rest of a split item: the next item is numbered again
+        if let (Open::Item { cut: true }, Some((Open::List { cont: true, .. }, list_shown))) = (open, self.0.last_mut()) {
+            if std::mem::take(list_shown) {
+                html.push_str("</ul>");
+            }
+        }
+    }
+}
+
+fn close_tag(open: &Open) -> &'static str {
+    match open {
+        Open::Quote { .. } => "</blockquote>",
+        Open::List { ordered: true, cont: false, .. } => "</ol>",
+        Open::List { .. } => "</ul>",
+        Open::Item { .. } => "</li>",
+    }
+}
+
+fn list_tag(start: Option<u64>, bottom: u32) -> String {
+    match start {
+        Some(n) => format!("<ol start=\"{n}\" style=\"margin-top:0; margin-bottom:{bottom}px\">"),
+        None => format!("<ul style=\"margin-top:0; margin-bottom:{bottom}px\">"),
+    }
+}
+
+fn quote_tag(bottom: u32, look: &Look) -> String {
+    format!("<blockquote style=\"margin:0 0 {bottom}px 14px; color:{}\">", look.dim)
+}
+
 /// Markdown as rows: each top-level block (paragraph, heading, list, table, quote, rule) is a
 /// row of its own, so a reply that grows only ever changes its last row, and the window lays out
 /// a paragraph, not the whole reply, each time more comes. Code blocks are rows of their own too.
@@ -145,6 +234,7 @@ fn markdown_blocks(text: &str, look: &Look, out: &mut Vec<Block>) {
     let mut col = 0usize;
     // for each open link or image: whether it became an <a> (an openable address) or a <span>
     let mut links: Vec<bool> = Vec::new();
+    let mut nest = Nest(Vec::new());
     let flush = |html: &mut String, out: &mut Vec<Block>| {
         if !html.trim().is_empty() {
             out.push(Block::text(std::mem::take(html)));
@@ -166,6 +256,11 @@ fn markdown_blocks(text: &str, look: &Look, out: &mut Vec<Block>) {
                 _ => {}
             }
             continue;
+        }
+        // what a code block closed opens again before anything else goes in; a list, item or
+        // quote ending, or another code block, needs it no more
+        if !matches!(ev, Event::End(TagEnd::Item | TagEnd::List(_) | TagEnd::BlockQuote(_)) | Event::Start(Tag::CodeBlock(_))) {
+            nest.show(&mut html, look);
         }
         if let Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::BlockQuote(_) | Tag::List(_) | Tag::Table(_) | Tag::HtmlBlock) = ev {
             depth += 1;
@@ -191,17 +286,33 @@ fn markdown_blocks(text: &str, look: &Look, out: &mut Vec<Block>) {
                         b = bottom_of(depth, 6)
                     ));
                 }
-                Tag::BlockQuote(_) => html.push_str(&format!("<blockquote style=\"margin:0 0 {}px 14px; color:{}\">", bottom_of(depth, 10), look.dim)),
+                Tag::BlockQuote(_) => {
+                    let bottom = bottom_of(depth, 10);
+                    html.push_str(&quote_tag(bottom, look));
+                    nest.0.push((Open::Quote { bottom }, true));
+                }
                 Tag::CodeBlock(kind) => {
                     let lang = match kind {
                         CodeBlockKind::Fenced(l) => l.split([' ', ',', '{']).next().unwrap_or("").to_string(),
                         CodeBlockKind::Indented => String::new(),
                     };
+                    // the rows before it end here, with all they opened closed
+                    nest.cut(&mut html);
+                    flush(&mut html, out);
                     code = Some((lang, String::new()));
                 }
-                Tag::List(Some(start)) => html.push_str(&format!("<ol start=\"{start}\" style=\"margin-top:0; margin-bottom:{}px\">", bottom_of(depth, 10))),
-                Tag::List(None) => html.push_str(&format!("<ul style=\"margin-top:0; margin-bottom:{}px\">", bottom_of(depth, 10))),
-                Tag::Item => html.push_str("<li style=\"margin-bottom:3px\">"),
+                Tag::List(start) => {
+                    let bottom = bottom_of(depth, 10);
+                    html.push_str(&list_tag(start, bottom));
+                    nest.0.push((Open::List { ordered: start.is_some(), next: start.unwrap_or(1), bottom, cont: false }, true));
+                }
+                Tag::Item => {
+                    html.push_str(ITEM);
+                    if let Some((Open::List { next, .. }, _)) = nest.0.last_mut() {
+                        *next += 1;
+                    }
+                    nest.0.push((Open::Item { cut: false }, true));
+                }
                 Tag::Table(a) => {
                     aligns = a;
                     html.push_str(&format!(
@@ -251,10 +362,7 @@ fn markdown_blocks(text: &str, look: &Look, out: &mut Vec<Block>) {
             Event::End(end) => match end {
                 TagEnd::Paragraph | TagEnd::HtmlBlock => html.push_str("</p>"),
                 TagEnd::Heading(level) => html.push_str(&format!("</h{}>", (level as u8).min(6))),
-                TagEnd::BlockQuote(_) => html.push_str("</blockquote>"),
-                TagEnd::List(true) => html.push_str("</ol>"),
-                TagEnd::List(false) => html.push_str("</ul>"),
-                TagEnd::Item => html.push_str("</li>"),
+                TagEnd::BlockQuote(_) | TagEnd::List(_) | TagEnd::Item => nest.end(&mut html),
                 TagEnd::Table => html.push_str("</table>"),
                 TagEnd::TableHead => {
                     in_head = false;
@@ -372,6 +480,42 @@ mod tests {
         assert!(b[0].html.contains("<code style="), "{}", b[0].html);
         assert_eq!((b[1].lang.as_str(), b[1].code.as_str()), ("rust", "fn main() {}"));
         assert!(b[2].html.contains("After."));
+    }
+
+    /// Each row opens and closes its own tags.
+    fn balanced(html: &str) {
+        for t in ["ol", "ul", "li", "blockquote"] {
+            assert_eq!(html.matches(&format!("<{t} ")).count() + html.matches(&format!("<{t}>")).count(), html.matches(&format!("</{t}>")).count(), "{t}: {html}");
+        }
+    }
+
+    #[test]
+    fn a_list_split_by_a_code_block_keeps_its_numbers() {
+        let md = "1. **One.** Fine.\n2. **Two.** Like this:\n\n   ```rust\n   let x = 1;\n   ```\n\n3. **Three.** After.\n4. Four.";
+        let b = blocks(md, false, &Look::default());
+        assert_eq!(b.iter().map(|b| b.kind).collect::<Vec<_>>(), [Kind::Text, Kind::Code, Kind::Text]);
+        b.iter().for_each(|b| balanced(&b.html));
+        assert!(b[0].html.starts_with("<ol start=\"1\""), "{}", b[0].html);
+        assert_eq!(b[1].code, "let x = 1;");
+        assert!(b[2].html.starts_with("<ol start=\"3\""), "{}", b[2].html);
+        assert_eq!(b[2].html.matches("<li ").count(), 2, "{}", b[2].html);
+        assert!(b[2].html.contains("<b>Three.</b>"), "{}", b[2].html);
+    }
+
+    #[test]
+    fn the_rest_of_a_split_item_has_no_number() {
+        let md = "1. One:\n\n   ```\n   code\n   ```\n\n   more of one\n2. Two\n\n> quoted\n>\n> ```\n> q\n> ```\n>\n> - after";
+        let b = blocks(md, false, &Look::default());
+        assert_eq!(b.iter().map(|b| b.kind).collect::<Vec<_>>(), [Kind::Text, Kind::Code, Kind::Text, Kind::Text, Kind::Code, Kind::Text]);
+        b.iter().for_each(|b| balanced(&b.html));
+        let rest = &b[2].html;
+        assert!(rest.starts_with("<ul style=\"list-style-type:none"), "{rest}");
+        let (cont, next) = rest.split_once("</ul>").unwrap();
+        assert!(cont.contains("more of one"), "{rest}");
+        assert!(next.starts_with("<ol start=\"2\"") && next.contains("Two"), "{rest}");
+        // a quote goes on after its code block, as a quote
+        assert!(b[3].html.starts_with("<blockquote") && b[3].html.ends_with("</blockquote>"), "{}", b[3].html);
+        assert!(b[5].html.starts_with("<blockquote") && b[5].html.contains("<ul ") && b[5].html.contains("after"), "{}", b[5].html);
     }
 
     #[test]
