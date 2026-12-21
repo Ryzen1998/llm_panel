@@ -22,7 +22,7 @@ AbstractButton {
     rightInset: -Theme.space6
     hoverEnabled: true
     focusPolicy: Qt.TabFocus
-    Accessible.name: qsTr("Running: %1").arg(watch.alive)
+    Accessible.name: watch.alive === 0 && watch.apps > 0 ? qsTr("Opened on your desktop: %1").arg(watch.apps) : qsTr("Running: %1").arg(watch.alive)
     Keys.onReturnPressed: click()
     Keys.onEnterPressed: click()
 
@@ -50,7 +50,7 @@ AbstractButton {
 
             Row {
                 anchors.verticalCenter: parent.verticalCenter
-                visible: chip.watch.alive > 0 || chip.watch.failed === 0
+                visible: chip.watch.alive > 0 || (chip.watch.failed === 0 && chip.watch.apps === 0)
 
                 Text {
                     text: chip.watch.alive
@@ -66,6 +66,17 @@ AbstractButton {
                     font.pixelSize: Theme.monoSizeSmall
                     font.wordSpacing: Theme.monoWordSpacing
                 }
+            }
+
+            // only apps the agent opened on the desktop: not running for it, but listed
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: chip.watch.apps > 0 && chip.watch.alive === 0 && chip.watch.failed === 0
+                text: qsTr("%1 opened").arg(chip.watch.apps)
+                color: chip.lit ? Theme.text : Theme.textMuted
+                font.family: Theme.monoFamily
+                font.pixelSize: Theme.monoSizeSmall
+                font.wordSpacing: Theme.monoWordSpacing
             }
 
             Text {
