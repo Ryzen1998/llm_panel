@@ -9,7 +9,8 @@ QtObject {
     id: demo
 
     // which rows: "code" (the Code screen's picture) | "two" | "one" | "failed" (one running, one
-    // failed) | "onlyfailed" | "crash" (the morning after one) | "many" | "empty"
+    // failed) | "onlyfailed" | "unknown" (one that ended with no exit code known) | "crash" (the
+    // morning after one) | "many" | "empty"
     property string scene: "code"
     // the moment the rows' ages are counted back from
     property real t0: Date.now()
@@ -29,7 +30,7 @@ QtObject {
             "key": "p" + demo.made,
             "kind": kind,
             "label": label,
-            "project": project,
+            "project": project === "" ? "" : "/home/you/code/" + project,
             "status": status,
             "exitCode": exitCode,
             "startedMs": demo.t0 - age * 1000,
@@ -61,6 +62,8 @@ QtObject {
             demo.add("background", "npm run build --prefix site", "tollbooth", "exited", 300, "", 1, 8);
         } else if (demo.scene === "onlyfailed") {
             demo.add("background", "npm run build --prefix site", "tollbooth", "exited", 300, "", 1, 8);
+        } else if (demo.scene === "unknown") {
+            demo.add("process", "python3 -m http.server 8003", "tollbooth", "exited", 1600, "", -1, 700);
         } else if (demo.scene === "crash") {
             demo.add("leftover", site, "tollbooth", "running", 5190, "localhost:5173", 0, -1);
             demo.add("leftover", tests, "tollbooth", "running", 5187, "", 0, -1);

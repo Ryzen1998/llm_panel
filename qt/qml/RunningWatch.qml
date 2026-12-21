@@ -10,13 +10,15 @@ import QtQuick
 //   kind       string  "background" (a command left running) | "terminal" | "process" (anything else
 //                      the engine started) | "leftover" (still running from last time)
 //   label      string  what it is: usually the command
-//   project    string  the project's name
+//   project    string  the project's folder; a row shows the folder's name
 //   status     string  "running" | "stopping" | "exited" | "failed" | "stopped" (ended by Stop)
-//   exitCode   int     of an exited one
+//   exitCode   int     of an exited one; -1, or nothing at all, when it isn't known (a process the
+//                      engine didn't start itself, a terminal closed without one)
 //   startedMs  real    when it started, in ms since 1970
 //   endedMs    real    when it ended; 0 while it runs
 //   addresses  string  what it listens on, several separated by a space: "localhost:5173". A list
 //                      of strings works too.
+// These are the engine's `Row` (src/dsh/procs.rs), with its own words for kind and status.
 QtObject {
     id: watch
 
@@ -28,7 +30,7 @@ QtObject {
     property int running: 0
     property int stopping: 0
     property int ended: 0
-    // ended badly: failed, or an exit code other than 0
+    // ended badly: failed, or a known exit code other than 0
     property int failed: 0
     // alive, and still running from last time
     property int leftover: 0
@@ -46,7 +48,7 @@ QtObject {
         required property string label
         required property string project
         required property string status
-        required property int exitCode
+        required property var exitCode
         required property real startedMs
         required property real endedMs
         required property var addresses
@@ -80,6 +82,17 @@ QtObject {
         onTriggered: watch.now = Date.now()
     }
 
+    // An exit code that is known: a number, 0 or more.
+    function coded(exitCode: var): bool {
+        return typeof exitCode === "number" && exitCode >= 0;
+    }
+
+    // Ended badly: it never started, or it ended by itself with a code other than 0. One whose
+    // code isn't known isn't taken for a failure.
+    function endedBadly(status: string, exitCode: var): bool {
+        return status === "failed" || (status === "exited" && watch.coded(exitCode) && exitCode !== 0);
+    }
+
     // counts once, however many rows changed in this turn of the event loop
     function recount() {
         Qt.callLater(watch.tally);
@@ -103,7 +116,7 @@ QtObject {
                 stop++;
             else
                 end++;
-            if (p.status === "failed" || (p.status === "exited" && p.exitCode !== 0))
+            if (watch.endedBadly(p.status, p.exitCode))
                 bad++;
             if (alive && p.kind === "leftover")
                 left++;

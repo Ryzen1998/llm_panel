@@ -28,12 +28,13 @@
 </div>
 {% endcall %}
 
-{% call s.sec("Status", "The dot is the status. <b>Running</b>: green, as the model's is. <b>Stopping</b>: a spinner, “stopping…”, and Stop can't be pressed again. <b>Ended</b>: a grey dot, the row dimmed, how it ended in words, a cross in Stop's place that takes the row off the list. An exit code other than 0 and <b>failed</b> are red. The address shows only while it runs. A process you stopped leaves the list by itself; one that ended on its own stays until you clear it.") %}
+{% call s.sec("Status", "The dot is the status. <b>Running</b>: green, as the model's is. <b>Stopping</b>: a spinner, “stopping…”, and Stop can't be pressed again. <b>Ended</b>: a grey dot, the row dimmed, how it ended in words, a cross in Stop's place that takes the row off the list. An exit code other than 0 and <b>failed</b> are red; with no exit code known it says “exited” alone. The address shows only while it runs. A process you stopped leaves the list by itself; one that ended on its own stays until you clear it.") %}
 <div class="stage" style="width:620px">
   {{ r.row("npm run dev --prefix site", "12m 04s", addrs=["localhost:5173"]) }}
   {{ r.row("npm run dev --prefix site", "12m 06s", addrs=["localhost:5173"], state="stopping") }}
   {{ r.row("cargo doc --no-deps", "38s", state="exited", code=0) }}
   {{ r.row("npm run build --prefix site", "8s", state="exited", code=1) }}
+  {{ r.row("python3 -m http.server 8003", "11m 40s", kind="process", state="exited", code=none) }}
   {{ r.row("npm run preview --prefix site", "0s", state="failed") }}
 </div>
 {% endcall %}

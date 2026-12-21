@@ -17,7 +17,7 @@ Window {
     readonly property QtObject tokens: Theme
     property string opened: ""
     property int quits: 0
-    readonly property var spans: [0, 8, 59, 60, 724, 3599, 3600, 7380, 86399, 86400, 273600].map(s => codeWatch.span(s * 1000))
+    readonly property var spans: [0, 8, 42, 59, 60, 185, 724, 3599, 3600, 7380, 7620, 86399, 86400, 273600].map(s => codeWatch.span(s * 1000))
     readonly property string startedToday: codeWatch.startedAt(t0 - 724000)
     readonly property string startedBefore: codeWatch.startedAt(t0 - 86400000)
 
@@ -352,6 +352,23 @@ Window {
         now: win.t0
     }
 
+    // one that ended with no exit code known: it is counted as ended, not as failed
+    RunningStandIn {
+        id: unknownRows
+
+        scene: "unknown"
+        t0: win.t0
+    }
+
+    RunningWatch {
+        id: unknownWatch
+
+        objectName: "unknownWatch"
+        model: unknownRows.rows
+        ticking: false
+        now: win.t0
+    }
+
     // one that ticks, as in the app: its rows are as old as they say, counted to this moment
     RunningStandIn {
         id: liveRows
@@ -367,7 +384,7 @@ Window {
     }
 
     TitleBar {
-        id: top
+        id: titleBar
 
         width: win.width
         window: win
@@ -377,7 +394,7 @@ Window {
         id: first
 
         x: Theme.space24
-        y: top.height + Theme.space20
+        y: titleBar.height + Theme.space20
         spacing: Theme.space8
 
         Caps {
@@ -477,17 +494,17 @@ Window {
         }
 
         Caps {
-            text: "Status: stopped by you, failed to start, two addresses, no web page, four"
+            text: "Status: stopped, failed, no exit code, two addresses, no web page, four"
         }
 
         Rectangle {
             width: Math.round(478 * Theme.zoom)
-            height: states.height + 2
+            height: statusRows.height + 2
             color: Theme.bg1
             border.color: Theme.line
 
             Column {
-                id: states
+                id: statusRows
 
                 x: 1
                 y: 1
@@ -499,7 +516,7 @@ Window {
                     key: "s1"
                     kind: "background"
                     label: "npm run dev --prefix site"
-                    project: "tollbooth"
+                    project: "/home/you/code/tollbooth/"
                     status: "stopped"
                     exitCode: 0
                     startedMs: win.t0 - 1600000
@@ -513,11 +530,27 @@ Window {
                     key: "s2"
                     kind: "background"
                     label: "npm run preview --prefix site"
-                    project: "tollbooth"
+                    project: "C:\\Users\\you\\code\\tollbooth"
                     status: "failed"
                     exitCode: 0
                     startedMs: win.t0 - 60000
                     endedMs: win.t0 - 60000
+                    addresses: ""
+                }
+
+                // it ended by itself and nobody has its exit code: a process the engine found,
+                // not one it started
+                RunningRow {
+                    width: parent.width
+                    watch: codeWatch
+                    key: "s6"
+                    kind: "process"
+                    label: "python3 -m http.server 8003"
+                    project: "/home/you/code/tollbooth"
+                    status: "exited"
+                    exitCode: -1
+                    startedMs: win.t0 - 1600000
+                    endedMs: win.t0 - 900000
                     addresses: ""
                 }
 

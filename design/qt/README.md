@@ -11,7 +11,7 @@ chats; nothing touches the desktop, the real `~/local-llm` or the model server.
 | The app's own screenshots | `shots/*.png` |
 | The scenarios | `states.txt`, `twin.txt`, `sizes.txt`, `zoom.txt`, `pointer.txt` |
 | The runner and the driver | `run.sh`, `drive.py` (the foundation's `qt/kit/drive.py` with two additions) |
-| The bar | `suite.sh`: the workspace builds with 0 warnings, the whole suite passes under a fake HOME |
+| The bar | `suite.sh`: the workspace builds with 0 warnings, the whole suite passes under a fake HOME (in the worktree; the tests' sockets go to a short folder of their own in `/tmp`, removed after: a socket's path may be 107 bytes at most) |
 
 The pictures in `shots/`:
 
@@ -76,6 +76,31 @@ renderer doesn't clip an icon to a list's edge: the icons of a row scrolled out 
 through under it. On the display Qt draws with OpenGL (in software, llvmpipe), as the app does. The
 script sets text up as `qt/cpp/app.cpp` does, so both draw it the same way. It needs the display
 running (`$T/session.env`) but not the app, the fake HOME's chats or the model server.
+
+Two runs give the same pictures byte for byte (the script holds the spinners at one angle), so a
+run that changes nothing leaves the tree clean. The gallery window is 1680 × 1090 and no taller:
+the display's window manager maximizes a window that nearly fills its 1920 × 1200 monitor.
+
+## The agent's settings' gallery
+
+The coding agent's settings (the Limits tab of Settings › Code agent) aren't in the window either.
+Their gallery is `design/system/SettingsGallery.qml`: the tab at 704 wide and at 520, both on the
+stand-in `AgentSettingsStandIn`. Its script presses and types as a person would and takes
+`design/system/settings.png`, `settings-states.png` and `settings-tab.png`:
+
+```sh
+python3 design/src/qt_settings.py             # no screen at all
+python3 design/src/qt_settings.py --display   # on the private display above, inside the GPU wall
+```
+
+`design/src/qt_bench.py` holds what a gallery script needs (loading a gallery with the app's QML
+and fonts, finding items, the pointer and keyboard, checks, crops and their stacked picture, the
+two ways to run), so a new gallery's script is only its checks. It also asks Qt for eight bits a
+colour channel. A Wayland window without decorations asks for no depth, and Mesa then gives it a
+16-bit surface, which moves every colour a little (the background came out `#101010` where the
+token is `#111214`). `qt_running.py` is older than `qt_bench.py` and still has its own copy of
+this code, with the same request for eight bits; it can move onto `qt_bench.py` when it next
+changes.
 
 ## What the driver adds
 

@@ -41,6 +41,12 @@ fn main() {
     ] {
         qml.push(format!("qml/{f}.qml").into());
     }
+    // The coding agent's own settings (design/components/settings.png): the Limits tab of Settings ›
+    // Code agent. AgentSettingsStandIn is its stand-in for the engine's settings, until the port
+    // step wires it.
+    for f in ["AgentSettingWords", "AgentSettingNumber", "AgentSettingChoice", "AgentSettingModels", "AgentSettingRow", "AgentSettings", "AgentSettingsStandIn"] {
+        qml.push(format!("qml/{f}.qml").into());
+    }
 
     let mut files = vec!["src/start.rs", "src/app.rs", "src/chats.rs", "src/messages.rs"];
     if webengine {

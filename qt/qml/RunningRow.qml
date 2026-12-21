@@ -15,7 +15,7 @@ Item {
     required property string label
     required property string project
     required property string status
-    required property int exitCode
+    required property var exitCode
     required property real startedMs
     required property real endedMs
     required property var addresses
@@ -28,10 +28,15 @@ Item {
     // the last row of a popover or a well has no hairline under it
     property bool last: false
     readonly property bool alive: status === "running" || status === "stopping"
-    readonly property bool bad: status === "failed" || (status === "exited" && exitCode !== 0)
+    readonly property bool bad: watch.endedBadly(status, exitCode)
+    // the project's folder by its name: "/home/you/code/tollbooth" is "tollbooth"
+    readonly property string folder: {
+        const parts = project.split(/[\\/]+/).filter(p => p !== "");
+        return parts.length > 0 ? parts[parts.length - 1] : project;
+    }
     readonly property var places: typeof addresses === "string" ? addresses.split(" ").filter(a => a !== "") : addresses ? Array.from(addresses) : []
     readonly property string kindWord: kind === "terminal" ? qsTr("terminal") : kind === "process" ? qsTr("process") : qsTr("background")
-    readonly property string statusWord: status === "stopping" ? qsTr("stopping…") : status === "exited" ? qsTr("exited %1").arg(exitCode) : status === "failed" ? qsTr("failed") : status === "stopped" ? qsTr("stopped") : ""
+    readonly property string statusWord: status === "stopping" ? qsTr("stopping…") : status === "exited" ? (watch.coded(exitCode) ? qsTr("exited %1").arg(exitCode) : qsTr("exited")) : status === "failed" ? qsTr("failed") : status === "stopped" ? qsTr("stopped") : ""
 
     signal stopRequested(key: string)
     signal dismissRequested(key: string)
@@ -316,7 +321,7 @@ Item {
                     Meta {
                         width: Math.max(0, Math.min(implicitWidth, second.width - x))
                         elide: Text.ElideRight
-                        text: row.kind === "leftover" ? row.project : row.project === "" ? row.kindWord : row.kindWord + " · " + row.project
+                        text: row.kind === "leftover" ? row.folder : row.folder === "" ? row.kindWord : row.kindWord + " · " + row.folder
                     }
                 }
             }

@@ -9,7 +9,7 @@
 {# One process.
    kind: background (a command the agent left running) | terminal | process (anything else the agent's engine started)
          | leftover (still running from last time)
-   state: running | stopping | exited (with `code`) | failed
+   state: running | stopping | exited (with `code`; `none` when nobody has it) | failed
    hot: "" | row | addr | stop | x  (where the pointer is)   focus: "" | addr | stop
    plain: nothing to click (the quit prompt)   room: how many characters of the command fit; a longer one is cut in
    its middle, as Qt's Text.ElideMiddle does #}
@@ -21,7 +21,7 @@
     <div class="lab">{{ label | mid(room) | e }}</div>
     <div class="sub">
       {% if state == "stopping" %}<span class="dim">stopping…</span>
-      {% elif state == "exited" %}<span class="{{ 'bad' if code }}">exited {{ code }}</span>
+      {% elif state == "exited" %}<span class="{{ 'bad' if code }}">exited{% if code is not none %} {{ code }}{% endif %}</span>
       {% elif state == "failed" %}<span class="bad">failed</span>{% endif %}
       {% if state == "running" %}{% for a in addrs %}{% if plain %}<span class="dim">{{ a }}</span>{% else %}<span class="addr {{ 'is-hover' if hot == 'addr' and loop.first }} {{ 'is-focus' if focus == 'addr' and loop.first }}">{{ a }}{{ icon("external-link") }}</span>{% endif %}{% endfor %}{% if more %}<span>+{{ more }}</span>{% endif %}{% endif %}
       {% if kind == "leftover" %}<span class="tag warn">from last time</span><span>{{ project }}</span>

@@ -35,13 +35,19 @@ REPO = DESIGN.parent
 
 def run(display: bool) -> int:
     from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QTimer, Qt, QUrl, qInstallMessageHandler
-    from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter
+    from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter, QSurfaceFormat
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuick import QQuickItem, QQuickWindow
     from PySide6.QtTest import QTest
 
     said = []
     qInstallMessageHandler(lambda kind, ctx, text: said.append(text))
+    # eight bits a channel: on the display the window has no decorations and asks for no depth, and
+    # Mesa then gives it a 16-bit surface, which shifts every colour a little (as qt_bench.py)
+    depth = QSurfaceFormat.defaultFormat()
+    for channel in (depth.setRedBufferSize, depth.setGreenBufferSize, depth.setBlueBufferSize, depth.setAlphaBufferSize):
+        channel(8)
+    QSurfaceFormat.setDefaultFormat(depth)
     app = QGuiApplication(sys.argv[:1])
     for font in FONTS:
         if QFontDatabase.addApplicationFont(str(font)) < 0:
@@ -172,6 +178,10 @@ def run(display: bool) -> int:
     def counts(watch):
         return {k: watch.property(k) for k in ("running", "stopping", "ended", "failed", "leftover")}
 
+    def says(row):
+        """What a row's small words say, left to right, the time last."""
+        return [t.property("text") for t in inside(row, "Meta") if t.isVisible()]
+
     def finish():
         win.requestActivate()
         for _ in range(40):
@@ -188,8 +198,8 @@ def run(display: bool) -> int:
         code_watch, crash_watch, two_watch, many_watch = (named(n) for n in ("codeWatch", "crashWatch", "twoWatch", "manyWatch"))
 
         print("how a length of time is written")
-        check("the clock's ten steps", list(win.property("spans").toVariant()),
-              ["0s", "8s", "59s", "1m 00s", "12m 04s", "59m 59s", "1h 00m", "2h 03m", "23h 59m", "1d 00h", "3d 04h"])
+        check("the clock, with the engine's own examples (42s, 3m 05s, 2h 07m, 3d 04h)", list(win.property("spans").toVariant()),
+              ["0s", "8s", "42s", "59s", "1m 00s", "3m 05s", "12m 04s", "59m 59s", "1h 00m", "2h 03m", "2h 07m", "23h 59m", "1d 00h", "3d 04h"])
         check("started today", win.property("startedToday"), "15:34")
         check("started on another day", win.property("startedBefore"), "20 Dec, 15:46")
 
@@ -198,6 +208,8 @@ def run(display: bool) -> int:
         check("after a crash", counts(crash_watch), {"running": 3, "stopping": 0, "ended": 1, "failed": 1, "leftover": 2})
         check("one failed, nothing running", counts(named("onlyFailedWatch")),
               {"running": 0, "stopping": 0, "ended": 1, "failed": 1, "leftover": 0})
+        check("one ended with no exit code known: ended, not failed", counts(named("unknownWatch")),
+              {"running": 0, "stopping": 0, "ended": 1, "failed": 0, "leftover": 0})
         check("the quit prompt names four of seven", len(many_watch.property("firstAlive").toVariant()), 4)
 
         print("sizes")
@@ -212,6 +224,30 @@ def run(display: bool) -> int:
         long_row = code_rows["p5"]
         name = [t for t in inside(long_row, "QQuickText") if t.property("text") == long_row.property("label")][0]
         check("a long command is cut in its middle", name.property("truncated"), True)
+
+        print("what a row says")
+        every_row = rows(win.contentItem())
+        check("a command, with its project folder's name", says(code_rows["p1"]), ["background · fieldnotes", "2h 03m"])
+        check("a terminal", says(code_rows["p2"]), ["terminal · tollbooth", "41m 12s"])
+        check("it ended well: its code, and how long it ran", (says(code_rows["p4"]), code_rows["p4"].property("bad")), (["exited 0", "background · tollbooth", "38s"], False))
+        check("a folder written with a slash at its end, stopped by you", says(every_row["s1"]), ["stopped", "background · tollbooth", "25m 40s"])
+        check("a Windows folder, never started", (says(every_row["s2"]), every_row["s2"].property("bad")), (["failed", "background · tollbooth", "0s"], True))
+        unknown = every_row["s6"]
+        check("no exit code known: exited, with no number, and not in red",
+              (says(unknown), unknown.property("bad"), colour([t for t in inside(unknown, "Meta") if t.property("text") == "exited"][0].property("color"))),
+              (["exited", "process · tollbooth", "11m 40s"], False, colour(theme("textMuted"))))
+        unknown.setProperty("exitCode", None)
+        wait(30)
+        check("the same with no exit code given at all", (says(unknown), unknown.property("bad")), (["exited", "process · tollbooth", "11m 40s"], False))
+        unknown.setProperty("exitCode", 3)
+        wait(30)
+        check("and with one: its number, in red", (says(unknown), unknown.property("bad")), (["exited 3", "process · tollbooth", "11m 40s"], True))
+        unknown.setProperty("exitCode", -1)
+        unknown.setProperty("project", "")
+        wait(30)
+        check("no project: the kind alone", says(unknown), ["exited", "process", "11m 40s"])
+        unknown.setProperty("project", "/home/you/code/tollbooth")
+        wait(30)
 
         print("addresses")
         places = {p.property("address"): p for p in inside(win.contentItem(), "Place")}
@@ -267,6 +303,9 @@ def run(display: bool) -> int:
         wait(50)
         check("the cross takes an ended row off the list", ("p4" in rows(code), counts(code_watch)["ended"]), (False, 0))
 
+        note = [t.property("text") for t in inside(crash, "QQuickText") if "shut down cleanly" in t.property("text")]
+        check("after a crash the note is the engine's sentence",
+              note, ["LLM Panel didn't shut down cleanly last time, so 2 processes it had started are still running."])
         crash_buttons = {b.property("text"): b for b in inside(crash, "PushButton") if b.isVisible()}
         click(crash_buttons["Clear ended"])
         wait(50)
@@ -326,9 +365,15 @@ def run(display: bool) -> int:
         def buttons(popup):
             return {b.property("text"): b for b in inside(popup.property("contentItem"), "PushButton")}
 
+        def sentence(popup):
+            """The prompt's line about what runs, without its markup."""
+            lines = [re.sub(r"<[^>]+>", "", t.property("text")) for t in inside(popup.property("contentItem"), "QQuickText")]
+            return [line for line in lines if "quitting stops" in line and "running" in line]
+
         quit_two = named("quit")
         quit_two.open()
         wait(300)
+        check("it says how many, in the engine's words", sentence(quit_two), ["2 processes are running; quitting stops them."])
         check("it says what the button does", sorted(buttons(quit_two)), ["Keep running", "Quit and stop them"])
         check("it is 460 px wide", quit_two.property("width"), 460.0 * theme("zoom"))
         dialog("Two running", quit_two)

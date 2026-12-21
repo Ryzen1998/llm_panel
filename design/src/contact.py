@@ -20,7 +20,7 @@ GROUPS = [
               "code-review-reject", "code-turbo", "code-turbo-asks", "code-plan-question", "code-plan", "code-error"]),
     ("What the agent left running", ["code-running", "chat-running", "quit-running", "code-running-narrow"]),
     ("MCP servers", ["mcp", "mcp-machine", "mcp-catalog", "mcp-install", "mcp-edit", "mcp-paste"]),
-    ("Settings", ["settings-general", "settings-chat", "settings-model", "settings-code", "settings-memory",
+    ("Settings", ["settings-general", "settings-chat", "settings-model", "settings-code", "settings-code-limits", "settings-memory",
                   "settings-shortcuts", "settings-about"]),
     ("First run, and a narrow window", ["setup", "setup-progress", "setup-error", "setup-nogpu", "setup-done",
                                         "window-narrow"]),

@@ -1,0 +1,18 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_settings.j2" as s %}
+{% import "g/_agent.j2" as a %}
+{# Settings · Code agent › Limits: the agent's own settings (DeepSeek Harness): how many tool calls at once, subagents
+   and their models, the commands' limits, and what it can do on the web. Two values aren't at their defaults: the
+   dot, "default 1" and Reset say so. The window is 1440 × 1000, so all five sections show; at 900 the tab scrolls. #}
+{% block size %}1440x1000{% endblock %}
+{% block side %}{{ p.sidebar("code", "ready", foot="settings", live="") }}{% endblock %}
+{% block status %}{{ p.statusbar("ask", engine="dsh 0.3.0-rc.2") }}{% endblock %}
+{% block panes %}
+{% call s.frame("code") %}
+<div class="set-col">
+  {{ a.tabs("limits", "a change applies from the agent's next step") }}
+  {{ a.page() }}
+</div>
+{% endcall %}
+{% endblock %}
