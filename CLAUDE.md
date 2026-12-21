@@ -1,7 +1,18 @@
-# LLM Panel: notes for Claude
+# LocalLM: notes for Claude
 
-LLM Panel is a native Rust/egui desktop app (Linux x64; Windows 10/11 x64, see "Platform") for a local, uncensored model
-on an NVIDIA RTX 50-series GPU.
+LocalLM (called LLM Panel until 2026-12-22) is a native desktop app for a local, uncensored model on an NVIDIA RTX
+50-series GPU: a Rust engine with a Qt Quick window. Linux x64 is what ships.
+- **Two programs:** `locallm` (package `locallm`, `cli/`; no Qt) is the command: `tui`, `daemon`, `status`, `stop`,
+  `setup`, `install-service` and the Code screen's MCP server. With no subcommand, or `--app <id>`, it runs
+  `locallm-app` (package `llm-panel-qt`, `qt/`; the window) from its own folder and waits for it.
+- **The egui app is going away.** `llm-panel` (`src/main.rs`, `app.rs`, `code.rs` and the other drawing modules, with
+  jcode as its agent) no longer ships on Linux. It stays only as the Windows app, still called LLM Panel, until the Qt
+  window is ready there. Keep it building with its tests; add nothing to it.
+- **Names:** people and the model read "LocalLM". Kept as they were: the data folder and its files, the lock
+  (`llm-panel.lock`), the socket, `LLM_PANEL_*` variables, crate and module names, installed artifacts' ids
+  (`llm-panel-app-<id>`), the MCP server's name `llm_panel`, the GitHub repo. Below, "LLM Panel" and "the panel" mean
+  the app, whichever window.
+
 It has:
 - chat;
 - model-server control;
@@ -14,7 +25,8 @@ project; ignore it here.
 
 ## Where things live
 - Repo: `~/local-llm/panel-rs`, branch `main`, version 0.3.0.
-- Installed binary: `~/local-llm/bin/llm-panel`.
+- Installed programs: `~/local-llm/bin/locallm` and `locallm-app`; `~/.local/bin/locallm` links to the first. On a computer that had
+  LLM Panel, `bin/llm-panel` stays for `install-local.sh --undo`.
 - App data: `~/local-llm/` (`store::root()` is `$HOME/local-llm`):
   - `panel-state.json`: settings;
   - `chats/*.json`: chats;
@@ -35,7 +47,10 @@ project; ignore it here.
 |---|---|
 | `engine.rs` | The engine, `llm_panel_engine` (package `engine/`, sources here): the modules that don't draw, used by this egui app and by the Qt app (`qt/`). `main.rs` lists the drawing ones and brings the engine's back in at the crate root, so `crate::store` and the like work in both. |
 | `repaint.rs` | `Repaint`: how the engine says something changed (the egui app asks for a repaint, the Qt app queues a call on its UI thread, the daemon and tests pass a no-op). |
-| `main.rs` | Entry. GUI by default; `tui`, `daemon`, `status`, `stop`, `install-service`, `setup` (`--ctx N`, `--no-opencode`, `--force`), `--help`, `--version`. The hidden `jcode-gate` / `jcode-reaper` / `jcode-mcp` are handled first. |
+| `programs.rs` | LocalLM's two programs: their names, where they are (`beside_me`, `installed`), and what to say when a Qt library is missing (which packages). |
+| `../cli/src/main.rs` | `locallm`: the subcommands, the hidden `jcode-mcp`, and running the window. It starts `locallm-app` as a child (which ends with it) and doesn't exec it, so when a Qt library is missing (exit 127) it can name it in the terminal and on the desktop. It compiles `tui.rs` by path. |
+| `md_parse.rs` | The Markdown parser (no drawing), for the TUI and egui's `md.rs`. |
+| `main.rs` | The egui app's entry. GUI by default; `tui`, `daemon`, `status`, `stop`, `install-service`, `setup` (`--ctx N`, `--no-opencode`, `--force`), `--help`, `--version`. The hidden `jcode-gate` / `jcode-reaper` / `jcode-mcp` are handled first. |
 | `app.rs` | The GUI: sidebar, chat, Compare, settings, model card, the Chat ⇄ Code switch (Ctrl+1 / Ctrl+2), test hooks. |
 | `api.rs` | OpenAI-compatible streaming (SSE), compaction summaries, titles. A reply cut off mid-stream is reported as an error. |
 | `effort.rs` | Thinking effort: the levels and what a request sends for each. `effort_ui.rs`: the composers' Think pill and its menu. |
@@ -67,9 +82,10 @@ project; ignore it here.
 | `review.rs` | Review mode's snapshot store: the snapshot before a task, the changed files, Accept / Reject, recovery. |
 | `dsh.rs` | DeepSeek Harness as the launcher button starts it: the patch rewritten at each launch (the profile's model, then `dsh/privacy.patch.yml`) and its environment (`PRIVACY_ENV`). |
 | `platform/` | All OS code: `mod.rs` picks `linux/*.rs` or `windows/*.rs` for each area (ipc, proc, fs, signals, user, sys, desktop, term, screen). `linux/screen/`: Wayland screen copy, X11, the desktop portal and the small D-Bus client it uses. |
-| `qt/` | `llm-panel-qt`, the Qt Quick app being built to replace the egui one (see "Qt app"). |
+| `qt/` | LocalLM's window, `locallm-app` (see "Qt app"). |
 | `tests/jcode_gate.rs` | The gate's exit codes and the reaper, run as jcode runs them (Linux and Windows). |
 | `tests/plan_mcp.rs` | `llm-panel jcode-mcp` run as jcode runs it: a question reaches the panel and its answer comes back; no panel fails at once. |
+| `cli/tests/command.rs` | `locallm` run as a user runs it: help, the MCP server, the window started through a link, ended with the command, or missing. |
 | `tests/platform.rs`, `tests/platform_boundary.rs` | The platform layer on its own; no OS code outside `src/platform/`. |
 
 ## Memory (Chat)
@@ -418,12 +434,12 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (345 unit tests: 42 in the app, one of them ignored (the terminal's memory use, run by hand), and 303 in
-  the engine, three of them ignored (among them `dsh::tests::write_a_launch`, under Platform); plus 36 in
-  `tests/jcode_gate.rs`, 27 in `tests/plan_mcp.rs`, 36 in `tests/platform.rs` (one ignored: a real screenshot,
-  below), 2 in `tests/platform_boundary.rs` and 31 in `tests/dsh_engine.rs` (two ignored; the real dsh, run in the
-  jail by `tests/dsh/run-engine-tests.sh`); the Qt app's 70, 24 of them its chat backend's (`qt/src/session.rs`,
-  each in a child process)). Without `--workspace` the engine's and the Qt app's don't run.
+  (as of 2026-12-22: 42 unit tests in the egui app, one ignored (the terminal's memory use, run by hand); 308 in the
+  engine, three ignored (among them `dsh::tests::write_a_launch`, under Platform); 70 in the Qt app, 24 of them its
+  chat backend's (`qt/src/session.rs`, each in a child process); 11 in `locallm` (the TUI's) and 3 in
+  `cli/tests/command.rs`; 38 in `tests/jcode_gate.rs`, 29 in `tests/plan_mcp.rs`, 38 in `tests/platform.rs` (one ignored:
+  a real screenshot, below), 2 in `tests/platform_boundary.rs` and 31 in `tests/dsh_engine.rs` (two ignored; the real
+  dsh, run in the jail by `tests/dsh/run-engine-tests.sh`, ~4 min)). Without `--workspace` the engine's and the Qt app's don't run.
   Keep `XDG_RUNTIME_DIR` short (the Qt app's session tests put sockets under it, and a socket's path is limited to
   about 100 bytes: under a worktree's `target/` the window test fails with "the first window opens"). The
   platform layer's own tests run in each test program that includes it. The Qt app needs Qt 6's development files
@@ -520,12 +536,18 @@ project; ignore it here.
   notes are in `design-shots/README.md` in the main checkout.
 - The model server: check what's running before starting it. Only one instance fits. Stop only what you started. For
   compaction tests, `CTX=32768 ~/local-llm/start-server.sh` gives a small context.
-- Install: build, copy to `~/local-llm/bin/llm-panel.new`, then `mv` it over `llm-panel` (atomic). Keep a dated backup
-  (`llm-panel.bak-YYYYMMDD-HHMM`).
-- Bundle: `packaging/linux/build-bundle.sh` packs the installed binary and LLM Panel's build of jcode (`jcode/`:
-  launcher, `.bin`, `BUILD-INFO`, `LICENSE`, sums checked first) into `~/local-llm/llm-panel-cachyos.tar.gz` (Linux
-  x64, glibc 2.44, ~72 MB). It replaces `~/local-llm/build-bundle.sh`. `LLM_PANEL_BIN` and `LLM_PANEL_BUNDLE_OUT` pick
-  another binary or output: test bundles go to a scratch folder, never over the real one.
+- Install on this computer: `cargo build --release -p locallm -p llm-panel-qt`, then
+  `packaging/linux/install-local.sh` (`--dry-run` first; `--undo` puts LLM Panel back). It refuses while the window or
+  the daemon runs and stops nothing itself, keeps what it replaces in `~/local-llm/backup/switch-<date>-<time>/`,
+  renames each program into place, and swaps LLM Panel's launcher and link for LocalLM's. Data and the model server are
+  never touched. Try it only with a fake `HOME`.
+- Setup's own step (`setup::install_programs`) copies both programs from beside the running one, and
+  `desktop::install_launcher` writes the link and `locallm.desktop`.
+- Bundle: `packaging/linux/build-bundle.sh` packs the installed `locallm` and `locallm-app`, the icon, `install.sh`
+  (`install-local.sh`) and a README into `~/local-llm/locallm-cachyos.tar.gz` (~17 MB; glibc 2.44, Qt 6.12 or newer from
+  the system: qt6-base, qt6-declarative, qt6-webengine, qt6-webchannel, qt6-positioning). No jcode and no dsh in it.
+  `LOCALLM_BIN_DIR` and `LLM_PANEL_BUNDLE_OUT` pick other programs or another output: test bundles go to a scratch
+  folder, never over the real one.
 - Windows bundle: `packaging/windows/build-bundle.sh` cross-builds `llm-panel.exe` (with the jcode sums), checks jcode
   against its `BUILD-INFO` and the exe for Visual C++ runtime imports, and writes
   `target/windows-bundle/llm-panel-windows-x64.zip` (`llm-panel.exe`, `README.txt`, `jcode\`). `LLM_PANEL_BUNDLE_OUT`
@@ -548,9 +570,9 @@ project; ignore it here.
   fixed by the chat and server fixes.
 
 ## Qt app (`qt/`)
-`llm-panel-qt`: LLM Panel moving from egui to Qt Quick, one screen at a time, while the egui app stays the one that
-ships. Qt 6.12 from the system, CXX-Qt 0.10 between Rust and QML, native Wayland; the engine is the egui app's own
-(`llm_panel_engine`). So far (branch `claude/qt-foundation`): its own frameless window in design B Graphite (the
+`locallm-app` (package `llm-panel-qt`, a name its C++ includes use): LocalLM's window, and the app Linux ships.
+Qt 6.12 from the system, CXX-Qt 0.10 between Rust and QML, native Wayland; the engine is the egui app's own
+(`llm_panel_engine`). It has its own frameless window in design B Graphite (the
 restyle, `claude/qt-redesign`, merged and wired), the chat list (pinned, folders, days and times), Chat through the
 engine's headless `Core` (the daemon's: send, stream with thinking, stop, retry and versions, errors, token counts and
 tok/s, attachments and pasted pictures, compaction, memory, thinking effort, saving), the Chat screen's own actions (a
@@ -561,7 +583,7 @@ Qt app keeps them), Settings as a page (every setting the egui app has, Code age
 setup wizard, the
 model card (Start and Stop, the model and context menus, RAM and VRAM, the server log, the engine in the status bar)
 and Tools (each tool in a terminal for a project; quitting asks as egui does), and the Code screen on DeepSeek Harness
-(branch `claude/qt-code-screen-59a7ac`, below). Not yet: Compare and the screens after it. The owner decided
+(below). Not yet: Compare and temporary chats (branch `claude/qt-parity`). The owner decided
 (2026-12-21): the Qt Code screen is our own Graphite screen with DeepSeek Harness as its only engine (no jcode), and
 dsh starts only when the Code screen opens.
 - The Code screen (`CodeScreen.qml`, `CodeSide`, `CodeRow`, `CodeDiff`, `CodeCard`, `CodeComposer`, `CodePane`,
@@ -689,8 +711,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   `sqlite` 30 s, `playwright`/`fail` don't start).
 - The setup wizard (`SetupPage.qml`; `setup_page.rs`, the QML singleton `Setup`; `design/screens/setup*.png`): over
   the window below the title bar (no search there), at the first run (`setup::needs_setup`) and from Settings ›
-  Setup wizard… and About. It runs the engine's `setup::run_setup` with `install_self` false (the egui app's step
-  that copies its own binary to `~/local-llm/bin` is left out: it would put the Qt app there), with the design's
+  Setup wizard… and About. It runs the engine's `setup::run_setup` with `install_self` true (LocalLM's two programs go
+  into `~/local-llm/bin`, with the launcher and the link), with the design's
   four rows (Basalt, cuBLAS, the model with its bar, OpenCode), the last five log lines, Cancel (downloads kept), Try
   again, and Start chatting, which puts the new profile in place as egui does (`setup::place_setup_profile`, through
   the chat thread: `hub::Msg::SetupDone`). Without an RTX 50-series card: "Use a model on another computer…" opens
@@ -747,7 +769,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
 - Artifact apps (`webengine`; `src/artifact_apps.rs` and `src/app_net.rs` in the engine, `qt/src/apps.rs`,
   `qt/src/app_window.rs`, `qml/AppMain.qml`): Install as app (the pane's tool row) copies the artifact to
   `~/local-llm/apps/<id>/` and adds a launcher to the app menu (and the desktop if ticked) that runs
-  `llm-panel-qt --app <id>`: only that artifact, in its own window under its own name and icon, no chat, no
+  `~/local-llm/bin/locallm --app <id>` (a path that outlives updates; under test, the program itself): only that artifact, in its own window under its own name and icon, no chat, no
   model, never `Backend` (`AppHost` is its own singleton).
   - Same wall as the pane (sandbox, no network, links only through "Open in browser"), unless its Internet
     switch is on (off by default; `Manifest::internet`). Each app has its own persistent web profile in
@@ -774,7 +796,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     app's window and storage, Internet off and on against local canaries with a hosts file for rebinding,
     Remove from the window and from Settings); `apps_gallery.py` draws the screens from `qt/qml`;
     `apps/compare.py` puts the two side by side; `net_check.py` (curl) and `net_canary.py` check the proxy.
-- Tests and test windows: a fake HOME always. `LLM_PANEL_QT_DEMO=1 HOME=<fake> llm-panel-qt --demo-data` writes 12
+- Tests and test windows: a fake HOME always. `LLM_PANEL_QT_DEMO=1 HOME=<fake> locallm-app --demo-data` writes 12
   made-up chats (one of 500 messages, one with an artifact of each kind) and settings that name no model server; it
   refuses the real home or a folder with chats. `LLM_PANEL_QT_STEPS` (`;`-separated, then more on stdin) drives the
   window: `qml/TestSteps.qml` lists them.
@@ -817,7 +839,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     `code-plan.txt`, `code-settings.txt`, `code-mcp.txt` (`CODE_MCP_ECHO=1`), `code-quit.txt`, `code-more.txt`,
     `code-recent.txt` (recent projects' "N sessions · when"), `code-error.txt` (drive.py's `killdsh` kills the
     test's own dsh by its pid mid-task, then Try again: the same session, ended rows, a new reply),
-    `code-resume.txt` (a session from an earlier start resumed in Turbo, Plan, Review and Ask), `code-failed.txt` (the failed count); `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`.
+    `code-resume.txt` (a session from an earlier start resumed in Turbo, Plan, Review and Ask), `code-failed.txt` (the failed count), `code-refused.txt` (a command Plan mode refused, live and reopened); `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`.
   - Chat scenarios: `chat.txt` (thinking, done, Stop, an error), `chat-down.txt` (a stopped model: the note, a send
     given back), `chat-b.txt` (pins and folders, the thought, the reply's actions, Remember this, the menus, Search
     in this chat, the palette, a held message, two versions of an artifact), `chat-b-pointer.txt` (the same with a
@@ -828,7 +850,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     into `design-shots/`); the MCP page's `mcp.txt` (on a home seeded by `mcp-seed.py` after `--demo-data`, the
     catalog from `mcp-catalog.json`) and the wizard's `setup.txt`, `setup-fail.txt`, `setup-nogpu.txt`, with
     `mcp-setup-compare.py` (sheets into `design-shots/qt-mcp-setup/compare/`); `QTKIT` in a scenario line is `qt/kit`; drive.py's `waitexit` waits for an app that quits by itself; `one-window.sh`: the egui and
-    Qt apps both ways round, the second launch raising the first. drive.py types with `text WORDS`, right-clicks
+    Qt apps both ways round, the second launch raising the first; `switch_drive.py`: the whole switch from LLM Panel in a home like the user's (install, start, raise, an app, the Code screen, the daemon, undo), in a wall with a process list and network of its own. drive.py types with `text WORDS`, right-clicks
     with `rclick`, and `key` takes any one character; the app's `rect:` step finds buttons in menus and dialogs too.
   - For the owner's own try on the real screen, `qt/kit/try.sh` runs the built app on a throwaway home with the demo
     chats and the scripted server (`LLM_PANEL_QT_FAKE=1`, a socket in its own runtime folder) and removes both on
@@ -837,7 +859,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   the Windows workflow leaves the Qt app out until then.
 
 ## Design
-A fixed Archcraft "Lilac & Rose" accent, `#e58fbd`, with Inter + JetBrains Mono, Phosphor icons and Noto Emoji (all in
+LocalLM's window is Graphite: `design/` holds it, `design/system/tokens.toml` its values, `qt/qml/Theme.qml` what the window uses.
+The egui app (Windows, going away) has a fixed Archcraft "Lilac & Rose" accent, `#e58fbd`, with Inter + JetBrains Mono, Phosphor icons and Noto Emoji (all in
 `assets/`). It doesn't read KDE colours. The user cares a lot about looks: new UI must match.
 
 ## Platform
@@ -872,6 +895,13 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, LocalLM** (branch `claude/qt-switch`, not merged): the Qt window becomes the app on Linux, under a new
+  name. `locallm` is a small command without Qt that runs `locallm-app`; setup, the bundle and `install-local.sh` install
+  the two; the egui app stays for Windows only. The Code screen: a call Plan mode refused reads "refused · Plan mode",
+  and one the user denied or stopped at its card reads as not run, live and reopened (reopened, a command read
+  "exit 0"; `code_state::is_plan_refusal`, `USER_DENIED`). `switch_drive.py` passes (30 checks), and so do the kit's
+  scenarios with no QML warning, on private headless displays in the GPU wall. Never tried on the real screen.
+  Start to first frame, software-rendered: 386 ms through `locallm`, 390 ms direct; `locallm --version` 2 ms.
 - **2026-12-21, Code screen resume fixes** (branch `claude/code-resume-fixes-54ae54`, not merged): opening an older
   session failed with "Couldn't set the sandbox: permission: no live session" (dsh sets a preset only on a live
   session; the panel now resumes it first, and request ids no longer repeat from one start to the next, which made
