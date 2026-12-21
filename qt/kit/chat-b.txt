@@ -1,0 +1,80 @@
+# The Chat screen's own actions (screenshots: edit SHOTS): a pinned chat and a folder in the list, a
+# reply that thinks, its thought opened, the reply's actions, Remember this, the chat's menu and its
+# folders, the Think menu, Search in this chat, the palette, a message typed during a reply (held,
+# then sent), a new chat, two versions of an artifact with the version picker, a row's menu.
+start
+mark loaded
+app open:Weekend hiking plan
+app move:Trips
+app open:Fix the borrow checker error
+app pin
+app wait:600
+app shot:SHOTS/b01-list.png
+app send:[[think]] Why does it not compile?
+app wait:200
+app shot:SHOTS/b02-thinking.png
+app waitreply
+app wait:300
+app hot:3
+app wait:200
+app shot:SHOTS/b03-reply-actions.png
+app thought:3
+app wait:300
+app shot:SHOTS/b04-thought-open.png
+app remember:3
+app wait:500
+app shot:SHOTS/b05-remember.png
+app closeall
+app chatmenu
+app wait:300
+app shot:SHOTS/b06-chat-menu.png
+app folders
+app wait:300
+app shot:SHOTS/b07-chat-menu-folders.png
+app closeall
+app thinkmenu
+app wait:300
+app shot:SHOTS/b08-think-menu.png
+app closeall
+app find:compile
+app wait:400
+app shot:SHOTS/b09-find.png
+app findnext
+app wait:300
+app closeall
+app palette:borrow
+app wait:500
+app shot:SHOTS/b10-palette.png
+app closeall
+app send:[[slow]] Explain it again, slowly
+app wait:700
+app submit:And a shorter version, please
+app wait:300
+app held
+app shot:SHOTS/b11-held.png
+app waitreply
+app wait:500
+app held
+app waitreply
+app wait:400
+app shot:SHOTS/b12-held-sent.png
+app newchat
+app wait:400
+app shot:SHOTS/b13-new-chat.png
+app send:[[artifact]] A timer, please
+app waitreply
+app send:[[artifact]] Make it a second version
+app waitreply
+app wait:400
+app art:1
+app wait:2000
+app shot:SHOTS/b14-artifact-v2.png
+app art:0
+app wait:1500
+app shot:SHOTS/b15-artifact-v1.png
+app listmenu:0
+app wait:300
+app shot:SHOTS/b16-list-menu.png
+app closeall
+mark done
+quit
