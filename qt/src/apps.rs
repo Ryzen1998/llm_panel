@@ -189,6 +189,15 @@ impl cxx_qt::Initialize for qobject::Apps {
     }
 }
 
+/// Starts an app's program and, on a thread of its own, waits for its end (unwaited, it would stay
+/// in the process list until LLM Panel quits). Its process id.
+fn start(mut cmd: std::process::Command) -> Result<u32, String> {
+    let mut child = cmd.spawn().map_err(|e| format!("It didn't start: {e}"))?;
+    let pid = child.id();
+    let _ = std::thread::Builder::new().name("app-wait".into()).spawn(move || child.wait());
+    Ok(pid)
+}
+
 impl qobject::Apps {
     fn set_list(mut self: Pin<&mut Self>, list: String) {
         let list = QString::from(list.as_str());
@@ -348,8 +357,22 @@ impl qobject::Apps {
             if std::env::var_os("LLM_PANEL_QT_STEPS").is_none() {
                 cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
             }
-            cmd.spawn().map_err(|e| format!("It didn't start: {e}"))?;
+            start(cmd)?;
             Ok(String::new())
         });
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn an_app_that_ended_leaves_nothing_in_the_process_list() {
+        let pid = super::start(std::process::Command::new("true")).unwrap();
+        let t0 = std::time::Instant::now();
+        while std::path::Path::new(&format!("/proc/{pid}")).exists() {
+            assert!(t0.elapsed() < std::time::Duration::from_secs(5), "still listed");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(super::start(std::process::Command::new("/nonexistent/app")).is_err());
     }
 }
