@@ -306,10 +306,23 @@ Section 7 says where it shows and why.
 - **Popover**: 440 wide, opening upward from the item, right edges together: a title row ("Running",
   the count, Stop all), the same rows (six, then it scrolls), and one line. Esc or a click outside
   closes it.
-- **Quit prompt**: a dialog, 460 wide. "2 processes are running; quitting stops them.", the first
-  four named in a well (plain rows, nothing to press) and "and 3 more"; then "Keep running", which
-  has the keyboard, and the red "Quit and stop them". Whatever else quitting would end is a line
-  above ("The agent is in the middle of a task; quitting stops it.").
+- **Quit prompt** (`QuitPrompt`; `screens/quit-*.png`, `system/quit.png`): one dialog for the whole
+  window, 460 wide. What quitting would end is listed in two wells, plain rows with nothing to
+  press, each under a small-caps label:
+  - **"Stops when LLM Panel quits"**: a reply on its way, the coding agent's task, its processes
+    (the Running list's rows, plain: address, kind, project, time; "From last time" on a row from
+    last time) and one row for its MCP servers. Four processes are named, then "and 3 more".
+  - **"Can keep running"**: the local model server and the tools LLM Panel launched. Four named,
+    then "and 2 more".
+  - Then **Cancel**, which has the keyboard; **"Leave them and quit"**; the red **"Stop them and
+    quit"**. "it" for one thing: "Leave it and quit", "Stop it and quit".
+  - **With one group only**, no labels: a sentence says it instead ("2 processes are running;
+    quitting stops them.", "2 programs LLM Panel started are running: stop them, or leave them
+    running?"). With nothing that can keep running, **"Leave them and quit" isn't there**: it would
+    do what Stop does, and a third button that changes nothing would make the user wonder what it
+    keeps.
+  - A task or a reply has a spinner where a process has its green dot. A list longer than the window
+    allows scrolls inside the prompt, 32 px from the window's edges; the buttons stay.
 
 ### The coding agent's settings (`components/settings.png`)
 
@@ -401,7 +414,12 @@ All 48 are on `screens/overview.png`. 1440 × 900 unless said.
 | `code-running` | the pane's Running tab: what the agent left running, with addresses, times and Stop |
 | `code-running-narrow` | 1000 × 700, after a crash: what is still running from last time |
 | `chat-running` | in Chat: the status bar's "2 running" and the same list as a popover |
-| `quit-running` | the quit prompt while something runs |
+| `quit-both` | the quit prompt: what stops either way, and what can keep running; three choices |
+| `quit-agent` | only what can't be left (the model is on another computer): no "Leave them and quit" |
+| `quit-many` | many rows: four named in each group, then "and N more" |
+| `quit-reply` | in Chat: a reply on its way, and the model |
+| `quit-last-time` | rows from last time, after a crash, stop with the rest |
+| `quit-running` | the first quit prompt, two buttons (replaced by the five above; kept for the tools that compare with it) |
 | `mcp`, `mcp-machine`, `mcp-catalog` | the MCP page's three tabs |
 | `mcp-install`, `mcp-edit`, `mcp-paste` | installing from the catalog, the editor, Paste JSON |
 | `settings-general`, `-chat`, `-model`, `-code`, `-memory`, `-shortcuts`, `-about` | Settings, a page in the main area |
@@ -443,8 +461,9 @@ and leaves running is in one list, and three places show it:
   the step says how, and after how long.
 - **On every screen the status bar counts them** ("2 running") and opens the same list as a popover:
   a server keeps running while the user is in Chat.
-- **Quitting asks** when something is running, and only then. Quitting stops them, so the prompt says
-  how many, names them, and offers "Keep running" first.
+- **Quitting asks** when something is running, and only then. The prompt names what would end and
+  says which of it can be left running (the model server, the tools) and which stops either way
+  (everything of the coding agent's: it ends with LLM Panel). Cancel comes first and has the keyboard.
 - **The list is the whole engine's**: every project's processes, oldest first. A process stopped
   from the list leaves it; one that ended by itself stays, dimmed, until it is taken off or the
   ended ones are cleared, so a server that died is seen.
@@ -496,8 +515,14 @@ data.
   alone when the code isn't known), "failed" and "stopped". "2 running" counts everything quitting
   would stop.
 - Its sentences:
-  - quitting: "2 processes are running; quitting stops them." (one: "1 process is running; quitting
-    stops it."), with "Keep running" and "Quit and stop them";
+  - quitting: the labels "Stops when LLM Panel quits" and "Can keep running"; with one group, "2
+    processes are running; quitting stops them." (one: "1 process is running; quitting stops it."),
+    "The coding agent is in the middle of a task; quitting stops it.", "A reply is on its way:
+    quitting stops it and keeps what has come so far.", or "2 programs LLM Panel started are
+    running: stop them, or leave them running?"; rows: "Reply in “Pomodoro timer for deep work”"
+    with "being written · what has come so far is kept", the task's title with "task in progress ·
+    tollbooth", "2 MCP servers" with their names; buttons "Cancel", "Leave them and quit", "Stop them
+    and quit" ("it" for one; "Quit" when nothing is left by the time it opens);
   - after a crash: "LLM Panel didn't shut down cleanly last time, so 2 processes it had started are
     still running.", with "Stop them";
   - under the list: "Started by the coding agent, in this project or another. They keep running while
@@ -583,7 +608,9 @@ Graphite is in the Qt app (`qt/`, the program `llm-panel-qt`). The kit that Step
 | `Composer` | the input with its chips, Send and Stop |
 | `ArtifactPane` | the artifact beside the chat (only in a build with Qt WebEngine) |
 | `RunningWatch`, `RunningRow`, `RunningList`, `RunningStop`, `CountPill` | the Running list's parts: its counts and clock, a row, the rows, Stop, a count on a tab |
-| `RunningPane`, `RunningChip`, `RunningPopover`, `RunningQuitPrompt` | where the list shows: the Code pane's tab, the status bar's item, its popover, the quit prompt |
+| `RunningPane`, `RunningChip`, `RunningPopover` | where the list shows: the Code pane's tab, the status bar's item, its popover |
+| `QuitPrompt` | the quit prompt, the window's only one: what stops either way, what can keep running, three choices (below) |
+| `RunningQuitPrompt` | the Running list's first quit prompt, two buttons: replaced by `QuitPrompt`; delete it (and its two uses in `RunningGallery`) when the Code screen mounts `QuitPrompt` |
 | `RunningStandIn` | a stand-in for the engine's list of processes (below) |
 | `AgentSettings` | the coding agent's settings: the Limits tab of Settings › Code agent |
 | `AgentSettingRow`, `AgentSettingNumber`, `AgentSettingChoice`, `AgentSettingModels`, `AgentSettingWords` | its parts: one setting's frame, a number with its unit, a dropdown, the list of models, how a value is written and read |
@@ -752,7 +779,7 @@ Where the port step mounts each piece:
 | `RunningChip { watch }` | the last child of `StatusBar`'s right-hand `Row`, with `anchors.verticalCenter: parent.verticalCenter`. Its tint reaches 6 px past its own box, so the row's 16 px spacing holds |
 | `RunningPopover { watch; parent: chip }` | with the chip: the chip's `onClicked` opens or closes it, and `chip.open: popover.visible` |
 | `RunningPane { watch }` | the body of the Code pane's third tab, "Running" (icon `activity`), after Changes and Terminal. The tab's count: `CountPill { tone: "ok"; text: watch.alive }` while something is alive, else `CountPill { tone: "bad"; text: watch.failed }` while a failure is listed |
-| `RunningQuitPrompt { watch; reasons }` | in `Main`. The window's `onClosing` refuses (`close.accepted = false`) and opens it while `watch.alive > 0`; `reasons` holds a sentence for whatever else quitting would end |
+| `QuitPrompt { watch }` | in `Main`, already there (the foundation's). Below: "The quit prompt" |
 | `RunningRow { plain: true }` | wherever a process is only named, as the quit prompt does |
 
 What the pieces ask for, as signals:
@@ -765,7 +792,6 @@ What the pieces ask for, as signals:
 | `dismissRequested(key)` | an ended row's cross | takes that row off the list |
 | `clearEndedRequested` | Clear ended | takes every ended row off |
 | `openRequested(url)` | an address | opens it with the app's own opener, without a shell. The row sends only `http://` and `https://` URLs |
-| `quitRequested` | the quit prompt's red button (the prompt has closed) | stops everything, then quits |
 
 - **The stand-in.** `RunningStandIn` is a `ListModel` with those roles (`rows`), scenes for the
   pictures (`scene`), and what the engine would do: `stop(key)`, `stopAll()`, `stopLeftover()`,
@@ -784,13 +810,8 @@ What the pieces ask for, as signals:
   started, where `RunningWatch.failed` also has an exit code other than 0 (a build that exits 1
   is a failure to the person looking). The pieces count for themselves, so nothing shows the
   engine's number.
-- **The quit prompt needs a third choice before it is the window's only one.** The window has a
-  prompt of its own now (`QuitPrompt.qml`, the foundation's, with egui's three choices: Cancel,
-  "Leave them and quit", "Stop them and quit"), and the owner chose to keep the choice to leave
-  things running, the model server above all (the foundation's `e9afc7a`). `RunningQuitPrompt` has
-  two buttons, and what the coding agent started is always stopped at quit. Making the two prompts
-  one belongs to the Code screen step, and the third choice wants a design first: which of the
-  things listed can be left, and how the prompt says so.
+- **The quit prompt** is `QuitPrompt` now, one for the whole window, with the third choice (below,
+  "The quit prompt"). `RunningQuitPrompt` is replaced.
 - **Keys.** In these pieces Enter presses as well as Space (each button has the two `Keys`
   handlers). The kit's buttons elsewhere press on Space only, which is Qt's default; changing that
   is a kit-wide choice.
@@ -798,6 +819,91 @@ What the pieces ask for, as signals:
   false` holds it still, for pictures and tests.
 - **Not there:** a third and later address is named in a tip but can't be opened; a process's
   output isn't shown (the row has no role for it).
+
+**The quit prompt: one for the window.** `QuitPrompt` replaces the foundation's prompt (egui's three
+choices over a list of names) and the Running list's (two buttons, the agent's processes). The owner
+chose to keep "Leave them and quit": closing the window may leave the model server and other things
+running. So the prompt says, for each thing it lists, whether it can be left, and promises nothing
+the engine can't keep.
+
+*What each choice does, thing by thing* (checked in the code at `47da992`):
+
+| Listed | Cancel | Leave them and quit | Stop them and quit |
+|---|---|---|---|
+| The local model server | runs | **keeps running.** It was started detached; the next LLM Panel finds it running | stopped (`Core::shutdown(true)`), and waited for |
+| Tools LLM Panel launched (OpenCode, Aider, Hermes, DeepSeek Harness from Tools) | run | **keep running**, each in its own terminal | stopped: their process groups get SIGTERM, Hermes's dashboard `--stop` (`tools::stop_all`) |
+| A reply on its way | goes on | stops; what came so far is saved, marked stopped (`Core::shutdown`) | the same |
+| The coding agent's task | goes on | **stops**: the agent is dsh, which ends with LLM Panel | the same |
+| Its background commands and terminals | run | **stop**: dsh ends its commands' scopes and process groups when it stops, and the sandbox's bwrap (`--die-with-parent`) ends a command whose dsh is gone, even a killed one (the engine's tests) | the same |
+| Its other processes (kind `process`: what a command left, out of its group; only under full access, Turbo) | run | **stopped** by `engine.quit` (below) | the same |
+| Its MCP servers | run | **stop**: they are dsh's children, its plumbing | the same |
+| Rows from last time (kind `leftover`) | run | **stopped** by `engine.quit` | the same |
+
+So **"Leave" leaves the model server and the tools, nothing of the coding agent's.** Both quitting
+choices run `engine.quit(20 s)`. Why not leave what could survive dsh (a `process` row, a row from last
+time):
+
+- whether one survives depends on things the prompt can't say plainly: the sandbox mode, and
+  whether dsh runs commands in systemd scopes (a scope is ended whole) or in process groups (a
+  `setsid` server leaves the group);
+- one that survived would run with nothing to list or stop it; the next start would list it under
+  "LLM Panel didn't shut down cleanly last time", which would be false;
+- dsh itself can't be left: it is started with `PR_SET_PDEATHSIG` (Linux) or in a kill-on-close job
+  (Windows), so it ends when LLM Panel does, whatever the prompt says. Keeping the agent's work
+  alive after a quit would need the engine to detach dsh and hand it to the next run: not done, and
+  not asked for.
+
+*Not sure:* MCP servers were not seen ending in a test of their own: they end because dsh closes
+them as it stops and because they are its children (and `engine.quit`'s sweep ends any that carry
+LLM Panel's MCP mark). The engine's tests saw background commands, terminals and `process` rows
+end, and a `setsid` server outlive a dsh killed with SIGKILL.
+
+*When it opens*: the window's `onClosing` refuses and opens it while anything would be listed: a
+process of the agent's alive (`watch.alive > 0`), a task running, a reply on its way, or something
+that can keep running. MCP servers alone don't make it ask (they are part of the agent, as the
+Running list's counts have it); listed, they are one row. With nothing listed the window closes
+without asking (and if all of it ended while the prompt was open, it says "Nothing is running any
+more." and its button says "Quit").
+
+*Its inputs*, all plain values (a JS array or object, a string, a bool), read when it opens and
+followed while it is open; `ask(r)` sets them all from one object, any key missing:
+
+| Property | Type | What it is |
+|---|---|---|
+| `processes` | array of objects | the agent's alive rows (running or stopping), oldest first, rows from last time among them, with the Running list's roles (`key`, `kind`, `label`, `project`, `status`, `exitCode`, `startedMs`, `endedMs`, `addresses`). Not its MCP servers. All of them: the prompt names the first `named` (4) and counts the rest |
+| `servers` | array of strings | the MCP servers dsh runs, by name (`Row::mcp_server()` of the live `mcp:` rows) |
+| `task`, `taskTitle`, `taskProject` | bool, string, string | a Code session is working (`View::task_running`); its title ("" when it has none yet) and its project's folder |
+| `generating`, `replyChat` | bool, string | a Chat reply is on its way; the chat's title ("" if not known) |
+| `keeps` | array | what can keep running: the local model and the tools. A string each (`Backend.running()`'s `items` work as they are), or `{label, detail}`: `{label: "Qwen4 35B Unbound", detail: "local model · localhost:8080"}`, `{label: "OpenCode", detail: "tool · fieldnotes"}` |
+| `watch` | `RunningWatch` | the window's, for the processes' clock. Without one the prompt keeps its own |
+| `named` | int | how many rows each group names before "and N more"; 4 |
+
+`ask({items, generating})`, the foundation's `Backend.running()`, still works: `items` are `keeps`.
+
+*Its outputs*: `answered(choice)` with `"cancel"`, `"leave"` or `"stop"`, once, after the prompt has
+closed. Esc, the cross and Cancel answer `"cancel"`, and so does any other close. For the window's
+present wiring it also sends `leaveRequested` and `stopRequested`.
+
+| Answer | What the window does |
+|---|---|
+| `cancel` | nothing: the window stays |
+| `leave` | `engine.quit(20 s)`; the chat thread's `shutdown(false)` (the reply stops and is saved; the model and the tools are left); then closes |
+| `stop` | `engine.quit(20 s)`; `Backend.stopAllOnQuit()` (the tools, then the model, waited for); then closes |
+
+Run `engine.quit` off the UI thread, or with the window already hidden: it can take up to 20 s.
+
+*Keys*: Cancel has the keyboard with its focus ring each time it opens; Enter and Space press the
+button with the keyboard; Esc cancels; Tab goes from Cancel to Leave, then on.
+
+*The gallery*: `design/system/QuitGallery.qml` puts the prompt over the design's picture of the
+screen it opens on, scene by scene, and `python3 design/src/qt_quit.py [--display]` answers it and
+takes the pictures (`screens/quit-both`, `-agent`, `-many`, `-reply`, `-last-time`, and every state
+cut out in `system/quit.png`). Its checks: the two labels and the sentence for one group; the
+buttons' words in each case, "Leave" hidden with nothing to leave; the rows' words, times,
+addresses (not links) and "From last time"; "and 3 more" and "and 2 more"; scrolling in a 520 px
+window; Cancel's keyboard and ring at every opening; Enter, Esc, the cross, Cancel, Leave and Stop
+each answering once; Tab to Leave and Enter; the foundation's `{items, generating}`; nothing left.
+No QML warning; `qmllint` finds nothing in the two files.
 
 **The agent's settings: built, not mounted.** `AgentSettings` is the body of the Limits tab
 (section 6). Nothing in the window shows it yet; `design/system/SettingsGallery.qml` does
@@ -960,7 +1066,7 @@ a gallery of every piece:
 - Tab goes address, Stop, next row; Space and Enter press;
 - the status bar's item opens and closes its popover, which sits 4 px over the bar and scrolls
   after six rows;
-- the quit prompt gives "Keep running" the keyboard, Enter and Esc keep everything running, and the
+- the quit prompt (the first one, `RunningQuitPrompt`, since replaced by `QuitPrompt`) gives "Keep running" the keyboard, Enter and Esc keep everything running, and the
   red button asks to quit;
 - every length of time is written as section 8 says, and the clock ticks;
 - no QML warning, and `qmllint` finds nothing in the new files.
