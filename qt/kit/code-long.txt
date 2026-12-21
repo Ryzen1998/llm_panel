@@ -12,7 +12,7 @@ app codeact:openProject:{"dir":"HOMEDIR/proj/long"}
 app codewait:ready
 app wait:500
 mark a
-cpu ready
+threads ready
 pss ready
 app frames
 app coderesume:0
@@ -20,7 +20,7 @@ app codewait:steps=10
 app wait:2500
 app stats
 mark opened
-cpu open
+threads open
 pss open
 app frames
 app codesend:words 300 10
@@ -28,13 +28,13 @@ app codewait:running
 app codewait:idle
 app stats
 mark streamed
-cpu stream300words
+threads stream300words
 app frames
 app codescroll:2000:12000
 app wait:2300
 app stats
 mark scrolled
-cpu scroll
+threads scroll
 app codeend
 app wait:300
 app frames
@@ -43,6 +43,6 @@ app codewait:running
 app codewait:idle
 app stats
 mark edited 25
-cpu edits10
+threads edits10
 pss end
 quit

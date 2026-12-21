@@ -27,7 +27,7 @@ Scenario lines (# comments):
   key SPEC                 keys held together, e.g. ctrl+k (a name below, or one character)
   text WORDS               types the rest of the line, one key a character (lower case)
   pss NAME                 memory of the app and its child processes
-  cpu NAME                 processor time the app's threads used since the last cpu line (window, Code, render)
+  threads NAME             processor time the app's threads used since the last threads line (window, Code, render)
   wait S
   quit                     ask the app to quit, wait for it
   (SHOTS in a line is the shots folder, QTKIT this folder, HOMEDIR the test home)
@@ -563,7 +563,7 @@ def run(step):
     elif cmd == "pss":
         total, parts = pss(app.pid)
         log("PSS %s %.1f MB (%s)" % (args[0], total / 1024, ", ".join(parts)))
-    elif cmd == "cpu":
+    elif cmd == "threads":
         me, now = main_pid(), {}
         for t in os.listdir(f"/proc/{me}/task"):
             try:

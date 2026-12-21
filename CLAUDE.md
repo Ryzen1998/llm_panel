@@ -459,11 +459,11 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22: 34 unit tests in the egui app, one ignored (the terminal's memory use, run by hand); 332 in the
+  (as of 2026-12-22: 34 unit tests in the egui app, one ignored (the terminal's memory use, run by hand); 335 in the
   engine, three ignored (among them `dsh::tests::write_a_launch`, under Platform); 97 in the Qt app, three ignored (`standalone.rs` writes
   the canary page; `time_a_streamed_word` and `what_streaming_code_costs`, by hand), 28 of them its chat backend's (`qt/src/session.rs`, each in a child process); 11 in `locallm` (the TUI's) and 3 in
-  `cli/tests/command.rs`; 38 in `tests/jcode_gate.rs`, 29 in `tests/plan_mcp.rs`, 38 in `tests/platform.rs` (one ignored:
-  a real screenshot, below), 2 in `tests/platform_boundary.rs` and 32 in `tests/dsh_engine.rs` (two ignored; the real
+  `cli/tests/command.rs`; 39 in `tests/jcode_gate.rs`, 30 in `tests/plan_mcp.rs`, 39 in `tests/platform.rs` (one ignored:
+  a real screenshot, below), 2 in `tests/platform_boundary.rs` and 34 in `tests/dsh_engine.rs` (two ignored; the real
   dsh, run in the jail by `tests/dsh/run-engine-tests.sh`, ~4 min)). Without `--workspace` the engine's and the Qt app's don't run.
   Keep `XDG_RUNTIME_DIR` short (the Qt app's session tests put sockets under it, and a socket's path is limited to
   about 100 bytes: under a worktree's `target/` the window test fails with "the first window opens"). The
@@ -937,7 +937,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     crash: `killapp`; it leaves one `sleep 7773` detached per part on purpose), `code-term-load.txt` (processor time,
     memory, frames under a flood), `code-term-look.txt` (125 %, Review's tag; `code-plan.txt` needs a picture `shot.png` in the test home), `code-term-keep.txt` (with the
     keyboard in the terminal the app's shortcuts, a waiting card's keys and Esc go to the shell); `code-run.sh` writes the test home's `.zshrc`; drive.py's `do` waits for a step,
-    `find`, `cpu`, `procs`, `hold`, `mclick` and `tplclick` help; `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`. `code-long.txt` measures a session of any length (drive.py alone, with the scripted agent of `code_script.rs`; its header says how). `code-plan.txt` needs a picture at `HOMEDIR/shot.png` and port 18093 free.
+    `find`, `cpu`, `threads` (each of the app's threads), `procs`, `hold`, `mclick` and `tplclick` help; `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`. `code-long.txt` measures a session of any length (drive.py alone, with the scripted agent of `code_script.rs`; its header says how). `code-plan.txt` needs a picture at `HOMEDIR/shot.png` and port 18093 free.
   - Parity scenarios: `parity-temp.txt` (temporary chats, instructions, presets, Compact's menu), `parity-chat.txt` (on
     a home seeded by `parity-seed.py`, run with `design/qt/drive.py`: edit, Get a reply, files and summary in full,
     folders, text size, Esc, artifacts saved), `parity-code.txt` (with `code-run.sh`: the Code screen's keys).
