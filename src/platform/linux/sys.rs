@@ -77,3 +77,14 @@ pub fn attach_console() {}
 
 /// For the terminal UI: a terminal of its own. (On Linux it runs in the one it was started from.)
 pub fn open_console() {}
+
+/// The shared libraries `program` needs that the dynamic linker can't find (`ldd`'s "not found"
+/// lines), by file name. Empty when all are found, or when `ldd` can't tell.
+pub fn missing_libraries(program: &Path) -> Vec<String> {
+    let Ok(out) = Command::new("ldd").arg(program).stdin(Stdio::null()).stderr(Stdio::null()).output() else { return Vec::new() };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| l.contains("=> not found"))
+        .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+        .collect()
+}

@@ -10,7 +10,7 @@ edition = "2024"
 # `cargo build` here builds LLM Panel only; add `-p llm-panel-qt` (or `--workspace`) for the Qt app.
 # The engine's own unit tests run with `-p llm-panel-engine` or `--workspace`.
 [workspace]
-members = ["engine", "qt"]
+members = ["engine", "qt", "cli"]
 
 [dependencies]
 llm-panel-engine = { path = "engine" }

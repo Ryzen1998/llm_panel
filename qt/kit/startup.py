@@ -12,7 +12,7 @@ qt_home = sys.argv[4] if len(sys.argv) > 4 else f"{T}/home"
 base = {"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": f"{T}/run", "LANG": "C.UTF-8", "DBUS_SESSION_BUS_ADDRESS": os.environ["DBUS_SESSION_BUS_ADDRESS"],
         "WAYLAND_DISPLAY": "lp-qt", "NO_AT_BRIDGE": "1", **nogpu.env(T)}
 W = nogpu.wrap()
-qt_app = os.environ.get("QT_APP") or f"{root}/target/release/llm-panel-qt"
+qt_app = os.environ.get("QT_APP") or f"{root}/target/release/locallm-app"
 def qt():
     env = dict(base, HOME=qt_home, QT_QPA_PLATFORM="wayland", LLM_PANEL_QT_STEPS="wait:200;quit")
     t0 = time.monotonic()

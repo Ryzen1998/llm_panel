@@ -13,7 +13,7 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use llm_panel_engine::artifact_apps::{self, Manifest, NewApp, Origin, Places};
 use llm_panel_engine::old_artifacts::{self, Seg, State};
-use llm_panel_engine::{platform, store};
+use llm_panel_engine::{platform, programs, store};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -114,13 +114,19 @@ fn places() -> Result<Places, String> {
     Ok(p)
 }
 
-/// The program launchers start: the installed `llm-panel-qt` if there is one, else this one.
+/// The program launchers start, by a path that stays the same across updates: the installed
+/// command `~/local-llm/bin/locallm` (`locallm --app <id>` runs the window's program beside it),
+/// else the `locallm` beside this program, else this program. Under test, this program.
 fn program() -> PathBuf {
-    let installed = store::root().join("bin").join(if platform::WINDOWS { "llm-panel-qt.exe" } else { "llm-panel-qt" });
-    if installed.is_file() && std::env::var_os("LLM_PANEL_QT_FAKE").is_none() {
+    let me = std::env::current_exe().unwrap_or_else(|_| programs::installed(programs::APP));
+    if std::env::var_os("LLM_PANEL_QT_FAKE").is_some() {
+        return me;
+    }
+    let installed = programs::installed(programs::COMMAND);
+    if installed.is_file() {
         return installed;
     }
-    std::env::current_exe().unwrap_or(installed)
+    programs::beside_me(programs::COMMAND).unwrap_or(me)
 }
 
 /// The versions of an artifact in a chat, as the chat window numbers them: (number, artifact),
@@ -341,7 +347,7 @@ impl qobject::Apps {
             if app_window::ask(&id, "raise").is_some() {
                 return Ok(String::new());
             }
-            let me = std::env::current_exe().map_err(|e| format!("LLM Panel's program wasn't found: {e}"))?;
+            let me = std::env::current_exe().map_err(|e| format!("LocalLM's program wasn't found: {e}"))?;
             let mut cmd = std::process::Command::new(me);
             cmd.arg("--app").arg(&id).stdin(std::process::Stdio::null());
             // a test window's apps print to its log; the user's run on their own

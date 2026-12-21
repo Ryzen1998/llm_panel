@@ -2,10 +2,10 @@
 name = "llm-panel-qt"
 version = "0.3.0"
 edition = "2024"
-description = "LLM Panel in Qt Quick: the foundation for moving the screens from egui to Qt Quick"
+description = "LocalLM's window, in Qt Quick (the program locallm-app; the command locallm runs it)"
 
 [[bin]]
-name = "llm-panel-qt"
+name = "locallm-app"
 path = "src/main.rs"
 
 [features]

@@ -1,0 +1,19 @@
+[package]
+name = "locallm"
+version = "0.3.0"
+edition = "2024"
+description = "LocalLM's command: the terminal UI, the daemon, status, stop, setup and the Code screen's own MCP server, with no Qt; with no subcommand it opens the window (locallm-app, beside it)"
+
+# A small program on purpose: the helper modes start often (the Code screen's MCP server on every
+# session, status from scripts), and linking Qt with WebEngine costs every start ~45 ms.
+[[bin]]
+name = "locallm"
+path = "src/main.rs"
+
+[dependencies]
+llm-panel-engine = { path = "../engine" }
+# the terminal UI (../src/tui.rs, shared with the egui app while Windows still ships it)
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+serde_json = "1"
+base64 = "0.22"
+unicode-width = "0.2"

@@ -4,7 +4,7 @@ pointer and keyboard through mutter's RemoteDesktop API on the private bus, meas
 the app and every process under it) and logs every line with times.
 
 usage: T=<test folder> drive.py <scenario file>   (env: what session.env holds; APP=<program>,
-default <T>/../release/llm-panel-qt; DRIVE_LOG; DRIVE_ENV (NAME=VALUE ... for every start); DRAG_STEPS / DRAG_PAUSE / DRAG_HOLD for slow drags)
+default <T>/../release/locallm-app; DRIVE_LOG; DRIVE_ENV (NAME=VALUE ... for every start); DRAG_STEPS / DRAG_PAUSE / DRAG_HOLD for slow drags)
 Scenarios in this folder: smooth.txt (frame times in 4 phases), window.txt (move, maximise,
 resize, the buttons; leave room to grow, mutter keeps a resized window on screen), shots.txt
 (screenshots: edit the paths in it).
@@ -55,7 +55,7 @@ def main_pid():
     """The app's own process (under bwrap when it wraps the app)."""
     for p in tree(app.pid):
         try:
-            if open(f"/proc/{p}/comm").read().strip() == "llm-panel-qt":
+            if open(f"/proc/{p}/comm").read().strip() == "locallm-app":
                 return p
         except OSError:
             pass
@@ -310,7 +310,7 @@ def run(step):
                 env.pop(k, None)  # NAME=- leaves it unset
             else:
                 env[k] = v
-        prog = os.environ.get("APP") or os.path.join(T, "..", "release", "llm-panel-qt")
+        prog = os.environ.get("APP") or os.path.join(T, "..", "release", "locallm-app")
         start_t = time.monotonic()
         app = subprocess.Popen(nogpu.wrap() + [prog], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         log("app pid", app.pid)

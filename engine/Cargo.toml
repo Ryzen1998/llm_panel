@@ -28,6 +28,8 @@ sha2 = "0.10"
 toml = "0.9"
 # the Code screen's diffs (code_state)
 similar = { version = "2", default-features = false, features = ["text"] }
+# Markdown into blocks (md_parse: the egui app draws them, the terminal UI prints them)
+pulldown-cmark = { version = "0.13", default-features = false }
 
 # the platform layer's Linux body (src/platform/linux)
 [target.'cfg(unix)'.dependencies]

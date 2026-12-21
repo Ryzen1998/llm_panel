@@ -40,7 +40,7 @@ sys.path.insert(0, str(KIT))
 import nogpu  # noqa: E402
 
 T = pathlib.Path(os.environ.get("T", REPO / "target" / "qt-test")).resolve()
-PROG = os.environ.get("APP") or str(REPO / "target" / "release" / "llm-panel-qt")
+PROG = os.environ.get("APP") or str(REPO / "target" / "release" / "locallm-app")
 SHOTS = REPO / "design-shots" / "artifact-apps-2"
 SESSION = dict(l.strip().split("=", 1) for l in open(T / "session.env") if "=" in l)
 T0 = time.monotonic()
