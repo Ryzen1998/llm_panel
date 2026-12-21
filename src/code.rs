@@ -2483,7 +2483,17 @@ fn step(ui: &mut Ui, i: usize, s: &Step, project: Option<&str>, sizes: (f32, f32
     }
     match s.state {
         StepState::Waiting => put_right("Needs approval".into(), FontId::proportional(small), theme::WARN),
-        StepState::Denied => put_right(if s.decision == Some(PermissionDecision::Deny) { "Denied".into() } else { "Not run".into() }, FontId::proportional(small), theme::FAINT),
+        StepState::Denied => put_right(
+            if s.decision == Some(PermissionDecision::Deny) {
+                "Denied".into()
+            } else if s.refused_in_plan() {
+                "Refused · Plan mode".into()
+            } else {
+                "Not run".into()
+            },
+            FontId::proportional(small),
+            theme::FAINT,
+        ),
         StepState::Stopped => put_right(if s.unfinished { "Not finished" } else { "Stopped" }.into(), FontId::proportional(small), theme::FAINT),
         // the agent's own plan bookkeeping: shown quietly
         StepState::Failed if s.kind() == Kind::Todo => {}

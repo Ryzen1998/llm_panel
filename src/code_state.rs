@@ -399,6 +399,11 @@ impl Step {
         self.t0.get_or_insert_with(Instant::now);
     }
 
+    /// Plan mode refused it at the gate (it never ran): the gate's words are its error.
+    pub fn refused_in_plan(&self) -> bool {
+        self.state == StepState::Denied && self.error.as_deref().is_some_and(is_plan_refusal)
+    }
+
     pub fn finished(&self) -> bool {
         matches!(self.state, StepState::Done | StepState::Failed | StepState::Denied | StepState::Stopped)
     }
@@ -903,7 +908,7 @@ pub fn run_job(store: &Mutex<Option<review::Store>>, project: &str, job: &Job) -
 }
 
 /// What the agent is told with its next message about files the user put back.
-pub const REJECTED_TAG: &str = "\n\n[LLM Panel: the user rejected your changes to ";
+pub const REJECTED_TAG: &str = "\n\n[LocalLM: the user rejected your changes to ";
 
 pub fn rejected_note(files: &[String]) -> String {
     format!("{REJECTED_TAG}{}. Those files are back as they were before you changed them, and files you created are gone.]", files.join(", "))
@@ -2391,9 +2396,16 @@ impl CodeState {
                     if s.kind() == Kind::Run && (s.state == StepState::Done || (s.state == StepState::Stopped && s.output.trim().is_empty())) {
                         s.open = false;
                     }
+                    // Plan mode's gate said no: refused, not failed (a command never ran, so it has no
+                    // exit code), though a call refused again and again still stops the turn
+                    let refused = s.state == StepState::Failed && error.as_deref().is_some_and(is_plan_refusal);
                     s.error = error;
                     if s.state == StepState::Failed {
                         failed = Some((failure_key(s), failed_what(s), s.kind() == Kind::Todo));
+                    }
+                    if refused {
+                        s.state = StepState::Denied;
+                        s.open = false;
                     }
                     if s.kind() == Kind::Todo && s.state == StepState::Done {
                         let dropped = drop_retried_plans(&mut self.items);
@@ -2666,6 +2678,11 @@ impl CodeState {
                         if why.contains("user denied") {
                             s.decision = Some(PermissionDecision::Deny);
                         }
+                    } else if let Some(why) = m.content.strip_prefix("Error: ").filter(|w| is_plan_refusal(w)) {
+                        // Plan mode refused it at the gate: it never ran
+                        s.output.clear();
+                        s.state = StepState::Denied;
+                        s.error = Some(why.trim().to_string());
                     } else if m.content.trim_start_matches("Error: ").starts_with(TOOL_MISSING) {
                         // the stand-in result jcode gives a call that never finished
                         s.output.clear();
@@ -3232,6 +3249,12 @@ pub fn compact_refusal(message: &str) -> Option<String> {
         return Some(format!("Nothing to compact yet: the session uses only {pct} of the context."));
     }
     Some(reason.trim().to_string())
+}
+
+/// The words of Plan mode's refusals at the gate (`dsh::policy`, `jcode`): "Blocked: LocalLM is in
+/// Plan mode, which is read-only, …" (or LLM Panel, in sessions from before the rename).
+pub fn is_plan_refusal(text: &str) -> bool {
+    text.starts_with("Blocked: ") && text.contains(" is in Plan mode, which is read-only")
 }
 
 /// The text jcode gives a tool call that never finished, once the session goes on.
@@ -4606,6 +4629,43 @@ mod tests {
         assert_eq!(c.mode(), ApprovalMode::Plan);
         assert!(c.take_out().iter().any(|o| matches!(o, Out::ToastErr(e) if e.contains("didn't start"))));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A command Plan mode's gate refused never ran: its row reads as refused, not as a command
+    /// that exited, live and after the session is reopened; refused again and again, the loop
+    /// guard still stops the turn.
+    #[test]
+    fn a_command_plan_mode_refused_reads_as_refused() {
+        let why = "Blocked: LocalLM is in Plan mode, which is read-only, and this command isn't on its short list of commands that only read.";
+        let mut c = screen();
+        c.session = Some("s".into());
+        c.running = true;
+        let sid = || "s".to_string();
+        c.on_event(Ev::ToolStart { session_id: sid(), call_id: "c1".into(), name: "bash".into() });
+        c.on_event(Ev::ToolCall { session_id: sid(), call_id: "c1".into(), name: "bash".into(), input: serde_json::json!({"command": "touch x"}) });
+        c.on_event(Ev::ToolDone { session_id: sid(), call_id: "c1".into(), name: "bash".into(), output: String::new(), error: Some(why.into()) });
+        let Item::Step(s) = &c.items[0] else { panic!() };
+        assert_eq!((s.state, s.decision, s.open), (StepState::Denied, None, false));
+        assert!(s.refused_in_plan() && s.error.as_deref() == Some(why));
+        // the loop guard still counts it
+        for id in ["c2", "c3"] {
+            c.on_event(Ev::ToolStart { session_id: sid(), call_id: id.into(), name: "bash".into() });
+            c.on_event(Ev::ToolCall { session_id: sid(), call_id: id.into(), name: "bash".into(), input: serde_json::json!({"command": "touch x"}) });
+            c.on_event(Ev::ToolDone { session_id: sid(), call_id: id.into(), name: "bash".into(), output: String::new(), error: Some(why.into()) });
+        }
+        assert!(c.stopping, "the loop guard didn't stop the turn");
+        assert!(c.items.iter().any(|it| matches!(it, Item::Note { text, .. } if text.contains("stuck in a loop"))));
+        // reopened: what dsh keeps for it is the refusal as an error (from before the rename too)
+        for old in [why.to_string(), why.replace("LocalLM", "LLM Panel")] {
+            let mut c = screen();
+            c.rebuild(vec![msg("user", "plan it"), tool_msg("c1", "bash", serde_json::json!({"command": "touch x"}), &format!("Error: {old}")), tool_msg("c2", "bash", serde_json::json!({"command": "false"}), "Error: exit status 1")]);
+            let Item::Step(s) = &c.items[1] else { panic!("{:?}", c.items.len()) };
+            assert_eq!(s.state, StepState::Denied);
+            assert!(s.refused_in_plan() && s.output.is_empty(), "{old}");
+            // a command that ran and failed is still a command that ran
+            let Item::Step(s) = &c.items[2] else { panic!() };
+            assert!(s.state == StepState::Done && !s.refused_in_plan());
+        }
     }
 
     #[test]
