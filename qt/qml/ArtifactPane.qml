@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 import QtWebEngine
 import LlmPanel
 import "AppText.js" as AppText
@@ -42,6 +43,7 @@ Rectangle {
     }
     readonly property alias installButton: installButton
     readonly property alias installDialog: installDialog
+    readonly property alias outsideDialog: outsideDialog
     readonly property string kindWord: artifact ? ({
             "html": qsTr("page"),
             "react": qsTr("app"),
@@ -57,6 +59,23 @@ Rectangle {
             "markdown": "file-text"
         })[artifact.kind] || "app-window" : "app-window"
 
+    // Saves the artifact at `path`: a page that keeps the pane's rules, or its source.
+    function saveTo(path: string) {
+        const r = JSON.parse(Backend.saveArtifact(artifact.kind, artifact.title, artifact.source, path));
+        if (r.error)
+            said(r.error, true);
+        else if (r.path)
+            said(qsTr("Saved %1").arg(r.path), false);
+    }
+
+    function openOutside() {
+        const why = Backend.openArtifactOutside(artifact.kind, artifact.title, artifact.source);
+        if (why !== "")
+            said(why, true);
+    }
+
+    // something to tell the user for a moment
+    signal said(string words, bool bad)
     // the tab's cross: the artifact is closed
     signal closed
     // the pane is put away; Ctrl+\ brings it back
@@ -325,14 +344,19 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "download"
                     text: qsTr("Save as…")
-                    onClicked: Placeholders.todo(qsTr("Saving an artifact"))
+                    objectName: "saveArtifact"
+                    onClicked: {
+                        saveDialog.selectedFile = saveDialog.currentFolder + "/" + encodeURIComponent(Backend.artifactFileName(pane.artifact.title) + ".html");
+                        saveDialog.open();
+                    }
                 }
 
                 IconButton {
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "external-link"
                     text: qsTr("Open in the browser")
-                    onClicked: Placeholders.todo(qsTr("Opening an artifact in the browser"))
+                    objectName: "openOutside"
+                    onClicked: outsideDialog.ask()
                 }
             }
 
@@ -590,6 +614,33 @@ Rectangle {
                 }
             }
         }
+    }
+
+    // a web page's or an image's source would run in a browser without the pane's rules: those are
+    // saved as the page that keeps them (Copy its code gives the source)
+    FileDialog {
+        id: saveDialog
+
+        readonly property var source: ({
+                "react": qsTr("Its source (*.jsx)"),
+                "mermaid": qsTr("Its source (*.mmd)"),
+                "markdown": qsTr("Its source (*.md)")
+            })[pane.artifact ? pane.artifact.kind : ""]
+
+        title: qsTr("Save the artifact")
+        fileMode: FileDialog.SaveFile
+        nameFilters: source !== undefined ? [qsTr("Web page that works offline (*.html)"), source] : [qsTr("Web page that works offline (*.html)")]
+        onAccepted: pane.saveTo(selectedFile.toString())
+    }
+
+    AskDialog {
+        id: outsideDialog
+
+        title: qsTr("Open it in your browser?")
+        iconName: "external-link"
+        text: qsTr("The page keeps its rules there: no network, no files, links ask first. But it's your browser that holds it to them, not LLM Panel. A page made to get around them could still let a server know it was opened.")
+        okText: qsTr("Open in browser")
+        onAccepted: pane.openOutside()
     }
 
     InstallAppDialog {

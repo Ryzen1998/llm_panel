@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="__RULES__">
+<meta http-equiv="x-dns-prefetch-control" content="off">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<!-- An artifact saved by LLM Panel. It runs in the frame below, cut off from the network, your files
+     and other pages by the rules above; a link it opens asks here first. -->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111214; color: #e8e9ec; font: 13px/1.4 system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  iframe { flex: 1; width: 100%; border: 0; background: __BACK__; }
+  #bar { display: none; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid #2b2e35; }
+  #bar.on { display: flex; }
+  #bar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #bar a { color: #6e8bff; } #bar button { font: inherit; color: inherit; background: #1d1f23; border: 1px solid #2b2e35; border-radius: 5px; padding: 3px 10px; }
+</style>
+</head>
+<body>
+<div id="bar"><span></span><a target="_blank" rel="noopener noreferrer">Open the link</a><button>Dismiss</button></div>
+<script>
+"use strict";
+const bar = document.getElementById("bar"), open = bar.querySelector("a");
+const hide = () => bar.classList.remove("on");
+bar.querySelector("button").onclick = hide;
+open.addEventListener("click", hide);
+addEventListener("message", (e) => {
+  const frame = document.querySelector("iframe");
+  if (!frame || e.source !== frame.contentWindow || !e.data || e.data.lp !== 1 || e.data.t !== "link") return;
+  let u;
+  try { u = new URL(String(e.data.url)); } catch (x) { return; }
+  if (!/^(https?|mailto):$/.test(u.protocol)) return;
+  bar.querySelector("span").textContent = "This page wants to open " + u.href;
+  open.href = u.href;
+  bar.classList.add("on");
+});
+</script>
+<iframe sandbox="allow-scripts allow-forms allow-modals allow-pointer-lock" allow="fullscreen; autoplay" allowfullscreen srcdoc="__PAGE__"></iframe>
+</body>
+</html>

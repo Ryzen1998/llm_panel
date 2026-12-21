@@ -25,6 +25,8 @@ mod agent_prefs;
 mod rows;
 mod session;
 mod setup_page;
+#[cfg(any(feature = "webengine", test))]
+mod standalone;
 mod start;
 mod tools;
 
