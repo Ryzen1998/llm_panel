@@ -12,11 +12,13 @@ mod demo;
 mod fake_server;
 mod hub;
 mod markdown;
+mod mcp_page;
 mod messages;
 #[cfg(any(feature = "webengine", test))]
 mod pages;
 mod rows;
 mod session;
+mod setup_page;
 mod start;
 mod tools;
 

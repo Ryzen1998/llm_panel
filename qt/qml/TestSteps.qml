@@ -26,6 +26,15 @@ import LlmPanel
 //   tools (the Tools menu)  toolspage:KEY (a tool's page)  tool:KEY=DIR (opens a tool: a stand-in)
 //   running (logs what quitting would leave running)  close (the window's close: it may ask)
 //   quitchoice:cancel|leave|stop (the quit prompt's answer)
+//   mcp (Settings › MCP servers)  mcptab:installed|machine|catalog  mcpedit:NAME ("" a new one)
+//   mcpfield:FIELD=TEXT (the editor's name, command, args)  mcpsave  mcpcheck:KEY (user:NAME,
+//   project:NAME; "" the editor's)  mcpwait[:editor] (until no check runs, or the editor's, up to 30 s)  mcppaste:JSON (the
+//   dialog, with it typed in)  mcppasteadd  mcpsearch:WORDS  mcpcatwait (until the catalog has
+//   answered)  mcpinstall:N (the dialog for result N)  mcpvalue:N=TEXT (its Nth field)
+//   mcpinstalladd  mcpon:NAME=1|0  mcpanswer:NAME=1|0  mcpremove:NAME  mcpstate (logs the lists)
+//   setup (the wizard, from Settings)  setupbegin  setupwait:PHASE (up to 60 s)  setupfrac:PERCENT
+//   (until the model's download is that far)  setupcancel
+//   setupctx:TOKENS  setupopencode:1|0  setupfinish  setupremote (Use a model on another computer…)  setupclose  setupstate (logs what it shows)
 // spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
 // comes late is a real drop and not a frame there was nothing new to draw.
 Item {
@@ -46,6 +55,7 @@ Item {
     required property Item sidebar
     required property var serverLog
     required property var settingsPage
+    required property var setupPage
     required property var toolsMenu
     required property var quitPrompt
     property var steps: []
@@ -295,6 +305,9 @@ Item {
             t.commandPalette.close();
             t.rememberDialog.close();
             t.findBar.hide();
+            t.settingsPage.mcp.editor.close();
+            t.settingsPage.mcp.paste.close();
+            t.settingsPage.mcp.installer.close();
             break;
         case "hot":
             t.chatView.hoveredMsg = parseInt(arg);
@@ -408,6 +421,170 @@ Item {
                 t.quitPrompt.leaveRequested();
             else if (arg === "stop")
                 t.quitPrompt.stopRequested();
+            break;
+        case "mcp":
+            t.win.openSettings("mcp");
+            t.settingsPage.pick("mcp");
+            break;
+        case "mcptab":
+            t.settingsPage.mcp.pick(arg);
+            break;
+        case "mcpedit":
+            t.settingsPage.mcp.edit(arg);
+            break;
+        case "mcpfield":
+            {
+                const name = arg.slice(0, arg.indexOf("="));
+                const f = named(t.settingsPage.mcp.editor.contentItem, "mcp-edit-" + name);
+                if (f) {
+                    f.text = arg.slice(arg.indexOf("=") + 1);
+                    t.settingsPage.mcp.editor.edited();
+                }
+                log("mcpfield " + name + (f ? "" : " not found"));
+                break;
+            }
+        case "mcpsave":
+            t.settingsPage.mcp.editor.save();
+            log("mcpsave " + (t.settingsPage.mcp.editor.opened ? "kept open: " + t.settingsPage.mcp.editor.problem + t.settingsPage.mcp.editor.failure : "saved"));
+            break;
+        case "mcpcheck":
+            if (arg === "")
+                Mcp.checkDraft(t.settingsPage.mcp.editor.fields());
+            else
+                Mcp.check(arg);
+            break;
+        case "mcpwait":
+            if (((arg !== "editor" && Mcp.installed.indexOf("\"running\"") >= 0) || Mcp.draftCheck.indexOf("\"running\"") >= 0) && Date.now() - (waitingSince || Date.now()) < 30000) {
+                if (!waitingSince)
+                    waitingSince = Date.now();
+                at--;
+                wait = 100;
+                break;
+            }
+            waitingSince = 0;
+            log("mcp checks done");
+            break;
+        case "mcppaste":
+            t.settingsPage.mcp.paste.ask();
+            t.settingsPage.mcp.paste.text = arg;
+            wait = 300;
+            break;
+        case "mcppasteadd":
+            t.settingsPage.mcp.paste.add();
+            break;
+        case "mcpsearch":
+            t.settingsPage.mcp.searchField.text = arg;
+            Mcp.search(arg, false);
+            break;
+        case "mcpcatwait":
+            if (Mcp.catalog.indexOf("\"loading\":true") >= 0 && Date.now() - (waitingSince || Date.now()) < 30000) {
+                if (!waitingSince)
+                    waitingSince = Date.now();
+                at--;
+                wait = 100;
+                break;
+            }
+            waitingSince = 0;
+            log("mcp catalog " + JSON.parse(Mcp.catalog).results.length + " results");
+            break;
+        case "mcpinstall":
+            t.settingsPage.mcp.installer.ask(parseInt(arg));
+            break;
+        case "mcpvalue":
+            {
+                const d = t.settingsPage.mcp.installer;
+                const n = parseInt(arg.slice(0, arg.indexOf("=")));
+                const f = d.fields[n];
+                if (f) {
+                    d.values[f.key] = arg.slice(arg.indexOf("=") + 1);
+                    d.refresh();
+                    // the field shows it too
+                    const col = d.contentItem;
+                    const all = [];
+                    const walk = it => {
+                        if (it.echoMode !== undefined && it.placeholderText !== undefined && it.visible)
+                            all.push(it);
+                        for (let i = 0; i < it.children.length; i++)
+                            walk(it.children[i]);
+                    };
+                    walk(col);
+                    if (all[n])
+                        all[n].text = d.values[f.key];
+                }
+                log("mcpvalue " + (f ? f.label : "none"));
+                break;
+            }
+        case "mcpinstalladd":
+            t.settingsPage.mcp.installer.install();
+            log("mcpinstall " + (t.settingsPage.mcp.installer.opened ? "kept open: " + t.settingsPage.mcp.installer.failure : "added"));
+            break;
+        case "mcpon":
+            Mcp.setOn(arg.slice(0, arg.indexOf("=")), arg.endsWith("=1"));
+            break;
+        case "mcpanswer":
+            Mcp.setAnswer(arg.slice(0, arg.indexOf("=")), arg.endsWith("=1"));
+            break;
+        case "mcpremove":
+            Mcp.remove(arg);
+            break;
+        case "mcpstate":
+            log("mcp installed " + Mcp.installed);
+            log("mcp machine " + Mcp.machine);
+            break;
+        case "setup":
+            t.win.openSetup(false);
+            break;
+        case "setupbegin":
+            t.setupPage.begin();
+            break;
+        case "setupwait":
+            if (t.setupPage.phase !== arg && Date.now() - (waitingSince || Date.now()) < 60000) {
+                if (!waitingSince)
+                    waitingSince = Date.now();
+                at--;
+                wait = 100;
+                break;
+            }
+            log("setup " + t.setupPage.phase + (t.setupPage.phase === arg ? "" : " (waited for " + arg + ")"));
+            waitingSince = 0;
+            break;
+        case "setupfrac":
+            {
+                // until the model's download has come this far (percent), up to 60 s
+                const rows = JSON.parse(Setup.view).rows || [];
+                const f = rows.length > 2 ? rows[2].frac : -1;
+                if (f * 100 < parseInt(arg) && t.setupPage.phase === "running" && Date.now() - (waitingSince || Date.now()) < 60000) {
+                    if (!waitingSince)
+                        waitingSince = Date.now();
+                    at--;
+                    wait = 50;
+                    break;
+                }
+                log("setup model at " + Math.round(f * 100) + " %");
+                waitingSince = 0;
+                break;
+            }
+        case "setupcancel":
+            Setup.cancel();
+            break;
+        case "setupctx":
+            t.setupPage.ctx = parseInt(arg);
+            break;
+        case "setupopencode":
+            t.setupPage.opencode = arg === "1";
+            break;
+        case "setupfinish":
+            t.setupPage.finish();
+            log("setup finished, shown=" + t.setupPage.visible);
+            break;
+        case "setupremote":
+            t.setupPage.remoteAsked();
+            break;
+        case "setupclose":
+            t.win.closeSetup();
+            break;
+        case "setupstate":
+            log("setup view " + Setup.view);
             break;
         case "quit":
             log("quit");

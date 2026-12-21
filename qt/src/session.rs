@@ -630,6 +630,17 @@ impl Session {
         Ok(())
     }
 
+    /// Setup's finished profile becomes the one in use (`setup::place_setup_profile`, as the egui
+    /// app puts it), and the model gets setup's context size.
+    pub fn apply_setup(&mut self, profile: ModelProfile, ctx: u64) -> Result<(), String> {
+        let (mut profiles, _) = self.profiles();
+        let active = llm_panel_engine::setup::place_setup_profile(&mut profiles, profile);
+        self.set_profiles(profiles, active)?;
+        self.core.handle(SELF, Cmd::SetCtx { ctx });
+        self.absorb();
+        Ok(())
+    }
+
     /// Whether the window is in front.
     pub fn set_active(&mut self, active: bool) {
         self.active = active;

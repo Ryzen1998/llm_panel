@@ -49,6 +49,9 @@ pub enum Msg {
     Profiles(Sender<(Vec<ModelProfile>, usize)>),
     /// New profiles and the one in use; the answer says why not, if they weren't taken.
     SetProfiles { profiles: Vec<ModelProfile>, active: usize, reply: Sender<Result<(), String>> },
+    /// Setup finished: its profile becomes the one in use (keeping the user's own fields of a
+    /// profile of its name), with its context size.
+    SetupDone { profile: ModelProfile, ctx: u64, reply: Sender<Result<(), String>> },
     /// The memory note's new text.
     SetMemory(String),
     /// Whether the window is in front.
@@ -261,6 +264,9 @@ impl Qt {
             }
             Msg::SetProfiles { profiles, active, reply } => {
                 let _ = reply.send(s.set_profiles(profiles, active));
+            }
+            Msg::SetupDone { profile, ctx, reply } => {
+                let _ = reply.send(s.apply_setup(profile, ctx));
             }
             Msg::SetMemory(text) => s.set_memory_text(text),
             Msg::Active(on) => s.set_active(on),

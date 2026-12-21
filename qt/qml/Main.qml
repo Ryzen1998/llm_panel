@@ -49,6 +49,20 @@ ApplicationWindow {
         settingsPage.show(page);
     }
 
+    // the setup wizard (`firstRun`: its way out is Skip for now or Quit)
+    function openSetup(firstRun: bool) {
+        setupPage.firstRun = firstRun;
+        setupPage.show();
+    }
+
+    function closeSetup() {
+        setupPage.visible = false;
+        if (settingsPage.visible)
+            settingsPage.forceActiveFocus(Qt.OtherFocusReason);
+        else
+            composer.focusInput();
+    }
+
     function closeSettings() {
         if (!settingsPage.visible)
             return;
@@ -210,6 +224,8 @@ ApplicationWindow {
         if (first >= 0)
             sidebar.chatList.select(first);
         composer.focusInput();
+        if (Setup.firstRun)
+            openSetup(true);
     }
 
     ChatListModel {
@@ -364,6 +380,7 @@ ApplicationWindow {
             width: parent.width
             window: win
             title: win.messages.title
+            search: !setupPage.visible
             onSearchRequested: cmdPalette.show()
         }
 
@@ -409,6 +426,27 @@ ApplicationWindow {
             }
 
             target: sidebar.chatList
+        }
+
+        // the setup wizard: at the first run, and from Settings › Setup wizard…; over everything
+        // below the title bar
+        SetupPage {
+            id: setupPage
+
+            objectName: "setup-page"
+            y: titleBar.height
+            z: 20
+            width: parent.width
+            height: parent.height - y
+            onClosed: win.closeSetup()
+            onQuitAsked: win.close()
+            onRemoteAsked: {
+                win.closeSetup();
+                win.openSettings("model");
+                settingsPage.modelSheet.editor.edit(-1);
+                settingsPage.modelSheet.editor.setRemote(true);
+            }
+            onToast: (words, bad) => toast.show(words, bad)
         }
 
         Item {
@@ -596,6 +634,7 @@ ApplicationWindow {
                 onClosed: win.closeSettings()
                 onLogAsked: serverLog.show()
                 onToast: (words, bad) => toast.show(words, bad)
+                onSetupAsked: win.openSetup(false)
             }
 
             StatusBar {
@@ -902,6 +941,7 @@ ApplicationWindow {
         sidebar: sidebar
         serverLog: serverLog
         settingsPage: settingsPage
+        setupPage: setupPage
         toolsMenu: toolsMenu
         quitPrompt: quitPrompt
         z: 70

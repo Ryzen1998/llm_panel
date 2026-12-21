@@ -4,7 +4,7 @@ import LlmPanel
 
 // A button with words on it.
 //   kind: "default" (outlined), "primary" (the one main action of a place), "danger" (destructive),
-//         "ghost" (no outline until the pointer is on it)
+//         "ghost" (no outline until the pointer is on it), "ghost-danger" (a ghost in red: a dialog's Delete)
 //   size: "sm" 22 px (in headers and rows), "md" 24 px, "lg" 28 px (approvals, dialogs)
 AbstractButton {
     id: b
@@ -26,23 +26,25 @@ AbstractButton {
             return Theme.textOnAccent;
         if (kind === "danger")
             return Theme.textOnBad;
+        if (kind === "ghost-danger")
+            return Theme.bad;
         if (loading || (kind === "ghost" && !hovered && !down))
             return Theme.textDim;
         return Theme.text;
     }
     readonly property color fill: {
         if (!enabled)
-            return kind === "ghost" ? "transparent" : kind === "default" ? Theme.bg2 : Theme.bg3;
+            return kind === "ghost" || kind === "ghost-danger" ? "transparent" : kind === "default" ? Theme.bg2 : Theme.bg3;
         if (kind === "primary")
             return down || loading ? Theme.accentPressed : hovered ? Theme.accentHover : Theme.accent;
         if (kind === "danger")
             return down ? Theme.badPressed : hovered ? Theme.badHover : Theme.bad;
-        if (kind === "ghost")
+        if (kind === "ghost" || kind === "ghost-danger")
             return down ? Theme.pressTint : hovered ? Theme.hoverTint : "transparent";
         return down ? Theme.bg5 : hovered ? Theme.bg4 : Theme.bg3;
     }
     readonly property color edge: {
-        if (kind === "ghost")
+        if (kind === "ghost" || kind === "ghost-danger")
             return "transparent";
         if (!enabled)
             return kind === "default" ? Theme.line : Theme.lineStrong;
@@ -95,7 +97,7 @@ AbstractButton {
                 visible: b.iconName !== "" && !b.loading
                 name: b.iconName
                 size: Math.round(13 * Theme.zoom)
-                color: b.filled || !b.enabled ? b.ink : Theme.textDim
+                color: b.filled || !b.enabled || b.kind === "ghost-danger" ? b.ink : Theme.textDim
             }
 
             Text {

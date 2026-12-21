@@ -6,7 +6,8 @@ import LlmPanel
 // Settings, a page in place of the chat (design/screens/settings-*.png, SPEC section 7): a header
 // with the search, the pages down the left, and the page picked in a 704 px column. While the search
 // has words, every page shows the sections that have them. Esc clears the search, then closes.
-// Code agent and MCP servers come with later steps; Setup wizard… too.
+// MCP servers is a page of its own over the whole content (McpPage); the search still finds it.
+// Code agent comes with a later step. Setup wizard… asks the window to show the wizard.
 Rectangle {
     id: page
 
@@ -16,6 +17,9 @@ Rectangle {
     readonly property alias memorySheet: memoryPg
     readonly property alias modelSheet: modelPg
     readonly property alias chatSheet: chatPg
+    readonly property alias mcp: mcpPg
+    // the MCP page fills the content while it is picked and the search is empty
+    readonly property bool mcpShown: current === "mcp" && !SettingsSearch.active
     readonly property var pages: [
         {
             key: "general",
@@ -40,7 +44,8 @@ Rectangle {
         {
             key: "mcp",
             icon: "plug",
-            text: qsTr("MCP servers")
+            text: qsTr("MCP servers"),
+            count: mcpPg.count
         },
         {
             key: "memory",
@@ -58,12 +63,15 @@ Rectangle {
     signal closed
     signal logAsked
     signal toast(string words, bool bad)
+    signal setupAsked
 
     // opens on a page ("" keeps the last one), with the search empty and the page at its top
     function show(which: string) {
         if (which !== "")
             current = which;
         searchField.clear();
+        if (current === "mcp")
+            mcpPg.open();
         flickable.contentY = 0;
         memoryPg.refresh();
         visible = true;
@@ -75,6 +83,8 @@ Rectangle {
         current = which;
         searchField.clear();
         flickable.contentY = 0;
+        if (which === "mcp")
+            mcpPg.open();
     }
 
     color: Theme.bg1
@@ -260,7 +270,7 @@ Rectangle {
                 key: "setup"
                 iconName: "wand-sparkles"
                 text: qsTr("Setup wizard…")
-                onClicked: Placeholders.todo(qsTr("The setup wizard"))
+                onClicked: page.setupAsked()
             }
 
             NavRow {
@@ -288,6 +298,7 @@ Rectangle {
         y: head.height
         width: parent.width - x
         height: parent.height - y
+        visible: !page.mcpShown
         clip: true
         contentWidth: width
         contentHeight: sheets.height + Math.round(19 * Theme.zoom) + Theme.space32
@@ -337,12 +348,28 @@ Rectangle {
                 what: qsTr("The Code agent's settings come with the Code screen, a later step of the Qt app.")
             }
 
-            SettingsLater {
+            // what the search finds of the MCP page
+            SettingsSheet {
                 key: "mcp"
                 current: page.current
-                title: qsTr("MCP servers")
-                caption: qsTr("tools for the model")
-                what: qsTr("MCP servers get their own page in a later step. Until then the egui app's MCP dialog edits them.")
+
+                SettingSection {
+                    title: qsTr("MCP servers")
+                    caption: qsTr("tools for the coding agent")
+                    first: true
+
+                    SettingRow {
+                        label: qsTr("Your servers")
+                        desc: qsTr("Add, check, switch off or remove the servers the coding agent can use; copy one from another app, or install one from the catalog.")
+                        words: qsTr("mcp servers tools install catalog registry paste json add server project")
+                        rule: false
+
+                        PushButton {
+                            text: qsTr("Open")
+                            onClicked: page.pick("mcp")
+                        }
+                    }
+                }
             }
 
             SettingsMemory {
@@ -358,7 +385,7 @@ Rectangle {
 
             SettingsAbout {
                 current: page.current
-                onSetupAsked: Placeholders.todo(qsTr("The setup wizard"))
+                onSetupAsked: page.setupAsked()
             }
 
             Text {
@@ -372,5 +399,17 @@ Rectangle {
                 font.pixelSize: Theme.fontSize
             }
         }
+    }
+
+    McpPage {
+        id: mcpPg
+
+        objectName: "mcp-page"
+        x: side.width
+        y: head.height
+        width: parent.width - x
+        height: parent.height - y
+        visible: page.mcpShown
+        onToast: (words, bad) => page.toast(words, bad)
     }
 }
