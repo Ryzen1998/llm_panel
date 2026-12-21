@@ -418,10 +418,10 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (340 unit tests: 42 in the app, one of them ignored (the terminal's memory use, run by hand), and 298 in
+  (345 unit tests: 42 in the app, one of them ignored (the terminal's memory use, run by hand), and 303 in
   the engine, three of them ignored (among them `dsh::tests::write_a_launch`, under Platform); plus 36 in
   `tests/jcode_gate.rs`, 27 in `tests/plan_mcp.rs`, 36 in `tests/platform.rs` (one ignored: a real screenshot,
-  below), 2 in `tests/platform_boundary.rs` and 29 in `tests/dsh_engine.rs` (two ignored; the real dsh, run in the
+  below), 2 in `tests/platform_boundary.rs` and 31 in `tests/dsh_engine.rs` (two ignored; the real dsh, run in the
   jail by `tests/dsh/run-engine-tests.sh`); the Qt app's 70, 24 of them its chat backend's (`qt/src/session.rs`,
   each in a child process)). Without `--workspace` the engine's and the Qt app's don't run.
   Keep `XDG_RUNTIME_DIR` short (the Qt app's session tests put sockets under it, and a socket's path is limited to
@@ -580,7 +580,13 @@ dsh starts only when the Code screen opens.
     which `RunningWatch` takes from `ProcessListModel.failed`.
   - The agent stopped (dsh ended, or its gate went): the transcript stays, the turn's calls end ("stopped", "not
     run"), a red card over a disabled composer says why and has Try again, and the status bar says "agent stopped".
-    A dsh that died by itself is told apart from a lost gate by its pid (`watch::View::pid`).
+    A dsh that died by itself is told apart from a lost gate by its pid (`watch::View::pid`). What dsh ran ends
+    with it: its Running rows end as stopped (clocks stopped; rows from last time keep their Stop) and the processes
+    it left are ended (`watch::dsh_gone`); a step's background command reads "stopped with the agent", a call cut
+    off in its step "not finished". Try again reopens the same session with its title.
+  - Opening a saved session: dsh keeps only live sessions for `permissionPresets/set`, so `attach` first resumes it
+    (`Client::resume`: `commands/execute` `/permission` with the session as agent), then sets the mode's sandbox.
+    A prompt's request id carries the backend's start time: dsh skips an id already in the session's log.
   - Settings › Code agent (`SettingsCode.qml`, `agent_prefs.rs`, `AgentPrefs`): General (the engine, Thinking effort,
     memory, screenshots' folder, the projects' modes and run commands, the shell and system terminal) and Limits
     (`AgentSettings`, rows from the running dsh's `settings::read`, saved with `save` / `reset`, conflicts reloaded;
@@ -810,7 +816,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     user's dsh with its own home in the fake one): `code-empty.txt` (`CODE_NO_DSH=1`), `code-task.txt`,
     `code-plan.txt`, `code-settings.txt`, `code-mcp.txt` (`CODE_MCP_ECHO=1`), `code-quit.txt`, `code-more.txt`,
     `code-recent.txt` (recent projects' "N sessions · when"), `code-error.txt` (drive.py's `killdsh` kills the
-    test's own dsh by its pid mid-task), `code-failed.txt` (the failed count); `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`.
+    test's own dsh by its pid mid-task, then Try again: the same session, ended rows, a new reply),
+    `code-resume.txt` (a session from an earlier start resumed in Turbo, Plan, Review and Ask), `code-failed.txt` (the failed count); `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`.
   - Chat scenarios: `chat.txt` (thinking, done, Stop, an error), `chat-down.txt` (a stopped model: the note, a send
     given back), `chat-b.txt` (pins and folders, the thought, the reply's actions, Remember this, the menus, Search
     in this chat, the palette, a held message, two versions of an artifact), `chat-b-pointer.txt` (the same with a
@@ -865,6 +872,14 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-21, Code screen resume fixes** (branch `claude/code-resume-fixes-54ae54`, not merged): opening an older
+  session failed with "Couldn't set the sandbox: permission: no live session" (dsh sets a preset only on a live
+  session; the panel now resumes it first, and request ids no longer repeat from one start to the next, which made
+  dsh skip the first prompt). After the agent died, Try again left the killed command "in background" and its
+  Running row ticking, and added a "New session" row: dsh's commands now end with it, a call it never finished reads
+  "not finished", and the session is listed again once live. Jail tests
+  `a_saved_session_resumes_in_every_mode` and `a_session_cut_off_by_a_dying_dsh_reopens_clean` (jail and scopes);
+  kit `code-resume.txt` and `code-error.txt` pass on a private headless mutter in the GPU wall with no QML warning.
 - **2026-12-21, Qt small fixes** (branch `claude/qt-small-fixes-df6c19`, not merged): the design gallery runs
   again (stand-ins for `MessageModel` and `Backend` in `design/system/standin/`); the artifact pane's link and
   refused-load rows are `ArtifactBanner`s; the quit pictures are on the overview sheet; MCP Check without dsh
