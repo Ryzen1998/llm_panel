@@ -19,7 +19,8 @@ Rectangle {
     property string tab: "changes"
     readonly property bool review: st.mode === "review" || (!!st.review && !!st.review.rows && st.review.rows.length > 0)
     readonly property var rows: st.review ? st.review.rows : []
-    readonly property var changes: st.changes || []
+    // the changes of the session's steps: how many, and their lines; `changeList` holds them
+    readonly property var changes: st.changes || {"n": 0, "added": 0, "removed": 0}
     property int picked: 0
 
     signal act(string name, var args)
@@ -27,6 +28,12 @@ Rectangle {
     signal wideRequested
 
     color: Theme.bg1
+
+    CodeItems {
+        id: changeList
+
+        Component.onCompleted: show("changes")
+    }
 
     function count(list: var, key: string): int {
         let n = 0;
@@ -54,7 +61,7 @@ Rectangle {
 
             Repeater {
                 model: [
-                    {"key": "changes", "icon": pane.review ? "eye" : "git-compare", "label": pane.review ? qsTr("Review") : qsTr("Changes"), "n": pane.review ? pane.rows.length : pane.changes.length},
+                    {"key": "changes", "icon": pane.review ? "eye" : "git-compare", "label": pane.review ? qsTr("Review") : qsTr("Changes"), "n": pane.review ? pane.rows.length : pane.changes.n},
                     {"key": "terminal", "icon": "square-terminal", "label": qsTr("Terminal"), "n": 0},
                     {"key": "running", "icon": "activity", "label": qsTr("Running"), "n": pane.watch.alive}
                 ]
@@ -170,7 +177,7 @@ Rectangle {
 
                 Text {
                     // no translations are loaded, so "%n" plurals would read "file(s)": the words are chosen here
-                    text: pane.review ? (pane.rows.length === 1 ? qsTr("1 file") : qsTr("%1 files").arg(pane.rows.length)) : (pane.changes.length === 1 ? qsTr("1 change") : qsTr("%1 changes").arg(pane.changes.length))
+                    text: pane.review ? (pane.rows.length === 1 ? qsTr("1 file") : qsTr("%1 files").arg(pane.rows.length)) : (pane.changes.n === 1 ? qsTr("1 change") : qsTr("%1 changes").arg(pane.changes.n))
                     color: Theme.text
                     font.family: Theme.monoFamily
                     font.pixelSize: Theme.monoSizeSmall
@@ -184,14 +191,14 @@ Rectangle {
                 }
 
                 Text {
-                    text: "+" + pane.count(pane.review ? pane.rows : pane.changes, "added")
+                    text: "+" + (pane.review ? pane.count(pane.rows, "added") : pane.changes.added)
                     color: Theme.ok
                     font.family: Theme.monoFamily
                     font.pixelSize: Theme.monoSizeSmall
                 }
 
                 Text {
-                    text: "−" + pane.count(pane.review ? pane.rows : pane.changes, "removed")
+                    text: "−" + (pane.review ? pane.count(pane.rows, "removed") : pane.changes.removed)
                     color: Theme.bad
                     font.family: Theme.monoFamily
                     font.pixelSize: Theme.monoSizeSmall
@@ -234,6 +241,8 @@ Rectangle {
         }
 
         Flickable {
+            id: flick
+
             y: tool.height
             width: parent.width
             height: parent.height - y
@@ -409,14 +418,17 @@ Rectangle {
                     }
                 }
 
-                // Changes: each step's diff
+                // Changes: each step's diff, drawn only near the part on show (a long session has
+                // hundreds, each up to 80 lines); the others keep their exact room
                 Repeater {
-                    model: pane.review ? [] : pane.changes
+                    model: pane.review ? null : changeList
 
                     Column {
                         id: ch
 
-                        required property var modelData
+                        required property var model
+                        required property string row
+                        readonly property var d: JSON.parse(row)
 
                         width: body.width
 
@@ -437,23 +449,23 @@ Rectangle {
                                 }
 
                                 Text {
-                                    text: ch.modelData.path
+                                    text: ch.d.path
                                     color: Theme.text
                                     font.family: Theme.monoFamily
                                     font.pixelSize: Theme.monoSizeSmall
                                 }
 
                                 Text {
-                                    visible: ch.modelData.added > 0
-                                    text: "+" + ch.modelData.added
+                                    visible: ch.d.added > 0
+                                    text: "+" + ch.d.added
                                     color: Theme.ok
                                     font.family: Theme.monoFamily
                                     font.pixelSize: Theme.monoSizeSmall
                                 }
 
                                 Text {
-                                    visible: ch.modelData.removed > 0
-                                    text: "−" + ch.modelData.removed
+                                    visible: ch.d.removed > 0
+                                    text: "−" + ch.d.removed
                                     color: Theme.bad
                                     font.family: Theme.monoFamily
                                     font.pixelSize: Theme.monoSizeSmall
@@ -461,16 +473,21 @@ Rectangle {
                             }
                         }
 
-                        CodeDiff {
+                        Loader {
                             width: parent.width
-                            framed: false
-                            diff: ch.modelData.diff
+                            height: ch.d.lines * Math.round(19 * Theme.zoom) + (ch.d.more > 0 ? Math.round(22 * Theme.zoom) : 0)
+                            active: flick.visible && ch.y + y < flick.contentY + 2 * flick.height && ch.y + y + height > flick.contentY - flick.height
+
+                            sourceComponent: CodeDiff {
+                                framed: false
+                                diff: JSON.parse(ch.model.diff)
+                            }
                         }
                     }
                 }
 
                 Text {
-                    visible: (pane.review ? pane.rows.length : pane.changes.length) === 0
+                    visible: (pane.review ? pane.rows.length : pane.changes.n) === 0
                     x: Theme.space16
                     width: parent.width - 2 * Theme.space16
                     topPadding: Theme.space24

@@ -12,6 +12,8 @@ mod artifacts;
 mod assets;
 mod chats;
 mod code;
+mod code_rows;
+mod code_script;
 mod demo;
 mod fake_server;
 mod hub;

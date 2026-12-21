@@ -10,13 +10,14 @@
 //! Lifecycle: opening the screen starts the agent's engine (and with it dsh); leaving it, the engine
 //! goes once no task runs, and dsh stops when nothing it started still runs. Coming back puts the
 //! session shown back on.
+use crate::code_rows::{self as rows, List, Op, Row, secs_label};
 use crate::hub;
 use crate::running::qobject::ProcessListModel;
 use crate::session::{ServerAct, Status as Shown};
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant};
 use llm_panel_engine::agent::{self, AlwaysRule, ApprovalMode, DownReason, PermissionDecision, QuestionKind};
-use llm_panel_engine::code_state::{self as cs, Act, CodeState, Env, Item, Kind, Out, Step, StepState};
+use llm_panel_engine::code_state::{self as cs, Act, CodeState, Env, Item, Kind, Out};
 use llm_panel_engine::dsh::{self, backend::Dsh, gate::Gate, mcp::Mcp, watch};
 use llm_panel_engine::effort::Effort;
 use llm_panel_engine::repaint::Repaint;
@@ -27,6 +28,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -52,8 +54,13 @@ pub mod qobject {
         #[qobject]
         #[qml_element]
         #[qml_singleton]
-        // Everything the screen shows but the transcript: JSON (see `state_json`).
+        // What the screen shows but the transcript, the changes, Review and the composer's
+        // pictures: JSON (see `state_json`).
         #[qproperty(QString, state, READ, NOTIFY)]
+        // Review's files, with the open ones' diffs: JSON (see `Reviewed`).
+        #[qproperty(QString, review, READ, NOTIFY)]
+        // The pictures in the composer: a JSON array of data URLs.
+        #[qproperty(QString, pics, READ, NOTIFY)]
         type Code = super::CodeRust;
 
         #[qobject]
@@ -66,7 +73,6 @@ pub mod qobject {
     impl cxx_qt::Threading for Code {}
     impl cxx_qt::Initialize for Code {}
     impl cxx_qt::Threading for CodeItems {}
-    impl cxx_qt::Initialize for CodeItems {}
 
     #[auto_cxx_name]
     extern "RustQt" {
@@ -79,6 +85,9 @@ pub mod qobject {
         /// Something the user did: `name` and its arguments as JSON (see `act_of`).
         #[qinvokable]
         fn act(self: Pin<&mut Code>, name: &QString, args: &QString);
+        /// Fills this list from now on: "transcript", or "changes" (the Changes tab's).
+        #[qinvokable]
+        fn show(self: Pin<&mut CodeItems>, list: &QString);
         /// What the composer holds now.
         #[qinvokable]
         fn set_input(self: Pin<&mut Code>, text: &QString);
@@ -145,7 +154,8 @@ pub enum Msg {
     /// The chat thread's status: the model, its server, Think and memory.
     Status(Box<Shown>),
     Code(CxxQtThread<qobject::Code>),
-    Items(CxxQtThread<qobject::CodeItems>),
+    /// A list of the window's: the transcript, or (true) the changes.
+    Items(bool, CxxQtThread<qobject::CodeItems>),
     Procs(CxxQtThread<ProcessListModel>),
     Open,
     Left,
@@ -321,9 +331,20 @@ fn make_agent(repaint: Repaint) -> Agent {
 struct View {
     code: Option<CxxQtThread<qobject::Code>>,
     items: Option<CxxQtThread<qobject::CodeItems>>,
+    changes: Option<CxxQtThread<qobject::CodeItems>>,
     procs: Option<CxxQtThread<ProcessListModel>>,
-    rows: Vec<String>,
+    /// What the window's lists were last made from.
+    transcript: List,
+    changed: List,
     state: String,
+    /// What the window's `review` and `pics` were last made from.
+    reviewed: Option<Reviewed>,
+    pics: Vec<cs::Pic>,
+    /// When the turn started, on the clock (its `Instant`, and that in ms since 1970).
+    turn: Option<(Instant, u64)>,
+    /// The project's guessed Run command, and when it was looked for.
+    guess: Option<(String, Instant, String)>,
+    pace: Pace,
     /// The composer's text as the window last had it, and as this thread last told it.
     input_seen: String,
     input_seq: u64,
@@ -344,6 +365,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
     let starter: cs::Starter = {
         let (watch, gate, mcp) = (watch.clone(), gate.clone(), mcp.clone());
         Box::new(move |_opts| match &gate {
+            _ if let Some(script) = crate::code_script::wanted() => Box::new(script),
             Some(g) => Box::new(Dsh::new(watch.clone(), g.clone(), rules.clone(), mcp.clone())),
             None => Box::new(NoGate(gate_err.clone().unwrap_or_default())),
         })
@@ -367,6 +389,9 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let env = env(&v, &st);
+        // what the user did, or another part of the app said, shows at once; what the agent streams
+        // is joined into one update a frame
+        let mut now = false;
         for m in first.into_iter().chain(std::iter::from_fn(|| rx.try_recv().ok())) {
             if let Msg::Quit { done } = m {
                 v.console.stop();
@@ -375,6 +400,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
                 let _ = done.send(());
                 return;
             }
+            now |= !matches!(m, Msg::Wake);
             handle(&mut st, &mut v, &watch, &env, m);
         }
         v.console.poll();
@@ -396,8 +422,13 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
         // the next time the state wants a look (taken, so an old one never spins the loop)
         wake_at = st.take_wake().or(wake_at.filter(|t| *t > Instant::now()));
         outs(&mut st, &mut v);
-        publish(&mut st, &mut v, &env);
-        procs(&watch, &mut v);
+        match v.pace.wait().filter(|_| !now) {
+            Some(at) => wake_at = Some(wake_at.map_or(at, |t| t.min(at))),
+            None => {
+                publish(&mut st, &mut v, &env);
+                procs(&watch, &mut v);
+            }
+        }
     }
 }
 
@@ -481,12 +512,19 @@ fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &En
         }
         Msg::Code(t) => {
             v.state.clear();
+            v.reviewed = None;
+            v.pics.clear();
             v.code = Some(t);
         }
-        Msg::Items(t) => {
-            v.rows.clear();
-            let _ = t.queue(|m| m.reset(Vec::new()));
-            v.items = Some(t);
+        Msg::Items(changes, t) => {
+            let _ = t.queue(|m| m.empty());
+            if changes {
+                v.changed.forget();
+                v.changes = Some(t);
+            } else {
+                v.transcript.forget();
+                v.items = Some(t);
+            }
         }
         Msg::Procs(t) => {
             v.procs_seq = u64::MAX;
@@ -690,52 +728,174 @@ fn say(v: &View, text: String, bad: bool) {
     }
 }
 
+/// How often the window is sent updates: once a frame at most, and not before it has taken the last
+/// one (a window busy laying out a long answer gets the words since in one go).
+#[derive(Default)]
+struct Pace {
+    last: Option<Instant>,
+    /// IDLE, SENT (an update the window hasn't taken yet), or AWAITED (and this thread wants to
+    /// hear when it has).
+    sent: Arc<AtomicU8>,
+}
+
+const IDLE: u8 = 0;
+const SENT: u8 = 1;
+const AWAITED: u8 = 2;
+/// A frame at 60 Hz.
+const FRAME: Duration = Duration::from_millis(16);
+/// A window that takes nothing for this long is sent more all the same.
+const TAKES: Duration = Duration::from_secs(1);
+
+impl Pace {
+    /// When to look again, if an update may not go yet.
+    fn wait(&self) -> Option<Instant> {
+        let last = self.last?;
+        // (an update is held back only for a moment: past it, `None` whatever the window does)
+        let taken = self.sent.compare_exchange(SENT, AWAITED, Ordering::AcqRel, Ordering::Acquire) == Err(IDLE);
+        let at = last + if taken { FRAME } else { TAKES };
+        (Instant::now() < at).then_some(at)
+    }
+
+    /// An update went to the window: `code` says when it's taken.
+    fn went(&mut self, code: Option<&CxxQtThread<qobject::Code>>) {
+        self.last = Some(Instant::now());
+        let Some(code) = code else { return };
+        self.sent.store(SENT, Ordering::Release);
+        let sent = self.sent.clone();
+        let _ = code.queue(move |_| {
+            if sent.swap(IDLE, Ordering::AcqRel) == AWAITED {
+                send(Msg::Wake);
+            }
+        });
+    }
+}
+
+/// Review's files as the window has them. The window's JSON is made from this and nothing else, so
+/// comparing it with the state (no text is made or copied for that) says whether the window's is old.
+struct Reviewed {
+    rows: Vec<(llm_panel_engine::review::ChangeKind, String, bool, Option<Arc<cs::Diff>>, bool, bool, bool)>,
+    collapsed: bool,
+    confirm: Option<String>,
+    idle: bool,
+    term_used: bool,
+}
+
+impl Reviewed {
+    fn of(st: &CodeState) -> Reviewed {
+        let r = &st.review;
+        Reviewed {
+            rows: r.rows.iter().map(|r| (r.change.kind, r.change.path.clone(), r.change.can_reject, r.diff.clone(), r.open, r.all, r.yours)).collect(),
+            collapsed: r.collapsed,
+            confirm: r.confirm_reject.clone(),
+            idle: st.review_idle(),
+            term_used: r.term_used,
+        }
+    }
+
+    fn is(&self, st: &CodeState) -> bool {
+        let r = &st.review;
+        let same_diff = |a: &Option<Arc<cs::Diff>>, b: &Option<Arc<cs::Diff>>| match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        (self.collapsed, &self.confirm, self.idle, self.term_used) == (r.collapsed, &r.confirm_reject, st.review_idle(), r.term_used)
+            && self.rows.len() == r.rows.len()
+            && self.rows.iter().zip(&r.rows).all(|((kind, path, can, diff, open, all, yours), r)| {
+                (kind, path, *can, *open, *all, *yours) == (&r.change.kind, &r.change.path, r.change.can_reject, r.open, r.all, r.yours) && same_diff(diff, &r.diff)
+            })
+    }
+
+    fn json(&self) -> Value {
+        use llm_panel_engine::review::ChangeKind;
+        let rows: Vec<Value> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, (kind, path, can_reject, diff, open, all, yours))| {
+                json!({
+                    "i": i, "path": path,
+                    "kind": match kind { ChangeKind::Added => "added", ChangeKind::Modified => "modified", ChangeKind::Deleted => "deleted" },
+                    "added": diff.as_ref().map(|d| d.added).unwrap_or(0),
+                    "removed": diff.as_ref().map(|d| d.removed).unwrap_or(0),
+                    "canReject": can_reject, "yours": yours, "open": open,
+                    "diff": if *open { diff.as_ref().map(|d| rows::diff_value(d, *all)) } else { None },
+                    "binary": diff.is_none(),
+                })
+            })
+            .collect();
+        json!({"rows": rows, "collapsed": self.collapsed, "confirm": self.confirm, "idle": self.idle, "termUsed": self.term_used})
+    }
+}
+
 /// Sends what changed to the window.
 fn publish(st: &mut CodeState, v: &mut View, env: &Env) {
-    // the transcript: only the rows that changed
-    let project = st.project.clone();
-    // the agent's name heads its first item after each message of yours
-    let mut need_head = false;
-    let rows: Vec<String> = st
-        .items
-        .iter()
-        .enumerate()
-        .map(|(i, it)| {
-            let mut r = row_json(i, it, project.as_deref());
-            match it {
-                Item::User { .. } => need_head = true,
-                Item::Thinking { .. } | Item::Text { .. } | Item::Step(_) => r["head"] = json!(std::mem::take(&mut need_head)),
-                _ => {}
-            }
-            r.to_string()
-        })
-        .collect();
-    if rows != v.rows {
-        if let Some(t) = &v.items {
-            let keep = rows.iter().zip(&v.rows).take_while(|(a, b)| a == b).count();
-            let tail: Vec<(usize, String)> = rows.iter().enumerate().skip(keep).map(|(i, r)| (i, r.clone())).collect();
-            let n = rows.len();
-            let _ = t.queue(move |m| m.update(keep, tail, n));
+    let mut went = false;
+    for (list, to, ops) in [
+        (0, &v.items, v.transcript.transcript(&st.items, st.project.as_deref())),
+        (1, &v.changes, v.changed.changes(&st.items, st.project.as_deref())),
+    ] {
+        if ops.is_empty() {
+            continue;
         }
-        v.rows = rows;
+        if debug() {
+            eprintln!("[code] list {list}: {} changes", ops.len());
+        }
+        if let Some(t) = to {
+            let _ = t.queue(move |m| m.update(ops));
+            went = true;
+        }
     }
     // the composer's text, when the state changed it (Rewind, a picture's path, a send)
     if st.input != v.input_seen {
         v.input_seen = st.input.clone();
         v.input_seq += 1;
     }
+    if st.turn_t0 != v.turn.map(|(t, _)| t) {
+        v.turn = st.turn_t0.map(|t| (t, now_ms().saturating_sub(t.elapsed().as_millis() as u64)));
+    }
+    if let Some(dir) = &st.project
+        && !v.guess.as_ref().is_some_and(|(d, at, _)| d == dir && at.elapsed() < Duration::from_secs(1))
+    {
+        v.guess = Some((dir.clone(), Instant::now(), cs::guess_run_command(std::path::Path::new(dir))));
+    }
+    if !v.reviewed.as_ref().is_some_and(|r| r.is(st)) {
+        let r = Reviewed::of(st);
+        if let Some(t) = &v.code {
+            let s = r.json().to_string();
+            let _ = t.queue(move |c| c.set_review(QString::from(s.as_str())));
+            went = true;
+        }
+        v.reviewed = Some(r);
+    }
+    if st.pics != v.pics {
+        v.pics = st.pics.clone();
+        if let Some(t) = &v.code {
+            let s = rows::pics_json(&v.pics);
+            let _ = t.queue(move |c| c.set_pics(QString::from(s.as_str())));
+            went = true;
+        }
+    }
+    // (last: what it says of the lists above is in the window by then)
     let state = state_json(st, v, env).to_string();
     if state != v.state {
         if let Some(t) = &v.code {
             let s = state.clone();
             let _ = t.queue(move |c| c.set_state(QString::from(s.as_str())));
+            went = true;
         }
         v.state = state;
+    }
+    if went {
+        v.pace.went(v.code.as_ref());
     }
     st.focus_input = false;
     st.blur_input = false;
     st.scroll_bottom = false;
     st.scroll_to_item = None;
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 fn procs(watch: &watch::Engine, v: &mut View) {
@@ -770,169 +930,6 @@ fn procs(watch: &watch::Engine, v: &mut View) {
     }
 }
 
-fn secs_label(s: f64) -> String {
-    if s < 10.0 {
-        format!("{s:.1} s")
-    } else if s < 60.0 {
-        format!("{} s", s.round() as u64)
-    } else {
-        let s = s.round() as u64;
-        format!("{}:{:02}", s / 60, s % 60)
-    }
-}
-
-fn verb(s: &Step) -> &'static str {
-    if cs::panel_kind(s).is_some() {
-        return if cs::panel_kind(s) == Some(QuestionKind::Plan) { "plan" } else { "ask" };
-    }
-    match s.kind() {
-        Kind::Read => "read",
-        Kind::Edit => "edit",
-        Kind::Write => {
-            if s.diff.as_ref().is_some_and(|d| d.created) {
-                "create"
-            } else {
-                "write"
-            }
-        }
-        Kind::Patch => "patch",
-        Kind::Run => "run",
-        Kind::Search => "find",
-        Kind::Todo => "plan",
-        Kind::Web => "web",
-        Kind::Mcp => "mcp",
-        Kind::Other => {
-            if s.name.contains("screenshot") {
-                "shot"
-            } else {
-                "tool"
-            }
-        }
-    }
-}
-
-fn diff_json(d: &cs::Diff, all: bool) -> Value {
-    let cap = if all { usize::MAX } else { 80 };
-    let lines: Vec<Value> = d
-        .lines
-        .iter()
-        .take(cap)
-        .map(|l| {
-            json!({
-                "k": match l.kind { cs::DKind::Hunk => "h", cs::DKind::Ctx => "c", cs::DKind::Add => "a", cs::DKind::Del => "d" },
-                "o": l.old.map(|n| n as i64).unwrap_or(-1),
-                "n": l.new.map(|n| n as i64).unwrap_or(-1),
-                "t": l.text,
-            })
-        })
-        .collect();
-    json!({"lines": lines, "added": d.added, "removed": d.removed, "created": d.created, "more": d.lines.len().saturating_sub(lines.len())})
-}
-
-/// One transcript item, as the window draws it.
-fn row_json(i: usize, it: &Item, project: Option<&str>) -> Value {
-    match it {
-        Item::User { text, pics, steer, queued } => json!({
-            "i": i, "kind": "user", "text": text, "steer": steer, "queued": queued,
-            "pics": pics.iter().map(|p| format!("data:{};base64,{}", p.mime, p.data)).collect::<Vec<_>>(),
-        }),
-        Item::Thinking { text, secs, live, t0, open } => json!({
-            "i": i, "kind": "think", "text": text, "live": live, "open": open,
-            "secs": secs.unwrap_or_else(|| t0.elapsed().as_secs_f64()).round() as u64,
-        }),
-        Item::Text { text, .. } => json!({"i": i, "kind": "text", "text": text}),
-        Item::Note { icon, text, tone } => json!({"i": i, "kind": "note", "icon": icon.key(), "text": text, "tone": tone.key()}),
-        Item::End { secs, ok, steps } => json!({
-            "i": i, "kind": "end", "ok": ok,
-            "text": format!("{} in {}{}", if *ok { "Done" } else { "Stopped" }, secs_label(*secs), if *steps > 0 { format!(" · {steps} step{}", if *steps == 1 { "" } else { "s" }) } else { String::new() }),
-        }),
-        Item::Step(s) => step_json(i, s, project),
-    }
-}
-
-fn step_json(i: usize, s: &Step, project: Option<&str>) -> Value {
-    let (_, label, target) = cs::step_label(s, project);
-    let mut right = String::new();
-    let mut tone = "";
-    match s.state {
-        StepState::Waiting => {
-            right = "needs your OK".into();
-            tone = "warn";
-        }
-        StepState::Denied => {
-            right = if s.decision == Some(PermissionDecision::Deny) { "denied".into() } else { "not run".into() };
-            tone = "faint";
-        }
-        StepState::Stopped => {
-            right = if s.unfinished { "not finished".into() } else { "stopped".into() };
-            tone = "faint";
-        }
-        StepState::Failed if s.kind() == Kind::Todo => tone = "faint",
-        StepState::Failed => {
-            let e = s.error.as_deref().unwrap_or("failed");
-            right = e.strip_prefix("exit status: ").map(|c| format!("exit {c}")).unwrap_or_else(|| e.lines().next().unwrap_or("").chars().take(40).collect());
-            tone = "err";
-        }
-        StepState::Running | StepState::Preparing => {
-            right = s.t0.map(|t| secs_label(t.elapsed().as_secs_f64())).unwrap_or_default();
-        }
-        StepState::Done => {
-            let mut parts = Vec::new();
-            match s.kind() {
-                Kind::Read => {
-                    let n = s.output.lines().count();
-                    if n > 0 {
-                        parts.push(format!("{n} line{}", if n == 1 { "" } else { "s" }));
-                    }
-                }
-                Kind::Todo => {
-                    if let Some(t) = s.todos.as_ref().filter(|t| !t.is_empty()) {
-                        let done = t.iter().filter(|x| matches!(x.status.as_str(), "completed" | "done")).count();
-                        parts.push(format!("{done} of {} done", t.len()));
-                    }
-                }
-                Kind::Run => {
-                    if s.background.is_none() {
-                        parts.push("exit 0".into());
-                    }
-                }
-                _ => {}
-            }
-            if let Some(secs) = s.secs.filter(|v| *v >= 1.0) {
-                parts.push(secs_label(secs));
-            }
-            right = parts.join(" · ");
-        }
-    }
-    let ask = s.ask.as_ref().map(|a| json!({"kind": if a.kind == QuestionKind::Plan { "plan" } else { "question" }, "text": a.text, "options": a.options}));
-    let quiet = matches!(s.state, StepState::Denied | StepState::Stopped);
-    let diff = s.diff.as_ref().filter(|_| !quiet);
-    json!({
-        "i": i, "kind": "step",
-        "verb": verb(s),
-        "label": label,
-        "target": target,
-        "state": format!("{:?}", s.state).to_lowercase(),
-        "right": right,
-        "tone": tone,
-        "open": s.open,
-        "all": s.all,
-        "details": cs::has_details(s) && s.state != StepState::Waiting,
-        "added": diff.map(|d| d.added).unwrap_or(0),
-        "removed": diff.map(|d| d.removed).unwrap_or(0),
-        "diff": if s.open { s.diff.as_ref().map(|d| diff_json(d, s.all)) } else { None },
-        "output": if s.open { s.output.chars().take(if s.all { 200_000 } else { 4000 }).collect::<String>() } else { String::new() },
-        "dropped": s.dropped,
-        "error": s.error,
-        "todos": s.todos.as_ref().map(|t| t.iter().map(|x| json!({"text": x.content, "status": x.status})).collect::<Vec<_>>()),
-        "bgRow": s.background.as_ref().map(|b| b.row_id.clone()).unwrap_or_default(),
-        "bgText": s.background.as_ref().map(|b| b.text.clone()).unwrap_or_default(),
-        "bgStatus": s.background.as_ref().map(|b| b.status.clone()).unwrap_or_default(),
-        "reply": s.reply,
-        "ask": ask,
-    })
-}
-
 /// The card docked above the composer: an approval, a question, a plan.
 fn card_json(st: &CodeState) -> Value {
     if let Some(i) = st.waiting() {
@@ -964,7 +961,7 @@ fn card_json(st: &CodeState) -> Value {
                 "label": label, "target": target,
                 "reason": s.reason,
                 "always": always,
-                "diff": s.diff.as_ref().map(|d| diff_json(d, false)),
+                "diff": s.diff.as_ref().map(|d| rows::diff_value(d, false)),
                 "input": if command.is_empty() && s.diff.is_none() { serde_json::to_string_pretty(args).unwrap_or_default() } else { String::new() },
             });
         }
@@ -1005,33 +1002,8 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         .iter()
         .map(|s| json!({"id": s.session_id, "title": s.title.clone().unwrap_or_else(|| "New session".into()), "when": ago(s.updated_at_ms.map(|ms| (ms / 1000).max(0) as u64)), "live": st.session.as_deref() == Some(s.session_id.as_str()) && st.running}))
         .collect();
-    let review: Vec<Value> = st
-        .review
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            json!({
-                "i": i, "path": r.change.path,
-                "kind": match r.change.kind { llm_panel_engine::review::ChangeKind::Added => "added", llm_panel_engine::review::ChangeKind::Modified => "modified", llm_panel_engine::review::ChangeKind::Deleted => "deleted" },
-                "added": r.diff.as_ref().map(|d| d.added).unwrap_or(0),
-                "removed": r.diff.as_ref().map(|d| d.removed).unwrap_or(0),
-                "canReject": r.change.can_reject, "yours": r.yours, "open": r.open,
-                "diff": if r.open { r.diff.as_ref().map(|d| diff_json(d, r.all)) } else { None },
-                "binary": r.diff.is_none(),
-            })
-        })
-        .collect();
-    // in Ask and Turbo, the changes of this session's steps: the Changes tab
-    let mut changes: Vec<Value> = Vec::new();
-    for it in st.items.iter().rev() {
-        if let Item::Step(s) = it {
-            if let (Some(d), StepState::Done) = (&s.diff, s.state) {
-                let (_, _, target) = cs::step_label(s, st.project.as_deref());
-                changes.push(json!({"path": target, "added": d.added, "removed": d.removed, "created": d.created, "diff": diff_json(d, false)}));
-            }
-        }
-    }
+    // the changes of this session's steps, summed (the Changes tab's list is a model of its own)
+    let (n, added, removed) = rows::changed(&st.items).fold((0, 0, 0), |(n, a, r), (_, _, d)| (n + 1, a + d.added, r + d.removed));
     let down = st.down.as_ref().map(|(r, why)| {
         json!({
             "reason": match r { DownReason::NotInstalled => "notInstalled", DownReason::Unreachable => "unreachable", DownReason::Exited => "exited" },
@@ -1067,7 +1039,8 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "stopping": st.stopping,
         "compacting": st.compacting,
         "phase": st.phase,
-        "since": st.turn_t0.map(|t| t.elapsed().as_secs()).unwrap_or(0),
+        // when the turn started, in ms since 1970 (the composer counts from it)
+        "turnAt": v.turn.map(|(_, at)| at),
         "ctxUsed": st.ctx_used.unwrap_or(0),
         "budget": st.budget.or(if env.n_ctx > 0 { Some(env.n_ctx) } else { None }).unwrap_or(0),
         "mode": mode_key(st.mode()),
@@ -1087,7 +1060,6 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "inputSeq": v.input_seq,
         "focus": st.focus_input,
         "scrollEnd": st.scroll_bottom,
-        "pics": st.pics.iter().map(|p| format!("data:{};base64,{}", p.mime, p.data)).collect::<Vec<_>>(),
         "picsOnWay": st.pics_on_way,
         "takesPictures": st.takes_pictures(),
         "canSend": st.can_send(env),
@@ -1096,10 +1068,9 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "canUndo": st.undo.is_some(),
         "canRewind": st.items.iter().any(|it| matches!(it, Item::User { .. })) && !st.running,
         "canCompact": st.session.is_some() && !st.running && !st.compacting,
-        "review": {"rows": review, "collapsed": st.review.collapsed, "confirm": st.review.confirm_reject, "idle": st.review_idle(), "termUsed": st.review.term_used},
-        "changes": changes,
+        "changes": {"n": n, "added": added, "removed": removed},
         "runCommand": st.run_command(),
-        "runGuess": st.project.as_deref().map(|d| cs::guess_run_command(std::path::Path::new(d))).unwrap_or_default(),
+        "runGuess": st.project.as_ref().and(v.guess.as_ref()).map(|(_, _, c)| c.as_str()).unwrap_or_default(),
         "term": v.console.json(),
         "modelName": env.model_name,
         "modelReady": env.status == Status::Ready || env.remote,
@@ -1112,6 +1083,8 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
 #[derive(Default)]
 pub struct CodeRust {
     state: QString,
+    review: QString,
+    pics: QString,
 }
 
 impl cxx_qt::Initialize for qobject::Code {
@@ -1152,6 +1125,16 @@ impl qobject::Code {
     pub fn set_state(mut self: Pin<&mut Self>, s: QString) {
         self.as_mut().rust_mut().state = s;
         self.as_mut().state_changed();
+    }
+
+    fn set_review(mut self: Pin<&mut Self>, s: QString) {
+        self.as_mut().rust_mut().review = s;
+        self.as_mut().review_changed();
+    }
+
+    fn set_pics(mut self: Pin<&mut Self>, s: QString) {
+        self.as_mut().rust_mut().pics = s;
+        self.as_mut().pics_changed();
     }
 
     fn open(self: Pin<&mut Self>) {
@@ -1201,36 +1184,38 @@ impl qobject::Code {
 #[derive(Default)]
 pub struct CodeItemsRust {
     count: i32,
-    rows: Vec<(String, String)>,
+    rows: Vec<Row>,
 }
 
 const KIND: i32 = 256;
 const ROW: i32 = 257;
-
-impl cxx_qt::Initialize for qobject::CodeItems {
-    fn initialize(self: Pin<&mut Self>) {
-        send(Msg::Items(self.qt_thread()));
-    }
-}
-
-fn kind_of_row(row: &str) -> String {
-    serde_json::from_str::<Value>(row).ok().and_then(|v| v["kind"].as_str().map(String::from)).unwrap_or_default()
-}
+const TEXT: i32 = 258;
+const PICS: i32 = 259;
+const DIFF: i32 = 260;
 
 impl qobject::CodeItems {
+    fn show(self: Pin<&mut Self>, list: &QString) {
+        send(Msg::Items(list.to_string() == "changes", self.qt_thread()));
+    }
+
     fn data(&self, index: &QModelIndex, role: i32) -> QVariant {
-        let Some((kind, row)) = usize::try_from(index.row()).ok().and_then(|r| self.rows.get(r)) else { return QVariant::default() };
+        let Some(r) = usize::try_from(index.row()).ok().and_then(|r| self.rows.get(r)) else { return QVariant::default() };
+        let text = |s: &str| QVariant::from(&QString::from(s));
         match role {
-            KIND => QVariant::from(&QString::from(kind.as_str())),
-            ROW => QVariant::from(&QString::from(row.as_str())),
+            KIND => text(r.kind),
+            ROW => text(&r.row),
+            TEXT => text(&r.text),
+            PICS => text(&r.pics_json()),
+            DIFF => text(&r.diff_json()),
             _ => QVariant::default(),
         }
     }
 
     fn role_names(&self) -> QHash<QHashPair_i32_QByteArray> {
         let mut h = QHash::<QHashPair_i32_QByteArray>::default();
-        h.insert(KIND, QByteArray::from("kind"));
-        h.insert(ROW, QByteArray::from("row"));
+        for (role, name) in [(KIND, "kind"), (ROW, "row"), (TEXT, "text"), (PICS, "pics"), (DIFF, "diff")] {
+            h.insert(role, QByteArray::from(name));
+        }
         h
     }
 
@@ -1238,9 +1223,9 @@ impl qobject::CodeItems {
         self.rows.len() as i32
     }
 
-    fn reset(mut self: Pin<&mut Self>, rows: Vec<String>) {
+    fn empty(mut self: Pin<&mut Self>) {
         self.as_mut().begin_reset_model();
-        self.as_mut().rust_mut().rows = rows.into_iter().map(|r| (kind_of_row(&r), r)).collect();
+        self.as_mut().rust_mut().rows = Vec::new();
         self.as_mut().end_reset_model();
         self.as_mut().set_count_now();
     }
@@ -1253,40 +1238,51 @@ impl qobject::CodeItems {
         }
     }
 
-    /// Rows `keep..` are `tail` now, and there are `n`: rows whose kind is the same change in
-    /// place, the rest come and go, so the list keeps where it was.
-    fn update(mut self: Pin<&mut Self>, keep: usize, tail: Vec<(usize, String)>, n: usize) {
-        let root = QModelIndex::default();
-        let old = self.rows.len();
-        if n < old {
-            self.as_mut().begin_remove_rows(&root, n as i32, old as i32 - 1);
-            self.as_mut().rust_mut().rows.truncate(n);
-            self.as_mut().end_remove_rows();
+    fn insert(mut self: Pin<&mut Self>, at: usize, rows: Vec<Row>) {
+        self.as_mut().begin_insert_rows(&QModelIndex::default(), at as i32, (at + rows.len()) as i32 - 1);
+        self.as_mut().rust_mut().rows.splice(at..at, rows);
+        self.as_mut().end_insert_rows();
+    }
+
+    fn take(mut self: Pin<&mut Self>, at: usize, n: usize) {
+        self.as_mut().begin_remove_rows(&QModelIndex::default(), at as i32, (at + n) as i32 - 1);
+        self.as_mut().rust_mut().rows.drain(at..at + n);
+        self.as_mut().end_remove_rows();
+    }
+
+    /// The row at `i` is `row` now: only the parts that differ are said to have changed.
+    fn set(mut self: Pin<&mut Self>, i: usize, row: Row) {
+        let differs = self.rows[i].differs(&row);
+        self.as_mut().rust_mut().rows[i] = row;
+        let mut roles = cxx_qt_lib::QList::<i32>::default();
+        for (role, _) in [(ROW, differs.row), (TEXT, differs.text), (PICS, differs.pics), (DIFF, differs.diff)].into_iter().filter(|(_, d)| *d) {
+            roles.append(role);
         }
-        for (i, row) in tail {
-            let kind = kind_of_row(&row);
-            if i < self.rows.len() {
-                if self.rows[i].0 != kind {
-                    // another kind of row: the delegate must be made again
-                    self.as_mut().begin_remove_rows(&root, i as i32, i as i32);
-                    self.as_mut().rust_mut().rows.remove(i);
-                    self.as_mut().end_remove_rows();
-                    self.as_mut().begin_insert_rows(&root, i as i32, i as i32);
-                    self.as_mut().rust_mut().rows.insert(i, (kind, row));
-                    self.as_mut().end_insert_rows();
-                } else {
-                    self.as_mut().rust_mut().rows[i] = (kind, row);
-                    let at = self.index(i as i32, 0, &root);
-                    self.as_mut().data_changed(&at, &at, &cxx_qt_lib::QList::<i32>::default());
+        if differs.any() {
+            let at = self.index(i as i32, 0, &QModelIndex::default());
+            self.as_mut().data_changed(&at, &at, &roles);
+        }
+    }
+
+    /// Rows whose kind is the same change in place, the rest come and go, so the list keeps where
+    /// it was.
+    fn update(mut self: Pin<&mut Self>, ops: Vec<Op>) {
+        for op in ops {
+            match op {
+                // another kind of row: the delegate must be made again
+                Op::Set(i, row) if self.rows[i].kind != row.kind => {
+                    self.as_mut().take(i, 1);
+                    self.as_mut().insert(i, vec![row]);
                 }
-            } else {
-                let at = self.rows.len() as i32;
-                self.as_mut().begin_insert_rows(&root, at, at);
-                self.as_mut().rust_mut().rows.push((kind, row));
-                self.as_mut().end_insert_rows();
+                Op::Set(i, row) => self.as_mut().set(i, row),
+                Op::Short(i, short) => {
+                    let row = Row { row: short, ..self.rows[i].clone() };
+                    self.as_mut().set(i, row);
+                }
+                Op::Insert(at, rows) => self.as_mut().insert(at, rows),
+                Op::Remove(at, n) => self.as_mut().take(at, n),
             }
         }
-        let _ = keep;
         self.as_mut().set_count_now();
     }
 }
