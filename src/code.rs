@@ -2530,6 +2530,8 @@ impl CodeScreen {
                 }
             }
             Ev::TextDone { .. } | Ev::MessageAccepted { .. } | Ev::Ok | Ev::Unknown => {}
+            // (dsh only; the egui screen runs jcode)
+            Ev::ToolBackground { .. } => {}
             Ev::ReasoningDelta { text, .. } => match self.items.last_mut() {
                 Some(Item::Thinking { text: t, live: true, .. }) => t.push_str(&text),
                 _ => self.items.push(Item::Thinking { text, secs: None, live: true, t0: Instant::now(), open: false }),
@@ -6428,7 +6430,7 @@ mod tests {
         c.session = Some("s".into());
         c.hist.push_back(Hist::Rewind);
         let mut tool = msg("tool", "out");
-        tool.tool = Some(agent::HistoryTool { id: "c1".into(), name: "bash".into(), input: serde_json::json!({"command": "ls"}) });
+        tool.tool = Some(agent::HistoryTool { id: "c1".into(), name: "bash".into(), input: serde_json::json!({"command": "ls"}), background: None });
         let history = vec![msg("user", "first"), tool.clone(), msg("assistant", "done"), msg("user", "second"), tool, msg("assistant", "ok")];
         c.on_event(Ev::History { session_id: "s".into(), messages: history });
         let got = sent(&log, 2);
@@ -6585,7 +6587,7 @@ mod tests {
     }
 
     fn tool_msg(id: &str, name: &str, input: Value, content: &str) -> HistoryMessage {
-        HistoryMessage::new("tool", content, Some(agent::HistoryTool { id: id.into(), name: name.into(), input }))
+        HistoryMessage::new("tool", content, Some(agent::HistoryTool { id: id.into(), name: name.into(), input, background: None }))
     }
 
     fn steps(c: &CodeScreen) -> Vec<&Step> {
@@ -7326,7 +7328,7 @@ mod tests {
         let (mut c, log) = recorded();
         c.project = Some("/p".into());
         let mut read = msg("tool", "Read image /p/shot-small.png");
-        read.tool = Some(agent::HistoryTool { id: "r1".into(), name: "read".into(), input: serde_json::json!({"file_path": "/p/shot-small.png"}) });
+        read.tool = Some(agent::HistoryTool { id: "r1".into(), name: "read".into(), input: serde_json::json!({"file_path": "/p/shot-small.png"}), background: None });
         let label = msg("user", "[Attached image associated with the preceding tool result: /p/shot-small.png]");
         let turn = |ask: &str| vec![msg("user", ask), read.clone(), label.clone(), msg("assistant", "It looks fine.")];
         c.session = Some("s".into());

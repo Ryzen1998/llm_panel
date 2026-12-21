@@ -386,6 +386,12 @@ pub fn stat(pid: i32) -> Option<(i32, u64)> {
 }
 
 /// The process `pid` is still the one that had this start time (running, pid not reused).
+/// None: a process's start time here is the wall-clock time it started (not counted from the
+/// boot), so a saved pid and start time can't name another process after a reboot.
+pub fn boot_id() -> Option<String> {
+    None
+}
+
 pub fn same_process(pid: i32, start: u64) -> bool {
     pid > 0
         && open(pid as u32, PROCESS_QUERY_LIMITED_INFORMATION).is_some_and(|h| still_active(h.0) && times(h.0).is_some_and(|t| t.0 == start))
@@ -669,4 +675,132 @@ pub fn find_user_procs(pred: impl Fn(&[u8], &[&[u8]]) -> bool) -> Vec<i32> {
         }
     }
     out
+}
+
+/// What the Code screen's list of running processes needs to know about one process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Facts {
+    pub pid: i32,
+    pub ppid: i32,
+    /// Windows has no process groups or sessions in the Unix sense: 0.
+    pub pgid: i32,
+    pub sid: i32,
+    /// Windows has no terminal process groups: 0.
+    pub tpgid: i32,
+    /// The creation time Windows records (a FILETIME): with the pid, it names this process and no
+    /// later one that gets the same pid.
+    pub start: u64,
+    /// Start time in milliseconds since the Unix epoch.
+    pub start_ms: u64,
+}
+
+/// A FILETIME (100 ns steps since 1601) as milliseconds since the Unix epoch.
+fn filetime_ms(ft: u64) -> u64 {
+    (ft / 10_000).saturating_sub(11_644_473_600_000)
+}
+
+/// [`Facts`] of a running process.
+pub fn facts_of(pid: i32) -> Option<Facts> {
+    let e = snapshot().into_iter().find(|e| e.pid == pid as u32 && pid > 0)?;
+    let start = start_time(e.pid)?;
+    Some(Facts { pid, ppid: e.ppid as i32, pgid: 0, sid: 0, tpgid: 0, start, start_ms: filetime_ms(start) })
+}
+
+/// [`Facts`] of every running process this user may open.
+pub fn all_facts() -> Vec<Facts> {
+    snapshot()
+        .into_iter()
+        .filter(|e| e.pid != 0)
+        .filter_map(|e| {
+            let start = start_time(e.pid)?;
+            Some(Facts { pid: e.pid as i32, ppid: e.ppid as i32, pgid: 0, sid: 0, tpgid: 0, start, start_ms: filetime_ms(start) })
+        })
+        .collect()
+}
+
+/// Windows has no control groups (a Job object plays their part).
+pub fn cgroup(_pid: i32) -> Option<String> {
+    None
+}
+
+/// Windows has no control groups.
+pub fn cgroup_pids(_path: &str) -> Vec<i32> {
+    Vec::new()
+}
+
+/// The TCP ports each of `pids` listens on, from the system's tables of listening sockets
+/// (`GetExtendedTcpTable`, IPv4 and IPv6).
+pub fn listening_ports(pids: &[i32]) -> std::collections::HashMap<i32, Vec<u16>> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    };
+    let mut out: std::collections::HashMap<i32, Vec<u16>> = std::collections::HashMap::new();
+    // AF_INET and AF_INET6, with each family's row size
+    for (family, row) in [(2u32, size_of::<MIB_TCPROW_OWNER_PID>()), (23u32, size_of::<MIB_TCP6ROW_OWNER_PID>())] {
+        let mut size = 0u32;
+        let mut buf: Vec<u32> = Vec::new();
+        // the table can grow between the call that sizes it and the one that fills it
+        for _ in 0..4 {
+            buf.resize((size as usize).div_ceil(4).max(1), 0);
+            // SAFETY: the buffer is `size` bytes (rounded up to whole u32s), as the call is told
+            let rc = unsafe { GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut size, 0, family, TCP_TABLE_OWNER_PID_LISTENER, 0) };
+            if rc == 0 {
+                break;
+            }
+            if rc != 122 {
+                // anything but ERROR_INSUFFICIENT_BUFFER
+                size = 0;
+                break;
+            }
+        }
+        if size == 0 || buf.is_empty() {
+            continue;
+        }
+        let n = buf[0] as usize;
+        let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), buf.len() * 4) };
+        for i in 0..n {
+            let at = 4 + i * row;
+            if at + row > bytes.len() {
+                break;
+            }
+            let word = |off: usize| u32::from_ne_bytes(bytes[at + off..at + off + 4].try_into().unwrap_or([0; 4]));
+            // v4: state, local addr, local port, remote addr, remote port, pid
+            // v6: local addr[16], scope, local port, remote addr[16], scope, remote port, state, pid
+            let (port, pid) = if family == 2 { (word(8), word(20)) } else { (word(20), word(52)) };
+            let port = u16::from_be((port & 0xffff) as u16);
+            if pids.contains(&(pid as i32)) {
+                let v = out.entry(pid as i32).or_default();
+                if !v.contains(&port) {
+                    v.push(port);
+                    v.sort_unstable();
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Several variables of the process's environment at once, in the order of `keys` (names compared
+/// without case). None when the environment can't be read.
+pub fn env_values(pid: i32, keys: &[&str]) -> Option<Vec<Option<String>>> {
+    open(pid as u32, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
+    Some(keys.iter().map(|k| env_value(pid, k)).collect())
+}
+
+/// Another process's working folder isn't read on Windows.
+pub fn cwd(_pid: i32) -> Option<std::path::PathBuf> {
+    None
+}
+
+/// Windows has no control groups.
+pub fn cgroup_kill(_path: &str) -> bool {
+    false
+}
+
+/// Ends a process and everything it started at once (`taskkill /T /F`).
+pub fn kill_tree(pid: i32) {
+    if pid <= 0 || pid as u32 == own_pid() {
+        return;
+    }
+    let _ = command("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
 }

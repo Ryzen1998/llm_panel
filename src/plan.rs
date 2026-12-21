@@ -21,6 +21,9 @@ pub const MCP_ARG: &str = "jcode-mcp";
 /// Where the server finds the panel's plan socket. Also read by the panel itself, so a test
 /// instance can use a socket of its own.
 pub const SOCK_ENV: &str = "LLM_PANEL_PLAN_SOCK";
+/// `dsh` when DeepSeek Harness runs the server: it offers the screenshot tool only (dsh asks
+/// questions and shows plans with its own tools, which reach the same cards).
+pub const AGENT_ENV: &str = "LLM_PANEL_MCP_AGENT";
 /// The server's name in jcode: its tools are `mcp__llm_panel__ask_user`,
 /// `mcp__llm_panel__present_plan` and `mcp__llm_panel__screenshot`. Kept free for it: a server
 /// of the user's or a project's with this name is given another.
@@ -131,6 +134,20 @@ const GONE: &str = "LLM Panel isn't answering, so the user couldn't be asked. Ca
 
 // ======================================================================= the tools
 
+/// The tools offered: all three for jcode, the screenshot alone for dsh (whose `read` reads text,
+/// so the picture is read with `read_image`).
+fn tools_for(dsh: bool) -> Value {
+    let all = tools();
+    if !dsh {
+        return all;
+    }
+    let mut shot = all.as_array().and_then(|a| a.iter().find(|t| t["name"] == SHOT_TOOL)).cloned().unwrap_or(Value::Null);
+    if let Some(d) = shot["description"].as_str() {
+        shot["description"] = json!(d.replace("call the read tool on the smaller copy", "call read_image on the smaller copy"));
+    }
+    json!([shot])
+}
+
 fn tools() -> Value {
     json!([
         {
@@ -199,13 +216,19 @@ pub fn read_input(tool: &str, input: &Value) -> Option<(String, Vec<String>)> {
 pub fn mcp_main() -> ! {
     let sock = std::env::var_os(SOCK_ENV).map(PathBuf::from);
     let out: Arc<Mutex<dyn Write + Send>> = Arc::new(Mutex::new(std::io::stdout()));
-    serve(std::io::stdin().lock(), out, sock);
+    let dsh = std::env::var(AGENT_ENV).is_ok_and(|a| a == "dsh");
+    serve_for(std::io::stdin().lock(), out, sock, dsh);
     std::process::exit(0)
 }
 
 /// Answers the JSON-RPC requests on `input`, one per line, until it ends. Tool calls are answered
 /// on threads of their own (a question can wait for hours), so pings are answered meanwhile.
 pub fn serve(input: impl BufRead, out: Arc<Mutex<dyn Write + Send>>, sock: Option<PathBuf>) {
+    serve_for(input, out, sock, false)
+}
+
+/// [`serve`], for DeepSeek Harness's agent when `dsh` (the screenshot tool only).
+pub fn serve_for(input: impl BufRead, out: Arc<Mutex<dyn Write + Send>>, sock: Option<PathBuf>, dsh: bool) {
     let mut calls = vec![];
     for line in input.split(b'\n') {
         let Ok(line) = line else { break };
@@ -228,7 +251,7 @@ pub fn serve(input: impl BufRead, out: Arc<Mutex<dyn Write + Send>>, sock: Optio
                 })));
             }
             "ping" => send(&out, reply(json!({}))),
-            "tools/list" => send(&out, reply(json!({ "tools": tools() }))),
+            "tools/list" => send(&out, reply(json!({ "tools": tools_for(dsh) }))),
             "resources/list" => send(&out, reply(json!({ "resources": [] }))),
             "resources/templates/list" => send(&out, reply(json!({ "resourceTemplates": [] }))),
             "prompts/list" => send(&out, reply(json!({ "prompts": [] }))),
@@ -238,6 +261,7 @@ pub fn serve(input: impl BufRead, out: Arc<Mutex<dyn Write + Send>>, sock: Optio
                 let (out, sock) = (out.clone(), sock.clone());
                 let call = std::thread::Builder::new().name("mcp-call".into()).spawn(move || {
                     let (text, error) = match read_input(&name, &args) {
+                        _ if dsh && name != SHOT_TOOL => (format!("There is no tool called {name}."), true),
                         Some(_) => ask_panel(sock.as_deref(), &name, &args),
                         None if name == SHOT_TOOL => match crate::shot::delay(&args) {
                             Ok(_) => ask_panel(sock.as_deref(), &name, &args),

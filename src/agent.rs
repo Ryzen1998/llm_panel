@@ -124,6 +124,32 @@ pub struct HistoryTool {
     pub name: String,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub input: Value,
+    /// A command that went on running after its step ended (a background job of DeepSeek
+    /// Harness's), as it stands in the history. jcode has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Background>,
+}
+
+/// A step's command that went on running after the step ended (dsh moved it to the background):
+/// its row in the Running list and, once it ended, how and after how long. Only from the dsh
+/// engine.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Background {
+    /// The Running list's row (`dsh::procs::Row::id`). A command that ends within a second
+    /// and listens on no port never gets a row.
+    pub row_id: String,
+    /// `running`; then, as the row's status, `exited`, `stopped` (Stop, or the agent's own
+    /// kill) or `failed` (it never ran).
+    pub status: String,
+    /// For `exited`: the exit code, when dsh knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Once it ended: how long it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran_ms: Option<u64>,
+    /// The step's line: "in background", "exited with code 3 after 4s", "exited after 2m 05s",
+    /// "stopped after 12s", "failed".
+    pub text: String,
 }
 
 /// The agent's plan (the part of jcode's `TodoSnapshot` the screen shows).
@@ -256,7 +282,7 @@ pub fn read_context(data: &Value) -> SessionContext {
         .filter(|b| b["type"] == "tool_use")
         .filter_map(|b| {
             let id = b["id"].as_str().filter(|id| !answered.contains(id))?;
-            Some(HistoryTool { id: id.to_string(), name: b["name"].as_str().unwrap_or_default().to_string(), input: b["input"].clone() })
+            Some(HistoryTool { id: id.to_string(), name: b["name"].as_str().unwrap_or_default().to_string(), input: b["input"].clone(), background: None })
         })
         .collect();
     SessionContext { used, unfinished }
@@ -474,6 +500,9 @@ pub enum Ev {
         #[serde(default)]
         error: Option<String>,
     },
+    /// A step's command went on running after the step ended, or (sent again) that command
+    /// ended. Only from the dsh engine; may come in a later turn than the step.
+    ToolBackground { session_id: String, call_id: String, background: Background },
     /// The agent wants to run something that needs the user's yes.
     PermissionRequest {
         session_id: String,
@@ -607,6 +636,7 @@ impl Ev {
             | ToolExec { session_id, .. }
             | ToolOutputDelta { session_id, .. }
             | ToolDone { session_id, .. }
+            | ToolBackground { session_id, .. }
             | PermissionRequest { session_id, .. }
             | TokenUsage { session_id, .. }
             | TurnStopped { session_id, .. }
@@ -620,6 +650,75 @@ impl Ev {
             | Question { session_id, .. } => session_id,
             Attached { session } => &session.session_id,
             _ => return None,
+        })
+    }
+
+    /// The same, to change (a backend that shows the screen one session for another).
+    pub fn session_mut(&mut self) -> Option<&mut String> {
+        use Ev::*;
+        Some(match self {
+            History { session_id, .. }
+            | Compacted { session_id, .. }
+            | SessionRenamed { session_id, .. }
+            | ModelInfo { session_id, .. }
+            | TodoState { session_id, .. }
+            | ContextCapChanged { session_id, .. }
+            | RuntimeCommandResult { session_id, .. }
+            | AlwaysRules { session_id, .. }
+            | TextDelta { session_id, .. }
+            | TextDone { session_id, .. }
+            | TextReplace { session_id, .. }
+            | ReasoningDelta { session_id, .. }
+            | ReasoningDone { session_id, .. }
+            | ToolCall { session_id, .. }
+            | ToolStart { session_id, .. }
+            | ToolInputDelta { session_id, .. }
+            | ToolExec { session_id, .. }
+            | ToolOutputDelta { session_id, .. }
+            | ToolDone { session_id, .. }
+            | ToolBackground { session_id, .. }
+            | PermissionRequest { session_id, .. }
+            | TokenUsage { session_id, .. }
+            | TurnStopped { session_id, .. }
+            | TurnDone { session_id, .. }
+            | SoftInterruptInjected { session_id, .. }
+            | MessageAccepted { session_id }
+            | SessionStatus { session_id, .. }
+            | ConnectionPhase { session_id, .. }
+            | McpReady { session_id, .. }
+            | Tools { session_id, .. }
+            | Question { session_id, .. } => session_id,
+            Attached { session } => &mut session.session_id,
+            _ => return None,
+        })
+    }
+}
+
+impl Cmd {
+    /// The session a command is for, to change (a backend that shows the screen one session for
+    /// another).
+    pub fn session_mut(&mut self) -> Option<&mut String> {
+        use Cmd::*;
+        Some(match self {
+            AttachSession { session_id }
+            | DetachSession { session_id }
+            | GetHistory { session_id }
+            | SendMessage { session_id, .. }
+            | Cancel { session_id }
+            | SoftInterrupt { session_id, .. }
+            | PermissionResponse { session_id, .. }
+            | Compact { session_id }
+            | Rewind { session_id, .. }
+            | RewindUndo { session_id }
+            | SetReasoningEffort { session_id, .. }
+            | SetContextCap { session_id, .. }
+            | GetTodoState { session_id }
+            | RuntimeCommand { session_id, .. }
+            | RevokeRule { session_id, .. }
+            | SetApprovalMode { session_id, .. }
+            | ListTools { session_id }
+            | AnswerQuestion { session_id, .. } => session_id,
+            ListSessions { .. } | CreateSession { .. } => return None,
         })
     }
 }
@@ -1171,7 +1270,7 @@ impl Mock {
                     HistoryMessage {
                         role: "tool".into(),
                         content: numbered(BUCKET_RS),
-                        tool: Some(HistoryTool { id: format!("call-seed{i}"), name: "read".into(), input: json!({"file_path": "src/bucket.rs"}) }),
+                        tool: Some(HistoryTool { id: format!("call-seed{i}"), name: "read".into(), input: json!({"file_path": "src/bucket.rs"}), background: None }),
                         images: vec![],
                     },
                     HistoryMessage::new("assistant", a, None),
@@ -1443,7 +1542,7 @@ impl Mock {
         if gated && s.mode == ApprovalMode::Plan && !(name == "bash" && crate::guard::read_only_command(&input, Some(Path::new(&self.dir())), None)) {
             self.open_call = None;
             let msg = "Blocked: LLM Panel is in Plan mode, which is read-only. Don't retry this; call present_plan when your plan is ready.";
-            self.sessions[self.cur].history.push(HistoryMessage::new("tool", msg, Some(HistoryTool { id: call_id.clone(), name: name.into(), input })));
+            self.sessions[self.cur].history.push(HistoryMessage::new("tool", msg, Some(HistoryTool { id: call_id.clone(), name: name.into(), input, background: None })));
             self.emit(link, Ev::ToolDone { session_id: sid, call_id, name: name.into(), output: String::new(), error: Some(msg.into()) })?;
             return Ok(false);
         }
@@ -1483,7 +1582,7 @@ impl Mock {
                     self.sessions[self.cur].history.push(HistoryMessage {
                         role: "tool".into(),
                         content: msg.into(),
-                        tool: Some(HistoryTool { id: call_id.clone(), name: name.into(), input }),
+                        tool: Some(HistoryTool { id: call_id.clone(), name: name.into(), input, background: None }),
                         images: vec![],
                     });
                     self.emit(link, Ev::ToolDone { session_id: sid, call_id, name: name.into(), output: String::new(), error: Some(msg.into()) })?;
@@ -1516,7 +1615,7 @@ impl Mock {
         self.sessions[self.cur].history.push(HistoryMessage {
             role: "tool".into(),
             content: full,
-            tool: Some(HistoryTool { id: call_id.clone(), name: name.into(), input }),
+            tool: Some(HistoryTool { id: call_id.clone(), name: name.into(), input, background: None }),
             images: vec![],
         });
         self.emit(link, Ev::ToolDone { session_id: sid, call_id, name: name.into(), output: String::new(), error: error.map(String::from) })?;
@@ -1698,7 +1797,7 @@ impl Mock {
         };
         self.open_call = None;
         self.emit(link, Ev::ToolOutputDelta { session_id: sid.clone(), call_id: call_id.clone(), delta: answer.clone() })?;
-        self.sessions[self.cur].history.push(HistoryMessage::new("tool", answer.clone(), Some(HistoryTool { id: call_id.clone(), name: name.clone(), input })));
+        self.sessions[self.cur].history.push(HistoryMessage::new("tool", answer.clone(), Some(HistoryTool { id: call_id.clone(), name: name.clone(), input, background: None })));
         self.emit(link, Ev::ToolDone { session_id: sid, call_id, name, output: String::new(), error: None })?;
         self.status(link, "generating")?;
         Ok(answer)
@@ -2150,7 +2249,7 @@ mod tests {
         ]});
         let c = read_context(&data);
         assert_eq!(c.used, Some(4040), "the last reply's prompt and output");
-        assert_eq!(c.unfinished, vec![HistoryTool { id: "b".into(), name: "bash".into(), input: json!({"command": "sleep 30"}) }]);
+        assert_eq!(c.unfinished, vec![HistoryTool { id: "b".into(), name: "bash".into(), input: json!({"command": "sleep 30"}), background: None }]);
         assert_eq!(read_context(&json!({})), SessionContext::default());
         let (_, ev) = server_frame(r#"{"v":1,"reply_to":4,"ev":"runtime_command_result","session_id":"s","command":"context","data":{"messages":[]},"message":"{}"}"#).unwrap();
         assert!(matches!(ev, Ev::RuntimeCommandResult { command, .. } if command == "context"));

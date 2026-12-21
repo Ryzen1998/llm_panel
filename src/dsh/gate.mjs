@@ -1,0 +1,172 @@
+// LLM Panel's gate inside DeepSeek Harness (dsh), loaded from a --patch row that LLM Panel writes
+// at each start (src/dsh/gate.rs). Every tool call of every session (subagents included), every
+// question to the user and every sandbox escalation goes to LLM Panel over its socket, and a call
+// runs only on its explicit yes. Fails closed: no LLM Panel, a closed socket, an unreadable
+// answer, or any error is a no. Only node: builtins (bare imports don't resolve outside dsh's own
+// profile folder).
+import { createConnection } from 'node:net'
+import { randomUUID } from 'node:crypto'
+
+export const name = 'llm-panel-gate'
+
+const NO_PANEL = 'LLM Panel is not answering, so this tool call was not run. Do not retry it.'
+const NO_ANSWER = 'LLM Panel could not answer this question.'
+
+export function apply(ctx, config) {
+  const pending = new Map() // id -> settle(answer)
+  let sock = null
+  let up = false
+  let buffer = ''
+
+  const failAll = () => {
+    up = false
+    for (const settle of pending.values()) settle(null)
+    pending.clear()
+  }
+  const send = (msg) => {
+    if (!sock || sock.destroyed || !up) return false
+    try {
+      sock.write(JSON.stringify(msg) + '\n')
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  ctx.effect(() => {
+    sock = createConnection(String(config.socket))
+    sock.setEncoding('utf8')
+    sock.on('connect', () => {
+      up = true
+      send({ type: 'hello', nonce: String(config.nonce), pid: process.pid })
+    })
+    sock.on('data', (chunk) => {
+      buffer += chunk
+      for (let i; (i = buffer.indexOf('\n')) >= 0;) {
+        const line = buffer.slice(0, i)
+        buffer = buffer.slice(i + 1)
+        let msg
+        try {
+          msg = JSON.parse(line)
+        } catch {
+          continue
+        }
+        const settle = msg && pending.get(msg.id)
+        if (settle) {
+          pending.delete(msg.id)
+          settle(msg)
+        }
+      }
+    })
+    sock.on('error', () => {}) // 'close' follows
+    sock.on('close', failAll) // every waiting call gets a no, and so does every later one
+    return () => {
+      try { sock.destroy() } catch {}
+      failAll()
+    }
+  }, 'llm-panel-gate: socket')
+
+  // One request to LLM Panel: its answer, `null` when there is none (no panel, the socket closed),
+  // or `{ cancelled: true }` when the turn was stopped first.
+  const ask = (request, signal) => new Promise((resolve) => {
+    if (signal?.aborted) return resolve({ cancelled: true })
+    const id = randomUUID()
+    let onAbort = null
+    pending.set(id, (answer) => {
+      if (onAbort) signal.removeEventListener('abort', onAbort)
+      resolve(answer)
+    })
+    if (signal) {
+      onAbort = () => {
+        pending.delete(id)
+        send({ type: 'cancel', id })
+        resolve({ cancelled: true })
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+    if (!send({ ...request, id })) {
+      pending.delete(id)
+      if (onAbort) signal.removeEventListener('abort', onAbort)
+      resolve(null)
+    }
+  })
+
+  const sessionOf = (agent) => {
+    const header = agent?.session?.header
+    let cwd = header?.cwd
+    try {
+      const wd = ctx.get('workingDirectory')
+      const now = wd && agent?.session ? wd.get(agent.session) : undefined
+      if (typeof now === 'string') cwd = now
+    } catch {}
+    return {
+      sessionId: agent?.id,
+      parentSession: header?.parentSession,
+      origin: header?.origin,
+      cwd,
+    }
+  }
+
+  // Every tool call, before it runs: allowed only on LLM Panel's yes.
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    let answer
+    try {
+      answer = await ask({
+        type: 'pre_tool',
+        tool: exec.name,
+        args: exec.arguments,
+        callId: exec.callId,
+        rootCallId: exec.rootCallId,
+        host: exec.host?.id,
+        ...sessionOf(exec.agent),
+        ...(exec.host?.cwd ? { cwd: exec.host.cwd } : {}),
+      }, exec.signal)
+    } catch {
+      answer = null
+    }
+    if (answer?.cancelled) return { kind: 'cancel' }
+    if (answer?.allow !== true) {
+      return { kind: 'deny', reason: String(answer?.reason || NO_PANEL) }
+    }
+    return next() // dsh's own listeners and guards still run
+  }, { prepend: true })
+
+  // dsh's sandbox asking to go wider than the session's preset.
+  ctx.on('approval/request', async (req) => {
+    let answer
+    try {
+      answer = await ask({
+        type: 'approval',
+        toolName: req.toolName,
+        callId: req.callId,
+        reason: req.reason,
+        ...sessionOf(req.agent),
+      }, req.signal)
+    } catch {
+      answer = null
+    }
+    if (answer?.cancelled) return 'cancelled'
+    return answer?.allow === true ? 'allowed-once' : 'rejected'
+  }, { prepend: true })
+
+  // ask_user_question and exit_plan_mode's plan review.
+  ctx.on('user-questions/request', async (req) => {
+    let answer
+    try {
+      answer = await ask({
+        type: 'question',
+        questions: req.questions,
+        // a plan review names its exit_plan_mode call in its intent
+        callId: req.wait?.callId ?? req.questions?.find((q) => q?.intent?.callId)?.intent?.callId,
+        ...sessionOf(req.agent),
+      }, req.signal)
+    } catch {
+      answer = null
+    }
+    if (answer && !answer.cancelled && Array.isArray(answer.answers)) return { answers: answer.answers }
+    const e = new Error(answer?.cancelled ? 'the turn was stopped' : (answer?.dismissed ? 'the user cancelled ask_user_question' : NO_ANSWER))
+    e.name = 'UserQuestionError'
+    e.code = 'ASK_CANCELLED'
+    throw e
+  }, { prepend: true })
+}

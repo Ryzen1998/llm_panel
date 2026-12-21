@@ -1,0 +1,1396 @@
+//! The Code screen's dsh, live, and the list of what it started.
+//!
+//! **Lifecycle** (see [`should_stop`]): dsh starts when the Code screen opens; a running task or
+//! any listed process keeps it while the user is in Chat or elsewhere; it stops once the screen is
+//! left with nothing running. At quit everything listed is stopped, then dsh, then whatever
+//! survived it ([`Engine::quit`]); the quit prompt names what runs ([`Engine::quit_note`]).
+//!
+//! **The list** comes from dsh's streams (each tracked session's `job/list`, `terminal/watch` and
+//! `session/observeState`) and a scan of the processes every 2 s, only while something runs
+//! (a task, or a listed process). See `procs` for how the rows are made.
+//!
+//! **Stop:** a command through dsh (`job/kill`); a terminal with a Ctrl+C to what runs in its
+//! front, then dsh's `terminal/close`; anything else with SIGTERM to its scope or process group.
+//! Whatever still runs 3 s later gets SIGKILL (on Windows: ended with its tree). The row shows
+//! "Stopping…" until its processes are gone.
+//!
+//! **Crash safety:** the list's processes (pid, start time, group, scope) are kept in a small file
+//! in LLM Panel's data folder; when the screen next opens, those still running are listed as
+//! "from last time", with Stop, and so is anything else carrying the Code screen's dsh marks.
+use super::client::{Client, Mux, StreamMsg};
+use super::mcp::Mcp;
+use super::procs::{self, Built, Inputs, Job, Kind, Proc, Row, Saved, Status, Targets, Terminal};
+use super::run::{self, Config, Instance};
+use crate::platform::{self, Sig};
+use crate::repaint::Repaint;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How often the processes are scanned while something runs.
+pub const SCAN_EVERY: Duration = Duration::from_secs(2);
+/// How long a stopped process gets before SIGKILL.
+pub const GRACE: Duration = Duration::from_secs(3);
+/// How long dsh gets to close an MCP server after its patch changed (dsh reads a patch file about
+/// 2 s after it changes, and closes a server within 4 s) before the server is signalled.
+const MCP_GRACE: Duration = Duration::from_secs(10);
+/// How long after a command ended by itself dsh may still drop its job (a foreground call that
+/// took its result): until then its ended row can go again.
+const FOREGROUND_GRACE: Duration = Duration::from_secs(3);
+
+/// dsh's state, for the screen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum DshState {
+    #[default]
+    Off,
+    Starting,
+    Ready,
+    /// It stopped by itself or couldn't start: why, with its last output.
+    Failed(String),
+}
+
+/// What the screen shows.
+#[derive(Clone, Debug, Default)]
+pub struct View {
+    pub dsh: DshState,
+    /// Live and ended rows, oldest first; an ended row stays until it is dismissed.
+    pub rows: Vec<Row>,
+    /// A session of the Code screen's is working.
+    pub task_running: bool,
+    /// dsh's address (127.0.0.1) while it runs.
+    pub port: u16,
+    /// Grows at each change.
+    pub seq: u64,
+}
+
+/// The list's counts, as the design's `RunningWatch` has them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub running: usize,
+    pub stopping: usize,
+    /// Running or stopping: what quitting would stop.
+    pub alive: usize,
+    pub ended: usize,
+    pub failed: usize,
+    /// Rows from last time still alive.
+    pub leftover: usize,
+    /// MCP servers running ([`Row::mcp_server`]): not in the counts above.
+    pub servers: usize,
+}
+
+impl View {
+    pub fn counts(&self) -> Counts {
+        let mut c = Counts::default();
+        for r in &self.rows {
+            if r.mcp_server().is_some() {
+                if r.status.live() {
+                    c.servers += 1;
+                } else {
+                    c.ended += 1;
+                }
+                continue;
+            }
+            match r.status {
+                Status::Running => c.running += 1,
+                Status::Stopping => c.stopping += 1,
+                Status::Failed => c.failed += 1,
+                Status::Exited(_) | Status::Stopped => {}
+            }
+            if r.status.live() {
+                c.alive += 1;
+                if r.kind == Kind::Leftover {
+                    c.leftover += 1;
+                }
+            } else {
+                c.ended += 1;
+            }
+        }
+        c
+    }
+
+    /// The quit prompt's line, while processes run (or are stopping).
+    pub fn quit_note(&self) -> Option<String> {
+        procs::quit_note(self.counts().alive)
+    }
+
+    /// The note after a crash, while rows from last time run.
+    pub fn leftover_note(&self) -> Option<String> {
+        procs::leftover_note(self.counts().leftover)
+    }
+
+    /// "Stop all" shows when two or more run.
+    pub fn stop_all_shown(&self) -> bool {
+        self.counts().running >= 2
+    }
+
+    /// "Clear ended" shows when a row has ended.
+    pub fn clear_ended_shown(&self) -> bool {
+        self.counts().ended > 0
+    }
+}
+
+/// Whether dsh should stop now: the screen is left, no task runs, nothing listed lives (ended
+/// rows don't count) and nothing is being stopped.
+pub fn should_stop(screen_open: bool, task_running: bool, live_rows: usize, stopping: usize) -> bool {
+    !screen_open && !task_running && live_rows == 0 && stopping == 0
+}
+
+/// The settings the engine runs with.
+pub struct Setup {
+    /// How to start dsh (asked at each start, so the profile in use then counts).
+    pub config: Box<dyn Fn() -> Result<Config, String> + Send>,
+    /// dsh's `DSH_HOME` (the config's is replaced by it): its marks name it.
+    pub home: PathBuf,
+    /// The crash-safety file.
+    pub state_file: PathBuf,
+    pub repaint: Repaint,
+    /// dsh's MCP servers ([`Setup::with_mcp`]): their rows' labels, and their Stop.
+    pub mcp: Option<Arc<Mcp>>,
+}
+
+impl Setup {
+    /// Adds a patch made at each start (after the others): its file name and text.
+    pub fn with_patch(mut self, patch: impl Fn() -> Result<(String, String), String> + Send + 'static) -> Setup {
+        let config = self.config;
+        self.config = Box::new(move || {
+            let mut c = config()?;
+            c.patches.push(patch()?);
+            Ok(c)
+        });
+        self
+    }
+
+    /// dsh gets `mcp`'s servers (a patch made at each start); their rows' Stop turns them off.
+    pub fn with_mcp(mut self, mcp: Arc<Mcp>) -> Setup {
+        self.mcp = Some(mcp.clone());
+        self.with_patch(move || mcp.patch())
+    }
+
+    /// The Code screen's: LLM Panel's settings and data folder.
+    pub fn for_panel(repaint: Repaint) -> Setup {
+        Setup {
+            config: Box::new(|| {
+                let settings = crate::store::Settings::load();
+                let prof = settings.profile().clone();
+                let n_ctx = context_size(&prof);
+                let mut cfg = Config::for_profile(&prof, n_ctx);
+                cfg.agents = crate::memory::for_prompt(&settings);
+                Ok(cfg)
+            }),
+            home: super::code_home(),
+            state_file: crate::store::root().join("code-processes.json"),
+            repaint,
+            mcp: None,
+        }
+    }
+}
+
+/// The model server's context size (`/props`), else the profile's default.
+pub fn context_size(prof: &crate::store::ModelProfile) -> u64 {
+    if prof.is_remote {
+        return prof.default_ctx.max(4096);
+    }
+    let ask = || -> Option<u64> {
+        let (_, _, body) = super::client::http(prof.port, "GET", "/props", &[], "", Duration::from_millis(1500)).ok()?;
+        let json: Value = serde_json::from_slice(&body).ok()?;
+        json.pointer("/default_generation_settings/n_ctx").and_then(Value::as_u64).filter(|n| *n > 0)
+    };
+    ask().unwrap_or(prof.default_ctx.max(4096))
+}
+
+enum Msg {
+    Open,
+    Left,
+    Track(String, String),
+    Stop(String),
+    StopAll,
+    StopLeftover,
+    Dismiss(String),
+    ClearEnded,
+    StopDsh(String),
+    Quit(Sender<()>),
+    Stream(Key, StreamMsg),
+    Rescan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Jobs(String),
+    Terms(String),
+    State(String),
+}
+
+impl Key {
+    fn session(&self) -> &str {
+        match self {
+            Key::Jobs(s) | Key::Terms(s) | Key::State(s) => s,
+        }
+    }
+}
+
+/// The Code screen's dsh and its process list. Dropping it quits (stops everything).
+pub struct Engine {
+    tx: Sender<Msg>,
+    view: Arc<Mutex<View>>,
+    client: Arc<Mutex<Option<Client>>>,
+    quitting: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Engine {
+    pub fn new(setup: Setup) -> Engine {
+        let (tx, rx) = channel();
+        let view = Arc::new(Mutex::new(View::default()));
+        let client = Arc::new(Mutex::new(None));
+        let quitting = Arc::new(AtomicBool::new(false));
+        let mut w = Worker {
+            setup,
+            tx: tx.clone(),
+            view: view.clone(),
+            client: client.clone(),
+            quitting: quitting.clone(),
+            dsh: None,
+            screen_open: false,
+            sessions: HashMap::new(),
+            last_time: Vec::new(),
+            last_time_loaded: false,
+            stopping: HashMap::new(),
+            ended: Vec::new(),
+            shown_live: HashMap::new(),
+            user_stopped: HashSet::new(),
+            dismissed: HashSet::new(),
+            recent_job_ends: HashMap::new(),
+            built: Built::default(),
+            recorded: Recorded::default(),
+            agent_seen: false,
+            next_scan: None,
+            dirty: false,
+            saved_text: String::new(),
+            failed: None,
+        };
+        let thread = std::thread::Builder::new().name("dsh-engine".into()).spawn(move || w.run(rx)).ok();
+        Engine { tx, view, client, quitting, thread }
+    }
+
+    /// The Code screen opened: start dsh if it isn't running.
+    pub fn open(&self) {
+        let _ = self.tx.send(Msg::Open);
+    }
+
+    /// The Code screen was left: dsh stops once nothing runs.
+    pub fn left(&self) {
+        let _ = self.tx.send(Msg::Left);
+    }
+
+    /// Follow a session of the screen's (its jobs, terminals and whether it works), in `project`.
+    pub fn track(&self, session: &str, project: &str) {
+        let _ = self.tx.send(Msg::Track(session.to_string(), project.to_string()));
+    }
+
+    /// Stop one row.
+    pub fn stop(&self, row: &str) {
+        let _ = self.tx.send(Msg::Stop(row.to_string()));
+    }
+
+    /// Stop every running row.
+    pub fn stop_all(&self) {
+        let _ = self.tx.send(Msg::StopAll);
+    }
+
+    /// Stop the rows from last time (the crash note's "Stop them").
+    pub fn stop_leftover(&self) {
+        let _ = self.tx.send(Msg::StopLeftover);
+    }
+
+    /// Look at the processes again soon: dsh said its MCP servers changed (they are looked for
+    /// only then, and while something else runs).
+    pub fn rescan(&self) {
+        let _ = self.tx.send(Msg::Rescan);
+    }
+
+    /// Take an ended row off the list.
+    pub fn dismiss(&self, row: &str) {
+        let _ = self.tx.send(Msg::Dismiss(row.to_string()));
+    }
+
+    /// Take every ended row off the list ("Clear ended").
+    pub fn clear_ended(&self) {
+        let _ = self.tx.send(Msg::ClearEnded);
+    }
+
+    pub fn view(&self) -> View {
+        self.view.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The quit prompt's line, while processes run.
+    pub fn quit_note(&self) -> Option<String> {
+        self.view().quit_note()
+    }
+
+    /// Stops dsh at once, and what it runs (its gate failed); `why` is shown until the next start.
+    pub fn stop_dsh(&self, why: &str) {
+        let _ = self.tx.send(Msg::StopDsh(why.into()));
+    }
+
+    /// A client of the running dsh (for the screen's own calls).
+    pub fn client(&self) -> Option<Client> {
+        self.client.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Stops everything listed, then dsh, then whatever survived it; returns when done (or after
+    /// `within`).
+    pub fn quit(&self, within: Duration) {
+        self.quitting.store(true, Ordering::Relaxed);
+        let (tx, rx) = channel();
+        if self.tx.send(Msg::Quit(tx)).is_ok() {
+            let _ = rx.recv_timeout(within);
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.quit(Duration::from_secs(20));
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// A session the screen follows.
+#[derive(Default)]
+struct Session {
+    project: String,
+    /// When the engine began to follow it (ms since the epoch): older jobs are history.
+    since_ms: u64,
+    running: bool,
+    jobs: Vec<Job>,
+    terminals: Vec<Terminal>,
+    /// Its streams are open (else they are opened again at the next tick).
+    open: HashSet<String>,
+    retry_at: Option<Instant>,
+}
+
+/// Groups and scopes the agent's processes were seen in: a process that left dsh's tree and its
+/// marks is still found there.
+#[derive(Default)]
+struct Recorded {
+    pgids: HashSet<i32>,
+    cgroups: HashSet<String>,
+}
+
+/// A Stop under way.
+struct Stopping {
+    targets: Targets,
+    since: Instant,
+    /// The steps still to take, each at a time after `since`.
+    steps: Vec<(Duration, Step)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    Close(String, String),
+    Term,
+    Kill,
+}
+
+struct LiveDsh {
+    inst: Instance,
+    mux: Option<Mux>,
+    cgroup: Option<String>,
+}
+
+struct Worker {
+    setup: Setup,
+    tx: Sender<Msg>,
+    view: Arc<Mutex<View>>,
+    client: Arc<Mutex<Option<Client>>>,
+    quitting: Arc<AtomicBool>,
+    dsh: Option<LiveDsh>,
+    screen_open: bool,
+    sessions: HashMap<String, Session>,
+    last_time: Vec<(Row, Targets)>,
+    last_time_loaded: bool,
+    stopping: HashMap<String, Stopping>,
+    /// Rows that ended, until they are dismissed.
+    ended: Vec<Row>,
+    /// The live rows last shown: one that isn't there any more has ended.
+    shown_live: HashMap<String, Row>,
+    /// Rows whose Stop was pressed: they end as "stopped".
+    user_stopped: HashSet<String>,
+    /// Rows taken off the list: never shown again, though dsh may still name them for a moment.
+    dismissed: HashSet<String>,
+    /// Command rows that ended by themselves a moment ago. A foreground call drops its job from
+    /// dsh's list as soon as it has its result; its row goes too (the call's result says it all).
+    recent_job_ends: HashMap<String, Instant>,
+    built: Built,
+    recorded: Recorded,
+    /// The last scan found an agent process (listed or not yet).
+    agent_seen: bool,
+    next_scan: Option<Instant>,
+    /// A stream brought news: scan soon.
+    dirty: bool,
+    saved_text: String,
+    failed: Option<String>,
+}
+
+impl Worker {
+    fn run(&mut self, rx: Receiver<Msg>) {
+        loop {
+            let wait = self.next_deadline().map_or(Duration::from_secs(30), |d| d.saturating_duration_since(Instant::now()));
+            match rx.recv_timeout(wait) {
+                Ok(Msg::Quit(done)) => {
+                    self.quit();
+                    let _ = done.send(());
+                    return;
+                }
+                Ok(m) => self.handle(m),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.quit();
+                    return;
+                }
+            }
+            // take in everything that queued up before acting on it
+            while let Ok(m) = rx.try_recv() {
+                if let Msg::Quit(done) = m {
+                    self.quit();
+                    let _ = done.send(());
+                    return;
+                }
+                self.handle(m);
+            }
+            self.tick();
+        }
+    }
+
+    fn something_runs(&self) -> bool {
+        self.sessions.values().any(|s| s.running)
+            || self.built.rows.iter().any(|r| r.mcp_server().is_none())
+            || !self.last_time.is_empty()
+            || !self.stopping.is_empty()
+            || self.agent_seen
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        let mut d: Option<Instant> = self.next_scan;
+        for s in self.stopping.values() {
+            if let Some((at, _)) = s.steps.first() {
+                let t = s.since + *at;
+                d = Some(d.map_or(t, |x| x.min(t)));
+            }
+        }
+        if self.dsh.is_some() {
+            // notice dsh stopping by itself, and reopen streams
+            let t = Instant::now() + Duration::from_secs(1);
+            d = Some(d.map_or(t, |x| x.min(t)));
+        }
+        d
+    }
+
+    fn handle(&mut self, m: Msg) {
+        match m {
+            Msg::Open => {
+                self.screen_open = true;
+                if !self.last_time_loaded {
+                    self.last_time_loaded = true;
+                    self.load_last_time();
+                }
+                if self.dsh.is_none() {
+                    self.start_dsh();
+                }
+            }
+            Msg::Left => self.screen_open = false,
+            Msg::Track(session, project) => {
+                let s = self.sessions.entry(session).or_insert_with(|| Session { since_ms: run::now_ms(), ..Default::default() });
+                if !project.is_empty() {
+                    s.project = project;
+                }
+                s.retry_at = None;
+            }
+            Msg::Stop(id) => self.stop_row(&id),
+            Msg::StopAll => {
+                let ids: Vec<String> =
+                    self.live_rows().iter().filter(|r| r.status == Status::Running && r.mcp_server().is_none()).map(|r| r.id.clone()).collect();
+                for id in ids {
+                    self.stop_row(&id);
+                }
+            }
+            Msg::StopLeftover => {
+                let ids: Vec<String> =
+                    self.live_rows().iter().filter(|r| r.status == Status::Running && r.kind == Kind::Leftover).map(|r| r.id.clone()).collect();
+                for id in ids {
+                    self.stop_row(&id);
+                }
+            }
+            Msg::Dismiss(id) => {
+                if let Some(at) = self.ended.iter().position(|r| r.id == id) {
+                    self.ended.remove(at);
+                    self.recent_job_ends.remove(&id);
+                    self.dismissed.insert(id);
+                    self.dirty = true;
+                }
+            }
+            Msg::ClearEnded => {
+                for r in self.ended.drain(..) {
+                    self.recent_job_ends.remove(&r.id);
+                    self.dismissed.insert(r.id);
+                }
+                self.dirty = true;
+            }
+            Msg::Rescan => self.dirty = true,
+            Msg::StopDsh(why) => {
+                if self.dsh.is_some() {
+                    self.stop_dsh();
+                }
+                self.failed = Some(why);
+                self.dirty = true;
+            }
+            Msg::Stream(key, msg) => self.stream(key, msg),
+            Msg::Quit(_) => {}
+        }
+    }
+
+    fn stream(&mut self, key: Key, msg: StreamMsg) {
+        if debug() {
+            let text = format!("{msg:?}");
+            eprintln!("dsh-engine: {key:?} {}", text.chars().take(600).collect::<String>());
+        }
+        let Some(s) = self.sessions.get_mut(key.session()) else { return };
+        match msg {
+            StreamMsg::Item(v) => {
+                match &key {
+                    Key::Jobs(sess) => {
+                        if let Some(jobs) = procs::jobs_of_frame(sess, &v) {
+                            let before: HashSet<String> = s.jobs.iter().map(|j| j.id.clone()).collect();
+                            let since = s.since_ms;
+                            s.jobs = jobs;
+                            let sess = sess.clone();
+                            self.failed_jobs(&sess, &before, since);
+                        }
+                    }
+                    Key::Terms(sess) => s.terminals = Terminal::list(sess, &v),
+                    Key::State(_) => {
+                        if let Some(r) = v.get("running").and_then(Value::as_bool) {
+                            s.running = r;
+                        }
+                    }
+                }
+                self.dirty = true;
+            }
+            StreamMsg::Error(_) | StreamMsg::End => {
+                let name = stream_name(&key);
+                s.open.remove(name);
+                s.retry_at = Some(Instant::now() + Duration::from_secs(2));
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        // dsh stopped by itself
+        if let Some(d) = &self.dsh
+            && !d.inst.running()
+        {
+            let why = d.inst.log_tail(12);
+            self.failed = Some(format!("DeepSeek Harness stopped.{}", if why.is_empty() { String::new() } else { format!("\n{why}") }));
+            // what it left keeps running and is listed (as "other"), with Stop
+            self.drop_dsh();
+            self.dirty = true;
+        }
+        self.open_streams();
+        // the Stops under way
+        let due: Vec<String> = self.stopping.iter().filter(|(_, s)| s.steps.first().is_some_and(|(at, _)| now >= s.since + *at)).map(|(k, _)| k.clone()).collect();
+        for id in due {
+            self.advance_stop(&id);
+        }
+        let scan_due = self.next_scan.is_some_and(|t| now >= t);
+        if self.dirty || scan_due || (self.something_runs() && self.next_scan.is_none()) {
+            self.dirty = false;
+            self.scan();
+            self.next_scan = self.something_runs().then(|| Instant::now() + SCAN_EVERY);
+        }
+        let live = self.live_rows().iter().filter(|r| r.mcp_server().is_none()).count();
+        let stopping = self.stopping.keys().filter(|id| !id.starts_with("mcp:")).count();
+        if self.dsh.is_some() && should_stop(self.screen_open, self.task_running(), live, stopping) {
+            self.stop_dsh();
+        }
+        self.publish();
+    }
+
+    fn task_running(&self) -> bool {
+        self.sessions.values().any(|s| s.running)
+    }
+
+    // ------------------------------------------------------------------ dsh
+
+    fn start_dsh(&mut self) {
+        self.failed = None;
+        self.set_view(|v| v.dsh = DshState::Starting);
+        let cfg = match (self.setup.config)() {
+            Ok(mut c) => {
+                c.home = self.setup.home.clone();
+                c
+            }
+            Err(e) => {
+                self.failed = Some(e);
+                return;
+            }
+        };
+        match Instance::start(&cfg, &self.quitting) {
+            Ok(inst) => {
+                let mux = inst.client.mux().ok();
+                let cgroup = platform::proc::cgroup(inst.pid);
+                *self.client.lock().unwrap_or_else(|e| e.into_inner()) = Some(inst.client.clone());
+                self.dsh = Some(LiveDsh { inst, mux, cgroup });
+                for s in self.sessions.values_mut() {
+                    s.open.clear();
+                    s.retry_at = None;
+                }
+                self.discover_sessions();
+                self.dirty = true;
+            }
+            Err(e) => self.failed = Some(e),
+        }
+    }
+
+    /// Sessions working now that the screen didn't name (a subagent's, one started elsewhere).
+    fn discover_sessions(&mut self) {
+        let Some(d) = &self.dsh else { return };
+        let Ok(v) = d.inst.call("session/list", json!({"_request": {}}), Duration::from_secs(5)) else { return };
+        let Ok(v) = super::client::inner(v) else { return };
+        for item in v.get("items").and_then(Value::as_array).into_iter().flatten() {
+            let Some(id) = item.get("sessionId").and_then(Value::as_str) else { continue };
+            let running = item.get("running").and_then(Value::as_bool).unwrap_or(false);
+            let cwd = item.get("cwd").and_then(Value::as_str).unwrap_or("");
+            match self.sessions.get_mut(id) {
+                Some(s) => {
+                    if s.project.is_empty() {
+                        s.project = cwd.to_string();
+                    }
+                }
+                None if running => {
+                    self.sessions.insert(id.to_string(), Session { project: cwd.to_string(), running, since_ms: run::now_ms(), ..Default::default() });
+                }
+                None => {}
+            }
+        }
+    }
+
+    fn open_streams(&mut self) {
+        let Some(d) = &self.dsh else { return };
+        let Some(mux) = &d.mux else { return };
+        if mux.is_closed() {
+            return;
+        }
+        let now = Instant::now();
+        for (id, s) in self.sessions.iter_mut() {
+            if s.retry_at.is_some_and(|t| now < t) {
+                continue;
+            }
+            s.retry_at = None;
+            for key in [Key::Jobs(id.clone()), Key::Terms(id.clone()), Key::State(id.clone())] {
+                let name = stream_name(&key);
+                if s.open.contains(name) {
+                    continue;
+                }
+                let (endpoint, args) = match &key {
+                    Key::Jobs(sess) => ("job/list", json!({"request": {"sessionId": sess}})),
+                    Key::Terms(sess) => ("terminal/watch", json!({"sessionId": sess})),
+                    Key::State(sess) => ("session/observeState", json!({"request": {"sessionId": sess}})),
+                };
+                let tx = self.tx.clone();
+                let k = key.clone();
+                if mux.open_with(endpoint, args, move |m| tx.send(Msg::Stream(k.clone(), m)).is_ok()).is_ok() {
+                    s.open.insert(name.to_string());
+                } else {
+                    s.retry_at = Some(now + Duration::from_secs(2));
+                }
+            }
+        }
+    }
+
+    fn drop_dsh(&mut self) {
+        *self.client.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(mut d) = self.dsh.take() {
+            d.mux = None;
+            d.inst.stop(Duration::from_secs(5));
+        }
+        for s in self.sessions.values_mut() {
+            s.open.clear();
+            s.running = false;
+            s.jobs.clear();
+            s.terminals.clear();
+        }
+    }
+
+    /// Stops dsh so that its clean-up runs, then whatever it left.
+    fn stop_dsh(&mut self) {
+        self.drop_dsh();
+        self.sweep();
+        self.built = Built::default();
+        self.dirty = true;
+    }
+
+    /// Ends whatever still carries the Code screen's dsh marks or is in a group or scope it used
+    /// (dsh is gone by now): SIGTERM, then SIGKILL after [`GRACE`].
+    fn sweep(&mut self) {
+        let left = self.find(0, 0);
+        if left.is_empty() {
+            return;
+        }
+        let mut t = Targets::default();
+        for p in &left {
+            if !t.pids.contains(&(p.pid, p.start)) {
+                t.pids.push((p.pid, p.start));
+            }
+            if let Some(cg) = &p.cgroup
+                && procs::is_dsh_scope(cg)
+                && !t.cgroups.contains(cg)
+            {
+                t.cgroups.push(cg.clone());
+            }
+        }
+        signal_targets(&t, Sig::Term, 0);
+        let end = Instant::now() + GRACE;
+        while Instant::now() < end && alive(&t) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if alive(&t) {
+            signal_targets(&t, Sig::Kill, 0);
+        }
+    }
+
+    fn quit(&mut self) {
+        // everything listed: SIGTERM at once (dsh's own Stop for commands is slower than its exit)
+        let mut all = Targets::default();
+        for t in self.built.targets.values().chain(self.last_time.iter().map(|(_, t)| t)).chain(self.stopping.values().map(|s| &s.targets)) {
+            for p in &t.pids {
+                if !all.pids.contains(p) {
+                    all.pids.push(*p);
+                }
+            }
+            for g in &t.pgids {
+                if !all.pgids.contains(g) {
+                    all.pgids.push(*g);
+                }
+            }
+            for c in &t.cgroups {
+                if !all.cgroups.contains(c) {
+                    all.cgroups.push(c.clone());
+                }
+            }
+        }
+        let dsh_pid = self.dsh.as_ref().map_or(0, |d| d.inst.pid);
+        signal_targets(&all, Sig::Term, dsh_pid);
+        self.drop_dsh();
+        self.sweep();
+        if alive(&all) {
+            let end = Instant::now() + GRACE;
+            while Instant::now() < end && alive(&all) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            signal_targets(&all, Sig::Kill, 0);
+        }
+        self.last_time.clear();
+        self.stopping.clear();
+        self.built = Built::default();
+        self.save();
+        self.set_view(|v| {
+            v.rows.clear();
+            v.dsh = DshState::Off;
+            v.task_running = false;
+            v.port = 0;
+        });
+    }
+
+    // ------------------------------------------------------------------ scan
+
+    /// The processes of the Code screen's dsh: its tree, what carries its marks, what is in a group
+    /// or scope its agent processes were seen in. `dsh_pid` 0: dsh is gone (only marks, groups
+    /// and scopes count). Processes that started before `since_ms` count only by group or scope.
+    fn find(&self, dsh_pid: i32, since_ms: u64) -> Vec<Proc> {
+        let home = &self.setup.home;
+        let facts = platform::proc::all_facts();
+        let me = std::process::id() as i32;
+        let mut tree: HashSet<i32> = HashSet::new();
+        if dsh_pid > 0 {
+            let mut todo = vec![dsh_pid];
+            while let Some(p) = todo.pop() {
+                for f in facts.iter().filter(|f| f.ppid == p) {
+                    if tree.insert(f.pid) {
+                        todo.push(f.pid);
+                    }
+                }
+            }
+        }
+        let scope_pids: HashSet<i32> = self.recorded.cgroups.iter().flat_map(|c| platform::proc::cgroup_pids(c)).collect();
+        let mut out = Vec::new();
+        for f in &facts {
+            if f.pid == me || f.pid == dsh_pid || f.pid <= 1 {
+                continue;
+            }
+            let in_tree = tree.contains(&f.pid);
+            let in_group = self.recorded.pgids.contains(&f.pgid) || scope_pids.contains(&f.pid);
+            if !in_tree && !in_group && f.start_ms + 1000 < since_ms {
+                continue;
+            }
+            let Some(env) = platform::proc::env_values(f.pid, &["DSH_SHELL", "DSH_SESSION_ID", "DSH_PROFILE_DIR", run::MARK_ENV, super::mcp::MARK_ENV]) else {
+                if in_tree || in_group {
+                    out.push(self.proc_of(f, None, false, None, None));
+                }
+                continue;
+            };
+            let marked = env[3].as_deref().is_some_and(|m| same_path(m, home))
+                || env[2].as_deref().is_some_and(|d| PathBuf::from(d).starts_with(home));
+            let cgroup = platform::proc::cgroup(f.pid);
+            let in_scope = cgroup.as_deref().is_some_and(|c| procs::is_dsh_scope(c) && (procs::scope_owner(c) == Some(dsh_pid) || self.recorded.cgroups.contains(c)));
+            if !(in_tree || in_group || in_scope || marked) {
+                continue;
+            }
+            // dsh's commands carry DSH_SHELL (and DSH_SESSION_ID); a terminal and what runs in it
+            // carry dsh's own environment and DSH_SESSION_ID
+            let agent = env[0].is_some() || env[1].is_some();
+            let terminal = if env[0].is_none() { env[1].clone() } else { None };
+            // an MCP server dsh runs carries its name (and never dsh's own marks)
+            let mcp = if agent { None } else { env[4].clone() };
+            out.push(self.proc_of(f, cgroup, agent, terminal, mcp));
+        }
+        out
+    }
+
+    fn proc_of(&self, f: &platform::proc::Facts, cgroup: Option<String>, agent: bool, session: Option<String>, mcp: Option<String>) -> Proc {
+        Proc {
+            pid: f.pid,
+            ppid: f.ppid,
+            pgid: f.pgid,
+            sid: f.sid,
+            tpgid: f.tpgid,
+            start: f.start,
+            start_ms: f.start_ms,
+            cmd: platform::proc::cmdline(f.pid).map(|c| procs::command_text(&c)).unwrap_or_default(),
+            cwd: platform::proc::cwd(f.pid).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            cgroup: cgroup.or_else(|| platform::proc::cgroup(f.pid)),
+            agent,
+            terminal_session: session,
+            mcp,
+        }
+    }
+
+    fn scan(&mut self) {
+        let (dsh_pid, dsh_ms, dsh_cgroup) = match &self.dsh {
+            Some(d) => (d.inst.pid, d.inst.started_ms, d.cgroup.clone()),
+            None => (0, u64::MAX, None),
+        };
+        if self.dsh.is_some() && self.task_running() {
+            self.discover_sessions();
+        }
+        // with dsh gone, whatever carries its marks counts
+        let since = if dsh_pid > 0 { dsh_ms } else { 0 };
+        let found = self.find(dsh_pid, since);
+        // what started before this dsh is from last time (listed apart)
+        let last_pids: HashSet<i32> = self.last_time.iter().flat_map(|(_, t)| t.pids.iter().map(|p| p.0)).collect();
+        let mut current: Vec<Proc> = Vec::new();
+        // a group is followed only while it has members (its number is then nobody else's)
+        let seen_groups: HashSet<i32> = found.iter().map(|p| p.pgid).collect();
+        self.recorded.pgids.retain(|g| seen_groups.contains(g));
+        for p in found {
+            if last_pids.contains(&p.pid) {
+                continue;
+            }
+            if p.agent {
+                if p.pgid > 0 && p.pgid != dsh_pid {
+                    self.recorded.pgids.insert(p.pgid);
+                }
+                if let Some(cg) = &p.cgroup
+                    && procs::is_dsh_scope(cg)
+                {
+                    self.recorded.cgroups.insert(cg.clone());
+                }
+            }
+            current.push(p);
+        }
+        if debug() {
+            eprintln!("dsh-engine: scan, dsh {dsh_pid}");
+            for p in &current {
+                let cg = p.cgroup.as_deref().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+                eprintln!("dsh-engine:   {} <- {} pg {} sid {} agent {} {:?} [{cg}] {}", p.pid, p.ppid, p.pgid, p.sid, p.agent, p.terminal_session, p.cmd.chars().take(90).collect::<String>());
+            }
+        }
+        // an agent process not listed yet (younger than a second, or its job on its way) is
+        // looked at again
+        self.agent_seen = current.iter().any(|p| p.agent);
+        let mut pids: Vec<i32> = current.iter().map(|p| p.pid).collect();
+        pids.extend(last_pids.iter().copied());
+        let ports = platform::proc::listening_ports(&pids);
+        let jobs: Vec<Job> = self.sessions.values().flat_map(|s| s.jobs.iter().cloned()).collect();
+        let terminals: Vec<Terminal> = self.sessions.values().flat_map(|s| s.terminals.iter().cloned()).collect();
+        let projects: HashMap<String, String> = self.sessions.iter().map(|(k, s)| (k.clone(), s.project.clone())).collect();
+        let stopping: HashSet<String> = self.stopping.keys().cloned().collect();
+        let servers: HashMap<String, String> = self.setup.mcp.as_ref().map(|m| m.servers().into_iter().map(|(n, g)| (n, g.target)).collect()).unwrap_or_default();
+        self.built = procs::build(&Inputs {
+            dsh_pid,
+            dsh_cgroup: dsh_cgroup.as_deref(),
+            procs: &current,
+            jobs: &jobs,
+            terminals: &terminals,
+            projects: &projects,
+            ports: &ports,
+            stopping: &stopping,
+            servers: &servers,
+            now_ms: run::now_ms(),
+        });
+        // rows from last time: still running?
+        self.last_time.retain_mut(|(row, t)| {
+            t.pids.retain(|&(p, s)| platform::proc::same_process(p, s));
+            let mut ports_of: Vec<u16> = t.pids.iter().flat_map(|(p, _)| ports.get(p).cloned().unwrap_or_default()).collect();
+            ports_of.sort_unstable();
+            ports_of.dedup();
+            row.ports = ports_of;
+            row.status = if stopping.contains(&row.id) { Status::Stopping } else { Status::Running };
+            !t.pids.is_empty()
+        });
+        // Stops that are done: the processes are gone
+        let done: Vec<String> = self
+            .stopping
+            .iter()
+            .filter(|(id, s)| !alive(&s.targets) && (s.steps.iter().all(|(_, st)| *st != Step::Term) || !self.built.rows.iter().any(|r| &r.id == *id)))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in done {
+            self.stopping.remove(&id);
+            self.end_stopped(&id);
+        }
+        let named: HashSet<&String> = self.built.rows.iter().map(|r| &r.id).collect();
+        self.dismissed.retain(|id| named.contains(id));
+        self.save();
+    }
+
+    /// The rows that live (running or stopping), oldest first.
+    fn live_rows(&self) -> Vec<Row> {
+        let ended: HashSet<&str> = self.ended.iter().map(|r| r.id.as_str()).collect();
+        let mut rows: Vec<Row> =
+            self.built.rows.iter().filter(|r| !ended.contains(r.id.as_str()) && !self.dismissed.contains(&r.id)).cloned().collect();
+        rows.extend(self.last_time.iter().map(|(r, _)| r.clone()));
+        rows.sort_by(|a, b| (a.started_ms, &a.id).cmp(&(b.started_ms, &b.id)));
+        rows
+    }
+
+    /// A row whose Stop is done: it ends as "stopped".
+    fn end_stopped(&mut self, id: &str) {
+        let row = self.shown_live.get(id).cloned().or_else(|| self.live_rows().into_iter().find(|r| r.id == id));
+        if let Some(row) = row {
+            self.end(row, Some(Status::Stopped));
+        }
+    }
+
+    /// `row` ended: how, if `status` doesn't say (a Stop pressed for it says "stopped"; else
+    /// dsh's job or terminal says, or "exited" without a code). A command whose job dsh dropped
+    /// was a foreground call: its row just goes.
+    fn end(&mut self, mut row: Row, status: Option<Status>) {
+        if self.ended.iter().any(|e| e.id == row.id) || self.dismissed.contains(&row.id) {
+            return;
+        }
+        let now = run::now_ms();
+        let by_user = self.user_stopped.remove(&row.id);
+        // an MCP server closed with dsh, or because dsh isn't given it any more (another project):
+        // nothing to show
+        if status.is_none()
+            && !by_user
+            && let Some(name) = row.mcp_server()
+            && (self.dsh.is_none() || self.setup.mcp.as_ref().is_none_or(|m| m.servers().get(name).is_none_or(|g| g.stopped)))
+        {
+            return;
+        }
+        let parts: Vec<&str> = row.id.splitn(3, ':').collect();
+        let (status, ended_ms, by_itself) = match (status, by_user) {
+            (Some(s), _) => (s, now, false),
+            (None, true) => (Status::Stopped, now, false),
+            (None, false) => match (row.kind, parts.as_slice()) {
+                (Kind::Background, ["job", session, job]) => {
+                    let Some(j) = self.sessions.get(*session).and_then(|s| s.jobs.iter().find(|j| j.id == *job)) else { return };
+                    (j.ended().unwrap_or(Status::Exited(None)), j.finished_ms.unwrap_or(now), true)
+                }
+                (Kind::Terminal, ["term", session, term]) => {
+                    let t = self.sessions.get(*session).and_then(|s| s.terminals.iter().find(|t| t.id == *term));
+                    (t.and_then(Terminal::ended).unwrap_or(Status::Exited(None)), now, false)
+                }
+                _ => (Status::Exited(None), now, false),
+            },
+        };
+        if by_itself {
+            self.recent_job_ends.insert(row.id.clone(), Instant::now());
+        }
+        row.status = status;
+        row.ended_ms = ended_ms.max(row.started_ms).max(1);
+        row.ports.clear();
+        self.ended.push(row);
+        self.dirty = true;
+    }
+
+    /// A command job dsh registered as failed (never started) is listed as failed, once.
+    fn failed_jobs(&mut self, session: &str, before: &HashSet<String>, since_ms: u64) {
+        let Some(s) = self.sessions.get(session) else { return };
+        let project = s.project.clone();
+        let failed: Vec<Job> = s
+            .jobs
+            .iter()
+            .filter(|j| j.is_command() && j.status == "failed" && !before.contains(&j.id) && j.started_ms + 2000 >= since_ms)
+            .cloned()
+            .collect();
+        for j in failed {
+            let id = format!("job:{session}:{}", j.id);
+            if self.ended.iter().any(|e| e.id == id) || self.dismissed.contains(&id) {
+                continue;
+            }
+            let row = Row {
+                id,
+                kind: Kind::Background,
+                label: procs::first_line(&j.label),
+                project: project.clone(),
+                status: Status::Failed,
+                started_ms: j.started_ms,
+                ended_ms: j.finished_ms.unwrap_or(j.started_ms).max(j.started_ms).max(1),
+                ports: Vec::new(),
+            };
+            self.recent_job_ends.insert(row.id.clone(), Instant::now());
+            self.ended.push(row);
+            self.dirty = true;
+        }
+    }
+
+    fn publish(&mut self) {
+        let live = self.live_rows();
+        let live_ids: HashSet<String> = live.iter().map(|r| r.id.clone()).collect();
+        // what was live and isn't any more has ended
+        let gone: Vec<Row> = self.shown_live.values().filter(|r| !live_ids.contains(&r.id)).cloned().collect();
+        for r in gone {
+            self.end(r, None);
+        }
+        // a foreground call's job leaves dsh's list as soon as the call has its result
+        let recent: Vec<(String, Instant)> = self.recent_job_ends.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        for (id, at) in recent {
+            let listed = match id.splitn(3, ':').collect::<Vec<_>>().as_slice() {
+                ["job", session, job] => self.sessions.get(*session).is_none_or(|s| s.jobs.iter().any(|j| j.id == *job)),
+                _ => true,
+            };
+            if !listed {
+                self.ended.retain(|r| r.id != id);
+                self.recent_job_ends.remove(&id);
+                self.dirty = true;
+            } else if at.elapsed() > FOREGROUND_GRACE {
+                self.recent_job_ends.remove(&id);
+            }
+        }
+        // a group's number came back while an ended row still had it
+        for e in &mut self.ended {
+            if live_ids.contains(&e.id) {
+                e.id = format!("{}~{}", e.id, e.ended_ms);
+            }
+        }
+        self.user_stopped.retain(|id| live_ids.contains(id));
+        self.shown_live = live.iter().map(|r| (r.id.clone(), r.clone())).collect();
+        let mut rows = live;
+        rows.extend(self.ended.iter().cloned());
+        rows.sort_by(|a, b| (a.started_ms, &a.id).cmp(&(b.started_ms, &b.id)));
+        let task = self.task_running();
+        let dsh = match (&self.dsh, &self.failed) {
+            (Some(_), _) => DshState::Ready,
+            (None, Some(why)) => DshState::Failed(why.clone()),
+            (None, None) => DshState::Off,
+        };
+        let port = self.dsh.as_ref().map_or(0, |d| d.inst.port);
+        let changed = {
+            let v = self.view.lock().unwrap_or_else(|e| e.into_inner());
+            v.rows != rows || v.task_running != task || v.dsh != dsh || v.port != port
+        };
+        if changed {
+            self.set_view(|v| {
+                v.rows = rows;
+                v.task_running = task;
+                v.dsh = dsh;
+                v.port = port;
+            });
+        }
+    }
+
+    fn set_view(&self, f: impl FnOnce(&mut View)) {
+        {
+            let mut v = self.view.lock().unwrap_or_else(|e| e.into_inner());
+            f(&mut v);
+            v.seq += 1;
+        }
+        self.setup.repaint.request_repaint();
+    }
+
+    // ------------------------------------------------------------------ crash safety
+
+    fn save(&mut self) {
+        let mut targets = self.built.targets.clone();
+        for (r, t) in &self.last_time {
+            targets.insert(r.id.clone(), t.clone());
+        }
+        let (pid, start) = self.dsh.as_ref().map_or((0, 0), |d| (d.inst.pid, d.inst.start));
+        let saved = procs::save(platform::proc::boot_id(), pid, start, &self.live_rows(), &targets);
+        let text = serde_json::to_string_pretty(&saved).unwrap_or_default();
+        if text != self.saved_text {
+            let _ = crate::store::write_atomic(&self.setup.state_file, text.as_bytes());
+            self.saved_text = text;
+        }
+    }
+
+    /// The rows from last time: the saved list's processes that still run, and anything else
+    /// that carries the Code screen's dsh marks (the old dsh itself is stopped first, so that its
+    /// own clean-up runs).
+    fn load_last_time(&mut self) {
+        let saved: Saved = std::fs::read(&self.setup.state_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let boot = platform::proc::boot_id();
+        // the old dsh: the same process (this boot, same start), still carrying this home's mark
+        let old_dsh = saved.dsh_pid > 0
+            && saved.boot == boot
+            && platform::proc::same_process(saved.dsh_pid, saved.dsh_start)
+            && platform::proc::env_values(saved.dsh_pid, &[run::MARK_ENV]).is_some_and(|e| e[0].as_deref().is_some_and(|m| same_path(m, &self.setup.home)));
+        if old_dsh {
+            platform::proc::signal(saved.dsh_pid, if platform::WINDOWS { Sig::Int } else { Sig::Term });
+            let end = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < end && platform::proc::same_process(saved.dsh_pid, saved.dsh_start) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if platform::proc::same_process(saved.dsh_pid, saved.dsh_start) {
+                platform::proc::signal(saved.dsh_pid, Sig::Kill);
+            }
+        }
+        let mut rows = procs::from_last_time(&saved, boot.as_deref(), platform::proc::same_process);
+        for (_, t) in &rows {
+            self.recorded.pgids.extend(t.pgids.iter().copied());
+            self.recorded.cgroups.extend(t.cgroups.iter().cloned());
+        }
+        let known: HashSet<i32> = rows.iter().flat_map(|(_, t)| t.pids.iter().map(|p| p.0)).collect();
+        // marked processes the file didn't name (it may be older, or gone)
+        let marked: Vec<Proc> = self.find(0, 0).into_iter().filter(|p| p.agent && !known.contains(&p.pid)).collect();
+        let (projects, ports) = (HashMap::new(), HashMap::new());
+        let b = procs::build(&Inputs {
+            dsh_pid: 0,
+            dsh_cgroup: None,
+            procs: &marked,
+            jobs: &[],
+            terminals: &[],
+            projects: &projects,
+            ports: &ports,
+            stopping: &HashSet::new(),
+            servers: &HashMap::new(),
+            now_ms: run::now_ms(),
+        });
+        for mut r in b.rows {
+            let t = b.targets.get(&r.id).cloned().unwrap_or_default();
+            r.id = format!("last:{}", r.id);
+            (r.kind, r.status) = (Kind::Leftover, Status::Running);
+            rows.push((r, t));
+        }
+        self.last_time = rows;
+        self.dirty = true;
+    }
+
+    // ------------------------------------------------------------------ stop
+
+    fn stop_row(&mut self, id: &str) {
+        if self.stopping.contains_key(id) {
+            return;
+        }
+        let rows = self.live_rows();
+        let Some(row) = rows.iter().find(|r| r.id == id) else { return };
+        self.user_stopped.insert(id.to_string());
+        let targets = self
+            .built
+            .targets
+            .get(id)
+            .cloned()
+            .or_else(|| self.last_time.iter().find(|(r, _)| r.id == id).map(|(_, t)| t.clone()))
+            .unwrap_or_default();
+        let dsh_pid = self.dsh.as_ref().map_or(0, |d| d.inst.pid);
+        let parts: Vec<&str> = id.splitn(3, ':').collect();
+        let steps = match (row.kind, row.status, parts.as_slice()) {
+            (Kind::Background, Status::Running | Status::Stopping, ["job", session, job]) => {
+                let killed = self.dsh.as_ref().is_some_and(|d| d.inst.client.kill_job(session, job).is_ok());
+                if killed { vec![(GRACE, Step::Term), (GRACE * 2, Step::Kill)] } else { now_then_kill() }
+            }
+            // an MCP server: dsh closes it once its patch turns it off (stdin, SIGTERM 2 s later,
+            // SIGKILL 2 s after that); a signal alone would only make dsh start it again
+            (Kind::Process, Status::Running | Status::Stopping, ["mcp", name, _]) => match self.setup.mcp.as_ref().map(|m| m.stop(name)) {
+                Some(Ok(true)) => vec![(MCP_GRACE, Step::Term), (MCP_GRACE + GRACE, Step::Kill)],
+                _ => now_then_kill(),
+            },
+            (Kind::Terminal, Status::Running | Status::Stopping, ["term", session, term]) => {
+                // a Ctrl+C to what runs in the terminal's front, then dsh closes it
+                if let Some((pgid, pids)) = self.built.front.get(id)
+                    && pids.iter().any(|&(p, s)| platform::proc::same_process(p, s))
+                {
+                    if platform::WINDOWS {
+                        for &(p, _) in pids {
+                            platform::proc::signal(p, Sig::Int);
+                        }
+                    } else {
+                        platform::proc::signal_group(*pgid, Sig::Int);
+                    }
+                }
+                vec![
+                    (Duration::from_millis(800), Step::Close(session.to_string(), term.to_string())),
+                    (Duration::from_millis(800) + GRACE, Step::Term),
+                    (Duration::from_millis(800) + GRACE * 2, Step::Kill),
+                ]
+            }
+            _ => now_then_kill(),
+        };
+        let mut st = Stopping { targets, since: Instant::now(), steps };
+        // a step due now runs now
+        while st.steps.first().is_some_and(|(at, _)| at.is_zero()) {
+            let (_, step) = st.steps.remove(0);
+            run_step(&step, &st.targets, self.dsh.as_ref(), dsh_pid);
+        }
+        self.stopping.insert(id.to_string(), st);
+        self.dirty = true;
+        self.scan();
+        self.publish();
+    }
+
+    fn advance_stop(&mut self, id: &str) {
+        let dsh_pid = self.dsh.as_ref().map_or(0, |d| d.inst.pid);
+        let Some(st) = self.stopping.get_mut(id) else { return };
+        let now = Instant::now();
+        while st.steps.first().is_some_and(|(at, _)| now >= st.since + *at) {
+            let (_, step) = st.steps.remove(0);
+            // nothing left to signal: skip what is only signals
+            if matches!(step, Step::Term | Step::Kill) && !alive(&st.targets) {
+                continue;
+            }
+            run_step(&step, &st.targets, self.dsh.as_ref(), dsh_pid);
+        }
+        if st.steps.is_empty() && !alive(&st.targets) {
+            self.stopping.remove(id);
+            self.end_stopped(id);
+        }
+        self.dirty = true;
+    }
+}
+
+/// `LLM_PANEL_DSH_LOG=1`: what dsh's streams send, and the Stops, on stderr.
+fn debug() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LLM_PANEL_DSH_LOG").is_ok_and(|v| v == "1"))
+}
+
+fn now_then_kill() -> Vec<(Duration, Step)> {
+    vec![(Duration::ZERO, Step::Term), (GRACE, Step::Kill)]
+}
+
+fn stream_name(k: &Key) -> &'static str {
+    match k {
+        Key::Jobs(_) => "jobs",
+        Key::Terms(_) => "terminals",
+        Key::State(_) => "state",
+    }
+}
+
+fn same_path(a: &str, b: &std::path::Path) -> bool {
+    PathBuf::from(a) == b
+}
+
+fn run_step(step: &Step, t: &Targets, dsh: Option<&LiveDsh>, dsh_pid: i32) {
+    match step {
+        Step::Close(session, term) => {
+            if let Some(d) = dsh {
+                let _ = d.inst.client.close_terminal(session, term);
+            }
+        }
+        Step::Term => signal_targets(t, Sig::Term, dsh_pid),
+        Step::Kill => signal_targets(t, Sig::Kill, dsh_pid),
+    }
+}
+
+/// Any of the targets still runs.
+fn alive(t: &Targets) -> bool {
+    t.pids.iter().any(|&(p, s)| platform::proc::same_process(p, s)) || t.cgroups.iter().any(|c| !platform::proc::cgroup_pids(c).is_empty())
+}
+
+/// Signals the targets: each scope's processes (SIGKILL: the whole scope at once), each process
+/// group while one of the recorded processes is in it, and each recorded process that is still
+/// the same one. Never dsh itself or this process.
+fn signal_targets(t: &Targets, sig: Sig, dsh_pid: i32) {
+    let me = std::process::id() as i32;
+    for cg in &t.cgroups {
+        if sig == Sig::Kill && platform::proc::cgroup_kill(cg) {
+            continue;
+        }
+        for pid in platform::proc::cgroup_pids(cg) {
+            if pid != me && pid != dsh_pid && pid > 1 {
+                platform::proc::signal(pid, sig);
+            }
+        }
+    }
+    let live: Vec<(i32, u64)> = t.pids.iter().copied().filter(|&(p, s)| p != me && p != dsh_pid && platform::proc::same_process(p, s)).collect();
+    for &g in &t.pgids {
+        let ours = live.iter().any(|&(p, _)| platform::proc::facts_of(p).is_some_and(|f| f.pgid == g));
+        if ours && g != dsh_pid && g > 1 {
+            platform::proc::signal_group(g, sig);
+        }
+    }
+    for &(p, s) in &live {
+        if platform::proc::same_process(p, s) {
+            if sig == Sig::Kill && platform::WINDOWS {
+                platform::proc::kill_tree(p);
+            } else {
+                platform::proc::signal(p, sig);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dsh_stops_only_when_the_screen_is_left_with_nothing_running() {
+        assert!(!should_stop(true, false, 0, 0), "the screen is open");
+        assert!(!should_stop(false, true, 0, 0), "a task runs");
+        assert!(!should_stop(false, false, 1, 0), "a process is listed");
+        assert!(!should_stop(false, false, 0, 1), "a Stop is under way");
+        assert!(should_stop(false, false, 0, 0));
+    }
+
+    #[test]
+    fn the_counts_follow_the_design() {
+        let row = |id: &str, kind, status| Row { id: id.into(), kind, label: String::new(), project: String::new(), status, started_ms: 0, ended_ms: 0, ports: vec![] };
+        let mut v = View { rows: vec![row("a", Kind::Process, Status::Running)], ..Default::default() };
+        assert!(!v.stop_all_shown());
+        assert_eq!(v.quit_note().unwrap(), "1 process is running; quitting stops it.");
+        v.rows.push(row("b", Kind::Leftover, Status::Running));
+        assert!(v.stop_all_shown());
+        assert_eq!(v.leftover_note().unwrap(), "LLM Panel didn't shut down cleanly last time, so 1 process it had started is still running.");
+        v.rows[1].status = Status::Stopping;
+        assert!(!v.stop_all_shown());
+        assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");
+        // ended rows: listed, but they keep nothing alive
+        v.rows.push(row("c", Kind::Background, Status::Exited(Some(1))));
+        v.rows.push(row("d", Kind::Background, Status::Failed));
+        v.rows.push(row("e", Kind::Terminal, Status::Stopped));
+        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 3, failed: 1, leftover: 1, servers: 0 });
+        assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");
+        assert!(v.clear_ended_shown());
+        // MCP servers: listed, counted apart, never in the quit prompt or Stop all
+        v.rows.push(row("mcp:files:900", Kind::Process, Status::Running));
+        v.rows.push(row("mcp:docs:900", Kind::Process, Status::Running));
+        v.rows.push(row("mcp:old:800~5", Kind::Process, Status::Stopped));
+        assert_eq!(v.rows[5].mcp_server(), Some("files"));
+        assert_eq!(v.rows[7].mcp_server(), Some("old"));
+        assert_eq!(v.rows[0].mcp_server(), None);
+        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 4, failed: 1, leftover: 1, servers: 2 });
+        assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");
+        assert!(!v.stop_all_shown());
+    }
+}

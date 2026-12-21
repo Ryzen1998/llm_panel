@@ -104,6 +104,12 @@ pub fn same_process(pid: i32, start: u64) -> bool {
     stat(pid).is_some_and(|(_, s)| s == start)
 }
 
+/// This boot's id: a process's start time (`same_process`) is counted from the boot, so a pid
+/// and start time saved before a reboot can name another process after it.
+pub fn boot_id() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 /// All live descendants of `pid` as (pid, start time), found by following parent links in `/proc`.
 pub fn descendants(pid: i32) -> Vec<(i32, u64)> {
     let all: Vec<(i32, i32, u64)> = std::fs::read_dir("/proc")
@@ -228,4 +234,207 @@ pub fn find_user_procs(pred: impl Fn(&[u8], &[&[u8]]) -> bool) -> Vec<i32> {
         }
     }
     pids
+}
+
+/// What the Code screen's list of running processes needs to know about one process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Facts {
+    pub pid: i32,
+    pub ppid: i32,
+    /// Process group and session (Windows has neither: 0 there).
+    pub pgid: i32,
+    pub sid: i32,
+    /// The process group in front on the process's terminal (-1 or 0 without one; 0 on Windows).
+    pub tpgid: i32,
+    /// Start time as the OS counts it (clock ticks since boot here): with the pid, it names this
+    /// process and no later one that gets the same pid.
+    pub start: u64,
+    /// Start time in milliseconds since the Unix epoch.
+    pub start_ms: u64,
+}
+
+fn boot_ms() -> u64 {
+    static BOOT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *BOOT.get_or_init(|| {
+        std::fs::read_to_string("/proc/stat")
+            .ok()
+            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("btime ")?.trim().parse::<u64>().ok()))
+            .map_or(0, |s| s * 1000)
+    })
+}
+
+fn ticks_per_s() -> u64 {
+    // SAFETY: sysconf only reads a constant
+    let t = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    if t > 0 { t as u64 } else { 100 }
+}
+
+/// [`Facts`] from the text of `/proc/<pid>/stat`, with the boot time (ms since the epoch) and the
+/// clock's ticks per second. None for a zombie.
+pub fn parse_facts(pid: i32, stat: &str, boot_ms: u64, ticks_per_s: u64) -> Option<Facts> {
+    let f: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
+    if matches!(*f.first()?, "Z" | "X") {
+        return None;
+    }
+    let start: u64 = f.get(19)?.parse().ok()?;
+    Some(Facts {
+        pid,
+        ppid: f.get(1)?.parse().ok()?,
+        pgid: f.get(2)?.parse().ok()?,
+        sid: f.get(3)?.parse().ok()?,
+        tpgid: f.get(5)?.parse().ok()?,
+        start,
+        start_ms: boot_ms + start * 1000 / ticks_per_s.max(1),
+    })
+}
+
+/// [`Facts`] of a running process.
+pub fn facts_of(pid: i32) -> Option<Facts> {
+    parse_facts(pid, &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?, boot_ms(), ticks_per_s())
+}
+
+/// [`Facts`] of every running process (zombies left out).
+pub fn all_facts() -> Vec<Facts> {
+    let (boot, ticks) = (boot_ms(), ticks_per_s());
+    pids()
+        .into_iter()
+        .filter_map(|p| parse_facts(p, &std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?, boot, ticks))
+        .collect()
+}
+
+/// The process's control group (cgroup v2: the path after `0::` in `/proc/<pid>/cgroup`). A
+/// systemd scope is one: everything a program started inside one stays in it, whatever it does.
+pub fn cgroup(pid: i32) -> Option<String> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    text.lines().find_map(|l| l.strip_prefix("0::")).map(|p| p.trim().to_string()).filter(|p| !p.is_empty())
+}
+
+/// The processes in a control group (by its path from [`cgroup`]), not those of groups inside it.
+pub fn cgroup_pids(path: &str) -> Vec<i32> {
+    let file = std::path::Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/')).join("cgroup.procs");
+    std::fs::read_to_string(file).map(|t| t.lines().filter_map(|l| l.trim().parse().ok()).collect()).unwrap_or_default()
+}
+
+/// The (socket inode, port) of each listening TCP socket in the text of `/proc/<pid>/net/tcp` or
+/// `tcp6`.
+pub fn parse_listen(text: &str) -> Vec<(u64, u16)> {
+    text.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            // 0A: TCP_LISTEN
+            if f.get(3)? != &"0A" {
+                return None;
+            }
+            let port = u16::from_str_radix(f.get(1)?.rsplit_once(':')?.1, 16).ok()?;
+            Some((f.get(9)?.parse().ok()?, port))
+        })
+        .collect()
+}
+
+/// The TCP ports each of `pids` listens on (none for a process that listens on nothing), read from
+/// the sockets it holds open and the listening sockets of its network namespace.
+pub fn listening_ports(pids: &[i32]) -> std::collections::HashMap<i32, Vec<u16>> {
+    use std::collections::HashMap;
+    let mut by_netns: HashMap<String, HashMap<u64, u16>> = HashMap::new();
+    let mut out = HashMap::new();
+    for &pid in pids {
+        let Ok(dir) = std::fs::read_dir(format!("/proc/{pid}/fd")) else { continue };
+        let inodes: Vec<u64> = dir
+            .flatten()
+            .filter_map(|e| {
+                let link = std::fs::read_link(e.path()).ok()?;
+                link.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
+            })
+            .collect();
+        if inodes.is_empty() {
+            continue;
+        }
+        let ns = std::fs::read_link(format!("/proc/{pid}/ns/net")).map(|l| l.to_string_lossy().into_owned()).unwrap_or_default();
+        let listening = by_netns.entry(ns).or_insert_with(|| {
+            ["tcp", "tcp6"]
+                .iter()
+                .flat_map(|f| parse_listen(&std::fs::read_to_string(format!("/proc/{pid}/net/{f}")).unwrap_or_default()))
+                .collect()
+        });
+        let mut ports: Vec<u16> = inodes.iter().filter_map(|i| listening.get(i).copied()).collect();
+        ports.sort_unstable();
+        ports.dedup();
+        if !ports.is_empty() {
+            out.insert(pid, ports);
+        }
+    }
+    out
+}
+
+/// Several variables of the process's environment at once (as it started), in the order of
+/// `keys`. None when the environment can't be read (another user's process, or gone).
+pub fn env_values(pid: i32, keys: &[&str]) -> Option<Vec<Option<String>>> {
+    let data = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let mut out = vec![None; keys.len()];
+    for kv in data.split(|b| *b == 0) {
+        for (i, k) in keys.iter().enumerate() {
+            if out[i].is_none() && kv.len() > k.len() && kv.starts_with(k.as_bytes()) && kv[k.len()] == b'=' {
+                out[i] = Some(String::from_utf8_lossy(&kv[k.len() + 1..]).into_owned());
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The process's working folder.
+pub fn cwd(pid: i32) -> Option<std::path::PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+/// Kills every process in a control group at once (cgroup v2's `cgroup.kill`, Linux 5.14+).
+/// False when the group can't be killed that way (gone, not ours, or an older kernel).
+pub fn cgroup_kill(path: &str) -> bool {
+    let file = std::path::Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/')).join("cgroup.kill");
+    !path.trim_matches('/').is_empty() && std::fs::write(file, b"1").is_ok()
+}
+
+/// Ends a process and everything it started at once (SIGKILL to each, children first).
+pub fn kill_tree(pid: i32) {
+    let mut all = descendants(pid);
+    all.reverse();
+    signal_all(&all, Sig::Kill);
+    signal(pid, Sig::Kill);
+}
+
+#[cfg(test)]
+mod dsh_list_tests {
+    use super::*;
+
+    #[test]
+    fn facts_come_from_stat_and_zombies_are_left_out() {
+        let stat = "4242 (python3 (x) y) S 4200 4241 4241 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 12345 1000 10 18446744073709551615";
+        let f = parse_facts(4242, stat, 1_700_000_000_000, 100).unwrap();
+        assert_eq!((f.ppid, f.pgid, f.sid, f.tpgid, f.start), (4200, 4241, 4241, -1, 12345));
+        assert_eq!(f.start_ms, 1_700_000_000_000 + 123_450);
+        assert!(parse_facts(1, &stat.replace(") S ", ") Z "), 0, 100).is_none());
+    }
+
+    #[test]
+    fn only_listening_sockets_count() {
+        let text = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+           0: 0100007F:4A61 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 555 1 0000 100 0 0 10 0\n\
+           1: 0100007F:4A62 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1000        0 556 1 0000 100 0 0 10 0\n";
+        assert_eq!(parse_listen(text), vec![(555, 0x4A61)]);
+        let v6 = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+           0: 00000000000000000000000001000000:1F90 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 777 1 0000 100 0 0 10 0\n";
+        assert_eq!(parse_listen(v6), vec![(777, 8080)]);
+    }
+
+    #[test]
+    fn a_listening_socket_of_this_process_is_found() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let me = std::process::id() as i32;
+        assert!(listening_ports(&[me]).get(&me).is_some_and(|p| p.contains(&port)));
+        let f = facts_of(me).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        assert!(f.start_ms <= now + 1000 && f.start_ms + 24 * 3600 * 1000 > now, "{} vs {now}", f.start_ms);
+        assert!(all_facts().iter().any(|x| x.pid == me));
+    }
 }

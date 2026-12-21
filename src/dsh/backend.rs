@@ -1,0 +1,1615 @@
+//! dsh as the Code screen's engine ([`Backend`]): the screen's [`Cmd`]s become dsh's calls, and
+//! dsh's conversation streams ([`conv`]) and the gate's requests ([`gate`]) become the screen's
+//! [`Ev`]s, as jcode's client gives them. Review, Plan, the approval cards and the loop guard work
+//! as on jcode.
+//!
+//! - **Start:** the Running list's engine ([`watch::Engine`]) starts dsh with the gate's patch.
+//!   Nothing is sent to dsh until the gate's plugin said hello; then [`Ev::HelloOk`].
+//! - **Sessions:** a workspace per project, a session per conversation, one `session/follow`
+//!   stream per session the screen has open.
+//! - **Modes:** Ask and Review run in dsh's `workspace-write` sandbox, Turbo in
+//!   `danger-full-access`, Plan in `read-only` with dsh's own plan mode; the gate ([`policy`])
+//!   decides every call in each mode, as jcode's does.
+//! - **Fails closed:** without the gate's hello nothing is sent; if its connection goes, dsh is
+//!   stopped and the screen hears that the engine stopped ([`Ev::EngineDown`]).
+//! - **Rewind:** dsh takes nothing out of a session; it forks the start of one into a new
+//!   session. A rewind forks the session before the turn taken back, and the screen keeps its id
+//!   for the fork: commands for it go to the fork, and the fork's events come back under it
+//!   ([`Rewinds`], kept in `rewinds.json` beside the rules). Undo rewind goes back one fork.
+//! - **MCP:** before a session is made or opened, dsh's servers are set for its project
+//!   ([`super::mcp`]); their state comes from `mcpManager/watch` ([`Ev::McpReady`]). LLM Panel's
+//!   own server's screenshot calls come on the gate's panel socket, matched to the calls the gate
+//!   let through.
+use super::client::{CallError, Client, Mux, StreamMsg, inner};
+use super::conv::{self, Conv};
+use super::gate::{self, Gate};
+use super::mcp::Mcp;
+use super::policy::{self, Verdict};
+use super::watch::{self, DshState};
+use crate::agent::{
+    ApprovalMode, Backend, Cmd, DownReason, Emitter, Ev, HistoryMessage, HistoryTool, Image, Link, PermissionDecision, QuestionKind, SessionInfo, StopReason,
+};
+use crate::jcode::RuleBook;
+use crate::mcp::Origin;
+use crate::plan;
+use crate::platform::ipc::Stream;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long dsh may take to start.
+const START_WITHIN: Duration = Duration::from_secs(150);
+/// How long dsh may take to load LLM Panel's gate once it's up.
+const HELLO_WITHIN: Duration = Duration::from_secs(20);
+/// A call to dsh.
+const CALL: Duration = Duration::from_secs(30);
+/// A compaction (a model call).
+const COMPACT: Duration = Duration::from_secs(900);
+/// The loop guard: the same call failing the same way this many times in a row stops the turn,
+/// as on the jcode screen (`code.rs`'s `STUCK_AFTER`).
+pub const STUCK_AFTER: usize = 3;
+/// How many older pages of a session's events the transcript reads at most.
+const HISTORY_PAGES: usize = 40;
+
+const DENIED: &str = "The user denied this tool call.";
+const STOPPED: &str = "The user stopped the task, so this tool call was not run.";
+const CLOSED: &str = "LLM Panel closed, so this tool call was not run.";
+const REMOTE: &str = "LLM Panel only approves tool calls on this computer.";
+const NO_GATE: &str = "LLM Panel's gate didn't load in DeepSeek Harness, so the coding agent wasn't used. Try again; if it keeps happening, DeepSeek Harness may need updating.";
+const GATE_GONE: &str = "LLM Panel lost its gate inside DeepSeek Harness, so the coding agent was stopped. Nothing ran without asking.";
+
+/// dsh's sandbox for each mode.
+pub fn preset(mode: ApprovalMode) -> &'static str {
+    match mode {
+        ApprovalMode::Ask | ApprovalMode::Review => "workspace-write",
+        ApprovalMode::Turbo => "danger-full-access",
+        ApprovalMode::Plan => "read-only",
+    }
+}
+
+/// The screenshot tool of LLM Panel's own MCP server, as dsh names it.
+fn shot_tool() -> String {
+    format!("mcp__{}__{}", plan::SERVER, plan::SHOT_TOOL)
+}
+
+/// The Think level as dsh's model entry names it (the screen sends jcode's names).
+pub fn dsh_effort(effort: &str) -> &str {
+    match effort {
+        "none" | "off" => "off",
+        "medium" | "xhigh" => "high",
+        e => e,
+    }
+}
+
+/// The screen's name for dsh's Think level.
+pub fn screen_effort(effort: &str) -> &str {
+    if effort == "off" { "none" } else { effort }
+}
+
+/// The Code screen's engine on dsh.
+pub struct Dsh {
+    watch: Arc<watch::Engine>,
+    gate: Arc<Gate>,
+    /// Where the Always-allow rules are kept.
+    rules: PathBuf,
+    /// dsh's MCP servers.
+    mcp: Arc<Mcp>,
+}
+
+impl Dsh {
+    /// The Running list's engine must start dsh with `gate`'s patch ([`watch::Setup::with_patch`])
+    /// and `mcp`'s ([`watch::Setup::with_mcp`]).
+    pub fn new(watch: Arc<watch::Engine>, gate: Arc<Gate>, rules: PathBuf, mcp: Arc<Mcp>) -> Dsh {
+        Dsh { watch, gate, rules, mcp }
+    }
+}
+
+impl Backend for Dsh {
+    fn name(&self) -> &'static str {
+        "dsh"
+    }
+
+    fn run(self: Box<Self>, link: Link) {
+        let out = link.emitter();
+        let (tx, rx) = channel();
+        let fwd = tx.clone();
+        let _ = std::thread::Builder::new().name("dsh-cmds".into()).spawn(move || {
+            while let Ok(c) = link.recv() {
+                if fwd.send(In::Cmd(c)).is_err() {
+                    return;
+                }
+            }
+            let _ = fwd.send(In::Gone);
+        });
+        let mut w = Worker::new(*self, out, tx);
+        w.run(rx);
+        w.shutdown();
+    }
+}
+
+enum In {
+    Cmd(Cmd),
+    Gone,
+    /// A frame of a session's follow stream (the follow's number, [`Sess::follow`]).
+    Frame(String, u64, StreamMsg),
+    Gate(u64, gate::Msg),
+    /// A frame of dsh's `mcpManager/watch` stream (its number).
+    Servers(u64, StreamMsg),
+    /// A call made off the loop finished.
+    Done(Box<dyn FnOnce(&mut Worker) + Send>),
+}
+
+#[derive(Debug, PartialEq)]
+enum Phase {
+    Starting { since: Instant, ready_at: Option<Instant> },
+    Up,
+    Down,
+}
+
+/// A session the screen opened.
+#[derive(Default)]
+struct Sess {
+    project: Option<PathBuf>,
+    mode: ApprovalMode,
+    conv: Conv,
+    /// The follow stream, while the screen shows the session: its number here (fixed before it
+    /// opens, so its first frame is known as its own) and the mux's id.
+    follow: Option<(u64, String)>,
+    /// Reopen the follow stream after this (it ended by itself).
+    refollow: Option<Instant>,
+    /// The screen's messages sent and not started yet, and steers not taken yet.
+    queued: usize,
+    steers: usize,
+    /// The loop guard: the last failure's key, and how many times in a row.
+    failing: Option<(String, usize)>,
+    /// The events of the last transcript read (for `context`'s unfinished calls).
+    records: Vec<Value>,
+}
+
+/// Rewound sessions: the screen's session id, and dsh's forks of it standing behind it.
+#[derive(Default, Serialize, Deserialize)]
+struct Rewinds {
+    /// The screen's session id → the forks behind it, the newest last.
+    #[serde(default)]
+    rewound: BTreeMap<String, Vec<String>>,
+    /// Forks an Undo rewind left: not listed.
+    #[serde(default)]
+    undone: BTreeSet<String>,
+}
+
+impl Rewinds {
+    fn load(path: &Path) -> Rewinds {
+        std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.rewound.is_empty() && self.undone.is_empty()
+    }
+
+    /// dsh's session behind the screen's `id`.
+    fn behind(&self, id: &str) -> String {
+        self.rewound.get(id).and_then(|v| v.last()).cloned().unwrap_or_else(|| id.to_string())
+    }
+
+    /// The screen's id for dsh's session `sid`, when it stands behind another id.
+    fn shown_as(&self, sid: &str) -> Option<String> {
+        self.rewound.iter().find(|(_, v)| v.last().is_some_and(|l| l == sid)).map(|(k, _)| k.clone())
+    }
+
+    /// dsh's list as the screen knows it: a rewound session once, under its id, as its newest
+    /// fork; the sessions it was forked from, and forks taken back, left out.
+    fn list(&self, sessions: &mut Vec<SessionInfo>) {
+        let hidden: HashSet<&str> = self
+            .rewound
+            .iter()
+            .flat_map(|(k, v)| std::iter::once(k.as_str()).chain(v[..v.len().saturating_sub(1)].iter().map(String::as_str)))
+            .chain(self.undone.iter().map(String::as_str))
+            .collect();
+        sessions.retain(|s| !hidden.contains(s.session_id.as_str()));
+        for s in sessions.iter_mut() {
+            if let Some(k) = self.shown_as(&s.session_id) {
+                s.session_id = k;
+            }
+        }
+    }
+}
+
+/// A call the user is asked about.
+struct Waiting {
+    gate: u64,
+    id: String,
+    session: String,
+    tool: String,
+    input: Value,
+    reason: Option<String>,
+    /// A sandbox escalation (no Always allow).
+    escalation: bool,
+    call_id: Option<String>,
+}
+
+/// A call of LLM Panel's own MCP server the gate let through, until the server asks for it.
+struct PanelCall {
+    session: String,
+    call_id: Option<String>,
+    input: Value,
+    at: Instant,
+}
+
+/// A screenshot being taken: its answer goes on `conn` (taken by whoever answers first).
+struct Shooting {
+    session: String,
+    cancel: Arc<AtomicBool>,
+    conn: Arc<Mutex<Option<Stream>>>,
+}
+
+/// A question (or a plan) the user is asked.
+struct Asking {
+    gate: u64,
+    id: String,
+    session: String,
+    call_id: Option<String>,
+    questions: Vec<Value>,
+    answers: Vec<Value>,
+    plan: bool,
+}
+
+struct Worker {
+    watch: Arc<watch::Engine>,
+    gate: Arc<Gate>,
+    out: Emitter,
+    tx: Sender<In>,
+    phase: Phase,
+    client: Option<Client>,
+    mux: Option<Mux>,
+    /// The gate's connection, once its plugin said hello.
+    gate_no: Option<u64>,
+    /// Commands that came before dsh was up.
+    held: VecDeque<Cmd>,
+    sessions: HashMap<String, Sess>,
+    /// Subagents' sessions: their parent.
+    parents: HashMap<String, String>,
+    waiting: HashMap<String, Waiting>,
+    asking: HashMap<String, Asking>,
+    rules: RuleBook,
+    rewinds: Rewinds,
+    rewinds_path: PathBuf,
+    mcp: Arc<Mcp>,
+    panel_calls: Vec<PanelCall>,
+    shots: Vec<Shooting>,
+    /// dsh's `mcpManager/watch` stream (its number and the mux's id), and when to open it again.
+    servers_watch: Option<(u64, String)>,
+    servers_retry: Option<Instant>,
+    /// The servers' state when they last settled: the tools they offer and those that failed.
+    mcp_ready: Option<(usize, Vec<String>)>,
+    /// dsh's model catalog, read once up.
+    catalog: Option<Value>,
+    n: u64,
+    log: bool,
+}
+
+fn s(v: &Value, k: &str) -> String {
+    v.get(k).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+impl Worker {
+    fn new(d: Dsh, out: Emitter, tx: Sender<In>) -> Worker {
+        let rewinds_path = d.rules.with_file_name("rewinds.json");
+        let (rules, why) = RuleBook::load(d.rules);
+        let log = std::env::var_os("LLM_PANEL_DSH_LOG").is_some_and(|v| v != "0");
+        if let Some(why) = why {
+            eprintln!("dsh: Always-allow rules ignored: {why}");
+        }
+        Worker {
+            watch: d.watch,
+            gate: d.gate,
+            out,
+            tx,
+            phase: Phase::Starting { since: Instant::now(), ready_at: None },
+            client: None,
+            mux: None,
+            gate_no: None,
+            held: VecDeque::new(),
+            sessions: HashMap::new(),
+            parents: HashMap::new(),
+            waiting: HashMap::new(),
+            asking: HashMap::new(),
+            rules,
+            rewinds: Rewinds::load(&rewinds_path),
+            rewinds_path,
+            mcp: d.mcp,
+            panel_calls: Vec::new(),
+            shots: Vec::new(),
+            servers_watch: None,
+            servers_retry: None,
+            mcp_ready: None,
+            catalog: None,
+            n: 0,
+            log,
+        }
+    }
+
+    fn say(&self, what: &str) {
+        if self.log {
+            eprintln!("[dsh-backend] {what}");
+        }
+    }
+
+    fn run(&mut self, rx: Receiver<In>) {
+        let tx = self.tx.clone();
+        self.gate.subscribe(Box::new(move |no, m| tx.send(In::Gate(no, m)).is_ok()));
+        self.watch.open();
+        loop {
+            let wait = if self.phase == Phase::Up { Duration::from_millis(500) } else { Duration::from_millis(100) };
+            match rx.recv_timeout(wait) {
+                Ok(In::Gone) | Err(RecvTimeoutError::Disconnected) => return,
+                Ok(i) => self.take(i),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            while let Ok(i) = rx.try_recv() {
+                if matches!(i, In::Gone) {
+                    return;
+                }
+                self.take(i);
+            }
+            self.tick();
+        }
+    }
+
+    /// The screen left: its sessions' waits get a no, and dsh may stop once nothing runs.
+    fn shutdown(&mut self) {
+        self.gate.unsubscribe();
+        for (_, w) in std::mem::take(&mut self.waiting) {
+            self.gate.send(w.gate, &json!({"id": w.id, "allow": false, "reason": CLOSED}));
+        }
+        for (_, a) in std::mem::take(&mut self.asking) {
+            self.gate.send(a.gate, &json!({"id": a.id, "dismissed": true}));
+        }
+        self.close_shots(|_| true, crate::shot::CLOSED);
+        if let Some(m) = self.mux.take() {
+            for sess in self.sessions.values_mut() {
+                if let Some((_, id)) = sess.follow.take() {
+                    m.cancel(&id);
+                }
+            }
+            if let Some((_, id)) = self.servers_watch.take() {
+                m.cancel(&id);
+            }
+        }
+        self.watch.left();
+    }
+
+    fn take(&mut self, i: In) {
+        match i {
+            In::Cmd(c) => match self.phase {
+                Phase::Up => self.command(c),
+                Phase::Starting { .. } => self.held.push_back(c),
+                Phase::Down => {}
+            },
+            In::Frame(sid, no, m) => self.frame(&sid, no, m),
+            In::Gate(no, m) => self.gate_msg(no, m),
+            In::Servers(no, m) => self.servers_frame(no, m),
+            In::Done(f) => f(self),
+            In::Gone => {}
+        }
+    }
+
+    fn down(&mut self, reason: DownReason, message: String) {
+        if self.phase == Phase::Down {
+            return;
+        }
+        self.say(&format!("down: {message}"));
+        self.phase = Phase::Down;
+        self.emit(Ev::EngineDown { reason, message });
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        match self.phase {
+            Phase::Starting { since, ready_at } => {
+                match self.watch.view().dsh {
+                    DshState::Failed(why) => {
+                        let reason = if why.contains("isn't installed") || why.contains("not found") { DownReason::NotInstalled } else { DownReason::Unreachable };
+                        self.down(reason, why);
+                    }
+                    DshState::Ready => {
+                        let ready_at = ready_at.unwrap_or(now);
+                        self.phase = Phase::Starting { since, ready_at: Some(ready_at) };
+                        match (self.watch.client(), self.gate_no.or_else(|| self.gate.up())) {
+                            (Some(c), Some(no)) => self.up(c, no),
+                            _ if now.duration_since(ready_at) > HELLO_WITHIN => {
+                                self.watch.stop_dsh(NO_GATE);
+                                self.down(DownReason::Unreachable, NO_GATE.into());
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ if now.duration_since(since) > START_WITHIN => self.down(DownReason::Unreachable, "DeepSeek Harness didn't start in time.".into()),
+                    _ => {}
+                }
+            }
+            Phase::Up => {
+                let v = self.watch.view();
+                if v.dsh != DshState::Ready {
+                    let why = match v.dsh {
+                        DshState::Failed(w) => w,
+                        _ => "DeepSeek Harness stopped.".into(),
+                    };
+                    self.down(DownReason::Exited, why);
+                    return;
+                }
+                if self.mux.as_ref().is_none_or(Mux::is_closed) {
+                    self.mux = self.client.as_ref().and_then(|c| c.mux().ok());
+                    for sess in self.sessions.values_mut() {
+                        if sess.follow.take().is_some() {
+                            sess.refollow = Some(now);
+                        }
+                    }
+                    if self.servers_watch.take().is_some() {
+                        self.servers_retry = Some(now);
+                    }
+                }
+                if self.servers_retry.is_some_and(|t| now >= t) {
+                    self.watch_servers();
+                }
+                let due: Vec<String> = self.sessions.iter().filter(|(_, x)| x.refollow.is_some_and(|t| now >= t)).map(|(k, _)| k.clone()).collect();
+                for sid in due {
+                    self.follow(&sid);
+                }
+            }
+            Phase::Down => {}
+        }
+    }
+
+    fn up(&mut self, client: Client, no: u64) {
+        self.gate_no = Some(no);
+        self.mux = client.mux().ok();
+        self.catalog = client.call("models/catalog", json!({}), CALL).ok().and_then(|v| inner(v).ok());
+        self.client = Some(client);
+        self.phase = Phase::Up;
+        self.say("up");
+        self.watch_servers();
+        self.emit(Ev::HelloOk { version: crate::agent::API_VERSION, server: "dsh".into(), capabilities: vec![] });
+        while let Some(c) = self.held.pop_front() {
+            self.command(c);
+        }
+    }
+
+    fn call(&self, method: &str, args: Value) -> Result<Value, CallError> {
+        let c = self.client.as_ref().ok_or_else(|| not_running())?;
+        inner(c.call(method, args, CALL)?)
+    }
+
+    /// A call that may take long (a compaction): off the loop, `then` on it.
+    fn call_later(&self, method: &str, args: Value, wait: Duration, then: impl FnOnce(&mut Worker, Result<Value, CallError>) + Send + 'static) {
+        let Some(c) = self.client.clone() else { return };
+        let tx = self.tx.clone();
+        let method = method.to_string();
+        let _ = std::thread::Builder::new().name("dsh-call".into()).spawn(move || {
+            let r = c.call(&method, args, wait).and_then(inner);
+            let _ = tx.send(In::Done(Box::new(move |w: &mut Worker| then(w, r))));
+        });
+    }
+
+    /// Tells the screen `ev`, under the screen's ids for rewound sessions.
+    fn emit(&self, mut ev: Ev) -> bool {
+        if !self.rewinds.is_empty() {
+            if let Ev::Sessions { sessions } = &mut ev {
+                self.rewinds.list(sessions);
+            } else if let Some(sid) = ev.session_mut()
+                && let Some(k) = self.rewinds.shown_as(sid)
+            {
+                *sid = k;
+            }
+        }
+        self.out.emit(ev)
+    }
+
+    fn error(&self, e: impl std::fmt::Display) {
+        self.emit(Ev::Error { code: String::new(), message: e.to_string() });
+    }
+
+    // ------------------------------------------------------------------ commands
+
+    fn command(&mut self, mut c: Cmd) {
+        self.say(&format!("cmd {}", serde_json::to_string(&c).unwrap_or_default().chars().take(300).collect::<String>()));
+        match &c {
+            Cmd::Rewind { session_id, message_index } => return self.rewind(&session_id.clone(), *message_index),
+            Cmd::RewindUndo { session_id } => return self.rewind_undo(&session_id.clone()),
+            _ => {}
+        }
+        // a rewound session: dsh's fork behind it
+        if let Some(sid) = c.session_mut() {
+            *sid = self.rewinds.behind(sid);
+        }
+        match c {
+            Cmd::ListSessions { limit } => self.list_sessions(limit),
+            Cmd::CreateSession { working_dir } => self.create_session(working_dir),
+            Cmd::AttachSession { session_id } => self.attach(&session_id),
+            Cmd::DetachSession { session_id } => {
+                if let Some(sess) = self.sessions.get_mut(&session_id)
+                    && let Some((_, id)) = sess.follow.take()
+                {
+                    sess.refollow = None;
+                    if let Some(m) = &self.mux {
+                        m.cancel(&id);
+                    }
+                }
+            }
+            Cmd::GetHistory { session_id } => self.history(&session_id),
+            Cmd::SendMessage { session_id, content, images } => self.prompt(&session_id, &content, &images, false),
+            Cmd::SoftInterrupt { session_id, content, images, .. } => self.prompt(&session_id, &content, &images, true),
+            Cmd::Cancel { session_id } => self.cancel(&session_id),
+            Cmd::PermissionResponse { request_id, decision, .. } => self.decide(&request_id, decision),
+            Cmd::Compact { session_id } => self.compact(&session_id),
+            Cmd::Rewind { .. } | Cmd::RewindUndo { .. } => {}
+            Cmd::SetReasoningEffort { session_id, effort } => self.set_effort(&session_id, &effort),
+            Cmd::SetContextCap { .. } => {}
+            Cmd::GetTodoState { session_id } => {
+                let state = self.sessions.get(&session_id).and_then(|x| x.conv.todos.clone()).unwrap_or_default();
+                self.emit(Ev::TodoState { session_id, state });
+            }
+            Cmd::RuntimeCommand { session_id, command, .. } => self.runtime(&session_id, &command),
+            Cmd::RevokeRule { session_id, rule } => {
+                if self.rules.revoke(&session_id, &rule) {
+                    self.save_rules();
+                }
+                let rules = self.rules.rules(&session_id);
+                self.emit(Ev::AlwaysRules { session_id, rules });
+            }
+            Cmd::SetApprovalMode { session_id, mode } => self.set_mode(&session_id, mode),
+            Cmd::ListTools { session_id } => {
+                let tools = self.sessions.get(&session_id).map(|x| x.conv.offered.clone()).unwrap_or_default();
+                self.emit(Ev::Tools { session_id, tools });
+            }
+            Cmd::AnswerQuestion { request_id, answer, .. } => self.answer(&request_id, &answer),
+        }
+    }
+
+    fn list_sessions(&mut self, limit: Option<u32>) {
+        match self.call("session/list", json!({"_request": {}})) {
+            Ok(v) => {
+                let mut sessions: Vec<SessionInfo> = v["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|i| !i["blank"].as_bool().unwrap_or(false) && i["cwd"].is_string())
+                    .filter_map(session_info)
+                    .collect();
+                sessions.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+                if let Some(n) = limit {
+                    sessions.truncate(n as usize);
+                }
+                self.emit(Ev::Sessions { sessions });
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn create_session(&mut self, working_dir: Option<String>) {
+        let Some(dir) = working_dir.filter(|d| Path::new(d).is_absolute()) else {
+            return self.error("A new session needs the project's folder.");
+        };
+        self.prepare_mcp(Path::new(&dir));
+        let client = self.client.clone();
+        let made = client.as_ref().ok_or_else(|| not_running()).and_then(|c| {
+            let ws = c.workspace(Path::new(&dir))?;
+            c.new_session(&ws)
+        });
+        let sid = match made {
+            Ok(sid) => sid,
+            Err(e) => return self.error(format!("Couldn't start a session: {e}")),
+        };
+        self.say(&format!("session {sid} in {dir}"));
+        let sess = self.sessions.entry(sid.clone()).or_default();
+        sess.project = Some(PathBuf::from(&dir));
+        self.watch.track(&sid, &dir);
+        self.sync_preset(&sid);
+        self.follow(&sid);
+        self.emit(Ev::Attached { session: SessionInfo { session_id: sid.clone(), title: None, working_dir: Some(dir), status: "idle".into(), updated_at_ms: Some(now_ms()) } });
+        self.mcp_ready_to(&sid);
+    }
+
+    fn attach(&mut self, sid: &str) {
+        let info = match self.call("session/list", json!({"_request": {}})) {
+            Ok(v) => v["items"].as_array().into_iter().flatten().find(|i| i["sessionId"] == sid).and_then(session_info),
+            Err(e) => return self.error(e),
+        };
+        let Some(info) = info else {
+            return self.error(format!("DeepSeek Harness has no session {sid}."));
+        };
+        if let Some(d) = &info.working_dir {
+            self.prepare_mcp(Path::new(d));
+        }
+        let sess = self.sessions.entry(sid.to_string()).or_default();
+        if let Some(d) = &info.working_dir {
+            sess.project = Some(PathBuf::from(d));
+            self.watch.track(sid, d);
+        }
+        self.sync_preset(sid);
+        self.follow(sid);
+        self.emit(Ev::Attached { session: info });
+        self.mcp_ready_to(sid);
+    }
+
+    /// Opens the session's follow stream (its frames come back as [`In::Frame`]).
+    fn follow(&mut self, sid: &str) {
+        let Some(m) = &self.mux else { return };
+        let args = json!({"request": {
+            "address": {"kind": "session", "sessionId": sid},
+            "activate": true,
+            "assistantStream": true,
+            "maxMessages": 200,
+            "turnWindow": {"minMessages": 20, "minTurns": 1}
+        }});
+        let tx = self.tx.clone();
+        self.n += 1;
+        let (sid2, no) = (sid.to_string(), self.n);
+        let opened = m.open_with("session/follow", args, move |msg| tx.send(In::Frame(sid2.clone(), no, msg)).is_ok());
+        let sess = self.sessions.entry(sid.to_string()).or_default();
+        match opened {
+            Ok(id) => {
+                sess.follow = Some((no, id));
+                sess.refollow = None;
+            }
+            Err(_) => sess.refollow = Some(Instant::now() + Duration::from_secs(1)),
+        }
+    }
+
+    fn history(&mut self, sid: &str) {
+        let records = match self.records(sid) {
+            Ok(r) => r,
+            Err(e) => return self.error(format!("Couldn't read the session: {e}")),
+        };
+        let mut images: HashMap<String, Image> = HashMap::new();
+        for (id, att) in conv::picture_ids(&records) {
+            if let Ok(v) = self.call("session/attachment", json!({"request": {"sessionId": sid, "attachment": att}})) {
+                let mime = v.pointer("/attachment/mediaType").and_then(Value::as_str).or_else(|| att["mediaType"].as_str()).unwrap_or("image/png");
+                if let Some(data) = v["data"].as_str() {
+                    images.insert(id, (mime.to_string(), data.to_string()));
+                }
+            }
+        }
+        let messages = conv::history(&records, &images).into_iter().map(|(m, _)| m).collect();
+        if let Some(sess) = self.sessions.get_mut(sid) {
+            sess.records = records;
+        }
+        self.emit(Ev::History { session_id: sid.to_string(), messages });
+    }
+
+    /// The session's events, every page.
+    fn records(&mut self, sid: &str) -> Result<Vec<Value>, CallError> {
+        let address = json!({"kind": "session", "sessionId": sid});
+        let mut records: Vec<Value> = Vec::new();
+        let mut before: Option<u64> = None;
+        for _ in 0..HISTORY_PAGES {
+            let mut req = json!({"address": address, "maxMessages": 500});
+            if let Some(b) = before {
+                req["beforeSeq"] = json!(b);
+            }
+            let page = self.call("session/events", json!({"request": req}))?;
+            let mut got: Vec<Value> = page["records"].as_array().cloned().unwrap_or_default();
+            let first = got.iter().filter_map(|r| r["event"]["seq"].as_u64()).min();
+            got.append(&mut records);
+            records = got;
+            match (page["hasMore"].as_bool(), first) {
+                (Some(true), Some(f)) if before != Some(f) => before = Some(f),
+                _ => break,
+            }
+        }
+        Ok(records)
+    }
+
+    // ------------------------------------------------------------------ rewind
+
+    /// "Rewind": keep the first `keep` messages (the person's and the agent's, as jcode counts
+    /// them) of the screen's session `id`. dsh forks the session before the first message taken
+    /// back, and the fork stands behind `id` from then on.
+    fn rewind(&mut self, id: &str, keep: usize) {
+        let refuse = |w: &Self, message: String| {
+            w.emit(Ev::Error { code: crate::agent::REWIND_REFUSED.into(), message });
+        };
+        let sid = self.rewinds.behind(id);
+        if self.sessions.get(&sid).is_some_and(|x| x.conv.in_turn) {
+            return refuse(self, "Cannot rewind while a turn is processing.".into());
+        }
+        let records = match self.records(&sid) {
+            Ok(r) => r,
+            Err(e) => return refuse(self, format!("Couldn't read the session: {e}")),
+        };
+        let rows = conv::history(&records, &HashMap::new());
+        let counted = |m: &HistoryMessage| m.role == "user" || m.role == "assistant";
+        let count = rows.iter().filter(|(m, _)| counted(m)).count();
+        if keep == 0 || keep > count {
+            return refuse(self, format!("Invalid message number: {keep}. Valid range: 1-{count}"));
+        }
+        let mut seen = 0;
+        let Some(first_out) = rows.iter().find(|(m, _)| {
+            seen += counted(m) as usize;
+            counted(m) && seen > keep
+        }) else {
+            // all of it kept: nothing to do
+            self.emit(Ev::Ok);
+            return;
+        };
+        let Some(at) = conv::fork_boundary(&records, first_out.1) else {
+            return refuse(self, "the session can't be cut there".into());
+        };
+        let fork = match self.call("session/fork", json!({"request": {"sessionId": sid, "atSeq": at}})) {
+            Ok(v) => match v["sessionId"].as_str() {
+                Some(f) => f.to_string(),
+                None => return refuse(self, format!("DeepSeek Harness didn't say which session it made ({v})")),
+            },
+            Err(e) => return refuse(self, e.to_string()),
+        };
+        self.say(&format!("rewind {id}: {sid} forked at {at} into {fork}"));
+        self.rewinds.rewound.entry(id.to_string()).or_default().push(fork.clone());
+        self.save_rewinds();
+        self.switch_session(&sid, &fork);
+        self.emit(Ev::Ok);
+    }
+
+    /// "Undo rewind": the screen's session `id` goes back to the session the last fork was made
+    /// from. The fork stays in dsh, left out of the list.
+    fn rewind_undo(&mut self, id: &str) {
+        let Some(stack) = self.rewinds.rewound.get_mut(id) else { return };
+        let Some(fork) = stack.pop() else { return };
+        let back = stack.last().cloned().unwrap_or_else(|| id.to_string());
+        if stack.is_empty() {
+            self.rewinds.rewound.remove(id);
+        }
+        self.rewinds.undone.insert(fork.clone());
+        self.save_rewinds();
+        self.say(&format!("undo rewind {id}: back from {fork} to {back}"));
+        self.switch_session(&fork, &back);
+        self.emit(Ev::Ok);
+    }
+
+    /// The screen's session moves from dsh's session `from` to `to`: the follow stream, the
+    /// Running list's tracking, the mode, the Always-allow rules and the Think level go with it.
+    fn switch_session(&mut self, from: &str, to: &str) {
+        let (project, mode, model) = match self.sessions.get_mut(from) {
+            Some(x) => {
+                if let Some((_, id)) = x.follow.take()
+                    && let Some(m) = &self.mux
+                {
+                    m.cancel(&id);
+                }
+                x.refollow = None;
+                (x.project.clone(), x.mode, x.conv.model.clone())
+            }
+            None => (None, ApprovalMode::default(), None),
+        };
+        let sess = self.sessions.entry(to.to_string()).or_default();
+        sess.project = project.clone();
+        sess.mode = mode;
+        if let Some(d) = &project {
+            self.watch.track(to, &d.to_string_lossy());
+        }
+        let want = self.rules.rules(from);
+        for r in self.rules.rules(to) {
+            if !want.contains(&r) {
+                self.rules.revoke(to, &r);
+            }
+        }
+        for r in want {
+            self.rules.add(to, r);
+        }
+        self.save_rules();
+        self.sync_preset(to);
+        self.follow(to);
+        self.sync_plan_mode(to);
+        if let Some((_, _, Some(effort))) = model {
+            self.set_effort(to, screen_effort(&effort));
+        }
+    }
+
+    fn save_rewinds(&self) {
+        let text = serde_json::to_string_pretty(&self.rewinds).unwrap_or_default();
+        if let Err(e) = crate::mcp::write_private(&self.rewinds_path, text.as_bytes()) {
+            eprintln!("dsh: couldn't keep the rewound sessions: {e}");
+        }
+    }
+
+    fn prompt(&mut self, sid: &str, text: &str, images: &[Image], steer: bool) {
+        // dsh's own plan mode tells the model what to do: not the note for jcode's tools
+        let text = plan::strip_note(text).unwrap_or(text);
+        let mut content = Vec::new();
+        if !text.is_empty() {
+            content.push(json!({"type": "text", "text": text}));
+        }
+        for (i, (mime, data)) in images.iter().enumerate() {
+            content.push(json!({"type": "image", "mediaType": mime, "data": data, "name": format!("picture-{}.{}", i + 1, mime.rsplit('/').next().unwrap_or("png"))}));
+        }
+        if content.is_empty() {
+            return;
+        }
+        if !steer {
+            self.sync_plan_mode(sid);
+        }
+        self.n += 1;
+        let req = json!({"request": {"requestId": format!("lp-{}-{}", std::process::id(), self.n), "sessionId": sid, "mode": if steer { "steer" } else { "queue" }, "content": content}});
+        match self.call("session/prompt", req) {
+            Ok(_) => {
+                if let Some(x) = self.sessions.get_mut(sid) {
+                    if steer {
+                        x.steers += 1;
+                    } else {
+                        x.queued += 1;
+                    }
+                }
+                self.emit(Ev::MessageAccepted { session_id: sid.to_string() });
+            }
+            Err(e) => self.error(format!("DeepSeek Harness didn't take the message: {e}")),
+        }
+    }
+
+    fn cancel(&mut self, sid: &str) {
+        // what waits on the user in this session gets its answer first
+        let keys: Vec<String> = self.waiting.iter().filter(|(_, w)| w.session == sid).map(|(k, _)| k.clone()).collect();
+        for k in keys {
+            if let Some(w) = self.waiting.remove(&k) {
+                self.gate.send(w.gate, &json!({"id": w.id, "allow": false, "reason": STOPPED}));
+            }
+        }
+        let keys: Vec<String> = self.asking.iter().filter(|(_, a)| a.session == sid).map(|(k, _)| k.clone()).collect();
+        for k in keys {
+            if let Some(a) = self.asking.remove(&k) {
+                self.gate.send(a.gate, &json!({"id": a.id, "dismissed": true}));
+            }
+        }
+        self.close_shots(|x| x.session == sid, crate::shot::STOPPED);
+        self.panel_calls.retain(|p| p.session != sid);
+        if let Err(e) = self.call("session/cancel", json!({"request": {"sessionId": sid}})) {
+            self.error(format!("Couldn't stop the task: {e}"));
+        }
+        self.sync_plan_mode(sid);
+    }
+
+    fn compact(&mut self, sid: &str) {
+        let sid2 = sid.to_string();
+        self.emit(Ev::SessionStatus { session_id: sid.to_string(), status: "compacting".into() });
+        self.call_later("commands/execute", json!({"agentId": sid, "line": "/compact", "submittedAttachments": []}), COMPACT, move |w, r| {
+            let message = match r {
+                Ok(v) => {
+                    let text = v.pointer("/result/text").and_then(Value::as_str).unwrap_or_default().to_string();
+                    match v.pointer("/result/kind").and_then(Value::as_str) {
+                        Some("success") => text,
+                        _ => format!("Cannot compact: {}", if text.is_empty() { "DeepSeek Harness refused." } else { &text }),
+                    }
+                }
+                Err(e) => format!("Cannot compact: {e}"),
+            };
+            w.emit(Ev::Compacted { session_id: sid2, message });
+        });
+    }
+
+    /// The model route a session uses (for `selectModel`): its own, else dsh's default.
+    fn route(&self, sid: &str) -> Option<(String, String)> {
+        if let Some(r) = self.sessions.get(sid).and_then(|x| x.conv.route.clone()) {
+            return Some(r);
+        }
+        let d = self.catalog.as_ref()?.get("default")?;
+        Some((d["provider"].as_str()?.to_string(), d["model"].as_str()?.to_string()))
+    }
+
+    fn set_effort(&mut self, sid: &str, effort: &str) {
+        let Some((provider, model)) = self.route(sid) else {
+            return self.error("DeepSeek Harness has no model to set the Think level on.");
+        };
+        // a model with no levels (a remote profile's, as in Chat) gets none: the level stays the
+        // screen's choice for when it has them
+        if self.catalog.as_ref().is_some_and(|c| model_efforts(c, &provider, &model).is_none()) {
+            self.emit(Ev::ModelInfo { session_id: sid.to_string(), provider: Some(provider), model: Some(model), reasoning_effort: Some(effort.to_string()) });
+            return;
+        }
+        let want = dsh_effort(effort);
+        let r = self.call("session/selectModel", json!({"request": {"sessionId": sid, "provider": provider, "model": model, "reasoningEffort": want}}));
+        match r {
+            Ok(v) => {
+                let sel = &v["selected"];
+                self.emit(Ev::ModelInfo {
+                    session_id: sid.to_string(),
+                    provider: sel["provider"].as_str().map(str::to_string).or(Some(provider)),
+                    model: sel["model"].as_str().map(str::to_string).or(Some(model)),
+                    reasoning_effort: Some(screen_effort(sel["reasoningEffort"].as_str().unwrap_or(want)).to_string()),
+                });
+            }
+            Err(e) => self.error(format!("Couldn't set the Think level: {e}")),
+        }
+    }
+
+    fn runtime(&mut self, sid: &str, command: &str) {
+        if command != "context" {
+            self.emit(Ev::Ok);
+            return;
+        }
+        // as jcode's `context` gives it: the last call's size, and calls that never finished
+        let sess = self.sessions.get(sid);
+        let used = sess.and_then(|x| x.conv.used);
+        let open: Vec<HistoryTool> = sess.map(|x| conv::unfinished(&x.records)).unwrap_or_default();
+        let mut messages = Vec::new();
+        if let Some((prompt, output)) = used {
+            messages.push(json!({"role": "assistant", "content": [], "token_usage": {"prompt_tokens": prompt, "output_tokens": output}}));
+        }
+        if !open.is_empty() {
+            let blocks: Vec<Value> = open.iter().map(|t| json!({"type": "tool_use", "id": t.id, "name": t.name, "input": t.input})).collect();
+            messages.push(json!({"role": "assistant", "content": blocks}));
+        }
+        self.emit(Ev::RuntimeCommandResult { session_id: sid.to_string(), command: "context".into(), data: json!({"messages": messages}), message: String::new() });
+    }
+
+    fn set_mode(&mut self, sid: &str, mode: ApprovalMode) {
+        let sess = self.sessions.entry(sid.to_string()).or_default();
+        let was = sess.mode;
+        sess.mode = mode;
+        self.say(&format!("{sid}: mode {} -> {}", was.key(), mode.key()));
+        self.sync_preset(sid);
+        self.sync_plan_mode(sid);
+    }
+
+    /// dsh's sandbox, as the session's mode says.
+    fn sync_preset(&mut self, sid: &str) {
+        let mode = self.sessions.get(sid).map(|x| x.mode).unwrap_or_default();
+        if let Some(c) = &self.client
+            && let Err(e) = c.set_preset(sid, preset(mode))
+        {
+            self.error(format!("Couldn't set the sandbox: {e}"));
+        }
+    }
+
+    /// dsh's plan mode, as the session's mode says. dsh switches between turns at once, and during
+    /// a turn from its next step. Not while a plan review waits and the mode isn't Plan: approving
+    /// the plan leaves plan mode, and any other answer syncs again.
+    fn sync_plan_mode(&mut self, sid: &str) {
+        let reviewing = self.asking.values().any(|a| a.session == sid && a.plan);
+        let Some(sess) = self.sessions.get(sid) else { return };
+        let want = sess.mode == ApprovalMode::Plan;
+        if sess.conv.plan_mode.unwrap_or(false) == want || (reviewing && !want) {
+            return;
+        }
+        let line = if want { "/plan" } else { "/plan off" };
+        match self.call("commands/execute", json!({"agentId": sid, "line": line, "submittedAttachments": []})) {
+            Ok(v) if v.pointer("/result/kind").and_then(Value::as_str) == Some("error") => {
+                self.say(&format!("{line}: {}", v.pointer("/result/text").and_then(Value::as_str).unwrap_or("")));
+            }
+            Ok(_) => {
+                if let Some(x) = self.sessions.get_mut(sid) {
+                    x.conv.plan_mode = Some(want);
+                }
+            }
+            Err(e) => self.say(&format!("{line}: {e}")),
+        }
+    }
+
+    // ------------------------------------------------------------------ streams
+
+    fn frame(&mut self, sid: &str, no: u64, m: StreamMsg) {
+        let Some(sess) = self.sessions.get_mut(sid) else { return };
+        if sess.follow.as_ref().map(|f| f.0) != Some(no) {
+            return;
+        }
+        let v = match m {
+            StreamMsg::Item(v) => v,
+            StreamMsg::Error(_) | StreamMsg::End => {
+                sess.follow = None;
+                sess.refollow = Some(Instant::now() + Duration::from_secs(1));
+                return;
+            }
+        };
+        if self.log {
+            let what = match v["type"].as_str() {
+                Some("event") => format!("event {} {}", v.pointer("/event/seq").unwrap_or(&Value::Null), v.pointer("/event/type").and_then(Value::as_str).unwrap_or("?")),
+                Some("assistant-stream") => format!("stream {}", v.pointer("/frame/type").and_then(Value::as_str).unwrap_or("?")),
+                t => t.unwrap_or("?").to_string(),
+            };
+            if !what.ends_with("stream chunk") {
+                let t = v.pointer("/event/type").and_then(Value::as_str).unwrap_or("");
+                let data = if matches!(t, "user/message" | "agent/inbox/spliced" | "agent/inbox/queued" | "turn/end" | "turn/start") || t.starts_with("agent/inbox") {
+                    v.pointer("/event/data").map(|d| d.to_string().chars().take(300).collect::<String>()).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                eprintln!("[dsh-backend] {sid}: {what} {data}");
+            }
+        }
+        let mut out = Vec::new();
+        let noted = sess.conv.frame(sid, &v, &mut out);
+        if noted.turn_started {
+            sess.failing = None;
+            if sess.queued > 0 {
+                sess.queued -= 1;
+            } else if sess.steers > 0 {
+                sess.steers -= 1;
+                out.push(Ev::SoftInterruptInjected { session_id: sid.to_string(), content: None, point: "turn_start".into() });
+            }
+        }
+        if noted.steered && sess.steers > 0 {
+            sess.steers -= 1;
+            out.push(Ev::SoftInterruptInjected { session_id: sid.to_string(), content: None, point: "step".into() });
+        }
+        // the loop guard: a call that worked ends a streak
+        let mut stuck = None;
+        for (tool, err, input) in &noted.ended {
+            let Some(err) = err else {
+                sess.failing = None;
+                continue;
+            };
+            let key = format!("{tool}\u{1}{err}\u{1}{}", if tool == "bash" { input["command"].as_str().unwrap_or("") } else { "" });
+            let n = match &sess.failing {
+                Some((k, n)) if *k == key => n + 1,
+                _ => 1,
+            };
+            sess.failing = Some((key, n));
+            if n >= STUCK_AFTER {
+                stuck = Some((tool.clone(), n));
+            }
+        }
+        let ended = noted.turn_ended;
+        for e in out {
+            self.emit(e);
+        }
+        if let Some((tool, n)) = stuck {
+            self.stuck(sid, &tool, n);
+        }
+        if ended {
+            self.close_shots(|x| x.session == sid, crate::shot::ENDED);
+            self.panel_calls.retain(|p| p.session != sid);
+        }
+        if ended && let Some(x) = self.sessions.get_mut(sid) {
+            x.failing = None;
+            x.queued = 0;
+            // a stopped turn hands dsh's own notes back to the head of its queue, where each would
+            // get a turn of its own before the person's next message: they're stale now
+            let stale = x.conv.stale();
+            for id in stale {
+                let r = self.call("session/updateQueue", json!({"request": {"sessionId": sid, "itemId": id, "action": {"kind": "remove"}}}));
+                self.say(&format!("{sid}: dropped dsh's note {id} from the queue: {}", r.map(|_| "ok".to_string()).unwrap_or_else(|e| e.to_string())));
+            }
+        }
+    }
+
+    /// The loop guard: the same call failed the same way [`STUCK_AFTER`] times in a row.
+    fn stuck(&mut self, sid: &str, tool: &str, n: usize) {
+        if let Some(x) = self.sessions.get_mut(sid) {
+            x.failing = None;
+        }
+        // named as the jcode screen names it
+        let what = match tool {
+            "todo_write" => "the plan update".to_string(),
+            "bash" => "the command".to_string(),
+            "edit" | "write" | "apply_patch" | "str_replace_editor" => "the edit".to_string(),
+            t => format!("the {} call", conv::screen_tool(t)),
+        };
+        self.say(&format!("{sid}: stuck on {tool} ({n} times)"));
+        self.emit(Ev::TurnStopped {
+            session_id: sid.to_string(),
+            reason: StopReason::Failure,
+            message: format!("Stopped: {what} failed {n} times in a row with the same error, so the agent was stuck in a loop."),
+        });
+        if let Err(e) = self.call("session/cancel", json!({"request": {"sessionId": sid}})) {
+            self.error(format!("Couldn't stop the task: {e}"));
+        }
+    }
+
+    // ------------------------------------------------------------------ MCP
+
+    /// dsh's servers for the project of a session the screen makes or opens. Their state is told
+    /// again once dsh has taken the change in.
+    fn prepare_mcp(&mut self, dir: &Path) {
+        match self.mcp.prepare(Some(dir)) {
+            Ok(true) => {
+                self.say(&format!("mcp: servers set for {}", dir.display()));
+                self.mcp_ready = None;
+            }
+            Ok(false) => {}
+            Err(e) => eprintln!("dsh: couldn't set the MCP servers: {e}"),
+        }
+    }
+
+    /// Opens dsh's `mcpManager/watch` stream (its frames come back as [`In::Servers`]).
+    fn watch_servers(&mut self) {
+        self.servers_retry = None;
+        let Some(m) = &self.mux else { return };
+        self.n += 1;
+        let no = self.n;
+        let tx = self.tx.clone();
+        match m.open_with("mcpManager/watch", json!({}), move |msg| tx.send(In::Servers(no, msg)).is_ok()) {
+            Ok(id) => self.servers_watch = Some((no, id)),
+            Err(e) => {
+                self.say(&format!("mcpManager/watch: {e}"));
+                self.servers_retry = Some(Instant::now() + Duration::from_secs(2));
+            }
+        }
+    }
+
+    /// The servers' state, the whole list each time: once none of ours is still starting, the
+    /// screen hears how many tools they offer and which failed ([`Ev::McpReady`]).
+    fn servers_frame(&mut self, no: u64, m: StreamMsg) {
+        if self.servers_watch.as_ref().map(|w| w.0) != Some(no) {
+            return;
+        }
+        let list = match m {
+            StreamMsg::Item(v) => {
+                self.watch.rescan();
+                v
+            }
+            StreamMsg::Error(_) | StreamMsg::End => {
+                self.servers_watch = None;
+                self.servers_retry = Some(Instant::now() + Duration::from_secs(2));
+                return;
+            }
+        };
+        let given = self.mcp.servers();
+        let mut settled = true;
+        let mut tools = 0;
+        let mut failed: Vec<String> = self.mcp.left_out().into_iter().map(|(n, _)| n).collect();
+        let mut listed = Vec::new();
+        for s in list.as_array().into_iter().flatten() {
+            let name = s["name"].as_str().unwrap_or_default();
+            let Some(g) = given.get(name) else { continue };
+            listed.push(name.to_string());
+            let state = s.pointer("/status/state").and_then(Value::as_str).unwrap_or_default();
+            if self.log {
+                eprintln!("[dsh-backend] mcp {name}: {}", s["status"]);
+            }
+            match state {
+                "connected" if name != plan::SERVER => tools += s.pointer("/status/toolCount").and_then(Value::as_u64).unwrap_or(0) as usize,
+                "connected" | "disabled" | "closed" => {}
+                "connecting" | "reconnecting" => settled = false,
+                // failed, or waiting for a credential or a sign-in
+                _ if name == plan::SERVER => eprintln!("dsh: LLM Panel's own MCP server didn't start ({}): no screenshots", s["status"]),
+                _ => failed.push(match &g.origin {
+                    Origin::User(n) | Origin::Project(n) => n.clone(),
+                    Origin::Panel => name.to_string(),
+                }),
+            }
+        }
+        // a server given a moment ago that dsh hasn't taken in yet
+        if given.iter().any(|(n, g)| !g.stopped && !listed.contains(n)) {
+            settled = false;
+        }
+        if !settled {
+            return;
+        }
+        failed.sort();
+        let now = Some((tools, failed));
+        if self.mcp_ready != now {
+            self.mcp_ready = now;
+            let open: Vec<String> = self.sessions.keys().cloned().collect();
+            for sid in open {
+                self.mcp_ready_to(&sid);
+            }
+        }
+    }
+
+    /// Tells the screen the servers' state for a session, once they settled.
+    fn mcp_ready_to(&self, sid: &str) {
+        if let Some((tool_count, failed_servers)) = &self.mcp_ready {
+            self.emit(Ev::McpReady { session_id: sid.to_string(), tool_count: *tool_count, failed_servers: failed_servers.clone() });
+        }
+    }
+
+    /// A call the gate let through: a screenshot is kept until LLM Panel's own server asks for it.
+    fn let_through(&mut self, session: &str, tool: &str, call_id: Option<String>, input: &Value) {
+        if tool == shot_tool() {
+            self.panel_calls.retain(|p| p.at.elapsed() < Duration::from_secs(600));
+            self.panel_calls.push(PanelCall { session: session.to_string(), call_id, input: input.clone(), at: Instant::now() });
+        }
+    }
+
+    /// A call of LLM Panel's own MCP server: a screenshot the gate let through is taken on a thread
+    /// of its own (the desktop may ask the user first) and answered when it's done, or when its
+    /// turn ends or is stopped first. Anything else is refused.
+    fn on_panel(&mut self, ask: gate::PanelAsk) {
+        if ask.tool != plan::SHOT_TOOL {
+            plan::reply(&ask.conn, &format!("There is no tool called {} here.", ask.tool), true);
+            return;
+        }
+        let at = (0..self.panel_calls.len()).find(|&i| plan::same_args(&self.panel_calls[i].input, &ask.input)).or_else(|| (self.panel_calls.len() == 1).then_some(0));
+        let Some(i) = at else {
+            self.say("screenshot: no call the gate let through matches: refused");
+            plan::reply(&ask.conn, plan::UNMATCHED, true);
+            return;
+        };
+        let p = self.panel_calls.remove(i);
+        self.say(&format!("screenshot on {:?} of {}", p.call_id, p.session));
+        self.shots.retain(|x| x.conn.lock().is_ok_and(|c| c.is_some()));
+        let (cancel, conn) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Some(ask.conn))));
+        self.shots.push(Shooting { session: p.session, cancel: cancel.clone(), conn: conn.clone() });
+        let input = ask.input;
+        let _ = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
+            let (text, error) = crate::shot::take(&input, &cancel, p.call_id.as_deref());
+            if let Some(c) = conn.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                plan::reply(&c, &crate::shot::for_dsh(&text), error);
+            }
+        });
+    }
+
+    /// Ends the screenshots `pick` selects that are still being taken: their calls end with `why`.
+    fn close_shots(&mut self, pick: impl Fn(&Shooting) -> bool, why: &str) {
+        self.shots.retain(|x| {
+            let mut conn = x.conn.lock().unwrap_or_else(|e| e.into_inner());
+            if conn.is_some() && pick(x) {
+                x.cancel.store(true, Ordering::Relaxed);
+                if let Some(c) = conn.take() {
+                    plan::reply(&c, why, true);
+                }
+            }
+            conn.is_some()
+        });
+    }
+
+    // ------------------------------------------------------------------ the gate
+
+    fn gate_msg(&mut self, no: u64, m: gate::Msg) {
+        match m {
+            gate::Msg::Up => {
+                self.say(&format!("gate {no} up"));
+                if self.gate_no.is_none() || self.phase != Phase::Up {
+                    self.gate_no = Some(no);
+                }
+            }
+            gate::Msg::Closed => {
+                if self.gate_no == Some(no) {
+                    self.gate_no = None;
+                    self.waiting.clear();
+                    self.asking.clear();
+                    if self.phase == Phase::Up {
+                        self.watch.stop_dsh(GATE_GONE);
+                        self.down(DownReason::Exited, GATE_GONE.into());
+                    }
+                }
+            }
+            gate::Msg::Panel(ask) => self.on_panel(ask),
+            gate::Msg::Req(v) => {
+                if self.gate_no != Some(no) || self.phase != Phase::Up {
+                    if let Some(a) = gate::refusal(&v, gate::NO_SCREEN) {
+                        self.gate.send(no, &a);
+                    }
+                    return;
+                }
+                match v["type"].as_str() {
+                    Some("pre_tool") => self.pre_tool(no, &v),
+                    Some("approval") => self.escalation(no, &v),
+                    Some("question") => self.question(no, &v),
+                    Some("cancel") => {
+                        let id = s(&v, "id");
+                        self.waiting.retain(|_, w| w.id != id);
+                        self.asking.retain(|_, a| a.id != id);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// The session a request is for: its own, or the nearest one the screen opened above it.
+    fn owner(&mut self, v: &Value) -> Option<String> {
+        let mut sid = s(v, "sessionId");
+        let parent = s(v, "parentSession");
+        if !parent.is_empty() && !sid.is_empty() && parent != sid {
+            self.parents.insert(sid.clone(), parent);
+        }
+        for _ in 0..16 {
+            if self.sessions.contains_key(&sid) {
+                return Some(sid);
+            }
+            sid = self.parents.get(&sid)?.clone();
+        }
+        None
+    }
+
+    fn pre_tool(&mut self, no: u64, v: &Value) {
+        let id = s(v, "id");
+        let tool = s(v, "tool");
+        let input = v["args"].clone();
+        let deny = |w: &Worker, why: &str| {
+            w.say(&format!("deny {tool}: {why}"));
+            w.gate.send(no, &json!({"id": id, "allow": false, "reason": why}));
+        };
+        let Some(sid) = self.owner(v) else { return deny(self, policy::NOT_OWNED) };
+        if v["host"].as_str().is_some_and(|h| !h.is_empty() && h != "local") {
+            return deny(self, REMOTE);
+        }
+        let sess = &self.sessions[&sid];
+        let cwd = v["cwd"].as_str().filter(|d| Path::new(d).is_absolute()).map(PathBuf::from);
+        let rules = self.rules.rules(&sid);
+        let servers = self.mcp.servers();
+        let on = |g: &policy::Given| crate::mcp::on_now(&g.origin, g.project.as_deref());
+        let verdict = policy::verdict(&policy::Call {
+            tool: &tool,
+            input: &input,
+            mode: sess.mode,
+            rules: &rules,
+            project: sess.project.as_deref(),
+            cwd: cwd.as_deref(),
+            servers: &servers,
+            on: &on,
+        });
+        let call_id = v["callId"].as_str().map(str::to_string);
+        match verdict {
+            Verdict::Allow => {
+                self.say(&format!("allow {tool}"));
+                self.let_through(&sid, &tool, call_id, &input);
+                self.gate.send(no, &json!({"id": id, "allow": true}));
+            }
+            Verdict::Deny(why) => deny(self, &why),
+            Verdict::Ask(reason) => {
+                let ev = Ev::PermissionRequest {
+                    session_id: sid.clone(),
+                    request_id: id.clone(),
+                    tool_name: conv::screen_tool(&tool).to_string(),
+                    description: input["description"].as_str().unwrap_or_default().to_string(),
+                    call_id: call_id.clone(),
+                    input: Some(conv::screen_args(&tool, input.clone())),
+                    reason: reason.clone(),
+                };
+                if self.emit(ev) {
+                    self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input, reason, escalation: false, call_id });
+                } else {
+                    deny(self, CLOSED);
+                }
+            }
+        }
+    }
+
+    /// dsh's sandbox asks to go wider than the session's mode lets it.
+    fn escalation(&mut self, no: u64, v: &Value) {
+        let id = s(v, "id");
+        let Some(sid) = self.owner(v) else {
+            self.gate.send(no, &json!({"id": id, "allow": false}));
+            return;
+        };
+        let mode = self.sessions[&sid].mode;
+        if mode == ApprovalMode::Plan {
+            self.gate.send(no, &json!({"id": id, "allow": false, "reason": policy::PLAN_ESCALATION}));
+            return;
+        }
+        let tool = s(v, "toolName");
+        let why = v["reason"].as_str().filter(|r| !r.is_empty()).unwrap_or("the command needs more than the sandbox allows");
+        let reason = format!("it asks to go beyond the sandbox ({why})");
+        let call_id = v["callId"].as_str().map(str::to_string);
+        let ev = Ev::PermissionRequest {
+            session_id: sid.clone(),
+            request_id: id.clone(),
+            tool_name: conv::screen_tool(&tool).to_string(),
+            description: String::new(),
+            call_id: call_id.clone(),
+            input: None,
+            reason: Some(reason.clone()),
+        };
+        if self.emit(ev) {
+            self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input: Value::Null, reason: Some(reason), escalation: true, call_id });
+        } else {
+            self.gate.send(no, &json!({"id": id, "allow": false}));
+        }
+    }
+
+    fn decide(&mut self, request_id: &str, d: PermissionDecision) {
+        let Some(w) = self.waiting.remove(request_id) else { return };
+        self.say(&format!("{request_id} {d:?}"));
+        if d != PermissionDecision::Deny && !w.escalation {
+            self.let_through(&w.session, &w.tool, w.call_id.clone(), &w.input);
+        }
+        let allow = |w: &Waiting, gate: &Gate| gate.send(w.gate, &json!({"id": w.id, "allow": true}));
+        match d {
+            PermissionDecision::Deny => {
+                self.gate.send(w.gate, &json!({"id": w.id, "allow": false, "reason": DENIED}));
+            }
+            PermissionDecision::Allow => {
+                allow(&w, &self.gate);
+            }
+            // a call that asked despite the mode, or an escalation, can only be allowed once
+            PermissionDecision::AllowAlways if w.reason.is_some() || w.escalation => {
+                allow(&w, &self.gate);
+            }
+            PermissionDecision::AllowAlways => {
+                allow(&w, &self.gate);
+                let Some(rule) = policy::rule_for(&w.tool, &w.input) else { return };
+                if self.rules.add(&w.session, rule) {
+                    self.save_rules();
+                    let rules = self.rules.rules(&w.session);
+                    self.emit(Ev::AlwaysRules { session_id: w.session.clone(), rules });
+                }
+                // calls of this session already waiting that the new rule covers
+                let rules = self.rules.rules(&w.session);
+                let covered: Vec<String> = self
+                    .waiting
+                    .iter()
+                    .filter(|(_, x)| x.session == w.session && x.reason.is_none() && !x.escalation && policy::covers(&rules, &x.tool, &x.input))
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for k in covered {
+                    if let Some(x) = self.waiting.remove(&k) {
+                        self.let_through(&x.session, &x.tool, x.call_id.clone(), &x.input);
+                        allow(&x, &self.gate);
+                    }
+                }
+            }
+        }
+    }
+
+    fn save_rules(&self) {
+        if let Err(e) = self.rules.save() {
+            self.error(format!("Couldn't save the Always-allow rules: {e}"));
+        }
+    }
+
+    /// `ask_user_question`, or `exit_plan_mode`'s plan review: one card per question, in turn.
+    fn question(&mut self, no: u64, v: &Value) {
+        let id = s(v, "id");
+        let Some(sid) = self.owner(v) else {
+            self.gate.send(no, &json!({"id": id, "dismissed": true}));
+            return;
+        };
+        let questions: Vec<Value> = v["questions"].as_array().cloned().unwrap_or_default();
+        if questions.is_empty() {
+            self.gate.send(no, &json!({"id": id, "answers": []}));
+            return;
+        }
+        let plan = questions.iter().any(|q| q["id"] == "plan-review" || q.pointer("/intent/kind").and_then(Value::as_str) == Some("plan-review"));
+        let a = Asking { gate: no, id: id.clone(), session: sid, call_id: v["callId"].as_str().map(str::to_string), questions, answers: Vec::new(), plan };
+        self.asking.insert(id.clone(), a);
+        self.ask_next(&id);
+    }
+
+    /// Shows the next unanswered question of a request, or sends the answers.
+    fn ask_next(&mut self, id: &str) {
+        let Some(a) = self.asking.get(id) else { return };
+        let at = a.answers.len();
+        let Some(q) = a.questions.get(at) else {
+            let a = self.asking.remove(id).expect("asked");
+            self.gate.send(a.gate, &json!({"id": a.id, "answers": a.answers}));
+            if a.plan {
+                self.sync_plan_mode(&a.session);
+            }
+            return;
+        };
+        let (kind, text, options) = if a.plan {
+            (QuestionKind::Plan, q["detail"].as_str().unwrap_or_else(|| q["question"].as_str().unwrap_or_default()).to_string(), vec![])
+        } else {
+            let mut text = s(q, "question");
+            if let Some(d) = q["detail"].as_str().filter(|d| !d.is_empty()) {
+                text = format!("{text}\n\n{d}");
+            }
+            let options = q["options"].as_array().into_iter().flatten().filter_map(|o| o["label"].as_str().map(str::to_string)).take(plan::MAX_OPTIONS).collect();
+            (QuestionKind::Ask, text, options)
+        };
+        let ev = Ev::Question { session_id: a.session.clone(), request_id: format!("{id}#{at}"), call_id: a.call_id.clone(), kind, text, options };
+        if !self.emit(ev) {
+            let a = self.asking.remove(id).expect("asked");
+            self.gate.send(a.gate, &json!({"id": a.id, "dismissed": true}));
+        }
+    }
+
+    /// The screen's answer, as jcode's tools take it ([`plan::answered`], [`plan::approved`],
+    /// [`plan::keep`]).
+    fn answer(&mut self, request_id: &str, answer: &str) {
+        let (id, at) = match request_id.rsplit_once('#') {
+            Some((id, n)) => (id.to_string(), n.parse::<usize>().unwrap_or(0)),
+            None => (request_id.to_string(), 0),
+        };
+        let Some(a) = self.asking.get_mut(&id) else { return };
+        if at != a.answers.len() {
+            return;
+        }
+        let q = a.questions[at].clone();
+        let qid = q["id"].clone();
+        if a.plan {
+            let reply = if let Some(mode) = plan::approved_in(answer) {
+                // the screen set the mode already: the sandbox follows it, and approving ends plan mode
+                let _ = mode;
+                json!({"id": qid, "selected": [q.pointer("/intent/approve").and_then(Value::as_str).unwrap_or("Approve")]})
+            } else if let Some(f) = plan::feedback_in(answer) {
+                json!({"id": qid, "selected": ["Keep planning"], "custom": f})
+            } else {
+                // keep planning with nothing said: the turn ends, and the agent waits for the user
+                let a = self.asking.remove(&id).expect("asked");
+                self.gate.send(a.gate, &json!({"id": a.id, "dismissed": true}));
+                let sid = a.session;
+                self.sync_plan_mode(&sid);
+                return;
+            };
+            a.answers.push(reply);
+        } else {
+            let text = plan::answer_in(answer).unwrap_or(answer).trim().to_string();
+            let picked = q["options"].as_array().into_iter().flatten().filter_map(|o| o["label"].as_str()).find(|l| *l == text).map(str::to_string);
+            a.answers.push(match picked {
+                Some(l) => json!({"id": qid, "selected": [l]}),
+                None => json!({"id": qid, "selected": [], "custom": text}),
+            });
+        }
+        self.ask_next(&id);
+    }
+}
+
+fn not_running() -> CallError {
+    CallError { code: "io".into(), message: "DeepSeek Harness isn't running.".into() }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// The Think levels dsh's catalog lists for a model (dsh's names), `None` when it lists none.
+pub fn model_efforts(catalog: &Value, provider: &str, model: &str) -> Option<Vec<String>> {
+    let groups = catalog["groups"].as_array()?;
+    let in_group = |g: &&Value| g["models"].as_array().is_some_and(|ms| ms.iter().any(|m| m["id"] == model));
+    let group = groups.iter().filter(in_group).find(|g| g["id"] == provider).or_else(|| groups.iter().find(in_group))?;
+    let m = group["models"].as_array()?.iter().find(|m| m["id"] == model)?;
+    let efforts: Vec<String> = m.pointer("/reasoning/efforts")?.as_array()?.iter().filter_map(|e| e["id"].as_str().map(str::to_string)).collect();
+    (!efforts.is_empty()).then_some(efforts)
+}
+
+/// An item of `session/list` as the screen lists it.
+fn session_info(i: &Value) -> Option<SessionInfo> {
+    let id = i["sessionId"].as_str()?.to_string();
+    let title = i.pointer("/projections/values/title").and_then(|t| t.as_str().or_else(|| t["title"].as_str())).filter(|t| !t.is_empty()).map(str::to_string);
+    let updated = i["updatedAt"].as_i64().or_else(|| i["updatedAt"].as_f64().map(|f| f as i64));
+    Some(SessionInfo {
+        session_id: id,
+        title,
+        working_dir: i["cwd"].as_str().map(str::to_string),
+        status: if i["running"].as_bool().unwrap_or(false) { "running".into() } else { "idle".into() },
+        updated_at_ms: updated,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The screen sees a rewound session once, under its own id, as its newest fork; the session it
+    /// came from, older forks and forks taken back are left out; a file it can't read is no map.
+    #[test]
+    fn rewound_sessions_show_once_under_the_screens_id() {
+        let mut r = Rewinds::default();
+        r.rewound.insert("s1".into(), vec!["f1".into(), "f2".into()]);
+        r.undone.insert("f3".into());
+        assert_eq!(r.behind("s1"), "f2");
+        assert_eq!(r.behind("s9"), "s9");
+        assert_eq!(r.shown_as("f2").as_deref(), Some("s1"));
+        assert_eq!(r.shown_as("f1"), None);
+        let info = |id: &str| SessionInfo { session_id: id.into(), ..SessionInfo::default() };
+        let mut list: Vec<SessionInfo> = ["s1", "f1", "f2", "f3", "s9"].into_iter().map(info).collect();
+        r.list(&mut list);
+        assert_eq!(list.iter().map(|s| s.session_id.as_str()).collect::<Vec<_>>(), ["s1", "s9"]);
+        // kept and read back
+        let d = std::env::temp_dir().join(format!("llm-panel-rewinds-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("rewinds.json");
+        std::fs::write(&path, serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(Rewinds::load(&path).behind("s1"), "f2");
+        std::fs::write(&path, "not json").unwrap();
+        assert!(Rewinds::load(&path).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn levels_and_sandboxes() {
+        assert_eq!(ApprovalMode::ALL.map(preset), ["workspace-write", "workspace-write", "danger-full-access", "read-only"]);
+        assert_eq!(["none", "off", "low", "high", "max", "xhigh"].map(dsh_effort), ["off", "off", "low", "high", "max", "high"]);
+        assert_eq!(["off", "low", "high", "max"].map(screen_effort), ["none", "low", "high", "max"]);
+        let catalog = json!({"groups": [
+            {"id": "llamacpp", "models": [{"id": "qwen4-unbound", "reasoning": {"efforts": [{"id": "off"}, {"id": "low"}, {"id": "high"}, {"id": "max"}], "defaultEffort": "high"}}]},
+            {"id": "remote", "models": [{"id": "qwen3:32b"}]}
+        ]});
+        assert_eq!(model_efforts(&catalog, "llamacpp", "qwen4-unbound").unwrap(), ["off", "low", "high", "max"]);
+        assert_eq!(model_efforts(&catalog, "remote", "qwen3:32b"), None);
+        assert_eq!(model_efforts(&catalog, "llamacpp", "nope"), None);
+    }
+
+    #[test]
+    fn sessions_list_as_the_screen_lists_them() {
+        let i = json!({"sessionId": "s1", "cwd": "/p", "running": true, "updatedAt": 1700000000000_i64, "projections": {"values": {"title": {"title": "Fix it"}}}});
+        let s = session_info(&i).unwrap();
+        assert_eq!((s.session_id.as_str(), s.title.as_deref(), s.working_dir.as_deref(), s.status.as_str(), s.updated_at_ms), ("s1", Some("Fix it"), Some("/p"), "running", Some(1700000000000)));
+        let i = json!({"sessionId": "s2", "projections": {"values": {"title": "Plain"}}});
+        assert_eq!(session_info(&i).unwrap().title.as_deref(), Some("Plain"));
+    }
+}
