@@ -30,7 +30,8 @@ fn main() {
         .qrc("resources.qrc")
         .cpp_file("cpp/tools.h")
         .cpp_file("cpp/tools.cpp")
-        .cpp_file("cpp/app.cpp");
+        .cpp_file("cpp/app.cpp")
+        .cpp_file("cpp/desktop.cpp");
     if webengine {
         builder = builder
             .qt_module("WebEngineCore")

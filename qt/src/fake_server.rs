@@ -1,11 +1,17 @@
-//! A scripted stand-in for the model: an OpenAI-style streaming endpoint on 127.0.0.1 (a free
-//! port of its own), started on the first reply, that streams one of a few written replies in
-//! small pieces. The app never talks to a real model server.
+//! A scripted stand-in for the model: an OpenAI-style endpoint on 127.0.0.1 (a free port of its
+//! own), started on first use. A streaming request gets one of a few written replies in small
+//! pieces, in turn; any other (a title, a summary, a fact for the memory note) a short answer.
+//! The app's tests and test windows talk to this, never to a model server.
+//!
+//! The last user message can ask for something on purpose: `[[think]]` thinks first,
+//! `[[short]]` is answered in one line, `[[slow]]` sends a piece every 120 ms, `[[error]]` gets an
+//! HTTP 500, and `[[drop]]` loses the connection halfway. Every request is kept (`requests()`).
 use llm_panel_engine::store::ModelProfile;
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// A profile that points the engine at this server.
@@ -19,16 +25,22 @@ pub fn profile() -> ModelProfile {
     }
 }
 
+/// The bodies of the requests so far, oldest first.
+#[cfg(test)]
+pub fn requests() -> Vec<Value> {
+    REQUESTS.lock().unwrap().clone()
+}
+
+static REQUESTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
 fn port() -> u16 {
     static PORT: OnceLock<u16> = OnceLock::new();
     *PORT.get_or_init(|| {
         let l = TcpListener::bind("127.0.0.1:0").expect("a local port for the scripted replies");
         let port = l.local_addr().map(|a| a.port()).unwrap_or(0);
         std::thread::spawn(move || {
-            static N: AtomicUsize = AtomicUsize::new(0);
             for s in l.incoming().flatten() {
-                let n = N.fetch_add(1, Ordering::Relaxed);
-                std::thread::spawn(move || serve(s, n));
+                std::thread::spawn(move || serve(s));
             }
         });
         port
@@ -40,19 +52,54 @@ fn pace() -> u64 {
     std::env::var("LLM_PANEL_QT_FAKE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(14)
 }
 
-fn serve(mut s: TcpStream, n: usize) {
-    if read_request(&s).is_err() {
+/// The text of the last user message (its text parts, when it has pictures too).
+fn last_user_text(req: &Value) -> String {
+    let Some(m) = req["messages"].as_array().and_then(|ms| ms.iter().rev().find(|m| m["role"] == "user")) else {
+        return String::new();
+    };
+    match &m["content"] {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn serve(mut s: TcpStream) {
+    let Ok(body) = read_request(&s) else { return };
+    let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    if cfg!(test) {
+        REQUESTS.lock().unwrap().push(req.clone());
+    }
+    let ask = last_user_text(&req);
+    if ask.contains("[[error]]") {
+        let body = json!({"error": {"message": "scripted failure", "type": "server_error"}}).to_string();
+        let _ = write!(s, "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         return;
+    }
+    if req["stream"] != json!(true) {
+        return answer(s, &req);
     }
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
     if s.write_all(head.as_bytes()).is_err() {
         return;
     }
-    let reply = REPLIES[n % REPLIES.len()];
-    let pace = pace();
+    let reply = if ask.contains("[[short]]") || ask.contains("[[think]]") || ask.contains("[[drop]]") || ask.contains("[[slow]]") {
+        SHORT
+    } else {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        REPLIES[N.fetch_add(1, Ordering::Relaxed) % REPLIES.len()]
+    };
+    let pace = if ask.contains("[[slow]]") { 120 } else { pace() };
     let mut pieces = 0u64;
-    for piece in pieces_of(reply) {
-        let chunk = serde_json::json!({"choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": null}]});
+    let thoughts = if ask.contains("[[think]]") { pieces_of(THOUGHTS) } else { vec![] };
+    let words = pieces_of(reply);
+    let cut = if ask.contains("[[drop]]") { words.len() / 2 } else { usize::MAX };
+    let all = thoughts.iter().map(|t| ("reasoning_content", t)).chain(words.iter().map(|w| ("content", w)));
+    for (i, (field, piece)) in all.enumerate() {
+        if i == thoughts.len() + cut.min(words.len()) && cut != usize::MAX {
+            return; // `[[drop]]`: the connection is lost halfway
+        }
+        let chunk = json!({"choices": [{"index": 0, "delta": {field: piece}, "finish_reason": null}]});
         if s.write_all(format!("data: {chunk}\n\n").as_bytes()).is_err() {
             return; // stopped: the client closed the connection
         }
@@ -60,7 +107,7 @@ fn serve(mut s: TcpStream, n: usize) {
         std::thread::sleep(Duration::from_millis(pace));
     }
     let tps = if pace == 0 { 0.0 } else { 1000.0 / pace as f64 };
-    let last = serde_json::json!({
+    let last = json!({
         "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
         "usage": {"prompt_tokens": 512, "completion_tokens": pieces},
         "timings": {"predicted_per_second": tps},
@@ -68,8 +115,28 @@ fn serve(mut s: TcpStream, n: usize) {
     let _ = s.write_all(format!("data: {last}\n\ndata: [DONE]\n\n").as_bytes());
 }
 
+/// A request that isn't streamed: the title, the summary that compacts a chat, a memory fact.
+fn answer(mut s: TcpStream, req: &Value) {
+    let all = req["messages"].as_array().map(|ms| ms.iter().map(|m| m["content"].to_string()).collect::<String>()).unwrap_or_default();
+    let text = if all.contains("title for this conversation") {
+        "Scripted title"
+    } else if all.contains("Summarize our conversation") {
+        "- The user asked for scripted replies and got them."
+    } else if all.contains("memory note") {
+        "Likes scripted replies."
+    } else {
+        "A scripted answer."
+    };
+    let body = json!({
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 12},
+    })
+    .to_string();
+    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+}
+
 /// Reads one whole request (headers and body), so closing the socket ends the answer cleanly.
-fn read_request(s: &TcpStream) -> std::io::Result<()> {
+fn read_request(s: &TcpStream) -> std::io::Result<Vec<u8>> {
     let mut r = BufReader::new(s);
     let (mut line, mut len) = (String::new(), 0usize);
     loop {
@@ -81,7 +148,9 @@ fn read_request(s: &TcpStream) -> std::io::Result<()> {
             len = v.trim().parse().unwrap_or(0);
         }
     }
-    r.read_exact(&mut vec![0; len])
+    let mut body = vec![0; len];
+    r.read_exact(&mut body)?;
+    Ok(body)
 }
 
 /// Token-sized pieces: up to four characters, ending after a space when there is one.
@@ -99,6 +168,10 @@ fn pieces_of(text: &str) -> Vec<String> {
     }
     out
 }
+
+const THOUGHTS: &str = "The user wants a short answer. I'll think it over for a moment, then reply in one line.";
+
+const SHORT: &str = "Here is a short scripted reply, written in a few small pieces so it streams for a moment.";
 
 const REPLIES: &[&str] = &[
     r#"## Reading a file line by line in Rust

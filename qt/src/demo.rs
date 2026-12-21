@@ -1,7 +1,9 @@
 //! `llm-panel-qt --demo-data`: writes made-up chats into the store, for trying the app and for its
 //! test runs. Only under a fake HOME: it refuses unless `LLM_PANEL_QT_DEMO=1`, HOME isn't the
-//! account's real home, and the store has no chats yet.
-use llm_panel_engine::store::{self, Chat, Message};
+//! account's real home, and the store has no chats yet. It writes settings too, with a model that
+//! is no real server's and nothing started or stopped by itself, so a window in that home never
+//! reaches a model server whichever way it is started.
+use llm_panel_engine::store::{self, Chat, Message, ModelProfile, Settings};
 
 pub fn run() -> i32 {
     match check().and_then(|_| write()) {
@@ -20,6 +22,19 @@ fn check() -> Result<(), String> {
     if std::env::var("LLM_PANEL_QT_DEMO").as_deref() != Ok("1") {
         return Err("refusing: this writes made-up chats; set LLM_PANEL_QT_DEMO=1 and a fake HOME".into());
     }
+    not_real_home()?;
+    let dir = store::chat_dir();
+    let has_chats = std::fs::read_dir(&dir)
+        .map(|d| d.flatten().any(|e| e.path().extension().is_some_and(|x| x == "json")))
+        .unwrap_or(false);
+    if has_chats {
+        return Err(format!("refusing: {} already has chats", dir.display()));
+    }
+    Ok(())
+}
+
+/// HOME is not the account's real home (a test's or a try-out's own).
+pub fn not_real_home() -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|_| "no HOME".to_string())?;
     #[cfg(unix)]
     if let Some(real) = real_home() {
@@ -28,13 +43,8 @@ fn check() -> Result<(), String> {
             return Err(format!("refusing: HOME is your real home ({real}); use a fake one"));
         }
     }
-    let dir = store::chat_dir();
-    let has_chats = std::fs::read_dir(&dir)
-        .map(|d| d.flatten().any(|e| e.path().extension().is_some_and(|x| x == "json")))
-        .unwrap_or(false);
-    if has_chats {
-        return Err(format!("refusing: {} already has chats", dir.display()));
-    }
+    #[cfg(not(unix))]
+    let _ = home;
     Ok(())
 }
 
@@ -56,6 +66,20 @@ fn real_home() -> Option<String> {
 
 fn write() -> Result<usize, String> {
     std::fs::create_dir_all(store::chat_dir()).map_err(|e| e.to_string())?;
+    // a model on a port nothing listens on (9, discard), never started, stopped or unloaded
+    let mut s = Settings::default();
+    s.profiles = vec![ModelProfile {
+        name: "Demo (no server)".into(),
+        is_remote: true,
+        model: "scripted-demo".into(),
+        base_url: "http://127.0.0.1:9/v1".into(),
+        ..Default::default()
+    }];
+    s.active_profile = 0;
+    s.auto_start = false;
+    s.idle_unload_mins = 0;
+    s.notify_done = false;
+    s.save()?;
     let now = store::now();
     let day = 86_400.0;
     let mut chats = vec![

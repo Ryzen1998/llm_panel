@@ -290,11 +290,16 @@ def run(step):
                "LANG": "C.UTF-8", "DBUS_SESSION_BUS_ADDRESS": os.environ["DBUS_SESSION_BUS_ADDRESS"],
                "WAYLAND_DISPLAY": "lp-qt", "QT_QPA_PLATFORM": "wayland", "NO_AT_BRIDGE": "1",
                "QT_FORCE_STDERR_LOGGING": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "__EGL_VENDOR_LIBRARY_FILENAMES": "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
-               "__GLX_VENDOR_LIBRARY_NAME": "mesa", "LLM_PANEL_QT_STEPS": "log:started"}
+               "__GLX_VENDOR_LIBRARY_NAME": "mesa", "LLM_PANEL_QT_STEPS": "log:started",
+               # the scripted server in place of the model, and a window socket of the test's own
+               "LLM_PANEL_QT_FAKE": "1", "LLM_PANEL_SOCK": os.path.join(os.environ["XDG_RUNTIME_DIR"], "llm-panel.sock")}
         env.update(NO_GPU)
         for a in args:
             k, v = a.split("=", 1)
-            env[k] = v
+            if v == "-":
+                env.pop(k, None)  # NAME=- leaves it unset
+            else:
+                env[k] = v
         prog = os.environ.get("APP") or os.path.join(T, "..", "release", "llm-panel-qt")
         start_t = time.monotonic()
         app = subprocess.Popen(nogpu.wrap() + [prog], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)

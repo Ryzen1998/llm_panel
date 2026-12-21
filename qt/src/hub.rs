@@ -1,0 +1,266 @@
+//! The chat thread: the session (`session.rs`, the engine's core) runs here, never on the window's
+//! thread. The QObjects send it `Msg`s; what the session sends out goes back to them on Qt's
+//! thread (`CxxQtThread::queue`). It starts with the first QObject that needs it.
+//!
+//! Which server it talks to: the one the user's settings point at. Under test
+//! (`LLM_PANEL_QT_FAKE`, in a fake home: `main.rs` checks) the profile is replaced in memory by the
+//! scripted server inside this process (`1`), or by a stopped local model on a dead port (`down`),
+//! with auto-start and idle unload off, so a test never reaches a real model server.
+use crate::app::qobject::Backend;
+use crate::chats::qobject::ChatListModel;
+use crate::markdown::Look;
+use crate::messages::qobject::MessageModel;
+use crate::session::{ARTIFACT_RULE, Act, ChatItem, Out, Session, ViewUpdate};
+use cxx_qt::CxxQtThread;
+use llm_panel_engine::repaint::Repaint;
+use llm_panel_engine::store::{Attachment, ModelProfile, Settings};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::Duration;
+
+pub enum Msg {
+    /// Something new for the session to take in (the engine's repaint).
+    Wake,
+    View(u64, CxxQtThread<MessageModel>),
+    Gone(u64),
+    List(CxxQtThread<ChatListModel>),
+    Backend(CxxQtThread<Backend>),
+    Look(Look),
+    /// Shows a chat in a view; the update comes back on `reply` (the window waits for it).
+    Open { view: u64, id: String, cmd: u64, reply: Sender<ViewUpdate> },
+    /// The view's next update has all its rows (it missed one).
+    Resync(u64),
+    NewChat { view: u64, cmd: u64 },
+    Send { view: u64, text: String, atts: Vec<Attachment>, edit: Option<usize>, cmd: u64 },
+    Act { view: u64, cmd: u64, act: Act },
+    Think(String),
+    Setting(String, Value),
+    Toast(String, bool),
+    ListNow(Sender<(Vec<ChatItem>, Vec<String>)>),
+    /// The window closed: stop what's in flight, save, and say when done.
+    Quit(Sender<()>),
+}
+
+pub struct Hub {
+    tx: Sender<Msg>,
+}
+
+static HUB: OnceLock<Hub> = OnceLock::new();
+
+pub fn hub() -> &'static Hub {
+    HUB.get_or_init(Hub::start)
+}
+
+/// Sends a message if the chat thread is running (a QObject going away at exit).
+pub fn post(m: Msg) {
+    if let Some(h) = HUB.get() {
+        h.send(m);
+    }
+}
+
+/// Lets the session finish (an answer streaming is saved as far as it came), if it was started.
+pub fn shutdown() {
+    if let Some(h) = HUB.get() {
+        let (tx, rx) = channel();
+        h.send(Msg::Quit(tx));
+        let _ = rx.recv_timeout(Duration::from_secs(5));
+    }
+}
+
+impl Hub {
+    fn start() -> Hub {
+        let (tx, rx) = channel();
+        let wake = tx.clone();
+        std::thread::Builder::new().name("chat".into()).spawn(move || run(rx, wake)).expect("the chat thread");
+        Hub { tx }
+    }
+
+    pub fn send(&self, m: Msg) {
+        let _ = self.tx.send(m);
+    }
+
+    /// Sends a message that carries a reply channel and waits for the answer, up to `wait`.
+    pub fn ask<T>(&self, make: impl FnOnce(Sender<T>) -> Msg, wait: Duration) -> Option<T> {
+        let (tx, rx) = channel();
+        self.send(make(tx));
+        rx.recv_timeout(wait).ok()
+    }
+}
+
+/// The settings the session starts with: the user's, or under test those of a test server.
+fn settings() -> Settings {
+    let mut s = Settings::load();
+    let test = match std::env::var("LLM_PANEL_QT_FAKE").as_deref() {
+        Ok("1") => crate::fake_server::profile(),
+        Ok("down") => ModelProfile {
+            name: "Stopped model (test)".into(),
+            model: "stopped-test".into(),
+            use_script: false,
+            port: 9,
+            ..Default::default()
+        },
+        _ => return s,
+    };
+    s.profiles = vec![test];
+    s.active_profile = 0;
+    s.auto_start = false;
+    s.idle_unload_mins = 0;
+    s.notify_done = false;
+    s
+}
+
+fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
+    let repaint = Repaint::new(move || {
+        let _ = wake.send(Msg::Wake);
+    });
+    let rule = cfg!(feature = "webengine").then(|| ARTIFACT_RULE.to_string());
+    let mut s = Session::new(settings(), repaint, rule);
+    let mut qt = Qt::default();
+    loop {
+        let wait = if s.busy() { Duration::from_millis(15) } else { Duration::from_millis(250) };
+        let first = match rx.recv_timeout(wait) {
+            Ok(m) => Some(m),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let mut quit = None;
+        for m in first.into_iter().chain(std::iter::from_fn(|| rx.try_recv().ok())) {
+            if let Msg::Quit(done) = m {
+                quit = Some(done);
+                break;
+            }
+            qt.handle(&mut s, m);
+        }
+        if let Some(done) = quit {
+            s.shutdown();
+            qt.dispatch(&mut s);
+            let _ = done.send(());
+            return;
+        }
+        s.tick();
+        qt.dispatch(&mut s);
+    }
+}
+
+/// The QObjects the session's output goes to.
+#[derive(Default)]
+struct Qt {
+    views: HashMap<u64, CxxQtThread<MessageModel>>,
+    list: Option<CxxQtThread<ChatListModel>>,
+    backend: Option<CxxQtThread<Backend>>,
+}
+
+impl Qt {
+    fn handle(&mut self, s: &mut Session, m: Msg) {
+        match m {
+            Msg::Wake | Msg::Quit(_) => {}
+            Msg::View(id, t) => {
+                self.views.insert(id, t);
+                s.attach(id);
+            }
+            Msg::Gone(id) => {
+                self.views.remove(&id);
+                s.detach(id);
+            }
+            Msg::List(t) => {
+                let (items, folders) = s.list();
+                let _ = t.queue(move |m| m.set_items(items, folders));
+                self.list = Some(t);
+            }
+            Msg::Backend(t) => {
+                if let Some(st) = s.status() {
+                    let _ = t.queue(move |b| b.set_status(st));
+                }
+                self.backend = Some(t);
+            }
+            Msg::Look(l) => s.set_look(l),
+            Msg::Open { view, id, cmd, reply } => {
+                s.open(view, &id, cmd);
+                // the view's new rows are the answer; the rest goes out as usual
+                let mut rest = Vec::new();
+                let mut reply = Some(reply);
+                for o in s.take_out() {
+                    match o {
+                        Out::View(v, u) if v == view && u.reset && reply.is_some() => {
+                            if let Err(e) = reply.take().unwrap().send(u) {
+                                rest.push(Out::View(v, e.0));
+                            }
+                        }
+                        o => rest.push(o),
+                    }
+                }
+                self.dispatch_outs(rest, s);
+            }
+            Msg::Resync(view) => s.resync(view),
+            Msg::NewChat { view, cmd } => s.new_chat(view, cmd),
+            Msg::Send { view, text, atts, edit, cmd } => s.send(view, text, atts, edit, cmd),
+            Msg::Act { view, cmd, act } => s.act(view, cmd, act),
+            Msg::Think(level) => s.set_think(&level),
+            Msg::Setting(k, v) => s.set_setting(&k, v),
+            Msg::Toast(text, err) => self.dispatch_outs(vec![Out::Toast { text, err }], s),
+            Msg::ListNow(reply) => {
+                let _ = reply.send(s.list());
+            }
+        }
+    }
+
+    fn dispatch(&mut self, s: &mut Session) {
+        let outs = s.take_out();
+        self.dispatch_outs(outs, s);
+    }
+
+    fn dispatch_outs(&mut self, outs: Vec<Out>, s: &mut Session) {
+        let mut gone = Vec::new();
+        for o in outs {
+            match o {
+                Out::List(items, folders) => {
+                    if let Some(t) = &self.list {
+                        if t.queue(move |m| m.set_items(items, folders)).is_err() {
+                            self.list = None;
+                        }
+                    }
+                }
+                Out::View(id, u) => {
+                    if let Some(t) = self.views.get(&id) {
+                        if t.queue(move |m| m.apply(u)).is_err() {
+                            gone.push(id);
+                        }
+                    }
+                }
+                Out::Status(st) => {
+                    if let Some(t) = &self.backend {
+                        if t.queue(move |b| b.set_status(st)).is_err() {
+                            self.backend = None;
+                        }
+                    }
+                }
+                Out::Toast { text, err } => {
+                    if let Some(t) = &self.backend {
+                        let _ = t.queue(move |b| b.show_toast(text, err));
+                    }
+                }
+                Out::Rejected { view, text, atts, reason } => {
+                    if let Some(t) = self.views.get(&view) {
+                        let _ = t.queue(move |m| m.rejected(text, atts, reason));
+                    }
+                }
+                Out::Fact { view, msg, fact } => {
+                    if let Some(t) = self.views.get(&view) {
+                        let _ = t.queue(move |m| m.fact(msg, fact));
+                    }
+                }
+                Out::Found { query, hits } => {
+                    if let Some(t) = &self.list {
+                        let _ = t.queue(move |m| m.show_found(query, hits));
+                    }
+                }
+            }
+        }
+        for id in gone {
+            self.views.remove(&id);
+            s.detach(id);
+        }
+    }
+}
