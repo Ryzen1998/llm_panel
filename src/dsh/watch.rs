@@ -137,6 +137,17 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// Adds a patch made at each start (after the others): its file name and text.
+    pub fn with_patch(mut self, patch: impl Fn() -> Result<(String, String), String> + Send + 'static) -> Setup {
+        let config = self.config;
+        self.config = Box::new(move || {
+            let mut c = config()?;
+            c.patches.push(patch()?);
+            Ok(c)
+        });
+        self
+    }
+
     /// The Code screen's: LLM Panel's settings and data folder.
     pub fn for_panel(repaint: Repaint) -> Setup {
         Setup {
@@ -175,6 +186,7 @@ enum Msg {
     StopLeftover,
     Dismiss(String),
     ClearEnded,
+    StopDsh(String),
     Quit(Sender<()>),
     Stream(Key, StreamMsg),
 }
@@ -285,6 +297,11 @@ impl Engine {
     /// The quit prompt's line, while processes run.
     pub fn quit_note(&self) -> Option<String> {
         self.view().quit_note()
+    }
+
+    /// Stops dsh at once, and what it runs (its gate failed); `why` is shown until the next start.
+    pub fn stop_dsh(&self, why: &str) {
+        let _ = self.tx.send(Msg::StopDsh(why.into()));
     }
 
     /// A client of the running dsh (for the screen's own calls).
@@ -490,6 +507,13 @@ impl Worker {
                     self.recent_job_ends.remove(&r.id);
                     self.dismissed.insert(r.id);
                 }
+                self.dirty = true;
+            }
+            Msg::StopDsh(why) => {
+                if self.dsh.is_some() {
+                    self.stop_dsh();
+                }
+                self.failed = Some(why);
                 self.dirty = true;
             }
             Msg::Stream(key, msg) => self.stream(key, msg),

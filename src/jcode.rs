@@ -1153,7 +1153,7 @@ fn find_call(calls: &mut [Call], session: &str, tool: &str, call_id: Option<&str
 /// to jcode's folders) so that resuming a session after LLM Panel restarts brings its rules back.
 /// A new session starts with none. A file that can't be trusted (unreadable, not this user's, or
 /// writable by others) is ignored: then nothing is allowed without asking.
-struct RuleBook {
+pub(crate) struct RuleBook {
     path: PathBuf,
     sessions: BTreeMap<String, Vec<AlwaysRule>>,
 }
@@ -1166,7 +1166,7 @@ struct RuleFile {
 
 impl RuleBook {
     /// The rules in `path`, and why the file was ignored if it was.
-    fn load(path: PathBuf) -> (RuleBook, Option<String>) {
+    pub(crate) fn load(path: PathBuf) -> (RuleBook, Option<String>) {
         let read = || -> Result<BTreeMap<String, Vec<AlwaysRule>>, String> {
             let m = match std::fs::symlink_metadata(&path) {
                 Ok(m) => m,
@@ -1189,16 +1189,16 @@ impl RuleBook {
         }
     }
 
-    fn rules(&self, session: &str) -> Vec<AlwaysRule> {
+    pub(crate) fn rules(&self, session: &str) -> Vec<AlwaysRule> {
         self.sessions.get(session).cloned().unwrap_or_default()
     }
 
-    fn allows(&self, session: &str, tool: &str, input: &Value) -> bool {
+    pub(crate) fn allows(&self, session: &str, tool: &str, input: &Value) -> bool {
         self.sessions.get(session).is_some_and(|rs| rs.iter().any(|r| r.covers(tool, input)))
     }
 
     /// Adds a rule; false if the session had it already.
-    fn add(&mut self, session: &str, rule: AlwaysRule) -> bool {
+    pub(crate) fn add(&mut self, session: &str, rule: AlwaysRule) -> bool {
         let rs = self.sessions.entry(session.to_string()).or_default();
         if rs.contains(&rule) {
             return false;
@@ -1208,7 +1208,7 @@ impl RuleBook {
     }
 
     /// Drops a rule; false if the session didn't have it.
-    fn revoke(&mut self, session: &str, rule: &AlwaysRule) -> bool {
+    pub(crate) fn revoke(&mut self, session: &str, rule: &AlwaysRule) -> bool {
         let Some(rs) = self.sessions.get_mut(session) else { return false };
         let n = rs.len();
         rs.retain(|r| r != rule);
@@ -1220,7 +1220,7 @@ impl RuleBook {
     }
 
     /// Writes the file (owner-only), replacing it in one step.
-    fn save(&self) -> Result<(), String> {
+    pub(crate) fn save(&self) -> Result<(), String> {
         let text = serde_json::to_string_pretty(&RuleFile { version: 1, sessions: self.sessions.clone() }).map_err(|e| e.to_string())?;
         let tmp = self.path.with_extension("json.tmp");
         let _ = std::fs::remove_file(&tmp);

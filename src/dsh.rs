@@ -13,6 +13,8 @@ use std::path::PathBuf;
 
 pub mod client;
 pub mod conv;
+pub mod gate;
+pub mod policy;
 pub mod procs;
 pub mod run;
 pub mod settings;
