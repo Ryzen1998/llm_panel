@@ -43,7 +43,7 @@ app codeall:deny
 app codepane:terminal
 app codeact:runCommand:{"command":"echo hello from the project; ls"}
 app codeact:termRun:{"command":"echo hello from the project; ls"}
-app codewait:term
+app codewait:term=main.py
 app wait:300
 app shot:SHOTS/qt-code-screen/code-terminal.png
 app codestate

@@ -26,6 +26,7 @@ mod rows;
 mod session;
 mod setup_page;
 mod start;
+mod terminal;
 mod tools;
 
 use llm_panel_engine::{daemon, platform};

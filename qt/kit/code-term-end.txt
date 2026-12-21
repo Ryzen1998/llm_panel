@@ -1,0 +1,94 @@
+# The end of the terminal (run like code-term.txt): Run and Stop with a server whose port is free after,
+# the shell that ended and Restart, a command while the pane is hidden, another project, the quit
+# prompt with a command running, and a crash of the app. Each time nothing may be left.
+start
+mark loaded
+app wait:600
+app resize:1440x900
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do codepane:terminal
+do codewait:term=main
+do codeact:runCommand:{"command":""}
+do wait:200
+locate 960 540
+find code-term-run
+click %code-term-run
+do wait:300
+do shot:SHOTS/qt-terminal/run-ask.png
+key ctrl+a
+text python3 $KIT/term-ask.py serve 18097
+key enter
+do codewait:term=serving on
+portcheck 18097
+do shot:SHOTS/qt-terminal/run.png
+do quitinfo
+key ctrl+`
+do wait:300
+do shot:SHOTS/qt-terminal/hidden-busy.png
+key ctrl+`
+do wait:200
+find code-term-stop
+click %code-term-stop
+do codewait:term=stopped
+do codewait:termidle
+portcheck 18097
+# exit, the line that says so, Restart
+text exit 3
+key enter
+do codewait:termended
+do wait:300
+do shot:SHOTS/qt-terminal/exited.png
+find code-term-again
+click %code-term-again
+do codewait:term=main
+do codestate
+# a stubborn background job goes with the shell when the project changes; a detached one stays
+text sleep 7771 & ; sh -c 'trap : HUP TERM; while :; do sleep 7772; done' &
+key enter
+wait 0.4
+text setsid -f sleep 7773
+key enter
+wait 0.4
+procs sleep 777
+do codeact:openProject:{"dir":"HOMEDIR/proj/withmcp"}
+do codewait:term=withmcp
+wait 2.6
+procs sleep 777
+do codestate
+# quitting with a command running
+# (opening a project gave the message the keyboard)
+find code-term
+click %code-term:200:300
+text sleep 7774
+key enter
+do codewait:termbusy
+do wait:1200
+do close
+do wait:600
+do shot:SHOTS/qt-terminal/quit-prompt.png
+do quitinfo
+app quitchoice:stop
+waitexit 40
+procs sleep 777
+procs /usr/bin/zsh
+# a crash (the server handles the hang-up, as one that reloads on it does; the detached one stays)
+start
+mark loaded
+app wait:600
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do codepane:terminal
+do codewait:term=main
+text setsid -f sleep 7773; python3 $KIT/term-ask.py serve 18098 hup
+key enter
+do codewait:term=serving on
+portcheck 18098
+killapp
+wait 2.5
+portcheck 18098
+procs /usr/bin/zsh
+procs term-ask
+procs sleep 777

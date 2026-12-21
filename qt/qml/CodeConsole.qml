@@ -3,61 +3,49 @@ import QtQuick
 import QtQuick.Controls.Basic
 import LlmPanel
 
-// The pane's Terminal: the project's Run command (asked the first time, with a guess from the
-// project's files), what it prints, and a line to run another. Each runs in your shell in the
-// project folder; Stop ends it. No approvals: it's yours. It isn't a full terminal: for an editor
-// or a pager, "Open in system terminal".
+// The pane's Terminal: your shell in the project folder, a full terminal (TermView draws it).
+// Run types the project's Run command at its prompt (asked the first time, with a guess from the
+// project's files); Stop is Ctrl+C. It keeps running while the pane is hidden, and ends when the
+// project changes or LLM Panel quits. No approvals: it's yours.
 Item {
     id: con
 
     property var st: ({})
-    readonly property var term: st.term || {"running": false, "cmd": "", "text": "", "exit": null}
+    readonly property var term: st.term || {"shell": "", "place": "", "busy": false, "ended": null, "failed": null}
+    // why there's no shell to type in, else ""
+    readonly property string over: term.failed ? term.failed : term.ended ? qsTr("The shell ended (%1)").arg(term.ended) : ""
 
     signal act(string name, var args)
+
+    // (opening the tab or the pane is going to the terminal)
+    onVisibleChanged: if (visible)
+        view.forceActiveFocus()
 
     function run(cmd: string) {
         const c = cmd.trim();
         if (c === "")
             return;
         act("termRun", {"command": c});
+        view.forceActiveFocus();
     }
 
-    // the tool row: Run, the command, Stop, Open in system terminal
+    // the tool row: the shell and where it is, Run or Stop, the Run command, Restart, the system's terminal
     Item {
         id: tool
 
         width: parent.width
         height: Theme.barHeight
 
-        Row {
-            x: Theme.space8
+        Text {
+            x: Theme.space10
             anchors.verticalCenter: parent.verticalCenter
-            spacing: Theme.space6
-
-            PushButton {
-                objectName: "code-term-run"
-                size: "sm"
-                kind: "primary"
-                iconName: "play"
-                text: qsTr("Run")
-                enabled: !con.term.running && !!con.st.project
-                onClicked: {
-                    if (con.st.runCommand)
-                        con.run(con.st.runCommand);
-                    else
-                        runAsk.ask();
-                }
-            }
-
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                width: Math.min(implicitWidth, tool.width - x - right.width - Theme.space24)
-                elide: Text.ElideRight
-                text: con.st.runCommand ? con.st.runCommand : qsTr("no Run command yet")
-                color: con.st.runCommand ? Theme.textCode : Theme.textFaint
-                font.family: Theme.monoFamily
-                font.pixelSize: Theme.monoSizeSmall
-            }
+            width: Math.max(0, right.x - x - Theme.space12)
+            elide: Text.ElideMiddle
+            textFormat: Text.PlainText
+            text: con.term.place ? con.term.shell + " · " + con.term.place : con.term.shell
+            color: Theme.textMuted
+            font.family: Theme.monoFamily
+            font.pixelSize: Theme.monoSizeSmall
         }
 
         Row {
@@ -68,19 +56,95 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.space2
 
+            // Run, with the command it types
+            AbstractButton {
+                id: runButton
+
+                objectName: "code-term-run"
+                visible: !con.term.busy
+                enabled: !!con.st.project
+                hoverEnabled: true
+                focusPolicy: Qt.TabFocus
+                implicitHeight: Theme.controlSm
+                implicitWidth: runRow.implicitWidth + 2 * Theme.space8
+                leftPadding: Theme.space8
+                rightPadding: Theme.space8
+                Accessible.name: con.st.runCommand ? qsTr("Run %1").arg(con.st.runCommand) : qsTr("Run")
+                onClicked: {
+                    if (con.st.runCommand)
+                        con.run(con.st.runCommand);
+                    else
+                        runAsk.ask();
+                }
+
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: runButton.down ? Theme.bg5 : runButton.hovered ? Theme.bg4 : Theme.bg3
+                    border.width: 1
+                    border.color: runButton.visualFocus ? Theme.accent : runButton.hovered ? Theme.lineHover : Theme.lineStrong
+                }
+
+                contentItem: Row {
+                    id: runRow
+
+                    spacing: Theme.space6
+
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "play"
+                        size: Theme.iconSm
+                        color: runButton.enabled ? Theme.text : Theme.textFaint
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("Run")
+                        color: runButton.enabled ? Theme.text : Theme.textFaint
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSizeSmall
+                    }
+
+                    Text {
+                        visible: !!con.st.runCommand
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, Math.max(0, con.width - Math.round(300 * Theme.zoom)))
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        text: con.st.runCommand || ""
+                        color: Theme.textMuted
+                        font.family: Theme.monoFamily
+                        font.pixelSize: Theme.monoSizeSmall
+                    }
+                }
+            }
+
             PushButton {
-                visible: con.term.running
+                objectName: "code-term-stop"
+                visible: con.term.busy
                 size: "sm"
                 iconName: "octagon-pause"
                 text: qsTr("Stop")
-                onClicked: con.act("termStop", {})
+                focusPolicy: Qt.TabFocus
+                onClicked: {
+                    con.act("termStop", {});
+                    view.forceActiveFocus();
+                }
             }
 
             IconButton {
+                objectName: "code-term-edit"
                 iconName: "pencil"
                 text: qsTr("Change the Run command")
                 enabled: !!con.st.project
                 onClicked: runAsk.ask()
+            }
+
+            IconButton {
+                objectName: "code-term-restart"
+                iconName: "rotate-ccw"
+                text: qsTr("Restart the shell")
+                enabled: !!con.st.project
+                onClicked: con.restart()
             }
 
             IconButton {
@@ -99,73 +163,45 @@ Item {
         }
     }
 
-    // what it printed
+    function restart() {
+        act("termRestart", {});
+        view.forceActiveFocus();
+    }
+
+    // the grid
     Rectangle {
         y: tool.height
         width: parent.width
-        height: line.y - y
+        height: ended.y - y
         color: Theme.inset
+        clip: true
 
-        Flickable {
-            id: flick
+        TermView {
+            id: view
 
+            objectName: "code-term"
             anchors.fill: parent
-            anchors.margins: Theme.space8
-            clip: true
-            contentHeight: out.implicitHeight
-            boundsBehavior: Flickable.StopAtBounds
-            onContentHeightChanged: if (!moving)
-                contentY = Math.max(0, contentHeight - height)
-
-            ScrollBar.vertical: Scroller {}
-
-            TextEdit {
-                id: out
-
-                width: flick.width
-                readOnly: true
-                selectByMouse: true
-                wrapMode: Text.WrapAnywhere
-                textFormat: TextEdit.PlainText
-                text: con.term.cmd === "" ? "" : "$ " + con.term.cmd + "\n" + (con.term.cut ? "…\n" : "") + con.term.text
-                color: Theme.textCode
-                selectionColor: Theme.selection
-                font.family: Theme.monoFamily
-                font.pixelSize: Theme.monoSize
-            }
-        }
-
-        Text {
-            visible: con.term.cmd === ""
-            anchors.centerIn: parent
-            width: parent.width - 2 * Theme.space24
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.Wrap
-            text: qsTr("Run the project, or type a command below. It runs in your shell, in the project folder, and asks nobody: it's yours.")
-            color: Theme.textMuted
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSizeSmall
-        }
-
-        Text {
-            visible: !!con.term.exit
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.margins: Theme.space8
-            text: con.term.exit || ""
-            color: Theme.textFaint
-            font.family: Theme.monoFamily
-            font.pixelSize: Theme.monoSizeSmall
+            anchors.leftMargin: Theme.space12
+            anchors.rightMargin: Theme.space4
+            anchors.topMargin: Theme.space8
+            anchors.bottomMargin: Theme.space4
+            fontFamily: Theme.monoFamily
+            fontPixelSize: Theme.monoSize
+            lineHeight: Theme.lineHeightCode
+            thumbColor: Theme.textFaint
+            Accessible.role: Accessible.Terminal
+            Accessible.name: qsTr("Terminal")
         }
     }
 
-    // a command of your own
+    // the shell ended, or couldn't start
     Rectangle {
-        id: line
+        id: ended
 
         y: parent.height - height
         width: parent.width
-        height: Math.round(36 * Theme.zoom)
+        height: con.over === "" ? 0 : Math.round(36 * Theme.zoom)
+        visible: height > 0
         color: Theme.bg1
 
         Rectangle {
@@ -175,36 +211,28 @@ Item {
         }
 
         Text {
-            id: prompt
-
             x: Theme.space12
             anchors.verticalCenter: parent.verticalCenter
-            text: "$"
-            color: Theme.textFaint
+            width: again.x - x - Theme.space12
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            text: con.over
+            color: con.term.failed ? Theme.bad : Theme.textMuted
             font.family: Theme.monoFamily
-            font.pixelSize: Theme.monoSize
+            font.pixelSize: Theme.monoSizeSmall
         }
 
-        TextField {
-            id: cmdField
+        PushButton {
+            id: again
 
-            objectName: "code-term-input"
-            anchors.left: prompt.right
-            anchors.leftMargin: Theme.space6
+            objectName: "code-term-again"
             anchors.right: parent.right
             anchors.rightMargin: Theme.space8
             anchors.verticalCenter: parent.verticalCenter
-            enabled: !!con.st.project && !con.term.running
-            placeholderText: con.term.running ? qsTr("a command is running") : qsTr("a command to run in the project")
-            placeholderTextColor: Theme.textFaint
-            color: Theme.text
-            font.family: Theme.monoFamily
-            font.pixelSize: Theme.monoSize
-            background: null
-            onAccepted: {
-                con.run(text);
-                text = "";
-            }
+            size: "sm"
+            iconName: "rotate-ccw"
+            text: qsTr("Restart")
+            onClicked: con.restart()
         }
     }
 

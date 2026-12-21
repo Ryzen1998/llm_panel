@@ -7,7 +7,8 @@ import LlmPanel
 // - Changes: what the session's steps changed, newest first, each with its diff.
 // - Review: the files the task changed, each with Accept and Reject, Accept all and Reject all; a
 //   file that may hold your own work (the terminal was used during the task) asks before Reject.
-// - Terminal: the project's Run command and what it prints, and a line to run another command.
+// - Terminal: your shell in the project folder, and the project's Run command (CodeConsole). A green
+//   dot on its tab while a command runs in it.
 // - Running: every process the coding agent started (RunningPane).
 Rectangle {
     id: pane
@@ -68,6 +69,8 @@ Rectangle {
                     objectName: "code-tab-" + modelData.key
                     height: tabs.height
                     width: tRow.implicitWidth + 2 * Theme.space12
+                    leftPadding: Theme.space12
+                    rightPadding: Theme.space12
                     hoverEnabled: true
                     onClicked: pane.tab = modelData.key
 
@@ -92,7 +95,6 @@ Rectangle {
                     contentItem: Row {
                         id: tRow
 
-                        x: Theme.space12
                         spacing: Theme.space8
 
                         Icon {
@@ -115,6 +117,12 @@ Rectangle {
                             anchors.verticalCenter: parent.verticalCenter
                             text: t.modelData.n
                             tone: t.modelData.key === "changes" ? "accent" : ""
+                        }
+
+                        StatusDot {
+                            visible: t.modelData.key === "terminal" && !!pane.st.term && pane.st.term.busy
+                            anchors.verticalCenter: parent.verticalCenter
+                            tone: "ok"
                         }
                     }
                 }

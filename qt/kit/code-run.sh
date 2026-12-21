@@ -47,5 +47,5 @@ python3 -I "$REPO/tests/dsh/fake_llm.py" "$PORT" "$T/llm.jsonl" > "$T/fake_llm.o
 LLM=$!
 trap 'kill $LLM 2>/dev/null' EXIT INT TERM
 for i in $(seq 1 50); do python3 -I -c "import socket; socket.create_connection(('127.0.0.1',$PORT),0.2).close()" 2>/dev/null && break; sleep 0.1; done
-NOGPU_RO="$DSH_DIR" DRIVE_ENV="LLM_PANEL_QT_CODE_LLM=$PORT LLM_PANEL_DSH_PROGRAM=$DSH LLM_PANEL_DSH_TEST_PROXY=http://127.0.0.1:9 ${CODE_ENV:-}" \
+NOGPU_RO="$DSH_DIR" DRIVE_ENV="LLM_PANEL_QT_CODE_LLM=$PORT LLM_PANEL_DSH_PROGRAM=$DSH LLM_PANEL_DSH_TEST_PROXY=http://127.0.0.1:9 KIT=$KIT ${CODE_ENV:-}" \
   python3 "$KIT/drive.py" "$1"

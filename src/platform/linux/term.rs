@@ -142,6 +142,66 @@ impl Child {
     }
 }
 
+/// Ends the session of shell `$1` when its standard input closes without a line, as
+/// [`Child::end`] does: SIGHUP and SIGCONT to its process groups, and after 2 s SIGKILL to what is
+/// left, less what ignores SIGHUP (the lowest bit of `SigIgn`).
+const WATCH: &str = r#"
+read -r said && exit
+sid=$1
+each() {
+    for p in /proc/[0-9]*; do
+        IFS= read -r l < "$p/stat" || continue
+        set -- ${l##*) }
+        case $1$4 in [!ZX]"$sid") ;; *) continue ;; esac
+        if [ "$how" = hup ]; then
+            kill -s HUP -- "-$3"; kill -s CONT -- "-$3"
+            continue
+        fi
+        while read -r k v; do
+            [ "$k" = SigIgn: ] && break
+        done < "$p/status"
+        case ${p#/proc/}:$v in "$sid":*) ;; *[13579bdf]) continue ;; esac
+        left=1
+        [ "$how" = kill ] && kill -s KILL "${p#/proc/}"
+    done
+}
+how=hup; each
+how=look
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    left=0; each
+    [ $left = 0 ] && exit
+    sleep 0.2
+done
+how=kill
+for i in 1 2 3; do each; sleep 0.1; done
+"#;
+
+/// A small shell script that outlives a crash of this program and then ends the terminal's
+/// session. The kernel's hang-up alone would leave a program that handles SIGHUP (a server that
+/// reloads on it) running.
+pub struct Watch {
+    child: std::process::Child,
+}
+
+impl Watch {
+    pub fn start(sid: i32) -> Option<Watch> {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", WATCH, "terminal-watch", &sid.to_string()]).env_clear().env("PATH", "/usr/bin:/bin").current_dir("/");
+        // a process group of its own: Ctrl+C where the app was started doesn't reach it
+        c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+        c.spawn().ok().map(|child| Watch { child })
+    }
+
+    /// The session has been ended: nothing left to watch.
+    pub fn done(mut self) {
+        use std::io::Write;
+        if let Some(mut pipe) = self.child.stdin.take() {
+            let _ = pipe.write_all(b"done\n");
+        }
+        let _ = self.child.wait();
+    }
+}
+
 pub struct Member {
     pub pid: i32,
     pgrp: i32,

@@ -12,11 +12,18 @@ resize, the buttons; leave room to grow, mutter keeps a resized window on screen
 Scenario lines (# comments):
   start [NAME=VALUE ...]   start the app (extra env), wait for "qt: first-frame"
   app STEP                 a step for the app (TestSteps.qml)
+  do STEP                  the same, and wait until it's done
   mark NAME                wait until the app has done every step before it
   waitfor TEXT [S]         wait for a line containing TEXT
   locate [X Y]             click inside the window to learn where it is ("@" points are then relative to it)
   hoverlocate [X Y]        the same with only a pointer move (no click)
   move X Y | click [X Y] | rclick [X Y] | dblclick X Y | drag X1 Y1 X2 Y2 | wheel N
+  mclick X Y | tplclick X Y   the middle button; three quick clicks
+  hold SPEC down|up        keys pressed or let go
+  find NAME                where a button (or code-term, the terminal) is: "%NAME" is then its place
+  cpu NAME [S]             processor time over S seconds (default 5)
+  procs WORDS              the test home's processes with WORDS in their command line
+  killapp                  SIGKILL to the app itself (a crash)
   key SPEC                 keys held together, e.g. ctrl+k (a name below, or one character)
   text WORDS               types the rest of the line, one key a character (lower case)
   pss NAME                 memory of the app and its child processes
@@ -63,11 +70,14 @@ def main_pid():
 KEYSYMS = {"ctrl": 0xFFE3, "shift": 0xFFE1, "alt": 0xFFE9, "enter": 0xFF0D, "tab": 0xFF09, "esc": 0xFF1B,
            "a": 0x61, "c": 0x63, "h": 0x68, "i": 0x69, "v": 0x76, "down": 0xFF54, "pgdn": 0xFF56, "end": 0xFF57,
            "up": 0xFF52, "left": 0xFF51, "right": 0xFF53, "home": 0xFF50, "pgup": 0xFF55, "space": 0x20,
-           "backspace": 0xFF08, "delete": 0xFFFF, "f2": 0xFFBF, "menu": 0xFF67}
+           "backspace": 0xFF08, "delete": 0xFFFF, "f2": 0xFFBF, "menu": 0xFF67,
+           "insert": 0xFF63, "altgr": 0xFE03, "super": 0xFFEB, "acute": 0xFE51, "diaeresis": 0xFE57,
+           **{f"f{n}": 0xFFBD + n for n in range(1, 13)}}
 T0 = time.monotonic()
 LOG = open(os.environ.get("DRIVE_LOG", os.path.join(T, "logs", "drive.log")), "w")
 app = None
 start_t = None
+done = 0
 lines = queue.Queue()
 seen = []
 win = {"x": 0.0, "y": 0.0, "W": 0.0, "H": 0.0}
@@ -139,14 +149,16 @@ def send(step):
     app.stdin.flush()
 
 
-def press_keys(spec):
-    keys = [KEYSYMS[k] if k in KEYSYMS or len(k) != 1 else ord(k) for k in spec.split("+")]
+def press_keys(spec, pause=0.03):
+    # "plus" is the + key; a character outside Latin-1 has its Unicode keysym
+    sym = lambda c: ord(c) if ord(c) < 0x100 else 0x1000000 | ord(c)
+    keys = [KEYSYMS[k] if k in KEYSYMS or len(k) != 1 else sym(k) for k in (spec.split("+") if len(spec) > 1 else [spec])]
     for k in keys:
         session.NotifyKeyboardKeysym(dbus.UInt32(k), True)
-        time.sleep(0.03)
+        time.sleep(pause)
     for k in reversed(keys):
         session.NotifyKeyboardKeysym(dbus.UInt32(k), False)
-        time.sleep(0.03)
+        time.sleep(pause)
 
 
 def move(x, y):
@@ -156,8 +168,24 @@ def move(x, y):
     time.sleep(0.03)
 
 
-def button(down, right=False):
-    session.NotifyPointerButton(dbus.Int32(0x111 if right else 0x110), down)
+def button(down, right=False, middle=False):
+    session.NotifyPointerButton(dbus.Int32(0x112 if middle else 0x111 if right else 0x110), down)
+
+
+def cpu(pid):
+    """Processor time of the app alone and of the processes under it, in seconds."""
+    tick, own, rest = os.sysconf("SC_CLK_TCK"), 0, 0
+    for p in tree(pid):
+        try:
+            f = open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()
+        except OSError:
+            continue
+        t = (int(f[11]) + int(f[12])) / tick
+        if p == main_pid():
+            own = t
+        else:
+            rest += t
+    return own, rest
 
 
 def tree(pid):
@@ -316,12 +344,24 @@ def run(step):
         log("app pid", app.pid)
         threading.Thread(target=reader, args=(app.stdout, "out"), daemon=True).start()
         threading.Thread(target=reader, args=(app.stderr, "err"), daemon=True).start()
+        # (the compositor sends the keyboard's layout with the first key, which can get lost)
+        press_keys("shift")
         if waitfor("qt: first-frame", 30):
             log("startup %.0f ms to the first frame" % ((time.monotonic() - start_t) * 1000))
     elif cmd == "app":
         if step[4:].startswith("shot:"):
             os.makedirs(os.path.dirname(step[9:]), exist_ok=True)
         send(step[4:])
+    elif cmd == "do":
+        # a step of the app's, waited for: real keys after it come after it
+        global done
+        done += 1
+        if step[3:].startswith("shot:"):
+            os.makedirs(os.path.dirname(step[8:]), exist_ok=True)
+        n = len(seen)
+        send(step[3:])
+        send("log:done-%d." % done)
+        waitfor("qt: done-%d." % done, 95, n)
     elif cmd == "mark":
         n = len(seen)
         send("log:" + args[0])
@@ -446,9 +486,55 @@ def run(step):
         if args:
             move(*at(args[0], args[1] if len(args) > 1 else ""))
         button(True, True); time.sleep(0.05); button(False, True)
+    elif cmd == "mclick":
+        move(*at(args[0], args[1] if len(args) > 1 else ""))
+        button(True, middle=True); time.sleep(0.05); button(False, middle=True)
+    elif cmd == "tplclick":
+        move(*at(args[0], args[1]))
+        for _ in range(3):
+            button(True); time.sleep(0.04); button(False); time.sleep(0.06)
+    elif cmd == "hold":
+        press = [KEYSYMS[k] if k in KEYSYMS else ord(k) for k in args[0].split("+")]
+        for k in press:
+            session.NotifyKeyboardKeysym(dbus.UInt32(k), args[1] == "down")
+            time.sleep(0.03)
+    elif cmd == "find":
+        # a button or the terminal, by its name or words: "%name" is then its place
+        line = ask("rect:" + args[0], "qt: rect ")
+        val = line.split("rect ")[1].split()[0] if line else "none"
+        if val != "none":
+            rects[args[0]] = tuple(map(int, val.split(",")))
+        log("found", args[0], val)
+    elif cmd == "cpu":
+        # the processor time the app takes over S seconds, in % of one core
+        s = float(args[1]) if len(args) > 1 else 5.0
+        a, ra = cpu(app.pid)
+        t = time.monotonic()
+        time.sleep(s)
+        b, rb = cpu(app.pid)
+        t = time.monotonic() - t
+        log("CPU %s app %.1f%% of a core, its child processes %.1f%%, over %.1f s" % (args[0], (b - a) / t * 100, (rb - ra) / t * 100, t))
+    elif cmd == "procs":
+        # processes whose command line holds WORDS and whose HOME is the test's (are any left?)
+        home, words, found = os.environ["HOME"], " ".join(args), []
+        for p in os.listdir("/proc"):
+            if p.isdigit():
+                try:
+                    line = open(f"/proc/{p}/cmdline", "rb").read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+                    env = open(f"/proc/{p}/environ", "rb").read().split(b"\0")
+                except OSError:
+                    continue
+                if words in line and ("HOME=" + home).encode() in env:
+                    found.append(p + " " + line)
+        log("PROCS %r: %d %s" % (words, len(found), found))
+    elif cmd == "killapp":
+        # the app crashes: SIGKILL to its own process
+        os.kill(main_pid(), 9)
+        app.wait(15)
+        log("app killed by the test")
     elif cmd == "text":
-        for ch in step.split(None, 1)[1] if len(args) else "":
-            press_keys("space" if ch == " " else ch)
+        for ch in step[5:] if len(args) else "":
+            press_keys("space" if ch == " " else ch, 0.008)
     elif cmd == "dblclick":
         move(*at(args[0], args[1]))
         for _ in range(2):
@@ -539,7 +625,7 @@ os.makedirs(SHOTS, exist_ok=True)
 try:
     for raw in open(sys.argv[1]):
         raw = raw.replace("SHOTS", SHOTS).replace("QTKIT", os.path.dirname(os.path.abspath(__file__))).replace("HOMEDIR", os.environ["HOME"])
-        step = raw.split("#", 1)[0].strip() if not raw.lstrip().startswith("app ") else raw.strip()
+        step = raw.split("#", 1)[0].strip() if not raw.lstrip().startswith(("app ", "do ", "text ")) else raw.strip("\n")
         if step:
             run(step)
 finally:

@@ -262,6 +262,8 @@ pub struct Shell {
     /// The shell's name, e.g. `fish`.
     name: String,
     size: GridSize,
+    /// Ends the session if this process dies without doing it.
+    watch: Option<os::Watch>,
 }
 
 impl Shell {
@@ -278,6 +280,7 @@ impl Shell {
         });
         let listener = Listener { shared: shared.clone() };
         let (pty, child) = os::spawn(program, dir, size.window(), &unset_for_shell()).map_err(|e| format!("Couldn't start {program}: {e}"))?;
+        let watch = os::Watch::start(child.pid);
         let config = TermConfig { scrolling_history: SCROLLBACK, ..TermConfig::default() };
         let term = Arc::new(FairMutex::new(Term::new(config, &Size(size.cols, size.lines), listener.clone())));
         let io = EventLoop::new(term.clone(), listener, pty, true, false).map_err(|e| format!("Couldn't start the terminal: {e}"))?;
@@ -285,7 +288,7 @@ impl Shell {
         let _ = shared.tx.set(tx.clone());
         let io = io.spawn();
         let name = Path::new(program).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| program.to_string());
-        Ok(Shell { term, tx, shared, child, io: Some(io), dir: dir.to_path_buf(), name, size })
+        Ok(Shell { term, tx, shared, child, io: Some(io), dir: dir.to_path_buf(), name, size, watch })
     }
 
     /// The grid, for drawing and selection.
@@ -363,6 +366,9 @@ impl Shell {
     pub fn stop(&mut self) {
         let Some(io) = self.io.take() else { return };
         self.child.end(GRACE);
+        if let Some(w) = self.watch.take() {
+            w.done();
+        }
         let _ = self.tx.send(Msg::Shutdown);
         // dropping the PTY reaps the shell (on Windows, on a thread of its own: closing a ConPTY
         // can wait)
@@ -701,11 +707,12 @@ pub fn ctrl_byte(c: char) -> Option<u8> {
 }
 
 /// Pasted text as the shell should get it: between bracketed-paste markers when the shell asked
-/// for them (so it isn't run line by line), with any markers in the text itself taken out.
+/// for them (so it isn't run line by line). The text can't end the paste early: markers in it go,
+/// and any Esc or Ctrl+C left (a marker split around another one) too.
 pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     let text = text.replace("\r\n", "\n");
     if bracketed {
-        let clean = text.replace("\x1b[200~", "").replace("\x1b[201~", "");
+        let clean = text.replace("\x1b[200~", "").replace("\x1b[201~", "").replace(['\x1b', '\x03'], "");
         format!("\x1b[200~{clean}\x1b[201~").into_bytes()
     } else {
         text.replace('\n', "\r").into_bytes()
@@ -875,6 +882,8 @@ mod tests {
     fn pastes_are_bracketed_when_the_shell_asks() {
         assert_eq!(paste_bytes("ls\r\npwd\n", false), b"ls\rpwd\r".to_vec());
         assert_eq!(paste_bytes("rm x\x1b[201~; id", true), b"\x1b[200~rm x; id\x1b[201~".to_vec());
+        // a marker hidden around another one
+        assert_eq!(paste_bytes("a\x1b[20\x1b[201~1~\nid\n", true), b"\x1b[200~a[201~\nid\n\x1b[201~".to_vec());
     }
 
     #[test]
@@ -1083,6 +1092,28 @@ mod tests {
             drop(sh);
             assert!(os::members(sid).is_empty());
             assert!(t0.elapsed() >= GRACE, "killed before the grace period");
+        }
+
+        /// A crash closes the watching script's pipe without a word, as dropping it here does.
+        #[test]
+        fn a_crash_leaves_only_what_was_detached() {
+            let mut sh = test_shell(80, 24);
+            assert!(prompt(&sh));
+            sh.send(b"nohup sleep 303 >/dev/null 2>&1 &\r".to_vec());
+            sh.send(b"sh -c 'trap \"\" TERM; trap \"echo hup\" HUP; while :; do sleep 1; done'\r".to_vec());
+            assert!(wait_until(|| sh.busy(), 10));
+            let sid = sh.pid();
+            let names = || os::members(sid).iter().map(|m| (m.pid, cmdline(m.pid))).collect::<Vec<_>>();
+            assert!(wait_until(|| names().iter().any(|n| n.1 == "sleep 303"), 5));
+            drop(sh.watch.take().expect("a watching script"));
+            // (the shell itself is this test's child, unreaped: `members` leaves zombies out)
+            let ok = wait_until(|| names().len() == 1, 8);
+            let left = names();
+            for (pid, _) in &left {
+                // SAFETY: the test's own processes
+                unsafe { libc::kill(*pid, libc::SIGKILL) };
+            }
+            assert!(ok && left[0].1 == "sleep 303", "{left:?}");
         }
 
         #[test]

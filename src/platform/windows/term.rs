@@ -78,6 +78,17 @@ pub fn describe_exit(status: ExitStatus) -> String {
     }
 }
 
+/// Not needed here: the shell's job object ends its processes when LLM Panel goes.
+pub struct Watch;
+
+impl Watch {
+    pub fn start(_sid: i32) -> Option<Watch> {
+        None
+    }
+
+    pub fn done(self) {}
+}
+
 impl Child {
     /// A command runs: the shell has a live child (cmd.exe has none at its prompt).
     pub fn busy(&self) -> bool {

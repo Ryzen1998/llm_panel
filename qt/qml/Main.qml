@@ -359,7 +359,12 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+`"
         enabled: win.screen === "code"
-        onActivated: win.codePane = !win.codePane
+        onActivated: {
+            win.codePane = !win.codePane;
+            // the terminal had the keyboard: it goes back to the message
+            if (!win.codePane)
+                codeScreen.focusComposer();
+        }
     }
 
     Shortcut {
@@ -1016,7 +1021,7 @@ ApplicationWindow {
     QuitPrompt {
         id: quitPrompt
 
-        watch: running
+        // (on its own clock: the Running list's stands still when only the terminal has something running)
         // either way the coding agent stops at exit (main.rs, code::shutdown) with what it started;
         // "stop" also stops the model server and the tools (Backend.stopAllOnQuit)
         onAnswered: choice => {
