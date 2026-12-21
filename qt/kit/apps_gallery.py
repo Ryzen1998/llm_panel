@@ -9,8 +9,7 @@ Run it on the private headless display (qt/kit/up.sh: WAYLAND_DISPLAY=lp-qt, its
 and bus), where Mesa draws the shadows in software; never on the user's screen. Each shot runs in a
 process of its own, behind the GPU wall (nogpu.py), and fails on any QML warning.
 
-The module it loads is put together in $T/apps-gallery: the kit (design/system/LlmPanel), the new
-files from qt/qml and ResizeEdges.qml. What is around the screens is a stand-in (qt/kit/apps/Gallery.qml).
+The module it loads is put together in $T/apps-gallery from qt/qml, as the app has it. What is around the screens is a stand-in (qt/kit/apps/Gallery.qml).
 """
 import os
 import pathlib
@@ -28,18 +27,20 @@ NEW = ["AppIcon", "DialogPopup", "MenuPopup", "ArtifactBanner", "InstallAppDialo
 SHOTS = ["install", "install-states", "pane", "pane-states", "offer", "app", "app-menu", "app-banners", "app-remove",
          "app-about", "app-internet", "app-restart", "apps", "apps-menu", "apps-remove", "apps-empty", "icons"]
 FONTS = [REPO / "assets" / "Inter-Regular.ttf", REPO / "assets" / "Inter-SemiBold.ttf",
-         REPO / "design" / "system" / "fonts" / "AdwaitaMono-Regular.ttf"]
+         REPO / "assets" / "AdwaitaMono-Regular.ttf"]
 
 
 def module(root: pathlib.Path):
-    """The LlmPanel module: the kit, then the new files."""
+    """The LlmPanel module: every file of qt/qml, as the app has it (the kit that was design/system/LlmPanel
+    lives there now). Types that need the app's own objects (Backend and the like) are never made here."""
     mod = root / "LlmPanel"
     shutil.rmtree(mod, ignore_errors=True)
-    shutil.copytree(REPO / "design" / "system" / "LlmPanel", mod)
-    lines = (mod / "qmldir").read_text().splitlines()
-    for name in NEW:
-        shutil.copy(REPO / "qt" / "qml" / f"{name}.qml", mod / f"{name}.qml")
-        lines.append(f"{name} 1.0 {name}.qml")
+    mod.mkdir(parents=True)
+    lines = ["module LlmPanel"]
+    for f in sorted((REPO / "qt" / "qml").glob("*.qml")):
+        shutil.copy(f, mod / f.name)
+        singleton = "pragma Singleton" in f.read_text()
+        lines.append(("singleton " if singleton else "") + f"{f.stem} 1.0 {f.name}")
     shutil.copy(REPO / "qt" / "qml" / "AppText.js", mod / "AppText.js")
     (mod / "qmldir").write_text("\n".join(lines) + "\n")
 
