@@ -1,0 +1,230 @@
+{% extends "g/_sheet.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_sheetparts.j2" as s %}
+{% import "g/_running.j2" as r %}
+{% set no = 9 %}
+{% set title = "The Running list" %}
+{% set lead = "Every server and command the coding agent starts and leaves running is listed: what it is, its address, how long it has run, and Stop beside it. The list is the Running tab of the Code screen's pane. On every screen the status bar counts it and opens the same list as a popover, and the quit prompt names what quitting would stop." %}
+{% set tall = 4700 %}
+{% block css %}.frame{border:1px solid var(--line);background:var(--bg1);position:relative;overflow:hidden}.frame .dockpane{width:100%;border-left:0}.stage .rrow:last-child{border-bottom:0}.fmt{display:grid;grid-template-columns:repeat(5,max-content);column-gap:28px;row-gap:10px}.fmt div{display:flex;flex-direction:column;gap:3px}.fmt b{font:400 12px/17px var(--mono);color:var(--text);word-spacing:-2.4px}.tipat{position:absolute;z-index:3}{% endblock %}
+{% block body %}
+
+{% call s.sec("Row", "<b>44 px</b>, two lines, a hairline under it. Line 1: the status, then the command in the mono face. Line 2, in the metadata voice: the address it listens on, then what it is and its project. Right: how long it has run, then Stop. The row is not a button: only the address, Stop and the cross take the pointer and the keyboard. Rows keep their place, in the order they started, so nothing moves under the pointer when another one starts or ends.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Running, with an address · without · two addresses · four") %}
+  <div class="stage" style="width:620px">
+    {{ r.row("npm run dev --prefix site", "12m 04s", addrs=["localhost:5173"]) }}
+    {{ r.row('cargo watch -x "test --test bucket"', "12m 01s") }}
+    {{ r.row("docker compose up", "2h 03m", addrs=["localhost:8080", "localhost:5432"]) }}
+    {{ r.row("npm run storybook --prefix site", "8s", addrs=["localhost:6006", "localhost:6007"], more=2) }}
+  </div>
+  {% endcall %}
+  {% call s.cell("A long command gives way in its middle; the tip has all of it", "position:relative") %}
+  <div class="stage" style="width:560px;overflow:visible">
+    {{ r.row("python3 -m http.server 8000 --bind 127.0.0.1 --directory target/doc", "26m 40s", addrs=["localhost:8000"], hot="row", room=54) }}
+  </div>
+  <span class="tip tipat" style="left:34px;top:74px"><span class="mono" style="font-size:11px">python3 -m http.server 8000 --bind 127.0.0.1 --directory target/doc</span></span>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Status", "The dot is the status. <b>Running</b>: green, as the model's is. <b>Stopping</b>: a spinner, “stopping…”, and Stop can't be pressed again. <b>Ended</b>: a grey dot, the row dimmed, how it ended in words, a cross in Stop's place that takes the row off the list. An exit code other than 0 and <b>failed</b> are red. The address shows only while it runs. A process you stopped leaves the list by itself; one that ended on its own stays until you clear it.") %}
+<div class="stage" style="width:620px">
+  {{ r.row("npm run dev --prefix site", "12m 04s", addrs=["localhost:5173"]) }}
+  {{ r.row("npm run dev --prefix site", "12m 06s", addrs=["localhost:5173"], state="stopping") }}
+  {{ r.row("cargo doc --no-deps", "38s", state="exited", code=0) }}
+  {{ r.row("npm run build --prefix site", "8s", state="exited", code=1) }}
+  {{ r.row("npm run preview --prefix site", "0s", state="failed") }}
+</div>
+{% endcall %}
+
+{% call s.sec("Kinds", "Line 2 says what it is. <b>background</b>: a command the agent left running. <b>terminal</b>: a terminal session. <b>process</b>: anything else the agent's engine started, such as an MCP server. <b>From last time</b>, an amber tag: LLM Panel didn't shut down cleanly, and this was still alive when it started again.") %}
+<div class="stage" style="width:620px">
+  {{ r.row("npm run dev --prefix site", "12m 04s", addrs=["localhost:5173"]) }}
+  {{ r.row("zsh", "41m 12s", kind="terminal") }}
+  {{ r.row("uvx mcp-server-fetch", "41m 10s", kind="process") }}
+  {{ r.row("npm run dev", "1h 26m", kind="leftover", project="fieldnotes", addrs=["localhost:3000"]) }}
+</div>
+{% endcall %}
+
+{% call s.sec("Pointer and keyboard", "Under the pointer the row takes the hover tint. The address is a link: it underlines, and a click opens it in the default browser. Stop's square turns red. Tab goes address, then Stop, row by row; Enter or Space presses. The time's tip says when it started.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Pointer on the address", "position:relative") %}
+  <div class="stage" style="width:440px;overflow:visible">{{ r.row("npm run dev --prefix site", "12m 04s", addrs=["localhost:5173"], hot="addr", room=36) }}</div>
+  <span class="tip tipat" style="left:34px;top:74px">Open http://localhost:5173 in your browser</span>
+  {% endcall %}
+  {% call s.cell("Pointer on Stop") %}
+  <div class="stage" style="width:440px">{{ r.row("npm run dev --prefix site", "12m 04s", addrs=["localhost:5173"], hot="stop", room=36) }}</div>
+  {% endcall %}
+</div>
+<div class="rowf top" style="gap:20px;margin-top:38px">
+  {% call s.cell("Keyboard on the address") %}
+  <div class="stage" style="width:440px">{{ r.row("npm run dev --prefix site", "12m 04s", addrs=["localhost:5173"], focus="addr", room=36) }}</div>
+  {% endcall %}
+  {% call s.cell("Keyboard on Stop") %}
+  <div class="stage" style="width:440px">{{ r.row("npm run dev --prefix site", "12m 04s", addrs=["localhost:5173"], focus="stop", room=36) }}</div>
+  {% endcall %}
+</div>
+<div class="rowf top" style="gap:20px;margin-top:16px">
+  {% call s.cell("Pointer on the time", "position:relative") %}
+  <div class="stage" style="width:440px;overflow:visible">{{ r.row("npm run dev --prefix site", "12m 04s", addrs=["localhost:5173"], hot="row", room=36) }}</div>
+  <span class="tip tipat" style="left:286px;top:68px">Started 15:34</span>
+  {% endcall %}
+  {% call s.cell("Pointer on the cross", "position:relative") %}
+  <div class="stage" style="width:440px;overflow:visible">{{ r.row("cargo doc --no-deps", "38s", state="exited", code=0, hot="x", room=36) }}</div>
+  <span class="tip tipat" style="left:318px;top:68px">Take off the list</span>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("How long", "Counted from the start, ticking each second. Two units at most, the smaller one always two digits, so the width holds while it counts. A unit follows its number without a space. Right-aligned in a 50 px column. On an ended row it stands still: how long it ran.") %}
+<div class="fmt">
+  {% for v, n in [("8s", "8 seconds"), ("59s", ""), ("1m 00s", "a minute"), ("12m 04s", ""), ("59m 59s", ""), ("1h 00m", "an hour"), ("2h 03m", ""), ("23h 59m", ""), ("1d 00h", "a day"), ("3d 04h", "")] %}
+  <div><b>{{ v }}</b><span class="caps">{{ n or "&nbsp;" }}</span></div>
+  {% endfor %}
+</div>
+{% endcall %}
+
+{% call s.sec("Widths", "Only the command gives way. From the pane at its widest down to its narrowest (380 px) and in the popover (440 px), the status, line 2, the time and Stop keep their size and place.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("620: the pane") %}
+  <div class="stage" style="width:620px">{{ r.row("python3 -m http.server 8000 --bind 127.0.0.1 --directory target/doc", "26m 40s", addrs=["localhost:8000"], room=62) }}</div>
+  {% endcall %}
+  {% call s.cell("478: the pane in a narrow window") %}
+  <div class="stage" style="width:478px">{{ r.row("python3 -m http.server 8000 --bind 127.0.0.1 --directory target/doc", "26m 40s", addrs=["localhost:8000"], room=42) }}</div>
+  {% endcall %}
+</div>
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("440: the popover") %}
+  <div class="stage" style="width:440px">{{ r.row("python3 -m http.server 8000 --bind 127.0.0.1 --directory target/doc", "26m 40s", addrs=["localhost:8000"], room=37) }}</div>
+  {% endcall %}
+  {% call s.cell("380: the pane at its narrowest") %}
+  <div class="stage" style="width:380px">{{ r.row("python3 -m http.server 8000 --bind 127.0.0.1 --directory target/doc", "26m 40s", addrs=["localhost:8000"], room=29) }}</div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("In the pane", "The third tab of the Code screen's pane, after Changes and Terminal, always there. Its count is green while something runs, red when nothing runs and something failed, and absent otherwise. The tool row counts what runs and what has ended; <b>Stop all</b> is there when two or more run, <b>Clear ended</b> when a row has ended. A line under the last row says what the list is.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Several running, one ended") %}
+  <div class="frame" style="width:478px;height:330px;display:flex">
+    {% call r.pane("running", 3) %}
+    {{ r.tool(3, 1) }}
+    <div class="rlist">
+      {{ r.row("npm run dev --prefix site", "12m 04s", addrs=["localhost:5173"], room=42) }}
+      {{ r.row('cargo watch -x "test --test bucket"', "12m 01s", room=42) }}
+      {{ r.row("cargo doc --no-deps", "38s", state="exited", code=0, room=42) }}
+      {{ r.row("zsh", "2m 10s", kind="terminal", room=42) }}
+      {{ r.foot() }}
+    </div>
+    {% endcall %}
+  </div>
+  {% endcall %}
+  {% call s.cell("Nothing running") %}
+  <div class="frame" style="width:478px;height:330px;display:flex">
+    {% call r.pane("running", 0) %}
+    {{ r.empty() }}
+    {% endcall %}
+  </div>
+  {% endcall %}
+</div>
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("After a crash: what is still running from last time, and one button for all of it") %}
+  <div class="frame" style="width:478px;height:262px;display:flex">
+    {% call r.pane("running", 2) %}
+    {{ r.tool(2, 0) }}
+    {{ r.leftover_note(2) }}
+    <div class="rlist">
+      {{ r.row("npm run dev --prefix site", "1h 26m", kind="leftover", addrs=["localhost:5173"], room=42) }}
+      {{ r.row('cargo watch -x "test --test bucket"', "1h 26m", kind="leftover", room=42) }}
+    </div>
+    {% endcall %}
+  </div>
+  {% endcall %}
+  {% call s.cell("One running: no Stop all. Nothing running, one failed: the count is red") %}
+  <div class="frame" style="width:478px;display:flex;margin-bottom:10px">
+    {% call r.pane("changes", 1) %}{% endcall %}
+  </div>
+  <div class="frame" style="width:478px;display:flex;margin-bottom:10px">
+    {% call r.pane("changes", 1, tone="bad") %}{% endcall %}
+  </div>
+  <div class="frame" style="width:478px;height:126px;display:flex">
+    {% call r.pane("running", 1) %}
+    {{ r.tool(1, 0) }}
+    <div class="rlist">{{ r.row("npm run dev --prefix site", "12m 04s", addrs=["localhost:5173"], room=42) }}</div>
+    {% endcall %}
+  </div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Status-bar item", "The last item of the status bar, on every screen, there while something runs or a failure is listed. A green dot and the count; a failure adds its own count in red. It is a button: the hover tint under the pointer, the select tint while its popover is open. With nothing running and nothing failed it is absent.") %}
+{% for label, tail in [("Two running", r.sbi(2)), ("Pointer on it", r.sbi(2, state="is-hover")), ("Open", r.sbi(2, state="is-open")), ("Keyboard on it", r.sbi(2, state="is-focus")), ("One of them failed", r.sbi(1, 1)), ("Nothing runs, one failed", r.sbi(0, 1))] %}
+{% call s.cell(label, "margin-bottom:12px") %}<div class="frame" style="width:800px">{{ p.statusbar("chat", tail=tail) }}</div>{% endcall %}
+{% endfor %}
+{% call s.cell("Nothing runs: no item") %}<div class="frame" style="width:800px">{{ p.statusbar("chat") }}</div>{% endcall %}
+{% endcall %}
+
+{% call s.sec("Popover", "Opens upward from the status-bar item, its right edge on the item's. <b>440 px</b>, the popover's surface and shadow, a 32 px title row with the count and Stop all, then the same rows, six at most before it scrolls, then one line that says what happens to them. Esc or a click outside closes it.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Two running") %}
+  {% call r.pop(2) %}
+  {{ r.row("npm run dev --prefix site", "47m 12s", addrs=["localhost:5173"], room=37) }}
+  {{ r.row('cargo watch -x "test --test bucket"', "47m 09s", room=37) }}
+  {% endcall %}
+  {% endcall %}
+  {% call s.cell("One running, one failed") %}
+  {% call r.pop(1) %}
+  {{ r.row("npm run dev --prefix site", "47m 12s", addrs=["localhost:5173"], room=37) }}
+  {{ r.row("npm run build --prefix site", "8s", state="exited", code=1, room=37) }}
+  {% endcall %}
+  {% endcall %}
+</div>
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("The last one has just ended") %}
+  <div class="pop procs" style="width:440px">
+    <div class="pop-h">{{ icon("activity") }}Running</div>
+    <div class="pop-f" style="border-top:0">Nothing is running. Servers and commands the agent starts in the background are listed here.</div>
+  </div>
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Quit prompt", "Quitting asks only when it would stop something. For running processes it says how many and lists them, four at most, without anything to click. The safe answer has the keyboard; the other one is the destructive button and says what it does. Whatever else quitting would end gets a line of its own above.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Two processes") %}
+    {% call r.quit(2, static=true) %}
+  {{ r.row("npm run dev --prefix site", "47m 31s", addrs=["localhost:5173"], plain=true) }}
+  {{ r.row('cargo watch -x "test --test bucket"', "47m 28s", plain=true) }}
+  {% endcall %}
+  {% endcall %}
+  {% call s.cell("One process, and the agent is in the middle of a task") %}
+    {% call r.quit(1, also="The agent is in the middle of a task; quitting stops it.", static=true) %}
+  {{ r.row("npm run dev --prefix site", "47m 31s", addrs=["localhost:5173"], plain=true) }}
+  {% endcall %}
+  {% endcall %}
+</div>
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Seven processes: four are named") %}
+    {% call r.quit(7, more=3, static=true) %}
+  {{ r.row("npm run dev", "2h 03m", project="fieldnotes", addrs=["localhost:3000"], plain=true) }}
+  {{ r.row("zsh", "41m 12s", kind="terminal", plain=true) }}
+  {{ r.row("uvx mcp-server-fetch", "41m 10s", kind="process", plain=true) }}
+  {{ r.row("npm run dev --prefix site", "12m 04s", addrs=["localhost:5173"], plain=true) }}
+  {% endcall %}
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("In the conversation", "The step that started it says so: a green dot and “in background” where a finished command has its exit code. It is a link to the Running tab. When the process ends, the step says how, and how long it ran as the list wrote it.") %}
+<div class="stage pad" style="width:560px">
+  <div class="steps" style="margin:0 0 0 2px">
+    <div class="step"><span class="verb caps">Run</span><code>npm run dev --prefix site</code><span class="meta"><span class="bgrun"><span class="led ok"></span>in background</span></span></div>
+    <div class="step"><span class="verb caps">Run</span><code>cargo watch -x "test --test bucket"</code><span class="meta"><span class="bgrun is-hover"><span class="led ok"></span>in background</span></span></div>
+    {{ p.step("Run", "cargo doc --no-deps", "exit 0 · 38 s") }}
+    {{ p.step("Run", "python3 -m http.server 8000 --directory target/doc", "stopped · 26m 40s") }}
+  </div>
+</div>
+{% endcall %}
+
+{% endblock %}

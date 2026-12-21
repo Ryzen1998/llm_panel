@@ -60,6 +60,23 @@ Each run's log is `target/qt-test/logs/<name>.log`; a QML warning shows there as
 what the session leaves behind, each by its pid: its `dbus-daemon`, `gvfsd` and `gvfsd-fuse` (the
 processes whose `XDG_RUNTIME_DIR` is `$T/run`).
 
+## The Running list's gallery
+
+The Running list isn't in the window yet, so its pieces have a gallery of their own,
+`design/system/RunningGallery.qml`, and a script that drives it and takes its pictures
+(`design/system/running.png`, `running-states.png`, `running-quit.png`):
+
+```sh
+python3 design/src/qt_running.py             # no screen at all: Qt's offscreen platform
+python3 design/src/qt_running.py --display   # on the private display above, inside the GPU wall
+```
+
+Use `--display` for the pictures that go into git. With no screen Qt draws in software, and that
+renderer doesn't clip an icon to a list's edge: the icons of a row scrolled out of the popover show
+through under it. On the display Qt draws with OpenGL (in software, llvmpipe), as the app does. The
+script sets text up as `qt/cpp/app.cpp` does, so both draw it the same way. It needs the display
+running (`$T/session.env`) but not the app, the fake HOME's chats or the model server.
+
 ## What the driver adds
 
 `drive.py` runs the foundation's `qt/kit/drive.py` unchanged after two additions:

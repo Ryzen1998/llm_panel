@@ -1,0 +1,96 @@
+{# The Running list: every server and command the coding agent started that is still alive or has just ended.
+   One row is the same everywhere: in the Code screen's pane, in the status bar's popover, in the quit prompt. #}
+
+{# The small Stop beside one thing that runs. state: "" | is-hover | is-press | is-focus | is-off #}
+{% macro stop(label="Stop", state="") -%}
+<button class="rstop {{ state }}"><i></i>{{ label }}</button>
+{%- endmacro %}
+
+{# One process.
+   kind: background (a command the agent left running) | terminal | process (anything else the agent's engine started)
+         | leftover (still running from last time)
+   state: running | stopping | exited (with `code`) | failed
+   hot: "" | row | addr | stop | x  (where the pointer is)   focus: "" | addr | stop
+   plain: nothing to click (the quit prompt)   room: how many characters of the command fit; a longer one is cut in
+   its middle, as Qt's Text.ElideMiddle does #}
+{% macro row(label, time, kind="background", project="tollbooth", addrs=[], state="running", code=0, hot="", focus="", plain=false, more=0, room=62) -%}
+{% set ended = state in ("exited", "failed") %}
+<div class="rrow {{ 'stopping' if state == 'stopping' }} {{ 'ended' if ended }} {{ 'is-hover' if hot }}">
+  <span class="st">{% if state == "stopping" %}<span class="spin"></span>{% else %}<span class="led {{ 'ok' if state == 'running' else 'bad' if state == 'failed' or code else '' }}"></span>{% endif %}</span>
+  <div class="what">
+    <div class="lab">{{ label | mid(room) | e }}</div>
+    <div class="sub">
+      {% if state == "stopping" %}<span class="dim">stopping…</span>
+      {% elif state == "exited" %}<span class="{{ 'bad' if code }}">exited {{ code }}</span>
+      {% elif state == "failed" %}<span class="bad">failed</span>{% endif %}
+      {% if state == "running" %}{% for a in addrs %}{% if plain %}<span class="dim">{{ a }}</span>{% else %}<span class="addr {{ 'is-hover' if hot == 'addr' and loop.first }} {{ 'is-focus' if focus == 'addr' and loop.first }}">{{ a }}{{ icon("external-link") }}</span>{% endif %}{% endfor %}{% if more %}<span>+{{ more }}</span>{% endif %}{% endif %}
+      {% if kind == "leftover" %}<span class="tag warn">from last time</span><span>{{ project }}</span>
+      {% else %}<span>{{ kind }} · {{ project }}</span>{% endif %}
+    </div>
+  </div>
+  <span class="t">{{ time }}</span>
+  {% if not plain %}<span class="act">{% if ended %}<button class="ib {{ 'is-hover' if hot == 'x' }}">{{ icon("x") }}</button>{% else %}{{ stop("Stop", "is-off" if state == "stopping" else "is-hover" if hot == "stop" else "is-focus" if focus == "stop" else "") }}{% endif %}</span>{% endif %}
+</div>
+{%- endmacro %}
+
+{# The tool row over the list in the pane. #}
+{% macro tool(running, ended=0, hot="") -%}
+<div class="ptool">
+  <div class="sum meta">{% if running %}<b>{{ running }} running</b>{% else %}<span>nothing running</span>{% endif %}{% if ended %}<span>{{ ended }} ended</span>{% endif %}</div>
+  <span class="sp"></span>
+  {% if ended %}<button class="btn sm ghost {{ 'is-hover' if hot == 'clear' }}">Clear ended</button>{% endif %}
+  {% if running > 1 %}{{ stop("Stop all", "is-hover" if hot == "all" else "") }}{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro foot() -%}
+<div class="rfoot">Started by the coding agent, in this project or another. They keep running while you're in Chat; quitting LLM Panel stops them.</div>
+{%- endmacro %}
+
+{% macro leftover_note(n=2) -%}
+<div class="note">{{ icon("history") }}<span>LLM Panel didn't shut down cleanly last time, so {{ n }} processes it had started are still running.</span><button class="btn sm">Stop them</button></div>
+{%- endmacro %}
+
+{% macro empty() -%}
+<div class="rempty"><span class="tile lg">{{ icon("activity") }}</span><b>Nothing is running</b><p>Servers and commands the agent starts in the background are listed here, with their address, how long they have run and a Stop button.</p></div>
+{%- endmacro %}
+
+{# The Code screen's docked pane with its three tabs. tab: changes | terminal | running.  The caller is the pane's body. #}
+{% macro pane(tab="running", running=0, changes=4, label="Changes", tone="ok") -%}
+<aside class="dockpane">
+  <div class="ptabs">
+    <div class="ptab {{ 'on' if tab == 'changes' }}">{{ icon("eye" if label == "Review" else "git-compare") }}{{ label }}<span class="cnt {{ 'acc' if tab == 'changes' }}">{{ changes }}</span></div>
+    <div class="ptab {{ 'on' if tab == 'terminal' }}">{{ icon("square-terminal") }}Terminal</div>
+    <div class="ptab {{ 'on' if tab == 'running' }}">{{ icon("activity") }}Running{% if running %}<span class="cnt {{ tone }}">{{ running }}</span>{% endif %}</div>
+    <div class="end"><button class="ib">{{ icon("maximize-2") }}</button><button class="ib">{{ icon("panel-right-close") }}</button></div>
+  </div>
+  {{ caller() }}
+</aside>
+{%- endmacro %}
+
+{# The status bar's item, on every screen: how many run, and the way to the list. state: "" | is-hover | is-open | is-focus #}
+{% macro sbi(running=2, failed=0, state="") -%}
+<span class="sbi {{ state }}"><span class="led {{ 'ok' if running else 'bad' }}"></span>{% if running %}<span><b>{{ running }}</b> running</span>{% endif %}{% if failed %}<span class="bad">{% if running %}· {% endif %}{{ failed }} failed</span>{% endif %}</span>
+{%- endmacro %}
+
+{# The popover that opens from it. The caller is the rows. #}
+{% macro pop(running=2, hot="", width=440) -%}
+<div class="pop procs" style="width:{{ width }}px">
+  <div class="pop-h">{{ icon("activity") }}Running{% if running %}<span class="cnt ok">{{ running }}</span>{% endif %}<span class="sp"></span>{% if running > 1 %}{{ stop("Stop all", "is-hover" if hot == "all" else "") }}{% endif %}</div>
+  {{ caller() }}
+  <div class="pop-f">They keep running while you're in Chat. Quitting LLM Panel stops them.</div>
+</div>
+{%- endmacro %}
+
+{# The quit prompt. `also` is a line for whatever else quitting would end. The caller is the rows (plain). #}
+{% macro quit(n=2, also="", more=0, static=false) -%}
+<div class="dialog {{ 'static' if static }}" style="width:460px">
+  <div class="dlg-h">Quit LLM Panel?<button class="ib">{{ icon("x") }}</button></div>
+  <div class="dlg-b">
+    {% if also %}<p>{{ also }}</p>{% endif %}
+    <p>{% if n == 1 %}<b>1 process is running</b>; quitting stops it.{% else %}<b>{{ n }} processes are running</b>; quitting stops them.{% endif %}</p>
+    <div class="qrows">{{ caller() }}{% if more %}<div class="more">and {{ more }} more</div>{% endif %}</div>
+  </div>
+  <div class="dlg-f"><button class="btn lg is-focus">Keep running</button><button class="btn lg danger">Quit and stop {{ 'it' if n == 1 else 'them' }}</button></div>
+</div>
+{%- endmacro %}

@@ -26,6 +26,15 @@ fn main() {
     if webengine {
         qml.push("qml/ArtifactPane.qml".into());
     }
+    // What the coding agent left running (design/components/running.png): the Running list, the
+    // status bar's item, its popover and the quit prompt. RunningStandIn is their stand-in for the
+    // engine's list, until the port step wires them.
+    for f in [
+        "CountPill", "RunningWatch", "RunningStop", "RunningRow", "RunningList", "RunningPane", "RunningChip",
+        "RunningPopover", "RunningQuitPrompt", "RunningStandIn",
+    ] {
+        qml.push(format!("qml/{f}.qml").into());
+    }
 
     let mut files = vec!["src/start.rs", "src/app.rs", "src/chats.rs", "src/messages.rs"];
     if webengine {

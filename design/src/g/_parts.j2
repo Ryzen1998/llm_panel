@@ -210,8 +210,9 @@
 </div>
 {%- endmacro %}
 
-{# mode: chat, or the Code screen's mode word (ask | review | turbo | plan) #}
-{% macro statusbar(mode="chat", server="ok", speed="74 tok/s", think="high", label="last reply", agent="ok") -%}
+{# mode: chat, or the Code screen's mode word (ask | review | turbo | plan).  engine: the coding agent's engine and its
+   version.  tail: what closes the bar at the right, on every screen: the Running item (g/_running.j2) #}
+{% macro statusbar(mode="chat", server="ok", speed="74 tok/s", think="high", label="last reply", agent="ok", engine="jcode 1.11.5", tail="") -%}
 <footer class="sb">
   {% if server == "ok" %}<span><span class="led ok"></span><b>qwen4-unbound</b></span><span>127.0.0.1:8080</span><span>Basalt 0.8.0</span>
   {% elif server == "loading" %}<span><span class="led busy"></span><b>qwen4-unbound</b></span><span class="warn">loading · 21 s</span>
@@ -222,14 +223,15 @@
   <span>think <b>{{ think }}</b></span>
   <span>memory <b>on</b></span>
   {% elif mode == "code" %}
-  <span>jcode 1.11.5</span>
+  <span>{{ engine }}</span>
   {% elif mode == "none" %}
   {% else %}
   <span>{{ icon("git-branch") }}<b>main</b></span>
   <span>mode <b style="color:var(--mode{{ mode | capitalize }})">{{ mode }}</b></span>
   <span>think <b>{{ think }}</b></span>
-  {% if agent == "ok" %}<span>jcode 1.11.5</span>{% else %}<span class="bad">agent stopped</span>{% endif %}
+  {% if agent == "ok" %}<span>{{ engine }}</span>{% else %}<span class="bad">agent stopped</span>{% endif %}
   {% endif %}
+  {{ tail }}
 </footer>
 {%- endmacro %}
 

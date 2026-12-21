@@ -9,6 +9,9 @@ The new look for the Qt Quick version of LLM Panel. Nothing here carries over th
 - **Step 3** put Graphite into the Qt app (`qt/`, the program `llm-panel-qt`): the kit moved into the app's QML
   module `qt/qml/`, and everything the app has today was restyled: the window, the sidebar, Chat, the composer,
   the artifact rows and the artifact pane. `qt/` shows it in the real app, next to the design's pictures.
+- **The Running list** came after: the Code screen will run on DeepSeek Harness, and every server or command the
+  harness leaves running is listed with its address, how long it has run and a Stop button. It is designed (one
+  sheet, four screens) and built in QML, ready for the port step to mount (spec, sections 6, 7 and 9).
 
 ## Where to look
 
@@ -18,16 +21,18 @@ Start with **[system/SPEC.md](system/SPEC.md)**: the rules, the screen list and 
 |---|---|
 | The rules | `system/SPEC.md` |
 | Every value (159 tokens) | `system/TOKENS.md`, generated from `system/tokens.toml` |
-| Every component and state, 8 sheets | `components/`: `foundations`, `buttons`, `inputs`, `overlays`, `lists`, `messages`, `gates`, `chrome` |
-| Every screen, 43 pictures | `screens/`; all of them on one sheet in `screens/overview.png` |
+| Every component and state, 9 sheets | `components/`: `foundations`, `buttons`, `inputs`, `overlays`, `lists`, `messages`, `gates`, `chrome`, `running` |
+| Every screen, 47 pictures | `screens/`; all of them on one sheet in `screens/overview.png` |
 | The QML (module `LlmPanel`) | `../qt/qml/`: `Theme.qml`, `Icons.qml`, the kit and the app's own files (spec, section 9) |
 | The kit drawn by Qt itself | `system/gallery.png`, from `system/Gallery.qml` |
+| The Running list drawn by Qt itself | `system/running.png`, `running-states.png`, `running-quit.png`, from `system/RunningGallery.qml` |
 | The real app beside the design | `qt/compare/` (design on the left, Qt on the right), `qt/shots/` (every state), `qt/README.md` |
 | Code colours for syntect | `../qt/src/graphite.tmTheme` |
 | The mono font and its licence | `../assets/AdwaitaMono-Regular.ttf`, `AdwaitaMono-OFL.txt` |
 | Step 1's three directions | `directions/` |
 
-Screens are 1440×900 PNGs (`window-narrow` is 1000×700). The sheets are 1440 wide and as tall as they need.
+Screens are 1440×900 PNGs (`window-narrow` and `code-running-narrow` are 1000×700). The sheets are 1440 wide and as
+tall as they need.
 
 ## Rebuilding
 
@@ -38,6 +43,7 @@ python3 design/src/build.py        # templates -> design/.build/*.html
 design/src/render.sh screens/ components/    # -> design/screens/*.png, design/components/*.png
 python3 design/src/contact.py      # -> design/screens/overview.png
 python3 design/src/qt_gallery.py   # loads the kit (qt/qml) in Qt, checks it, -> system/gallery.png
+python3 design/src/qt_running.py   # the same for the Running list -> system/running*.png (--display: see qt/README.md)
 python3 design/src/qt_compare.py   # design/screens + design/qt/shots -> design/qt/compare/*.png
 ```
 
@@ -78,9 +84,13 @@ that (details and reasons in the spec):
 - The workspace builds with no warnings and the whole test suite passes (`design/qt/suite.sh`).
 - The kit alone still loads in Qt 6.12 without warnings, and a script checks with a real pointer and keyboard that
   a button's hover, pressed and focus colours are the tokens' (`qt_gallery.py`).
+- **The Running list** isn't mounted in the app yet, so it was checked in a gallery of its own (`qt_running.py`), on
+  the private display with OpenGL and with no screen: a pointer and keyboard over every piece (Stop, Stop all, the
+  address, the cross, Tab, Space, Enter, the popover, the quit prompt), the clock, and no QML warning.
 - **Not checked:** Windows, a real GPU (the private display and the gallery draw in software, which leaves out
   shadows and glows in the gallery), a HiDPI screen. The screens the app doesn't have yet (Code, Review, Settings,
-  MCP, setup, menus) exist only as design pictures.
+  MCP, setup, menus) exist only as design pictures. The Running list has never run on a real engine: its rows come
+  from a stand-in.
 
 # Step 1: the three directions
 

@@ -83,6 +83,14 @@ def icon(name: str, cls: str = "", size: int | None = None, sw: float | None = N
     )
 
 
+def mid(text: str, room: int) -> str:
+    """`text` cut in its middle to `room` characters, as Qt's Text.ElideMiddle cuts a label."""
+    if len(text) <= room:
+        return text
+    keep = room - 1
+    return text[: (keep + 1) // 2] + "…" + text[len(text) - keep // 2 :]
+
+
 def token_helpers() -> dict:
     """What the foundations sheet needs to draw the tokens themselves, so it can't go stale."""
     groups = tk.load()
@@ -132,6 +140,7 @@ def main() -> None:
         lstrip_blocks=True,
     )
     env.globals["icon"] = icon
+    env.filters["mid"] = mid
     env.globals.update(token_helpers())
     want = sys.argv[1:]
     built = 0
