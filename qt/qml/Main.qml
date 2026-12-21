@@ -209,9 +209,9 @@ ApplicationWindow {
         const r = JSON.parse(Backend.running());
         // the coding agent's processes, and what it says of them
         const c = JSON.parse(Code.quitInfo());
-        r.items = r.items.concat(c.names || []);
+        r.agent = c.names || [];
         r.note = c.note || "";
-        if (r.items.length === 0 && !r.generating && r.note === "")
+        if (r.items.length === 0 && !r.generating && r.note === "" && r.agent.length === 0)
             return;
         close.accepted = false;
         quitPrompt.ask(r);

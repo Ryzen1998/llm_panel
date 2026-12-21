@@ -1,0 +1,55 @@
+# Quitting with the coding agent's processes running (run with code-run.sh): the quit prompt says
+# what the agent says of them (they are dsh's, and stop either way) and names them apart from what
+# "Leave" could leave; with nothing else running it offers Quit. Both quits stop the server: the
+# next start finds nothing from last time (rows from last time come only after a crash).
+start
+mark loaded
+app wait:600
+app resize:1440x900
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:newSession
+app codeact:mode:{"mode":"turbo"}
+app codesend:scenario:bgserver port 18094
+app codewait:alive=1
+app codewait:idle
+app wait:500
+app close
+app wait:600
+app shot:SHOTS/qt-code-screen/quit-prompt.png
+app quitchoice:stop
+waitexit 40
+start
+mark loaded
+app wait:600
+app resize:1440x900
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:newSession
+app codesend:scenario:bgserver port 18095
+app codewait:alive=1
+app codewait:idle
+app close
+app wait:600
+app shot:SHOTS/qt-code-screen/quit-prompt-agent-only.png
+app quitchoice:leave
+waitexit 40
+start
+mark loaded
+app wait:800
+app resize:1440x900
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codepane:running
+app wait:1500
+app shot:SHOTS/qt-code-screen/running-leftover.png
+app runningleftover
+app codewait:none
+app wait:500
+app shot:SHOTS/qt-code-screen/running-leftover-stopped.png
+app log:SCENARIODONE
+waitfor SCENARIODONE 60
+quit

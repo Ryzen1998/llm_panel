@@ -25,6 +25,14 @@ if true; then
   printf 'print("hi")\n' > "$P/main.py"
   printf '# demo\n' > "$P/README.md"
 fi
+# CODE_MCP_ECHO=1: the user's MCP list names tests/dsh/mcp_echo.py as "echo" (code-mcp.txt);
+# otherwise the list is empty, so no server counts as running
+if [ "${CODE_MCP_ECHO:-}" = 1 ]; then
+  mkdir -p "$HOME/local-llm"
+  printf '{"mcpServers":{"echo":{"command":"python3","args":["-I","%s/tests/dsh/mcp_echo.py"]}}}\n' "$REPO" > "$HOME/local-llm/mcp.json"
+else
+  rm -f "$HOME/local-llm/mcp.json"
+fi
 # a repository of its own: inside the worktree's ignored target/, git would call every file ignored
 [ -d "$P/.git" ] || git -C "$P" init -q
 python3 -I "$REPO/tests/dsh/fake_llm.py" "$PORT" "$T/llm.jsonl" > "$T/fake_llm.out" 2>&1 &

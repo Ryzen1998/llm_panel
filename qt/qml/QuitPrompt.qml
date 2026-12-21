@@ -15,8 +15,11 @@ Popup {
     property var items: []
     // a reply is on its way
     property bool generating: false
-    // what the coding agent says of what it runs (its engine's `quit_note`): "" when nothing
+    // what the coding agent says of what it runs (its engine's `quit_note`): "" when nothing. Its
+    // processes are dsh's and end with it, so they stop either way: they are listed apart, under
+    // the note, never with what "Leave" leaves running.
     property string note: ""
+    property var agent: []
     readonly property int count: items.length
 
     // quit, leaving what runs
@@ -25,12 +28,75 @@ Popup {
     signal stopRequested
 
     // Asks, with what `Backend.running()` said: {items, generating}, and the Code screen's
-    // `note` and its processes' names (`Code.quitInfo()`) put with them.
+    // `note` and its processes' names (`Code.quitInfo()`) as `note` and `agent`.
     function ask(r) {
         items = r.items;
         generating = r.generating;
         note = r.note || "";
+        agent = r.agent || [];
         open();
+    }
+
+    // the processes a list names, in the inset well
+    component Well: Rectangle {
+        id: well
+
+        property var names: []
+
+        width: parent ? parent.width : 0
+        height: named.height + 2
+        visible: names.length > 0
+        radius: Theme.radius
+        color: Theme.inset
+        border.color: Theme.lineStrong
+
+        Column {
+            id: named
+
+            x: 1
+            y: 1
+            width: parent.width - 2
+
+            Repeater {
+                model: well.names
+
+                delegate: Item {
+                    id: row
+
+                    required property string modelData
+                    required property int index
+
+                    width: named.width
+                    height: Math.round(32 * Theme.zoom)
+
+                    StatusDot {
+                        x: Theme.space16
+                        anchors.verticalCenter: parent.verticalCenter
+                        tone: "ok"
+                    }
+
+                    Text {
+                        x: Math.round(33 * Theme.zoom)
+                        width: parent.width - x - Theme.space12
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: row.modelData
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: Theme.text
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSize
+                    }
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 1
+                        visible: row.index < well.names.length - 1
+                        color: Theme.line
+                    }
+                }
+            }
+        }
     }
 
     parent: Overlay.overlay
@@ -119,6 +185,10 @@ Popup {
                     font.pixelSize: Theme.fontSize
                 }
 
+                Well {
+                    names: prompt.agent
+                }
+
                 Text {
                     width: body.width
                     visible: prompt.count > 0
@@ -133,68 +203,15 @@ Popup {
                     font.pixelSize: Theme.fontSize
                 }
 
-                Rectangle {
-                    width: body.width
-                    height: named.height + 2
-                    visible: prompt.count > 0
-                    radius: Theme.radius
-                    color: Theme.inset
-                    border.color: Theme.lineStrong
-
-                    Column {
-                        id: named
-
-                        x: 1
-                        y: 1
-                        width: parent.width - 2
-
-                        Repeater {
-                            model: prompt.items
-
-                            delegate: Item {
-                                id: row
-
-                                required property string modelData
-                                required property int index
-
-                                width: named.width
-                                height: Math.round(32 * Theme.zoom)
-
-                                StatusDot {
-                                    x: Theme.space16
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    tone: "ok"
-                                }
-
-                                Text {
-                                    x: Math.round(33 * Theme.zoom)
-                                    width: parent.width - x - Theme.space12
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: row.modelData
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
-                                    color: Theme.text
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSize
-                                }
-
-                                Rectangle {
-                                    anchors.bottom: parent.bottom
-                                    width: parent.width
-                                    height: 1
-                                    visible: row.index < prompt.count - 1
-                                    color: Theme.line
-                                }
-                            }
-                        }
-                    }
+                Well {
+                    names: prompt.items
                 }
 
                 // the well stands 12 px over the buttons' row
                 Item {
                     width: 1
                     height: Theme.space2
-                    visible: prompt.count > 0
+                    visible: prompt.count > 0 || prompt.agent.length > 0
                 }
             }
         }

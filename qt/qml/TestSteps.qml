@@ -815,6 +815,10 @@ Item {
         case "dshstate":
             log("dsh " + t.codePane.procs.dsh + " alive " + t.running.alive);
             break;
+        case "runningleftover":
+            log("leftover " + t.codePane.procs.leftoverNote);
+            t.codePane.procs.stopLeftover();
+            break;
         case "runningstop":
             t.codePane.procs.stopAll();
             wait = 100;

@@ -1,5 +1,5 @@
-# The MCP page's Check through the Code screen's dsh (run with code-run.sh, with the home's
-# mcp.json naming tests/dsh/mcp_echo.py as "echo"): before dsh runs Check says to open a project;
+# The MCP page's Check through the Code screen's dsh (run with CODE_MCP_ECHO=1 code-run.sh: the
+# home's mcp.json names tests/dsh/mcp_echo.py as "echo"): before dsh runs Check says to open a project;
 # with the project open dsh was given echo, and Check lists its one tool.
 start
 mark loaded
