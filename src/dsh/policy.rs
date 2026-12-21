@@ -52,6 +52,12 @@ pub const FREE: &[&str] = &[
     "exit_plan_mode",
 ];
 
+/// The tools refused in every mode: the gate's plugin keeps them out of what dsh offers the model.
+/// (A call to one is refused all the same.)
+pub fn hidden() -> impl Iterator<Item = &'static str> {
+    REFUSED.iter().map(|(t, _)| *t)
+}
+
 /// Tools that change dsh itself (its plugins, its insides) or act later with nobody watching.
 const REFUSED: &[(&str, &str)] = &[
     ("plugin_manager", NO_PLUGINS),
@@ -236,6 +242,8 @@ mod tests {
             assert_eq!(v("str_replace_editor", json!({"command": "view", "path": "/x"}), m, &[]), Verdict::Allow);
             assert!(matches!(v("plugin_manager", json!({}), m, &[]), Verdict::Deny(_)));
             assert!(matches!(v("schedule_create", json!({}), m, &[]), Verdict::Deny(_)));
+            // what isn't offered to the model is what is always refused
+            assert!(hidden().count() == REFUSED.len() && hidden().all(|t| matches!(v(t, json!({}), m, &[]), Verdict::Deny(_))));
             assert!(matches!(v("mcp__nobody__x", json!({}), m, &[]), Verdict::Deny(_)));
             assert!(matches!(v("mcp__off__x", json!({}), m, &[]), Verdict::Deny(w) if w == MCP_OFF));
             assert!(matches!(v("mcp__halted__x", json!({}), m, &[]), Verdict::Deny(w) if w == MCP_STOPPED));

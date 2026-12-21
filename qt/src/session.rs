@@ -1099,8 +1099,13 @@ impl Session {
                 continue;
             }
             let rows = rows::rows_of(m, i, streaming, compacted, &look);
-            if streaming {
+            // (its last update too: the colours are there, and the window needn't make them)
+            let was_streaming = v.cache.get(i).is_some_and(|(_, old)| old.first().is_some_and(|r| r.streaming));
+            if streaming || was_streaming {
                 v.colours.fill(&rows, &look);
+            }
+            if !streaming && was_streaming {
+                v.colours.clear();
             }
             if i < v.cache.len() {
                 v.cache[i] = (k, rows);
@@ -1838,6 +1843,7 @@ mod tests {
             t.s.new_chat(1, c);
             t.pump();
             assert_ne!(t.chat().id, temp);
+            assert!(!t.s.core.asked_for(&temp), "nothing of it stays in memory");
             assert!(t.s.core.live_chat().is_none(), "its reply stopped");
             t.until("the status to settle", |t| !t.last_status().busy);
             std::thread::sleep(Duration::from_millis(400));
@@ -2329,6 +2335,7 @@ mod tests {
     #[test]
     fn compacting_summarizes_and_later_replies_get_the_summary() {
         isolated("compacting_summarizes_and_later_replies_get_the_summary", || {
+            llm_panel_engine::memory::write("- Likes pears\n").unwrap();
             let mut t = T::new();
             t.send("[[short]] first question about apples");
             t.done();
@@ -2343,6 +2350,14 @@ mod tests {
             let cp = c.compact.clone().expect("a summary");
             assert_eq!((cp.upto, cp.summary.as_str()), (4, "- The user asked for scripted replies and got them."));
             assert!(t.other.iter().any(|o| matches!(o, Out::Toast { text, .. } if text == "Conversation compacted")));
+            // the summary's request starts with all of the last reply's: the note and the rule too
+            let reqs = fake_server::requests();
+            let [.., reply, sum] = &reqs[..] else { panic!("two requests") };
+            let (reply, sum) = (reply["messages"].as_array().unwrap(), sum["messages"].as_array().unwrap());
+            assert_eq!(sum[..reply.len()], reply[..]);
+            assert_eq!(sum.len(), reply.len() + 2, "the answer and the question for the summary");
+            let system = reply[0]["content"].as_str().unwrap();
+            assert!(system.contains("Likes pears") && system.contains("Artifacts: for something"), "{system}");
             t.send("[[short]] third");
             t.done();
             // the next request: the summary instead of the old messages
@@ -2351,6 +2366,76 @@ mod tests {
             assert!(text.contains("- The user asked for scripted replies and got them.") && !text.contains("apples"), "{text}");
             // the first message after the summary says so
             assert!(t.win().rows.iter().any(|r| r.msg == 4 && r.head.compacted));
+            t.check_rows();
+        });
+    }
+
+    /// The same in a temporary chat, one with instructions of its own, and after a message was edited.
+    #[test]
+    fn a_temporary_or_edited_chats_summary_starts_with_its_last_replys_prompt() {
+        isolated("a_temporary_or_edited_chats_summary_starts_with_its_last_replys_prompt", || {
+            llm_panel_engine::memory::write("- Likes pears\n").unwrap();
+            let mut t = T::new();
+            let c = t.cmd();
+            t.s.new_temp_chat(1, c);
+            t.pump();
+            let id = t.chat().id;
+            t.act(Act::Instructions("Talk like a pirate.".into()));
+            t.send("[[short]] first question about apples");
+            assert_eq!(t.done(), "");
+            t.send("[[short]] second question");
+            assert_eq!(t.done(), "");
+            let n = t.cmd();
+            t.s.send(1, "[[short]] second question, edited".into(), vec![], Some(2), n);
+            t.pump();
+            assert_eq!(t.done(), "");
+            assert!(t.s.core.asked_for(&id));
+            t.act(Act::Compact);
+            t.until("compacting", |t| t.win().compacting || !t.win().done.is_empty());
+            assert_eq!(t.done(), "");
+            assert!(t.chat().temporary && t.chat().compact.is_some());
+            let reqs = fake_server::requests();
+            let [.., reply, sum] = &reqs[..] else { panic!("two requests") };
+            let (reply, sum) = (reply["messages"].as_array().unwrap(), sum["messages"].as_array().unwrap());
+            assert_eq!(sum[..reply.len()], reply[..]);
+            assert_eq!(sum.len(), reply.len() + 2, "the answer and the question for the summary");
+            let system = reply[0]["content"].as_str().unwrap();
+            assert!(system.contains("Likes pears") && system.contains("pirate") && system.contains("Artifacts: for something"), "{system}");
+            assert!(request_text(reqs.last().unwrap()).contains("second question, edited"));
+        });
+    }
+
+    /// The window colours a code row that comes without colours, on its own thread: a reply that
+    /// just streamed never leaves it one, however it ended.
+    #[test]
+    fn a_finished_replys_code_comes_coloured() {
+        isolated("a_finished_replys_code_comes_coloured", || {
+            let mut t = T::new();
+            let coloured = |t: &T, from: usize| {
+                let code: Vec<&Row> = t.win().rows.iter().filter(|r| r.msg >= from && r.kind == RowKind::Block(Kind::Code)).collect();
+                for r in &code {
+                    let want = crate::markdown::tests::coloured_from_the_start(&r.block.code, &r.block.lang, &Look::default());
+                    assert!(!r.streaming && r.code_html.borrow().as_deref() == Some(want.as_str()), "{}", r.block.code);
+                }
+                code.len()
+            };
+            t.send("hello");
+            assert_eq!(t.done(), "");
+            assert!(coloured(&t, 0) > 0, "the scripted reply has code");
+            assert!(t.s.views[&1].colours.is_empty(), "nothing kept after it");
+            // one stopped in its code
+            t.send("hello again");
+            t.until("some code", |t| t.win().rows.iter().any(|r| r.msg == 3 && r.kind == RowKind::Block(Kind::Code)));
+            assert!(t.win().streaming);
+            t.act(Act::Stop);
+            t.done();
+            assert!(coloured(&t, 2) > 0);
+            // (the scripted server's third reply is an artifact, its fourth the first again)
+            for from in [4, 6] {
+                t.send("and again");
+                assert_eq!(t.done(), "");
+                assert_eq!(coloured(&t, from) > 0, from == 6);
+            }
             t.check_rows();
         });
     }

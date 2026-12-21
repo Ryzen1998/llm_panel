@@ -192,10 +192,11 @@ impl Gate {
             }
         }
         let text = format!(
-            "- insert:\n    - id: {ROW}\n      name: {}\n      config:\n        socket: {}\n        nonce: {}\n",
+            "- insert:\n    - id: {ROW}\n      name: {}\n      config:\n        socket: {}\n        nonce: {}\n        hide: [{}]\n",
             super::yaml_str(&plugin.to_string_lossy()),
             super::yaml_str(&self.address()),
-            super::yaml_str(&n)
+            super::yaml_str(&n),
+            super::policy::hidden().map(super::yaml_str).collect::<Vec<_>>().join(", ")
         );
         Ok(("llm-panel-gate.patch.yml".into(), text))
     }
@@ -368,6 +369,7 @@ mod tests {
         let (_, patch) = gate.patch().unwrap();
         let nonce = patch.lines().find_map(|l| l.trim().strip_prefix("nonce: ")).unwrap().trim_matches('"').to_string();
         assert!(home.join("llm-panel-gate/llm-panel-gate.mjs").is_file());
+        assert!(patch.contains("        hide: [\"plugin_manager\", \"plugin_market\", \"cordis_inspect\", \"schedule_create\", \"schedule_edit\"]\n"), "{patch}");
         let connect = |n: &str| {
             let c = Stream::connect(PathBuf::from(gate.address().as_str())).unwrap();
             write_line(&c, &json!({"type": "hello", "nonce": n, "pid": 1}));

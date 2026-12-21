@@ -414,7 +414,7 @@ impl Message {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Compact {
     pub upto: usize,
     pub summary: String,

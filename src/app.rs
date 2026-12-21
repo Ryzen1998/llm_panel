@@ -310,6 +310,8 @@ pub struct App {
     not_at_bottom: bool,
     live: Option<Live>,
     compacting: Option<Compacting>,
+    /// How each chat's last reply was asked for, by chat id: a summary of it is asked for likewise.
+    asked: std::collections::HashMap<String, api::Asked>,
     title_rx: Option<Receiver<(String, Result<String, String>)>>,
     export_rx: Option<Receiver<Result<String, String>>>,
     textures: TexCache,
@@ -538,6 +540,7 @@ impl App {
             not_at_bottom: false,
             live: None,
             compacting: None,
+            asked: Default::default(),
             title_rx: None,
             export_rx: None,
             textures: TexCache::default(),
@@ -898,6 +901,8 @@ impl App {
         let start = self.chats[ci].compact.as_ref().map(|c| c.upto).unwrap_or(0).min(msg_count - 1);
         let memory = memory::for_prompt(&self.s);
         let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..msg_count - 1], memory.as_deref());
+        self.asked.retain(|id, _| self.chats.iter().any(|c| c.id == *id));
+        self.asked.insert(chat_id.clone(), api::Asked::new(&profile, &self.chats[ci], &msgs, &sampling));
         let stream = api::stream_reply(profile, msgs, sampling, crate::waker(&self.ctx));
         if thinking && self.s.show_thinking {
             self.open_thoughts.insert((chat_id.clone(), msg_count - 1));
@@ -1014,10 +1019,12 @@ impl App {
         let chat = self.chat().clone();
         let upto = chat.messages.len() - if then_reply { 1 } else { 0 };
         let start = chat.compact.as_ref().map(|c| c.upto).unwrap_or(0).min(upto);
-        // (the summary is of the conversation: the memory note stays out of it)
-        let msgs = api::api_messages(&self.s, &chat, &chat.messages[start..upto], None);
+        // asked for as the last reply was, for the server's prompt cache (the prompt keeps the memory
+        // note out of the summary)
+        let memory = memory::for_prompt(&self.s);
+        let ask = api::summary_ask(&self.s, &chat, &chat.messages[start..upto], memory.as_deref(), self.asked.get(&chat.id));
         let cancel = Arc::new(AtomicBool::new(false));
-        let rx = api::compact(self.s.profile().clone(), msgs, cancel.clone(), crate::waker(&self.ctx));
+        let rx = api::compact(self.s.profile().clone(), ask, cancel.clone(), crate::waker(&self.ctx));
         self.compacting = Some(Compacting { chat_id: chat.id, upto, then_reply, t0: Instant::now(), rx, cancel });
     }
 
