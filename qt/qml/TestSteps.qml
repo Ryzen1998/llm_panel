@@ -851,6 +851,9 @@ Item {
             t.codePane.procs.stopAll();
             wait = 100;
             break;
+        case "codefocus":
+            t.win.code.composer.focusInput();
+            break;
         case "codestate":
             {
                 const st = t.win.code.st;
@@ -972,7 +975,7 @@ Item {
             t.chatView.action("edit", parseInt(arg), null);
             break;
         case "unfocus":
-            t.chatView.forceActiveFocus();
+            (t.win.screen === "code" ? t.win.code.transcript : t.chatView).forceActiveFocus();
             break;
         case "renamefolder":
             t.chatList.renameFolder(arg);

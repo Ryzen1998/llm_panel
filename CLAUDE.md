@@ -422,7 +422,7 @@ project; ignore it here.
   the engine, three of them ignored (among them `dsh::tests::write_a_launch`, under Platform); plus 36 in
   `tests/jcode_gate.rs`, 27 in `tests/plan_mcp.rs`, 36 in `tests/platform.rs` (one ignored: a real screenshot,
   below), 2 in `tests/platform_boundary.rs` and 31 in `tests/dsh_engine.rs` (two ignored; the real dsh, run in the
-  jail by `tests/dsh/run-engine-tests.sh`); the Qt app's 70, 24 of them its chat backend's (`qt/src/session.rs`,
+  jail by `tests/dsh/run-engine-tests.sh`); the Qt app's 78, one of them ignored (`standalone.rs` writes the canary page), 27 of them its chat backend's (`qt/src/session.rs`,
   each in a child process)). Without `--workspace` the engine's and the Qt app's don't run.
   Keep `XDG_RUNTIME_DIR` short (the Qt app's session tests put sockets under it, and a socket's path is limited to
   about 100 bytes: under a worktree's `target/` the window test fails with "the first window opens"). The
@@ -561,7 +561,7 @@ Qt app keeps them), Settings as a page (every setting the egui app has, Code age
 setup wizard, the
 model card (Start and Stop, the model and context menus, RAM and VRAM, the server log, the engine in the status bar)
 and Tools (each tool in a terminal for a project; quitting asks as egui does), and the Code screen on DeepSeek Harness
-(branch `claude/qt-code-screen-59a7ac`, below). Not yet: Compare and the screens after it. The owner decided
+(branch `claude/qt-code-screen-59a7ac`, below). Compare is not built (the owner's choice). The owner decided
 (2026-12-21): the Qt Code screen is our own Graphite screen with DeepSeek Harness as its only engine (no jcode), and
 dsh starts only when the Code screen opens.
 - The Code screen (`CodeScreen.qml`, `CodeSide`, `CodeRow`, `CodeDiff`, `CodeCard`, `CodeComposer`, `CodePane`,
@@ -640,16 +640,17 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     text)`, `openFolder(which, file)`, `dataFolder()`, `chatsSize()`, `modelFile(file)`, `modelFiles()`, `about()`;
     `setWindowActive`; Tools' `tools()`, `openTool(tool, dir)`, `running()`, `stopAllOnQuit()`; `toast(text, error)`). `MessageModel` (`title`, `streaming`,
     `messages`, `status`, `chatId`, `instructions`, `chatTokens`, `compacting`, `attachments` (JSON: name, kind,
-    size), `attaching`, `held`; `load`, `open`, `newChat`, `send`, `unhold`, `edit`, `stop`, `retry`,
+    size), `attaching`, `held`, `temporary`, `editing`; `load`, `open`, `newChat`, `send`, `unhold`, `edit`, `stop`, `retry`,
     `switchBranch`, `compact`, `remember`, `forget`, `suggestFact`, `draftFact`, `copyText`, `firstRow`, `find`
     (rows with the words, JSON), `artifactVersions(id)` ([{row, version}]), `setInstructions`, `genTitle`,
     `exportChat`, `attach`, `pasteAttachments`, `removeAttachment`, `attachmentPreview` (a pending picture as a
-    data URL), `clearAttachments`; `replyDone`, `sendRejected`, `factSuggested`; per row `reasoning`, `thinkSecs`,
+    data URL), `clearAttachments`, `newTempChat`, `saveChat`, `beginEdit`, `cancelEdit`, `lastSent`, `lastReply`, `reply`,
+    `attachmentContent(msg, index)`, `summary()` (blocks, JSON), `summaryText`; `replyDone`, `sendRejected`, `factSuggested`; per row `reasoning`, `thinkSecs`,
     `thinking`, `speed`, `versions`, `version`, `files` (JSON with sizes), `remembered`, `error`, `stopped`,
     `compacted`, `artId`, `artVersion`, `artVersions` beside the old roles). `ChatListModel` (`count`, `folders`;
     roles `kind` (chat/folder), `title`, `chatId`, `group`, `when`, `replying`, `count`, `collapsed`; `chat(id)`
     (JSON: title, pinned, folder), `chatId(row)`, `rowOf(id)`, `find(title)`, `rename`, `remove`, `togglePin`,
-    `moveToFolder` (makes the folder), `newFolder`, `deleteFolder`, `toggleFolder`, `search` → `found` with each
+    `moveToFolder` (makes the folder), `newFolder`, `renameFolder`, `deleteFolder`, `toggleFolder`, `search` → `found` with each
     hit's message, marked snippet, its plain words and time).
   - The window's own parts for Chat: `ChatMenu.qml` (a chat's menu, from "…", a right click or the Menu key on a
     row), `PopupMenu.qml` / `MenuRule.qml`, `AskDialog.qml` (Remember this, a new folder, Delete with "Keep it"
@@ -660,9 +661,20 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     Rename happens in place (F2 or a double click, in the row or the chat's bar; Esc restores). Opening a search hit
     lands on the row with the words, lit for 2 s (`ChatView.jumpTo`: queued "stay at the end" moves check `follow`
     when they run, so they never undo a jump).
-  - Stand-ins: `Placeholders.qml` keeps only `todo(what)`, the toast of the controls of later steps (the Code screen,
-    comparing two models, the pane's Save as and Open in the browser). Not in the store, so not shown: a message's time, a sent
-    message's pictures (`Ev::Chat` strips attachment data: they show as a "picture" chip), renaming a folder.
+  - What the egui app's chat had and this one gained last (parity, 2026-12-22):
+    - A temporary chat (Ctrl+Shift+N, the "…" menu, Ctrl+K; `Cmd::NewTempChat`): only in memory, never in the list,
+      the search or the chats folder; Save (`Cmd::SaveChat`) keeps it; leaving it mid-reply stops the reply.
+    - A chat's instructions (`InstructionsDialog.qml`, an "Instructions" tag in the chat's bar) and presets, in its "…" menu; Compact
+      in the context meter's menu; Ctrl+Shift+C copies the last reply.
+    - Your message's Copy, Remember this and Edit (`beginEdit` / `cancelEdit`; `editing` is the message, the composer's
+      draft and files wait and come back; Up in an empty composer edits the last one); Get a reply under a last message
+      with none (`Cmd::Reply`).
+    - Sent pictures and files: `Ev::Chat` still strips their data, `attachmentContent` asks the core for one
+      (`Core::attachments`). `PictureView.qml` and `TextView.qml` show them, pending ones and the compaction summary.
+    - A folder's menu (`FolderMenu.qml`: rename in place, F2, `Cmd::RenameFolder`; delete, its chats stay).
+    - Ctrl+= / Ctrl+- / Ctrl+0 (text size), Esc from anywhere (edit, reply, pane), Shift+Tab and a card's keys
+      anywhere on the Code screen but the terminal. Every key that nothing with the focus took comes to `body` in `Main.qml`.
+  - A message's time isn't in the store, so it isn't shown. Compare isn't built (the user's choice).
 - The model card (`ModelCard.qml`, the sidebar's foot): Start and Stop (the seconds it loads; "didn't start · see
   log", which opens it), the model menu (the profiles, then Models and endpoints…), the context menu
   (`ContextMenu.qml`, shared with Settings: picked while the model runs, it reloads with it), RAM and VRAM.
@@ -744,6 +756,14 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     connection without a request (no CSP covers it): only the dead proxy stops that one.
   - The page around the artifact and the artifact share one renderer process (no site isolation for custom schemes),
     as in the viewer.
+- An artifact outside the window (`qt/src/standalone.rs`, `standalone.html`; `Backend.saveArtifact`,
+  `openArtifactOutside`): Save as… writes one HTML file (or the source, for .jsx, .mmd and .md) and Open in the browser
+  the same file into `~/local-llm/artifact-pages/` (the newest 20 kept). The file holds the pane's wall itself: the
+  outer page's CSP allows only `data:` and `blob:`, the artifact runs in a sandboxed `srcdoc` frame (no same origin,
+  popups or downloads), libraries and fonts are packed in, a link asks first. The browser enforces it, not LLM Panel,
+  so the dialog says so: in Firefox with no network but a local listener, `canary.html` alone got 19 hits, the saved
+  page one, a `<link rel=preconnect>` (a connection with nothing sent; no CSP covers it). HTML and SVG are only saved
+  as this page; Copy gives the source. Under test nothing opens, the path is printed.
 - Artifact apps (`webengine`; `src/artifact_apps.rs` and `src/app_net.rs` in the engine, `qt/src/apps.rs`,
   `qt/src/app_window.rs`, `qml/AppMain.qml`): Install as app (the pane's tool row) copies the artifact to
   `~/local-llm/apps/<id>/` and adds a launcher to the app menu (and the desktop if ticked) that runs
@@ -793,8 +813,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (70): `code.rs`'s 3, `agent_prefs.rs`'s 1, `mcp_page.rs`'s 3 (arguments, the editor, the rows' icons), `setup_page.rs`'s 2 (steps on the
-    design's rows, times and sizes); `session.rs`'s 24 run each in a child process with its own home (`target/qt-test/session/`) and
+  - Unit tests (78): `standalone.rs`'s 5, `code.rs`'s 3, `agent_prefs.rs`'s 1, `mcp_page.rs`'s 3 (arguments, the editor, the rows' icons), `setup_page.rs`'s 2 (steps on the
+    design's rows, times and sizes); `session.rs`'s 27 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
     send while busy, a 400-message chat streaming only its last rows, one window at a time; the scripted model
@@ -818,6 +838,9 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     `code-recent.txt` (recent projects' "N sessions · when"), `code-error.txt` (drive.py's `killdsh` kills the
     test's own dsh by its pid mid-task, then Try again: the same session, ended rows, a new reply),
     `code-resume.txt` (a session from an earlier start resumed in Turbo, Plan, Review and Ask), `code-failed.txt` (the failed count); `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`.
+  - Parity scenarios: `parity-temp.txt` (temporary chats, instructions, presets, Compact's menu), `parity-chat.txt` (on
+    a home seeded by `parity-seed.py`, run with `design/qt/drive.py`: edit, Get a reply, files and summary in full,
+    folders, text size, Esc, artifacts saved), `parity-code.txt` (with `code-run.sh`: the Code screen's keys).
   - Chat scenarios: `chat.txt` (thinking, done, Stop, an error), `chat-down.txt` (a stopped model: the note, a send
     given back), `chat-b.txt` (pins and folders, the thought, the reply's actions, Remember this, the menus, Search
     in this chat, the palette, a held message, two versions of an artifact), `chat-b-pointer.txt` (the same with a
@@ -872,6 +895,12 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, Qt parity with egui** (branch `claude/qt-parity`, not merged): what the egui app's Chat had and the Qt
+  app didn't: temporary chats, a chat's instructions and presets, Compact by hand, editing a message, Get a reply,
+  pictures, files and the summary in full, folders renamed and deleted, the missing keys; and the pane's Save as… and
+  Open in the browser (see "Qt app"). `Placeholders.qml` is gone; on the shortcuts page only the terminal's keys are
+  faint. Engine: `Cmd::NewTempChat`, `SaveChat`, `RenameFolder`, `Reply`, `Core::attachments`. Left out: Compare (the
+  user's choice), what belongs to jcode only, installing or removing Hermes and dsh, the Hermes dashboard.
 - **2026-12-21, Code screen resume fixes** (branch `claude/code-resume-fixes-54ae54`, not merged): opening an older
   session failed with "Couldn't set the sandbox: permission: no live session" (dsh sets a preset only on a live
   session; the panel now resumes it first, and request ids no longer repeat from one start to the next, which made
