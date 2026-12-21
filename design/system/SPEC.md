@@ -506,6 +506,14 @@ versions.
 > picture or files. Still the toast: the Code tab and Ctrl+2, the model's Start/Stop, its profile
 > and context menus, Settings, Tools, the server's log, and the pane's Save as… and Open in the
 > browser.
+>
+> **Status (Part C):** wired now: the model's Start/Stop, its profile and context menus, the
+> engine's name, Settings (its Code agent and MCP servers pages are stand-ins), Tools (a menu in
+> the kit's style: the design has no picture of it), the server's log (the kit's dialog: no picture
+> either), and a quit prompt for what LLM Panel started (egui's three choices, drawn as
+> `quit-running`; the Running list's own prompt comes with the Code screen). Still the toast: the
+> Code tab and Ctrl+2, the setup wizard, the MCP page, comparing two models, and the pane's Save as…
+> and Open in the browser.
 
 - title bar and rail: the search-and-commands field (Ctrl+K);
 - sidebar: the Code tab, the model's Start/Stop, its profile menu and context menu, Settings, Tools,
