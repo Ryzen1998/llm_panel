@@ -82,6 +82,8 @@ app codemenu:think
 app wait:300
 app shot:SHOTS/qt-code-screen/code-think-menu.png
 app closeall
+# (the scripted model runs a command for it: Turbo, so no card waits)
+app codeact:mode:{"mode":"turbo"}
 app codeact:send:{"text":"What is in this picture?"}
 app codewait:idle
 app wait:400
