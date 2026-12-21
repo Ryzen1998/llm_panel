@@ -59,11 +59,11 @@ pub(super) fn start_in_console(dir: &Path, title: &str, program: &Path, args: &[
 }
 
 /// Runs a command-line program in a console window of its own (on Windows 11, in the default
-/// terminal, Windows Terminal unless the user picked another), in `dir`, with one extra
-/// environment variable. (The child returned is cmd's `start`, which ends at once, as some Linux
+/// terminal, Windows Terminal unless the user picked another), in `dir`, with `env` added to the
+/// environment. (The child returned is cmd's `start`, which ends at once, as some Linux
 /// terminals' launchers do.)
-pub fn launch_in_terminal(dir: &str, title: &str, program: &Path, args: &[&str], env_key: &str, env_val: &str) -> Result<Child, String> {
-    start_in_console(Path::new(dir), title, program, args, &[(env_key, env_val)]).map_err(|e| format!("Couldn't open terminal: {e}"))
+pub fn launch_in_terminal(dir: &str, title: &str, program: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Child, String> {
+    start_in_console(Path::new(dir), title, program, args, env).map_err(|e| format!("Couldn't open terminal: {e}"))
 }
 
 fn fonts_dir() -> PathBuf {

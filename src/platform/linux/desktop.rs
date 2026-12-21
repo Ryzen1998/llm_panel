@@ -24,12 +24,12 @@ pub fn alert(title: &str, body: &str) {
 }
 
 /// Runs a command-line program in whichever terminal app is installed (Konsole, Ptyxis, GNOME
-/// Console/Terminal, kitty…, or the one `xdg-terminal-exec` picks), in `dir`, with one extra
-/// environment variable.
-pub fn launch_in_terminal(dir: &str, title: &str, program: &Path, args: &[&str], env_key: &str, env_val: &str) -> Result<Child, String> {
+/// Console/Terminal, kitty…, or the one `xdg-terminal-exec` picks), in `dir`, with `env` added
+/// to the environment.
+pub fn launch_in_terminal(dir: &str, title: &str, program: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Child, String> {
     use std::os::unix::process::CommandExt;
     let mut cmd = terminal_command(dir, title, program, args, on_path)?;
-    cmd.env(env_key, env_val)
+    cmd.envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
