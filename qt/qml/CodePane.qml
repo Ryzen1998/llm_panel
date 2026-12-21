@@ -169,7 +169,8 @@ Rectangle {
                 spacing: Theme.space6
 
                 Text {
-                    text: pane.review ? qsTr("%n file(s)", "", pane.rows.length) : qsTr("%n change(s)", "", pane.changes.length)
+                    // no translations are loaded, so "%n" plurals would read "file(s)": the words are chosen here
+                    text: pane.review ? (pane.rows.length === 1 ? qsTr("1 file") : qsTr("%1 files").arg(pane.rows.length)) : (pane.changes.length === 1 ? qsTr("1 change") : qsTr("%1 changes").arg(pane.changes.length))
                     color: Theme.text
                     font.family: Theme.monoFamily
                     font.pixelSize: Theme.monoSizeSmall

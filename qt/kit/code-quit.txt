@@ -2,7 +2,8 @@
 # server, its MCP server, the local model and a tool. Cancel keeps the window; "Leave them and
 # quit" leaves the scripted model server and the stand-in tool running (they linger 12 s after the
 # app, so this can see them) and stops the agent's server; "Stop them and quit" stops them all.
-# Last, with only the MCP server running, quitting doesn't ask.
+# Then only the agent's server (nothing can be left: no "Leave"), stopped; last, with only the MCP
+# server running, quitting doesn't ask.
 start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_TOOLS=1 LLM_PANEL_QT_STANDIN_LINGER=12
 mark loaded
 app wait:600
@@ -55,6 +56,24 @@ app quitchoice:stop
 waitexit 40
 standins after-stop
 portcheck 18095
+start
+mark loaded
+app wait:600
+app resize:1440x900
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:newSession
+app codeact:mode:{"mode":"turbo"}
+app codesend:scenario:bgserver port 18096
+app codewait:idle
+app wait:1500
+app close
+app wait:600
+app shot:SHOTS/qt-code-screen/quit-agent.png
+app quitchoice:stop
+waitexit 40
+portcheck 18096
 start
 mark loaded
 app wait:600

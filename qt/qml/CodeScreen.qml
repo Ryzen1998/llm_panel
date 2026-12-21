@@ -83,11 +83,15 @@ Item {
         color: Theme.bg1
 
         Row {
+            id: crumbs
+
             x: Theme.space16
             height: parent.height
             spacing: Theme.space6
 
             Text {
+                id: crumbProject
+
                 anchors.verticalCenter: parent.verticalCenter
                 visible: scr.hasProject
                 text: scr.st.projectName || ""
@@ -97,6 +101,8 @@ Item {
             }
 
             Text {
+                id: crumbSlash
+
                 anchors.verticalCenter: parent.verticalCenter
                 visible: scr.hasProject
                 text: "/"
@@ -107,7 +113,8 @@ Item {
 
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.min(implicitWidth, tools.x - Theme.space16 - Math.round(200 * Theme.zoom))
+                // the title fills the room up to the meters and buttons, as the design's does
+                width: Math.max(0, Math.min(implicitWidth, tools.x - Theme.space16 - crumbs.x - (crumbProject.visible ? crumbProject.width + crumbSlash.width + 2 * crumbs.spacing : 0)))
                 elide: Text.ElideRight
                 text: !scr.hasProject ? qsTr("Code") : scr.st.title ? scr.st.title : scr.st.session ? qsTr("Session") : qsTr("New session")
                 color: Theme.text
