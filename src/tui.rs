@@ -1061,7 +1061,7 @@ impl Tui {
                 let lines: Vec<String> = text.lines().map(String::from).collect();
                 self.modal = Modal::Text { title: "Server log — r refresh · Esc close".into(), scroll: usize::MAX, lines, log: true };
             }
-            Ev::SendRejected { chat_id, text, files, edit, reason } => {
+            Ev::SendRejected { chat_id, text, files, edit, reason, .. } => {
                 // put the message back; if something new has been typed since, keep it aside instead
                 if self.input.text.trim().is_empty() && self.files.is_empty() {
                     let here = self.cur.as_deref() == Some(chat_id.as_str());

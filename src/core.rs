@@ -44,11 +44,13 @@ struct PendingSend {
     chat_id: String,
     text: String,
     files: Vec<String>,
+    /// Attachments the client loaded itself (`Core::send_with`): they go before those in `files`.
+    atts: Vec<Attachment>,
     edit: Option<usize>,
 }
 
 /// Settings a client may change with `Cmd::SetSetting`.
-const SETTABLE: [&str; 16] = [
+const SETTABLE: [&str; 18] = [
     "memory",
     "temperature",
     "top_p",
@@ -58,6 +60,7 @@ const SETTABLE: [&str; 16] = [
     "seed",
     "system",
     "thinking",
+    "think_effort",
     "show_thinking",
     "auto_compact",
     "compact_at",
@@ -65,6 +68,7 @@ const SETTABLE: [&str; 16] = [
     "auto_start",
     "idle_unload_mins",
     "auto_title",
+    "artifacts",
 ];
 
 /// How long a queued send tolerates a Stopped/Crashed status right after launching the model:
@@ -97,6 +101,9 @@ pub struct Core {
     stopping_model: bool,
     /// Chat search, built on the first `Search`.
     index: search::Index,
+    /// The artifact rule of a client that shows artifacts (the Qt app), for replies while the
+    /// Artifacts setting is on. `None` (the daemon): replies never get one.
+    artifacts_rule: Option<String>,
 }
 
 fn strip(m: &mut Message) {
@@ -114,10 +121,14 @@ fn already_starting(e: &str) -> bool {
 }
 
 impl Core {
+    /// The daemon's: the saved settings, and nothing to wake (its loop polls).
     pub fn new() -> Self {
-        let s = Settings::load();
-        // never drawn: api/server only use it to request repaints, which is a no-op here
-        let ctx = Repaint::default();
+        Self::with(Settings::load(), Repaint::default())
+    }
+
+    /// With these settings, and `ctx` called whenever there is something new to take in (a piece
+    /// of a reply, a server status): an in-process client's way to call `tick` without polling.
+    pub fn with(s: Settings, ctx: Repaint) -> Self {
         let ctx_sel = if CTX_CHOICES.iter().any(|c| c.0 == s.ctx) { s.ctx } else { 131072 };
         let server = Server::new(ctx.clone(), s.profile().clone(), ctx_sel);
         Core {
@@ -140,7 +151,51 @@ impl Core {
             quit: false,
             stopping_model: false,
             index: search::Index::default(),
+            artifacts_rule: None,
         }
+    }
+
+    /// A client that shows artifacts gives its rule for the model here; replies get it while the
+    /// `artifacts` setting is on (after the memory block, as the egui app had it).
+    pub fn set_artifacts_rule(&mut self, rule: Option<String>) {
+        self.artifacts_rule = rule;
+    }
+
+    /// The artifact rule for the next reply, if any.
+    fn reply_rule(&self) -> Option<&str> {
+        self.artifacts_rule.as_deref().filter(|_| self.s.artifacts)
+    }
+
+    /// Tokens the artifact rule adds to every reply's request right now.
+    fn rule_tokens(&self) -> u64 {
+        self.reply_rule().map(memory::tokens).unwrap_or(0)
+    }
+
+    /// The speed the server reported for the reply streaming now, if it has said yet.
+    pub fn live_speed(&self) -> Option<f64> {
+        self.live.as_ref().and_then(|l| l.speed)
+    }
+
+    /// The chat a reply is streaming into right now.
+    pub fn live_chat(&self) -> Option<&str> {
+        self.live.as_ref().map(|l| l.chat_id.as_str())
+    }
+
+    /// The chat a send is waiting for (the model to load, or its attachments to be read).
+    pub fn pending_chat(&self) -> Option<&str> {
+        let queued = self.queued.as_ref().map(|(p, _)| p.chat_id.as_str());
+        queued.or_else(|| self.loading.as_ref().map(|(p, _)| p.chat_id.as_str()))
+    }
+
+    /// The chat being compacted right now.
+    pub fn compacting_chat(&self) -> Option<&str> {
+        self.compacting.as_ref().map(|c| c.chat_id.as_str())
+    }
+
+    /// Like `Cmd::Send`, with attachments the client has loaded itself (a pasted picture, files
+    /// read as they were added): for a client in the same process.
+    pub fn send_with(&mut self, client: u64, chat_id: String, text: String, atts: Vec<Attachment>, edit: Option<usize>) {
+        self.send(PendingSend { client, chat_id, text, files: vec![], atts, edit });
     }
 
     // ------------------------------------------------------------ plumbing
@@ -182,7 +237,7 @@ impl Core {
         let reason = reason.into();
         self.forget_orphan(&p.chat_id);
         if self.connected.contains(&p.client) {
-            let ev = Ev::SendRejected { chat_id: p.chat_id, text: p.text, files: p.files, edit: p.edit, reason };
+            let ev = Ev::SendRejected { chat_id: p.chat_id, text: p.text, files: p.files, attachments: p.atts, edit: p.edit, reason };
             self.out.push((Some(p.client), ev));
         } else {
             self.toast_err(reason);
@@ -260,6 +315,7 @@ impl Core {
             n_ctx: info.n_ctx,
             ctx_sel: self.ctx_sel,
             vram: info.vram,
+            ram: info.ram,
             mtp: info.mtp,
             profile: self.s.profile().name.clone(),
             profiles: self.s.profiles.iter().map(|p| p.name.clone()).collect(),
@@ -279,7 +335,14 @@ impl Core {
                 .chats
                 .iter()
                 .filter(|c| !c.messages.is_empty())
-                .map(|c| ChatMeta { id: c.id.clone(), title: c.title.clone(), pinned: c.pinned, folder: c.folder.clone(), updated: c.updated })
+                .map(|c| ChatMeta {
+                    id: c.id.clone(),
+                    title: c.title.clone(),
+                    pinned: c.pinned,
+                    folder: c.folder.clone(),
+                    updated: c.updated,
+                    messages: c.messages.len(),
+                })
                 .collect(),
             folders: self.s.folders.clone(),
         }
@@ -368,7 +431,7 @@ impl Core {
                 let ev = self.chat_ev(ci);
                 self.out.push((Some(client), ev));
             }
-            Cmd::Send { chat_id, text, files, edit } => self.send(PendingSend { client, chat_id, text, files, edit }),
+            Cmd::Send { chat_id, text, files, edit } => self.send(PendingSend { client, chat_id, text, files, atts: vec![], edit }),
             Cmd::Stop => {
                 self.drop_pending("Stopped — message not sent");
                 if let Some(l) = &self.live {
@@ -391,9 +454,10 @@ impl Core {
                     return;
                 }
                 if let Some(ci) = self.idx(&chat_id) {
+                    let rule = self.rule_tokens();
                     let c = &mut self.chats[ci];
                     c.switch_branch(idx, target);
-                    c.ctx_tokens = estimate_chat_tokens(&self.s, c);
+                    c.ctx_tokens = estimate_chat_tokens(&self.s, c) + rule;
                     self.save_keep_time(ci);
                     self.changed(ci);
                 }
@@ -640,6 +704,7 @@ impl Core {
         self.pump();
         if let Some(live) = self.live.take() {
             if let Some(ci) = self.idx(&live.chat_id) {
+                let rule = self.rule_tokens();
                 let chat = &mut self.chats[ci];
                 if let Some(m) = chat.messages.last_mut().filter(|m| m.role == "assistant") {
                     m.stopped = true;
@@ -648,7 +713,7 @@ impl Core {
                         m.think_secs = Some((end - live.t0).as_secs_f64());
                     }
                 }
-                chat.ctx_tokens = estimate_chat_tokens(&self.s, chat);
+                chat.ctx_tokens = estimate_chat_tokens(&self.s, chat) + rule;
                 self.save_chat(ci);
                 self.changed(ci);
             }
@@ -736,7 +801,7 @@ impl Core {
             return;
         };
         p.text = p.text.trim().to_string();
-        if p.text.is_empty() && p.files.is_empty() {
+        if p.text.is_empty() && p.files.is_empty() && p.atts.is_empty() {
             return;
         }
         if !self.edit_ok(ci, p.edit) {
@@ -781,7 +846,7 @@ impl Core {
     }
 
     /// Put the message into the chat (attachments already loaded) and ask for the reply.
-    fn commit(&mut self, p: PendingSend, mut atts: Vec<Attachment>) {
+    fn commit(&mut self, mut p: PendingSend, loaded: Vec<Attachment>) {
         let Some(ci) = self.idx(&p.chat_id) else {
             let (client, id) = (p.client, p.chat_id.clone());
             self.reject(p, "That chat no longer exists");
@@ -796,9 +861,11 @@ impl Core {
             self.reject(p, "The model stopped — message not sent");
             return;
         }
+        let mut atts = std::mem::take(&mut p.atts);
+        atts.extend(loaded);
         let PendingSend { client, chat_id, text, edit, .. } = p;
         self.last_activity = Instant::now();
-        let est_add: u64 = text.len() as u64 / 3 + atts.iter().map(|a| a.approx_tokens()).sum::<u64>();
+        let est_add: u64 = text.len() as u64 / 3 + atts.iter().map(|a| a.approx_tokens()).sum::<u64>() + self.rule_tokens();
         {
             let c = &mut self.chats[ci];
             match edit {
@@ -848,8 +915,10 @@ impl Core {
         }
         let n = self.chats[ci].messages.len();
         let start = self.chats[ci].compact.as_ref().map(|c| c.upto).unwrap_or(0).min(n - 1);
-        let memory = memory::for_prompt(&self.s);
-        let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..n - 1], memory.as_deref());
+        // the memory block, then the artifact rule (a client's own, while its switch is on)
+        let extra: Vec<String> = memory::for_prompt(&self.s).into_iter().chain(self.reply_rule().map(String::from)).collect();
+        let extra = (!extra.is_empty()).then(|| extra.join("\n\n"));
+        let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..n - 1], extra.as_deref());
         let stream = api::stream_reply(profile, msgs, sampling, self.ctx.clone());
         self.live = Some(Live { chat_id, stream, t0: Instant::now(), t_answer: None, usage: None, speed: None });
         self.changed(ci);
@@ -901,6 +970,7 @@ impl Core {
         self.last_activity = Instant::now();
         let live = self.live.take().unwrap();
         let cancelled = live.stream.cancel.load(Ordering::Relaxed);
+        let rule = self.rule_tokens();
         let mut auto_title = None;
         let mut notify = None;
         {
@@ -923,7 +993,7 @@ impl Core {
             }
             chat.ctx_tokens = match live.usage {
                 Some((p, c)) => p + c,
-                None => estimate_chat_tokens(&self.s, chat),
+                None => estimate_chat_tokens(&self.s, chat) + rule,
             };
             if self.s.auto_title && !cancelled && r.is_ok() && chat.messages.len() == 2 && !chat.messages[1].content.is_empty() {
                 auto_title = Some((chat.id.clone(), chat.messages[0].content.clone(), chat.messages[1].content.clone()));
