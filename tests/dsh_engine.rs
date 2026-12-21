@@ -182,8 +182,9 @@ fn left_behind(home: &Path, port: Option<u16>) -> Vec<String> {
     out
 }
 
-/// A row appears for the server on `port`, its time runs, and Stop ends it: the row leaves, the
-/// port is free and nothing of it is left.
+/// A row appears for the server on `port`, its time runs, and Stop ends it: the row ends as
+/// "stopped" (its clock standing still), the port is free and nothing of it is left; dismissed,
+/// it leaves the list.
 fn appears_and_stops(rig: &Rig, kind: Kind, port: u16) {
     let row = rig.row(40, |r| r.ports.contains(&port)).unwrap_or_else(|| panic!("no row for port {port}: {:?}", rig.engine.view().rows));
     say(&format!("row: {:?} {:?} {:?} {:?} {}", row.kind, row.label, row.status, row.addresses(), row.project));
@@ -208,12 +209,28 @@ fn appears_and_stops(rig: &Rig, kind: Kind, port: u16) {
         stopping != Some(Status::Running)
     });
     say(&format!("stop {}: {stopping:?}", row.id));
-    assert!(matches!(stopping, None | Some(Status::Stopping)), "{stopping:?}");
-    assert!(wait(15, || !rig.engine.view().rows.iter().any(|r| r.id == row.id)), "the row stayed: {:?}", rig.engine.view().rows);
-    say(&format!("row gone after {:.1}s", t.elapsed().as_secs_f64()));
+    assert!(matches!(stopping, Some(Status::Stopping | Status::Stopped)), "{stopping:?}");
+    let mut ended = None;
+    assert!(
+        wait(15, || {
+            ended = rig.engine.view().rows.into_iter().find(|r| r.id == row.id && !r.status.live());
+            ended.is_some()
+        }),
+        "the row didn't end: {:?}",
+        rig.engine.view().rows
+    );
+    let ended = ended.unwrap();
+    say(&format!("row ended after {:.1}s: {:?}", t.elapsed().as_secs_f64(), ended.status));
+    assert_eq!(ended.status, Status::Stopped, "{ended:?}");
+    assert!(ended.ended_ms >= ended.started_ms && ended.ports.is_empty(), "{ended:?}");
+    let ran = ended.elapsed_ms(llm_panel_engine::dsh::run::now_ms());
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(rig.row(2, |r| r.id == row.id).map(|r| r.elapsed_ms(llm_panel_engine::dsh::run::now_ms())), Some(ran), "an ended row's clock runs on");
     assert!(wait(5, || !port_open(port)), "port {port} still open");
     let left: Vec<String> = left_behind(&rig.home, Some(port)).into_iter().filter(|l| l.contains("http.server")).collect();
     assert!(left.is_empty(), "left behind: {left:?}");
+    rig.engine.dismiss(&row.id);
+    assert!(wait(5, || !rig.engine.view().rows.iter().any(|r| r.id == row.id)), "dismissed, it stayed");
 }
 
 #[test]
@@ -248,7 +265,7 @@ fn servers_left_by_a_command_in_turbo() {
         say(&format!("-- {scenario}"));
         let s = rig.task(Some("danger-full-access"), &format!("Please run scenario:{scenario} port {port}"));
         rig.idle(&s);
-        appears_and_stops(&rig, Kind::Other, port);
+        appears_and_stops(&rig, Kind::Process, port);
     }
 }
 
@@ -334,7 +351,7 @@ fn quitting_stops_everything() {
     assert!(rig.row(40, |r| r.ports.contains(&18809)).is_some() && rig.row(40, |r| r.ports.contains(&18810)).is_some(), "{:?}", rig.engine.view().rows);
     let view = rig.engine.view();
     assert!(view.stop_all_shown());
-    assert_eq!(view.quit_note().as_deref(), Some("2 processes are running; quitting stops them"));
+    assert_eq!(view.quit_note().as_deref(), Some("2 processes are running; quitting stops them."));
     let t = Instant::now();
     rig.engine.quit(Duration::from_secs(30));
     say(&format!("quit in {:.1}s", t.elapsed().as_secs_f64()));
@@ -355,8 +372,66 @@ fn stop_all_stops_every_row() {
     rig.idle(&b);
     assert!(wait(40, || rig.engine.view().rows.len() == 2), "{:?}", rig.engine.view().rows);
     rig.engine.stop_all();
-    assert!(wait(20, || rig.engine.view().rows.is_empty()), "{:?}", rig.engine.view().rows);
+    assert!(wait(20, || rig.engine.view().counts().alive == 0), "{:?}", rig.engine.view().rows);
+    assert!(rig.engine.view().rows.iter().all(|r| r.status == Status::Stopped), "{:?}", rig.engine.view().rows);
     assert!(!port_open(18811) && !port_open(18812));
+    rig.engine.clear_ended();
+    assert!(wait(5, || rig.engine.view().rows.is_empty()), "{:?}", rig.engine.view().rows);
+}
+
+/// Rows that end by themselves stay, ended, until they are dismissed: a background command's
+/// with its exit code, a loose process's without one (LLM Panel isn't its parent). A foreground
+/// command leaves none: its tool call's result says how it went. Ended rows keep nothing alive.
+#[test]
+fn ended_rows_stay_until_dismissed() {
+    if !enabled("ended_rows_stay_until_dismissed") {
+        return;
+    }
+    let rig = rig("ended");
+    let now = llm_panel_engine::dsh::run::now_ms;
+    let ended_of = |id: &str| -> Option<Row> {
+        let mut out = None;
+        wait(20, || {
+            out = rig.engine.view().rows.into_iter().find(|r| r.id == id && !r.status.live());
+            out.is_some()
+        });
+        out
+    };
+    // a background command that ends by itself, exit code 3
+    let s = rig.task(None, "Please run scenario:bgexit secs 3 code 3");
+    rig.idle(&s);
+    let bg = rig.row(20, |r| r.kind == Kind::Background && r.label.contains("exit 3")).expect("the background command's row");
+    let bg_end = ended_of(&bg.id).expect("it didn't end");
+    say(&format!("background: {:?} after {} ms", bg_end.status, bg_end.ended_ms - bg_end.started_ms));
+    assert_eq!(bg_end.status, Status::Exited(Some(3)));
+    assert!((2500..8000).contains(&(bg_end.ended_ms - bg_end.started_ms)), "{bg_end:?}");
+    // a foreground command, listed while it ran, leaves no ended row
+    let s = rig.task(None, "Please run scenario:sleep secs 5");
+    let fg = rig.row(20, |r| r.label.starts_with("sleep 5;"));
+    rig.idle(&s);
+    std::thread::sleep(Duration::from_secs(4));
+    say(&format!("foreground, while it ran: {:?}", fg.as_ref().map(|r| (r.kind, r.status))));
+    assert!(!rig.engine.view().rows.iter().any(|r| r.label.starts_with("sleep 5;")), "a foreground command left a row: {:?}", rig.engine.view().rows);
+    // a loose process (Turbo) that ends by itself: exited, no code
+    let s = rig.task(Some("danger-full-access"), "Please run scenario:loosesleep secs 4");
+    rig.idle(&s);
+    let loose = rig.row(20, |r| r.kind == Kind::Process && r.label == "sleep 4").unwrap_or_else(|| panic!("no row for the loose sleep: {:?}", rig.engine.view().rows));
+    let loose_end = ended_of(&loose.id).expect("it didn't end");
+    say(&format!("loose: {:?}", loose_end.status));
+    assert_eq!(loose_end.status, Status::Exited(None));
+    // still listed after a while, standing still, and nothing keeps dsh up
+    std::thread::sleep(Duration::from_secs(2));
+    let view = rig.engine.view();
+    assert_eq!((view.counts().alive, view.counts().ended), (0, 2), "{:?}", view.rows);
+    assert!(view.quit_note().is_none() && view.clear_ended_shown());
+    assert_eq!(view.rows.iter().find(|r| r.id == bg.id).map(|r| r.elapsed_ms(now())), Some(bg_end.ended_ms - bg_end.started_ms));
+    rig.engine.left();
+    assert!(wait(30, || rig.engine.view().dsh == DshState::Off), "ended rows kept dsh up");
+    rig.engine.dismiss(&bg.id);
+    assert!(wait(5, || !rig.engine.view().rows.iter().any(|r| r.id == bg.id)), "dismissed, it stayed");
+    assert_eq!(rig.engine.view().rows.len(), 1);
+    rig.engine.clear_ended();
+    assert!(wait(5, || rig.engine.view().rows.is_empty()), "{:?}", rig.engine.view().rows);
 }
 
 /// Run by `a_crash_leaves_rows_from_last_time` in a child process: an engine with a server that
@@ -436,11 +511,18 @@ fn a_crash_leaves_rows_from_last_time() {
         });
         let row = found.unwrap_or_else(|| panic!("port {port} not listed from last time: {:?}", engine.view()));
         say(&format!("from last time: {:?} {:?} {:?}", row.kind, row.label, row.status));
-        assert_eq!(row.status, Status::FromLastTime);
+        assert_eq!((row.kind, row.status), (Kind::Leftover, Status::Running));
         assert!(row.label.contains(&format!("http.server {port}")), "{row:?}");
     }
-    engine.stop_all();
-    assert!(wait(20, || engine.view().rows.is_empty()), "{:?}", engine.view().rows);
+    let note = engine.view().leftover_note().expect("the note after a crash");
+    say(&format!("note: {note}"));
+    assert!(note.starts_with("LLM Panel didn't shut down cleanly last time, so "), "{note}");
+    engine.stop_leftover();
+    assert!(wait(20, || engine.view().counts().alive == 0), "{:?}", engine.view().rows);
+    assert!(engine.view().rows.iter().all(|r| r.status == Status::Stopped), "{:?}", engine.view().rows);
+    assert!(engine.view().leftover_note().is_none());
+    engine.clear_ended();
+    assert!(wait(5, || engine.view().rows.is_empty()), "{:?}", engine.view().rows);
     for port in &survived {
         assert!(!port_open(*port), "port {port} still open");
     }

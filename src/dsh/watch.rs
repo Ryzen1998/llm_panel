@@ -34,6 +34,9 @@ use std::time::{Duration, Instant};
 pub const SCAN_EVERY: Duration = Duration::from_secs(2);
 /// How long a stopped process gets before SIGKILL.
 pub const GRACE: Duration = Duration::from_secs(3);
+/// How long after a command ended by itself dsh may still drop its job (a foreground call that
+/// took its result): until then its ended row can go again.
+const FOREGROUND_GRACE: Duration = Duration::from_secs(3);
 
 /// dsh's state, for the screen.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -50,6 +53,7 @@ pub enum DshState {
 #[derive(Clone, Debug, Default)]
 pub struct View {
     pub dsh: DshState,
+    /// Live and ended rows, oldest first; an ended row stays until it is dismissed.
     pub rows: Vec<Row>,
     /// A session of the Code screen's is working.
     pub task_running: bool,
@@ -59,22 +63,66 @@ pub struct View {
     pub seq: u64,
 }
 
+/// The list's counts, as the design's `RunningWatch` has them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub running: usize,
+    pub stopping: usize,
+    /// Running or stopping: what quitting would stop.
+    pub alive: usize,
+    pub ended: usize,
+    pub failed: usize,
+    /// Rows from last time still alive.
+    pub leftover: usize,
+}
+
 impl View {
-    /// The quit prompt's line, while processes run.
+    pub fn counts(&self) -> Counts {
+        let mut c = Counts::default();
+        for r in &self.rows {
+            match r.status {
+                Status::Running => c.running += 1,
+                Status::Stopping => c.stopping += 1,
+                Status::Failed => c.failed += 1,
+                Status::Exited(_) | Status::Stopped => {}
+            }
+            if r.status.live() {
+                c.alive += 1;
+                if r.kind == Kind::Leftover {
+                    c.leftover += 1;
+                }
+            } else {
+                c.ended += 1;
+            }
+        }
+        c
+    }
+
+    /// The quit prompt's line, while processes run (or are stopping).
     pub fn quit_note(&self) -> Option<String> {
-        procs::quit_note(self.rows.len())
+        procs::quit_note(self.counts().alive)
+    }
+
+    /// The note after a crash, while rows from last time run.
+    pub fn leftover_note(&self) -> Option<String> {
+        procs::leftover_note(self.counts().leftover)
     }
 
     /// "Stop all" shows when two or more run.
     pub fn stop_all_shown(&self) -> bool {
-        self.rows.iter().filter(|r| r.status != Status::Stopping).count() >= 2
+        self.counts().running >= 2
+    }
+
+    /// "Clear ended" shows when a row has ended.
+    pub fn clear_ended_shown(&self) -> bool {
+        self.counts().ended > 0
     }
 }
 
-/// Whether dsh should stop now: the screen is left, no task runs, nothing is listed and nothing
-/// is being stopped.
-pub fn should_stop(screen_open: bool, task_running: bool, rows: usize, stopping: usize) -> bool {
-    !screen_open && !task_running && rows == 0 && stopping == 0
+/// Whether dsh should stop now: the screen is left, no task runs, nothing listed lives (ended
+/// rows don't count) and nothing is being stopped.
+pub fn should_stop(screen_open: bool, task_running: bool, live_rows: usize, stopping: usize) -> bool {
+    !screen_open && !task_running && live_rows == 0 && stopping == 0
 }
 
 /// The settings the engine runs with.
@@ -124,6 +172,9 @@ enum Msg {
     Track(String, String),
     Stop(String),
     StopAll,
+    StopLeftover,
+    Dismiss(String),
+    ClearEnded,
     Quit(Sender<()>),
     Stream(Key, StreamMsg),
 }
@@ -170,9 +221,14 @@ impl Engine {
             last_time: Vec::new(),
             last_time_loaded: false,
             stopping: HashMap::new(),
-            gone: HashSet::new(),
+            ended: Vec::new(),
+            shown_live: HashMap::new(),
+            user_stopped: HashSet::new(),
+            dismissed: HashSet::new(),
+            recent_job_ends: HashMap::new(),
             built: Built::default(),
             recorded: Recorded::default(),
+            agent_seen: false,
             next_scan: None,
             dirty: false,
             saved_text: String::new(),
@@ -202,8 +258,24 @@ impl Engine {
         let _ = self.tx.send(Msg::Stop(row.to_string()));
     }
 
+    /// Stop every running row.
     pub fn stop_all(&self) {
         let _ = self.tx.send(Msg::StopAll);
+    }
+
+    /// Stop the rows from last time (the crash note's "Stop them").
+    pub fn stop_leftover(&self) {
+        let _ = self.tx.send(Msg::StopLeftover);
+    }
+
+    /// Take an ended row off the list.
+    pub fn dismiss(&self, row: &str) {
+        let _ = self.tx.send(Msg::Dismiss(row.to_string()));
+    }
+
+    /// Take every ended row off the list ("Clear ended").
+    pub fn clear_ended(&self) {
+        let _ = self.tx.send(Msg::ClearEnded);
     }
 
     pub fn view(&self) -> View {
@@ -244,6 +316,8 @@ impl Drop for Engine {
 #[derive(Default)]
 struct Session {
     project: String,
+    /// When the engine began to follow it (ms since the epoch): older jobs are history.
+    since_ms: u64,
     running: bool,
     jobs: Vec<Job>,
     terminals: Vec<Terminal>,
@@ -262,7 +336,6 @@ struct Recorded {
 
 /// A Stop under way.
 struct Stopping {
-    kind: Kind,
     targets: Targets,
     since: Instant,
     /// The steps still to take, each at a time after `since`.
@@ -294,10 +367,21 @@ struct Worker {
     last_time: Vec<(Row, Targets)>,
     last_time_loaded: bool,
     stopping: HashMap<String, Stopping>,
-    /// Rows stopped whose processes are gone, still listed by dsh for a moment: not shown.
-    gone: HashSet<String>,
+    /// Rows that ended, until they are dismissed.
+    ended: Vec<Row>,
+    /// The live rows last shown: one that isn't there any more has ended.
+    shown_live: HashMap<String, Row>,
+    /// Rows whose Stop was pressed: they end as "stopped".
+    user_stopped: HashSet<String>,
+    /// Rows taken off the list: never shown again, though dsh may still name them for a moment.
+    dismissed: HashSet<String>,
+    /// Command rows that ended by themselves a moment ago. A foreground call drops its job from
+    /// dsh's list as soon as it has its result; its row goes too (the call's result says it all).
+    recent_job_ends: HashMap<String, Instant>,
     built: Built,
     recorded: Recorded,
+    /// The last scan found an agent process (listed or not yet).
+    agent_seen: bool,
     next_scan: Option<Instant>,
     /// A stream brought news: scan soon.
     dirty: bool,
@@ -336,7 +420,11 @@ impl Worker {
     }
 
     fn something_runs(&self) -> bool {
-        self.sessions.values().any(|s| s.running) || !self.built.rows.is_empty() || !self.last_time.is_empty() || !self.stopping.is_empty()
+        self.sessions.values().any(|s| s.running)
+            || !self.built.rows.is_empty()
+            || !self.last_time.is_empty()
+            || !self.stopping.is_empty()
+            || self.agent_seen
     }
 
     fn next_deadline(&self) -> Option<Instant> {
@@ -369,7 +457,7 @@ impl Worker {
             }
             Msg::Left => self.screen_open = false,
             Msg::Track(session, project) => {
-                let s = self.sessions.entry(session).or_default();
+                let s = self.sessions.entry(session).or_insert_with(|| Session { since_ms: run::now_ms(), ..Default::default() });
                 if !project.is_empty() {
                     s.project = project;
                 }
@@ -377,10 +465,32 @@ impl Worker {
             }
             Msg::Stop(id) => self.stop_row(&id),
             Msg::StopAll => {
-                let ids: Vec<String> = self.current_rows().iter().filter(|r| r.status != Status::Stopping).map(|r| r.id.clone()).collect();
+                let ids: Vec<String> = self.live_rows().iter().filter(|r| r.status == Status::Running).map(|r| r.id.clone()).collect();
                 for id in ids {
                     self.stop_row(&id);
                 }
+            }
+            Msg::StopLeftover => {
+                let ids: Vec<String> =
+                    self.live_rows().iter().filter(|r| r.status == Status::Running && r.kind == Kind::Leftover).map(|r| r.id.clone()).collect();
+                for id in ids {
+                    self.stop_row(&id);
+                }
+            }
+            Msg::Dismiss(id) => {
+                if let Some(at) = self.ended.iter().position(|r| r.id == id) {
+                    self.ended.remove(at);
+                    self.recent_job_ends.remove(&id);
+                    self.dismissed.insert(id);
+                    self.dirty = true;
+                }
+            }
+            Msg::ClearEnded => {
+                for r in self.ended.drain(..) {
+                    self.recent_job_ends.remove(&r.id);
+                    self.dismissed.insert(r.id);
+                }
+                self.dirty = true;
             }
             Msg::Stream(key, msg) => self.stream(key, msg),
             Msg::Quit(_) => {}
@@ -398,7 +508,11 @@ impl Worker {
                 match &key {
                     Key::Jobs(sess) => {
                         if let Some(jobs) = procs::jobs_of_frame(sess, &v) {
+                            let before: HashSet<String> = s.jobs.iter().map(|j| j.id.clone()).collect();
+                            let since = s.since_ms;
                             s.jobs = jobs;
+                            let sess = sess.clone();
+                            self.failed_jobs(&sess, &before, since);
                         }
                     }
                     Key::Terms(sess) => s.terminals = Terminal::list(sess, &v),
@@ -443,7 +557,7 @@ impl Worker {
             self.scan();
             self.next_scan = self.something_runs().then(|| Instant::now() + SCAN_EVERY);
         }
-        if self.dsh.is_some() && should_stop(self.screen_open, self.task_running(), self.current_rows().len(), self.stopping.len()) {
+        if self.dsh.is_some() && should_stop(self.screen_open, self.task_running(), self.live_rows().len(), self.stopping.len()) {
             self.stop_dsh();
         }
         self.publish();
@@ -501,7 +615,7 @@ impl Worker {
                     }
                 }
                 None if running => {
-                    self.sessions.insert(id.to_string(), Session { project: cwd.to_string(), running, ..Default::default() });
+                    self.sessions.insert(id.to_string(), Session { project: cwd.to_string(), running, since_ms: run::now_ms(), ..Default::default() });
                 }
                 None => {}
             }
@@ -745,6 +859,9 @@ impl Worker {
                 eprintln!("dsh-engine:   {} <- {} pg {} sid {} agent {} {:?} [{cg}] {}", p.pid, p.ppid, p.pgid, p.sid, p.agent, p.terminal_session, p.cmd.chars().take(90).collect::<String>());
             }
         }
+        // an agent process not listed yet (younger than a second, or its job on its way) is
+        // looked at again
+        self.agent_seen = current.iter().any(|p| p.agent);
         let mut pids: Vec<i32> = current.iter().map(|p| p.pid).collect();
         pids.extend(last_pids.iter().copied());
         let ports = platform::proc::listening_ports(&pids);
@@ -770,7 +887,7 @@ impl Worker {
             ports_of.sort_unstable();
             ports_of.dedup();
             row.ports = ports_of;
-            row.status = if stopping.contains(&row.id) { Status::Stopping } else { Status::FromLastTime };
+            row.status = if stopping.contains(&row.id) { Status::Stopping } else { Status::Running };
             !t.pids.is_empty()
         });
         // Stops that are done: the processes are gone
@@ -782,24 +899,131 @@ impl Worker {
             .collect();
         for id in done {
             self.stopping.remove(&id);
-            if self.built.rows.iter().any(|r| r.id == id) {
-                self.gone.insert(id);
-            }
+            self.end_stopped(&id);
         }
-        let shown: HashSet<String> = self.built.rows.iter().map(|r| r.id.clone()).collect();
-        self.gone.retain(|id| shown.contains(id));
+        let named: HashSet<&String> = self.built.rows.iter().map(|r| &r.id).collect();
+        self.dismissed.retain(|id| named.contains(id));
         self.save();
     }
 
-    fn current_rows(&self) -> Vec<Row> {
-        let mut rows: Vec<Row> = self.built.rows.iter().filter(|r| !self.gone.contains(&r.id)).cloned().collect();
+    /// The rows that live (running or stopping), oldest first.
+    fn live_rows(&self) -> Vec<Row> {
+        let ended: HashSet<&str> = self.ended.iter().map(|r| r.id.as_str()).collect();
+        let mut rows: Vec<Row> =
+            self.built.rows.iter().filter(|r| !ended.contains(r.id.as_str()) && !self.dismissed.contains(&r.id)).cloned().collect();
         rows.extend(self.last_time.iter().map(|(r, _)| r.clone()));
         rows.sort_by(|a, b| (a.started_ms, &a.id).cmp(&(b.started_ms, &b.id)));
         rows
     }
 
+    /// A row whose Stop is done: it ends as "stopped".
+    fn end_stopped(&mut self, id: &str) {
+        let row = self.shown_live.get(id).cloned().or_else(|| self.live_rows().into_iter().find(|r| r.id == id));
+        if let Some(row) = row {
+            self.end(row, Some(Status::Stopped));
+        }
+    }
+
+    /// `row` ended: how, if `status` doesn't say (a Stop pressed for it says "stopped"; else
+    /// dsh's job or terminal says, or "exited" without a code). A command whose job dsh dropped
+    /// was a foreground call: its row just goes.
+    fn end(&mut self, mut row: Row, status: Option<Status>) {
+        if self.ended.iter().any(|e| e.id == row.id) || self.dismissed.contains(&row.id) {
+            return;
+        }
+        let now = run::now_ms();
+        let by_user = self.user_stopped.remove(&row.id);
+        let parts: Vec<&str> = row.id.splitn(3, ':').collect();
+        let (status, ended_ms, by_itself) = match (status, by_user) {
+            (Some(s), _) => (s, now, false),
+            (None, true) => (Status::Stopped, now, false),
+            (None, false) => match (row.kind, parts.as_slice()) {
+                (Kind::Background, ["job", session, job]) => {
+                    let Some(j) = self.sessions.get(*session).and_then(|s| s.jobs.iter().find(|j| j.id == *job)) else { return };
+                    (j.ended().unwrap_or(Status::Exited(None)), j.finished_ms.unwrap_or(now), true)
+                }
+                (Kind::Terminal, ["term", session, term]) => {
+                    let t = self.sessions.get(*session).and_then(|s| s.terminals.iter().find(|t| t.id == *term));
+                    (t.and_then(Terminal::ended).unwrap_or(Status::Exited(None)), now, false)
+                }
+                _ => (Status::Exited(None), now, false),
+            },
+        };
+        if by_itself {
+            self.recent_job_ends.insert(row.id.clone(), Instant::now());
+        }
+        row.status = status;
+        row.ended_ms = ended_ms.max(row.started_ms).max(1);
+        row.ports.clear();
+        self.ended.push(row);
+        self.dirty = true;
+    }
+
+    /// A command job dsh registered as failed (never started) is listed as failed, once.
+    fn failed_jobs(&mut self, session: &str, before: &HashSet<String>, since_ms: u64) {
+        let Some(s) = self.sessions.get(session) else { return };
+        let project = s.project.clone();
+        let failed: Vec<Job> = s
+            .jobs
+            .iter()
+            .filter(|j| j.is_command() && j.status == "failed" && !before.contains(&j.id) && j.started_ms + 2000 >= since_ms)
+            .cloned()
+            .collect();
+        for j in failed {
+            let id = format!("job:{session}:{}", j.id);
+            if self.ended.iter().any(|e| e.id == id) || self.dismissed.contains(&id) {
+                continue;
+            }
+            let row = Row {
+                id,
+                kind: Kind::Background,
+                label: procs::first_line(&j.label),
+                project: project.clone(),
+                status: Status::Failed,
+                started_ms: j.started_ms,
+                ended_ms: j.finished_ms.unwrap_or(j.started_ms).max(j.started_ms).max(1),
+                ports: Vec::new(),
+            };
+            self.recent_job_ends.insert(row.id.clone(), Instant::now());
+            self.ended.push(row);
+            self.dirty = true;
+        }
+    }
+
     fn publish(&mut self) {
-        let rows = self.current_rows();
+        let live = self.live_rows();
+        let live_ids: HashSet<String> = live.iter().map(|r| r.id.clone()).collect();
+        // what was live and isn't any more has ended
+        let gone: Vec<Row> = self.shown_live.values().filter(|r| !live_ids.contains(&r.id)).cloned().collect();
+        for r in gone {
+            self.end(r, None);
+        }
+        // a foreground call's job leaves dsh's list as soon as the call has its result
+        let recent: Vec<(String, Instant)> = self.recent_job_ends.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        for (id, at) in recent {
+            let listed = match id.splitn(3, ':').collect::<Vec<_>>().as_slice() {
+                ["job", session, job] => self.sessions.get(*session).is_none_or(|s| s.jobs.iter().any(|j| j.id == *job)),
+                _ => true,
+            };
+            if !listed {
+                self.ended.retain(|r| r.id != id);
+                self.recent_job_ends.remove(&id);
+                self.dirty = true;
+            } else if at.elapsed() > FOREGROUND_GRACE {
+                self.recent_job_ends.remove(&id);
+            }
+        }
+        // a group's number came back while an ended row still had it
+        for e in &mut self.ended {
+            if live_ids.contains(&e.id) {
+                e.id = format!("{}~{}", e.id, e.ended_ms);
+            }
+        }
+        self.user_stopped.retain(|id| live_ids.contains(id));
+        self.shown_live = live.iter().map(|r| (r.id.clone(), r.clone())).collect();
+        let mut rows = live;
+        rows.extend(self.ended.iter().cloned());
+        rows.sort_by(|a, b| (a.started_ms, &a.id).cmp(&(b.started_ms, &b.id)));
         let task = self.task_running();
         let dsh = match (&self.dsh, &self.failed) {
             (Some(_), _) => DshState::Ready,
@@ -838,7 +1062,7 @@ impl Worker {
             targets.insert(r.id.clone(), t.clone());
         }
         let (pid, start) = self.dsh.as_ref().map_or((0, 0), |d| (d.inst.pid, d.inst.start));
-        let saved = procs::save(platform::proc::boot_id(), pid, start, &self.current_rows(), &targets);
+        let saved = procs::save(platform::proc::boot_id(), pid, start, &self.live_rows(), &targets);
         let text = serde_json::to_string_pretty(&saved).unwrap_or_default();
         if text != self.saved_text {
             let _ = crate::store::write_atomic(&self.setup.state_file, text.as_bytes());
@@ -890,7 +1114,7 @@ impl Worker {
         for mut r in b.rows {
             let t = b.targets.get(&r.id).cloned().unwrap_or_default();
             r.id = format!("last:{}", r.id);
-            r.status = Status::FromLastTime;
+            (r.kind, r.status) = (Kind::Leftover, Status::Running);
             rows.push((r, t));
         }
         self.last_time = rows;
@@ -903,8 +1127,9 @@ impl Worker {
         if self.stopping.contains_key(id) {
             return;
         }
-        let rows = self.current_rows();
+        let rows = self.live_rows();
         let Some(row) = rows.iter().find(|r| r.id == id) else { return };
+        self.user_stopped.insert(id.to_string());
         let targets = self
             .built
             .targets
@@ -940,7 +1165,7 @@ impl Worker {
             }
             _ => now_then_kill(),
         };
-        let mut st = Stopping { kind: row.kind, targets, since: Instant::now(), steps };
+        let mut st = Stopping { targets, since: Instant::now(), steps };
         // a step due now runs now
         while st.steps.first().is_some_and(|(at, _)| at.is_zero()) {
             let (_, step) = st.steps.remove(0);
@@ -965,11 +1190,8 @@ impl Worker {
             run_step(&step, &st.targets, self.dsh.as_ref(), dsh_pid);
         }
         if st.steps.is_empty() && !alive(&st.targets) {
-            let kind = st.kind;
             self.stopping.remove(id);
-            if kind != Kind::Other {
-                self.gone.insert(id.to_string());
-            }
+            self.end_stopped(id);
         }
         self.dirty = true;
     }
@@ -1061,15 +1283,23 @@ mod tests {
     }
 
     #[test]
-    fn stop_all_shows_from_two_rows() {
-        let row = |id: &str, status| Row { id: id.into(), kind: Kind::Other, label: String::new(), project: String::new(), status, started_ms: 0, ports: vec![] };
-        let mut v = View { rows: vec![row("a", Status::Running)], ..Default::default() };
+    fn the_counts_follow_the_design() {
+        let row = |id: &str, kind, status| Row { id: id.into(), kind, label: String::new(), project: String::new(), status, started_ms: 0, ended_ms: 0, ports: vec![] };
+        let mut v = View { rows: vec![row("a", Kind::Process, Status::Running)], ..Default::default() };
         assert!(!v.stop_all_shown());
-        assert_eq!(v.quit_note().unwrap(), "1 process is running; quitting stops it");
-        v.rows.push(row("b", Status::FromLastTime));
+        assert_eq!(v.quit_note().unwrap(), "1 process is running; quitting stops it.");
+        v.rows.push(row("b", Kind::Leftover, Status::Running));
         assert!(v.stop_all_shown());
+        assert_eq!(v.leftover_note().unwrap(), "LLM Panel didn't shut down cleanly last time, so 1 process it had started is still running.");
         v.rows[1].status = Status::Stopping;
         assert!(!v.stop_all_shown());
-        assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them");
+        assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");
+        // ended rows: listed, but they keep nothing alive
+        v.rows.push(row("c", Kind::Background, Status::Exited(Some(1))));
+        v.rows.push(row("d", Kind::Background, Status::Failed));
+        v.rows.push(row("e", Kind::Terminal, Status::Stopped));
+        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 3, failed: 1, leftover: 1 });
+        assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");
+        assert!(v.clear_ended_shown());
     }
 }

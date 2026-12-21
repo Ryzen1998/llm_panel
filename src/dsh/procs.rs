@@ -26,30 +26,79 @@ pub const SHOW_AFTER_MS: u64 = 1000;
 /// scan don't arrive together): until then it isn't taken for "other".
 pub const JOB_WAIT_MS: u64 = 3000;
 
+/// What a row is (the design's `kind`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
-    /// A command the agent runs (in the background, or still in the foreground).
+    /// A command the agent left running (in the background, or still in the foreground).
     Background,
     /// A terminal the agent opened.
     Terminal,
-    /// A process no job or terminal accounts for.
-    Other,
+    /// Anything else of the agent's that runs: a process no job or terminal accounts for.
+    #[serde(alias = "Other")]
+    Process,
+    /// Still running from LLM Panel's last run, which ended without stopping it (a crash).
+    Leftover,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl Kind {
+    /// The design's word for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Background => "background",
+            Kind::Terminal => "terminal",
+            Kind::Process => "process",
+            Kind::Leftover => "leftover",
+        }
+    }
+}
+
+/// Where a row is in its life (the design's `status` and `exitCode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Running,
-    /// Stop was pressed: the row leaves once its processes are gone.
+    /// Stop was pressed and its processes still run.
     Stopping,
-    /// Found running when the Code screen opened, left from LLM Panel's last run.
-    FromLastTime,
+    /// It ended by itself: with its exit code, when known. A process found in a scan has none
+    /// (LLM Panel isn't its parent), and a terminal closed without one has none either.
+    Exited(Option<i32>),
+    /// It never started (dsh couldn't start the command or the terminal).
+    Failed,
+    /// Ended by Stop (LLM Panel's, or a kill dsh made for the agent): never "exited 143".
+    Stopped,
+}
+
+impl Status {
+    /// The design's word for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Status::Running => "running",
+            Status::Stopping => "stopping",
+            Status::Exited(_) => "exited",
+            Status::Failed => "failed",
+            Status::Stopped => "stopped",
+        }
+    }
+
+    /// The exit code of an exited row, when known.
+    pub fn exit_code(self) -> Option<i32> {
+        match self {
+            Status::Exited(c) => c,
+            _ => None,
+        }
+    }
+
+    /// Running or stopping: it keeps dsh up and counts for the quit prompt.
+    pub fn live(self) -> bool {
+        matches!(self, Status::Running | Status::Stopping)
+    }
 }
 
 /// One row of the list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
-    /// Stable while the row lives: `job:<session>:<job>`, `term:<session>:<terminal>`,
-    /// `other:<group>`, `last:<id>`.
+    /// Unique and stable for the row's whole life: `job:<session>:<job>`,
+    /// `term:<session>:<terminal>`, `other:<group>`, `last:<id>`. (Should a group's number come
+    /// back while an ended row still has it, the ended row's id gets `~<ended ms>`.)
     pub id: String,
     pub kind: Kind,
     /// The command (its first line), or the terminal's.
@@ -59,7 +108,9 @@ pub struct Row {
     pub status: Status,
     /// Milliseconds since the Unix epoch.
     pub started_ms: u64,
-    /// TCP ports its processes listen on.
+    /// When it ended, in ms since the epoch; 0 while it lives.
+    pub ended_ms: u64,
+    /// TCP ports its processes listen on (none once it ended).
     pub ports: Vec<u16>,
 }
 
@@ -69,29 +120,39 @@ impl Row {
         self.ports.iter().map(|p| format!("localhost:{p}")).collect()
     }
 
-    /// How long it has run, at `now_ms`.
+    /// How long it has run at `now_ms`, or ran, once it ended.
     pub fn elapsed_ms(&self, now_ms: u64) -> u64 {
-        now_ms.saturating_sub(self.started_ms)
+        let end = if self.ended_ms > 0 { self.ended_ms } else { now_ms };
+        end.saturating_sub(self.started_ms)
     }
 }
 
-/// A running time as the list shows it: `42s`, `3m 05s`, `2h 07m`, `3d 4h`.
+/// A running time as the list shows it: `42s`, `3m 05s`, `2h 07m`, `3d 04h`.
 pub fn elapsed_text(ms: u64) -> String {
     let s = ms / 1000;
     match s {
         0..=59 => format!("{s}s"),
         60..=3599 => format!("{}m {:02}s", s / 60, s % 60),
         3600..=86399 => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
-        _ => format!("{}d {}h", s / 86400, s % 86400 / 3600),
+        _ => format!("{}d {:02}h", s / 86400, s % 86400 / 3600),
     }
 }
 
-/// The quit prompt's line while processes run.
+/// The quit prompt's line while processes run (running or stopping ones).
 pub fn quit_note(running: usize) -> Option<String> {
     match running {
         0 => None,
-        1 => Some("1 process is running; quitting stops it".into()),
-        n => Some(format!("{n} processes are running; quitting stops them")),
+        1 => Some("1 process is running; quitting stops it.".into()),
+        n => Some(format!("{n} processes are running; quitting stops them.")),
+    }
+}
+
+/// The note above the rows after a crash, while rows from last time run.
+pub fn leftover_note(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some("LLM Panel didn't shut down cleanly last time, so 1 process it had started is still running.".into()),
+        n => Some(format!("LLM Panel didn't shut down cleanly last time, so {n} processes it had started are still running.")),
     }
 }
 
@@ -105,6 +166,9 @@ pub struct Job {
     /// running, stopping, completed, killed or failed
     pub status: String,
     pub started_ms: u64,
+    /// Once it settled: when, and the command's exit code (dsh reports one for `completed`).
+    pub finished_ms: Option<u64>,
+    pub exit_code: Option<i32>,
 }
 
 impl Job {
@@ -117,11 +181,24 @@ impl Job {
             label: v.get("label").and_then(Value::as_str).unwrap_or("").to_string(),
             status: v.get("status").and_then(Value::as_str).unwrap_or("").to_string(),
             started_ms: v.get("startedAt").and_then(Value::as_u64).unwrap_or(0),
+            finished_ms: v.get("finishedAt").and_then(Value::as_u64),
+            exit_code: v.get("exitCode").and_then(Value::as_i64).and_then(|c| i32::try_from(c).ok()),
         })
     }
 
     pub fn live(&self) -> bool {
         matches!(self.status.as_str(), "running" | "stopping")
+    }
+
+    /// How a settled job ended, as a row's status: `completed` is an exit (a non-zero one too:
+    /// dsh keeps real exits `completed`), `killed` a stop, `failed` a command dsh couldn't run.
+    pub fn ended(&self) -> Option<Status> {
+        match self.status.as_str() {
+            "completed" => Some(Status::Exited(self.exit_code)),
+            "killed" => Some(Status::Stopped),
+            "failed" => Some(Status::Failed),
+            _ => None,
+        }
     }
 
     /// A job that runs a command (a process); the others are agent work.
@@ -152,6 +229,9 @@ pub struct Terminal {
     pub cwd: String,
     pub shell: String,
     pub running: bool,
+    /// `running`, `exited` (with its exit code when the shell gave one) or `failed`.
+    pub state: String,
+    pub exit_code: Option<i32>,
 }
 
 impl Terminal {
@@ -164,7 +244,18 @@ impl Terminal {
             cwd: v.get("cwd").and_then(Value::as_str).unwrap_or("").to_string(),
             shell: v.pointer("/shell/name").and_then(Value::as_str).unwrap_or("").to_string(),
             running: v.get("state").and_then(Value::as_str) == Some("running"),
+            state: v.get("state").and_then(Value::as_str).unwrap_or("").to_string(),
+            exit_code: v.get("exitCode").and_then(Value::as_i64).and_then(|c| i32::try_from(c).ok()),
         })
+    }
+
+    /// How an ended terminal ended, as a row's status.
+    pub fn ended(&self) -> Option<Status> {
+        match self.state.as_str() {
+            "exited" => Some(Status::Exited(self.exit_code)),
+            "failed" => Some(Status::Failed),
+            _ => None,
+        }
     }
 
     /// The terminals of a `terminal/list` answer or `terminal/watch` item (an array).
@@ -384,6 +475,7 @@ pub fn build(i: &Inputs) -> Built {
                 label,
                 project: if t.cwd.is_empty() { project_of(&t.session) } else { t.cwd.clone() },
                 started_ms,
+                ended_ms: 0,
                 ports: ports_of(&members),
                 id,
             });
@@ -423,6 +515,7 @@ pub fn build(i: &Inputs) -> Built {
             label: first_line(&j.label),
             project: project_of(&j.session),
             started_ms: j.started_ms,
+            ended_ms: 0,
             ports,
             id,
         });
@@ -465,14 +558,20 @@ pub fn build(i: &Inputs) -> Built {
             .min_by_key(|&&m| (is_wrapper(&procs[m].cmd), procs[m].start_ms, procs[m].pid))
             .expect("a group has members");
         let id = format!("other:{key}");
+        let ports = ports_of(&members);
+        // as with jobs: what ends at once doesn't flash by
+        if i.now_ms.saturating_sub(procs[first].start_ms) < SHOW_AFTER_MS && ports.is_empty() && !i.stopping.contains(&id) {
+            continue;
+        }
         built.targets.insert(id.clone(), targets_of(&members));
         built.rows.push(Row {
             status: status_of(&id, false),
-            kind: Kind::Other,
+            kind: Kind::Process,
             label: procs[first].cmd.clone(),
             project: procs[first].cwd.clone(),
             started_ms: procs[first].start_ms,
-            ports: ports_of(&members),
+            ended_ms: 0,
+            ports,
             id,
         });
     }
@@ -548,7 +647,8 @@ pub fn save(boot: Option<String>, dsh_pid: i32, dsh_start: u64, rows: &[Row], ta
     }
 }
 
-/// The saved rows whose processes still run (`alive(pid, start)`), as rows from last time with
+/// The saved rows whose processes still run (`alive(pid, start)`), as rows from last time (kind
+/// [`Kind::Leftover`]) with
 /// what their Stop acts on. A process group counts only while one of its saved processes runs;
 /// only dsh's own scopes are taken from the file. Nothing, if it was saved before a reboot
 /// (`boot`: this boot's id).
@@ -566,11 +666,12 @@ pub fn from_last_time(saved: &Saved, boot: Option<&str>, alive: impl Fn(i32, u64
             }
             let row = Row {
                 id: format!("last:{}", r.id),
-                kind: r.kind,
+                kind: Kind::Leftover,
                 label: r.label.clone(),
                 project: r.project.clone(),
-                status: Status::FromLastTime,
+                status: Status::Running,
                 started_ms: r.started_ms,
+                ended_ms: 0,
                 ports: Vec::new(),
             };
             let cgroups = r.cgroups.iter().filter(|c| is_dsh_scope(c)).cloned().collect();
@@ -597,7 +698,7 @@ mod tests {
         x
     }
     fn job(id: &str, kind: &str, label: &str, status: &str, started_ms: u64) -> Job {
-        Job { session: "s1".into(), id: id.into(), kind: kind.into(), label: label.into(), status: status.into(), started_ms }
+        Job { session: "s1".into(), id: id.into(), kind: kind.into(), label: label.into(), status: status.into(), started_ms, finished_ms: None, exit_code: None }
     }
 
     fn inputs<'a>(procs: &'a [Proc], jobs: &'a [Job], terminals: &'a [Terminal], ports: &'a HashMap<i32, Vec<u16>>, stopping: &'a HashSet<String>, projects: &'a HashMap<String, String>) -> Inputs<'a> {
@@ -641,8 +742,8 @@ mod tests {
             vec![
                 ("job:s1:bash-1", Kind::Background, "python3 -m http.server 8001", vec![8001]),
                 ("term:s1:t1", Kind::Terminal, "python3 -m http.server 8002", vec![8002]),
-                ("other:500", Kind::Other, "python3 -m http.server 8003", vec![8003]),
-                ("other:590", Kind::Other, "nohup python3 -m http.server 8004", vec![8004]),
+                ("other:500", Kind::Process, "python3 -m http.server 8003", vec![8003]),
+                ("other:590", Kind::Process, "nohup python3 -m http.server 8004", vec![8004]),
             ]
         );
         assert_eq!(b.rows[1].started_ms, 20_000);
@@ -688,7 +789,7 @@ mod tests {
         later.now_ms = 70_000;
         let b = build(&later);
         assert_eq!(b.rows.len(), 1);
-        assert_eq!((b.rows[0].kind, b.rows[0].label.as_str()), (Kind::Other, "python3 -m http.server 8001"));
+        assert_eq!((b.rows[0].kind, b.rows[0].label.as_str()), (Kind::Process, "python3 -m http.server 8001"));
     }
 
     #[test]
@@ -712,7 +813,7 @@ mod tests {
     fn frames_and_terminals_are_read() {
         let f = json!({"type": "rows", "jobs": [{"id": "bash-9", "kind": "bash", "label": "npm run dev", "status": "running", "startedAt": 5, "output": {"total": 0, "earliest": 0}}]});
         let jobs = jobs_of_frame("s", &f).unwrap();
-        assert_eq!(jobs[0], Job { session: "s".into(), id: "bash-9".into(), kind: "bash".into(), label: "npm run dev".into(), status: "running".into(), started_ms: 5 });
+        assert_eq!(jobs[0], Job { session: "s".into(), id: "bash-9".into(), kind: "bash".into(), label: "npm run dev".into(), status: "running".into(), started_ms: 5, finished_ms: None, exit_code: None });
         assert!(jobs_of_frame("s", &json!({"type": "gap"})).is_none());
         let pty = job("pty-1", "pty-send", "8ea9: npm start", "running", 1);
         assert_eq!(pty.terminal(), Some(("8ea9", "npm start")));
@@ -726,10 +827,35 @@ mod tests {
         assert_eq!(elapsed_text(42_000), "42s");
         assert_eq!(elapsed_text(185_000), "3m 05s");
         assert_eq!(elapsed_text(7_620_000), "2h 07m");
-        assert_eq!(elapsed_text(273_600_000), "3d 4h");
+        assert_eq!(elapsed_text(273_600_000), "3d 04h");
         assert_eq!(quit_note(0), None);
-        assert_eq!(quit_note(1).unwrap(), "1 process is running; quitting stops it");
-        assert_eq!(quit_note(2).unwrap(), "2 processes are running; quitting stops them");
+        assert_eq!(quit_note(1).unwrap(), "1 process is running; quitting stops it.");
+        assert_eq!(quit_note(2).unwrap(), "2 processes are running; quitting stops them.");
+        assert_eq!(leftover_note(0), None);
+        assert_eq!(leftover_note(2).unwrap(), "LLM Panel didn't shut down cleanly last time, so 2 processes it had started are still running.");
+    }
+
+    #[test]
+    fn rows_end_as_the_design_names_it() {
+        let view = |status: &str, exit: Value| Job::from_view("s1", &json!({"id": "bash-1", "kind": "bash", "label": "make", "status": status, "startedAt": 5, "finishedAt": 9, "exitCode": exit})).unwrap();
+        assert_eq!(view("completed", json!(0)).ended(), Some(Status::Exited(Some(0))));
+        assert_eq!(view("completed", json!(2)).ended(), Some(Status::Exited(Some(2))));
+        assert_eq!(view("killed", Value::Null).ended(), Some(Status::Stopped));
+        assert_eq!(view("failed", Value::Null).ended(), Some(Status::Failed));
+        assert_eq!(view("running", Value::Null).ended(), None);
+        assert_eq!(view("completed", json!(0)).finished_ms, Some(9));
+        let term = |state: &str, exit: Value| Terminal::from_info("s1", &json!({"id": "t1", "state": state, "exitCode": exit})).unwrap();
+        assert_eq!(term("exited", json!(130)).ended(), Some(Status::Exited(Some(130))));
+        assert_eq!(term("exited", Value::Null).ended(), Some(Status::Exited(None)));
+        assert_eq!(term("failed", Value::Null).ended(), Some(Status::Failed));
+        assert_eq!(term("running", Value::Null).ended(), None);
+        assert_eq!((Status::Exited(None).word(), Status::Exited(Some(3)).exit_code()), ("exited", Some(3)));
+        assert!(Status::Stopping.live() && !Status::Stopped.live() && !Status::Failed.live());
+        assert_eq!([Kind::Background, Kind::Terminal, Kind::Process, Kind::Leftover].map(Kind::word), ["background", "terminal", "process", "leftover"]);
+        let mut row = Row { id: "a".into(), kind: Kind::Process, label: String::new(), project: String::new(), status: Status::Running, started_ms: 1_000, ended_ms: 0, ports: vec![] };
+        assert_eq!(row.elapsed_ms(9_000), 8_000);
+        (row.status, row.ended_ms) = (Status::Stopped, 4_000);
+        assert_eq!(row.elapsed_ms(9_000), 3_000, "an ended row's clock stands still");
     }
 
     #[test]
@@ -743,7 +869,7 @@ mod tests {
 
     #[test]
     fn what_still_runs_is_listed_from_last_time() {
-        let row = Row { id: "other:500".into(), kind: Kind::Other, label: "python3 -m http.server 8003".into(), project: "/p".into(), status: Status::Running, started_ms: 7, ports: vec![8003] };
+        let row = Row { id: "other:500".into(), kind: Kind::Process, label: "python3 -m http.server 8003".into(), project: "/p".into(), status: Status::Running, started_ms: 7, ended_ms: 0, ports: vec![8003] };
         let scope = "/user.slice/user-1000.slice/user@1000.service/app.slice/dsh-subprocess-10-a1b2c3d4e5f6.scope";
         let app = "/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-llm\\x2dpanel-1.scope";
         let t = Targets { pgids: vec![500], cgroups: vec![scope.into(), app.into()], pids: vec![(500, 70), (501, 71)] };
@@ -755,7 +881,7 @@ mod tests {
         let last = from_last_time(&back, Some("b1"), |pid, start| pid == 501 && start == 71);
         assert_eq!(last.len(), 1);
         assert_eq!(last[0].0.id, "last:other:500");
-        assert_eq!(last[0].0.status, Status::FromLastTime);
+        assert_eq!((last[0].0.kind, last[0].0.status), (Kind::Leftover, Status::Running));
         assert_eq!(last[0].1.pids, vec![(501, 71)]);
         // only dsh's own scopes are taken from the file
         assert_eq!(last[0].1.cgroups, vec![scope.to_string()]);

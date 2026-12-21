@@ -29,6 +29,8 @@ What it answers, by the words of the person's last message (case does not matter
     delegateto    starts a subagent on the model the words name ("provider P model M"), then says
                   what the tool answered
     ask           ask_user_question with two options, then says what was picked
+    bgexit        bash with run_in_background: `sleep N; exit C` ("secs N code C", default 2 and 3)
+    loosesleep    a foreground bash that leaves `setsid sleep N` running ("secs N", default 3)
   anything else: a short answer in Markdown
 A request for a session title gets a title. Replies stream as server-sent events, as a llama.cpp
 or Basalt server streams them, with a little thinking first.
@@ -70,7 +72,7 @@ def last_user(messages):
 
 
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
-             "parallel", "delegate", "search", "models", "delegateto")
+             "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep")
 
 
 def kind_of(words):
@@ -190,6 +192,14 @@ def steps_for(kind, names, words="", messages=()):
         secs = number_after(words, "secs", 6)
         return [("Wait for it.", "", [(pick(names, "bash"), {"command": f"sleep {secs}; echo slept", "description": "Wait"})]),
                 ("", "Done waiting: " + last_tool_text(messages)[-200:], [])]
+    if kind == "bgexit":
+        secs, code = number_after(words, "secs", 2), number_after(words, "code", 3)
+        return [("Run it in the background.", "", [(pick(names, "bash"), {"command": f"sleep {secs}; exit {code}", "description": "Wait, then fail", "run_in_background": True})]),
+                ("", "Started it in the background.", [])]
+    if kind == "loosesleep":
+        secs = number_after(words, "secs", 3)
+        return [("Leave it running.", "", [(pick(names, "bash"), {"command": f"setsid sleep {secs} >/dev/null 2>&1 < /dev/null &", "description": "Leave a sleep running"})]),
+                ("", "Left it running.", [])]
     if kind == "parallel":
         times = number_after(words, "times", 3)
         fetch = pick(names, "web_fetch")
