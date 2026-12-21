@@ -12,6 +12,9 @@ namespace lp {
 // The two schemes (`llmpanel:` for the page around an artifact, `lpart:` for the artifact's own
 // sandboxed frame). Before QGuiApplication exists.
 void registerArtifactSchemes();
+// This process is an installed app's window: its profile keeps what the app saves in `path` (the
+// app's `web` folder), under the name `storageName`. Before the QML engine makes ArtifactWeb.
+void setAppProfile(const QString &storageName, const QString &path);
 } // namespace lp
 
 // Answers `llmpanel://localhost/…` and `lpart://localhost/…` from memory (Rust: `lp::serve`),
@@ -35,22 +38,33 @@ public:
     void interceptRequest(QWebEngineUrlRequestInfo &info) override;
 };
 
-// The artifact view's profile, for QML (`ArtifactWeb.profile`): off the record (cookies, cache
-// and storage in memory only, gone when the app quits; QML checks `profile.offTheRecord`), our
-// schemes, the interceptor, and every download cancelled. Made once, the way Qt 6.9 and later
-// want profiles made (a WebEngineProfilePrototype).
+// The artifact view's profile, for QML (`ArtifactWeb.profile`): in the chat's pane off the record
+// (cookies, cache and storage in memory only, gone when the app quits; the pane checks
+// `profile.offTheRecord`); in an installed app's window (`appMode`) a profile of the app's own,
+// whose pages' storage is kept in the app's folder (`storagePath`; the window checks the profile
+// keeps it there and nowhere else), with the HTTP cache and cookies in memory only. Either way our
+// schemes, the interceptor, and every download cancelled. Made once, the way Qt 6.9 and later want
+// profiles made (a WebEngineProfilePrototype).
 class ArtifactWeb : public QObject
 {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON
     Q_PROPERTY(QQuickWebEngineProfile *profile READ profile CONSTANT)
+    Q_PROPERTY(bool appMode READ appMode CONSTANT)
+    Q_PROPERTY(QString storagePath READ storagePath CONSTANT)
+    // the app's profile is as asked: storage in its folder, cache and cookies in memory
+    Q_PROPERTY(bool appProfileSafe READ appProfileSafe CONSTANT)
 
 public:
     static ArtifactWeb *create(QQmlEngine *engine, QJSEngine *);
     QQuickWebEngineProfile *profile() const { return m_profile; }
+    bool appMode() const;
+    QString storagePath() const;
+    bool appProfileSafe() const { return m_appSafe; }
 
 private:
     explicit ArtifactWeb(QQmlEngine *engine);
     QQuickWebEngineProfile *m_profile = nullptr;
+    bool m_appSafe = false;
 };
