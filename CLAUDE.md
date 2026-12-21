@@ -568,7 +568,7 @@ dsh starts only when the Code screen opens.
   `CodeConsole`; `qt/src/code.rs`, the QML singletons `Code` and `CodeItems`): the state is the engine's
   `code_state::CodeState` (moved out of egui's `code.rs`, which now draws it), pumped by a thread of its own; dsh is the
   `Backend` (`src/dsh/`), started when the screen first opens and kept while anything runs. Every `code*.png` state:
-  the project picker and recent projects, sessions, the transcript (steps, diffs, thinking, pictures), Ask approval
+  the project picker and recent projects ("4 sessions · 2 h ago", `CodeState::project_detail`), sessions, the transcript (steps, diffs, thinking, pictures), Ask approval
   cards with Always allow, Turbo's still-asks, Plan's question and plan cards (Build in Ask / Review / Turbo), Review's
   changed files with Accept / Reject, a project's own MCP servers asked first, compact, rewind and undo, Think and the
   modes, pictures by paste, the paperclip and a drop, the pane's Changes, Terminal (its own PTY, `Console`) and

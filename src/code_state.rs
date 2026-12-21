@@ -2883,6 +2883,14 @@ impl CodeState {
         self.project_sessions()
     }
 
+    /// A recent project's line on the screen with no project: "4 sessions · 2 h ago", from the
+    /// sessions the engine listed (its latest 200); empty before it listed them or with none there.
+    pub fn project_detail(&self, dir: &str) -> String {
+        let here = self.sessions.iter().filter(|s| s.working_dir.as_deref().is_some_and(|w| same_dir(w, dir)));
+        let (n, latest) = here.fold((0usize, None::<i64>), |(n, t), s| (n + 1, t.max(s.updated_at_ms)));
+        project_detail(n, latest, chrono::Utc::now().timestamp_millis())
+    }
+
     /// The terminal's Run command saved for the open project.
     pub fn run_command(&self) -> Option<String> {
         self.project.as_ref().and_then(|p| self.run_cmds.get(p).cloned())
@@ -3145,6 +3153,26 @@ pub fn same_dir(a: &str, b: &str) -> bool {
 
 pub fn base_name(p: &str) -> String {
     Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string())
+}
+
+/// "N sessions · when" (the design's recent projects): `just now`, `12 min ago`, `2 h ago`,
+/// `yesterday`, `3 d ago`, `3 w ago`. Empty with no sessions.
+pub fn project_detail(sessions: usize, latest_ms: Option<i64>, now_ms: i64) -> String {
+    if sessions == 0 {
+        return String::new();
+    }
+    let count = if sessions == 1 { "1 session".to_string() } else { format!("{sessions} sessions") };
+    let Some(t) = latest_ms else { return count };
+    let secs = (now_ms - t).max(0) / 1000;
+    let when = match secs {
+        0..60 => "just now".to_string(),
+        60..3600 => format!("{} min ago", secs / 60),
+        3600..86_400 => format!("{} h ago", secs / 3600),
+        86_400..172_800 => "yesterday".to_string(),
+        172_800..604_800 => format!("{} d ago", secs / 86_400),
+        _ => format!("{} w ago", secs / 604_800),
+    };
+    format!("{count} · {when}")
 }
 
 /// How long ago, short: `now`, `5m`, `3h`, `2d`, then the date.
@@ -3477,6 +3505,20 @@ pub fn guess_run_command(dir: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_recent_projects_detail_counts_its_sessions_and_says_when() {
+        let now = 1_800_000_000_000;
+        let ago = |s: i64| Some(now - s * 1000);
+        assert_eq!(super::project_detail(0, None, now), "");
+        assert_eq!(super::project_detail(1, ago(20), now), "1 session · just now");
+        assert_eq!(super::project_detail(4, ago(2 * 3600 + 5), now), "4 sessions · 2 h ago");
+        assert_eq!(super::project_detail(11, ago(30 * 3600), now), "11 sessions · yesterday");
+        assert_eq!(super::project_detail(2, ago(3 * 86_400), now), "2 sessions · 3 d ago");
+        assert_eq!(super::project_detail(1, ago(22 * 86_400), now), "1 session · 3 w ago");
+        assert_eq!(super::project_detail(3, ago(12 * 60), now), "3 sessions · 12 min ago");
+        assert_eq!(super::project_detail(3, None, now), "3 sessions");
+    }
+
     use super::*;
     use serde_json::json;
 

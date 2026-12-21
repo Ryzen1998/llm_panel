@@ -1058,7 +1058,7 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "project": st.project,
         "projectName": st.project.as_deref().map(name),
         "projectShort": st.project.as_deref().map(short),
-        "projects": st.projects.iter().map(|p| json!({"dir": p, "name": name(p), "short": short(p)})).collect::<Vec<_>>(),
+        "projects": st.projects.iter().map(|p| json!({"dir": p, "name": name(p), "short": short(p), "detail": st.project_detail(p)})).collect::<Vec<_>>(),
         "sessions": sessions,
         "session": st.session,
         "title": st.title,

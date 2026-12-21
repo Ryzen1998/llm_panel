@@ -383,11 +383,27 @@ Item {
 
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(0, proj.width - x - detail.implicitWidth - Theme.space16)
+                            elide: Text.ElideMiddle
                             text: proj.modelData.short
                             color: Theme.textMuted
                             font.family: Theme.monoFamily
                             font.pixelSize: Theme.monoSizeSmall
                         }
+                    }
+
+                    // "4 sessions · 2 h ago"
+                    Text {
+                        id: detail
+
+                        parent: proj
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.space4
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: proj.modelData.detail || ""
+                        color: Theme.textFaint
+                        font.family: Theme.monoFamily
+                        font.pixelSize: Theme.monoSizeSmall
                     }
                 }
             }

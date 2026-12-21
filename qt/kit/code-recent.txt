@@ -1,0 +1,21 @@
+# The Code screen's recent projects with their "N sessions · when" line (design/screens/code-empty.png):
+# a project, one short task (a session), then the project closed. Run with code-run.sh.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:newSession
+app codesend:What does this project do?
+app codewait:idle
+app codeact:openProject:{"dir":"HOMEDIR/proj/withmcp"}
+app wait:300
+app codeact:closeProject
+app wait:800
+app shot:SHOTS/qt-small-fixes/code-recent.png
+app codestate
+app log:SCENARIODONE
+waitfor SCENARIODONE 400
+quit
