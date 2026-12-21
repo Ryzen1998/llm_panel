@@ -1964,4 +1964,103 @@ mod backend {
             b.watch.quit(Duration::from_secs(30));
         }
     }
+
+    /// dsh dies in the middle of a command (SIGKILL, as drive.py's killdsh does) and a new one
+    /// opens the session: the listed title is the session's own, and the step that was cut off
+    /// doesn't say "in background", in the transcript read back or in the session's stream. Twice:
+    /// killed while the command still ran in its step (dsh then writes an interrupted result),
+    /// and once dsh had moved it to the background (it ended with that dsh).
+    #[test]
+    fn a_session_cut_off_by_a_dying_dsh_reopens_clean() {
+        if !enabled("a_session_cut_off_by_a_dying_dsh_reopens_clean") {
+            return;
+        }
+        for in_background in [false, true] {
+            cut_off(in_background);
+        }
+    }
+
+    fn cut_off(in_background: bool) {
+        let name = if in_background { "backend-cut-off-bg" } else { "backend-cut-off" };
+        let mut a = agent(name);
+        let sid = a.session(ApprovalMode::Turbo);
+        // a command cut off in its step, or one started in the background
+        a.say_to(&sid, if in_background { "Please run scenario:bgexit secs 60 code 3" } else { "Please run scenario:sleep secs 60" });
+        let s2 = sid.clone();
+        a.until(60, move |e| matches!(e, Ev::ToolExec { session_id, .. } if *session_id == s2));
+        // its title (it can come before the command starts)
+        let title_of = |a: &Agent| a.evs.iter().rev().find_map(|e| if let Ev::SessionRenamed { display_title, .. } = e { Some(display_title.clone()) } else { None });
+        let end = Instant::now() + Duration::from_secs(60);
+        while title_of(&a).is_none() && Instant::now() < end {
+            a.until_or(1, |_| false);
+        }
+        let display_title = title_of(&a).expect("a title");
+        if in_background {
+            let s2 = sid.clone();
+            a.until(90, move |e| matches!(e, Ev::ToolBackground { session_id, background, .. } if *session_id == s2 && background.running()));
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        if in_background {
+            // the Running list shows it first
+            assert!(
+                wait(20, || a.watch.view().rows.iter().any(|r| r.label.contains("sleep 60; exit 3") && r.status.live())),
+                "the command listed: {:?}",
+                a.watch.view().rows
+            );
+        }
+        let pid = a.watch.view().pid;
+        assert!(pid > 0, "dsh's pid");
+        say(&format!("killing dsh {pid} (title {display_title:?}); rows {:?}", a.watch.view().rows.iter().map(|r| (r.id.clone(), r.status.clone())).collect::<Vec<_>>()));
+        platform::proc::signal(pid, platform::Sig::Kill);
+        a.until(30, |e| matches!(e, Ev::EngineDown { .. }));
+        // the Running list: the command's row ended with dsh (its clock stopped)
+        std::thread::sleep(Duration::from_millis(1500));
+        say(&format!("rows after the kill: {:?}", a.watch.view().rows.iter().map(|r| (r.id.clone(), r.status.clone())).collect::<Vec<_>>()));
+        assert!(wait(10, || a.watch.view().rows.iter().all(|r| !r.status.live())), "{:?}", a.watch.view().rows);
+        if in_background {
+            let rows = a.watch.view().rows;
+            // (a job's row, stopped with dsh; in the jail, where it dies with dsh, its process's)
+            assert!(rows.iter().any(|r| r.label.contains("sleep 60; exit 3") && !r.status.live() && r.ended_ms > 0), "the command's row ended: {rows:?}");
+        }
+        // and the command itself is gone (dsh's commands end with it)
+        let project = a.project.clone();
+        let left = || {
+            platform::proc::pids()
+                .into_iter()
+                .filter(|&p| platform::proc::cwd(p).is_some_and(|d| d == project) && platform::proc::cmdline(p).is_some_and(|c| String::from_utf8_lossy(&c).contains("sleep 60")))
+                .collect::<Vec<_>>()
+        };
+        assert!(wait(10, || left().is_empty()), "still running: {:?}", left());
+        drop(a);
+
+        let mut b = agent(name);
+        b.send(Cmd::AttachSession { session_id: sid.clone() });
+        let s2 = sid.clone();
+        let Ev::Attached { session } = b.until(60, move |e| matches!(e, Ev::Attached { session } if session.session_id == s2)) else { unreachable!() };
+        assert_eq!(session.title.as_deref(), Some(display_title.as_str()), "the title the session is listed with");
+        b.send(Cmd::GetHistory { session_id: sid.clone() });
+        let s2 = sid.clone();
+        let Ev::History { messages, .. } = b.until(30, move |e| matches!(e, Ev::History { session_id, .. } if *session_id == s2)) else { unreachable!() };
+        let bash: Vec<&llm_panel_engine::agent::HistoryTool> = messages.iter().filter_map(|m| m.tool.as_ref()).filter(|t| t.name == "bash").collect();
+        say(&format!("history's bash rows: {bash:?}"));
+        assert_eq!(bash.len(), 1);
+        if in_background {
+            let bg = bash[0].background.as_ref().expect("its background line");
+            assert_eq!((bg.status.as_str(), bg.text.as_str()), ("stopped", agent::ENDED_WITH_AGENT), "{bg:?}");
+        } else {
+            assert!(bash[0].background.is_none(), "{:?}", bash[0].background);
+        }
+        // nothing of it is listed as running
+        say(&format!("rows: {:?}", b.watch.view().rows.iter().map(|r| (r.id.clone(), r.status.clone())).collect::<Vec<_>>()));
+        assert!(b.watch.view().rows.iter().all(|r| !r.status.live() || r.mcp_server().is_some()), "{:?}", b.watch.view().rows);
+        // the stream's snapshot says the same
+        let running: Vec<&Ev> = b.evs.iter().filter(|e| matches!(e, Ev::ToolBackground { background, .. } if background.status == "running")).collect();
+        assert!(running.is_empty(), "{running:?}");
+        // and listed again, it keeps its title
+        b.send(Cmd::ListSessions { limit: Some(50) });
+        let Ev::Sessions { sessions } = b.until(30, |e| matches!(e, Ev::Sessions { .. })) else { unreachable!() };
+        let me = sessions.iter().find(|s| s.session_id == sid).expect("listed");
+        assert_eq!(me.title.as_deref(), Some(display_title.as_str()));
+        b.watch.quit(Duration::from_secs(30));
+    }
 }

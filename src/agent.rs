@@ -148,8 +148,27 @@ pub struct Background {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ran_ms: Option<u64>,
     /// The step's line: "in background", "exited with code 3 after 4s", "exited after 2m 05s",
-    /// "stopped after 12s", "failed".
+    /// "stopped after 12s", "failed", [`ENDED_WITH_AGENT`].
     pub text: String,
+}
+
+/// The line of a step whose command was in the background when the coding agent stopped (its
+/// commands end with it): status `stopped`.
+pub const ENDED_WITH_AGENT: &str = "stopped with the agent";
+
+impl Background {
+    /// Still running, as the step last heard.
+    pub fn running(&self) -> bool {
+        self.status == "running"
+    }
+
+    /// The agent stopped: the command did too.
+    pub fn end_with_agent(&mut self) {
+        if self.running() {
+            self.status = "stopped".into();
+            self.text = ENDED_WITH_AGENT.into();
+        }
+    }
 }
 
 /// The agent's plan (the part of jcode's `TodoSnapshot` the screen shows).

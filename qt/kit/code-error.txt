@@ -1,7 +1,11 @@
 # The Code screen when the coding agent dies mid-task (design/screens/code-error.png): a task in
-# Turbo that runs a long command, then the test's own DeepSeek Harness is killed by its pid
-# (drive.py's killdsh); the screen says the agent stopped and offers Try again, which brings it back.
-# Run with code-run.sh.
+# Turbo that leaves a command in the background, then one that runs a long command, then the test's
+# own DeepSeek Harness is killed by its pid (drive.py's killdsh); the screen says the agent stopped
+# and offers Try again, which brings it back. After Try again: the same session, listed once under
+# its own title (not "New session"), no step "in background" (both commands ended with the dsh that
+# ran them), nothing running in the Running list, and the session takes a new message.
+# Run with code-run.sh. codestate's "listed" must be ["A scripted test"] and "background" must hold
+# no "running: …" after the kill.
 start
 mark loaded
 app wait:600
@@ -11,20 +15,38 @@ app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
 app codewait:ready
 app codeact:mode:{"mode":"turbo"}
 app codeact:newSession
+app codesend:scenario:bgexit secs 300 code 3
+app codewait:text=Started it in the background
+app codewait:idle
 app codesend:scenario:sleep secs 60
 app codewait:running
 app wait:3000
 app shot:SHOTS/qt-code-screen/code-error-before.png
+app codestate
 mark killnow
 killdsh
 app codewait:down
 app wait:600
 app shot:SHOTS/qt-code-screen/code-error.png
 app codestate
+app codepane:running
+app wait:600
+app shot:SHOTS/code-resume-fixes/code-error-running-down.png
+app codepane:
 app codeact:retry
 app codewait:ready
-app wait:600
+app wait:1500
 app shot:SHOTS/qt-code-screen/code-error-again.png
+app codestate
+app codepane:running
+app wait:600
+app shot:SHOTS/code-resume-fixes/code-error-again-running.png
+app codepane:
+app codesend:Are you back?
+app codewait:text=short answer
+app codewait:idle
+app wait:600
+app shot:SHOTS/code-resume-fixes/code-error-again-reply.png
 app codestate
 app log:SCENARIODONE
 waitfor SCENARIODONE 400

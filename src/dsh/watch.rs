@@ -138,6 +138,13 @@ impl View {
     }
 }
 
+/// The rows that end when dsh dies by itself: everything it ran but its MCP servers (they're part
+/// of the agent and go without a row, as when dsh quits), rows already ended, and rows from last
+/// time (an earlier dsh's, still with their Stop).
+pub fn ended_with_dsh(live: &[Row]) -> Vec<Row> {
+    live.iter().filter(|r| r.mcp_server().is_none() && !r.id.starts_with("last:") && r.status.live()).cloned().collect()
+}
+
 /// Whether dsh should stop now: the screen is left, no task runs, nothing listed lives (ended
 /// rows don't count) and nothing is being stopped.
 pub fn should_stop(screen_open: bool, task_running: bool, live_rows: usize, stopping: usize) -> bool {
@@ -550,7 +557,7 @@ impl Worker {
             Msg::Rescan => self.dirty = true,
             Msg::StopDsh(why) => {
                 if self.dsh.is_some() {
-                    self.stop_dsh();
+                    self.dsh_gone();
                 }
                 self.failed = Some(why);
                 self.dirty = true;
@@ -599,14 +606,8 @@ impl Worker {
     fn tick(&mut self) {
         let now = Instant::now();
         // dsh stopped by itself
-        if let Some(d) = &self.dsh
-            && !d.inst.running()
-        {
-            let why = d.inst.log_tail(12);
-            self.failed = Some(format!("DeepSeek Harness stopped.{}", if why.is_empty() { String::new() } else { format!("\n{why}") }));
-            // what it left keeps running and is listed (as "other"), with Stop
-            self.drop_dsh();
-            self.dirty = true;
+        if self.dsh.as_ref().is_some_and(|d| !d.inst.running()) {
+            self.died();
         }
         self.open_streams();
         // the Stops under way
@@ -734,6 +735,31 @@ impl Worker {
         }
     }
 
+    /// dsh stopped by itself.
+    fn died(&mut self) {
+        let why = self.dsh.as_ref().map(|d| d.inst.log_tail(12)).unwrap_or_default();
+        self.failed = Some(format!("DeepSeek Harness stopped.{}", if why.is_empty() { String::new() } else { format!("\n{why}") }));
+        self.dsh_gone();
+    }
+
+    /// dsh died, or the panel stops it because it can't trust it (its gate went): what it ran ends
+    /// with it, as its own quit would have ended it. The rows end as stopped (their clocks stop),
+    /// then whatever it left still running is ended; not what an earlier dsh left (those rows keep
+    /// their Stop).
+    fn dsh_gone(&mut self) {
+        for row in ended_with_dsh(&self.live_rows()) {
+            self.end(row, Some(Status::Stopped));
+        }
+        // a job that ended as dsh died stays listed: with dsh's list gone, nothing can say it was
+        // a foreground call's
+        self.recent_job_ends.clear();
+        self.drop_dsh();
+        let keep: Vec<Targets> = self.last_time.iter().map(|(_, t)| t.clone()).collect();
+        self.sweep_but(&keep);
+        self.built = Built::default();
+        self.dirty = true;
+    }
+
     /// Stops dsh so that its clean-up runs, then whatever it left.
     fn stop_dsh(&mut self) {
         self.drop_dsh();
@@ -745,7 +771,15 @@ impl Worker {
     /// Ends whatever still carries the Code screen's dsh marks or is in a group or scope it used
     /// (dsh is gone by now): SIGTERM, then SIGKILL after [`GRACE`].
     fn sweep(&mut self) {
-        let left = self.find(0, 0);
+        self.sweep_but(&[]);
+    }
+
+    /// [`Self::sweep`], leaving the processes of `keep` (by pid, group or scope).
+    fn sweep_but(&mut self, keep: &[Targets]) {
+        let kept = |p: &Proc| {
+            keep.iter().any(|t| t.pids.contains(&(p.pid, p.start)) || t.pgids.contains(&p.pgid) || p.cgroup.as_ref().is_some_and(|c| t.cgroups.contains(c)))
+        };
+        let left: Vec<Proc> = self.find(0, 0).into_iter().filter(|p| !kept(p)).collect();
         if left.is_empty() {
             return;
         }
@@ -898,6 +932,12 @@ impl Worker {
         // with dsh gone, whatever carries its marks counts
         let since = if dsh_pid > 0 { dsh_ms } else { 0 };
         let found = self.find(dsh_pid, since);
+        // dsh died as its processes were read: its commands no longer hang under it and would be
+        // listed again as strays
+        if dsh_pid > 0 && self.dsh.as_ref().is_some_and(|d| !d.inst.running()) {
+            self.died();
+            return;
+        }
         // what started before this dsh is from last time (listed apart)
         let last_pids: HashSet<i32> = self.last_time.iter().flat_map(|(_, t)| t.pids.iter().map(|p| p.0)).collect();
         let mut current: Vec<Proc> = Vec::new();
@@ -1399,6 +1439,23 @@ mod tests {
         assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 4, failed: 2, leftover: 1, servers: 2 });
         assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");
         assert!(!v.stop_all_shown());
+    }
+
+    /// dsh died by itself: its commands, terminals and processes end with it (as stopped), not
+    /// its MCP servers (no row), nor a row that had ended already.
+    #[test]
+    fn what_dsh_ran_ends_when_it_dies() {
+        let row = |id: &str, kind, status| Row { id: id.into(), kind, label: String::new(), project: String::new(), status, started_ms: 0, ended_ms: 0, ports: vec![] };
+        let live = [
+            row("job:s:bash-1", Kind::Background, Status::Running),
+            row("term:s:t1", Kind::Terminal, Status::Running),
+            row("other:4242", Kind::Process, Status::Stopping),
+            row("mcp:echo:900", Kind::Process, Status::Running),
+            row("job:s:bash-2", Kind::Background, Status::Exited(Some(0))),
+            row("last:old-7", Kind::Process, Status::Running),
+        ];
+        let ids: Vec<String> = ended_with_dsh(&live).into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, ["job:s:bash-1", "term:s:t1", "other:4242"]);
     }
 
     #[test]

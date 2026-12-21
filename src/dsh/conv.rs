@@ -28,6 +28,11 @@ struct Attempt {
 /// The commands a session's steps started (dsh registers a job for each command, tied to its
 /// tool call): a command still running when its step's result came went on in the background,
 /// and its `job/settled` says how it ended.
+///
+/// A dsh that dies settles nothing. When a later dsh takes the session live again, it writes a
+/// result for a call that was cut off (an error, [`OUTCOME_UNKNOWN`]: the command never went to
+/// the background), then `session/end-seed`: a job still open there was the dead dsh's, and
+/// ended with it.
 #[derive(Default)]
 struct Jobs {
     /// By job id: (call id, the Running list's row id, started ms, in the background).
@@ -35,9 +40,18 @@ struct Jobs {
 }
 
 impl Jobs {
-    /// Takes in one durable event of session `sid`; a step whose command went to the background,
-    /// or whose background command ended, comes back with what the step shows.
-    fn feed(&mut self, sid: &str, e: &Value) -> Option<(String, Background)> {
+    /// Takes in one durable event of session `sid`; the steps whose command went to the
+    /// background, or whose background command ended, come back with what each step shows.
+    fn feed(&mut self, sid: &str, e: &Value) -> Vec<(String, Background)> {
+        if e["type"] == "session/end-seed" {
+            let mut gone: Vec<(String, String, u64, bool)> = self.open.drain().map(|(_, t)| t).filter(|t| t.3).collect();
+            gone.sort_by(|a, b| (a.2, &a.0).cmp(&(b.2, &b.0)));
+            return gone.into_iter().map(|(call, row, _, _)| (call, with_dsh(row))).collect();
+        }
+        self.feed_one(sid, e).into_iter().collect()
+    }
+
+    fn feed_one(&mut self, sid: &str, e: &Value) -> Option<(String, Background)> {
         let d = &e["data"];
         match e["type"].as_str()? {
             "job/registered" => {
@@ -56,6 +70,11 @@ impl Jobs {
                     return None;
                 }
                 let call = d.pointer("/message/toolCallId").and_then(Value::as_str)?;
+                if d.pointer("/error/code").and_then(Value::as_str) == Some(OUTCOME_UNKNOWN) {
+                    // cut off with the dsh that ran it: not in the background
+                    self.open.retain(|_, t| t.0 != call);
+                    return None;
+                }
                 let (_, (call, row, _, bg)) = self.open.iter_mut().find(|(_, t)| t.0 == call && !t.3)?;
                 *bg = true;
                 Some((call.clone(), Background { row_id: row.clone(), status: "running".into(), exit_code: None, ran_ms: None, text: "in background".into() }))
@@ -70,6 +89,16 @@ impl Jobs {
             _ => None,
         }
     }
+}
+
+/// The error code of the result dsh writes, when it takes a session live again, for a call the
+/// dsh before it never finished.
+const OUTCOME_UNKNOWN: &str = "TOOL_OUTCOME_UNKNOWN";
+
+/// What a step whose command was in the background shows once the dsh that ran it is gone
+/// ([`crate::code_state`] says the same when it sees dsh go).
+pub fn with_dsh(row_id: String) -> Background {
+    Background { row_id, status: "stopped".into(), exit_code: None, ran_ms: None, text: crate::agent::ENDED_WITH_AGENT.into() }
 }
 
 /// How a background command ended, from its `job/settled`: dsh's `completed` is an exit (its
@@ -96,7 +125,7 @@ pub struct Conv {
     /// The commands its steps started, and which went on in the background.
     jobs: Jobs,
     /// What [`Jobs`] said about the last event, for [`Conv::event`] to pass on.
-    job_news: Option<(String, Background)>,
+    job_news: Vec<(String, Background)>,
     attempt: Option<Attempt>,
     /// Tool names by call id, for `tool/result` (which names only the call).
     tools: HashMap<String, String>,
@@ -626,7 +655,7 @@ impl Conv {
             Some("compaction/summary") => noted.compacted = true,
             _ => {}
         }
-        if let Some((call_id, background)) = self.job_news.take() {
+        for (call_id, background) in std::mem::take(&mut self.job_news) {
             out.push(Ev::ToolBackground { session_id: sid.into(), call_id, background });
         }
         noted
@@ -687,11 +716,12 @@ pub fn history(records: &[Value], images: &HashMap<String, Image>) -> Vec<Row> {
         let e = &r["event"];
         let d = &e["data"];
         let seq = e["seq"].as_u64().unwrap_or(0);
-        if let Some((call, bg)) = jobs.feed("", e)
-            && let Some(&i) = calls.get(&call)
-            && let Some(t) = rows[i].0.tool.as_mut()
-        {
-            t.background = Some(bg);
+        for (call, bg) in jobs.feed("", e) {
+            if let Some(&i) = calls.get(&call)
+                && let Some(t) = rows[i].0.tool.as_mut()
+            {
+                t.background = Some(bg);
+            }
         }
         let replace = e["surfaceOp"].get("op").and_then(Value::as_str) == Some("replace");
         match e["type"].as_str() {
@@ -732,6 +762,9 @@ pub fn history(records: &[Value], images: &HashMap<String, Image>) -> Vec<Row> {
                 let id = s(m, "toolCallId");
                 let text = text_of(&m["content"]);
                 let text = if m["isError"].as_bool().unwrap_or(false) && !text.starts_with("Error") { format!("Error: {text}") } else { text };
+                // the call a dsh that died never finished: as jcode words it, so the screen shows
+                // it "not finished" (what it did is unknown)
+                let text = if d.pointer("/error/code").and_then(Value::as_str) == Some(OUTCOME_UNKNOWN) { format!("Error: {})", crate::code_state::TOOL_MISSING) } else { text };
                 if let Some(&i) = calls.get(&id) {
                     rows[i].0.content = text;
                 }
@@ -809,6 +842,53 @@ mod tests {
 
     fn ev(seq: u64, kind: &str, data: Value) -> Value {
         json!({"type": "event", "event": {"type": kind, "seq": seq, "time": 0, "data": data}})
+    }
+
+    /// dsh died with a command running, and a later dsh opened the session: the result it writes
+    /// for the call cut off in its step (TOOL_OUTCOME_UNKNOWN) doesn't put the step in the
+    /// background, and a command that was in the background ends at `session/end-seed`, where
+    /// the later dsh took the session over. Streamed or read back, the same.
+    #[test]
+    fn commands_of_a_dsh_that_died_end_with_it() {
+        let reg = |seq, job: &str, call: &str| ev(seq, "job/registered", json!({"jobId": job, "owner": "s", "kind": "bash", "label": "x", "startedAt": 1_000, "toolCall": {"callId": call}}));
+        let bg = |seq, call: &str| ev(seq, "tool/result", json!({"message": {"toolCallId": call, "isError": false, "content": [{"type": "text", "text": "started background job"}]}}));
+        let cut = |seq, call: &str| {
+            ev(seq, "tool/result", json!({"message": {"id": format!("interrupted-tool-result-{call}-{seq}"), "toolCallId": call, "isError": true, "content": [{"type": "text", "text": "The tool call was interrupted"}]}, "error": {"name": "ToolOutcomeUnknownError", "code": "TOOL_OUTCOME_UNKNOWN"}}))
+        };
+        let call = |seq, id: &str| ev(seq, "tool/call", json!({"callId": id, "name": "bash", "arguments": "{\"command\":\"x\"}"}));
+        let frames = [
+            call(1, "c1"), reg(2, "bash-1", "c1"), bg(3, "c1"),
+            call(4, "c2"), reg(5, "bash-2", "c2"),
+            // dsh died here; the next one opens the session
+            cut(6, "c2"), ev(7, "turn/end", json!({"turn": 1, "reason": {"kind": "interrupted"}})), ev(8, "session/end-seed", json!({})),
+        ];
+        let mut c = Conv::default();
+        let mut out = Vec::new();
+        for f in &frames {
+            c.frame("s", f, &mut out);
+        }
+        let marks: Vec<(String, String, String)> = out
+            .iter()
+            .filter_map(|e| match e {
+                Ev::ToolBackground { call_id, background: b, .. } => Some((call_id.clone(), b.status.clone(), b.text.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            marks,
+            [("c1".to_string(), "running".to_string(), "in background".to_string()), ("c1".into(), "stopped".into(), crate::agent::ENDED_WITH_AGENT.into())]
+        );
+        let assistant = |seq, id: &str| json!({"type": "event", "event": {"type": "assistant/message", "seq": seq, "time": 0, "data": {"message": {"content": [{"type": "tool-call", "id": id, "name": "bash", "arguments": "{\"command\":\"x\"}"}]}}}});
+        let records: Vec<Value> = [assistant(0, "c1"), reg(2, "bash-1", "c1"), bg(3, "c1"), assistant(4, "c2"), reg(5, "bash-2", "c2"), frames[5].clone(), frames[6].clone(), frames[7].clone()]
+            .into_iter()
+            .map(|f| json!({"event": f["event"]}))
+            .collect();
+        let rows = history(&records, &HashMap::new());
+        let tools: Vec<(String, Option<String>)> = rows.iter().filter_map(|(m, _)| m.tool.as_ref()).map(|t| (t.id.clone(), t.background.as_ref().map(|b| b.text.clone()))).collect();
+        assert_eq!(tools, [("c1".to_string(), Some(crate::agent::ENDED_WITH_AGENT.to_string())), ("c2".into(), None)]);
+        // the call cut off reads as one that never finished
+        let c2 = rows.iter().find(|(m, _)| m.tool.as_ref().is_some_and(|t| t.id == "c2")).unwrap();
+        assert!(c2.0.content.trim_start_matches("Error: ").starts_with(crate::code_state::TOOL_MISSING), "{}", c2.0.content);
     }
 
     /// A step whose command outlives it is marked "in background" with its row; its end comes

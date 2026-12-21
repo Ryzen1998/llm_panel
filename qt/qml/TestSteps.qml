@@ -855,8 +855,22 @@ Item {
                             errors.push(row.text);
                     }
                 }
+                // the steps' background lines ("in background", "stopped with the agent")
+                const bg = [];
+                for (let r = 0; r < tr.count; r++) {
+                    const it = tr.itemAtIndex(r);
+                    if (it && it.row && it.row.indexOf('"bgText":"') >= 0) {
+                        const row = JSON.parse(it.row);
+                        if (row.bgText)
+                            bg.push(row.bgStatus + ": " + row.bgText);
+                    }
+                }
+                const listed = (st.sessions || []).filter(x => x.id === st.session);
                 log("codestate " + JSON.stringify({
                     "errors": errors,
+                    "background": bg,
+                    // the open session's rows in the sidebar, by title
+                    "listed": listed.map(x => x.title),
                     "project": st.projectName,
                     "session": st.session,
                     "title": st.title,

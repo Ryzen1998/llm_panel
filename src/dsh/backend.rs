@@ -623,12 +623,18 @@ impl Worker {
         self.mcp_ready_to(&sid);
     }
 
+    /// The session as dsh lists it.
+    fn listed(&self, sid: &str) -> Result<Option<SessionInfo>, CallError> {
+        let v = self.call("session/list", json!({"_request": {}}))?;
+        Ok(v["items"].as_array().into_iter().flatten().find(|i| i["sessionId"] == sid).and_then(session_info))
+    }
+
     fn attach(&mut self, sid: &str) {
-        let info = match self.call("session/list", json!({"_request": {}})) {
-            Ok(v) => v["items"].as_array().into_iter().flatten().find(|i| i["sessionId"] == sid).and_then(session_info),
+        let info = match self.listed(sid) {
+            Ok(i) => i,
             Err(e) => return self.error(e),
         };
-        let Some(info) = info else {
+        let Some(mut info) = info else {
             return self.error(format!("DeepSeek Harness has no session {sid}."));
         };
         if let Some(d) = &info.working_dir {
@@ -641,8 +647,17 @@ impl Worker {
         }
         // a session saved by an earlier dsh (or before this one started) is only on disk: it
         // takes a sandbox once it's live again
+        let was_live = self.sessions.get(sid).is_some_and(|x| x.live);
         if let Err(e) = self.resume(sid) {
             return self.error(format!("Couldn't open the session: {e}"));
+        }
+        // dsh lists a session that isn't live from its saved projections, which a dsh that died
+        // may not have written (a title made just before it died is missing): live, it's listed
+        // from the session itself
+        if !was_live
+            && let Ok(Some(now)) = self.listed(sid)
+        {
+            info = now;
         }
         self.sync_preset(sid);
         self.follow(sid);

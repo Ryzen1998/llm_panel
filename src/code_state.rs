@@ -2074,6 +2074,14 @@ impl CodeState {
                         }
                     }
                 }
+                // and what went on in the background ended with it (its row's clock stops too)
+                for it in &mut self.items {
+                    if let Item::Step(s) = it
+                        && let Some(bg) = s.background.as_mut()
+                    {
+                        bg.end_with_agent();
+                    }
+                }
                 self.running = false;
                 return;
             }
@@ -4093,6 +4101,53 @@ mod tests {
         assert_eq!(st.iter().map(|s| s.state).collect::<Vec<_>>(), [StepState::Stopped, StepState::Denied], "the running one was cut short, the waiting one never ran");
         assert!(!c.running);
         assert_eq!(c.down.as_ref().map(|d| d.0), Some(DownReason::Exited));
+    }
+
+    /// A command the agent left in the background ends when the agent stops: its step no longer
+    /// says "in background", whether a turn was running or not; one that already ended keeps its
+    /// line.
+    #[test]
+    fn background_commands_end_when_the_agent_stops() {
+        let mut c = screen();
+        c.session = Some("s".into());
+        for id in ["c1", "c2"] {
+            c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: "bash".into() });
+            c.on_event(Ev::ToolDone { session_id: "s".into(), call_id: id.into(), name: "bash".into(), output: String::new(), error: None });
+        }
+        let running = agent::Background { row_id: "job:s:bash-1".into(), status: "running".into(), exit_code: None, ran_ms: None, text: "in background".into() };
+        let exited = agent::Background { row_id: "job:s:bash-2".into(), status: "exited".into(), exit_code: Some(3), ran_ms: Some(4000), text: "exited with code 3 after 4s".into() };
+        c.on_event(Ev::ToolBackground { session_id: "s".into(), call_id: "c1".into(), background: running });
+        c.on_event(Ev::ToolBackground { session_id: "s".into(), call_id: "c2".into(), background: exited.clone() });
+        assert!(steps(&c)[0].background.as_ref().is_some_and(|b| b.running()));
+        c.on_event(Ev::EngineDown { reason: DownReason::Exited, message: "DeepSeek Harness stopped.".into() });
+        let st = steps(&c);
+        let bg = st[0].background.as_ref().unwrap();
+        assert_eq!((bg.status.as_str(), bg.text.as_str(), bg.row_id.as_str()), ("stopped", agent::ENDED_WITH_AGENT, "job:s:bash-1"));
+        assert_eq!(st[1].background.as_ref(), Some(&exited));
+    }
+
+    /// Try again puts the session shown back on, as the one row it was in the list: the new
+    /// engine's list and its Attached name it once, with its title.
+    #[test]
+    fn try_again_reopens_the_same_session() {
+        // the scripted engine: Try again starts one
+        let mock: Starter = Box::new(|_| Box::new(agent::Mock::new(None)));
+        let mut c = CodeState::new(Repaint::default(), mock, vec![], &BTreeMap::new(), &BTreeMap::new());
+        let info = |title: Option<&str>| SessionInfo { session_id: "s".into(), title: title.map(str::to_string), working_dir: Some("/p".into()), status: "idle".into(), updated_at_ms: Some(1) };
+        c.on_event(Ev::Sessions { sessions: vec![info(Some("A scripted test"))] });
+        c.session = Some("s".into());
+        c.on_event(Ev::EngineDown { reason: DownReason::Exited, message: "DeepSeek Harness stopped.".into() });
+        c.restart_engine();
+        assert_eq!(c.reattach.as_deref(), Some("s"));
+        c.on_event(Ev::HelloOk { version: 1, server: "dsh".into(), capabilities: vec![] });
+        assert_eq!(c.session.as_deref(), Some("s"), "the same session, not a new one");
+        // a dsh that died before it saved the title lists the session without one…
+        c.on_event(Ev::Sessions { sessions: vec![info(None)] });
+        // …and the session, once open, with it
+        c.on_event(Ev::Attached { session: info(Some("A scripted test")) });
+        assert_eq!(c.sessions.len(), 1, "{:?}", c.sessions);
+        assert_eq!(c.sessions[0].title.as_deref(), Some("A scripted test"));
+        assert_eq!(c.session.as_deref(), Some("s"));
     }
 
     #[test]
