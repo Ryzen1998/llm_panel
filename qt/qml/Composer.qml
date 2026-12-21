@@ -5,7 +5,8 @@ import LlmPanel
 // Where a message is written: Enter sends, Shift+Enter starts a new line (with Settings' "Enter sends
 // the message" off, Enter starts a new line and Ctrl+Enter sends); Send becomes Stop while a
 // reply streams, and a message written then waits for the reply to end (`held`, shown over the
-// text, with a way to take it back). Over the text, the files and pictures added to the next
+// text, with a way to take it back). While a message sent before is edited (Up when there is
+// nothing in it, or the message's Edit) a line over the text says so, and Esc leaves the edit. Over the text, the files and pictures added to the next
 // message (the paperclip, a drop, or Ctrl+V of a picture or files). Under it, one row of controls:
 // attach, the Think level, Memory, Artifacts. Disabled (the model is stopped and nothing here can
 // start it), it sinks to the canvas colour and says why in `placeholder`. It doesn't empty itself:
@@ -42,6 +43,39 @@ Rectangle {
     signal thinkMenuRequested
     signal memoryClicked
     signal artifactsClicked
+    // Up on an empty composer: the last message sent, to edit
+    signal editLast
+    // an attached picture or file, to see it large
+    signal fileClicked(int index)
+
+    // what was being written before an edit took the composer
+    property string draft: ""
+
+    // An edit begins (the model has its message): its words, and the draft waits.
+    function edit(words: string) {
+        if (draft === "")
+            draft = input.text;
+        input.text = words;
+        focusInput();
+    }
+
+    function cancelEdit() {
+        clear();
+        model.cancelEdit();
+        focusInput();
+    }
+
+    Connections {
+        // the edit's chat was left: its words stay, and what was being written before comes after
+        function onEditingChanged() {
+            if (c.model.editing < 0 && c.draft !== "") {
+                input.text = input.text.trim() === "" ? c.draft : input.text + "\n\n" + c.draft;
+                c.draft = "";
+            }
+        }
+
+        target: c.model
+    }
 
     function submit() {
         const t = input.text.trim();
@@ -51,7 +85,8 @@ Rectangle {
     }
 
     function clear() {
-        input.text = "";
+        input.text = draft;
+        draft = "";
     }
 
     function focusInput() {
@@ -98,7 +133,7 @@ Rectangle {
             x: 1
             y: 1
             width: parent.width - 2
-            topPadding: c.model.held !== "" || c.hasFiles ? Theme.space8 : 0
+            topPadding: c.model.held !== "" || c.model.editing >= 0 || c.hasFiles ? Theme.space8 : 0
 
             Item {
                 visible: c.model.held !== ""
@@ -140,6 +175,49 @@ Rectangle {
                     iconName: "undo-2"
                     text: qsTr("Take it back")
                     onClicked: c.model.unhold()
+                }
+            }
+
+            // editing a message sent before
+            Item {
+                visible: c.model.editing >= 0
+                width: parent.width
+                height: Theme.control + (c.hasFiles ? Theme.space6 : 0)
+
+                Icon {
+                    id: editIcon
+
+                    x: Theme.space12
+                    y: Math.round((Theme.control - height) / 2)
+                    name: "pencil"
+                    size: Theme.iconSm
+                    color: Theme.accent
+                }
+
+                Text {
+                    anchors.left: editIcon.right
+                    anchors.leftMargin: Theme.space8
+                    anchors.right: endEdit.left
+                    anchors.rightMargin: Theme.space8
+                    y: Math.round((Theme.control - height) / 2)
+                    elide: Text.ElideRight
+                    text: qsTr("Editing your message: sending makes a new version, the old one stays")
+                    color: Theme.textDim
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                }
+
+                PushButton {
+                    id: endEdit
+
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.space8
+                    y: Math.round((Theme.control - height) / 2)
+                    size: "sm"
+                    kind: "ghost"
+                    text: qsTr("Cancel")
+                    hint: "Esc"
+                    onClicked: c.cancelEdit()
                 }
             }
 
@@ -214,6 +292,12 @@ Rectangle {
                                     }
                                 }
                             }
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: c.fileClicked(chip.index)
                         }
 
                         // the corner's ×
@@ -328,6 +412,12 @@ Rectangle {
                         event.accepted = true;
                     } else if (event.key === Qt.Key_Escape && c.streaming) {
                         c.stop();
+                        event.accepted = true;
+                    } else if (event.key === Qt.Key_Escape && c.model.editing >= 0) {
+                        c.cancelEdit();
+                        event.accepted = true;
+                    } else if (event.key === Qt.Key_Up && event.modifiers === Qt.NoModifier && input.text === "" && !c.streaming && c.model.editing < 0) {
+                        c.editLast();
                         event.accepted = true;
                     } else if (event.matches(StandardKey.Paste)) {
                         // a picture or files on the clipboard are attached; text is pasted as usual

@@ -32,6 +32,13 @@ Item {
     property bool paneOpen: false
     property int inputSeq: -1
 
+    // A card's key (Y, A, N, 1 to 9) while the keyboard is somewhere else on the screen: as in the
+    // composer, only while nothing is typed there.
+    function cardKey(event) {
+        if (scr.st.card && composer.text === "" && card.key(event.key))
+            event.accepted = true;
+    }
+
     signal paneToggled
     signal mcpRequested
     signal memoryRequested

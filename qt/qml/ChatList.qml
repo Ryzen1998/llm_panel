@@ -5,6 +5,7 @@ import LlmPanel
 // The saved chats as the egui sidebar lists them: the pinned ones, the folders (a click folds or
 // unfolds one), then the rest by day. The chat in the window is lit; a chat with a reply on its
 // way has a dot. F2 or a double click renames a chat in place; a right click opens its menu.
+// F2 renames a folder too, and a right click opens its own menu.
 Item {
     id: root
 
@@ -15,7 +16,11 @@ Item {
     property string renamingId: ""
 
     signal opened(string path)
+    // the folder being renamed in place
+    property string renamingFolder: ""
+
     signal menuRequested(string id, Item row, real x, real y)
+    signal folderMenuRequested(string folder, Item row, real x, real y)
 
     // Opens the chat in this row (a folder's row folds or unfolds it).
     function select(row) {
@@ -42,6 +47,10 @@ Item {
             return;
         list.positionViewAtIndex(row, ListView.Contain);
         renamingId = id;
+    }
+
+    function renameFolder(name: string) {
+        renamingFolder = name;
     }
 
     ListView {
@@ -86,7 +95,7 @@ Item {
             required property int count
             required property bool collapsed
             readonly property bool isFolder: kind === "folder"
-            readonly property bool renaming: !isFolder && chatId === root.renamingId
+            readonly property bool renaming: isFolder ? title === root.renamingFolder : chatId === root.renamingId
 
             width: ListView.view.width
             text: renaming ? "" : title
@@ -106,19 +115,29 @@ Item {
             onDoubleClicked: if (!isFolder)
                 root.renamingId = chatId
             Keys.onPressed: event => {
-                if (event.key === Qt.Key_F2 && !isFolder) {
-                    root.renamingId = chatId;
+                if (event.key === Qt.Key_F2) {
+                    if (isFolder)
+                        root.renamingFolder = title;
+                    else
+                        root.renamingId = chatId;
                     event.accepted = true;
-                } else if (event.key === Qt.Key_Menu && !isFolder) {
-                    root.menuRequested(chatId, row, Theme.space12, height);
+                } else if (event.key === Qt.Key_Menu) {
+                    if (isFolder)
+                        root.folderMenuRequested(title, row, Theme.space12, height);
+                    else
+                        root.menuRequested(chatId, row, Theme.space12, height);
                     event.accepted = true;
                 }
             }
 
             TapHandler {
-                enabled: !row.isFolder
                 acceptedButtons: Qt.RightButton
-                onTapped: point => root.menuRequested(row.chatId, row, point.position.x, point.position.y)
+                onTapped: point => {
+                    if (row.isFolder)
+                        root.folderMenuRequested(row.title, row, point.position.x, point.position.y);
+                    else
+                        root.menuRequested(row.chatId, row, point.position.x, point.position.y);
+                }
             }
 
             Loader {
@@ -135,13 +154,18 @@ Item {
                             return;
                         done = true;
                         const t = text.trim();
-                        if (keep && t !== "" && t !== row.title)
-                            root.model.rename(row.chatId, t);
+                        if (keep && t !== "" && t !== row.title) {
+                            if (row.isFolder)
+                                root.model.renameFolder(row.title, t);
+                            else
+                                root.model.rename(row.chatId, t);
+                        }
                         root.renamingId = "";
+                        root.renamingFolder = "";
                     }
 
                     text: row.title
-                    Accessible.name: qsTr("The chat's name")
+                    Accessible.name: row.isFolder ? qsTr("The folder's name") : qsTr("The chat's name")
                     Component.onCompleted: {
                         forceActiveFocus();
                         selectAll();

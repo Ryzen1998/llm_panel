@@ -7,7 +7,7 @@ fn main() {
 
     // Singletons: the design's tokens and icons (both written by design/src), how the Rust side's
     // rich text gets its look, the values the backend doesn't give yet, and Settings' search.
-    let mut qml: Vec<QmlFile> = ["Theme", "Icons", "Prose", "Placeholders", "SettingsSearch"]
+    let mut qml: Vec<QmlFile> = ["Theme", "Icons", "Prose", "SettingsSearch"]
         .map(|f| QmlFile::from(format!("qml/{f}.qml")).singleton(true))
         .into();
     for f in [
@@ -54,6 +54,12 @@ fn main() {
     // Code agent (SettingsCode), on AgentPrefs (src/agent_prefs.rs). The design gallery's stand-in
     // for the engine's settings is design/system/AgentSettingsStandIn.qml.
     for f in ["AgentSettingWords", "AgentSettingNumber", "AgentSettingChoice", "AgentSettingModels", "AgentSettingRow", "AgentSettings"] {
+        qml.push(format!("qml/{f}.qml").into());
+    }
+
+    // What the egui app had that the Qt app gained later (the parity work): a chat's instructions,
+    // a picture or a file large, a folder's menu.
+    for f in ["InstructionsDialog", "PictureView", "TextView", "FolderMenu"] {
         qml.push(format!("qml/{f}.qml").into());
     }
 

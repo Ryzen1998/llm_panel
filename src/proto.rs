@@ -11,10 +11,17 @@ use serde_json::Value;
 pub enum Cmd {
     OpenChat { id: String },
     NewChat,
+    /// A temporary chat: never written to disk, not listed or searched, until `SaveChat`. It goes
+    /// (and its reply stops) when its client opens another chat, starts a new one, or leaves.
+    NewTempChat,
+    /// Keep a temporary chat: from now on it is saved and listed like any other.
+    SaveChat { chat_id: String },
     /// `files` are absolute paths on the daemon's machine. `edit` branches at that message index instead of appending.
     Send { chat_id: String, text: String, files: Vec<String>, edit: Option<usize> },
     Stop,
     Retry { chat_id: String, idx: usize },
+    /// Asks for a reply to the chat's last message, when it is the user's and has none.
+    Reply { chat_id: String },
     SwitchBranch { chat_id: String, idx: usize, target: usize },
     Compact { chat_id: String },
     Rename { chat_id: String, title: String },
@@ -23,6 +30,8 @@ pub enum Cmd {
     MoveToFolder { chat_id: String, folder: Option<String> },
     NewFolder { name: String },
     DeleteFolder { name: String },
+    /// The folder's chats go with it. Refused if `to` is another folder's name.
+    RenameFolder { name: String, to: String },
     SetInstructions { chat_id: String, text: String },
     GenTitle { chat_id: String },
     /// Refused with `Ev::ExportExists` if `path` exists and `overwrite` is false.

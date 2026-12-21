@@ -99,6 +99,9 @@ pub mod qobject {
         fn new_folder(self: &ChatListModel, name: &QString);
         #[qinvokable]
         fn delete_folder(self: &ChatListModel, name: &QString);
+        /// Renames a folder; its chats go with it.
+        #[qinvokable]
+        fn rename_folder(self: &ChatListModel, name: &QString, to: &QString);
         /// Folds the folder in the list, or unfolds it (kept in the settings, as the egui app does).
         #[qinvokable]
         fn toggle_folder(self: &ChatListModel, name: &QString);
@@ -299,6 +302,10 @@ impl qobject::ChatListModel {
 
     fn delete_folder(&self, name: &QString) {
         command(Cmd::DeleteFolder { name: name.to_string() });
+    }
+
+    fn rename_folder(&self, name: &QString, to: &QString) {
+        command(Cmd::RenameFolder { name: name.to_string(), to: to.to_string() });
     }
 
     fn search(&self, query: &QString) {

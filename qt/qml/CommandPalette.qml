@@ -22,6 +22,12 @@ Popup {
             "hint": "Ctrl N"
         },
         {
+            "key": "temp",
+            "icon": "message-square",
+            "text": qsTr("Temporary chat"),
+            "hint": "Ctrl Shift N"
+        },
+        {
             "key": "find",
             "icon": "search",
             "text": qsTr("Search in this chat"),
@@ -32,12 +38,6 @@ Popup {
             "icon": "panel-left",
             "text": qsTr("Show or hide the sidebar"),
             "hint": "Ctrl B"
-        },
-        {
-            "key": "compare",
-            "icon": "columns-2",
-            "text": qsTr("Compare two models"),
-            "hint": ""
         },
         {
             "key": "mcp",

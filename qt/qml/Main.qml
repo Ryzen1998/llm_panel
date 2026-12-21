@@ -25,6 +25,7 @@ ApplicationWindow {
     // the Code screen's pane (changes, terminal, running) is open
     property bool codePane: false
     readonly property alias code: codeScreen
+    readonly property alias instructionsDialog: instructionsDialog
     readonly property bool narrow: width <= Math.round(1000 * Theme.zoom)
     // the pane takes all the room beside the sidebar
     property bool paneWide: false
@@ -113,6 +114,95 @@ ApplicationWindow {
         composer.focusInput();
     }
 
+    // A temporary chat (Ctrl+Shift+N): not saved, listed or searched until Save; leaving it drops
+    // it and stops its reply.
+    function newTempChat() {
+        closeSettings();
+        if (screen !== "chat")
+            showScreen("chat");
+        pendingMsg = -1;
+        messages.newTempChat();
+        composer.focusInput();
+    }
+
+    // Edit on a message sent before (or Up in an empty composer): its words and files go to the
+    // composer, and sending them makes a new version of it.
+    function editMessage(msg: int) {
+        if (msg < 0 || messages.streaming)
+            return;
+        composer.edit(messages.beginEdit(msg));
+    }
+
+    // (another version, or another reply, is asked for: the edit isn't of what shows any more)
+    function leaveEdit() {
+        if (messages.editing >= 0)
+            composer.cancelEdit();
+    }
+
+    // Attachment `index` of message `msg` (-1: of the composer's), large. `files`: that message's.
+    function showFile(msg: int, index: int, files) {
+        const f = files[index];
+        if (f === undefined)
+            return;
+        const content = messages.attachmentContent(msg, index);
+        if (f.kind === "image")
+            pictureView.show(content);
+        else
+            textView.showFile(f.name, content);
+    }
+
+    // (for the test steps: which of the views over the window are open, and closing them)
+    function openViews(): string {
+        return [["picture", pictureView], ["text", textView], ["folder", folderMenu], ["meter", meterMenu], ["instructions", instructionsDialog]].filter(v => v[1].opened).map(v => v[0]).join(" ");
+    }
+
+    function closeViews() {
+        for (const v of [pictureView, textView, folderMenu, meterMenu, instructionsDialog])
+            v.close();
+    }
+
+    // The text size's next step up (1) or down (-1), or 100 % (0): Settings › General's steps.
+    function stepText(by: int) {
+        const steps = [0.9, 1, 1.1, 1.25];
+        const at = steps.indexOf(zoomFor(textSize));
+        const z = by === 0 ? 1 : steps[Math.max(0, Math.min(steps.length - 1, at + by))];
+        Backend.setSetting("text_size", JSON.stringify(Math.round(14.5 * z * 1000) / 1000));
+    }
+
+    // Esc that nothing under the pointer or the cursor took: what is on its way stops, else the
+    // edit ends, else the pane closes.
+    function escaped(): bool {
+        if (settingsPage.visible || setupPage.visible)
+            return false;
+        if (screen === "code") {
+            if (codeScreen.st.running)
+                codeScreen.act("stop", {});
+            else if (codePane)
+                codePane = false;
+            else
+                return false;
+            return true;
+        }
+        if (messages.streaming)
+            messages.stop();
+        else if (messages.editing >= 0)
+            composer.cancelEdit();
+        else if (artifact !== null)
+            artifact = null;
+        else
+            return false;
+        return true;
+    }
+
+    // Ctrl+Shift+C: the last reply, as its Copy gives it
+    function copyLastReply() {
+        const m = messages.lastReply();
+        if (m < 0)
+            return;
+        Tools.copy(messages.copyText(m));
+        toast.show(qsTr("Copied the last reply"));
+    }
+
     // Opens a chat, and shows message `msg` of it (-1: its end), lit for a moment: the row of it
     // that has `words`, else its first.
     function openChat(id: string, msg: int, words: string) {
@@ -145,6 +235,9 @@ ApplicationWindow {
     function chatMenuAt(fromHeader: bool) {
         if (!chatMenu.prepare(messages.chatId, true))
             return;
+        chatMenu.temporary = messages.temporary;
+        chatMenu.hasMessages = messages.messages > 0;
+        chatMenu.presets = settings.presets || [];
         chatMenu.fromList = false;
         if (fromHeader)
             chatMenu.openUnder(chatHeader.menuButton, true);
@@ -226,6 +319,13 @@ ApplicationWindow {
             return;
         close.accepted = false;
         quitPrompt.ask(ask);
+    }
+
+    function inside(item, of): bool {
+        for (let i = item; i; i = i.parent)
+            if (i === of)
+                return true;
+        return false;
     }
 
     // Quits, stopping what runs first (`stopAll`) or leaving it.
@@ -323,14 +423,6 @@ ApplicationWindow {
         target: Backend
     }
 
-    Connections {
-        function onNotWired(what) {
-            toast.show(qsTr("%1: not wired up in this build yet.").arg(what));
-        }
-
-        target: Placeholders
-    }
-
     // a search result's message is lit for a moment
     Timer {
         id: unlight
@@ -363,6 +455,39 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: "Ctrl+Shift+N"
+        onActivated: win.newTempChat()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Shift+C"
+        enabled: win.screen === "chat" && !settingsPage.visible
+        onActivated: win.copyLastReply()
+    }
+
+    Shortcut {
+        sequences: ["Ctrl+=", "Ctrl++"]
+        onActivated: win.stepText(1)
+    }
+
+    Shortcut {
+        sequence: "Ctrl+-"
+        onActivated: win.stepText(-1)
+    }
+
+    Shortcut {
+        sequence: "Ctrl+0"
+        onActivated: win.stepText(0)
+    }
+
+    // Plan mode, from anywhere on the Code screen but its pane (the terminal has its own keys there)
+    Shortcut {
+        sequence: "Shift+Tab"
+        enabled: win.screen === "code" && !settingsPage.visible && !setupPage.visible && codeScreen.hasProject && !win.inside(win.activeFocusItem, codeDock)
+        onActivated: codeScreen.act("planKey", {})
+    }
+
+    Shortcut {
         sequence: "Ctrl+K"
         onActivated: cmdPalette.show()
     }
@@ -383,7 +508,9 @@ ApplicationWindow {
         sequence: "F2"
         onActivated: {
             const it = win.activeFocusItem;
-            if (it && it.isFolder === false && it.chatId)
+            if (it && it.isFolder === true)
+                sidebar.chatList.renameFolder(it.title);
+            else if (it && it.isFolder === false && it.chatId)
                 sidebar.chatList.rename(it.chatId);
             else
                 chatHeader.rename();
@@ -425,6 +552,14 @@ ApplicationWindow {
 
         anchors.fill: parent
         anchors.margins: win.maximized ? 0 : 1
+        focus: true
+        // keys nothing with the focus took
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Escape)
+                event.accepted = win.escaped();
+            else if (win.screen === "code" && !settingsPage.visible && !setupPage.visible && event.modifiers === Qt.NoModifier)
+                codeScreen.cardKey(event);
+        }
 
         TitleBar {
             id: titleBar
@@ -482,6 +617,11 @@ ApplicationWindow {
                 chatMenu.openAt(row, x, y);
             }
 
+            function onFolderMenuRequested(folder, row, x, y) {
+                folderMenu.folder = folder;
+                folderMenu.openAt(row, x, y);
+            }
+
             target: sidebar.chatList
         }
 
@@ -525,9 +665,17 @@ ApplicationWindow {
                     id: chatHeader
 
                     width: parent.width
-                    title: win.messages.title !== "" ? win.messages.title : qsTr("New chat")
+                    title: win.messages.temporary ? qsTr("Temporary chat") : win.messages.title !== "" ? win.messages.title : qsTr("New chat")
                     // a saved chat: a new one has no menu and nothing to search
                     open: win.messages.messages > 0 && win.messages.chatId !== ""
+                    hasMessages: win.messages.messages > 0
+                    listed: open && !win.messages.temporary
+                    temporary: win.messages.temporary
+                    custom: win.messages.instructions.trim() !== ""
+                    meterOpen: meterMenu.opened
+                    onSaveRequested: win.messages.saveChat()
+                    onInstructionsRequested: instructionsDialog.edit(win.messages.instructions)
+                    onMeterClicked: meterMenu.openUnder(chatHeader.meterButton, true)
                     used: win.messages.chatTokens
                     total: Backend.contextTokens
                     totalText: Backend.contextSize
@@ -557,9 +705,24 @@ ApplicationWindow {
                             break;
                         case "retry":
                             chatView.follow = true;
+                            win.leaveEdit();
                             win.messages.retry(msg);
                             break;
+                        case "reply":
+                            chatView.follow = true;
+                            win.messages.reply();
+                            break;
+                        case "edit":
+                            win.editMessage(msg);
+                            break;
+                        case "file":
+                            win.showFile(msg, extra.index, extra.files);
+                            break;
+                        case "summary":
+                            textView.showSummary(JSON.parse(win.messages.summary()), win.messages.summaryText());
+                            break;
                         case "branch":
+                            win.leaveEdit();
                             win.messages.switchBranch(msg, extra);
                             break;
                         case "forget":
@@ -587,6 +750,8 @@ ApplicationWindow {
                             s = qsTr("%1 is stopping.").arg(name);
                         else
                             s = qsTr("%1 isn't running: sending a message starts it.").arg(name);
+                        if (win.messages.temporary)
+                            s = qsTr("A temporary chat: nothing is saved, listed or searched unless you press Save.") + " " + s;
                         return win.local ? s + " " + qsTr("It runs on this machine: nothing you write leaves it.") : s;
                     }
                     onPicked: words => {
@@ -627,6 +792,8 @@ ApplicationWindow {
                         win.messages.send(text);
                     }
                     onStop: win.messages.stop()
+                    onEditLast: win.editMessage(win.messages.lastSent())
+                    onFileClicked: index => win.showFile(-1, index, composer.files)
                     onAttachRequested: attachDialog.open()
                     onThinkMenuRequested: thinkMenu.openUnder(composer.thinkChip)
                     onMemoryClicked: Backend.setMemory(!Backend.memory)
@@ -677,6 +844,7 @@ ApplicationWindow {
                             win.lastArtifact = null;
                             win.artifact = null;
                         });
+                        item.said.connect((words, bad) => toast.show(words, bad));
                         item.hideClicked.connect(() => win.artifact = null);
                         item.wideClicked.connect(() => win.paneWide = !win.paneWide);
                         item.versionPicked.connect(row => win.openArtifact(row, item.showCode));
@@ -788,6 +956,82 @@ ApplicationWindow {
         }
         onTitleRequested: win.messages.genTitle()
         onExportRequested: title => exportDialog.open()
+        onTempRequested: win.newTempChat()
+        onSaveRequested: win.messages.saveChat()
+        onInstructionsRequested: instructionsDialog.edit(win.messages.instructions)
+        onPresetPicked: (name, prompt) => win.messages.setInstructions(prompt)
+    }
+
+    // the chat's own instructions (the chat's menu, the header's "instructions")
+    InstructionsDialog {
+        id: instructionsDialog
+
+        objectName: "instructions-dialog"
+        onSaved: text => win.messages.setInstructions(text)
+    }
+
+    // a folder's menu in the sidebar
+    FolderMenu {
+        id: folderMenu
+
+        objectName: "folder-menu"
+        onRenameRequested: folder => sidebar.chatList.renameFolder(folder)
+        onDeleteRequested: folder => win.chats.deleteFolder(folder)
+    }
+
+    PictureView {
+        id: pictureView
+
+        objectName: "picture-view"
+    }
+
+    TextView {
+        id: textView
+
+        objectName: "text-view"
+    }
+
+    Connections {
+        // a picture clicked on the Code screen
+        function onPicture(src) {
+            pictureView.show(src);
+        }
+
+        target: Code
+    }
+
+    // the context meter's menu: Compact
+    PopupMenu {
+        id: meterMenu
+
+        objectName: "meter-menu"
+        minWidth: Math.round(240 * Theme.zoom)
+
+        Text {
+            leftPadding: Theme.space8
+            topPadding: Theme.space4
+            bottomPadding: Theme.space4
+            text: qsTr("Context · %1 of %2").arg(chatHeader.amount(win.messages.chatTokens)).arg(Backend.contextSize)
+            color: Theme.textFaint
+            font.family: Theme.monoFamily
+            font.pixelSize: Theme.monoSizeCaps
+            font.capitalization: Font.AllUppercase
+            font.letterSpacing: Theme.capsTracking
+            font.wordSpacing: Theme.monoWordSpacing
+        }
+
+        MenuRow {
+            objectName: "compact-row"
+            iconName: "layers"
+            text: win.messages.compacting ? qsTr("Compacting…") : qsTr("Compact the chat")
+            note: qsTr("summarise what came before")
+            enabled: win.messages.messages > 0 && !win.messages.streaming && Backend.serverState === "ready"
+            onClicked: {
+                meterMenu.close();
+                chatView.follow = true;
+                win.messages.compact();
+            }
+        }
     }
 
     // Think: how hard the model thinks before it answers
@@ -906,8 +1150,8 @@ ApplicationWindow {
             case "sidebar":
                 win.sidebarFolded = !win.sidebarFolded;
                 break;
-            case "compare":
-                Placeholders.todo(qsTr("Comparing two models"));
+            case "temp":
+                win.newTempChat();
                 break;
             case "mcp":
                 win.openSettings("mcp");

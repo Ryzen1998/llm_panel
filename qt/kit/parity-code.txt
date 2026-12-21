@@ -1,0 +1,108 @@
+# The Code screen's keys as Settings > Shortcuts lists them, with a real keyboard (run with
+# code-run.sh): Ctrl+2, Shift+Tab, a card's Y, A, N and digits from the composer and from the
+# transcript, Enter to steer, a picture opened large.
+start
+mark loaded
+hoverlocate
+key shift
+key ctrl+2
+wait 0.5
+app zoom
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:newSession
+app codeact:mode:{"mode":"ask"}
+app wait:300
+app codestate
+mark m1
+# Shift+Tab: Plan and back, from the composer, then from the transcript
+key shift+tab
+wait 0.4
+app codestate
+key shift+tab
+wait 0.4
+app codestate
+app unfocus
+mark m2
+key shift+tab
+wait 0.4
+app codestate
+key shift+tab
+wait 0.4
+app codestate
+# a card answered with the keyboard on the transcript: N, then Y, then A
+app codesend:Write a greeting program, please
+app codewait:approval
+app unfocus
+app focus
+app shot:SHOTS/code-01-card.png
+mark c1
+key y
+app wait:600
+app codewait:approval
+app codestate
+app unfocus
+mark c2
+key a
+app wait:600
+app codestate
+app codeall:allow
+app codewait:idle
+app codestate
+# the agent's question: a digit
+app codeact:newSession
+app codesend:scenario:ask
+app codewait:question
+app unfocus
+mark c3
+key 1
+app codewait:idle
+app codestate
+# a plan: 2 picks Review, N keeps planning
+app codeact:newSession
+app codeact:mode:{"mode":"plan"}
+app codesend:Please plan this first
+app codewait:plan
+app unfocus
+mark c4
+key 2
+wait 0.4
+app shot:SHOTS/code-02-plan-review.png
+mark c5
+key n
+app wait:800
+app codestate
+app codeact:stop
+app codewait:idle
+# steering, then a picture large
+app codeact:newSession
+app codeact:mode:{"mode":"turbo"}
+app codesend:scenario:sleep secs 3
+app codewait:running
+app codetype:and one more thing
+app codefocus
+mark st
+key enter
+app wait:300
+app shot:SHOTS/code-03-steer.png
+mark st2
+app codewait:idle
+app codestate
+app codeact:newSession
+app codetype:What is in this picture?
+app codeattach:HOMEDIR/saved/pic.png
+app codewait:pics=1
+app codefocus
+mark pc
+key enter
+app wait:500
+app codewait:idle
+app codeact:openPic:{"i":0,"n":0}
+app wait:300
+app views
+app shot:SHOTS/code-04-picture.png
+mark pv
+key esc
+wait 0.4
+app views
+quit

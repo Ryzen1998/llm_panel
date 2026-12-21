@@ -1,7 +1,7 @@
 //! `Backend`: the app-wide things QML asks Rust for: the version, links, artifacts, test hooks,
 //! and the status of the app as a whole (the model and its server, RAM and VRAM, speeds, the
 //! composer's Think, memory and Artifacts chips), which the chat thread keeps current
-//! (`session::Status`). The status names are the design's (`Placeholders.qml`).
+//! (`session::Status`).
 use crate::hub::{Msg, hub};
 use crate::session::{ServerAct, Status};
 use llm_panel_engine::store::{self, ModelProfile};
@@ -99,6 +99,18 @@ pub mod qobject {
         /// this build has no web engine.
         #[qinvokable]
         fn show_artifact(self: &Backend, kind: &QString, title: &QString, source: &QString) -> QString;
+        /// Save as's name for an artifact with this title, without its ending.
+        #[qinvokable]
+        fn artifact_file_name(self: &Backend, title: &QString) -> QString;
+        /// Saves an artifact to `path` (a path or a file URL): as one page that keeps the pane's
+        /// rules in a browser, or its source for a `.jsx`, `.mmd` or `.md` name of that kind.
+        /// JSON: `{path}` or `{error}`.
+        #[qinvokable]
+        fn save_artifact(self: &Backend, kind: &QString, title: &QString, source: &QString, path: &QString) -> QString;
+        /// Writes that page into LocalLM's folder and opens it with the system's browser;
+        /// "" or what went wrong.
+        #[qinvokable]
+        fn open_artifact_outside(self: &Backend, kind: &QString, title: &QString, source: &QString) -> QString;
         /// Whether the artifact view may go to this address (its own pages and what they make).
         #[qinvokable]
         fn artifact_url_allowed(self: &Backend, url: &QString) -> bool;
@@ -344,6 +356,56 @@ impl qobject::Backend {
             let _ = (kind, title, source);
             QString::default()
         }
+    }
+
+    #[cfg(feature = "webengine")]
+    fn artifact_file_name(&self, title: &QString) -> QString {
+        QString::from(crate::standalone::name_for(&title.to_string()).as_str())
+    }
+
+    #[cfg(not(feature = "webengine"))]
+    fn artifact_file_name(&self, title: &QString) -> QString {
+        title.clone()
+    }
+
+    #[cfg(feature = "webengine")]
+    fn save_artifact(&self, kind: &QString, title: &QString, source: &QString, path: &QString) -> QString {
+        let Some(path) = crate::messages::local_path(&path.to_string()) else { return QString::from("{}") };
+        let (to, text) = crate::standalone::save_as(&version(kind, title, source), &path);
+        let r = std::fs::write(&to, text);
+        let v = match r {
+            Ok(()) => json!({"path": tilde(&to)}),
+            Err(e) => json!({"error": format!("Couldn't save {}: {e}", tilde(&to))}),
+        };
+        QString::from(v.to_string().as_str())
+    }
+
+    #[cfg(not(feature = "webengine"))]
+    fn save_artifact(&self, _: &QString, _: &QString, _: &QString, _: &QString) -> QString {
+        QString::from("{}")
+    }
+
+    #[cfg(feature = "webengine")]
+    fn open_artifact_outside(&self, kind: &QString, title: &QString, source: &QString) -> QString {
+        let v = version(kind, title, source);
+        let file = match crate::standalone::write_page(&store::root().join("artifact-pages"), &v) {
+            Ok(f) => f,
+            Err(e) => return QString::from(format!("Couldn't write the page: {e}").as_str()),
+        };
+        if self.testing {
+            println!("open: page {}", tilde(&file));
+            return QString::default();
+        }
+        if crate::start::ffi::open_local(&file.to_string_lossy()) {
+            QString::default()
+        } else {
+            QString::from("Couldn't find a browser to open the page")
+        }
+    }
+
+    #[cfg(not(feature = "webengine"))]
+    fn open_artifact_outside(&self, _: &QString, _: &QString, _: &QString) -> QString {
+        QString::from("This build has no artifacts")
     }
 
     fn artifact_url_allowed(&self, url: &QString) -> bool {
@@ -751,6 +813,11 @@ fn grouped(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+#[cfg(feature = "webengine")]
+fn version(kind: &QString, title: &QString, source: &QString) -> crate::pages::Version {
+    crate::pages::Version { title: title.to_string(), kind: crate::pages::Kind::parse(&kind.to_string()), source: source.to_string() }
 }
 
 #[cfg(test)]

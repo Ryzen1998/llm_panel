@@ -1,0 +1,139 @@
+# What the egui app's chat had that the Qt one gained late (the parity work), with a real keyboard
+# and pointer: Get a reply, a picture and a file large, Edit (the button's step, Up, Esc), Esc from
+# anywhere, the text size's keys, the summary, Compact, a folder's rename and delete, an artifact
+# saved and opened outside. Run it on a demo home seeded by parity-seed.py.
+start
+mark loaded
+hoverlocate
+key shift
+# a message that never got a reply: its picture, its file, Get a reply
+app open:Chart that never got an answer
+app wait:500
+app hot:0
+app shot:SHOTS/msg-01-unanswered.png
+app msgfile:0:0
+app shot:SHOTS/msg-02-picture.png
+app views
+mark pic
+key esc
+wait 0.4
+app views
+app msgfile:0:1
+app shot:SHOTS/msg-03-file.png
+mark file
+key esc
+wait 0.4
+app views
+app rect:Get a reply
+app chatstate
+mark before-reply
+app msgreply
+app waitreply
+app chatstate
+app hot:0
+app shot:SHOTS/msg-04-replied.png
+# Up in an empty composer edits it, files and all; Esc leaves the edit
+app type:
+mark up
+key up
+wait 0.5
+app editing
+app shot:SHOTS/edit-01-up.png
+mark ed1
+key esc
+wait 0.3
+app editing
+mark ed2
+# a draft waits for the edit
+app type:a draft
+app edit:0
+app editing
+app type:[[short]] What does it say, in one line?
+mark ed3
+key enter
+app waitreply
+app wait:300
+app editing
+app hot:0
+app shot:SHOTS/edit-02-version.png
+app chatstate
+app type:
+# Esc stops a reply with the keyboard elsewhere
+app send:[[slow]] Tell me a long story
+app wait:900
+app unfocus
+app focus
+mark slow
+key esc
+wait 0.6
+app zoom
+# text size
+key ctrl+=
+wait 0.4
+app zoom
+key ctrl+-
+key ctrl+-
+wait 0.4
+app zoom
+key ctrl+0
+wait 0.4
+app zoom
+# the summary, then Compact by hand
+app open:Compacted once
+app wait:400
+app top
+app wait:300
+app shot:SHOTS/compact-01-divider.png
+app summary
+app shot:SHOTS/compact-02-summary.png
+app closeall
+app compact
+app wait:200
+app shot:SHOTS/compact-03-working.png
+app waitreply
+app wait:400
+app shot:SHOTS/compact-04-done.png
+# a folder
+app foldermenu:Work
+app shot:SHOTS/folder-01-menu.png
+app closeall
+app renamefolder:Work
+app wait:300
+mark ren
+text projects
+wait 0.3
+app shot:SHOTS/folder-02-rename.png
+mark ren2
+key enter
+wait 0.6
+app folderlist
+app shot:SHOTS/folder-03-renamed.png
+app deletefolder:projects
+app wait:600
+app folderlist
+app shot:SHOTS/folder-04-deleted.png
+# an artifact outside the window
+app open:Artifacts: one of each kind
+app wait:400
+app savepage:0:HOMEDIR/saved/one
+app savepage:1:HOMEDIR/saved/two
+app savepage:2:HOMEDIR/saved/three
+app savepage:3:HOMEDIR/saved/four
+app savepage:4:HOMEDIR/saved/five
+app wait:600
+app outside
+app shot:SHOTS/art-01-ask.png
+app outsidego
+app wait:400
+app closeall
+app zoom
+# Esc closes the pane
+mark pane
+app unfocus
+key esc
+wait 0.4
+app zoom
+app settings:shortcuts
+app wait:400
+app shot:SHOTS/shortcuts-01.png
+quit

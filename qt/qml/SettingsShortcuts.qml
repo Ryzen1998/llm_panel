@@ -3,8 +3,8 @@ import QtQuick
 import LlmPanel
 
 // Settings › Shortcuts (design/screens/settings-shortcuts.png): every key LLM Panel answers to, in
-// two columns of groups. Keys of what this build doesn't have yet (the Code screen, temporary chats)
-// are faint, and the note under them says so.
+// two columns of groups. The terminal's keys are faint until it has them, and the note under them
+// says so.
 SettingsSheet {
     id: pg
 
@@ -12,25 +12,25 @@ SettingsSheet {
     readonly property var leftGroups: [
         {
             group: qsTr("Everywhere"),
-            rows: [[qsTr("Search chats or run a command"), ["Ctrl", "K"]], [qsTr("Go to Chat"), ["Ctrl", "1"]], [qsTr("Go to Code"), ["Ctrl", "2"], true], [qsTr("New chat or session"), ["Ctrl", "N"]], [qsTr("Show or hide the sidebar"), ["Ctrl", "B"]], [qsTr("Settings"), ["Ctrl", ","]], [qsTr("The model server's log"), ["Ctrl", "L"]], [qsTr("Close a menu, a dialog or the pane"), ["Esc"]]]
+            rows: [[qsTr("Search chats or run a command"), ["Ctrl", "K"]], [qsTr("Go to Chat"), ["Ctrl", "1"]], [qsTr("Go to Code"), ["Ctrl", "2"]], [qsTr("New chat or session"), ["Ctrl", "N"]], [qsTr("Show or hide the sidebar"), ["Ctrl", "B"]], [qsTr("Settings"), ["Ctrl", ","]], [qsTr("Larger or smaller text"), ["Ctrl", "+", "−"]], [qsTr("Text at its normal size"), ["Ctrl", "0"]], [qsTr("The model server's log"), ["Ctrl", "L"]], [qsTr("Close a menu, a dialog or the pane"), ["Esc"]]]
         },
         {
             group: qsTr("Writing a message"),
-            rows: [[qsTr("Send"), enterSends ? ["Enter"] : ["Ctrl", "Enter"]], [qsTr("New line"), enterSends ? ["Shift", "Enter"] : ["Enter"]], [qsTr("Stop the reply or the task"), ["Esc"]], [qsTr("Paste a picture or files"), ["Ctrl", "V"]]]
+            rows: [[qsTr("Send"), enterSends ? ["Enter"] : ["Ctrl", "Enter"]], [qsTr("New line"), enterSends ? ["Shift", "Enter"] : ["Enter"]], [qsTr("Stop the reply or the task"), ["Esc"]], [qsTr("Paste a picture or files"), ["Ctrl", "V"]], [qsTr("Edit the last message, with nothing typed"), ["↑"]]]
         },
         {
             group: qsTr("Chat"),
-            rows: [[qsTr("Find in this chat"), ["Ctrl", "F"]], [qsTr("Temporary chat"), ["Ctrl", "Shift", "N"], true], [qsTr("Copy the last reply"), ["Ctrl", "Shift", "C"], true], [qsTr("Show or hide the artifact pane"), ["Ctrl", "\\"]]]
+            rows: [[qsTr("Find in this chat"), ["Ctrl", "F"]], [qsTr("Temporary chat"), ["Ctrl", "Shift", "N"]], [qsTr("Copy the last reply"), ["Ctrl", "Shift", "C"]], [qsTr("Show or hide the artifact pane"), ["Ctrl", "\\"]]]
         }
     ]
     readonly property var rightGroups: [
         {
             group: qsTr("Code"),
-            rows: [[qsTr("Open a folder"), ["Ctrl", "O"], true], [qsTr("Plan mode on or off"), ["Shift", "Tab"], true], [qsTr("Show or hide the terminal"), ["Ctrl", "`"], true], [qsTr("Steer the agent while it works"), ["Enter"], true]]
+            rows: [[qsTr("Open a folder"), ["Ctrl", "O"]], [qsTr("Plan mode on or off"), ["Shift", "Tab"]], [qsTr("Show or hide the terminal"), ["Ctrl", "`"], true], [qsTr("Steer the agent while it works"), ["Enter"]]]
         },
         {
             group: qsTr("When the agent asks"),
-            rows: [[qsTr("Allow"), ["Y"], true], [qsTr("Always allow"), ["A"], true], [qsTr("Deny"), ["N"], true], [qsTr("Pick an answer"), ["1", "…", "9"], true], [qsTr("Build in Ask, Review or Turbo"), ["1", "2", "3"], true], [qsTr("Build it"), ["Y"], true], [qsTr("Keep planning"), ["N"], true]]
+            rows: [[qsTr("Allow"), ["Y"]], [qsTr("Always allow"), ["A"]], [qsTr("Deny"), ["N"]], [qsTr("Pick an answer"), ["1", "…", "9"]], [qsTr("Build in Ask, Review or Turbo"), ["1", "2", "3"]], [qsTr("Build it"), ["Y"]], [qsTr("Keep planning"), ["N"]]]
         },
         {
             group: qsTr("In the terminal"),
@@ -165,7 +165,7 @@ SettingsSheet {
             width: parent ? parent.width : 0
             topPadding: Theme.space16
             wrapMode: Text.Wrap
-            text: qsTr("Faint keys belong to what comes later in this build: the Code screen and temporary chats.")
+            text: qsTr("Faint keys belong to the terminal and come later in this build.")
             color: Theme.textMuted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeSmall

@@ -3,8 +3,10 @@ import QtQuick.Controls.Basic
 import LlmPanel
 
 // A chat's menu, as the egui sidebar's: Pin, Move to folder (a page of the folders), Rename, and
-// Delete last. For the chat in the window (`inView`) also Make a title and Export as Markdown. It
-// opens from the "…" in the chat's header, from its title, and on a right click in the sidebar.
+// Delete last. For the chat in the window (`inView`) also a temporary chat, the chat's own
+// instructions, a preset (a page of them), Make a title and Export as Markdown; a chat the list
+// doesn't have yet (a new one, a temporary one) has only those. It opens from the "…" in the
+// chat's header, from its title, and on a right click in the sidebar.
 PopupMenu {
     id: m
 
@@ -13,7 +15,14 @@ PopupMenu {
     property string chatId: ""
     property var info: ({})
     property bool inView: false
-    // "main" | "folders"
+    // the list has it (a saved chat): Pin, Move, Rename and Delete
+    property bool listed: true
+    // the chat in the window is temporary (Save keeps it), and has messages
+    property bool temporary: false
+    property bool hasMessages: false
+    // the prompt presets (Settings › Chat): [{name, prompt}]
+    property var presets: []
+    // "main" | "folders" | "presets"
     property string page: "main"
     readonly property var folderList: {
         try {
@@ -32,21 +41,79 @@ PopupMenu {
     signal newFolderRequested(string id)
     signal titleRequested
     signal exportRequested(string title)
+    signal tempRequested
+    signal saveRequested
+    signal instructionsRequested
+    signal presetPicked(string name, string prompt)
 
-    // Opens it for the chat `id` (false when the list doesn't have it: a new chat).
+    // Opens it for the chat `id` (false when the list doesn't have it and it isn't the one in
+    // the window).
     function prepare(id: string, shown: bool): bool {
-        const j = chats.chat(id);
-        if (j === "")
+        const j = id === "" ? "" : chats.chat(id);
+        if (j === "" && !shown)
             return false;
         chatId = id;
-        info = JSON.parse(j);
+        listed = j !== "";
+        info = listed ? JSON.parse(j) : {};
         inView = shown;
         page = "main";
         return true;
     }
 
     MenuRow {
-        visible: m.page === "main"
+        visible: m.page === "main" && m.inView && m.temporary
+        enabled: m.hasMessages
+        iconName: "check"
+        text: qsTr("Save this chat")
+        onClicked: {
+            m.close();
+            m.saveRequested();
+        }
+    }
+
+    MenuRow {
+        visible: m.page === "main" && m.inView
+        iconName: "message-square"
+        text: qsTr("Temporary chat")
+        hint: "Ctrl Shift N"
+        onClicked: {
+            m.close();
+            m.tempRequested();
+        }
+    }
+
+    MenuRow {
+        visible: m.page === "main" && m.inView
+        iconName: "scroll-text"
+        text: qsTr("Chat instructions…")
+        onClicked: {
+            m.close();
+            m.instructionsRequested();
+        }
+    }
+
+    MenuRow {
+        visible: m.page === "main" && m.inView && m.presets.length > 0
+        iconName: "layers"
+        text: qsTr("Apply a preset")
+        onClicked: m.page = "presets"
+
+        Icon {
+            anchors.right: parent.right
+            anchors.rightMargin: Theme.space8
+            anchors.verticalCenter: parent.verticalCenter
+            name: "chevron-right"
+            size: Theme.iconSm
+            color: Theme.textFaint
+        }
+    }
+
+    MenuRule {
+        visible: m.page === "main" && m.inView
+    }
+
+    MenuRow {
+        visible: m.page === "main" && m.listed
         iconName: "pin"
         text: m.info.pinned ? qsTr("Unpin") : qsTr("Pin")
         onClicked: {
@@ -56,7 +123,7 @@ PopupMenu {
     }
 
     MenuRow {
-        visible: m.page === "main"
+        visible: m.page === "main" && m.listed
         iconName: "folder"
         text: qsTr("Move to folder")
         onClicked: m.page = "folders"
@@ -72,7 +139,7 @@ PopupMenu {
     }
 
     MenuRow {
-        visible: m.page === "main"
+        visible: m.page === "main" && m.listed
         iconName: "pencil"
         text: qsTr("Rename")
         hint: "F2"
@@ -83,7 +150,7 @@ PopupMenu {
     }
 
     MenuRow {
-        visible: m.page === "main" && m.inView
+        visible: m.page === "main" && m.inView && m.hasMessages
         iconName: "wand-sparkles"
         text: qsTr("Make a title")
         onClicked: {
@@ -93,7 +160,7 @@ PopupMenu {
     }
 
     MenuRow {
-        visible: m.page === "main" && m.inView
+        visible: m.page === "main" && m.inView && m.hasMessages
         iconName: "download"
         text: qsTr("Export as Markdown…")
         onClicked: {
@@ -103,11 +170,11 @@ PopupMenu {
     }
 
     MenuRule {
-        visible: m.page === "main"
+        visible: m.page === "main" && m.listed
     }
 
     MenuRow {
-        visible: m.page === "main"
+        visible: m.page === "main" && m.listed
         iconName: "trash-2"
         text: qsTr("Delete")
         danger: true
@@ -168,6 +235,34 @@ PopupMenu {
         onClicked: {
             m.close();
             m.newFolderRequested(m.chatId);
+        }
+    }
+
+    // the presets page: one becomes the chat's instructions
+    MenuRow {
+        visible: m.page === "presets"
+        iconName: "chevron-right"
+        iconTurn: 180
+        text: qsTr("Apply a preset")
+        onClicked: m.page = "main"
+    }
+
+    MenuRule {
+        visible: m.page === "presets"
+    }
+
+    Repeater {
+        model: m.page === "presets" ? m.presets : []
+
+        MenuRow {
+            required property var modelData
+
+            iconName: "layers"
+            text: modelData.name
+            onClicked: {
+                m.close();
+                m.presetPicked(modelData.name, modelData.prompt);
+            }
         }
     }
 }
