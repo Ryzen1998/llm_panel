@@ -1,0 +1,24 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_settings.j2" as s %}
+{# MCP servers · Installed: your own list, then the servers this project brings. Each has a switch, Check, edit and delete. #}
+{% block side %}{{ p.sidebar("code", "ready", foot="settings", live="") }}{% endblock %}
+{% block status %}{{ p.statusbar("ask") }}{% endblock %}
+{% block panes %}
+{% call s.frame("mcp") %}
+{{ s.mcp_tabs("installed") }}
+<div class="page">
+  <div class="page-col">
+    <div class="grp"><b>Your servers</b><span class="path">~/local-llm/mcp.json</span></div>
+    {% call s.server("filesystem", "npx -y @modelcontextprotocol/server-filesystem ~/code", "folder", "on", "14 tools", "checked 2 min ago") %}<button class="ib">{{ icon("pencil") }}</button><button class="ib">{{ icon("trash-2") }}</button>{% endcall %}
+    {% call s.server("sqlite", "uvx mcp-server-sqlite --db-path ~/data/notes.db", "database", "busy") %}<button class="ib">{{ icon("pencil") }}</button><button class="ib">{{ icon("trash-2") }}</button>{% endcall %}
+    {% call s.server("playwright", "npx -y @playwright/mcp@latest --headless", "globe", "bad", "", "npx exited with code 1: “browser not installed”.") %}<button class="ib">{{ icon("pencil") }}</button><button class="ib">{{ icon("trash-2") }}</button>{% endcall %}
+    {% call s.server("github", "docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN ghcr.io/github/github-mcp-server", "git-branch", "off", "", "switched off") %}<button class="ib">{{ icon("pencil") }}</button><button class="ib">{{ icon("trash-2") }}</button>{% endcall %}
+    <div class="grp"><b>This project</b><span class="path">tollbooth · .mcp.json</span></div>
+    {{ s.server("fetch", "uvx mcp-server-fetch", "download", "on", "1 tool", "allowed on 18 Dec") }}
+    {{ s.server("postgres", "npx -y @modelcontextprotocol/server-postgres postgresql://localhost/tollbooth", "database", "denied") }}
+    <p class="meta" style="padding-top:12px;line-height:17px">A project's servers come from its own files, which LLM Panel never edits. If what a server runs changes, it asks again.<br>The agent only gets servers that are switched on here.</p>
+  </div>
+</div>
+{% endcall %}
+{% endblock %}

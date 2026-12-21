@@ -1,0 +1,118 @@
+{% extends "g/_sheet.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_sheetparts.j2" as s %}
+{% set no = 3 %}
+{% set title = "Inputs" %}
+{% set lead = "Everything you type into or set. Fields are wells: darker than the surface they sit on, with the same outline as a button. Focus is always the accent outline plus the 2 px ring, so the keyboard's place is never in doubt." %}
+{% block body %}
+
+{% call s.sec("Text field", "<b>24 px</b> tall (28 in dialogs), radius 5, on <code>inset</code> with a <code>lineStrong</code> outline. The placeholder is <code>textMuted</code>, the caret is the accent, 1 px wide. An error keeps what was typed, turns the outline red and says what is wrong underneath, in words.") %}
+<div class="mx" style="--n:6;--gap:16px">
+  {{ s.heads(["Empty", "Hover", "Focus", "Filled", "Error", "Disabled"]) }}
+  <span class="rl">text</span>
+  <div class="inp" style="width:150px"><span class="ph">Name</span></div>
+  <div class="inp is-hover" style="width:150px"><span class="ph">Name</span></div>
+  <div class="inp is-focus" style="width:150px">filesys<span class="caret"></span></div>
+  <div class="inp" style="width:150px">filesystem</div>
+  <div class="inp is-err" style="width:150px">llm_panel</div>
+  <div class="inp is-off" style="width:150px">filesystem</div>
+  <span class="rl">search</span>
+  <div class="inp" style="width:150px">{{ icon("search") }}<span class="ph">Search settings</span></div>
+  <div class="inp is-hover" style="width:150px">{{ icon("search") }}<span class="ph">Search settings</span></div>
+  <div class="inp is-focus" style="width:150px">{{ icon("search") }}conte<span class="caret"></span></div>
+  <div class="inp" style="width:150px">{{ icon("search") }}context<span class="sp"></span>{{ icon("x") }}</div>
+  <span></span>
+  <div class="inp is-off" style="width:150px">{{ icon("search") }}<span class="ph">Search settings</span></div>
+  <span class="rl">number</span>
+  <div class="inp num"><span class="ph">random</span></div>
+  <div class="inp num is-hover">0.95</div>
+  <div class="inp num is-focus">0.9<span class="caret"></span></div>
+  <div class="inp num">8192</div>
+  <div class="inp num is-err">3.5</div>
+  <div class="inp num is-off">0.95</div>
+</div>
+<div class="rowf top" style="margin-top:18px;gap:28px">
+  {% call s.cell("The error, in words") %}<div><div class="inp is-err is-focus" style="width:220px">llm_panel<span class="caret"></span></div><div class="err-msg">{{ icon("info") }}That name is LLM Panel's own. Pick another.</div></div>{% endcall %}
+  {% call s.cell("Out of range") %}<div><div class="inp num is-err">3.5</div><div class="err-msg">{{ icon("info") }}Between 0 and 2.</div></div>{% endcall %}
+  {% call s.cell("Selected text") %}<div class="inp is-focus" style="width:220px">~/code/<span class="seltext">tollbooth</span><span class="caret"></span></div>{% endcall %}
+  {% call s.cell("Large · 28, in dialogs") %}<div class="inp lg is-focus" style="width:240px">I prefer Rust over C++<span class="caret"></span></div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Text area", "For a prompt, a note or JSON. Radius 6, padding 8 × 10. Prose is set in Inter 13 / 20; commands, paths and JSON in the mono face 12 / 19. It grows with its text up to a limit, then scrolls.") %}
+<div class="rowf top" style="gap:20px">
+  {% call s.cell("Prose") %}<div class="field prose" style="width:330px">You are a concise senior engineer. Prefer Rust and Python.<br>Say so when you aren't sure.</div>{% endcall %}
+  {% call s.cell("Focus") %}<div class="field prose is-focus" style="width:330px">You are a concise senior engineer. Prefer Rust and Python.<br>Say so when you aren't sure.<span class="caret"></span></div>{% endcall %}
+  {% call s.cell("Mono · error") %}<div style="width:330px"><div class="field is-err">{ "mcpServers": { "fetch": {<br>&nbsp;&nbsp;"command": "uvx", "args": ["mcp-server-fetch"<br>} }</div><div class="err-msg">{{ icon("info") }}Line 2: a ] is missing before the }.</div></div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Dropdown", "Looks like a button, because it opens something: <code>bg3</code>, an outline, a chevron at the right. The menu opens under it, as wide as the control at least, with the current value ticked. In a tool bar it loses its fill and uses the mono face.") %}
+<div class="mx" style="--n:5">
+  {{ s.heads(["Default", "Hover", "Open", "Focus", "Disabled"]) }}
+  <span class="rl">field</span>
+  <div class="dd">Qwen4 35B Unbound{{ icon("chevron-down") }}</div>
+  <div class="dd is-hover">Qwen4 35B Unbound{{ icon("chevron-down") }}</div>
+  <div class="dd is-open">Qwen4 35B Unbound{{ icon("chevron-down") }}</div>
+  <div class="dd is-focus">Qwen4 35B Unbound{{ icon("chevron-down") }}</div>
+  <div class="dd is-off">Qwen4 35B Unbound{{ icon("chevron-down") }}</div>
+  <span class="rl">tool bar</span>
+  <div class="dd m">v2 of 2{{ icon("chevron-down") }}</div>
+  <div class="dd m is-hover">v2 of 2{{ icon("chevron-down") }}</div>
+  <div class="dd m is-open">v2 of 2{{ icon("chevron-down") }}</div>
+  <div class="dd m is-focus">v2 of 2{{ icon("chevron-down") }}</div>
+  <div class="dd m is-off">v2 of 2{{ icon("chevron-down") }}</div>
+</div>
+{% endcall %}
+
+{% call s.sec("Switch, checkbox, radio", "A switch is for a setting that takes effect at once: <b>26 × 14</b>, the knob slides in 140 ms. A checkbox (<b>14</b>, radius 3) is for a choice confirmed by a button; mixed means some of the rows below. A radio is one of several. Their labels are part of the target.") %}
+<div class="mx" style="--n:6;--gap:30px">
+  {{ s.heads(["Off", "Off · hover", "On", "On · hover", "Focus", "Disabled"]) }}
+  <span class="rl">switch</span>
+  <span class="sw"></span><span class="sw is-hover"></span><span class="sw on"></span><span class="sw on is-hover"></span><span class="sw on is-focus"></span><span class="sw on is-off"></span>
+  <span class="rl">checkbox</span>
+  <span class="cb">{{ icon("check") }}</span><span class="cb is-hover">{{ icon("check") }}</span><span class="cb on">{{ icon("check") }}</span><span class="cb on is-hover">{{ icon("check") }}</span><span class="cb on is-focus">{{ icon("check") }}</span><span class="cb on is-off">{{ icon("check") }}</span>
+  <span class="rl">radio</span>
+  <span class="rb"></span><span class="rb is-hover"></span><span class="rb on"></span><span class="rb on is-hover"></span><span class="rb on is-focus"></span><span class="rb on is-off"></span>
+</div>
+<div class="rowf" style="margin-top:18px;gap:28px">
+  {% call s.cell("Mixed") %}<span class="cb mixed"></span>{% endcall %}
+  {% call s.cell("With its label") %}<div class="rowf" style="gap:8px"><span class="cb on">{{ icon("check") }}</span><span>Install &amp; configure OpenCode coding agent</span></div>{% endcall %}
+  {% call s.cell("One of several") %}<div class="rowf" style="gap:18px"><span class="rowf" style="gap:8px"><span class="rb on"></span>Enter sends</span><span class="rowf" style="gap:8px"><span class="rb"></span>Ctrl+Enter sends</span></div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Slider", "A 2 px track, the part before the handle in the accent, and a 4 × 12 handle that grows to 14 under the pointer. Always paired with a number field showing the exact value: drag for roughly, type for exactly. Arrow keys step it.") %}
+<div class="mx" style="--n:5;--gap:26px">
+  {{ s.heads(["Default", "Hover", "Dragging", "Focus", "Disabled"]) }}
+  <span class="rl"></span>
+  <div class="slider"><i style="width:35%"></i><u style="left:35%"></u></div>
+  <div class="slider is-hover"><i style="width:35%"></i><u style="left:35%"></u></div>
+  <div class="slider is-press"><i style="width:48%"></i><u style="left:48%"></u></div>
+  <div class="slider is-focus"><i style="width:35%"></i><u style="left:35%"></u></div>
+  <div class="slider is-off"><i style="width:35%"></i><u style="left:35%"></u></div>
+</div>
+<div class="rowf" style="margin-top:16px;gap:28px">
+  {% call s.cell("With its number") %}<div class="rowf" style="gap:12px"><div class="slider"><i style="width:35%"></i><u style="left:35%"></u></div><div class="inp num" style="width:64px">0.70</div></div>{% endcall %}
+  {% call s.cell("Switched off, value kept") %}<div class="rowf" style="gap:12px"><div class="slider is-off"><i style="width:85%"></i><u style="left:85%"></u></div><div class="inp num is-off" style="width:64px">85 %</div><span class="sw"></span></div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Composer", "The one large input: radius 8 on <code>bg2</code>, prose at 14 / 22, a tool row under a hairline. With focus its outline is <code>accentLine</code> and it has no ring. It grows to 8 lines, then scrolls. While a reply runs, Send becomes Stop and what you type waits. With the model stopped it explains why it can't send.") %}
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:18px 20px">
+  {% call s.cell("Empty, with focus") %}<div style="width:100%">{{ p.composer_chat("empty") }}</div>{% endcall %}
+  {% call s.cell("Typing") %}<div style="width:100%">{{ p.composer_chat("typing") }}</div>{% endcall %}
+  {% call s.cell("With pictures and a file") %}<div style="width:100%">{% call p.composer_chat("typing", "What does the error in the first one mean?") %}<div class="atts"><div class="thumb"><div class="pic err"></div><span class="x">{{ icon("x") }}</span></div><div class="thumb"><div class="pic chart"></div><span class="x">{{ icon("x") }}</span></div><div class="thumb busy"><span class="spin"></span></div><div class="filechip">{{ icon("file-text") }}<div><b>build.log</b><span class="meta">48 KB</span></div><span class="x">{{ icon("x") }}</span></div></div>{% endcall %}</div>{% endcall %}
+  {% call s.cell("While a reply runs") %}<div style="width:100%">{{ p.composer_chat("running") }}</div>{% endcall %}
+  {% call s.cell("The model is stopped") %}<div style="width:100%">{{ p.composer_chat("off") }}</div>{% endcall %}
+  {% call s.cell("Code · a task is running") %}<div style="width:100%">{{ p.composer_code("working", "Review") }}</div>{% endcall %}
+</div>
+{% endcall %}
+
+{% call s.sec("Rename in place", "F2 or a double click turns a row's title into a field in the same spot, same size, with the text selected. Enter keeps it, Esc puts the old title back.") %}
+<div class="rowf top" style="gap:28px">
+  {% call s.cell("A chat's title") %}<div class="stage dark" style="width:252px"><div class="it sel"><span class="ren"><span class="seltext">Pomodoro timer for deep work</span></span></div><div class="it"><span class="nm">VRAM budget for a 35B model</span><span class="meta">11:40</span></div></div>{% endcall %}
+  {% call s.cell("Typing") %}<div class="stage dark" style="width:252px"><div class="it sel"><span class="ren">Pomodoro, 50 minute<span class="caret"></span></span></div><div class="it"><span class="nm">VRAM budget for a 35B model</span><span class="meta">11:40</span></div></div>{% endcall %}
+</div>
+{% endcall %}
+{% endblock %}

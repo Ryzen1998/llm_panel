@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Build the mockup pages.
 
-    python3 design/src/build.py            # every page
-    python3 design/src/build.py a/chat     # only pages whose name contains "a/chat"
+    python3 design/src/build.py                # every page
+    python3 design/src/build.py screens/chat   # only pages whose name contains "screens/chat"
 
-Pages are Jinja2 templates: design/src/<direction>/<screen>.j2. Files whose
-name starts with "_" are partials and are not built on their own. The built
-pages go to design/.build/<direction>/<screen>.html (not in git); render.sh
-turns them into PNGs.
+Pages are Jinja2 templates: design/src/<group>/<page>.j2. The groups are the
+three first directions (a, b, c) and, for the chosen one (Graphite), screens
+and components; g/ holds what those two share. Files whose name starts with
+"_" are partials and are not built on their own. The built pages go to
+design/.build/<group>/<page>.html (not in git); render.sh turns them into PNGs.
 
 Icons are Lucide (ISC licence, see icons/LICENSE-lucide.txt). {{ icon("name") }}
 inlines design/src/icons/name.svg. An icon that isn't there yet is taken from a
@@ -21,6 +22,8 @@ import sys
 
 import jinja2
 from markupsafe import Markup
+
+import tokens as tk
 
 SRC = pathlib.Path(__file__).resolve().parent
 OUT = SRC.parent / ".build"
@@ -80,6 +83,47 @@ def icon(name: str, cls: str = "", size: int | None = None, sw: float | None = N
     )
 
 
+def token_helpers() -> dict:
+    """What the foundations sheet needs to draw the tokens themselves, so it can't go stale."""
+    groups = tk.load()
+    index = {name: value for _, _, _, _, toks in groups for name, value, _ in toks}
+
+    def raw(name: str):
+        value = index[name]
+        while isinstance(value, str) and value.startswith("="):
+            value = index[value[1:]]
+        return value
+
+    def solid(name: str, under: str = "bg1") -> str:
+        """The colour as it looks over `under`, as #rrggbb."""
+        return tk.solid(index[name], index, under=tk.solid(index[under], index))
+
+    def spec(name: str) -> str:
+        """The value as the spec writes it: #6e8bff, or #6e8bff 13 %."""
+        rgb, a = tk.split_color(raw(name))
+        return f"#{rgb}" if a == 1.0 else f"#{rgb} {round(a * 1000) / 10:g} %"
+
+    def lum(hex_: str) -> float:
+        ch = [int(hex_[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+        lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in ch]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+    def contrast(fg: str, bg: str = "bg1") -> str:
+        """WCAG contrast of token `fg` drawn on token `bg`."""
+        under = solid(bg)
+        a, b = sorted((lum(tk.solid(index[fg], index, under=under)), lum(under)), reverse=True)
+        return f"{(a + 0.05) / (b + 0.05):.1f}"
+
+    def group(key: str) -> list:
+        for k, _, _, _, toks in groups:
+            if k == key:
+                return [{"name": n, "value": raw(n), "note": why, "alias": v[1:] if isinstance(v, str) and v.startswith("=") else ""}
+                        for n, v, why in toks]
+        raise SystemExit(f"no token group {key!r}")
+
+    return {"tok": raw, "tok_solid": solid, "tok_spec": spec, "contrast": contrast, "tok_group": group}
+
+
 def main() -> None:
     env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(str(SRC)),
@@ -88,11 +132,12 @@ def main() -> None:
         lstrip_blocks=True,
     )
     env.globals["icon"] = icon
+    env.globals.update(token_helpers())
     want = sys.argv[1:]
     built = 0
     for page in sorted(SRC.glob("*/*.j2")):
         rel = page.relative_to(SRC).as_posix()
-        if page.name.startswith("_") or page.parent.name in ("shared", "icons"):
+        if page.name.startswith("_") or page.parent.name in ("shared", "icons", "g"):
             continue
         if want and not any(w in rel for w in want):
             continue

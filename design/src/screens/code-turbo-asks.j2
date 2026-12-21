@@ -1,0 +1,43 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_convo.j2" as c %}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+{# Code, Turbo mode: everything ran without asking, but a push still asks, and says why. #}
+{% block side %}{{ p.sidebar("code", "ready") }}{% endblock %}
+{% block status %}{{ p.statusbar("turbo") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_code(0) }}
+  <div class="thread">
+    <div class="flow">
+      {{ c.task_ask() }}
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          {{ p.ai_head("15:21", thought="3 s", actions=false, right='<span class="meta">step 12</span>') }}
+          <div class="steps">{{ c.steps_read() }}
+            {{ p.step("Edit", "src/bucket.rs", '<span class="ok">+12</span><span class="bad">−6</span>') }}
+            {{ p.step("Edit", "tests/bucket.rs", '<span class="ok">+22</span>') }}
+            {{ p.step("Run", "cargo test --test bucket", "exit 0 · 3.4 s") }}
+            {{ p.step("Edit", "README.md", '<span class="ok">+5</span><span class="bad">−1</span>') }}
+            {{ p.step("Run", "git commit -am \"Add Bucket::try_take_n\"", "exit 0 · 0.1 s") }}
+          </div>
+          <div class="body"><p>All 7 tests pass and the change is committed. You asked me to push when it's green.</p></div>
+          <div class="steps" style="margin-bottom:0">
+            <div class="step"><span class="verb caps warn">Run</span><code>git push origin main</code><span class="meta"><span class="wait"><span class="led busy"></span>needs your OK</span></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="dock">
+    {% call p.gate("Approval needed · run a command", "Turbo mode · this still asks") %}
+    <div class="cmd"><em>$</em>git push origin main<button class="ib">{{ icon("copy") }}</button></div>
+    <div class="reason">{{ icon("info") }}Pushes your commits to a remote. That can't be taken back from here, so it asks in every mode.</div>
+    {{ p.allow_row(always=false, why="") }}
+    {% endcall %}
+    {{ p.composer_code("waiting", "Turbo", wait="0:08") }}
+  </div>
+</section>
+{% endblock %}

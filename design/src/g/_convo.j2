@@ -1,0 +1,117 @@
+{# The conversations the screens show, in pieces, so every screen tells the same story. #}
+{% import "g/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{% import "shared/_macros.j2" as m %}
+
+{% macro user(time, text, pics="") -%}
+<div class="msg">
+  <span class="av">{{ icon("user") }}</span>
+  <div>{{ p.user_head(time) }}{{ pics }}<div class="body"><p>{{ text }}</p></div></div>
+</div>
+{%- endmacro %}
+
+{# The first turn of the chat: the timer is asked for and made (v1). #}
+{% macro first_turn(art="closed", ver="") -%}
+{{ user("13:58", "Build me a Pomodoro timer I can keep open while I work: 25 minute sessions, a ring that shows the time, and a long break after four.") }}
+<div class="msg">
+  <span class="av m">{{ icon("sparkles") }}</span>
+  <div>
+    {{ p.ai_head("13:58", thought="9 s", actions=false) }}
+    <div class="body"><p>Here it is. Space starts and pauses it, and it keeps time with a deadline, so it stays right in the background.</p></div>
+    {{ p.artrow(ver=ver or ("v1 of 1" if art != "old" else "v1 of 2"), state=art) }}
+  </div>
+</div>
+{%- endmacro %}
+
+{% macro second_ask() -%}
+{{ user("14:02", "Make the focus sessions 50 minutes, and have the ring drain instead of fill.") }}
+{%- endmacro %}
+
+{# The Code screen's task, as far as `upto`: read | edits | run | done #}
+{% macro task_ask() -%}
+<div class="msg">
+  <span class="av">{{ icon("user") }}</span>
+  <div>{{ p.user_head("15:21") }}<div class="body"><p>Add <code>try_take_n(n)</code> to the bucket: take n tokens at once, or none if fewer are left. Cover it with tests.</p></div></div>
+</div>
+{%- endmacro %}
+
+{% macro steps_read() -%}
+{{ p.step("Read", "src/bucket.rs", "142 lines") }}
+{{ p.step("Read", "tests/bucket.rs", "58 lines") }}
+{{ p.step("Grep", "try_take", "6 matches · 3 files") }}
+{%- endmacro %}
+
+{% macro steps_edits(plan_done=2) -%}
+<div class="step"><span class="verb caps">Plan</span><span class="dim">4 steps</span><span class="meta">{{ plan_done }} of 4 done</span></div>
+{{ p.plan_list(d.plan_items, plan_done) }}
+{{ p.step("Edit", "src/bucket.rs", '<span class="ok">+12</span><span class="bad">−6</span>') }}
+{{ p.step("Edit", "tests/bucket.rs", '<span class="ok">+22</span>') }}
+{%- endmacro %}
+
+{# The docked pane on the Code screen. tab: changes | review | terminal.  The caller is the pane's body. #}
+{% macro codepane(tab="changes", n=2, label="Changes") -%}
+<aside class="dockpane">
+  <div class="ptabs">
+    <div class="ptab {{ 'on' if tab != 'terminal' }}">{{ icon("eye" if label == "Review" else "git-compare") }}{{ label }}<span class="cnt {{ 'acc' if tab != 'terminal' }}">{{ n }}</span></div>
+    <div class="ptab {{ 'on' if tab == 'terminal' }}">{{ icon("square-terminal") }}Terminal</div>
+    <div class="end"><button class="ib">{{ icon("maximize-2") }}</button><button class="ib">{{ icon("panel-right-close") }}</button></div>
+  </div>
+  {{ caller() }}
+</aside>
+{%- endmacro %}
+
+{% macro changes_body() -%}
+<div class="ptool">
+  <div class="sum meta"><b>2 files</b>so far, newest first<span class="ok">+34</span><span class="bad">−6</span></div>
+  <span class="sp"></span>
+  <div class="segs"><button class="on">Unified</button><button>Split</button></div>
+  <button class="ib">{{ icon("wrap-text") }}</button>
+</div>
+<div class="diffs">
+  <div class="dhead">{{ icon("chevron-down") }}<span>tests/bucket.rs</span><span class="ok">+22</span><span class="sp"></span><span class="meta" style="padding-right:6px">just now</span></div>
+  <div class="diff">
+    <div class="hunk">{{ d.diff_tests_hunk }}</div>
+    {{ m.diff_rows(d.diff_tests) }}
+  </div>
+  <div class="dhead" style="border-top:1px solid var(--line)">{{ icon("chevron-down") }}<span>src/bucket.rs</span><span class="ok">+12</span><span class="bad">−6</span><span class="sp"></span><span class="meta" style="padding-right:6px">14 s ago</span></div>
+  <div class="diff">
+    <div class="hunk">{{ d.diff_hunk }}</div>
+    {{ m.diff_rows(d.diff_bucket) }}
+  </div>
+</div>
+{%- endmacro %}
+
+{% macro terminal_body(busy=false) -%}
+<div class="ptool">
+  <span class="meta"><b>zsh</b> · {{ d.project.path }}</span>
+  <span class="sp"></span>
+  <button class="btn sm">{{ icon("play") }}Run<span class="meta" style="margin-left:2px">cargo run</span></button>
+  <button class="ib">{{ icon("external-link") }}</button>
+</div>
+<div class="term"><span class="l"><span class="d">~/code/tollbooth</span> <span class="x">main</span> <span class="p">❯</span> <span class="w">cargo test --test bucket</span></span><span class="l">   <span class="g">Compiling</span> tollbooth v0.4.1 (/home/ash/code/tollbooth)</span><span class="l">    <span class="g">Finished</span> `test` profile [unoptimized + debuginfo] target(s) in 1.82s</span><span class="l">     <span class="g">Running</span> tests/bucket.rs (target/debug/deps/bucket-6c1f0d2a9e7b)</span><span class="l">&nbsp;</span><span class="l">running 7 tests</span><span class="l">test available_counts_refills ... <span class="g">ok</span></span><span class="l">test burst_is_capped ... <span class="g">ok</span></span><span class="l">test empty_bucket_refuses ... <span class="g">ok</span></span><span class="l">test new_bucket_is_full ... <span class="g">ok</span></span><span class="l">test refills_over_time ... <span class="g">ok</span></span><span class="l">test take_n_is_all_or_nothing ... <span class="g">ok</span></span><span class="l">test take_n_sees_refilled_tokens ... <span class="g">ok</span></span><span class="l">&nbsp;</span><span class="l">test result: <span class="g">ok</span>. 7 passed; 0 failed; 0 ignored; finished in 0.42s</span><span class="l">&nbsp;</span><span class="l"><span class="d">~/code/tollbooth</span> <span class="x">main</span> <span class="p">❯</span> <span class="w">git status --short</span></span><span class="l"> <span class="r">M</span> README.md</span><span class="l"> <span class="r">M</span> src/bucket.rs</span><span class="l"> <span class="r">M</span> tests/bucket.rs</span><span class="l"><span class="r">??</span> TODO.md</span><span class="l"><span class="d">~/code/tollbooth</span> <span class="x">main</span> <span class="p">❯</span> <span class="w">echo "- bench try_take_n" &gt;&gt; TODO.md</span></span><span class="l"><span class="d">~/code/tollbooth</span> <span class="x">main</span> <span class="p">❯</span> <span class="cur"></span></span></div>
+{%- endmacro %}
+
+{% macro review_body(sel=0) -%}
+<div class="ptool">
+  <div class="sum meta"><b>4 files</b>changed<span class="ok">+40</span><span class="bad">−7</span></div>
+  <span class="sp"></span>
+  <button class="btn sm">{{ icon("undo-2") }}Reject all</button>
+  <button class="btn sm primary">{{ icon("check") }}Accept all</button>
+</div>
+<div class="note">{{ icon("square-terminal") }}<span>TODO.md changed while you were using the terminal, so it may be your own work. Reject all leaves it alone.</span></div>
+{% for f in d.review_files %}
+<div class="frow {{ 'sel' if loop.index0 == sel }}">
+  <span class="st {{ 'a' if f.kind == 'new' else 'm' }}">{{ 'A' if f.kind == 'new' else 'M' }}</span>
+  <span><em>{{ f.dir }}</em>{{ f.name }}</span>
+  {% if f.terminal %}<span class="tag warn">terminal</span>{% endif %}
+  <span class="cn"><span class="ok">+{{ f.add }}</span>{% if f.del %}<span class="bad">−{{ f.del }}</span>{% endif %}</span>
+  <button class="ib">{{ icon("undo-2") }}</button>
+  <button class="ib">{{ icon("check") }}</button>
+</div>
+{% endfor %}
+<div class="dhead"><span>src/bucket.rs</span><span class="ok">+12</span><span class="bad">−6</span><span class="sp"></span><span class="meta">1 of 4</span><button class="ib sm">{{ icon("chevron-up") }}</button><button class="ib sm">{{ icon("chevron-down") }}</button></div>
+<div class="diff">
+  <div class="hunk">{{ d.diff_hunk }}</div>
+  {{ m.diff_rows(d.diff_bucket) }}
+</div>
+{%- endmacro %}

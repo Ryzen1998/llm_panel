@@ -1,0 +1,28 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_convo.j2" as c %}
+{% import "shared/_data.j2" as d %}
+{# Chat: things going wrong. The reply was cut off when the model server died; the error sits where it happened and says what to do. #}
+{% block side %}{{ p.sidebar("chat", "failed") }}{% endblock %}
+{% block status %}{{ p.statusbar("chat", server="off", speed="") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_chat(used="4.4K", pct=5) }}
+  <div class="thread">
+    <div class="flow">
+      {{ c.first_turn("closed") }}
+      {{ c.second_ask() }}
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          {{ p.ai_head("14:02", thought="6 s", actions=false) }}
+          <div class="body"><p>Done. Focus sessions now run <b>50 minutes</b>, and the ring starts full and drains as the</p></div>
+          <div class="errrow">{{ icon("info") }}<div>The reply was cut off.<small>The model server stopped answering after 312 tokens. What arrived is kept above.</small></div><button class="btn sm">{{ icon("refresh-cw") }}Try again</button></div>
+          <div class="errrow">{{ icon("info") }}<div>The model didn't start.<small>Basalt exited with “CUDA out of memory: 11.8 GiB needed, 9.4 GiB free”. Another program is using the GPU.</small></div><button class="btn sm ghost">{{ icon("scroll-text") }}Open the log</button><button class="btn sm primary" style="margin-left:0">{{ icon("play") }}Start again</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="dock">{{ p.composer_chat("off") }}</div>
+</section>
+{% endblock %}

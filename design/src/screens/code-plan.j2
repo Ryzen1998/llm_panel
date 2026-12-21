@@ -1,0 +1,55 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_convo.j2" as c %}
+{% import "shared/_data.j2" as d %}
+{# Code, Plan mode: the agent proposes its plan. Build it picks the mode and starts in the same session. #}
+{% block side %}{{ p.sidebar("code", "ready") }}{% endblock %}
+{% block status %}{{ p.statusbar("plan") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_code(0, used="7.9K", pct=4) }}
+  <div class="thread">
+    <div class="flow">
+      <div class="msg">
+        <span class="av">{{ icon("user") }}</span>
+        <div><div class="mh"><b>You</b><span class="meta faint">15:21</span><span class="tag acc">Plan</span></div><div class="body"><p>Add <code>try_take_n(n)</code> to the bucket: take n tokens at once, or none if fewer are left. Cover it with tests.</p></div></div>
+      </div>
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          {{ p.ai_head("15:21", thought="4 s", actions=false, right='<span class="meta">step 7</span>') }}
+          <div class="steps">{{ c.steps_read() }}
+            <div class="step"><span class="verb caps">Ask</span><span class="q">When there are fewer than n tokens, what should try_take_n do?</span><span class="meta">you: <b>Take none and return false</b></span></div>
+            {{ p.step("Run", "git log --oneline -5 -- src/bucket.rs", "read-only · exit 0") }}
+          </div>
+          <div class="body"><p>That settles it. Here is the plan; nothing has changed yet.</p></div>
+          <div class="steps" style="margin-bottom:0">
+            <div class="step"><span class="verb caps acc">Plan</span><span class="q">Add try_take_n to the bucket</span><span class="meta"><span class="wait" style="color:var(--accent)"><span class="led acc"></span>needs your OK</span></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="dock">
+    {% call p.gate("The agent's plan", "Plan mode · nothing changes until you say so", "acc", "list-checks") %}
+    <div class="plan-doc">
+      <h5>Add try_take_n to the bucket</h5>
+      <ol>
+        <li>Add <code>try_take_n(&amp;mut self, n: u32) -&gt; bool</code> next to <code>try_take</code> in <code>src/bucket.rs</code>: refill, then take n or nothing.</li>
+        <li>Make <code>try_take</code> call it with 1, so there is one code path.</li>
+        <li>Two tests in <code>tests/bucket.rs</code>: all or nothing, and tokens that refill between calls.</li>
+        <li>Run <code>cargo test</code>, then list the method in the README.</li>
+      </ol>
+    </div>
+    <div class="gate-row">
+      <span class="meta" style="margin-right:2px">Build in</span>
+      <div class="segs lg"><button>Ask<span class="kbd">1</span></button><button class="on">Review<span class="kbd">2</span></button><button>Turbo<span class="kbd">3</span></button></div>
+      <span class="sp"></span>
+      <button class="btn ghost lg">Keep planning<span class="kbd">N</span></button>
+      <button class="btn primary lg">Build it<span class="kbd">Y</span></button>
+    </div>
+    {% endcall %}
+    {{ p.composer_code("answer", "Plan", wait="0:07", ph="Type what to change, then choose Keep planning") }}
+  </div>
+</section>
+{% endblock %}

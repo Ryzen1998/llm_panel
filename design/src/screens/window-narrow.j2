@@ -1,0 +1,7 @@
+{% extends "screens/chat.j2" %}
+{% import "g/_parts.j2" as p %}
+{# A narrow window (1000 × 700): the sidebar folds to its rail by itself, and the docked pane takes half of what is left. #}
+{% block size %}1000x700{% endblock %}
+{% block wincls %}folded{% endblock %}
+{% block css %}.dockpane{width:478px}.pomo{gap:16px}{% endblock %}
+{% block side %}{{ p.rail("chat") }}{% endblock %}

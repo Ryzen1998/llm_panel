@@ -1,0 +1,93 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{# First run: the installer. One page, the four things it will fetch, one button. state: ready | progress | error | done | nogpu #}
+{% set st = state | default("ready") %}
+{% block wincls %}bare{% endblock %}
+{% block titlebar %}{{ p.titlebar(search=false) }}{% endblock %}
+{% macro row(n, name, text, size="", s="wait") -%}
+<div class="sstep {{ {'fin': 'fin', 'now': 'now', 'err': 'err', 'off': 'is-off'}.get(s, 'wait') }}">
+  {% if s == "now" %}<span class="spin acc" style="width:16px;height:16px"></span>
+  {% elif s == "check" %}<span class="cb on">{{ icon("check") }}</span>
+  {% else %}<span class="st">{% if s == "fin" %}{{ icon("check") }}{% elif s == "err" %}{{ icon("x") }}{% endif %}</span>{% endif %}
+  <div class="who"><b>{{ name }}</b>{{ text }}</div>
+  {% if size %}<span class="meta">{{ size }}</span>{% endif %}
+  {{ caller() if caller else "" }}
+</div>
+{%- endmacro %}
+{% block panes %}
+<section class="pane">
+  <div class="setup-wrap">
+    <div class="setup">
+      <div class="head">{{ p.mark("lg") }}<div>
+        {% if st == "done" %}<h1>LLM Panel is ready</h1><p>The model is on this computer and starts with one click. Nothing you write leaves it.</p>
+        {% else %}<h1>Set up LLM Panel</h1><p>A private model on your own graphics card. Setup fetches four things into <span class="mono" style="font-size:12px">~/local-llm</span> and needs no administrator rights.</p>{% endif %}
+      </div></div>
+
+      {% if st == "nogpu" %}
+      <div class="gpu is-err"><span class="tile" style="color:var(--bad)">{{ icon("cpu") }}</span><div class="who"><b>No NVIDIA Blackwell GPU detected<span class="tag bad">Unsupported GPU</span></b><small>The engine needs an RTX 50-series card. Found: Intel UHD Graphics 770.</small></div></div>
+      {% else %}
+      <div class="gpu"><span class="tile">{{ icon("cpu") }}</span><div class="who"><b>NVIDIA GeForce RTX 5070 Ti<span class="tag ok">RTX 50-series · Blackwell</span></b><small>16 GB of video memory. The model uses about 12 GB of it, and about 7 GB of RAM.</small></div></div>
+      {% endif %}
+
+      <div style="border-top:1px solid var(--line)">
+      {% if st == "ready" %}
+        {{ row(1, "Basalt inference engine", "<small>The latest Linux x64 release, with its own Python environment.</small>") }}
+        {{ row(2, "CUDA 13 cuBLAS", "<small>Self-contained libraries, kept inside the data folder.</small>") }}
+        {{ row(3, "Qwen4 35B-A3B Unbound (NVFP4)", "<small>The model: uncensored, reads pictures, DFlash 2.</small>", "32.0 GiB · resumable") }}
+        {{ row(4, "OpenCode coding agent", "<small>Optional. Wired to this model; your other providers stay as they are.</small>", "", "check") }}
+      {% elif st == "nogpu" %}
+        {{ row(1, "Basalt inference engine", "<small>The latest Linux x64 release, with its own Python environment.</small>", "", "off") }}
+        {{ row(2, "CUDA 13 cuBLAS", "<small>Self-contained libraries, kept inside the data folder.</small>", "", "off") }}
+        {{ row(3, "Qwen4 35B-A3B Unbound (NVFP4)", "<small>The model: uncensored, reads pictures, DFlash 2.</small>", "32.0 GiB", "off") }}
+        {{ row(4, "OpenCode coding agent", "<small>Optional. Wired to this model; your other providers stay as they are.</small>", "", "off") }}
+      {% elif st == "progress" %}
+        {{ row(1, "Basalt inference engine", "<small>Installed, with its Python environment.</small>", "done · 48 s", "fin") }}
+        {{ row(2, "CUDA 13 cuBLAS", "<small>Installed.</small>", "done · 21 s", "fin") }}
+        {% call row(3, "Qwen4 35B-A3B Unbound (NVFP4)", "<small>Downloading · 13.2 of 32.0 GiB · 28 MB/s · about 11 minutes left</small>", "41 %", "now") %}<span class="prog"><i style="width:41%"></i></span>{% endcall %}
+        {{ row(4, "OpenCode coding agent", "<small>Waiting for the model.</small>") }}
+      {% elif st == "error" %}
+        {{ row(1, "Basalt inference engine", "<small>Installed, with its Python environment.</small>", "done · 48 s", "fin") }}
+        {{ row(2, "CUDA 13 cuBLAS", "<small>Installed.</small>", "done · 21 s", "fin") }}
+        {% call row(3, "Qwen4 35B-A3B Unbound (NVFP4)", "<small class='bad'>The download stopped: the connection was lost. 13.2 of 32.0 GiB are saved.</small>", "41 %", "err") %}<span class="prog bad"><i style="width:41%"></i></span>{% endcall %}
+        {{ row(4, "OpenCode coding agent", "<small>Waiting for the model.</small>") }}
+      {% else %}
+        {{ row(1, "Basalt inference engine", "<small>Installed, with its Python environment.</small>", "48 s", "fin") }}
+        {{ row(2, "CUDA 13 cuBLAS", "<small>Installed.</small>", "21 s", "fin") }}
+        {{ row(3, "Qwen4 35B-A3B Unbound (NVFP4)", "<small>Downloaded and checked.</small>", "32.0 GiB · 19 min", "fin") }}
+        {{ row(4, "OpenCode coding agent", "<small>Installed and wired to this model.</small>", "34 s", "fin") }}
+      {% endif %}
+      </div>
+
+      {% if st == "progress" %}
+      <div class="slog">Fetching latest Basalt Linux x64 release…
+Checksum verified.
+Syncing Basalt Python environment (uv sync)…
+Downloading nvidia-cublas (CUDA 13) wheel…
+<b>Downloading Qwen4-35B-A3B-Unbound-NVFP4.basalt (~32.0 GiB, resumable)…</b></div>
+      {% endif %}
+
+      <div class="foot">
+        {% if st == "ready" %}
+        <button class="btn lg primary">{{ icon("download") }}Install and set up</button>
+        <span class="meta">needs 36 GB · 212 GB free on this disk</span>
+        <span class="sp"></span>
+        <span class="meta" style="margin:0 4px 0 0">context</span><div class="dd">256K tokens{{ icon("chevron-down") }}</div>
+        {% elif st == "progress" %}
+        <button class="btn lg">Cancel</button>
+        <span class="meta">Downloads are kept: you can stop now and carry on any time.</span>
+        {% elif st == "error" %}
+        <button class="btn lg primary">{{ icon("refresh-cw") }}Try again</button>
+        <button class="btn lg">Close</button>
+        <span class="meta">Nothing is lost: it carries on from 13.2 GiB.</span>
+        {% elif st == "nogpu" %}
+        <button class="btn lg primary">{{ icon("globe") }}Use a model on another computer…</button>
+        <button class="btn lg">Quit</button>
+        {% else %}
+        <button class="btn lg primary">Start chatting<span class="kbd">{{ icon("corner-down-left") }}</span></button>
+        <span class="meta">36.4 GB in ~/local-llm · took 21 minutes</span>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

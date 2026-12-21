@@ -1,0 +1,23 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{# Code: no project open yet. #}
+{% block side %}{{ p.sidebar("codeempty", "ready") }}{% endblock %}
+{% block status %}{{ p.statusbar("code") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  <div class="pane-h"><div class="title">Code</div><span class="sp"></span><button class="ib is-off">{{ icon("square-terminal") }}</button><button class="ib">{{ icon("ellipsis") }}</button></div>
+  <div class="empty">
+    <span class="tile lg">{{ icon("folder-open") }}</span>
+    <h2>Open a project</h2>
+    <p>The agent works inside one folder: it reads, edits and runs commands there. Anything outside that folder asks you first, in every mode.</p>
+    <div style="display:flex;gap:8px;margin-top:18px"><button class="btn lg primary">{{ icon("folder-open") }}Open a folder…<span class="kbd">Ctrl O</span></button></div>
+    <div class="meta" style="margin-top:10px">or drop a folder on the window</div>
+    <div class="recent">
+      <div class="gh"><span class="caps">Recent projects</span></div>
+      <div class="it is-hover">{{ icon("folder") }}<span class="nm"><b>tollbooth</b><span class="meta">~/code/tollbooth</span></span><span class="meta">4 sessions · 2 h ago</span></div>
+      <div class="it">{{ icon("folder") }}<span class="nm"><b>panel-rs</b><span class="meta">~/local-llm/panel-rs</span></span><span class="meta">11 sessions · yesterday</span></div>
+      <div class="it">{{ icon("folder") }}<span class="nm"><b>dotfiles</b><span class="meta">~/dotfiles</span></span><span class="meta">1 session · 3 w ago</span></div>
+    </div>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,34 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_settings.j2" as s %}
+{# MCP servers · On this machine: what other apps are set up with, read only, to copy into your own list. #}
+{% block side %}{{ p.sidebar("code", "ready", foot="settings", live="") }}{% endblock %}
+{% block status %}{{ p.statusbar("ask") }}{% endblock %}
+{% macro found(name, cmd, ic="box", added=false) -%}
+<div class="srv">
+  <span class="tile">{{ icon(ic) }}</span>
+  <div class="who"><b>{{ name }}</b><small>{{ cmd }}</small></div>
+  {% if added %}<span class="meta" style="display:flex;gap:6px;align-items:center;color:var(--ok)">{{ icon("check", size=12) }}in your list</span>{% else %}<button class="btn sm">{{ icon("plus") }}Add</button>{% endif %}
+</div>
+{%- endmacro %}
+{% block panes %}
+{% call s.frame("mcp") %}
+{{ s.mcp_tabs("machine") }}
+<div class="note info">{{ icon("info") }}<span>Servers that other apps on this computer are set up with. LLM Panel only reads their settings: Add copies a server into your own list, and the other app stays as it is.</span></div>
+<div class="page">
+  <div class="page-col">
+    <div class="grp"><b>Claude Desktop</b><span class="path">~/.config/Claude/claude_desktop_config.json</span></div>
+    {{ found("filesystem", "npx -y @modelcontextprotocol/server-filesystem ~/code", "folder", true) }}
+    {{ found("brave-search", "npx -y @modelcontextprotocol/server-brave-search", "search") }}
+    <div class="grp"><b>Claude Code</b><span class="path">~/.claude.json</span></div>
+    {{ found("context7", "npx -y @upstash/context7-mcp", "book-open") }}
+    {{ found("playwright", "npx -y @playwright/mcp@latest --headless", "globe", true) }}
+    <div class="grp"><b>Cursor</b><span class="path">~/.cursor/mcp.json</span></div>
+    {{ found("linear", "https://mcp.linear.app/sse", "square-check-big") }}
+    <div class="grp"><b>VS Code</b><span class="path">~/.config/Code/User/mcp.json</span></div>
+    {{ found("memory", "npx -y @modelcontextprotocol/server-memory", "brain") }}
+    <p class="meta" style="padding-top:12px">Also looked in OpenCode, Windsurf and Codex: nothing found.</p>
+  </div>
+</div>
+{% endcall %}
+{% endblock %}

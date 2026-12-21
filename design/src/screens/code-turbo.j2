@@ -1,0 +1,32 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "g/_convo.j2" as c %}
+{% import "shared/_data.j2" as d %}
+{# Code, Turbo mode: the agent is working and nothing asks. The pane shows your own terminal. #}
+{% block side %}{{ p.sidebar("code", "ready", live="work") }}{% endblock %}
+{% block status %}{{ p.statusbar("turbo") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_code(0, term=true, compact=true) }}
+  <div class="thread">
+    <div class="flow">
+      {{ c.task_ask() }}
+      <div class="msg">
+        <span class="av m">{{ icon("sparkles") }}</span>
+        <div>
+          {{ p.ai_head("15:21", thought="3 s", actions=false, right='<span class="meta">step 8</span>') }}
+          <div class="body"><p>I'll read the bucket and its tests first.</p></div>
+          <div class="steps">{{ c.steps_read() }}{{ c.steps_edits(3) }}</div>
+          <div class="body"><p>Both edits are in. Now the tests.</p></div>
+          <div class="steps" style="margin-bottom:0">
+            <div class="step"><span class="verb caps acc">Run</span><code>cargo test --test bucket</code><span class="meta"><span class="run"><span class="spin acc" style="width:10px;height:10px"></span>running · 3 s</span></span></div>
+            <div class="out" style="margin-bottom:0"><span class="l">   Compiling tollbooth v0.4.1 (/home/ash/code/tollbooth)</span><span class="l">    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.82s</span><span class="l">running 7 tests<span class="stream" style="height:13px;width:6px;background:var(--textMuted)"></span></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="dock">{{ p.composer_code("working", "Turbo", wait="0:19") }}</div>
+</section>
+{% call c.codepane("terminal", 2) %}{{ c.terminal_body() }}{% endcall %}
+{% endblock %}

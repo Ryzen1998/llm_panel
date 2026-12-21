@@ -1,0 +1,31 @@
+{% extends "g/_layout.j2" %}
+{% import "g/_parts.j2" as p %}
+{% import "shared/_data.j2" as d %}
+{# Code: a project opened for the first time brings its own MCP servers. Nothing of them starts before the answer. #}
+{% block side %}{{ p.sidebar("code", "ready", fresh=true) }}{% endblock %}
+{% block status %}{{ p.statusbar("ask") }}{% endblock %}
+{% block panes %}
+<section class="pane">
+  {{ p.pane_h_code(0, used="0", pct=0, title="New session", mcp=3) }}
+  <div class="empty">
+    <span class="tile lg">{{ icon("code-xml") }}</span>
+    <h2>New session in tollbooth</h2>
+    <p>Describe a task. The agent reads, edits and runs commands in <span class="mono" style="font-size:12px;white-space:nowrap">~/code/tollbooth</span>, and in Ask mode it asks before each change.</p>
+  </div>
+  <div class="dock">
+    {% call p.gate("This project has its own MCP servers", ".mcp.json · 2 servers", "", "plug") %}
+    <p>They are programs named in the project's files. Allow them only if you trust this project.</p>
+    <div class="args" style="padding:2px 10px;white-space:normal">
+      <div class="srvmini"><b>fetch</b><span>uvx mcp-server-fetch</span></div>
+      <div class="srvmini" style="border-top:1px solid var(--line)"><b>postgres</b><span>npx -y @modelcontextprotocol/server-postgres postgresql://localhost/tollbooth</span></div>
+    </div>
+    <div class="gate-row">
+      <button class="btn primary lg">Allow it</button>
+      <button class="btn ghost lg">Don't allow</button>
+      <span class="why">You can switch each one on or off later, on the MCP page.</span>
+    </div>
+    {% endcall %}
+    {{ p.composer_code("idle", "Ask") }}
+  </div>
+</section>
+{% endblock %}

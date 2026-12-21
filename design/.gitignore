@@ -1,3 +1,7 @@
 .render/
 .build/
 __pycache__/
+# the @2x set of Step 2 is made on demand (SCALES=2 src/render.sh screens/ components/; src/qt_gallery.py)
+screens/*@2x.png
+components/*@2x.png
+system/*@2x.png

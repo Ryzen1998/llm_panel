@@ -1,23 +1,83 @@
-# LLM Panel redesign: three directions
+# LLM Panel redesign
 
-Step 1 of the redesign for the Qt Quick version. Three clearly different looks, each drawn on the same five screens
-with the same content, so they can be compared like for like. Nothing here carries over the egui look.
+The new look for the Qt Quick version of LLM Panel. Nothing here carries over the egui look.
 
-Pick one, or parts of several. Step 2 turns the pick into the design system: `Theme.qml`, every component with its
-states, and every screen.
+- **Step 1** drew three directions (A Hearth, B Graphite, C Aurora). The owner picked **B · Graphite**.
+- **Step 2**, this folder's main content, turns Graphite into the design system: the tokens as a `Theme.qml`
+  singleton, every component with its states, every screen, and a QML kit that fits the Qt foundation
+  (`claude/qt-foundation`).
 
 ## Where to look
 
-`directions/overview.png` shows all fifteen pictures on one sheet. Each screen is a 1440×900 PNG with a `@2x` copy
-(2880×1800) beside it, in `directions/<a|b|c>/`:
+Start with **[system/SPEC.md](system/SPEC.md)**: the rules, the screen list and how to build it in Qt.
 
-| Screen | File |
+| What | Where |
 |---|---|
-| Chat: a reply with code blocks, and an artifact open inside the window | `chat.png` |
-| Code, mid-task: the agent asks to run a command (Ask mode) | `code.png` |
-| Code, after a task: the Review list of changed files, with a diff | `review.png` |
-| Sidebar: Chat, Code, search, collapsed, and the model card's states | `sidebar.png` |
-| Settings | `settings.png` |
+| The rules | `system/SPEC.md` |
+| Every value (159 tokens) | `system/TOKENS.md`, generated from `system/tokens.toml` |
+| Every component and state, 8 sheets | `components/`: `foundations`, `buttons`, `inputs`, `overlays`, `lists`, `messages`, `gates`, `chrome` |
+| Every screen, 43 pictures | `screens/`; all of them on one sheet in `screens/overview.png` |
+| The QML kit (module `LlmPanel`) | `system/LlmPanel/`: `Theme.qml`, `Icons.qml` and 25 components |
+| The kit drawn by Qt itself | `system/gallery.png`, from `system/Gallery.qml` |
+| Code colours for syntect | `system/graphite.tmTheme` |
+| The mono font and its licence | `system/fonts/` |
+| Step 1's three directions | `directions/` |
+
+Screens are 1440×900 PNGs (`window-narrow` is 1000×700). The sheets are 1440 wide and as tall as they need.
+
+## Rebuilding
+
+```
+python3 design/src/tokens.py       # tokens.toml -> Theme.qml, TOKENS.md, graphite.tmTheme, the mockups' CSS
+python3 design/src/icons_qml.py    # src/icons/*.svg -> LlmPanel/Icons.qml
+python3 design/src/build.py        # templates -> design/.build/*.html
+design/src/render.sh screens/ components/    # -> design/screens/*.png, design/components/*.png
+python3 design/src/contact.py      # -> design/screens/overview.png
+python3 design/src/qt_gallery.py   # loads the kit in Qt, checks it, -> system/gallery.png
+```
+
+- Needs Python 3 with Jinja2, Pillow and PySide6 (Qt 6), and Firefox. Nothing is downloaded.
+- `render.sh` takes name filters (`render.sh screens/code-`) and makes each picture at 1x and 2x; `SCALES=1` makes
+  only the 1x. The `@2x` pictures of Step 2 are not in git (they triple its size): make them when needed.
+- Firefox runs headless with a profile of its own in `design/.render/` (not in git). Qt runs without a screen
+  (`QT_QPA_PLATFORM=offscreen`). No window opens on the desktop.
+- The mockups are Jinja2 templates: `src/screens/`, `src/components/`, with Graphite's parts and stylesheet in
+  `src/g/` and the shared content (the conversation, the coding task, the diff) in `src/shared/`. Their CSS reads
+  the same tokens as `Theme.qml`, so the pictures and the QML can't disagree about a value.
+- Change a value in `system/tokens.toml`, never in `Theme.qml` or the CSS.
+- Don't re-render `directions/` unless Step 1 is being changed: `render.sh a/ b/ c/`, then `overview.py`.
+
+## What Step 2 decided
+
+Graphite as the owner picked it, with B's own window buttons, Review pane, Settings page and search field. Beyond
+that (details and reasons in the spec):
+
+- **Fonts:** Inter 400 and 600 and Adwaita Mono 400, all bundled; no other weights and no italic. Nothing was
+  downloaded, and nothing needs to be.
+- **Icons:** Lucide (ISC), drawn from path data by `Icon.qml`, so they take any colour and size and need no
+  image files. This replaces Phosphor.
+- **Artifacts stay**, in the docked pane on the right (Qt WebEngine in the build).
+- **New next to today's app:** Settings as a page, a search-and-commands field in the title bar (Ctrl+K), a status
+  bar, the approval docked above the composer, starters on the empty chat, text size in four steps, and one new
+  shortcut (Ctrl+\\ for the artifact pane). Each can be dropped without touching the rest.
+
+## What is checked, and what isn't
+
+- Every picture was looked at after its last change.
+- The QML kit loads in Qt 6.12 without warnings, `qmllint` passes, and a script checks with a real pointer and
+  keyboard that a button's hover, pressed and focus colours are the tokens'.
+- The foundation's `Theme.qml` and the five files the kit replaces were compared by script: the kit has every
+  name, property and signal they have.
+- **Not checked:** the kit inside the real app, anything on a GPU (shadows and glows are not drawn by Qt's software
+  renderer, which is what the gallery uses), Windows.
+
+# Step 1: the three directions
+
+Kept for the record. Three clearly different looks, each drawn on the same five screens with the same content.
+`directions/overview.png` shows all fifteen pictures on one sheet; each screen is a 1440×900 PNG with a `@2x` copy
+beside it, in `directions/<a|b|c>/`: `chat`, `code`, `review`, `sidebar`, `settings`.
+
+I recommended A (Hearth) as the nearest to Claude Desktop and the cheapest to build well; the owner picked B.
 
 ## The three directions
 
@@ -60,12 +120,6 @@ The idea: the app as a few frosted panels floating on a slow wash of colour. Rou
   The approval is a card with a glowing edge. The Review list is a card in the conversation, each file opening in
   place. Settings is a frosted dialog with tabs and grouped rows.
 - **Closest to:** GNOME's own apps, with more colour.
-
-## My recommendation
-
-**A (Hearth).** It is the calmest and the most "finished" of the three, it is the nearest to the Claude Desktop feel
-the owner asked for, and it is the cheapest to build well in Qt Quick: flat surfaces and text, no blur. If the lilac
-and rose are missed, A's accent is one token and can carry them.
 
 ## The same in all three
 
@@ -118,16 +172,3 @@ All are open-licensed and can be bundled, so Linux and Windows look the same.
 - **Icons:** Lucide (ISC). The ones the mockups use are in `src/icons/`, with the licence.
 - **Not tried, because they need a download:** Source Serif 4 or Newsreader for A's prose, Geist Mono or IBM Plex Mono
   for B. Say so if you want them tried in Step 2.
-
-## Rebuilding the pictures
-
-```
-python3 design/src/build.py     # templates -> design/.build/*.html
-design/src/render.sh            # -> design/directions/<a|b|c>/*.png, 1x and 2x
-python3 design/src/overview.py  # -> design/directions/overview.png
-```
-
-- Needs Python 3 with Jinja2 and Pillow, and Firefox.
-- The pages are Jinja2 templates in `src/<a|b|c>/`; the shared content (the conversation, the coding task, the diff)
-  is in `src/shared/`.
-- Firefox runs headless with a profile of its own in `design/.render/` (not in git).
