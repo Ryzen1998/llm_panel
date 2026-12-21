@@ -133,17 +133,39 @@ impl Rig {
         s
     }
 
-    /// Waits for the session's turn to end.
+    /// Waits for the session's turn to end. (`session/wait` also says "idle" before a turn just
+    /// asked for has begun: the turn counts as ended once the person's last message has an answer.)
     fn idle(&self, session: &str) {
         let end = Instant::now() + Duration::from_secs(60);
         while Instant::now() < end {
             if let Ok(w) = self.client.wait(session, 5000)
                 && w.get("reason").and_then(|r| r.as_str()) == Some("idle")
             {
-                return;
+                if self.answered(session) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
             }
         }
         panic!("the session didn't end its turn");
+    }
+
+    /// A turn ended after the person's last message in the session (dsh puts it in the session's
+    /// inbox first, then into the turn).
+    fn answered(&self, session: &str) -> bool {
+        let req = serde_json::json!({"request": {"address": {"kind": "session", "sessionId": session}, "maxMessages": 200}});
+        let Ok(page) = self.client.call("session/events", req, Duration::from_secs(10)).and_then(llm_panel_engine::dsh::client::inner) else {
+            return true;
+        };
+        let events: Vec<&serde_json::Value> = page["records"].as_array().into_iter().flatten().map(|r| &r["event"]).collect();
+        let typed = |e: &serde_json::Value| {
+            let user = |m: &serde_json::Value| m.pointer("/source/kind").and_then(|k| k.as_str()) == Some("user");
+            (e["type"] == "user/message" && user(&e["data"])) || (e["type"] == "agent/inbox/spliced" && e["data"]["inserted"].as_array().is_some_and(|v| v.iter().any(user)))
+        };
+        let Some(last) = events.iter().rposition(|e| typed(e)) else {
+            return true;
+        };
+        events[last + 1..].iter().any(|e| e["type"] == "turn/end")
     }
 
     fn row(&self, secs: u64, pred: impl Fn(&Row) -> bool) -> Option<Row> {
@@ -619,9 +641,9 @@ fn settings_change_live_and_last() {
     }
     // a second model on the scripted server, so that a subagent's model shows
     let rig = rig_with("settings", |cfg| {
+        // after the first model's entry, the line that names the next patch
         let model = &mut cfg.patches[0].1;
-        let first = "            maxTokens: 16384\n";
-        let at = model.find(first).expect("the model patch's first model") + first.len();
+        let at = model.find("\n\n- id:").expect("the model patch's second entry") + 1;
         model.insert_str(at, "          - id: \"qwen4-other\"\n            name: \"Other\"\n            contextWindow: 32768\n            maxTokens: 16384\n");
     });
     let all = rig.client.call("settings/describe", json!({}), Duration::from_secs(20)).expect("settings/describe");

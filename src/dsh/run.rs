@@ -193,14 +193,24 @@ impl Instance {
                 return Err("Stopped while starting.".into());
             }
         };
-        match Client::sign_in(port, &url) {
-            Ok(c) => inst.client = c,
-            Err(e) => {
-                inst.stop(Duration::from_secs(3));
-                return Err(format!("Couldn't sign in to DeepSeek Harness: {e}"));
+        // a busy machine can keep dsh from answering for a while: tried again until the start's time
+        // is up (each try waits 10 s)
+        loop {
+            match Client::sign_in(port, &url) {
+                Ok(c) => {
+                    inst.client = c;
+                    return Ok(inst);
+                }
+                Err(e) if e.code == "io" && inst.running() && Instant::now() < end && !cancel.load(std::sync::atomic::Ordering::Relaxed) => {
+                    push(&inst.log, format!("(LLM Panel) signing in failed, trying again: {e}"));
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                Err(e) => {
+                    inst.stop(Duration::from_secs(3));
+                    return Err(format!("Couldn't sign in to DeepSeek Harness: {e}"));
+                }
             }
         }
-        Ok(inst)
     }
 
     /// dsh is still running (not reaped).
