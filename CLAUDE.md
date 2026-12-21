@@ -643,11 +643,13 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   the model in use as the egui app does: OpenCode's config merged, dsh with the patch that holds the model and then
   job 1's privacy layer (`dsh::launch_patch`, `launch_env`), Aider with its model metadata. `PopupMenu.openOver` keeps
   a menu over a button at the window's foot as it grows.
-  - Quitting (`QuitPrompt.qml`, from the window's `onClosing`) asks while something LLM Panel started runs or a reply
-    is on its way: Cancel (it has the keyboard), "Leave them and quit" (egui's "Keep running"), "Stop them and quit"
-    (the tools by their process groups, the coding agents and the Hermes dashboard by what they run, the model
-    through `Core::shutdown(true)`, which gives it time to exit). Drawn as the design's quit prompt; the Code screen's
-    `RunningQuitPrompt` (merged from `claude/qt-redesign`, not mounted) takes it over then.
+  - Quitting asks, from the window's `onClosing`, while something LLM Panel started runs or a reply is on its way:
+    the design's one quit prompt, `RunningQuitPrompt` (SPEC section 9), with what Chat and Tools started as its
+    `reasons` (`Main.quitReasons`, from `Backend.running()`) and an empty `RunningWatch` until the Code screen
+    mounts the Running list. "Keep running" (it has the keyboard) keeps the window; the red button stops it all and
+    quits (the tools by their process groups, the coding agents and the Hermes dashboard by what they run, the
+    model through `Core::shutdown(true)`, which gives it time to exit). egui's third choice, quitting and leaving
+    them running, is not offered.
 - Single window, shared with the egui app: `daemon::start_window` and `serve_raises` take the lock
   (`~/local-llm/llm-panel.lock`) and the socket (`$XDG_RUNTIME_DIR/llm-panel.sock`, or `LLM_PANEL_SOCK`). A second
   launch of either app asks the open window forward and exits; the socket goes when the window closes. With
@@ -769,8 +771,8 @@ Windows PC).
 - **2026-12-21, Qt Settings, model card and Tools** (branch `claude/qt-foundation`, not merged): Settings as a page
   with every setting the egui app has (Code agent and MCP servers stand-ins), the model card's Start and Stop, its
   two menus, the server log and the engine in the status bar, Tools (Hermes TUI, OpenCode, DeepSeek Harness with job
-  1's privacy layer, Aider, each in a terminal for a project) and a quit prompt that handles what they leave running
-  as egui does (see "Qt app"). Engine: `Server::own_only` (`Core::own_server_only`: under test, Stop signals only the
+  1's privacy layer, Aider, each in a terminal for a project) and the design's quit prompt, which names what they started
+  and stops it (see "Qt app"). Engine: `Server::own_only` (`Core::own_server_only`: under test, Stop signals only the
   pid the core started), `server::engine_name`, `Core::set_profiles`, `recent_projects` / `remember_project` /
   `forget_project`; `text_size`, `enter_sends` and `presets` settable. Fixes: a numbered item after a code block keeps
   its number; search snippets drop artifact tags. On a private headless mutter: every scenario passes with no QML

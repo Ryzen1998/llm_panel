@@ -25,7 +25,7 @@ import LlmPanel
 //   memorymode:0|1  addfact:TEXT
 //   tools (the Tools menu)  toolspage:KEY (a tool's page)  tool:KEY=DIR (opens a tool: a stand-in)
 //   running (logs what quitting would leave running)  close (the window's close: it may ask)
-//   quitchoice:cancel|leave|stop (the quit prompt's answer)
+//   quitchoice:keep|quit (the quit prompt's answer)
 // spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
 // comes late is a real drop and not a frame there was nothing new to draw.
 Item {
@@ -403,11 +403,10 @@ Item {
             break;
         case "quitchoice":
             log("quit prompt: " + arg);
+            log("quit prompt says: " + JSON.stringify(t.quitPrompt.reasons));
             t.quitPrompt.close();
-            if (arg === "leave")
-                t.quitPrompt.leaveRequested();
-            else if (arg === "stop")
-                t.quitPrompt.stopRequested();
+            if (arg === "quit")
+                t.quitPrompt.quitRequested();
             break;
         case "quit":
             log("quit");
