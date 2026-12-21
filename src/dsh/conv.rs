@@ -1,0 +1,810 @@
+//! A dsh conversation in the Code screen's terms: the frames of `session/follow` (a snapshot, the
+//! durable events, the live `assistant-stream` frames) become [`Ev`]s, and a session's stored
+//! events become its transcript ([`HistoryMessage`] rows), as jcode gives them.
+//!
+//! What dsh sends, in order, for one model reply: an `assistant-stream` `start`, `chunk`s (the
+//! model's raw stream: reasoning, text and tool-call deltas, then each block whole at its
+//! `block-end`, the usage, the finish), the durable `assistant/message`, then the stream's `end`
+//! (committed, with the message's seq, or abandoned). Then a `tool/call` and a `tool/result` per
+//! call, and at last `turn/end`.
+use crate::agent::{Ev, HistoryMessage, HistoryTool, Image, StopReason, TodoItem, TodoSnapshot, ToolInfo};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+/// The streamed reply in flight.
+#[derive(Default)]
+struct Attempt {
+    id: String,
+    /// The text streamed so far (all text blocks, in order).
+    text: String,
+    /// Reasoning is streaming (a `ReasoningDone` is owed).
+    thinking: bool,
+    /// Tool calls started from the stream.
+    tools: HashSet<String>,
+    /// The durable message came (its seq): its text needs nothing more.
+    committed: Option<u64>,
+}
+
+/// One session's translation state.
+#[derive(Default)]
+pub struct Conv {
+    attempt: Option<Attempt>,
+    /// Tool names by call id, for `tool/result` (which names only the call).
+    tools: HashMap<String, String>,
+    /// Calls whose `ToolStart` the screen has had (from the stream or a durable `tool/call`).
+    started: HashSet<String>,
+    /// Calls whose input the screen has (`ToolCall` sent).
+    called: HashSet<String>,
+    /// Their inputs (the loop guard compares commands).
+    inputs: HashMap<String, Value>,
+    /// Calls that have their result.
+    done: HashSet<String>,
+    /// The highest durable seq seen (records at or below it are skipped when a snapshot repeats them).
+    pub last_seq: Option<u64>,
+    /// The context window the requests use (from `request/context`).
+    pub window: Option<u64>,
+    /// The prompt size of the last model call (input + cache reads) and its output.
+    pub used: Option<(u64, u64)>,
+    /// The agent's latest todo list.
+    pub todos: Option<TodoSnapshot>,
+    /// A turn is open (`turn/start` seen, `turn/end` not yet).
+    pub in_turn: bool,
+    /// The session's title.
+    pub title: Option<String>,
+    /// The model and effort the session uses (`model/selection`).
+    pub model: Option<(String, String, Option<String>)>,
+    /// dsh's plan mode is on (`plan/mode`).
+    pub plan_mode: Option<bool>,
+    /// The tools the model was offered last (`request/header`).
+    pub offered: Vec<ToolInfo>,
+    /// The model route the session's requests use (provider, model).
+    pub route: Option<(String, String)>,
+}
+
+/// What a frame meant beyond the events it gave.
+#[derive(Debug, Default, PartialEq)]
+pub struct Noted {
+    /// A turn started (`turn/start`).
+    pub turn_started: bool,
+    /// The turn ended.
+    pub turn_ended: bool,
+    /// Steering reached the model (a `next-step` item was taken).
+    pub steered: bool,
+    /// A tool call failed: (tool, error text, its input).
+    pub failed: Vec<(String, String, Value)>,
+    /// Compaction ran (manual or automatic): its summary was committed.
+    pub compacted: bool,
+}
+
+fn s(v: &Value, k: &str) -> String {
+    v.get(k).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+/// The text of content blocks (`text` blocks only), joined.
+pub fn text_of(content: &Value) -> String {
+    content.as_array().into_iter().flatten().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("")
+}
+
+/// A tool call's arguments (raw JSON text) as a value; the text itself if it doesn't parse.
+pub fn args_of(raw: &str) -> Value {
+    serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
+}
+
+/// A tool call's input as the screen reads it: dsh's `apply_patch` names its patch `input`, the
+/// screen (as jcode) `patch_text`, so a patch gets both.
+pub fn screen_input(name: &str, raw: &str) -> Value {
+    screen_args(name, args_of(raw))
+}
+
+/// [`screen_input`] for arguments already read.
+pub fn screen_args(name: &str, mut v: Value) -> Value {
+    if name == "apply_patch"
+        && v.get("patch_text").is_none()
+        && let Some(p) = v.get("input").and_then(Value::as_str).map(str::to_string)
+    {
+        v["patch_text"] = Value::String(p);
+    }
+    v
+}
+
+/// dsh's tool names the screen knows by another: its plan list is `todo_write`.
+pub fn screen_tool(name: &str) -> &str {
+    match name {
+        "todo_write" => "todowrite",
+        n => n,
+    }
+}
+
+impl Noted {
+    fn merge(&mut self, o: Noted) {
+        self.turn_started |= o.turn_started;
+        self.turn_ended |= o.turn_ended;
+        self.steered |= o.steered;
+        self.failed.extend(o.failed);
+        self.compacted |= o.compacted;
+    }
+}
+
+impl Conv {
+    /// One frame of `session/follow` for session `sid`: the events for the screen go to `out`.
+    pub fn frame(&mut self, sid: &str, frame: &Value, out: &mut Vec<Ev>) -> Noted {
+        let mut noted = Noted::default();
+        match frame["type"].as_str() {
+            Some("snapshot") => {
+                // the records the snapshot repeats are history (the screen asks for it); only
+                // what runs now matters: a turn open, a reply streaming
+                let records = frame["records"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                // opened again (the stream broke): what happened meanwhile is shown now
+                let reopened = self.last_seq.is_some();
+                for r in records {
+                    let e = &r["event"];
+                    if reopened {
+                        let n = self.event(sid, e, out);
+                        noted.merge(n);
+                    } else {
+                        self.quiet(e);
+                        self.past_call(e);
+                    }
+                }
+                if let Some(seq) = frame["cursor"].as_u64() {
+                    self.last_seq = Some(self.last_seq.map_or(seq, |l| l.max(seq)));
+                }
+                if let Some(t) = frame.pointer("/projections/values/title").and_then(Value::as_str) {
+                    self.title = Some(t.to_string());
+                }
+                if let Some(p) = frame.pointer("/projections/values/plan/active").and_then(Value::as_bool) {
+                    self.plan_mode = Some(p);
+                }
+                if let Some(a) = frame.pointer("/assistantStream/activeAttempt").filter(|a| a.is_object()) {
+                    // a reply already streaming: what came so far, then the rest as it comes (a
+                    // reply the screen had part of starts again)
+                    let id = s(a, "attemptId");
+                    if let Some(old) = self.attempt.take().filter(|old| old.id == id && !old.text.is_empty()) {
+                        out.push(Ev::TextReplace { session_id: sid.into(), text: String::new(), message_id: Some(old.id) });
+                    }
+                    self.attempt = Some(Attempt { id, ..Attempt::default() });
+                    for rec in a["stream"].as_array().into_iter().flatten() {
+                        for chunk in expand(rec) {
+                            self.chunk(sid, &chunk, out);
+                        }
+                    }
+                }
+            }
+            Some("event") => noted = self.event(sid, &frame["event"], out),
+            Some("assistant-stream") => {
+                let f = &frame["frame"];
+                match f["type"].as_str() {
+                    Some("start") => {
+                        self.close_attempt(sid, out);
+                        self.attempt = Some(Attempt { id: s(f, "attemptId"), ..Attempt::default() });
+                    }
+                    Some("chunk") => self.chunk(sid, &f["chunk"], out),
+                    Some("end") => {
+                        let committed = f.pointer("/outcome/kind").and_then(Value::as_str) == Some("committed");
+                        if !committed && let Some(a) = &self.attempt {
+                            // an abandoned reply (an error before its end): its text goes
+                            if !a.text.is_empty() {
+                                out.push(Ev::TextReplace { session_id: sid.into(), text: String::new(), message_id: Some(a.id.clone()) });
+                            }
+                        }
+                        self.close_attempt(sid, out);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        noted
+    }
+
+    /// Ends the streamed reply: its thinking and text are done.
+    fn close_attempt(&mut self, sid: &str, out: &mut Vec<Ev>) {
+        if let Some(a) = self.attempt.take() {
+            if a.thinking {
+                out.push(Ev::ReasoningDone { session_id: sid.into(), duration_secs: None });
+            }
+            if !a.text.is_empty() {
+                out.push(Ev::TextDone { session_id: sid.into(), message_id: Some(a.id) });
+            }
+        }
+    }
+
+    /// A raw stream chunk of the reply in flight.
+    fn chunk(&mut self, sid: &str, c: &Value, out: &mut Vec<Ev>) {
+        let Some(a) = self.attempt.as_mut() else { return };
+        match c["type"].as_str() {
+            Some("reasoning-delta") => {
+                let t = s(c, "text");
+                if !t.is_empty() {
+                    a.thinking = true;
+                    out.push(Ev::ReasoningDelta { session_id: sid.into(), text: t });
+                }
+            }
+            Some("text-delta") => {
+                let t = s(c, "text");
+                if !t.is_empty() {
+                    if a.thinking {
+                        a.thinking = false;
+                        out.push(Ev::ReasoningDone { session_id: sid.into(), duration_secs: None });
+                    }
+                    a.text.push_str(&t);
+                    out.push(Ev::TextDelta { session_id: sid.into(), text: t, message_id: Some(a.id.clone()) });
+                }
+            }
+            Some("tool-call-delta") => {
+                let id = s(c, "id");
+                if id.is_empty() {
+                    return;
+                }
+                if a.thinking {
+                    a.thinking = false;
+                    out.push(Ev::ReasoningDone { session_id: sid.into(), duration_secs: None });
+                }
+                if !a.tools.contains(&id) && !self.started.contains(&id) {
+                    let name = c["name"].as_str().map(str::to_string).or_else(|| self.tools.get(&id).cloned()).unwrap_or_default();
+                    if name.is_empty() {
+                        return;
+                    }
+                    a.tools.insert(id.clone());
+                    self.started.insert(id.clone());
+                    self.tools.insert(id.clone(), name.clone());
+                    out.push(Ev::ToolStart { session_id: sid.into(), call_id: id.clone(), name: screen_tool(&name).to_string() });
+                }
+                let d = s(c, "argumentsDelta");
+                if !d.is_empty() {
+                    out.push(Ev::ToolInputDelta { session_id: sid.into(), call_id: id, delta: d });
+                }
+            }
+            Some("block-end") if c.pointer("/block/type").and_then(Value::as_str) == Some("reasoning") => {
+                if a.thinking {
+                    a.thinking = false;
+                    out.push(Ev::ReasoningDone { session_id: sid.into(), duration_secs: None });
+                }
+            }
+            Some("block-end") if c.pointer("/block/type").and_then(Value::as_str) == Some("tool-call") => {
+                // the call's whole input, as the model wrote it
+                let b = &c["block"];
+                let id = s(b, "id");
+                if let Some(name) = self.tools.get(&id).cloned() {
+                    let input = screen_input(&name, b["arguments"].as_str().unwrap_or(""));
+                    self.called.insert(id.clone());
+                    self.inputs.insert(id.clone(), input.clone());
+                    out.push(Ev::ToolCall { session_id: sid.into(), call_id: id, name: screen_tool(&name).to_string(), input });
+                }
+            }
+            Some("usage") => {
+                let u = &c["usage"];
+                let input = u["inputTokens"].as_u64().unwrap_or(0);
+                let cache = u["cacheReadTokens"].as_u64().unwrap_or(0);
+                let output = u["outputTokens"].as_u64().unwrap_or(0);
+                self.used = Some((input + cache, output));
+                out.push(Ev::TokenUsage {
+                    session_id: sid.into(),
+                    input,
+                    output,
+                    prompt_tokens: Some(input + cache),
+                    cache_read_input: (cache > 0).then_some(cache),
+                    effective_budget: self.window.map(|w| w as usize),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Keeps what a past event says about the session's state, without telling the screen.
+    fn quiet(&mut self, e: &Value) {
+        let d = &e["data"];
+        if let Some(seq) = e["seq"].as_u64() {
+            self.last_seq = Some(self.last_seq.map_or(seq, |l| l.max(seq)));
+        }
+        match e["type"].as_str() {
+            Some("turn/start") => self.in_turn = true,
+            Some("turn/end") => self.in_turn = false,
+            Some("request/context") => {
+                self.window = d["contextWindow"].as_u64().or(self.window);
+                if let (Some(p), Some(m)) = (d["provider"].as_str(), d["model"].as_str()) {
+                    self.route = Some((p.to_string(), m.to_string()));
+                }
+            }
+            Some("todo/write") => self.todos = Some(todos_of(d)),
+            Some("session/title") => self.title = d["title"].as_str().map(str::to_string).or(self.title.take()),
+            Some("model/selection") => {
+                self.model = Some((s(d, "provider"), s(d, "model"), d["reasoningEffort"].as_str().map(str::to_string)));
+                self.route = Some((s(d, "provider"), s(d, "model")));
+            }
+            Some("plan/mode") => self.plan_mode = d["active"].as_bool(),
+            Some("request/header") => {
+                if let Some(tools) = d.pointer("/header/tools").and_then(Value::as_array) {
+                    self.offered = tools.iter().filter_map(|t| Some(ToolInfo { name: t["name"].as_str()?.to_string(), description: s(t, "description") })).collect();
+                }
+            }
+            Some("assistant/message") => {
+                if let Some(u) = d.get("usage").filter(|u| u.is_object()) {
+                    let input = u["inputTokens"].as_u64().unwrap_or(0) + u["cacheReadTokens"].as_u64().unwrap_or(0);
+                    self.used = Some((input, u["outputTokens"].as_u64().unwrap_or(0)));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Records a call of a past event (one the screen gets from the history, not as events).
+    fn past_call(&mut self, e: &Value) {
+        let d = &e["data"];
+        match e["type"].as_str() {
+            Some("tool/call") => {
+                let id = s(d, "callId");
+                self.tools.insert(id.clone(), s(d, "name"));
+                self.started.insert(id.clone());
+                self.called.insert(id);
+            }
+            Some("tool/result") => {
+                self.done.insert(d.pointer("/message/toolCallId").and_then(Value::as_str).unwrap_or_default().to_string());
+            }
+            _ => {}
+        }
+    }
+
+    /// A durable event.
+    fn event(&mut self, sid: &str, e: &Value, out: &mut Vec<Ev>) -> Noted {
+        let mut noted = Noted::default();
+        // (a snapshot taken again repeats events already shown)
+        if let (Some(seq), Some(last)) = (e["seq"].as_u64(), self.last_seq)
+            && seq <= last
+        {
+            return noted;
+        }
+        self.quiet(e);
+        let d = &e["data"];
+        match e["type"].as_str() {
+            Some("turn/start") => noted.turn_started = true,
+            Some("turn/end") => {
+                self.close_attempt(sid, out);
+                // calls that never got their result
+                let open: Vec<String> = self.started.iter().filter(|c| !self.done.contains(*c)).cloned().collect();
+                for c in open {
+                    self.done.insert(c.clone());
+                    let name = self.tools.get(&c).map(|n| screen_tool(n).to_string()).unwrap_or_default();
+                    out.push(Ev::ToolDone { session_id: sid.into(), call_id: c, name, output: String::new(), error: Some("interrupted".into()) });
+                }
+                let reason = &d["reason"];
+                let (stop, message) = match reason["kind"].as_str() {
+                    Some("completed") => (None, String::new()),
+                    Some("aborted") | Some("interrupted") => (Some(StopReason::Interrupted), String::new()),
+                    Some("max-tokens") => (Some(StopReason::LimitReached), "The model reached its output limit.".to_string()),
+                    Some("error") => {
+                        let m = reason.pointer("/error/message").and_then(Value::as_str).unwrap_or("The model request failed.");
+                        (Some(StopReason::Failure), m.to_string())
+                    }
+                    Some("blocked") => (Some(StopReason::Failure), "The turn was blocked.".to_string()),
+                    _ => (None, String::new()),
+                };
+                if let Some(r) = stop {
+                    out.push(Ev::TurnStopped { session_id: sid.into(), reason: r, message });
+                }
+                out.push(Ev::TurnDone { session_id: sid.into(), success: Some(stop.is_none()), stop_reason: stop });
+                noted.turn_ended = true;
+            }
+            Some("assistant/message") => {
+                let msg = &d["message"];
+                let streamed = self.attempt.as_mut().map(|a| {
+                    a.committed = e["seq"].as_u64();
+                    (a.text.clone(), a.tools.clone())
+                });
+                match streamed {
+                    // streamed: the stream's text stands unless the message says otherwise
+                    Some((text, _)) => {
+                        let whole = text_of(&msg["content"]);
+                        if whole != text && let Some(a) = self.attempt.as_mut() {
+                            out.push(Ev::TextReplace { session_id: sid.into(), text: whole.clone(), message_id: Some(a.id.clone()) });
+                            a.text = whole;
+                        }
+                    }
+                    // not streamed (the screen joined late): the whole reply at once
+                    None => {
+                        let id = format!("seq-{}", e["seq"].as_u64().unwrap_or(0));
+                        for b in msg["content"].as_array().into_iter().flatten() {
+                            match b["type"].as_str() {
+                                Some("reasoning") => {
+                                    out.push(Ev::ReasoningDelta { session_id: sid.into(), text: s(b, "text") });
+                                    out.push(Ev::ReasoningDone { session_id: sid.into(), duration_secs: None });
+                                }
+                                Some("text") if !s(b, "text").is_empty() => {
+                                    out.push(Ev::TextDelta { session_id: sid.into(), text: s(b, "text"), message_id: Some(id.clone()) });
+                                    out.push(Ev::TextDone { session_id: sid.into(), message_id: Some(id.clone()) });
+                                }
+                                Some("tool-call") => {
+                                    let cid = s(b, "id");
+                                    let name = s(b, "name");
+                                    self.tools.insert(cid.clone(), name.clone());
+                                    if self.started.insert(cid.clone()) {
+                                        out.push(Ev::ToolStart { session_id: sid.into(), call_id: cid.clone(), name: screen_tool(&name).to_string() });
+                                    }
+                                    let input = screen_input(&name, b["arguments"].as_str().unwrap_or(""));
+                                    self.called.insert(cid.clone());
+                                    self.inputs.insert(cid.clone(), input.clone());
+                                    out.push(Ev::ToolCall { session_id: sid.into(), call_id: cid, name: screen_tool(&name).to_string(), input });
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(u) = d.get("usage").filter(|u| u.is_object()) {
+                            let input = u["inputTokens"].as_u64().unwrap_or(0);
+                            let cache = u["cacheReadTokens"].as_u64().unwrap_or(0);
+                            out.push(Ev::TokenUsage {
+                                session_id: sid.into(),
+                                input,
+                                output: u["outputTokens"].as_u64().unwrap_or(0),
+                                prompt_tokens: Some(input + cache),
+                                cache_read_input: (cache > 0).then_some(cache),
+                                effective_budget: self.window.map(|w| w as usize),
+                            });
+                        }
+                    }
+                }
+            }
+            Some("tool/call") => {
+                let id = s(d, "callId");
+                let name = s(d, "name");
+                self.tools.insert(id.clone(), name.clone());
+                if self.started.insert(id.clone()) {
+                    out.push(Ev::ToolStart { session_id: sid.into(), call_id: id.clone(), name: screen_tool(&name).to_string() });
+                }
+                let input = screen_input(&name, d["arguments"].as_str().unwrap_or(""));
+                self.inputs.insert(id.clone(), input.clone());
+                if self.called.insert(id.clone()) {
+                    out.push(Ev::ToolCall { session_id: sid.into(), call_id: id.clone(), name: screen_tool(&name).to_string(), input });
+                }
+                out.push(Ev::ToolExec { session_id: sid.into(), call_id: id, name: screen_tool(&name).to_string() });
+            }
+            Some("tool/result") => {
+                let m = &d["message"];
+                let id = s(m, "toolCallId");
+                // a pruned result taken again (surface replace) is old news
+                if e["surfaceOp"].get("op").and_then(Value::as_str) == Some("replace") {
+                    return noted;
+                }
+                let name = self.tools.get(&id).cloned().unwrap_or_default();
+                let text = text_of(&m["content"]);
+                let failed = m["isError"].as_bool().unwrap_or(false);
+                self.done.insert(id.clone());
+                let error = failed.then(|| {
+                    let t = text.strip_prefix("Error: ").unwrap_or(&text).trim().to_string();
+                    if t.is_empty() { d.pointer("/error/code").and_then(Value::as_str).unwrap_or("failed").to_string() } else { t }
+                });
+                if let Some(err) = &error {
+                    noted.failed.push((name.clone(), err.clone(), self.inputs.get(&id).cloned().unwrap_or(Value::Null)));
+                }
+                out.push(Ev::ToolDone { session_id: sid.into(), call_id: id, name: screen_tool(&name).to_string(), output: if failed { String::new() } else { text }, error });
+            }
+            Some("todo/write") => {
+                if let Some(t) = &self.todos {
+                    out.push(Ev::TodoState { session_id: sid.into(), state: t.clone() });
+                }
+            }
+            Some("session/title") => {
+                if let Some(t) = d["title"].as_str() {
+                    out.push(Ev::SessionRenamed { session_id: sid.into(), title: Some(t.to_string()), display_title: t.to_string() });
+                }
+            }
+            Some("model/selection") => {
+                out.push(Ev::ModelInfo {
+                    session_id: sid.into(),
+                    provider: d["provider"].as_str().map(str::to_string),
+                    model: d["model"].as_str().map(str::to_string),
+                    reasoning_effort: d["reasoningEffort"].as_str().map(|e| if e == "off" { "none" } else { e }.to_string()),
+                });
+            }
+            Some("agent/inbox/spliced") => {
+                // a steer the model took at a step's end
+                if d["target"] == "next-step" && d["removedCount"].as_u64().unwrap_or(0) > 0 && d["outcome"] != "canceled" {
+                    noted.steered = true;
+                }
+            }
+            Some("compaction/summary") => noted.compacted = true,
+            _ => {}
+        }
+        noted
+    }
+}
+
+/// The todo list of a `todo/write` event.
+fn todos_of(d: &Value) -> TodoSnapshot {
+    let todos = d["todos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, t)| TodoItem { content: s(t, "content"), status: s(t, "status"), id: t["id"].as_str().map(str::to_string).unwrap_or_else(|| format!("{}", i + 1)) })
+        .collect();
+    TodoSnapshot { todos }
+}
+
+/// The raw chunks of one compact stream record (dsh's `AssistantStreamRecord`: runs of text,
+/// reasoning or tool-call argument pieces, or one other chunk), as they were streamed.
+fn expand(rec: &Value) -> Vec<Value> {
+    let index = &rec["index"];
+    let pieces = |k: &str| rec[k].as_array().cloned().unwrap_or_default();
+    match rec["type"].as_str() {
+        Some("text-chunks") => pieces("texts").into_iter().map(|t| json!({"type": "text-delta", "index": index, "text": t})).collect(),
+        Some("reasoning-chunks") => pieces("texts").into_iter().map(|t| json!({"type": "reasoning-delta", "index": index, "text": t})).collect(),
+        Some("tool-call-chunks") => pieces("args")
+            .into_iter()
+            .map(|a| json!({"type": "tool-call-delta", "index": index, "id": rec["id"], "name": rec["name"], "argumentsDelta": a}))
+            .collect(),
+        Some("chunk") => rec.get("chunk").filter(|c| c.is_object()).cloned().into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A user message the person typed (not one of dsh's notes to the model).
+pub fn typed(msg: &Value) -> bool {
+    msg.pointer("/source/kind").and_then(Value::as_str) == Some("user")
+}
+
+/// How the transcript's note on a compaction starts (the screen looks for it, as for jcode's).
+pub const COMPACTED: &str = "Earlier conversation compacted";
+
+/// One row of the transcript and the seq of the event it came from.
+pub type Row = (HistoryMessage, u64);
+
+/// A session's transcript from its stored events (oldest first), as jcode's `history` gives it:
+/// the person's messages (with their pictures: `images` maps an attachment id to its bytes),
+/// the replies' text, and each tool call with its result. dsh's notes to the model, reasoning and
+/// the events a compaction replaced are left out; a compaction leaves its summary as a `system`
+/// row (the screen counts those to notice one).
+pub fn history(records: &[Value], images: &HashMap<String, Image>) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    // tool calls waiting for their result: row index by call id
+    let mut calls: HashMap<String, usize> = HashMap::new();
+    for r in records {
+        let e = &r["event"];
+        let d = &e["data"];
+        let seq = e["seq"].as_u64().unwrap_or(0);
+        let replace = e["surfaceOp"].get("op").and_then(Value::as_str) == Some("replace");
+        match e["type"].as_str() {
+            Some("user/message") if typed(d) => {
+                let mut content = text_of(&d["content"]);
+                let pics: Vec<Image> = d["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|b| b["type"] == "image")
+                    .filter_map(|b| b.pointer("/attachment/attachmentId").and_then(Value::as_str))
+                    .filter_map(|id| images.get(id).cloned())
+                    .collect();
+                if content.is_empty() && pics.is_empty() {
+                    continue;
+                }
+                content = content.trim_end().to_string();
+                rows.push((HistoryMessage { role: "user".into(), content, tool: None, images: pics }, seq));
+            }
+            Some("user/message") if replace && d.pointer("/source/kind").and_then(Value::as_str) == Some("compact-checkpoint") => {
+                rows.push((HistoryMessage::new("system", format!("{COMPACTED} (at event {seq}): the messages before this were summarized for the model."), None), seq));
+            }
+            Some("assistant/message") => {
+                let msg = &d["message"];
+                let text = text_of(&msg["content"]);
+                if !text.trim().is_empty() {
+                    rows.push((HistoryMessage::new("assistant", text, None), seq));
+                }
+                for b in msg["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool-call") {
+                    let id = s(b, "id");
+                    let tool = HistoryTool { id: id.clone(), name: screen_tool(&s(b, "name")).to_string(), input: screen_input(&s(b, "name"), b["arguments"].as_str().unwrap_or("")) };
+                    calls.insert(id, rows.len());
+                    rows.push((HistoryMessage::new("tool", String::new(), Some(tool)), seq));
+                }
+            }
+            Some("tool/result") if !replace => {
+                let m = &d["message"];
+                let id = s(m, "toolCallId");
+                let text = text_of(&m["content"]);
+                let text = if m["isError"].as_bool().unwrap_or(false) && !text.starts_with("Error") { format!("Error: {text}") } else { text };
+                if let Some(&i) = calls.get(&id) {
+                    rows[i].0.content = text;
+                }
+            }
+            _ => {}
+        }
+    }
+    rows
+}
+
+/// The attachment ids of the pictures in the person's messages.
+pub fn picture_ids(records: &[Value]) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    for r in records {
+        let d = &r["event"]["data"];
+        if r["event"]["type"] == "user/message" && typed(d) {
+            for b in d["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "image") {
+                if let Some(id) = b.pointer("/attachment/attachmentId").and_then(Value::as_str) {
+                    out.push((id.to_string(), b["attachment"].clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The tool calls of the stored events that never got a result (stopped, or dsh closed, while
+/// they ran), as `context`'s `unfinished` gives them.
+pub fn unfinished(records: &[Value]) -> Vec<HistoryTool> {
+    let answered: HashSet<String> = records
+        .iter()
+        .filter(|r| r["event"]["type"] == "tool/result")
+        .filter_map(|r| r["event"]["data"].pointer("/message/toolCallId").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let mut out = Vec::new();
+    for r in records.iter().filter(|r| r["event"]["type"] == "assistant/message") {
+        for b in r["event"]["data"]["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool-call") {
+            let id = s(b, "id");
+            if !answered.contains(&id) {
+                out.push(HistoryTool { id, name: screen_tool(&s(b, "name")).to_string(), input: screen_input(&s(b, "name"), b["arguments"].as_str().unwrap_or("")) });
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(seq: u64, kind: &str, data: Value) -> Value {
+        json!({"type": "event", "event": {"type": kind, "seq": seq, "time": 0, "data": data}})
+    }
+    fn st(kind: &str, extra: Value) -> Value {
+        let mut f = json!({"type": kind, "attemptId": "a1", "revision": 1});
+        for (k, v) in extra.as_object().unwrap() {
+            f[k] = v.clone();
+        }
+        json!({"type": "assistant-stream", "frame": f})
+    }
+    fn chunk(c: Value) -> Value {
+        st("chunk", json!({"chunk": c}))
+    }
+
+    /// One reply as dsh streams it (the shapes seen from dsh 0.3.0-rc.2): thinking, text, a tool
+    /// call, the durable message, the stream's end, the call and its result, the turn's end.
+    #[test]
+    fn a_patch_reads_as_jcodes() {
+        let v = screen_input("apply_patch", r#"{"input": "*** Begin Patch\n*** Add File: a.txt\n+a\n*** End Patch"}"#);
+        assert_eq!(v["patch_text"], v["input"]);
+        assert_eq!(screen_input("edit", r#"{"input": "x"}"#).get("patch_text"), None);
+        assert_eq!(screen_input("apply_patch", "not json"), Value::String("not json".into()));
+    }
+
+    #[test]
+    fn a_streamed_reply_reads_as_jcode_sends_it() {
+        let mut c = Conv::default();
+        let mut out = Vec::new();
+        let frames = [
+            ev(10, "turn/start", json!({"turn": 1})),
+            ev(11, "request/context", json!({"contextWindow": 32768})),
+            st("start", json!({"startedAfterSeq": 11})),
+            chunk(json!({"type": "block-start", "index": 0, "blockType": "reasoning"})),
+            chunk(json!({"type": "reasoning-delta", "index": 0, "text": "Look "})),
+            chunk(json!({"type": "reasoning-delta", "index": 0, "text": "first."})),
+            chunk(json!({"type": "text-delta", "index": 1, "text": "I'll "})),
+            chunk(json!({"type": "text-delta", "index": 1, "text": "look."})),
+            chunk(json!({"type": "tool-call-delta", "index": 2, "id": "c1", "name": "bash", "argumentsDelta": ""})),
+            chunk(json!({"type": "tool-call-delta", "index": 2, "id": "c1", "name": "bash", "argumentsDelta": "{\"command\": \"ls\"}"})),
+            chunk(json!({"type": "block-end", "index": 0, "block": {"type": "reasoning", "text": "Look first."}})),
+            chunk(json!({"type": "block-end", "index": 2, "block": {"type": "tool-call", "id": "c1", "name": "bash", "arguments": "{\"command\":\"ls\"}"}})),
+            chunk(json!({"type": "usage", "usage": {"inputTokens": 1200, "outputTokens": 60}})),
+            ev(12, "assistant/message", json!({"message": {"content": [{"type": "reasoning", "text": "Look first."}, {"type": "text", "text": "I'll look."}, {"type": "tool-call", "id": "c1", "name": "bash", "arguments": "{\"command\":\"ls\"}"}]}})),
+            st("end", json!({"outcome": {"kind": "committed", "eventType": "assistant/message", "seq": 12}})),
+            ev(13, "tool/call", json!({"callId": "c1", "name": "bash", "arguments": "{\"command\":\"ls\"}"})),
+            ev(14, "tool/result", json!({"message": {"toolCallId": "c1", "isError": false, "content": [{"type": "text", "text": "a.txt\n"}]}})),
+            ev(15, "todo/write", json!({"todos": [{"content": "Look", "status": "completed"}]})),
+            ev(16, "turn/end", json!({"turn": 1, "reason": {"kind": "completed"}})),
+        ];
+        let mut ended = false;
+        for f in &frames {
+            ended |= c.frame("s", f, &mut out).turn_ended;
+        }
+        assert!(ended && !c.in_turn);
+        let names: Vec<String> = out.iter().map(|e| serde_json::to_value(e).unwrap()["ev"].as_str().unwrap().to_string()).collect();
+        assert_eq!(
+            names,
+            [
+                "reasoning_delta", "reasoning_delta", "reasoning_done", "text_delta", "text_delta", "tool_start", "tool_input_delta",
+                "tool_call", "token_usage", "text_done", "tool_exec", "tool_done", "todo_state", "turn_done"
+            ]
+        );
+        assert!(matches!(&out[7], Ev::ToolCall { input, .. } if input["command"] == "ls"));
+        assert!(matches!(&out[8], Ev::TokenUsage { prompt_tokens: Some(1200), effective_budget: Some(32768), .. }));
+        assert!(matches!(&out[11], Ev::ToolDone { output, error: None, name, .. } if output == "a.txt\n" && name == "bash"));
+        assert!(matches!(&out[12], Ev::TodoState { state, .. } if state.todos[0].status == "completed"));
+        assert!(matches!(out.last(), Some(Ev::TurnDone { success: Some(true), .. })));
+        // a repeated event (a snapshot taken again) is shown once
+        let mut again = Vec::new();
+        c.frame("s", &frames[16], &mut again);
+        assert!(again.is_empty());
+    }
+
+    #[test]
+    fn failures_stops_and_late_joins() {
+        let mut c = Conv::default();
+        let mut out = Vec::new();
+        // an error result: the error without dsh's "Error: ", and noted for the loop guard
+        c.frame("s", &ev(1, "tool/call", json!({"callId": "c1", "name": "web_fetch", "arguments": "{\"url\":\"http://x\"}"})), &mut out);
+        let n = c.frame("s", &ev(2, "tool/result", json!({"message": {"toolCallId": "c1", "isError": true, "content": [{"type": "text", "text": "Error: refused"}]}})), &mut out);
+        assert_eq!(n.failed, [("web_fetch".to_string(), "refused".to_string(), json!({"url": "http://x"}))]);
+        assert!(matches!(&out[..], [Ev::ToolStart { .. }, Ev::ToolCall { .. }, Ev::ToolExec { .. }, Ev::ToolDone { error: Some(e), .. }] if e == "refused"));
+        // a turn stopped with a call still running: the call is closed, the turn says why
+        out.clear();
+        c.frame("s", &ev(3, "tool/call", json!({"callId": "c2", "name": "bash", "arguments": "{\"command\":\"sleep 9\"}"})), &mut out);
+        out.clear();
+        c.frame("s", &ev(4, "turn/end", json!({"reason": {"kind": "aborted", "reason": {"kind": "user"}}})), &mut out);
+        assert!(matches!(&out[..], [Ev::ToolDone { error: Some(e), .. }, Ev::TurnStopped { reason: StopReason::Interrupted, .. }, Ev::TurnDone { success: Some(false), .. }] if e == "interrupted"));
+        // a model error says what went wrong
+        out.clear();
+        c.frame("s", &ev(5, "turn/end", json!({"reason": {"kind": "error", "error": {"message": "connection refused", "code": "TRANSPORT"}}})), &mut out);
+        assert!(matches!(&out[0], Ev::TurnStopped { reason: StopReason::Failure, message, .. } if message == "connection refused"));
+        // joined after the reply streamed: the durable message gives all of it
+        out.clear();
+        c.frame("s", &ev(6, "assistant/message", json!({"message": {"content": [{"type": "text", "text": "Hi."}, {"type": "tool-call", "id": "c3", "name": "todo_write", "arguments": "{}"}]}})), &mut out);
+        assert!(matches!(&out[..], [Ev::TextDelta { text, .. }, Ev::TextDone { .. }, Ev::ToolStart { name, .. }, Ev::ToolCall { .. }] if text == "Hi." && name == "todowrite"));
+        // an abandoned reply takes its text back
+        out.clear();
+        c.frame("s", &st("start", json!({})), &mut out);
+        c.frame("s", &chunk(json!({"type": "text-delta", "text": "Par"})), &mut out);
+        c.frame("s", &st("end", json!({"outcome": {"kind": "abandoned"}})), &mut out);
+        assert!(matches!(&out[..], [Ev::TextDelta { .. }, Ev::TextReplace { text, .. }, Ev::TextDone { .. }] if text.is_empty()));
+    }
+
+    /// Opened while a reply streams: the snapshot's compact stream gives what came so far, and the
+    /// live chunks carry on from there.
+    #[test]
+    fn joining_mid_reply_shows_what_streamed() {
+        let mut c = Conv::default();
+        let mut out = Vec::new();
+        let snap = json!({"type": "snapshot", "cursor": 40, "records": [
+            {"event": {"type": "turn/start", "seq": 39, "data": {"turn": 2}}},
+            {"event": {"type": "request/context", "seq": 40, "data": {"contextWindow": 8192}}}
+        ], "projections": {"values": {"title": "Fix it"}}, "assistantStream": {"revision": 3, "activeAttempt": {
+            "attemptId": "s:7", "startedAfterSeq": 40, "turn": 2, "step": 1, "nextIndex": 4, "stream": [
+                {"type": "reasoning-chunks", "time0": 0, "index": 0, "dt": [0, 1], "texts": ["Hm", "m."]},
+                {"type": "text-chunks", "time0": 2, "index": 2, "dt": [0], "texts": ["Do"]},
+                {"type": "tool-call-chunks", "time0": 3, "index": 3, "dt": [0], "id": "c9", "name": "read", "args": ["{\"file_path\""]}
+            ]}}});
+        c.frame("s", &snap, &mut out);
+        assert!(c.in_turn && c.window == Some(8192) && c.title.as_deref() == Some("Fix it"));
+        let names: Vec<String> = out.iter().map(|e| serde_json::to_value(e).unwrap()["ev"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["reasoning_delta", "reasoning_delta", "reasoning_done", "text_delta", "tool_start", "tool_input_delta"]);
+        out.clear();
+        let live = json!({"type": "assistant-stream", "frame": {"type": "chunk", "attemptId": "s:7", "revision": 3, "index": 4, "chunk": {"type": "tool-call-delta", "id": "c9", "argumentsDelta": ": \"a\"}"}}});
+        c.frame("s", &live, &mut out);
+        assert!(matches!(&out[..], [Ev::ToolInputDelta { call_id, .. }] if call_id == "c9"));
+        // an event the snapshot held, sent again, is skipped
+        out.clear();
+        c.frame("s", &ev(40, "request/context", json!({"contextWindow": 1})), &mut out);
+        assert_eq!(c.window, Some(8192));
+    }
+
+    #[test]
+    fn the_transcript_keeps_what_the_person_and_the_agent_said() {
+        let rec = |seq: u64, kind: &str, data: Value| json!({"type": "event", "event": {"type": kind, "seq": seq, "data": data}});
+        let records = vec![
+            rec(1, "system/message", json!({"message": {"content": [{"type": "text", "text": "You are…"}]}})),
+            rec(2, "user/message", json!({"source": {"kind": "user"}, "content": [{"type": "text", "text": "Fix it"}, {"type": "image", "attachment": {"attachmentId": "img1", "mediaType": "image/png"}}]})),
+            rec(3, "user/message", json!({"source": {"kind": "runtime-context"}, "content": [{"type": "text", "text": "<system-reminder>…"}]})),
+            rec(4, "assistant/message", json!({"message": {"content": [{"type": "reasoning", "text": "hm"}, {"type": "text", "text": "Looking."}, {"type": "tool-call", "id": "c1", "name": "edit", "arguments": "{\"file_path\":\"a\"}"}]}})),
+            rec(5, "tool/result", json!({"message": {"toolCallId": "c1", "isError": true, "content": [{"type": "text", "text": "stale"}]}})),
+            rec(6, "assistant/message", json!({"message": {"content": [{"type": "tool-call", "id": "c2", "name": "bash", "arguments": "{}"}]}})),
+        ];
+        let mut images = HashMap::new();
+        images.insert("img1".to_string(), ("image/png".to_string(), "QUJD".to_string()));
+        let rows = history(&records, &images);
+        let kinds: Vec<(&str, &str)> = rows.iter().map(|(m, _)| (m.role.as_str(), m.content.as_str())).collect();
+        assert_eq!(kinds, [("user", "Fix it"), ("assistant", "Looking."), ("tool", "Error: stale"), ("tool", "")]);
+        assert_eq!(rows[0].0.images, [("image/png".to_string(), "QUJD".to_string())]);
+        assert_eq!(rows[2].0.tool.as_ref().unwrap().input["file_path"], "a");
+        assert_eq!(rows.iter().map(|r| r.1).collect::<Vec<_>>(), [2, 4, 4, 6]);
+        assert_eq!(picture_ids(&records).len(), 1);
+        let open = unfinished(&records);
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].id, "c2");
+    }
+}
