@@ -10,4 +10,9 @@
     <file alias="fonts/JetBrainsMono.ttf">../assets/JetBrainsMono.ttf</file>
     <file alias="icon.png">../assets/icon.png</file>
   </qresource>
+  <!-- beside the module's QML (qrc:/qt/qml/LlmPanel/qml/), for `import "AppText.js"`: cxx-qt-build
+       takes only .qml files into the module -->
+  <qresource prefix="/qt/qml/LlmPanel">
+    <file alias="qml/AppText.js">qml/AppText.js</file>
+  </qresource>
 </RCC>

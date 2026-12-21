@@ -26,11 +26,16 @@ fn main() {
         "PresetEditor",
         // Tools, and the quit prompt while something runs
         "ToolsMenu", "QuitPrompt",
+        // artifacts installed as apps (CLAUDE.md, "Artifact apps"): their dialogs, Settings › Apps,
+        // and the app's own window
+        "AppIcon", "DialogPopup", "MenuPopup", "ArtifactBanner", "InstallAppDialog", "AppTitleBar", "AppFrame",
+        "InstalledAppRow", "InstalledApps", "AppUpdateOffer", "AppInstallButton", "SettingsApps",
     ] {
         qml.push(format!("qml/{f}.qml").into());
     }
     if webengine {
         qml.push("qml/ArtifactPane.qml".into());
+        qml.push("qml/AppMain.qml".into());
     }
     // What the coding agent left running (design/components/running.png): the Running list, the
     // status bar's item, its popover and the quit prompt. RunningStandIn is their stand-in for the
@@ -42,7 +47,7 @@ fn main() {
         qml.push(format!("qml/{f}.qml").into());
     }
 
-    let mut files = vec!["src/start.rs", "src/app.rs", "src/chats.rs", "src/messages.rs"];
+    let mut files = vec!["src/start.rs", "src/app.rs", "src/chats.rs", "src/messages.rs", "src/apps.rs", "src/app_window.rs"];
     if webengine {
         files.push("src/artifacts.rs");
     }
