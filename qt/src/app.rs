@@ -194,6 +194,20 @@ pub mod qobject {
         /// What About shows: JSON `{version, system, qt, gpu}`.
         #[qinvokable]
         fn about(self: &Backend) -> QString;
+        /// The Tools menu: JSON `{model, tools: [{key, name, installed, perProject}], recent:
+        /// [{label, path}]}`.
+        #[qinvokable]
+        fn tools(self: &Backend) -> QString;
+        /// Opens a tool of the Tools menu ("hermes", "opencode", "dsh", "aider") in a terminal, in
+        /// the folder `dir` ("~/…" in the home folder).
+        #[qinvokable]
+        fn open_tool(self: &Backend, tool: &QString, dir: &QString);
+        /// What quitting would leave running: JSON `{items: [names], generating}`.
+        #[qinvokable]
+        fn running(self: &Backend) -> QString;
+        /// The quit prompt's "Quit and stop them": quitting stops what `running` names.
+        #[qinvokable]
+        fn stop_all_on_quit(self: &Backend);
         /// Something to tell the user for a moment ("Conversation compacted", an error).
         #[qsignal]
         fn toast(self: Pin<&mut Backend>, text: QString, error: bool);
@@ -508,6 +522,25 @@ impl qobject::Backend {
         }.as_str())
     }
 
+    fn tools(&self) -> QString {
+        let v = hub().ask(Msg::Tools, Duration::from_secs(5)).unwrap_or_else(|| json!({"model": "", "tools": [], "recent": []}));
+        QString::from(v.to_string().as_str())
+    }
+
+    fn open_tool(&self, tool: &QString, dir: &QString) {
+        hub().send(Msg::OpenTool { tool: tool.to_string(), dir: dir.to_string() });
+    }
+
+    fn running(&self) -> QString {
+        // (no answer in time: nothing to ask about, as before this prompt)
+        let v = hub().ask(Msg::Running, Duration::from_secs(5)).unwrap_or_else(|| json!({"items": [], "generating": false}));
+        QString::from(v.to_string().as_str())
+    }
+
+    fn stop_all_on_quit(&self) {
+        crate::hub::stop_all_on_quit();
+    }
+
     fn model_files(&self) -> QString {
         QString::from(json!({"gguf": server::discover_ggufs(), "basalt": server::discover_basalts()}).to_string().as_str())
     }
@@ -671,10 +704,22 @@ fn changed_note(now: &str, op: &str, line: Option<usize>, text: &str) -> Result<
 /// A path as the user knows it: the home folder as "~".
 pub fn tilde(p: &std::path::Path) -> String {
     let p = p.to_string_lossy().into_owned();
-    match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() && p.starts_with(&h) && p[h.len()..].starts_with(['/', '\\']) => format!("~{}", &p[h.len()..]),
-        _ => p,
+    let Ok(home) = std::env::var("HOME") else { return p };
+    // (also the home as a canonical path is spelled: one reached through a link, or `..`)
+    let real = std::fs::canonicalize(&home).ok().map(|r| r.to_string_lossy().into_owned());
+    for h in std::iter::once(home).chain(real) {
+        let h = h.trim_end_matches(['/', '\\']);
+        if h.is_empty() {
+            continue;
+        }
+        if p == h {
+            return "~".into();
+        }
+        if p.starts_with(h) && p[h.len()..].starts_with(['/', '\\']) {
+            return format!("~{}", &p[h.len()..]);
+        }
     }
+    p
 }
 
 /// "15 facts, 431 of 2,048 tokens"

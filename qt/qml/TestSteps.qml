@@ -23,6 +23,9 @@ import LlmPanel
 //   settings:PAGE (Settings on a page; "" the last one)  settingsclose  settingsfind:WORDS
 //   settingsscroll:PX  setting:NAME=JSON  editprofile:N (-1 a new one)  editpreset:N
 //   memorymode:0|1  addfact:TEXT
+//   tools (the Tools menu)  toolspage:KEY (a tool's page)  tool:KEY=DIR (opens a tool: a stand-in)
+//   running (logs what quitting would leave running)  close (the window's close: it may ask)
+//   quitchoice:cancel|leave|stop (the quit prompt's answer)
 // spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
 // comes late is a real drop and not a frame there was nothing new to draw.
 Item {
@@ -43,6 +46,8 @@ Item {
     required property Item sidebar
     required property var serverLog
     required property var settingsPage
+    required property var toolsMenu
+    required property var quitPrompt
     property var steps: []
     property int at: 0
     property bool firstFrame: false
@@ -285,6 +290,8 @@ Item {
             t.settingsPage.modelSheet.editor.close();
             t.settingsPage.modelSheet.contextMenu.close();
             t.settingsPage.chatSheet.presetEditor.close();
+            t.toolsMenu.close();
+            t.quitPrompt.close();
             t.commandPalette.close();
             t.rememberDialog.close();
             t.findBar.hide();
@@ -376,6 +383,31 @@ Item {
         case "addfact":
             if (t.settingsPage.memorySheet.change("add", -1, arg))
                 t.settingsPage.memorySheet.added = t.settingsPage.memorySheet.added.concat([arg]);
+            break;
+        case "tools":
+            t.toolsMenu.prepare();
+            t.toolsMenu.openOver(t.sidebar.toolsButton);
+            break;
+        case "toolspage":
+            t.toolsMenu.page = arg;
+            break;
+        case "tool":
+            Backend.openTool(arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1));
+            break;
+        case "running":
+            log("running: " + Backend.running());
+            break;
+        case "close":
+            log("close");
+            t.win.close();
+            break;
+        case "quitchoice":
+            log("quit prompt: " + arg);
+            t.quitPrompt.close();
+            if (arg === "leave")
+                t.quitPrompt.leaveRequested();
+            else if (arg === "stop")
+                t.quitPrompt.stopRequested();
             break;
         case "quit":
             log("quit");

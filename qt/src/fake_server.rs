@@ -146,6 +146,40 @@ pub fn serve_as_model() -> i32 {
     0
 }
 
+/// Under test, a tool the Tools menu opened (`tools::stand_in`): it waits, and goes when the
+/// window that opened it does, or on a signal (quitting's "Quit and stop them"). Returns the exit
+/// code.
+pub fn stand_in_tool() -> i32 {
+    #[cfg(unix)]
+    {
+        let parent = std::os::unix::process::parent_id();
+        while std::os::unix::process::parent_id() == parent {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    0
+}
+
+/// Under test with `LLM_PANEL_QT_FAKE_TOOLS=1`: the four tools look installed in the fake home,
+/// as files that are never run (a tool opens as a stand-in).
+pub fn install_tool_stubs() -> io::Result<()> {
+    let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let stub = "#!/bin/sh\n# LLM Panel under test: a tool that is never run (the Tools menu opens a stand-in)\nexit 1\n";
+    for p in [".local/bin/hermes", ".local/bin/opencode", "local-llm/dsh/node_modules/.bin/dsh", ".local/bin/aider"] {
+        let p = home.join(p);
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(&p, stub)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    Ok(())
+}
+
 /// A line in the server's log (its stdout), at once.
 fn say(line: &str) {
     let mut out = io::stdout().lock();

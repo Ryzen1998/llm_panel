@@ -15,12 +15,14 @@ use crate::fake_server;
 use crate::markdown::Look;
 use crate::messages::qobject::MessageModel;
 use crate::session::{ARTIFACT_RULE, Act, ChatItem, Out, ServerAct, Session, ViewUpdate};
+use crate::tools;
 use cxx_qt::CxxQtThread;
 use llm_panel_engine::repaint::Repaint;
 use llm_panel_engine::store::{Attachment, ModelProfile, Settings};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
@@ -51,6 +53,12 @@ pub enum Msg {
     SetMemory(String),
     /// Whether the window is in front.
     Active(bool),
+    /// The Tools menu's content (`Session::tools`).
+    Tools(Sender<Value>),
+    /// Opens a tool of the Tools menu in a folder.
+    OpenTool { tool: String, dir: String },
+    /// What quitting would leave running (`Session::running`).
+    Running(Sender<Value>),
     Toast(String, bool),
     ListNow(Sender<(Vec<ChatItem>, Vec<String>)>),
     /// Message `msg` of the view's chat as the user copies it ("" if there is none).
@@ -76,12 +84,24 @@ pub fn post(m: Msg) {
     }
 }
 
-/// Lets the session finish (an answer streaming is saved as far as it came), if it was started.
+/// The quit prompt's "Quit and stop them": quitting stops what runs (`Session::shutdown`).
+static STOP_ALL: AtomicBool = AtomicBool::new(false);
+
+pub fn stop_all_on_quit() {
+    STOP_ALL.store(true, Ordering::Relaxed);
+}
+
+fn stopping_all() -> bool {
+    STOP_ALL.load(Ordering::Relaxed)
+}
+
+/// Lets the session finish (an answer streaming is saved as far as it came), if it was started;
+/// and stops what runs, if the quit prompt said to (the model is given the time to exit).
 pub fn shutdown() {
     if let Some(h) = HUB.get() {
         let (tx, rx) = channel();
         h.send(Msg::Quit(tx));
-        let _ = rx.recv_timeout(Duration::from_secs(5));
+        let _ = rx.recv_timeout(Duration::from_secs(if stopping_all() { 20 } else { 5 }));
     }
 }
 
@@ -130,6 +150,11 @@ fn settings() -> Settings {
     if let Err(e) = fake_server::install_launchers(&exe) {
         eprintln!("llm-panel-qt: couldn't write the test launchers: {e}");
     }
+    if std::env::var_os("LLM_PANEL_QT_FAKE_TOOLS").is_some()
+        && let Err(e) = fake_server::install_tool_stubs()
+    {
+        eprintln!("llm-panel-qt: couldn't write the test tools: {e}");
+    }
     s.profiles = test;
     s.active_profile = 0;
     s.auto_start = false;
@@ -146,6 +171,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
     let mut s = Session::new(settings(), repaint, rule);
     if testing() {
         s.own_server_only();
+        s.set_launcher(tools::stand_in);
     }
     let mut qt = Qt::default();
     loop {
@@ -164,7 +190,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
             qt.handle(&mut s, m);
         }
         if let Some(done) = quit {
-            s.shutdown();
+            s.shutdown(stopping_all());
             qt.dispatch(&mut s);
             let _ = done.send(());
             return;
@@ -238,6 +264,13 @@ impl Qt {
             }
             Msg::SetMemory(text) => s.set_memory_text(text),
             Msg::Active(on) => s.set_active(on),
+            Msg::Tools(reply) => {
+                let _ = reply.send(s.tools());
+            }
+            Msg::OpenTool { tool, dir } => s.open_tool(&tool, &dir),
+            Msg::Running(reply) => {
+                let _ = reply.send(s.running());
+            }
             Msg::Toast(text, err) => self.dispatch_outs(vec![Out::Toast { text, err }], s),
             Msg::ListNow(reply) => {
                 let _ = reply.send(s.list());

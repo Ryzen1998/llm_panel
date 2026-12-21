@@ -10,6 +10,7 @@
 use crate::markdown::Look;
 use crate::markdown::Kind;
 use crate::rows::{self, Colours, Row, RowKind};
+use crate::tools::{self, Launcher, Tool};
 use llm_panel_engine::api;
 use llm_panel_engine::core::Core;
 use llm_panel_engine::effort::Effort;
@@ -20,6 +21,8 @@ use llm_panel_engine::server::{self, Status as Server};
 use llm_panel_engine::store::{self, Attachment, Chat, ModelProfile, Settings};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Child;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -342,6 +345,10 @@ pub struct Session {
     test: bool,
     /// The window is in front (a reply that ends while it isn't may be told of).
     active: bool,
+    /// The tools the Tools menu opened (their terminals), by the name quitting lists them by.
+    opened: Vec<(String, Child)>,
+    /// How a tool opens: in a terminal, or under test a stand-in.
+    launcher: Launcher,
     has_rule: bool,
     look: Look,
     views: BTreeMap<u64, View>,
@@ -379,6 +386,8 @@ impl Session {
             reload: None,
             test: false,
             active: true,
+            opened: Vec::new(),
+            launcher: tools::open_in_terminal,
             has_rule,
             look: Look::default(),
             views: BTreeMap::new(),
@@ -626,6 +635,93 @@ impl Session {
         self.active = active;
     }
 
+    /// How tools open (under test: `tools::stand_in`).
+    pub fn set_launcher(&mut self, launcher: Launcher) {
+        self.launcher = launcher;
+    }
+
+    /// The Tools menu: the model the tools are wired to, the tools offered here and whether each is
+    /// installed, and the recent projects.
+    pub fn tools(&self) -> Value {
+        let list: Vec<Value> = Tool::ALL
+            .into_iter()
+            .filter(|t| t.offered())
+            .map(|t| json!({"key": t.key(), "name": t.name(), "installed": t.program().is_some(), "perProject": t.per_project()}))
+            .collect();
+        let recent: Vec<Value> =
+            self.core.recent_projects().into_iter().map(|p| json!({"label": crate::app::tilde(Path::new(&p)), "path": p})).collect();
+        json!({"model": self.profile().name, "tools": list, "recent": recent})
+    }
+
+    /// The context the tools are told of: the model's, or the size it will start with.
+    fn tool_ctx(&self) -> u64 {
+        let Some(st) = &self.state else { return self.profile().default_ctx.max(1) };
+        if st.n_ctx > 0 {
+            st.n_ctx
+        } else if !st.is_remote && st.ctx_sel > 0 {
+            st.ctx_sel
+        } else {
+            self.profile().default_ctx.max(1)
+        }
+    }
+
+    /// Opens `tool` in a terminal, in the folder `dir` (`~` is the home folder; Hermes Agent's
+    /// screen opens in the home folder), wired to the model in use, as the egui app does.
+    pub fn open_tool(&mut self, key: &str, dir: &str) {
+        let Some(tool) = Tool::from_key(key) else { return };
+        let home = tools::home();
+        let dir = match dir {
+            _ if !tool.per_project() => home.to_string_lossy().into_owned(),
+            "~" => home.to_string_lossy().into_owned(),
+            d => d.strip_prefix("~/").map(|r| home.join(r).to_string_lossy().into_owned()).unwrap_or_else(|| d.to_string()),
+        };
+        if !Path::new(&dir).is_dir() {
+            self.out.push(Out::Toast { text: "That folder no longer exists".into(), err: true });
+            self.core.forget_project(&dir);
+            return;
+        }
+        let dir = llm_panel_engine::platform::fs::canonicalize(Path::new(&dir)).map(|p| p.to_string_lossy().into_owned()).unwrap_or(dir);
+        let launch = match tools::plan(tool, &dir, &self.profile(), self.tool_ctx()) {
+            Ok(l) => l,
+            Err(e) => {
+                self.out.push(Out::Toast { text: e, err: true });
+                return;
+            }
+        };
+        if let Some(w) = &launch.warning {
+            self.out.push(Out::Toast { text: w.clone(), err: true });
+        }
+        match (self.launcher)(&launch) {
+            Ok(child) => self.opened.push((launch.label(), child)),
+            Err(e) => {
+                self.out.push(Out::Toast { text: e, err: true });
+                return;
+            }
+        }
+        let name = if tool == Tool::Hermes { "Hermes Agent" } else { tool.name() };
+        let ready = self.state.as_ref().is_some_and(|s| s.status == Server::Ready);
+        let folder = Path::new(&dir).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = if !ready {
+            format!("{name} opened — start the model before chatting there")
+        } else if tool.per_project() {
+            format!("{name} opened in {folder}")
+        } else {
+            format!("{name} opened")
+        };
+        self.out.push(Out::Toast { text, err: false });
+        if tool.per_project() {
+            self.core.remember_project(&dir);
+        }
+    }
+
+    /// What quitting would leave running (`tools::running`), and whether a reply is on its way.
+    pub fn running(&mut self) -> Value {
+        let local = self.state.as_ref().filter(|s| !s.is_remote && s.status.running()).map(|s| s.profile.clone());
+        let items = tools::running(local.as_deref(), &mut self.opened, self.test);
+        let generating = self.state.as_ref().is_some_and(|s| s.live_chat.is_some());
+        json!({"items": items, "generating": generating})
+    }
+
     /// The memory note, as typed (the core tidies it).
     pub fn set_memory_text(&mut self, text: String) {
         self.core.handle(SELF, Cmd::SetMemory { text });
@@ -729,8 +825,24 @@ impl Session {
 
     /// Stops what is in flight and saves what there is (the window is closing). The model server
     /// is left as it is.
-    pub fn shutdown(&mut self) {
-        self.core.shutdown(false);
+    /// The window closed: what's on its way stops and is saved as far as it came. `stop_all`
+    /// (the quit prompt's "Quit and stop them"): the local model, the tools this window opened and
+    /// the coding agents the panel launched stop too, as the egui app's "Stop all & quit" does;
+    /// under test only what this session started.
+    pub fn shutdown(&mut self, stop_all: bool) {
+        let stopped = if stop_all { self.running()["items"].as_array().cloned().unwrap_or_default() } else { Vec::new() };
+        if stop_all {
+            tools::stop_all(&mut self.opened, self.test);
+        }
+        self.core.shutdown(stop_all);
+        if stop_all {
+            // (the server's own watch kills it if it ignores the stop: it has the time to)
+            self.core.wait_model_gone();
+            if !stopped.is_empty() {
+                let names: Vec<&str> = stopped.iter().filter_map(Value::as_str).collect();
+                self.out.push(Out::Notify { title: "LLM Panel closed".into(), body: format!("Gracefully stopped: {}", names.join(", ")) });
+            }
+        }
         self.absorb();
     }
 
@@ -1796,6 +1908,66 @@ mod tests {
             assert_eq!(t.chat().messages.len(), 2);
             t.s.server(ServerAct::Stop);
             t.until("stopped", |t| t.last_status().server_state == "stopped");
+        });
+    }
+
+    /// A tool that opens as `sleep` in a process group of its own, as a terminal is started.
+    fn sleeper(_: &tools::Launch) -> Result<Child, String> {
+        use std::os::unix::process::CommandExt;
+        Command::new("sleep").arg("30").process_group(0).spawn().map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_tool_opens_for_a_project_and_quitting_can_stop_it() {
+        isolated("a_tool_opens_for_a_project_and_quitting_can_stop_it", || {
+            fake_server::install_tool_stubs().unwrap();
+            let mut t = T::new();
+            t.s.own_server_only();
+            t.s.set_launcher(sleeper);
+            let toasts = |t: &T| -> Vec<String> { t.other.iter().filter_map(|o| if let Out::Toast { text, .. } = o { Some(text.clone()) } else { None }).collect() };
+            let tools = t.s.tools();
+            assert_eq!(tools["model"], "Scripted replies");
+            let keys: Vec<&str> = tools["tools"].as_array().unwrap().iter().map(|t| t["key"].as_str().unwrap()).collect();
+            assert_eq!(keys, ["hermes", "opencode", "dsh", "aider"]);
+            assert!(tools["tools"].as_array().unwrap().iter().all(|t| t["installed"] == true));
+            assert_eq!(tools["recent"], json!([]));
+
+            let proj = tools::home().join("proj");
+            std::fs::create_dir_all(&proj).unwrap();
+            t.s.open_tool("opencode", "~/proj");
+            t.pump();
+            assert!(toasts(&t).last().is_some_and(|m| m.starts_with("OpenCode opened")), "{:?}", toasts(&t));
+            let recent = t.s.tools()["recent"].clone();
+            assert_eq!(recent, json!([{"label": "~/proj", "path": proj.canonicalize().unwrap().to_string_lossy()}]));
+            assert_eq!(t.s.running(), json!({"items": ["OpenCode — proj"], "generating": false}));
+            let pid = t.s.opened[0].1.id() as i32;
+
+            // a project whose folder is gone: said, and dropped from the list
+            let gone = tools::home().join("gone");
+            std::fs::create_dir_all(&gone).unwrap();
+            t.s.open_tool("aider", &gone.to_string_lossy());
+            // (the menu gives back the path it was given)
+            let recorded = t.s.tools()["recent"][0]["path"].as_str().unwrap().to_string();
+            assert!(recorded.ends_with("/gone"), "{recorded}");
+            std::fs::remove_dir_all(&gone).unwrap();
+            assert_eq!(t.s.tools()["recent"].as_array().unwrap().len(), 2);
+            t.s.open_tool("aider", &recorded);
+            t.pump();
+            assert_eq!(toasts(&t).last().map(String::as_str), Some("That folder no longer exists"));
+            assert_eq!(t.s.tools()["recent"].as_array().unwrap().len(), 1, "the gone folder is dropped");
+            assert_eq!(t.s.running()["items"].as_array().unwrap().len(), 2, "the Aider opened before its folder went");
+
+            // "Stop them and quit": each tool's group is signalled, and the desktop is told
+            t.s.shutdown(true);
+            t.pump();
+            let ended = || std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.rsplit(") ").next().is_some_and(|r| r.starts_with('Z') || r.starts_with('X')));
+            let t0 = Instant::now();
+            while !ended() {
+                assert!(t0.elapsed() < Duration::from_secs(5), "OpenCode's stand-in was stopped");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let told: Vec<(String, String)> = t.other.iter().filter_map(|o| if let Out::Notify { title, body } = o { Some((title.clone(), body.clone())) } else { None }).collect();
+            assert_eq!(told, [("LLM Panel closed".to_string(), "Gracefully stopped: OpenCode — proj, Aider — gone".to_string())]);
         });
     }
 

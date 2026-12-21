@@ -24,6 +24,8 @@ fn main() {
         "SettingsPage", "SettingsSheet", "SettingSection", "SettingHead", "SettingRow", "SettingsGeneral", "SettingsChat",
         "SettingsModel", "SettingsMemory", "SettingsShortcuts", "SettingsAbout", "SettingsLater", "ProfileEditor",
         "PresetEditor",
+        // Tools, and the quit prompt while something runs
+        "ToolsMenu", "QuitPrompt",
     ] {
         qml.push(format!("qml/{f}.qml").into());
     }

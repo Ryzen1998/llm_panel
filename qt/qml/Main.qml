@@ -180,6 +180,28 @@ ApplicationWindow {
     // a reply that ends while the window isn't in front may be told of (Settings › General)
     onActiveChanged: Backend.setWindowActive(active)
 
+    // Quitting asks while something LLM Panel started runs, or a reply is on its way (QuitPrompt):
+    // `quitting` once it was asked.
+    property bool quitting: false
+
+    onClosing: close => {
+        if (quitting)
+            return;
+        const r = JSON.parse(Backend.running());
+        if (r.items.length === 0 && !r.generating)
+            return;
+        close.accepted = false;
+        quitPrompt.ask(r);
+    }
+
+    // Quits, stopping what runs first (`stopAll`) or leaving it.
+    function quitNow(stopAll: bool) {
+        if (stopAll)
+            Backend.stopAllOnQuit();
+        quitting = true;
+        win.close();
+    }
+
     Component.onCompleted: {
         Theme.zoom = zoomFor(textSize);
         messages.setLook(Prose.look);
@@ -358,7 +380,10 @@ ApplicationWindow {
             onSearchClicked: cmdPalette.show()
             settingsOpen: settingsPage.visible
             onSettingsClicked: page => settingsPage.visible && page === "" ? win.closeSettings() : win.openSettings(page)
-            onToolsClicked: button => Placeholders.todo(qsTr("Tools"))
+            onToolsClicked: button => {
+                toolsMenu.prepare();
+                toolsMenu.openOver(button);
+            }
             onLogClicked: serverLog.show()
             onFoldClicked: {
                 if (win.narrow && !win.sidebarFolded)
@@ -800,6 +825,32 @@ ApplicationWindow {
         onAccepted: value => win.chats.moveToFolder(chatId, value)
     }
 
+    ToolsMenu {
+        id: toolsMenu
+
+        onFolderAsked: tool => {
+            toolFolder.tool = tool;
+            toolFolder.open();
+        }
+    }
+
+    // Tools, Open folder…: the project to open the tool in
+    FolderDialog {
+        id: toolFolder
+
+        property string tool: ""
+
+        title: qsTr("Open a project")
+        onAccepted: Backend.openTool(tool, decodeURIComponent(selectedFolder.toString().replace(/^file:\/\//, "")))
+    }
+
+    QuitPrompt {
+        id: quitPrompt
+
+        onLeaveRequested: win.quitNow(false)
+        onStopRequested: win.quitNow(true)
+    }
+
     FileDialog {
         id: attachDialog
 
@@ -851,6 +902,8 @@ ApplicationWindow {
         sidebar: sidebar
         serverLog: serverLog
         settingsPage: settingsPage
+        toolsMenu: toolsMenu
+        quitPrompt: quitPrompt
         z: 70
     }
 }

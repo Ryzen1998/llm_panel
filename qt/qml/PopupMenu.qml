@@ -31,6 +31,17 @@ Popup {
         open();
     }
 
+    // Opens it over `item` (a button at the window's foot), its left edge lined up with the item's
+    // and its foot just over the item, kept there as its height changes (rows that come with it,
+    // a page turn).
+    function openOver(item) {
+        const p = item.mapToItem(null, 0, -Theme.space4);
+        x = Math.round(Math.max(Theme.space4, Math.min(p.x, parent.width - implicitWidth - Theme.space4)));
+        const foot = p.y;
+        y = Qt.binding(() => Math.round(Math.max(Theme.space4, foot - implicitHeight)));
+        open();
+    }
+
     function rowList() {
         const out = [];
         for (const c of col.children)

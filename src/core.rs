@@ -167,6 +167,29 @@ impl Core {
         self.server.own_only();
     }
 
+    /// The folders a tool was last opened in (the Tools menu), newest first.
+    pub fn recent_projects(&self) -> Vec<String> {
+        self.s.recent.clone()
+    }
+
+    /// A tool was opened in `dir`: it goes first among the recent projects, eight at most, as the
+    /// egui app keeps them.
+    pub fn remember_project(&mut self, dir: &str) {
+        self.s.recent.retain(|r| r != dir);
+        self.s.recent.insert(0, dir.to_string());
+        self.s.recent.truncate(8);
+        self.save_settings();
+    }
+
+    /// A recent project whose folder is gone.
+    pub fn forget_project(&mut self, dir: &str) {
+        let n = self.s.recent.len();
+        self.s.recent.retain(|r| r != dir);
+        if self.s.recent.len() != n {
+            self.save_settings();
+        }
+    }
+
     /// The model profiles and the one in use, from an in-process client's Settings: the protocol
     /// doesn't carry profiles, which can hold API keys. While the local model runs, the profile in
     /// use may not change and another may not be chosen (Stop first, as the egui app has it).

@@ -22,6 +22,7 @@ Scenario lines (# comments):
   pss NAME                 memory of the app and its child processes
   wait S
   quit                     ask the app to quit, wait for it
+  waitexit [S]             wait for the app to quit by itself (a step that closes its window)
 Artifacts (Qt WebEngine):
   where                    learn where the artifact's page (and its link button) is: "%web", "%link"
                            (a point "%web" is its centre, "%web:DX:DY" DX,DY from its top-left corner)
@@ -476,6 +477,12 @@ def run(step):
             app.kill()
             app.wait()
         log("app exited", app.returncode)
+    elif cmd == "waitexit":
+        try:
+            app.wait(float(args[0]) if args else 15)
+            log("app exited", app.returncode)
+        except subprocess.TimeoutExpired:
+            log("app still running")
     else:
         log("unknown step", step)
 

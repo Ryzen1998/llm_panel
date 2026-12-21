@@ -18,6 +18,7 @@ mod pages;
 mod rows;
 mod session;
 mod start;
+mod tools;
 
 use llm_panel_engine::{daemon, platform};
 
@@ -39,6 +40,14 @@ fn main() {
             std::process::exit(2);
         }
         std::process::exit(fake_server::serve_as_model());
+    }
+    // under test, a tool the Tools menu opens is this program, standing in for it
+    if std::env::var_os("LLM_PANEL_QT_TOOL").is_some() {
+        if std::env::var_os("LLM_PANEL_QT_FAKE").is_none() || demo::not_real_home().is_err() {
+            eprintln!("llm-panel-qt: refusing: a tool's stand-in runs only under test, in a fake home");
+            std::process::exit(2);
+        }
+        std::process::exit(fake_server::stand_in_tool());
     }
     if let Err(e) = check_test_setup() {
         eprintln!("llm-panel-qt: {e}");
