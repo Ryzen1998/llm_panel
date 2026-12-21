@@ -3,8 +3,8 @@ import QtQuick
 import QtQuick.Controls.Basic
 import LlmPanel
 
-// The rows of the Running list, in the order the engine gives them: the order they started, so a
-// new one comes last and nothing above it moves.
+// The rows of the Running list, in the order the engine gives them: the order they started, so
+// nothing moves under the pointer when another one starts or ends.
 ListView {
     id: list
 
@@ -15,6 +15,7 @@ ListView {
     property bool closed: true
 
     signal stopRequested(key: string)
+    signal dismissRequested(key: string)
     signal openRequested(url: string)
 
     implicitWidth: Theme.dockMinWidth
@@ -31,6 +32,7 @@ ListView {
         edgeRight: list.edgeRight
         last: !list.closed && index === list.count - 1
         onStopRequested: key => list.stopRequested(key)
+        onDismissRequested: key => list.dismissRequested(key)
         onOpenRequested: url => list.openRequested(url)
     }
 

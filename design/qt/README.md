@@ -77,10 +77,6 @@ through under it. On the display Qt draws with OpenGL (in software, llvmpipe), a
 script sets text up as `qt/cpp/app.cpp` does, so both draw it the same way. It needs the display
 running (`$T/session.env`) but not the app, the fake HOME's chats or the model server.
 
-Two runs give the same pictures byte for byte (the script holds the spinners at one angle), so a
-run that changes nothing leaves the tree clean. The gallery window is 1680 × 1090 and no taller:
-the display's window manager maximizes a window that nearly fills its 1920 × 1200 monitor.
-
 ## What the driver adds
 
 `drive.py` runs the foundation's `qt/kit/drive.py` unchanged after two additions:

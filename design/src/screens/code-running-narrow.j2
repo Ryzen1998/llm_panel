@@ -1,21 +1,21 @@
 {% extends "screens/code-running.j2" %}
 {% import "g/_parts.j2" as p %}
 {% import "g/_running.j2" as r %}
-{# A narrow window (1000 × 700), and the morning after a crash: two processes are still running from last time, and the
-   agent has opened a terminal since. The row keeps its parts in half the width: only the command gives way, in its
-   middle. #}
+{# A narrow window (1000 × 700), and the morning after a crash: two processes are still running from last time, and a
+   build failed. The row keeps its parts in half the width: only the command gives way, in its middle. #}
 {% block size %}1000x700{% endblock %}
 {% block wincls %}folded{% endblock %}
 {% block css %}.dockpane{width:478px}.composer .hintk,.out.first{display:none}{% endblock %}
 {% block side %}{{ p.rail("code") }}{% endblock %}
-{% block status %}{{ p.statusbar("turbo", engine="dsh 0.3.0-rc.2", tail=r.sbi(3)) }}{% endblock %}
+{% block status %}{{ p.statusbar("turbo", engine="dsh 0.3.0-rc.2", tail=r.sbi(3, 1)) }}{% endblock %}
 {% block runpane %}
 {% call r.pane("running", 3) %}
-{{ r.tool(3) }}
-{{ r.last_note(2) }}
+{{ r.tool(3, 1) }}
+{{ r.leftover_note(2) }}
 <div class="rlist">
-  {{ r.row("npm run dev --prefix site", "1h 26m", state="last", addrs=["localhost:5173"], room=42) }}
-  {{ r.row('cargo watch -x "test --test bucket"', "1h 26m", state="last", room=42) }}
+  {{ r.row("npm run dev --prefix site", "1h 26m", kind="leftover", addrs=["localhost:5173"], room=42) }}
+  {{ r.row('cargo watch -x "test --test bucket"', "1h 26m", kind="leftover", room=42) }}
+  {{ r.row("npm run build --prefix site -- --outDir ../target/site", "8s", state="exited", code=1, room=42) }}
   {{ r.row("zsh", "2m 10s", kind="terminal", room=42) }}
   {{ r.foot() }}
 </div>

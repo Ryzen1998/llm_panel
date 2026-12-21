@@ -266,52 +266,49 @@ Sizes are in pixels at `Theme.zoom` 1. Each is drawn with all its states on the 
 
 ### The Running list (`components/running.png`)
 
-Every server and command the coding agent starts, while it runs, each with Stop beside it. A row
-leaves the list when its process ends. Section 7 says where it shows and why.
+Every server and command the coding agent starts and leaves running, each with Stop beside it.
+Section 7 says where it shows and why.
 
 - **Row**: 44 high, two lines, a hairline under it. Line 1: the status, then the command in the mono
   face. Line 2, in the metadata voice (mono 11, `textMuted`): the address it listens on, then what it
   is and its project. Right: how long it has run (mono 11, `textDim`, at least 50 wide), then Stop.
-  The row is not a button: only the address and Stop take the pointer and the keyboard. Rows stand
-  in the order they started: a new one comes last and nothing above it moves.
+  The row is not a button: only the address, Stop and the cross take the pointer and the keyboard.
+  Rows stand in the order they started and keep their place, so nothing moves under the pointer.
 - **Giving way**: only the command gives way, in its middle ("python3 -m http.serve…directory
-  target/doc"), and a tip under it has all of it. Where line 2 runs out of room, its last words (the
-  kind and the project) end in "…". The time and Stop never move.
-- **Status**: the dot is green while it runs. After Stop: a spinner, "stopping…" where the address
-  was, and Stop can't be pressed again; then the row leaves. A row found still running after LLM
-  Panel didn't shut down cleanly says "from last time" in amber, in the kind's place, and Stop works
-  as on any row. There is no "exited" row: the list is what runs now, and how a command ended is in
-  the conversation, at the step that started it.
-- **Kinds**, one word on line 2, before the project folder's name: `command` (one the agent runs,
-  left in the background or still in the foreground), `terminal` (one the agent opened, and what
-  runs in it), `process` (anything else it started, such as a server that a command left behind).
+  target/doc"), and a tip under it has all of it. In the narrowest pane the last words of line 2 end
+  in "…". The time and Stop never move.
+- **Status**: the dot. Running is green, as the model's is. After Stop: a spinner, "stopping…", no
+  address, and Stop can't be pressed again. Ended: a grey dot, the row dimmed, "exited 0", and a
+  cross in Stop's place that takes the row off the list. An exit code other than 0, and "failed" (it
+  never started), are red.
+- **Kinds**, one word on line 2: `background` (a command the agent left running), `terminal` (a
+  terminal session), `process` (anything else the engine started, such as an MCP server). The amber
+  tag FROM LAST TIME marks one that was still alive when LLM Panel started again after a crash.
 - **Address**: in the accent colour with the external-link icon (10 px). Under the pointer it is
   underlined and a tip says "Open http://localhost:5173 in your browser"; a click opens it in the
   default browser. Two addresses show, then "+2" with the rest in a tip. Only http and https
   addresses are links.
 - **Stop**: 22 high: a 7 px grey square and "Stop". Under the pointer the square turns red, as the
   model card's Stop does. One click and no question: a server is cheap to start again.
-- **How long**: a running clock, one tick a second while anything is listed: `8s`, `12m 04s`,
-  `2h 03m`, `3d 4h`, as the engine writes it. The time's tip says when it started ("Started 15:34").
-- **The pane's tool row** (36 high): "5 running", which counts every row, one being stopped
-  included; at the right "Stop all", while two or more can still be stopped. One line under the last
-  row says what the list is.
-- **After a crash**: an amber note above the rows says why some of them are there: "LLM Panel didn't
-  shut down cleanly last time, so 2 processes it had started are still running." It has no button of
-  its own: each row has Stop, and Stop all is over the list.
+- **How long**: a running clock, one tick a second: `8s`, `12m 04s`, `2h 03m`, `3d 04h`. An ended
+  row shows how long it ran, standing still. The time's tip says when it started ("Started 15:34").
+- **The pane's tool row** (36 high): "6 running" (everything Stop all would stop, so a stopping one
+  counts) and "1 ended"; at the right "Clear ended" (when a row has ended) and "Stop all" (when two
+  or more run). One line under the last row says what the list is.
+- **After a crash**: an amber note above the rows, "LLM Panel didn't shut down cleanly last time, so
+  2 processes it had started are still running.", with one button, "Stop them".
 - **Empty**: the icon in a 36 px tile, "Nothing is running", and two lines on what will be listed.
-- **Status-bar item**: the last item at the right of the status bar, on every screen, while
-  something runs: a green dot and "2 running". Not there when nothing runs. It takes the hover tint,
+- **Status-bar item**: the last item at the right of the status bar, on every screen: a green dot
+  and "2 running"; "· 1 failed" in red while a failure is listed; a red dot and "1 failed" when
+  nothing runs any more. Not there when nothing runs and nothing failed. It takes the hover tint,
   and the selected tint while its popover is open.
-- **Popover**: 460 wide, so a row from last time keeps its address and its project. It opens upward
-  from the item, right edges together: a title row ("Running", the count, Stop all), the same rows
-  (six, then it scrolls), and one line. Esc or a click outside closes it. It stays open when its
-  last row leaves, and says that nothing is running.
-- **Quit prompt**: a dialog, 460 wide. "2 processes are running; quitting stops them." (the engine's
-  words, with a sentence's full stop), the first four named in a well (plain rows, nothing to press)
-  and "and 3 more"; then "Keep running", which has the keyboard, and the red "Quit and stop them".
-  Whatever else quitting would end is a line above ("The agent is in the middle of a task; quitting
-  stops it.").
+- **Popover**: 440 wide, opening upward from the item, right edges together: a title row ("Running",
+  the count, Stop all), the same rows (six, then it scrolls), and one line. Esc or a click outside
+  closes it.
+- **Quit prompt**: a dialog, 460 wide. "2 processes are running; quitting stops them.", the first
+  four named in a well (plain rows, nothing to press) and "and 3 more"; then "Keep running", which
+  has the keyboard, and the red "Quit and stop them". Whatever else quitting would end is a line
+  above ("The agent is in the middle of a task; quitting stops it.").
 
 ## 7. Screens
 
@@ -338,7 +335,7 @@ All 47 are on `screens/overview.png`. 1440 × 900 unless said.
 | `code-turbo`, `code-turbo-asks` | Turbo at work with the terminal open; what still asks |
 | `code-plan-question`, `code-plan` | Plan: the agent's question; its plan with Build it |
 | `code-error` | the loop guard's stop, and the agent stopped |
-| `code-running` | the pane's Running tab: what the agent started and runs now, with addresses, times and Stop |
+| `code-running` | the pane's Running tab: what the agent left running, with addresses, times and Stop |
 | `code-running-narrow` | 1000 × 700, after a crash: what is still running from last time |
 | `chat-running` | in Chat: the status bar's "2 running" and the same list as a popover |
 | `quit-running` | the quit prompt while something runs |
@@ -367,14 +364,14 @@ Choices made in these screens that the egui app doesn't have, for the owner to a
 
 **What the agent left running** (`code-running`, `code-running-narrow`, `chat-running`,
 `quit-running`). The Code screen is our own, on DeepSeek Harness. Every process the harness starts
-is in one list while it runs, and three places show it:
+and leaves running is in one list, and three places show it:
 
 - **In the Code screen it is the pane's third tab**: Changes · Terminal · Running. The pane already
   holds what the agent did (Changes) and where the user works (Terminal); what the agent left
   running belongs beside them. There it has room for a long command and can stay open next to the
   conversation. A strip above the composer would take the transcript's height for something that is
   often empty, and the header has no room for a command. The tab is always there. Its count is green
-  while something runs, and absent otherwise.
+  while something runs, and red when nothing runs and something failed.
 - **The tab never opens by itself.** A step that leaves something running says so where it happened:
   a green dot and "in background" on the step (a click goes to the tab), and when the process ends
   the step says how, and after how long.
@@ -382,13 +379,9 @@ is in one list while it runs, and three places show it:
   a server keeps running while the user is in Chat.
 - **Quitting asks** when something is running, and only then. Quitting stops them, so the prompt says
   how many, names them, and offers "Keep running" first.
-- **The list is the whole engine's**: every project's processes, oldest first. It holds what runs
-  now: a row leaves when its process ends, whether it was stopped from the list or ended by itself.
-  So every row has Stop and nothing needs clearing. What a command was and how it ended stays in the
-  conversation, at its step.
-- **It follows the engine** (`src/dsh/procs.rs` and `watch.rs` on `claude/dsh-engine`): its three
-  kinds, its three statuses, its count for the quit prompt, its rule for Stop all and its way of
-  writing a time.
+- **The list is the whole engine's**: every project's processes, oldest first. A process stopped
+  from the list leaves it; one that ended by itself stays, dimmed, until it is taken off or the
+  ended ones are cleared, so a server that died is seen.
 
 The Code pictures drawn before these still name jcode in the status bar; the engine's name there is
 data.
@@ -401,24 +394,23 @@ data.
 - Numbers carry their unit, with a space: "13.5 GB", "74 tok/s", "41 %". Times are 24-hour.
 - The app speaks about itself as "LLM Panel" and about the model by its name.
 - A running clock is the one number written short, with no space before the unit: `8s`, `12m 04s`,
-  `2h 03m`, `3d 4h`. Two units at most; seconds and minutes have two digits behind a larger unit, so
-  its width holds while it counts.
+  `2h 03m`, `3d 04h`. Two units at most, the smaller one always two digits, so its width holds while
+  it counts.
 - The Running list calls what it holds "processes" in a sentence, and says what each one is in one
-  lower-case word: command, terminal, process. A row that isn't simply running says "stopping…" or
-  "from last time". "2 running" counts every row: what quitting would stop.
+  lower-case word: background, terminal, process. Its states are "stopping…", "exited 1", "failed"
+  and "stopped". "2 running" counts everything quitting would stop.
 - Its sentences:
   - quitting: "2 processes are running; quitting stops them." (one: "1 process is running; quitting
     stops it."), with "Keep running" and "Quit and stop them";
   - after a crash: "LLM Panel didn't shut down cleanly last time, so 2 processes it had started are
-    still running." (one: "…so 1 process it had started is still running.");
+    still running.", with "Stop them";
   - under the list: "Started by the coding agent, in this project or another. They keep running while
     you're in Chat; quitting LLM Panel stops them." (the popover: "They keep running while you're in
     Chat. Quitting LLM Panel stops them.");
-  - empty: "Nothing is running", then "Servers and commands the agent starts are listed here while
-    they run, with their address, how long they have run and a Stop button." (the popover: "Nothing
-    is running. Servers and commands the agent starts are listed here while they run.");
+  - empty: "Nothing is running", then "Servers and commands the agent starts in the background are
+    listed here, with their address, how long they have run and a Stop button.";
   - tips: "Open http://localhost:5173 in your browser", "Started 15:34" (with the day when it wasn't
-    today: "Started 20 Dec, 15:34").
+    today: "Started 20 Dec, 15:34"), "Take off the list".
 
 ## 9. How it is built in Qt
 
@@ -593,62 +585,57 @@ and nothing in the window shows them yet: `Main`, `StatusBar` and the Code scree
 foundation's to wire. `design/system/RunningGallery.qml` shows every piece
 (`python3 design/src/qt_running.py`).
 
-All of them read one model: the engine's list of the processes it started that run now
-(`View.rows`, a `Row` each, in `src/dsh/procs.rs` on `claude/dsh-engine`), oldest first.
+All of them read one model, the engine's list of the processes it started, oldest first:
 
-| Role, type | The engine's field | What it is |
-|---|---|---|
-| `key`, string | `id` | names the row in `stopRequested(key)`. (`id` can't be a role's name in QML.) |
-| `kind`, string | `kind` | `background`, `terminal` or `other`. The row writes "command", "terminal", "process" |
-| `label`, string | `label` | the command's first line, or the terminal's name |
-| `project`, string | `project` | the project's folder. The row shows the folder's name |
-| `status`, string | `status` | `running`, `stopping` or `fromLastTime` |
-| `startedMs`, real | `started_ms` | when it started, in ms since 1970 |
-| `addresses`, list of strings | `addresses()` | what it listens on: `localhost:5173`. One string with spaces between works too |
-
-Kind and status are read without regard to case, so the engine's own names (`Background`,
-`FromLastTime`) need no mapping. A status the pieces don't know counts as running. All seven roles
-are required: a model without one of them shows no rows.
+| Role, type | What it is |
+|---|---|
+| `key`, string | names the row in `stopRequested(key)` and `dismissRequested(key)` |
+| `kind`, string | `background`, `terminal`, `process`, or `leftover` (still running from last time) |
+| `label`, string | what it is: usually the command |
+| `project`, string | the project's name |
+| `status`, string | `running`, `stopping`, `exited`, `failed` (it never started) or `stopped` (ended by Stop) |
+| `exitCode`, int | of an exited one |
+| `startedMs`, `endedMs`, real | when it started and when it ended, in ms since 1970; `endedMs` is 0 while it runs |
+| `addresses`, string or list of strings | what it listens on: `localhost:5173`; in a string, several separated by a space |
 
 Where the port step mounts each piece:
 
 | Piece | Where |
 |---|---|
-| `RunningWatch { model: … }` | once, in `Main`. It has the counts (`count`, `stopping`, `fromLastTime`, `stoppable`), the clock and how a time is written; every other piece takes it as `watch` |
+| `RunningWatch { model: … }` | once, in `Main`. It has the counts (`running`, `stopping`, `alive`, `ended`, `failed`, `leftover`), the clock and how a time is written; every other piece takes it as `watch` |
 | `RunningChip { watch }` | the last child of `StatusBar`'s right-hand `Row`, with `anchors.verticalCenter: parent.verticalCenter`. Its tint reaches 6 px past its own box, so the row's 16 px spacing holds |
 | `RunningPopover { watch; parent: chip }` | with the chip: the chip's `onClicked` opens or closes it, and `chip.open: popover.visible` |
-| `RunningPane { watch }` | the body of the Code pane's third tab, "Running" (icon `activity`), after Changes and Terminal. The tab's count: `CountPill { tone: "ok"; text: watch.count }` while `watch.count > 0` |
-| `RunningQuitPrompt { watch; reasons }` | in `Main`. The window's `onClosing` refuses (`close.accepted = false`) and opens it while `watch.count > 0`; `reasons` holds a sentence for whatever else quitting would end |
+| `RunningPane { watch }` | the body of the Code pane's third tab, "Running" (icon `activity`), after Changes and Terminal. The tab's count: `CountPill { tone: "ok"; text: watch.alive }` while something is alive, else `CountPill { tone: "bad"; text: watch.failed }` while a failure is listed |
+| `RunningQuitPrompt { watch; reasons }` | in `Main`. The window's `onClosing` refuses (`close.accepted = false`) and opens it while `watch.alive > 0`; `reasons` holds a sentence for whatever else quitting would end |
 | `RunningRow { plain: true }` | wherever a process is only named, as the quit prompt does |
 
 What the pieces ask for, as signals:
 
 | Signal | From | What the engine does |
 |---|---|---|
-| `stopRequested(key)` | a row's Stop | `Engine::stop(id)`: the row's `status` becomes `stopping`, then the row leaves the list |
-| `stopAllRequested` | Stop all, in the pane and the popover | `Engine::stop_all()` |
+| `stopRequested(key)` | a row's Stop | stops that process: its `status` becomes `stopping`, then the row leaves the list |
+| `stopAllRequested` | Stop all, in the pane and the popover | stops every running one |
+| `stopLeftoverRequested` | "Stop them" in the note after a crash | stops those of kind `leftover` |
+| `dismissRequested(key)` | an ended row's cross | takes that row off the list |
+| `clearEndedRequested` | Clear ended | takes every ended row off |
 | `openRequested(url)` | an address | opens it with the app's own opener, without a shell. The row sends only `http://` and `https://` URLs |
-| `quitRequested` | the quit prompt's red button (the prompt has closed) | `Engine::quit(within)`, then the app quits |
+| `quitRequested` | the quit prompt's red button (the prompt has closed) | stops everything, then quits |
 
-- **What the pieces work out themselves**, so the port step needs only the rows:
-  - "N running" and the quit prompt's sentence, from the number of rows, in `quit_note`'s words;
-  - Stop all, shown for two or more rows that aren't being stopped, as `stop_all_shown` has it;
-  - a running time, written as `elapsed_text` writes it.
-  The gallery's checks hold these to the engine's own examples.
 - **The stand-in.** `RunningStandIn` is a `ListModel` with those roles (`rows`), scenes for the
-  pictures (`scene`), and what the engine does: `stop(key)` and `stopAll()`. The port step can mount
-  the pieces on it first; then it gives `RunningWatch` the engine's model, wires the signals to the
-  engine, and deletes the file.
-- **An address may come after its row** (a server listens a moment after it starts): the rows and
-  the quit prompt follow the role.
+  pictures (`scene`), and what the engine would do: `stop(key)`, `stopAll()`, `stopLeftover()`,
+  `dismiss(key)`, `clearEnded()`. The port step can mount the pieces on it first; then it gives
+  `RunningWatch` the engine's model, wires the signals to the engine, and deletes the file.
+- **For the engine.** A process the user stopped should leave the list, or end as `stopped`. If it
+  arrives as `exited` with the signal's code (143), the row turns red like a failure. An address
+  may come after its row (a server listens a moment after it starts): the rows and the quit prompt
+  follow the role.
 - **Keys.** In these pieces Enter presses as well as Space (each button has the two `Keys`
   handlers). The kit's buttons elsewhere press on Space only, which is Qt's default; changing that
   is a kit-wide choice.
-- **The clock** ticks once a second, and only while something is listed. `RunningWatch.ticking:
+- **The clock** ticks once a second, and only while something is alive. `RunningWatch.ticking:
   false` holds it still, for pictures and tests.
 - **Not there:** a third and later address is named in a tip but can't be opened; a process's
-  output isn't shown (the row has no role for it); a row for a process that has ended. If a server
-  that died should be noticed from Chat, a toast would say so without a row to clear.
+  output isn't shown (the row has no role for it).
 
 **Notes for whoever builds on it**
 
@@ -692,20 +679,15 @@ The Running list was checked on its own, since nothing mounts it yet
 GPU wall; without `--display` it runs with no screen at all). A real pointer and keyboard went over
 a gallery of every piece:
 
-- Stop turns a row to "stopping…" and the row leaves; Stop all shows for two or more that can still
-  be stopped, and stops every row;
-- a row says "command", "terminal" or "process" and its project folder's name; one from last time
-  says so in amber, with the engine's own spelling of kind and status too, and keeps its address and
-  project in the popover and its address in the narrowest pane;
+- Stop turns a row to "stopping…" and the row leaves; Stop all; "Stop them"; the cross; Clear ended;
 - an address asks for `http://localhost:…` (one on every interface, `0.0.0.0`, as `localhost`), and
   in the quit prompt it is not a link;
 - Tab goes address, Stop, next row; Space and Enter press;
 - the status bar's item opens and closes its popover, which sits 4 px over the bar and scrolls
   after six rows;
-- the quit prompt says the engine's sentence for one and for several, gives "Keep running" the
-  keyboard, Enter and Esc keep everything running, and the red button asks to quit;
-- every length of time is written as section 8 says, the engine's four examples among them, and the
-  clock ticks;
+- the quit prompt gives "Keep running" the keyboard, Enter and Esc keep everything running, and the
+  red button asks to quit;
+- every length of time is written as section 8 says, and the clock ticks;
 - no QML warning, and `qmllint` finds nothing in the new files.
 
 Its pictures are `system/running.png` (every piece), `running-states.png` (pointer and keyboard)

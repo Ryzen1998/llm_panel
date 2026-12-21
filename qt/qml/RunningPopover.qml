@@ -5,8 +5,7 @@ import LlmPanel
 
 // The Running list as a popover: it opens upward from the status bar's item (its `parent`), its
 // right edge on the item's. A title row with the count and Stop all, the same rows as the pane, six
-// at most before it scrolls, then one line that says what happens to them. It stays open when its
-// last row leaves, and says that nothing is running.
+// at most before it scrolls, then one line that says what happens to them.
 Popup {
     id: pop
 
@@ -17,12 +16,12 @@ Popup {
 
     signal stopRequested(key: string)
     signal stopAllRequested
+    signal dismissRequested(key: string)
     signal openRequested(url: string)
 
     x: parent ? parent.width + Theme.space6 - width : 0
     y: -height - Theme.space8 // 4 px above the status bar: its item sits 4 px inside it
-    // wide enough for a row from last time with its address and its project
-    width: Math.round(460 * Theme.zoom)
+    width: Math.round(440 * Theme.zoom)
     padding: 0
     margins: Theme.space6
     focus: true
@@ -58,9 +57,9 @@ Popup {
 
                 CountPill {
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: pop.watch.count > 0
+                    visible: pop.watch.alive > 0
                     tone: "ok"
-                    text: pop.watch.count
+                    text: pop.watch.alive
                 }
             }
 
@@ -68,7 +67,7 @@ Popup {
                 anchors.right: parent.right
                 anchors.rightMargin: Math.round(5 * Theme.zoom)
                 anchors.verticalCenter: parent.verticalCenter
-                visible: pop.watch.stoppable > 1
+                visible: pop.watch.running > 1
                 text: qsTr("Stop all")
                 onClicked: pop.stopAllRequested()
             }
@@ -77,18 +76,19 @@ Popup {
         Rectangle {
             width: parent.width
             height: 1
-            visible: pop.watch.count > 0
+            visible: pop.watch.listed > 0
             color: Theme.line
         }
 
         RunningList {
             width: parent.width
             height: Math.min(contentHeight, pop.rows * pop.rowHeight)
-            visible: pop.watch.count > 0
+            visible: pop.watch.listed > 0
             watch: pop.watch
             edgeRight: Math.round(5 * Theme.zoom)
             closed: false
             onStopRequested: key => pop.stopRequested(key)
+            onDismissRequested: key => pop.dismissRequested(key)
             onOpenRequested: url => pop.openRequested(url)
         }
 
@@ -108,7 +108,7 @@ Popup {
                 x: Theme.space12
                 y: Theme.space8
                 width: parent.width - 2 * Theme.space12
-                text: pop.watch.count > 0 ? qsTr("They keep running while you're in Chat. Quitting LLM Panel stops them.") : qsTr("Nothing is running. Servers and commands the agent starts are listed here while they run.")
+                text: pop.watch.listed > 0 ? qsTr("They keep running while you're in Chat. Quitting LLM Panel stops them.") : qsTr("Nothing is running. Servers and commands the agent starts in the background are listed here.")
                 wrapMode: Text.WordWrap
                 lineHeight: Math.round(17 * Theme.zoom)
                 lineHeightMode: Text.FixedHeight

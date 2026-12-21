@@ -10,9 +10,8 @@ The new look for the Qt Quick version of LLM Panel. Nothing here carries over th
   module `qt/qml/`, and everything the app has today was restyled: the window, the sidebar, Chat, the composer,
   the artifact rows and the artifact pane. `qt/` shows it in the real app, next to the design's pictures.
 - **The Running list** came after: the Code screen will run on DeepSeek Harness, and every server or command the
-  harness starts is listed while it runs, with its address, how long it has run and a Stop button. It is designed
-  (one sheet, four screens) and built in QML on the engine's own list (`src/dsh/procs.rs` on `claude/dsh-engine`),
-  ready for the port step to mount (spec, sections 6, 7 and 9).
+  harness leaves running is listed with its address, how long it has run and a Stop button. It is designed (one
+  sheet, four screens) and built in QML, ready for the port step to mount (spec, sections 6, 7 and 9).
 
 ## Where to look
 
@@ -87,8 +86,7 @@ that (details and reasons in the spec):
   a button's hover, pressed and focus colours are the tokens' (`qt_gallery.py`).
 - **The Running list** isn't mounted in the app yet, so it was checked in a gallery of its own (`qt_running.py`), on
   the private display with OpenGL and with no screen: a pointer and keyboard over every piece (Stop, Stop all, the
-  address, rows from last time, Tab, Space, Enter, the popover, the quit prompt), the clock, the engine's own
-  examples of a time and of the quit prompt's sentence, and no QML warning.
+  address, the cross, Tab, Space, Enter, the popover, the quit prompt), the clock, and no QML warning.
 - **Not checked:** Windows, a real GPU (the private display and the gallery draw in software, which leaves out
   shadows and glows in the gallery), a HiDPI screen. The screens the app doesn't have yet (Code, Review, Settings,
   MCP, setup, menus) exist only as design pictures. The Running list has never run on a real engine: its rows come

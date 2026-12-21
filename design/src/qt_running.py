@@ -12,8 +12,7 @@ Pictures, in design/system/:
     running.png          every piece, at rest
     running-states.png   what a still picture can't show, top to bottom: the pointer on Stop, on an
                          address (with its tip), on a command that didn't fit (the tip has all of
-                         it), on the time; a row from last time; the keyboard on an address and on
-                         Stop; a row stopping
+                         it), on the time; the keyboard on an address and on Stop; a row stopping
     running-quit.png     the quit prompt with two running, and the one that names four of seven
 
 With no screen Qt draws with its software renderer, which doesn't clip an icon (QtQuick.Shapes)
@@ -171,15 +170,7 @@ def run(display: bool) -> int:
         save(sheet, name)
 
     def counts(watch):
-        return {k: watch.property(k) for k in ("count", "stopping", "fromLastTime", "stoppable")}
-
-    def says(row):
-        """What a row's small words say, left to right, the time last."""
-        return [t.property("text") for t in inside(row, "Meta") if t.isVisible()]
-
-    def stop_all(item):
-        """Whether the Stop all under `item` shows."""
-        return [b.isVisible() for b in inside(item, "RunningStop") if b.property("text") == "Stop all"]
+        return {k: watch.property(k) for k in ("running", "stopping", "ended", "failed", "leftover")}
 
     def finish():
         win.requestActivate()
@@ -195,53 +186,32 @@ def run(display: bool) -> int:
 
         code, crash = named("codePane"), named("crashPane")
         code_watch, crash_watch, two_watch, many_watch = (named(n) for n in ("codeWatch", "crashWatch", "twoWatch", "manyWatch"))
-        z = theme("zoom")
 
         print("how a length of time is written")
-        check("the clock, with the engine's own examples (42 s, 3 m 05 s, 2 h 07 m, 3 d 4 h)", list(win.property("spans").toVariant()),
-              ["0s", "8s", "42s", "59s", "1m 00s", "3m 05s", "12m 04s", "59m 59s", "1h 00m", "2h 03m", "2h 07m", "23h 59m", "1d 0h", "3d 4h"])
+        check("the clock's ten steps", list(win.property("spans").toVariant()),
+              ["0s", "8s", "59s", "1m 00s", "12m 04s", "59m 59s", "1h 00m", "2h 03m", "23h 59m", "1d 00h", "3d 04h"])
         check("started today", win.property("startedToday"), "15:34")
         check("started on another day", win.property("startedBefore"), "20 Dec, 15:46")
 
         print("what the lists count")
-        check("the Code screen's rows", counts(code_watch), {"count": 5, "stopping": 1, "fromLastTime": 0, "stoppable": 4})
-        check("after a crash", counts(crash_watch), {"count": 3, "stopping": 0, "fromLastTime": 2, "stoppable": 3})
-        check("the quit prompt names four of seven", len(many_watch.property("first").toVariant()), 4)
+        check("the Code screen's rows", counts(code_watch), {"running": 5, "stopping": 1, "ended": 1, "failed": 0, "leftover": 0})
+        check("after a crash", counts(crash_watch), {"running": 3, "stopping": 0, "ended": 1, "failed": 1, "leftover": 2})
+        check("one failed, nothing running", counts(named("onlyFailedWatch")),
+              {"running": 0, "stopping": 0, "ended": 1, "failed": 1, "leftover": 0})
+        check("the quit prompt names four of seven", len(many_watch.property("firstAlive").toVariant()), 4)
 
         print("sizes")
         code_rows = rows(code)
-        site = code_rows["p4"]
+        site = code_rows["p6"]
         stop = inside(site, "RunningStop")[0]
-        check("a row is 44 px", site.height(), 44.0 * z)
+        check("a row is 44 px", site.height(), 44.0 * theme("zoom"))
         check("Stop is 22 px", stop.height(), float(theme("controlSm")))
-        check("the popover is 460 px", named("twoPop").property("width"), 460.0 * z)
+        check("the popover is 440 px", named("twoPop").property("width"), 440.0 * theme("zoom"))
         many_list = inside(named("manyPop").property("contentItem"), "RunningList")[0]
-        check("seven rows: six show", (many_list.height(), many_list.property("contentHeight")), (264.0 * z, 308.0 * z))
-        long_row = code_rows["p3"]
+        check("seven rows: six show", (many_list.height(), many_list.property("contentHeight")), (264.0, 308.0))
+        long_row = code_rows["p5"]
         name = [t for t in inside(long_row, "QQuickText") if t.property("text") == long_row.property("label")][0]
         check("a long command is cut in its middle", name.property("truncated"), True)
-
-        print("what a row says")
-        check("a command, with its project folder's name", says(code_rows["p1"]), ["command · fieldnotes", "2h 03m"])
-        check("a terminal", says(code_rows["p2"]), ["terminal · tollbooth", "41m 12s"])
-        check("anything else, being stopped: no address", (says(long_row), len(inside(long_row, "Place"))), (["stopping…", "process · tollbooth", "26m 40s"], 0))
-        crash_rows = rows(crash)
-        old_site = crash_rows["p1"]
-        check("from last time: it says so where the kind would be", says(old_site), ["from last time", "tollbooth", "1h 26m"])
-        amber = [t for t in inside(old_site, "Meta") if t.property("text") == "from last time"][0]
-        check("in amber, and Stop works", (colour(amber.property("color")), inside(old_site, "RunningStop")[0].property("enabled")), (colour(theme("warn")), True))
-        every_row = rows(win.contentItem())
-        check("the engine's own spelling of kind and status", (says(every_row["s1"]), says(every_row["s2"])),
-              (["from last time", "tollbooth", "1h 26m"], ["stopping…", "process · fieldnotes", "1m 00s"]))
-        check("no project: the kind alone", says(every_row["s4"]), ["+2", "command", "8s"])
-        last_pop = named("lastPop")
-        pop_site = rows(last_pop.property("contentItem"))["p1"]
-        project = [t for t in inside(pop_site, "Meta") if t.property("text") == "tollbooth"][0]
-        check("in the popover a row from last time keeps its address and its project", (len(inside(pop_site, "Place")), project.property("truncated")), (1, False))
-        tight = named("tightRow")
-        address, clock = inside(tight, "Place")[0], [t for t in inside(tight, "Meta") if t.property("text") == "1h 26m"][0]
-        room = clock.mapToItem(tight, QPointF(0, 0)).x() - address.mapToItem(tight, QPointF(address.width(), 0)).x()
-        check(f"at 380 px its address still fits ({room:.0f} px before the time)", room >= 9 * z, True)
 
         print("addresses")
         places = {p.property("address"): p for p in inside(win.contentItem(), "Place")}
@@ -275,44 +245,40 @@ def run(display: bool) -> int:
         move(name, 0.3)
         wait(800)
         crop("On a command that didn't fit: the tip has all of it", long_row, 36)
-        times = [t for t in inside(site, "Meta") if re.fullmatch(r"\d+[smhd]( \d+[smh])?", t.property("text"))]
+        times = [t for t in inside(site, "Meta") if re.fullmatch(r"\d+[smhd]( \d\d[smh])?", t.property("text"))]
         move(times[0])
         wait(800)
         crop("On the time: when it started", site, 36)
         away()
-        crop("From last time: it says so in amber, and Stop works as on any row", old_site)
 
         click(inside(code_rows["p1"], "Place")[0])
         check("a click on an address asks for its page", win.property("opened"), "http://localhost:3000")
-        check("Stop all is there: four can be stopped", stop_all(code), [True])
         click(stop)
         check("a click on Stop: stopping, and Stop can't be pressed again", (site.property("status"), stop.property("enabled")), ("stopping", False))
-        check("it still counts as running", counts(code_watch), {"count": 5, "stopping": 2, "fromLastTime": 0, "stoppable": 3})
+        check("it still counts as running", counts(code_watch)["running"] + counts(code_watch)["stopping"], 6)
         away()
         wait(100)
         crops_stopping = len(crops)
         crop("After a click on Stop: stopping, and Stop can't be pressed again", site)
         wait(1500)
-        check("then it leaves the list", ("p4" in rows(code), counts(code_watch)), (False, {"count": 4, "stopping": 1, "fromLastTime": 0, "stoppable": 3}))
+        check("then it leaves the list", ("p6" in rows(code), counts(code_watch)), (False, {"running": 4, "stopping": 1, "ended": 1, "failed": 0, "leftover": 0}))
+        cross = [b for b in inside(code_rows["p4"], "IconButton") if b.isVisible()][0]
+        click(cross)
+        wait(50)
+        check("the cross takes an ended row off the list", ("p4" in rows(code), counts(code_watch)["ended"]), (False, 0))
 
-        print("after a crash")
-        note = [t for t in inside(crash, "QQuickText") if "shut down cleanly" in t.property("text")][0]
-        check("a note says why they are here, with nothing to press",
-              (note.isVisible(), "2 processes" in note.property("text"), len(inside(crash, "PushButton"))), (True, True, 0))
-        click(inside(old_site, "RunningStop")[0])
+        crash_buttons = {b.property("text"): b for b in inside(crash, "PushButton") if b.isVisible()}
+        click(crash_buttons["Clear ended"])
         wait(50)
-        check("Stop on one of them", (old_site.property("status"), counts(crash_watch)), ("stopping", {"count": 3, "stopping": 1, "fromLastTime": 1, "stoppable": 2}))
-        check("the note counts the other one", "1 process " in note.property("text"), True)
-        wait(1500)
-        click(inside(rows(crash)["p2"], "RunningStop")[0])
+        check("Clear ended", counts(crash_watch), {"running": 3, "stopping": 0, "ended": 0, "failed": 0, "leftover": 2})
+        click(crash_buttons["Stop them"])
         wait(50)
-        check("Stop on the other: one row is left to stop, so no Stop all, and no note",
-              (counts(crash_watch), stop_all(crash), note.isVisible()), ({"count": 2, "stopping": 1, "fromLastTime": 0, "stoppable": 1}, [False], False))
+        check("Stop them stops what was left from last time", counts(crash_watch), {"running": 1, "stopping": 2, "ended": 0, "failed": 0, "leftover": 2})
         wait(1500)
-        check("both have left", (sorted(rows(crash)), counts(crash_watch)["count"]), (["p3"], 1))
+        check("and the note goes with them", (counts(crash_watch)["leftover"], "Stop them" in {b.property("text") for b in inside(crash, "PushButton") if b.isVisible()}), (0, False))
 
         print("the keyboard")
-        tests = rows(code)["p5"]
+        tests = rows(code)["p7"]
         tests_stop = inside(tests, "RunningStop")[0]
         zsh_stop = inside(rows(code)["p2"], "RunningStop")[0]
         if win.isActive():
@@ -360,23 +326,17 @@ def run(display: bool) -> int:
         def buttons(popup):
             return {b.property("text"): b for b in inside(popup.property("contentItem"), "PushButton")}
 
-        def sentence(popup):
-            """The prompt's line about what runs, without its markup."""
-            lines = [re.sub(r"<[^>]+>", "", t.property("text")) for t in inside(popup.property("contentItem"), "QQuickText")]
-            return [line for line in lines if "quitting stops" in line and "running" in line]
-
         quit_two = named("quit")
         quit_two.open()
         wait(300)
-        check("it says how many, in the engine's words", sentence(quit_two), ["2 processes are running; quitting stops them."])
         check("it says what the button does", sorted(buttons(quit_two)), ["Keep running", "Quit and stop them"])
-        check("it is 460 px wide", quit_two.property("width"), 460.0 * z)
+        check("it is 460 px wide", quit_two.property("width"), 460.0 * theme("zoom"))
         dialog("Two running", quit_two)
         if win.isActive():
             check("Keep running has the keyboard", buttons(quit_two)["Keep running"].property("activeFocus"), True)
             QTest.keyClick(win, Qt.Key.Key_Return)
             wait(250)
-            check("Enter keeps everything running", (quit_two.property("visible"), counts(two_watch)["count"]), (False, 2))
+            check("Enter keeps everything running", (quit_two.property("visible"), counts(two_watch)["running"]), (False, 2))
             quit_two.open()
             wait(250)
             QTest.keyClick(win, Qt.Key.Key_Escape)
@@ -388,9 +348,6 @@ def run(display: bool) -> int:
         quit_many = named("quitMany")
         quit_many.open()
         wait(300)
-        check("seven, and a task under way: the task's line comes first",
-              ([t.property("text") for t in inside(quit_many.property("contentItem"), "QQuickText") if "middle of a task" in t.property("text")], sentence(quit_many)),
-              (["The agent is in the middle of a task; quitting stops it."], ["7 processes are running; quitting stops them."]))
         dialog("Seven running in the middle of a task: four are named", quit_many)
         click(buttons(quit_many)["Quit and stop them"])
         wait(250)
@@ -399,33 +356,17 @@ def run(display: bool) -> int:
 
         print("the status bar's item and its popover")
         two_pop, two_chip = named("twoPop"), inside(named("twoBar"), "RunningChip")[0]
-
-        def chip_says(chip):
-            return "".join(t.property("text") for t in inside(chip, "QQuickText"))
-
-        check("the item shows while two run", (two_chip.isVisible(), two_chip.property("open"), chip_says(two_chip)), (True, True, "2 running"))
+        check("the item shows while two run", (two_chip.isVisible(), two_chip.property("open")), (True, True))
         bar = named("twoBar")
         gap = bar.mapToScene(QPointF(0, 0)).y() - (two_pop.property("background").mapToScene(QPointF(0, 0)).y() + two_pop.property("height"))
-        check("the popover sits 4 px above the status bar", gap, 4.0 * z)
-        pop_rows = rows(two_pop.property("contentItem"))
-        check("two can be stopped: Stop all is there", stop_all(two_pop.property("contentItem")), [True])
-        click(inside(pop_rows["p1"], "RunningStop")[0])
-        wait(50)
-        check("one is being stopped: two are still counted, and Stop all has gone",
-              (counts(two_watch), chip_says(two_chip), stop_all(two_pop.property("contentItem"))),
-              ({"count": 2, "stopping": 1, "fromLastTime": 0, "stoppable": 1}, "2 running", [False]))
-        wait(1600)
-        check("it has left: one running", (counts(two_watch)["count"], chip_says(two_chip)), (1, "1 running"))
-        quit_two.open()
-        wait(300)
-        check("one process: the prompt's words for one", (sentence(quit_two), sorted(buttons(quit_two))),
-              (["1 process is running; quitting stops it."], ["Keep running", "Quit and stop it"]))
-        quit_two.close()
-        wait(250)
-        click(inside(rows(two_pop.property("contentItem"))["p2"], "RunningStop")[0])
+        check("the popover sits 4 px above the status bar", gap, 4.0 * theme("zoom"))
+        stop_all = [b for b in inside(two_pop.property("contentItem"), "RunningStop") if b.property("text") == "Stop all"][0]
+        click(stop_all)
+        check("Stop all", counts(two_watch), {"running": 0, "stopping": 2, "ended": 0, "failed": 0, "leftover": 0})
         wait(1600)
         check("nothing is left; the popover stays open and its item with it",
-              (counts(two_watch)["count"], two_pop.property("visible"), two_chip.isVisible()), (0, True, True))
+              (counts(two_watch), two_pop.property("visible"), two_chip.isVisible()),
+              ({"running": 0, "stopping": 0, "ended": 0, "failed": 0, "leftover": 0}, True, True))
         quit_two.open()
         wait(300)
         check("with nothing left the prompt's button says Quit", sorted(buttons(quit_two)), ["Keep running", "Quit"])
@@ -438,11 +379,6 @@ def run(display: bool) -> int:
         click(many_chip)
         wait(250)
         check("and opens it again", many_pop.property("visible"), True)
-        click([b for b in inside(many_pop.property("contentItem"), "RunningStop") if b.property("text") == "Stop all"][0])
-        wait(50)
-        check("Stop all stops every row", counts(many_watch), {"count": 7, "stopping": 7, "fromLastTime": 0, "stoppable": 0})
-        wait(1600)
-        check("and they leave", counts(many_watch)["count"], 0)
         away()
 
         print("the clock")

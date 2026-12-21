@@ -3,9 +3,9 @@ import QtQuick
 import QtQuick.Controls.Basic
 import LlmPanel
 
-// One process the coding agent started and that runs now. Line 1: its status and the command. Line
-// 2: the address it listens on, then what it is and its project. Right: how long it has run, then
-// Stop. Only the address and Stop take the pointer and the keyboard; the row itself is not a button.
+// One process the coding agent started. Line 1: its status and the command. Line 2: the address it
+// listens on, then what it is and its project. Right: how long it has run, then Stop. Only the
+// address, Stop and the cross take the pointer and the keyboard; the row itself is not a button.
 Item {
     id: row
 
@@ -15,7 +15,9 @@ Item {
     required property string label
     required property string project
     required property string status
+    required property int exitCode
     required property real startedMs
+    required property real endedMs
     required property var addresses
     // the clock, and how a length of time is written
     required property RunningWatch watch
@@ -25,20 +27,14 @@ Item {
     property real edgeRight: Theme.space8
     // the last row of a popover or a well has no hairline under it
     property bool last: false
-    // "running" | "stopping" | "last": still running from last time
-    readonly property string phase: watch.phase(status)
+    readonly property bool alive: status === "running" || status === "stopping"
+    readonly property bool bad: status === "failed" || (status === "exited" && exitCode !== 0)
     readonly property var places: typeof addresses === "string" ? addresses.split(" ").filter(a => a !== "") : addresses ? Array.from(addresses) : []
-    readonly property string kindWord: {
-        const k = kind.toLowerCase();
-        return k === "terminal" ? qsTr("terminal") : k === "other" ? qsTr("process") : qsTr("command");
-    }
-    // the project's folder by its name: "/home/you/code/tollbooth" is "tollbooth"
-    readonly property string folder: {
-        const parts = project.split(/[\\/]+/).filter(p => p !== "");
-        return parts.length > 0 ? parts[parts.length - 1] : project;
-    }
+    readonly property string kindWord: kind === "terminal" ? qsTr("terminal") : kind === "process" ? qsTr("process") : qsTr("background")
+    readonly property string statusWord: status === "stopping" ? qsTr("stopping…") : status === "exited" ? qsTr("exited %1").arg(exitCode) : status === "failed" ? qsTr("failed") : status === "stopped" ? qsTr("stopped") : ""
 
     signal stopRequested(key: string)
+    signal dismissRequested(key: string)
     // an http or https address, to open in the default browser
     signal openRequested(url: string)
 
@@ -179,13 +175,13 @@ Item {
 
         StatusDot {
             anchors.centerIn: parent
-            visible: row.phase !== "stopping"
-            tone: "ok"
+            visible: row.status !== "stopping"
+            tone: row.status === "running" ? "ok" : row.bad ? "bad" : ""
         }
 
         Spinner {
             anchors.centerIn: parent
-            visible: row.phase === "stopping"
+            visible: row.status === "stopping"
         }
     }
 
@@ -208,7 +204,7 @@ Item {
             textFormat: Text.PlainText
             elide: Text.ElideMiddle
             maximumLineCount: 1
-            color: row.phase === "stopping" ? Theme.textDim : Theme.text
+            color: row.status === "running" ? Theme.text : row.status === "stopping" ? Theme.textDim : Theme.textMuted
             font.family: Theme.monoFamily
             font.pixelSize: Theme.monoSize
 
@@ -267,16 +263,15 @@ Item {
                     height: parent.height - 2 * Theme.space4
                     spacing: Theme.space10
 
-                    // what is happening to it, when it isn't simply running
                     Meta {
-                        visible: row.phase !== "running"
-                        text: row.phase === "stopping" ? qsTr("stopping…") : qsTr("from last time")
-                        color: row.phase === "stopping" ? Theme.textDim : Theme.warn
+                        visible: row.statusWord !== ""
+                        text: row.statusWord
+                        color: row.bad ? Theme.bad : row.status === "stopping" ? Theme.textDim : Theme.textMuted
                     }
 
-                    // the address, two at most, then how many more; it goes once Stop is pressed
+                    // the address is there while it runs; two at most, then how many more
                     Repeater {
-                        model: row.phase === "stopping" ? [] : row.places.slice(0, 2)
+                        model: row.status === "running" ? row.places.slice(0, 2) : []
 
                         delegate: Place {
                             required property string modelData
@@ -292,7 +287,7 @@ Item {
                     }
 
                     Meta {
-                        visible: row.phase !== "stopping" && row.places.length > 2
+                        visible: row.status === "running" && row.places.length > 2
                         text: "+" + (row.places.length - 2)
 
                         HoverHandler {
@@ -310,13 +305,18 @@ Item {
                         }
                     }
 
-                    // what it is and where: these words give way first. A row from last time has
-                    // said so where the kind would be, and names its project alone.
+                    Tag {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: row.kind === "leftover"
+                        tone: "warn"
+                        text: qsTr("From last time")
+                    }
+
+                    // what it is and where; these words give way first
                     Meta {
-                        visible: text !== ""
                         width: Math.max(0, Math.min(implicitWidth, second.width - x))
                         elide: Text.ElideRight
-                        text: row.phase === "last" ? row.folder : row.folder === "" ? row.kindWord : row.kindWord + " · " + row.folder
+                        text: row.kind === "leftover" ? row.project : row.project === "" ? row.kindWord : row.kindWord + " · " + row.project
                     }
                 }
             }
@@ -331,14 +331,14 @@ Item {
         height: parent.height - (row.last ? 0 : 1)
         spacing: Math.round(9 * Theme.zoom)
 
-        // how long it has run
+        // how long it has run; on an ended row, how long it ran
         Meta {
             id: time
 
             width: Math.max(implicitWidth, Math.round(50 * Theme.zoom))
             horizontalAlignment: Text.AlignRight
-            text: row.watch.span(row.watch.now - row.startedMs)
-            color: Theme.textDim
+            text: row.watch.span((row.endedMs > 0 ? row.endedMs : row.watch.now) - row.startedMs)
+            color: row.alive ? Theme.textDim : Theme.textFaint
 
             HoverHandler {
                 id: overTime
@@ -355,12 +355,33 @@ Item {
             }
         }
 
-        RunningStop {
-            anchors.verticalCenter: parent.verticalCenter
+        Item {
             visible: !row.plain
-            enabled: row.phase !== "stopping"
-            Accessible.name: qsTr("Stop %1").arg(row.label)
-            onClicked: row.stopRequested(row.key)
+            width: stop.implicitWidth
+            height: parent.height
+
+            RunningStop {
+                id: stop
+
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                visible: row.alive
+                enabled: row.status === "running"
+                Accessible.name: qsTr("Stop %1").arg(row.label)
+                onClicked: row.stopRequested(row.key)
+            }
+
+            IconButton {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !row.alive
+                size: "sm"
+                iconName: "x"
+                text: qsTr("Take off the list")
+                Keys.onReturnPressed: click()
+                Keys.onEnterPressed: click()
+                onClicked: row.dismissRequested(row.key)
+            }
         }
     }
 }
