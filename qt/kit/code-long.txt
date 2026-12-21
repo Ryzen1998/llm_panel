@@ -1,3 +1,9 @@
+# A long session on the Code screen: opening it, 300 streamed words, a fast scroll, ten more edits,
+# with the CPU time, the memory and the frame times of each. No dsh and no model: a scripted agent
+# (qt/src/code_script.rs) whose first saved session has the rows asked for. Run with drive.py and
+#   DRIVE_ENV="LLM_PANEL_QT_CODE_SCRIPT=1200 LLM_PANEL_QT_CODE_SCRIPT_DIR=$HOME/proj/long"
+# (300+5: five of its messages have a picture, the file LLM_PANEL_QT_CODE_PIC names), and make the
+# folder $HOME/proj/long first.
 start
 mark loaded
 app resize:1442x902
@@ -10,7 +16,7 @@ cpu ready
 pss ready
 app frames
 app coderesume:0
-app codewait:steps=30
+app codewait:steps=10
 app wait:2500
 app stats
 mark opened
