@@ -2,9 +2,8 @@ pragma ComponentBehavior: Bound
 import QtQuick
 
 // A stand-in for the engine's list of processes: plain rows with the roles RunningWatch.qml names,
-// and what the engine does when asked (Stop: "stopping", then the row goes). The galleries use it;
-// the port step gives RunningWatch the engine's own model instead and wires the pieces' signals to
-// the engine.
+// and what the engine does when asked (Stop: "stopping", then the row goes). Only the design
+// gallery uses it: the app gives RunningWatch the engine's own model (qt/src/running.rs).
 QtObject {
     id: demo
 

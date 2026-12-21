@@ -5,7 +5,7 @@
     python3 design/src/qt_running.py --display   # on the private display of qt/kit/up.sh, with OpenGL
 
 It opens design/system/RunningGallery.qml with the app's own QML files (qt/qml) and fonts,
-and fails if any QML file gives a warning. The lists read RunningStandIn.qml, the stand-in
+and fails if any QML file gives a warning. The lists read design/system/RunningStandIn.qml, the stand-in
 for the engine's list of processes, so a press on Stop does what the engine would.
 
 Pictures, in design/system/:

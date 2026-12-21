@@ -3,9 +3,8 @@ import QtQuick
 
 // A stand-in for the engine's settings of the coding agent: the ten rows with the roles
 // AgentSettings.qml names, the models the agent offers, and what the engine does when asked (it
-// checks a value as the agent would, takes it, or says why not). The galleries use it; the port
-// step gives AgentSettings the engine's own models and wires its four signals to the engine
-// (design/system/SPEC.md, section 9).
+// checks a value as the agent would, takes it, or says why not). Only the design gallery uses it:
+// the app gives AgentSettings the engine's own rows (qt/src/agent_prefs.rs, SettingsCode.qml).
 QtObject {
     id: demo
 

@@ -21,6 +21,7 @@ mod messages;
 #[cfg(any(feature = "webengine", test))]
 mod pages;
 mod running;
+mod agent_prefs;
 mod rows;
 mod session;
 mod setup_page;

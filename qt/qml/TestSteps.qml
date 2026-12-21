@@ -451,6 +451,22 @@ Item {
                     o.update();
                 break;
             }
+        case "codetab":
+            t.settingsPage.codeSheet.tab = arg;
+            break;
+        case "agentprefs":
+            {
+                const p = t.settingsPage.codeSheet.prefsObj;
+                log("agentprefs " + p.phase + " " + JSON.parse(p.rows).length + " rows " + p.failure);
+            }
+            break;
+        case "agentsave":
+            {
+                // agentsave:SECTION:KEY:JSON
+                const parts = arg.split(":");
+                t.settingsPage.codeSheet.prefsObj.save(parts[0], parts[1], parts.slice(2).join(":"));
+            }
+            break;
         case "settingsclose":
             t.win.closeSettings();
             break;

@@ -1,0 +1,42 @@
+# Settings › Code agent (run with code-run.sh): General with a project's mode and run command, then
+# Limits read from the running dsh, one change saved and read back; and with dsh not running.
+start
+mark loaded
+app wait:600
+app resize:1440x900
+app settings:code
+app wait:400
+app agentprefs
+app codetab:limits
+app wait:600
+app agentprefs
+app shot:SHOTS/qt-code-screen/settings-code-limits-off.png
+app codetab:general
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"review"}
+app codeact:runCommand:{"command":"cargo run"}
+app wait:300
+app settings:code
+app wait:600
+app shot:SHOTS/qt-code-screen/settings-code.png
+app codetab:limits
+app log:LIMITS
+waitfor LIMITS 30
+app wait:2500
+app agentprefs
+app shot:SHOTS/qt-code-screen/settings-code-limits.png
+app agentsave:Subagents:maxDepth:2
+app wait:2500
+app agentprefs
+app shot:SHOTS/qt-code-screen/settings-code-limits-saved.png
+app settingsfind:subagent
+app wait:500
+app shot:SHOTS/qt-code-screen/settings-code-search.png
+app settingsfind:
+app settingsclose
+app codestate
+app log:SCENARIODONE
+waitfor SCENARIODONE 60
+quit

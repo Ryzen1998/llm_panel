@@ -5,7 +5,7 @@
     python3 design/src/qt_settings.py --display   # on the private display of qt/kit/up.sh, with OpenGL
 
 It opens design/system/SettingsGallery.qml with the app's own QML files (qt/qml) and fonts, and
-fails if any QML file gives a warning. Both pages read AgentSettingsStandIn.qml, the stand-in for
+fails if any QML file gives a warning. Both pages read design/system/AgentSettingsStandIn.qml, the stand-in for
 the engine's settings, so a change does what the engine would do with it.
 
 Pictures, in design/system/:

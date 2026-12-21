@@ -473,6 +473,11 @@ impl qobject::Backend {
         let dir = match which.to_string().as_str() {
             "data" => store::root(),
             "chats" => store::chat_dir(),
+            // where the agent's screenshot tool keeps them (made 0700 by its first picture)
+            "screenshots" => match llm_panel_engine::shot::dir() {
+                d if d.is_dir() => d,
+                _ => store::root(),
+            },
             "model" => match model_path(&file.to_string()).parent() {
                 Some(d) => d.to_path_buf(),
                 None => return false,

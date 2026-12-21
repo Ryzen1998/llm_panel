@@ -18,6 +18,7 @@ Rectangle {
     readonly property alias modelSheet: modelPg
     readonly property alias chatSheet: chatPg
     readonly property alias appsSheet: appsPg
+    readonly property alias codeSheet: codePg
     readonly property alias mcp: mcpPg
     // the MCP page fills the content while it is picked and the search is empty
     readonly property bool mcpShown: current === "mcp" && !SettingsSearch.active
@@ -347,12 +348,11 @@ Rectangle {
                 onLogAsked: page.logAsked()
             }
 
-            SettingsLater {
-                key: "code"
+            SettingsCode {
+                id: codePg
+
                 current: page.current
-                title: qsTr("Code agent")
-                caption: qsTr("DeepSeek Harness")
-                what: qsTr("The Code agent's settings come with the Code screen, a later step of the Qt app.")
+                onToast: (words, bad) => page.toast(words, bad)
             }
 
             // what the search finds of the MCP page

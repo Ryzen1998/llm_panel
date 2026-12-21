@@ -23,6 +23,7 @@ use llm_panel_engine::repaint::Repaint;
 use llm_panel_engine::server::Status;
 use llm_panel_engine::store::{self, ModelProfile, Settings};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -177,6 +178,11 @@ static HUB: OnceLock<Hub> = OnceLock::new();
 /// The Running list's engine: lives as long as the program (quitting without "Stop them" leaves
 /// what runs running, as "from last time" rows at the next start).
 static WATCH: OnceLock<Arc<watch::Engine>> = OnceLock::new();
+
+/// A client of the Code screen's dsh while it runs (Settings › Code agent › Limits).
+pub fn dsh_client() -> Option<dsh::client::Client> {
+    WATCH.get().and_then(|w| w.client())
+}
 /// The quit prompt's line and names, kept current by the Code thread.
 static QUIT: std::sync::Mutex<(String, Vec<String>)> = std::sync::Mutex::new((String::new(), Vec::new()));
 
@@ -425,6 +431,20 @@ fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &En
                 }
                 if let Some(b) = f["memory"].as_bool() {
                     v.settings.memory = b;
+                }
+                // Settings › Code agent changes these too: the screen takes them as they are saved
+                if let Ok(m) = serde_json::from_value::<BTreeMap<String, String>>(f["code_modes"].clone()) {
+                    let modes: BTreeMap<String, ApprovalMode> =
+                        m.iter().map(|(p, k)| (p.clone(), ApprovalMode::from_key(k))).filter(|(_, m)| *m != ApprovalMode::Ask).collect();
+                    if modes != st.modes {
+                        st.modes = modes;
+                    }
+                }
+                if let Ok(r) = serde_json::from_value::<BTreeMap<String, String>>(f["code_run"].clone()) {
+                    st.run_cmds = r;
+                }
+                if let Ok(p) = serde_json::from_value::<Vec<String>>(f["code_projects"].clone()) {
+                    st.projects = p;
                 }
             }
             v.shown = Some(*s);

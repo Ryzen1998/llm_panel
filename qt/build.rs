@@ -22,7 +22,7 @@ fn main() {
         "ArtifactCard", "Composer", "ChatMenu", "CommandPalette", "FindBar", "TestSteps", "ServerLog", "ContextMenu",
         // Settings (design/screens/settings-*.png)
         "SettingsPage", "SettingsSheet", "SettingSection", "SettingHead", "SettingRow", "SettingsGeneral", "SettingsChat",
-        "SettingsModel", "SettingsMemory", "SettingsShortcuts", "SettingsAbout", "SettingsLater", "ProfileEditor",
+        "SettingsModel", "SettingsMemory", "SettingsShortcuts", "SettingsAbout", "SettingsCode", "ProfileEditor",
         "PresetEditor",
         // Tools, and the quit prompt while something runs
         "ToolsMenu", "QuitPrompt",
@@ -42,22 +42,22 @@ fn main() {
         qml.push("qml/AppMain.qml".into());
     }
     // What the coding agent left running (design/components/running.png): the Running list, the
-    // status bar's item, its popover and the quit prompt. RunningStandIn is their stand-in for the
-    // engine's list, until the port step wires them.
+    // status bar's item, its popover and the quit prompt, on the engine's list (src/running.rs).
+    // The design gallery's stand-in for that list is design/system/RunningStandIn.qml.
     for f in [
         "CountPill", "RunningWatch", "RunningStop", "RunningRow", "RunningList", "RunningPane", "RunningChip",
-        "RunningPopover", "RunningQuitPrompt", "RunningStandIn",
+        "RunningPopover", "RunningQuitPrompt",
     ] {
         qml.push(format!("qml/{f}.qml").into());
     }
     // The coding agent's own settings (design/components/settings.png): the Limits tab of Settings ›
-    // Code agent. AgentSettingsStandIn is its stand-in for the engine's settings, until the port
-    // step wires it.
-    for f in ["AgentSettingWords", "AgentSettingNumber", "AgentSettingChoice", "AgentSettingModels", "AgentSettingRow", "AgentSettings", "AgentSettingsStandIn"] {
+    // Code agent (SettingsCode), on AgentPrefs (src/agent_prefs.rs). The design gallery's stand-in
+    // for the engine's settings is design/system/AgentSettingsStandIn.qml.
+    for f in ["AgentSettingWords", "AgentSettingNumber", "AgentSettingChoice", "AgentSettingModels", "AgentSettingRow", "AgentSettings"] {
         qml.push(format!("qml/{f}.qml").into());
     }
 
-    let mut files = vec!["src/start.rs", "src/app.rs", "src/chats.rs", "src/messages.rs", "src/apps.rs", "src/app_window.rs", "src/mcp_page.rs", "src/setup_page.rs", "src/code.rs", "src/running.rs"];
+    let mut files = vec!["src/start.rs", "src/app.rs", "src/chats.rs", "src/messages.rs", "src/apps.rs", "src/app_window.rs", "src/mcp_page.rs", "src/setup_page.rs", "src/code.rs", "src/running.rs", "src/agent_prefs.rs"];
     if webengine {
         files.push("src/artifacts.rs");
     }
