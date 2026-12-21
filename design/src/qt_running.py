@@ -123,7 +123,12 @@ def run(display: bool) -> int:
         app.processEvents()
 
     def grab():
-        app.processEvents()
+        """The window's picture, the same in every run: spinners held at one angle, colours settled."""
+        for spinner in inside(win.contentItem(), "Spinner"):
+            spinner.setProperty("running", False)
+            for ring in spinner.childItems():
+                ring.setProperty("rotation", 40)
+        wait(150)
         return win.grabWindow()
 
     def save(image, name):
