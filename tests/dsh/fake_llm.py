@@ -29,6 +29,7 @@ What it answers, by the words of the person's last message (case does not matter
     delegateto    starts a subagent on the model the words name ("provider P model M"), then says
                   what the tool answered
     ask           ask_user_question with two options, then says what was picked
+    asktwo        ask_user_question with two questions in one call, then says what was picked
     bgexit        bash with run_in_background: `sleep N; exit C` ("secs N code C", default 2 and 3)
     loosesleep    a foreground bash that leaves `setsid sleep N` running ("secs N", default 3)
   anything else: a short answer in Markdown
@@ -72,7 +73,7 @@ def last_user(messages):
 
 
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
-             "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep")
+             "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo")
 
 
 def kind_of(words):
@@ -221,6 +222,13 @@ def steps_for(kind, names, words="", messages=()):
         args = {"description": "Say a line", "prompt": "Reply with one short line."}
         return [("Hand it to a subagent.", "", [(pick(names, "subagent"), args)]),
                 ("", "The subagent tool said: " + last_tool_text(messages)[:300], [])]
+    if kind == "asktwo":
+        q = {"questions": [{"id": "color", "question": "Which colour should the button be?", "header": "Colour",
+                            "options": [{"label": "Rose"}, {"label": "Grey"}]},
+                           {"id": "size", "question": "How big?", "header": "Size",
+                            "options": [{"label": "Small"}, {"label": "Large"}]}]}
+        return [("Ask both at once.", "", [(pick(names, "ask_user_question"), q)]),
+                ("", "Thanks, noted: " + last_tool_text(messages)[:300], [])]
     if kind == "ask":
         q = {"questions": [{"id": "color", "question": "Which colour should the button be?", "header": "Colour",
                             "options": [{"label": "Rose", "description": "The accent"}, {"label": "Grey"}]}]}

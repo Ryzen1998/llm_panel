@@ -1196,6 +1196,58 @@ mod backend {
         assert!(matches!(done, Ev::TurnDone { stop_reason: Some(StopReason::Interrupted), .. }), "{done:?}");
     }
 
+    /// Two questions in one call come one card at a time, and both answers reach the model. Keep
+    /// planning with nothing typed ends the turn and leaves the session planning: its next message
+    /// gets a plan card again. Leaving Plan between turns leaves dsh's plan mode too.
+    #[test]
+    fn several_questions_and_planning_on() {
+        if !enabled("several_questions_and_planning_on") {
+            return;
+        }
+        let mut a = agent("backend-planning");
+        let sid = a.session(ApprovalMode::Ask);
+        let from = a.evs.len();
+        a.say_to(&sid, "Please run scenario:asktwo");
+        let Ev::Question { request_id, text, options, .. } = a.until(120, |e| matches!(e, Ev::Question { .. })) else { unreachable!() };
+        assert!(text.contains("colour") && options == ["Rose", "Grey"], "{text} {options:?}");
+        a.send(Cmd::AnswerQuestion { session_id: sid.clone(), request_id: request_id.clone(), answer: plan::answered("Rose") });
+        let Ev::Question { request_id: second, text, options, .. } = a.until(30, |e| matches!(e, Ev::Question { .. })) else { unreachable!() };
+        assert!(text.contains("How big") && options == ["Small", "Large"] && second != request_id, "{text} {options:?}");
+        a.send(Cmd::AnswerQuestion { session_id: sid.clone(), request_id: second, answer: plan::answered("Large") });
+        a.turn_done(&sid, 60);
+        let heard = said(a.since(from));
+        assert!(heard.contains("Rose") && heard.contains("Large"), "{heard}");
+
+        // keep planning, nothing typed
+        let p = a.session(ApprovalMode::Plan);
+        let from = a.evs.len();
+        a.say_to(&p, "Please plan a --name option");
+        let Ev::Question { request_id, kind, .. } = a.until(120, |e| matches!(e, Ev::Question { .. })) else { unreachable!() };
+        assert_eq!(kind, QuestionKind::Plan);
+        a.send(Cmd::AnswerQuestion { session_id: p.clone(), request_id, answer: plan::keep(None) });
+        let done = a.turn_done(&p, 60);
+        say(&format!("kept planning: {done:?}"));
+        assert!(!said(a.since(from)).contains("Plan approved"), "{}", said(a.since(from)));
+        assert!(!a.since(from).iter().any(|e| matches!(e, Ev::Error { .. })), "{:#?}", a.since(from));
+        // still planning: the next message gets a plan card again
+        a.say_to(&p, "Please plan a --name option");
+        let Ev::Question { request_id, kind, .. } = a.until(120, |e| matches!(e, Ev::Question { .. })) else { unreachable!() };
+        assert_eq!(kind, QuestionKind::Plan);
+        a.send(Cmd::Cancel { session_id: p.clone() });
+        a.turn_done(&p, 60);
+        let _ = request_id;
+
+        // out of Plan between turns: dsh's plan mode goes too, so no plan card, and edits run in Turbo
+        a.send(Cmd::SetApprovalMode { session_id: p.clone(), mode: ApprovalMode::Turbo });
+        let from = a.evs.len();
+        a.say_to(&p, "Please write a greeting function");
+        a.turn_done(&p, 120);
+        let evs = a.since(from).to_vec();
+        assert!(!evs.iter().any(|e| matches!(e, Ev::Question { .. })), "a plan card after leaving Plan");
+        let done = tool_dones(&evs);
+        assert!(done.iter().any(|d| d.0 == "write" && d.1.is_none()), "{done:?}");
+    }
+
     /// The loop guard: the same failing call three times stops the turn and says why.
     #[test]
     fn the_loop_guard_stops_a_stuck_turn() {

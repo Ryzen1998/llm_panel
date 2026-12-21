@@ -141,8 +141,6 @@ struct Sess {
     follow: Option<(u64, String)>,
     /// Reopen the follow stream after this (it ended by itself).
     refollow: Option<Instant>,
-    /// dsh's plan mode should follow the mode once the session is idle.
-    plan_sync: bool,
     /// The screen's messages sent and not started yet, and steers not taken yet.
     queued: usize,
     steers: usize,
@@ -574,7 +572,7 @@ impl Worker {
             return;
         }
         if !steer {
-            self.sync_plan_mode(sid, true);
+            self.sync_plan_mode(sid);
         }
         self.n += 1;
         let req = json!({"request": {"requestId": format!("lp-{}-{}", std::process::id(), self.n), "sessionId": sid, "mode": if steer { "steer" } else { "queue" }, "content": content}});
@@ -610,6 +608,7 @@ impl Worker {
         if let Err(e) = self.call("session/cancel", json!({"request": {"sessionId": sid}})) {
             self.error(format!("Couldn't stop the task: {e}"));
         }
+        self.sync_plan_mode(sid);
     }
 
     fn compact(&mut self, sid: &str) {
@@ -685,7 +684,7 @@ impl Worker {
         sess.mode = mode;
         self.say(&format!("{sid}: mode {} -> {}", was.key(), mode.key()));
         self.sync_preset(sid);
-        self.sync_plan_mode(sid, false);
+        self.sync_plan_mode(sid);
     }
 
     /// dsh's sandbox, as the session's mode says.
@@ -698,22 +697,16 @@ impl Worker {
         }
     }
 
-    /// dsh's plan mode, as the session's mode says: now if the session is idle (or about to send),
-    /// else when its turn ends. Not while a plan review waits: approving it leaves plan mode.
-    fn sync_plan_mode(&mut self, sid: &str, sending: bool) {
+    /// dsh's plan mode, as the session's mode says. dsh switches between turns at once, and during
+    /// a turn from its next step. Not while a plan review waits and the mode isn't Plan: approving
+    /// the plan leaves plan mode, and any other answer syncs again.
+    fn sync_plan_mode(&mut self, sid: &str) {
         let reviewing = self.asking.values().any(|a| a.session == sid && a.plan);
-        let Some(sess) = self.sessions.get_mut(sid) else { return };
+        let Some(sess) = self.sessions.get(sid) else { return };
         let want = sess.mode == ApprovalMode::Plan;
-        let have = sess.conv.plan_mode.unwrap_or(false);
-        if want == have || (reviewing && !want) {
-            sess.plan_sync = false;
+        if sess.conv.plan_mode.unwrap_or(false) == want || (reviewing && !want) {
             return;
         }
-        if sess.conv.in_turn && !sending {
-            sess.plan_sync = true;
-            return;
-        }
-        sess.plan_sync = false;
         let line = if want { "/plan" } else { "/plan off" };
         match self.call("commands/execute", json!({"agentId": sid, "line": line, "submittedAttachments": []})) {
             Ok(v) if v.pointer("/result/kind").and_then(Value::as_str) == Some("error") => {
@@ -777,14 +770,9 @@ impl Worker {
         if let Some((tool, n)) = stuck {
             self.stuck(sid, &tool, n);
         }
-        if ended {
-            if let Some(x) = self.sessions.get_mut(sid) {
-                x.failing = None;
-                x.queued = 0;
-            }
-            if self.sessions.get(sid).is_some_and(|x| x.plan_sync) {
-                self.sync_plan_mode(sid, false);
-            }
+        if ended && let Some(x) = self.sessions.get_mut(sid) {
+            x.failing = None;
+            x.queued = 0;
         }
     }
 
@@ -1012,6 +1000,9 @@ impl Worker {
         let Some(q) = a.questions.get(at) else {
             let a = self.asking.remove(id).expect("asked");
             self.gate.send(a.gate, &json!({"id": a.id, "answers": a.answers}));
+            if a.plan {
+                self.sync_plan_mode(&a.session);
+            }
             return;
         };
         let (kind, text, options) = if a.plan {
@@ -1055,6 +1046,8 @@ impl Worker {
                 // keep planning with nothing said: the turn ends, and the agent waits for the user
                 let a = self.asking.remove(&id).expect("asked");
                 self.gate.send(a.gate, &json!({"id": a.id, "dismissed": true}));
+                let sid = a.session;
+                self.sync_plan_mode(&sid);
                 return;
             };
             a.answers.push(reply);
