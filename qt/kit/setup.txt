@@ -1,0 +1,39 @@
+# The setup wizard at the first run (design/screens/setup.png, setup-progress.png, setup-done.png):
+# every step is the scripted stand-in (LLM_PANEL_QT_FAKE_SETUP=ok), nothing is downloaded or
+# installed. Start chatting makes the profile the one in use (on a test port, never 8080).
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=ok
+mark loaded
+app wait:800
+app resize:1442x902
+app setupwait:start
+app wait:300
+app shot:SHOTS/setup/setup.png
+app setupstate
+app setupctx:131072
+app setupbegin
+app setupfrac:41
+app shot:SHOTS/setup/setup-progress.png
+app setupwait:done
+app wait:300
+app shot:SHOTS/setup/setup-done.png
+app setupstate
+app setupfinish
+app wait:500
+app settings:model
+app wait:400
+app shot:SHOTS/setup/after-model.png
+# from Settings: the wizard again, then Cancel halfway (downloads are kept), then Close
+app setup
+app setupwait:start
+app setupbegin
+app setupfrac:20
+app setupcancel
+app setupwait:error
+app wait:200
+app shot:SHOTS/setup/setup-cancelled.png
+app setupstate
+app setupclose
+app wait:300
+app shot:SHOTS/setup/setup-closed.png
+mark done
+quit

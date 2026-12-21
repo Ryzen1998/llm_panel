@@ -22,6 +22,7 @@ Scenario lines (# comments):
   pss NAME                 memory of the app and its child processes
   wait S
   quit                     ask the app to quit, wait for it
+  (SHOTS in a line is the shots folder, QTKIT this folder)
   waitexit [S]             wait for the app to quit by itself (a step that closes its window)
 Artifacts (Qt WebEngine):
   where                    learn where the artifact's page (and its link button) is: "%web", "%link"
@@ -314,6 +315,8 @@ def run(step):
         if waitfor("qt: first-frame", 30):
             log("startup %.0f ms to the first frame" % ((time.monotonic() - start_t) * 1000))
     elif cmd == "app":
+        if step[4:].startswith("shot:"):
+            os.makedirs(os.path.dirname(step[9:]), exist_ok=True)
         send(step[4:])
     elif cmd == "mark":
         n = len(seen)
@@ -491,7 +494,7 @@ SHOTS = os.environ.get("SHOTS") or os.path.join(T, "shots")
 os.makedirs(SHOTS, exist_ok=True)
 try:
     for raw in open(sys.argv[1]):
-        raw = raw.replace("SHOTS", SHOTS)
+        raw = raw.replace("SHOTS", SHOTS).replace("QTKIT", os.path.dirname(os.path.abspath(__file__)))
         step = raw.split("#", 1)[0].strip() if not raw.lstrip().startswith("app ") else raw.strip()
         if step:
             run(step)

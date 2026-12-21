@@ -514,6 +514,12 @@ versions.
 > `quit-running`; the Running list's own prompt comes with the Code screen). Still the toast: the
 > Code tab and Ctrl+2, the setup wizard, the MCP page, comparing two models, and the pane's Save as…
 > and Open in the browser.
+>
+> **Status (MCP page and setup wizard):** wired now: Settings › MCP servers (the three tabs,
+> Check, the editor, Paste JSON, Install from the catalog, the project's own servers and their
+> answers) and the setup wizard (at the first run and from Settings › Setup wizard…, every state
+> drawn: start, progress, error, no GPU, done). Still the toast: the Code tab and Ctrl+2,
+> comparing two models, and the pane's Save as… and Open in the browser.
 
 - title bar and rail: the search-and-commands field (Ctrl+K);
 - sidebar: the Code tab, the model's Start/Stop, its profile menu and context menu, Settings, Tools,
