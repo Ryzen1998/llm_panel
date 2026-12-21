@@ -1,6 +1,6 @@
 # Part C: the Tools menu (four tools that look installed in the fake home: stubs that never run),
 # a tool's page before and after a project, tools opened (stand-ins: nothing real opens), and the
-# quit prompt (the design's): Keep running keeps the window, "Quit" stops the stand-ins and quits
+# quit prompt: Cancel keeps the window, "Leave them and quit" quits and the stand-ins go with it
 start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_TOOLS=1
 mark loaded
 app wait:1200
@@ -32,12 +32,12 @@ app running
 app close
 app wait:500
 app shot:SHOTS/partc/quit-prompt.png
-app quitchoice:keep
+app quitchoice:cancel
 app wait:300
 app shot:SHOTS/partc/quit-cancelled.png
 app running
 app close
 app wait:400
 mark asked
-app quitchoice:quit
+app quitchoice:leave
 waitexit 15

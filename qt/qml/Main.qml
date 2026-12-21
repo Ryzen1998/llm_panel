@@ -180,39 +180,24 @@ ApplicationWindow {
     // a reply that ends while the window isn't in front may be told of (Settings › General)
     onActiveChanged: Backend.setWindowActive(active)
 
-    // Quitting asks while something LLM Panel started runs, or a reply is on its way: the design's one
-    // quit prompt (RunningQuitPrompt), with what Chat and Tools started as its `reasons`, one
-    // sentence each. `quitting` once it was asked.
+    // Quitting asks while something LLM Panel started runs, or a reply is on its way (QuitPrompt):
+    // `quitting` once it was asked.
     property bool quitting: false
 
     onClosing: close => {
         if (quitting)
             return;
-        const reasons = quitReasons(JSON.parse(Backend.running()));
-        if (reasons.length === 0 && runningWatch.alive === 0)
+        const r = JSON.parse(Backend.running());
+        if (r.items.length === 0 && !r.generating)
             return;
         close.accepted = false;
-        quitPrompt.reasons = reasons;
-        quitPrompt.open();
+        quitPrompt.ask(r);
     }
 
-    // "A reply is on its way…", then "OpenCode — local-llm and Hermes TUI are running; quitting
-    // stops them."
-    function quitReasons(r: var): list<string> {
-        const out = [];
-        if (r.generating)
-            out.push(qsTr("A reply is on its way; quitting stops it and keeps what has come so far."));
-        const n = r.items.length;
-        if (n === 1)
-            out.push(qsTr("%1 is running; quitting stops it.").arg(r.items[0]));
-        else if (n > 1)
-            out.push(qsTr("%1 and %2 are running; quitting stops them.").arg(r.items.slice(0, n - 1).join(", ")).arg(r.items[n - 1]));
-        return out;
-    }
-
-    // Stops what LLM Panel started, then quits.
-    function quitNow() {
-        Backend.stopAllOnQuit();
+    // Quits, stopping what runs first (`stopAll`) or leaving it.
+    function quitNow(stopAll: bool) {
+        if (stopAll)
+            Backend.stopAllOnQuit();
         quitting = true;
         win.close();
     }
@@ -859,16 +844,11 @@ ApplicationWindow {
         onAccepted: Backend.openTool(tool, decodeURIComponent(selectedFolder.toString().replace(/^file:\/\//, "")))
     }
 
-    // The Code screen's processes: none until that step mounts the Running list.
-    RunningWatch {
-        id: runningWatch
-    }
-
-    RunningQuitPrompt {
+    QuitPrompt {
         id: quitPrompt
 
-        watch: runningWatch
-        onQuitRequested: win.quitNow()
+        onLeaveRequested: win.quitNow(false)
+        onStopRequested: win.quitNow(true)
     }
 
     FileDialog {

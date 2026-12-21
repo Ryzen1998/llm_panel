@@ -510,8 +510,8 @@ versions.
 > **Status (Part C):** wired now: the model's Start/Stop, its profile and context menus, the
 > engine's name, Settings (its Code agent and MCP servers pages are stand-ins), Tools (a menu in
 > the kit's style: the design has no picture of it), the server's log (the kit's dialog: no picture
-> either), and the quit prompt (`RunningQuitPrompt`, its `reasons` naming a reply on its way and
-> what Chat and Tools started; its `watch` is empty until the Code screen). Still the toast: the
+> either), and a quit prompt for what LLM Panel started (egui's three choices, drawn as
+> `quit-running`; the Running list's own prompt comes with the Code screen). Still the toast: the
 > Code tab and Ctrl+2, the setup wizard, the MCP page, comparing two models, and the pane's Save as…
 > and Open in the browser.
 
