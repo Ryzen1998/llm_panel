@@ -2164,10 +2164,18 @@ mod tests {
             assert!(m.reasoning.starts_with("The user wants a short answer."));
             assert!(m.think_secs.is_some());
             assert_eq!(m.content, SHORT);
+            // the context: what the next message will send again, which leaves the thinking out
+            let answer = fake_server::pieces_of(SHORT).len() as u64;
+            assert_eq!(t.saved().ctx_tokens, 512 + answer, "the prompt and the answer's pieces");
+            assert_eq!(t.win().chat_tokens, 512 + answer);
             let last = t.win().rows.last().unwrap();
             assert!(!last.head.thinking && last.head.think_secs.is_some() && !last.head.reasoning.is_empty());
             assert!(t.status.iter().any(|s| s.think_secs >= 0), "the status counted the thinking");
             assert_eq!((t.last_status().think_secs, t.last_status().can_send), (-1, true));
+            t.send("[[short]] and then");
+            assert_eq!(t.done(), "");
+            let sent = fake_server::requests().last().unwrap()["messages"].to_string();
+            assert!(sent.contains(SHORT) && !sent.contains("The user wants a short answer"), "{sent}");
         });
     }
 

@@ -308,7 +308,7 @@ fn chat(mut s: TcpStream, body: &[u8]) {
     let tps = if pace == 0 { 0.0 } else { 1000.0 / pace as f64 };
     let last = json!({
         "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 512, "completion_tokens": pieces},
+        "usage": {"prompt_tokens": 512, "completion_tokens": pieces, "completion_tokens_details": {"reasoning_tokens": thoughts.len().min(pieces as usize)}},
         "timings": {"predicted_per_second": tps},
     });
     let _ = s.write_all(format!("data: {last}\n\ndata: [DONE]\n\n").as_bytes());
@@ -356,7 +356,7 @@ fn read_request(s: &TcpStream) -> std::io::Result<(String, Vec<u8>)> {
 }
 
 /// Token-sized pieces: up to four characters, ending after a space when there is one.
-fn pieces_of(text: &str) -> Vec<String> {
+pub fn pieces_of(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     for c in text.chars() {

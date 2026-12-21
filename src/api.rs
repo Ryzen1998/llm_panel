@@ -329,6 +329,8 @@ fn run_stream(
     let mut line = String::new();
     // set once the model says why it stopped: the reply is whole even if `[DONE]` never comes
     let mut finished = false;
+    // how much of the reply is thinking (bytes), for a server that doesn't say
+    let (mut thought, mut said) = (0u64, 0u64);
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Ok(()); // dropping the reader closes the connection, which stops generation
@@ -355,24 +357,23 @@ fn run_stream(
             return Err(format!("the model reported an error: {}", error_text(e).chars().take(300).collect::<String>()));
         }
         if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
-            let _ = tx.send(Event::Usage {
-                prompt: u["prompt_tokens"].as_u64().unwrap_or(0),
-                completion: u["completion_tokens"].as_u64().unwrap_or(0),
-            });
+            // (some servers send the last text with the counts)
+            let (t, s) = v["choices"].as_array().into_iter().flatten().fold((thought, said), |(t, s), ch| (t + thinking_of(ch).map_or(0, str::len) as u64, s + content_of(ch).map_or(0, str::len) as u64));
+            let whole = u["completion_tokens"].as_u64().unwrap_or(0);
+            let thinking = u["completion_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or_else(|| (whole * t).checked_div(t + s).unwrap_or(0));
+            let _ = tx.send(Event::Usage { prompt: u["prompt_tokens"].as_u64().unwrap_or(0), completion: whole.saturating_sub(thinking) });
         }
         if let Some(t) = v["timings"]["predicted_per_second"].as_f64() {
             let _ = tx.send(Event::Speed(t));
         }
         if let Some(choices) = v["choices"].as_array() {
             for ch in choices {
-                let reasoning = ch["delta"]["reasoning_content"]
-                    .as_str()
-                    .or_else(|| ch["delta"]["reasoning"].as_str())
-                    .filter(|s| !s.is_empty());
-                if let Some(r) = reasoning {
+                if let Some(r) = thinking_of(ch) {
+                    thought += r.len() as u64;
                     let _ = tx.send(Event::Reasoning(r.to_string()));
                 }
-                if let Some(c) = ch["delta"]["content"].as_str().filter(|s| !s.is_empty()) {
+                if let Some(c) = content_of(ch) {
+                    said += c.len() as u64;
                     let _ = tx.send(Event::Content(c.to_string()));
                 }
                 finished |= ch["finish_reason"].as_str().is_some_and(|s| !s.is_empty());
@@ -380,6 +381,17 @@ fn run_stream(
         }
         repaint.request_repaint();
     }
+}
+
+/// A streamed piece's thinking.
+fn thinking_of(choice: &Value) -> Option<&str> {
+    let d = &choice["delta"];
+    d["reasoning_content"].as_str().or_else(|| d["reasoning"].as_str()).filter(|s| !s.is_empty())
+}
+
+/// A streamed piece's answer text.
+fn content_of(choice: &Value) -> Option<&str> {
+    choice["delta"]["content"].as_str().filter(|s| !s.is_empty())
 }
 
 /// Non-streaming summary request; returns (summary, completion tokens).
@@ -754,6 +766,41 @@ mod tests {
             }
         };
         assert!(done.as_ref().is_err_and(|e| e.contains("context overflow")), "{done:?}");
+    }
+
+    /// A reply's thinking isn't sent again, so it isn't counted: as the server counts it, or by its
+    /// share of the text when it doesn't.
+    #[test]
+    fn a_replys_thinking_isnt_counted() {
+        let piece = |f: &str, t: &str| format!("data: {{\"choices\":[{{\"delta\":{{\"{f}\":\"{t}\"}}}}]}}\n\n");
+        for (details, want) in [(",\"completion_tokens_details\":{\"reasoning_tokens\":70}", 30), ("", 25), (",\"completion_tokens_details\":{\"reasoning_tokens\":0}", 100)] {
+            let sse = format!(
+                "{}{}data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":100{details}}}}}\n\n",
+                piece("reasoning_content", "thinking...."),
+                piece("content", "yes!")
+            );
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                if let Some(Ok(mut s)) = l.incoming().next() {
+                    read_request(&s);
+                    let _ = write!(s, "HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse}");
+                }
+            });
+            let s = stream_reply(local_profile(port), vec![], Sampling::from_settings(&Settings::default()), Repaint::default());
+            let mut got = None;
+            while let Ok(e) = s.rx.recv_timeout(Duration::from_secs(5)) {
+                match e {
+                    Event::Usage { prompt, completion } => got = Some((prompt, completion)),
+                    Event::Done(r) => {
+                        assert_eq!(r, Ok(()));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(got, Some((10, want)), "{details}");
+        }
     }
 
     const HALF: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"Half\"},\"finish_reason\":null}]}\n\n";
