@@ -542,12 +542,16 @@ project; ignore it here.
 ## Qt app (`qt/`)
 `llm-panel-qt`: LLM Panel moving from egui to Qt Quick, one screen at a time, while the egui app stays the one that
 ships. Qt 6.12 from the system, CXX-Qt 0.10 between Rust and QML, native Wayland; the engine is the egui app's own
-(`llm_panel_engine`). So far (branch `claude/qt-foundation`): its own frameless window, the chat list, Chat through
-the engine's headless `Core` (the daemon's: send, stream with thinking, stop, retry and versions, errors, token counts
-and tok/s, attachments and pasted pictures, compaction, memory, thinking effort, saving), and artifacts in the window
-through Qt WebEngine (the egui app dropped artifacts on 2026-12-21; the Qt app keeps them). Not yet: the server
-controls, Settings and the model card (step 3), the restyled QML (design B Graphite, `claude/qt-redesign`), every
-other screen.
+(`llm_panel_engine`). So far (branch `claude/qt-foundation`): its own frameless window in design B Graphite (the
+restyle, `claude/qt-redesign`, merged and wired), the chat list (pinned, folders, days and times), Chat through the
+engine's headless `Core` (the daemon's: send, stream with thinking, stop, retry and versions, errors, token counts and
+tok/s, attachments and pasted pictures, compaction, memory, thinking effort, saving), the Chat screen's own actions (a
+reply's Copy, Remember this and Try again; the chat's menu: pin, move to a folder, rename, make a title, export,
+delete; Search in this chat; Ctrl+K's search and commands; a message typed during a reply goes when it ends), and
+artifacts in the window through Qt WebEngine, with their versions (the egui app dropped artifacts on 2026-12-21; the
+Qt app keeps them). Not yet: Settings, the model's Start/Stop, profiles and context menu, the server log and Tools
+(step 3), the Code screen, every other screen. The owner decided (2026-12-21): the Qt Code screen is our own Graphite
+screen with DeepSeek Harness as its only engine (no jcode), and dsh starts only when the Code screen opens.
 - Build: `cargo build --release -p llm-panel-qt` (artifacts through Qt WebEngine, the default feature `webengine`;
   `--no-default-features` leaves it out: chat only, and every start about 30 ms quicker). 0 warnings.
 - Layout: `src/main.rs` (entry; `--version`, `--demo-data`; the single window), `app.rs` (`Backend`: the status
@@ -578,17 +582,38 @@ other screen.
     app), given with `Core::set_artifacts_rule`. Replies get it after the memory block while the `artifacts` setting
     (the composer's Artifacts chip, `Backend.setArtifacts`) is on; its tokens count in the chat's estimate. The
     daemon gives none, so its replies never get it.
+  - A message sent during a reply is held (`MessageModel.held`, the composer's strip with "Take it back" =
+    `unhold`) and goes when the reply ends well; if it ends badly it comes back through `sendRejected` with the reason.
   - QML names: `Backend` (`serverState`, `serverNote`, `serverAddress`, `modelName`, `modelShort`, `modelId`,
     `contextTokens`, `contextSize`, `ramUsed`/`ramTotal`/`vramUsed`/`vramTotal` in GB, `chatTokens`, `thinking`,
-    `thinkLevel`, `memory`, `artifacts`, `lastSpeed`, `liveSpeed`, `activity` (the status bar's line), `busy`;
-    `setThink`, `setMemory`, `setArtifacts`; `toast(text, error)`). `MessageModel` (`title`, `streaming`, `messages`,
-    `status`, `chatId`, `instructions`, `chatTokens`, `compacting`, `attachments` (JSON), `attaching`; `load`, `open`,
-    `newChat`, `send`, `edit`, `stop`, `retry`, `switchBranch`, `compact`, `remember`, `forget`, `suggestFact`,
-    `setInstructions`, `genTitle`, `exportChat`, `attach`, `pasteAttachments`, `removeAttachment`,
-    `clearAttachments`; `replyDone`, `sendRejected`, `factSuggested`; per row `reasoning`, `thinkSecs`, `thinking`,
-    `speed`, `versions`, `version`, `files`, `remembered`, `error`, `stopped`, `compacted` beside the old roles).
-    `ChatListModel` (`count`, `folders`; `rename`, `remove`, `togglePin`, `moveToFolder`, `newFolder`,
-    `deleteFolder`, `search` → `found`).
+    `thinkSecs` (the running thought, s), `thinkLevel`, `memory`, `artifacts`, `showThinking`, `lastSpeed`,
+    `liveSpeed`, `activity` (the status bar's line), `busy`, `canSend`; `setThink`, `setMemory`, `setArtifacts`,
+    `memoryNote()` ("15 facts, 431 of 2,048 tokens"); `toast(text, error)`). `MessageModel` (`title`, `streaming`,
+    `messages`, `status`, `chatId`, `instructions`, `chatTokens`, `compacting`, `attachments` (JSON: name, kind,
+    size), `attaching`, `held`; `load`, `open`, `newChat`, `send`, `unhold`, `edit`, `stop`, `retry`,
+    `switchBranch`, `compact`, `remember`, `forget`, `suggestFact`, `draftFact`, `copyText`, `firstRow`, `find`
+    (rows with the words, JSON), `artifactVersions(id)` ([{row, version}]), `setInstructions`, `genTitle`,
+    `exportChat`, `attach`, `pasteAttachments`, `removeAttachment`, `attachmentPreview` (a pending picture as a
+    data URL), `clearAttachments`; `replyDone`, `sendRejected`, `factSuggested`; per row `reasoning`, `thinkSecs`,
+    `thinking`, `speed`, `versions`, `version`, `files` (JSON with sizes), `remembered`, `error`, `stopped`,
+    `compacted`, `artId`, `artVersion`, `artVersions` beside the old roles). `ChatListModel` (`count`, `folders`;
+    roles `kind` (chat/folder), `title`, `chatId`, `group`, `when`, `replying`, `count`, `collapsed`; `chat(id)`
+    (JSON: title, pinned, folder), `chatId(row)`, `rowOf(id)`, `find(title)`, `rename`, `remove`, `togglePin`,
+    `moveToFolder` (makes the folder), `newFolder`, `deleteFolder`, `toggleFolder`, `search` → `found` with each
+    hit's message, marked snippet, its plain words and time).
+  - The window's own parts for Chat: `ChatMenu.qml` (a chat's menu, from "…", a right click or the Menu key on a
+    row), `PopupMenu.qml` / `MenuRule.qml`, `AskDialog.qml` (Remember this, a new folder, Delete with "Keep it"
+    focused), `CommandPalette.qml` (Ctrl+K: chats with marked snippets, then the commands whose names have the
+    words, or all of them, none lit, when none has; rich text can't elide, so a snippet is measured as plain words
+    and cut to match), `FindBar.qml` (Ctrl+F). Remember this starts from the message's prose (`draftFact`: its code
+    and artifacts left out, cut at 280 characters as egui cuts), the field showing its first word.
+    Rename happens in place (F2 or a double click, in the row or the chat's bar; Esc restores). Opening a search hit
+    lands on the row with the words, lit for 2 s (`ChatView.jumpTo`: queued "stay at the end" moves check `follow`
+    when they run, so they never undo a jump).
+  - Stand-ins: `Placeholders.qml` keeps only `engine` ("Basalt 0.8.0": nothing reports the server's engine yet) and
+    `todo(what)`, the toast of the controls of later steps (Settings, Start/Stop, profiles, the server log, Tools,
+    Code, the pane's Save as and Open in the browser). Not in the store, so not shown: a message's time, a sent
+    message's pictures (`Ev::Chat` strips attachment data: they show as a "picture" chip), renaming a folder.
 - Single window, shared with the egui app: `daemon::start_window` and `serve_raises` take the lock
   (`~/local-llm/llm-panel.lock`) and the socket (`$XDG_RUNTIME_DIR/llm-panel.sock`, or `LLM_PANEL_SOCK`). A second
   launch of either app asks the open window forward and exits; the socket goes when the window closes. With
@@ -596,7 +621,12 @@ other screen.
   runtime folder, so they never reach the owner's window.
 - Images: only through `image://lp/…` (`cpp/app.cpp`). A QML `Image` reading a file itself makes Qt load every image
   plugin installed (30 here, Widgets and PrintSupport with them): 12 MB and 15 ms for nothing.
-- Artifacts (`webengine`): the isolation the egui app's viewer had, in the window. `llmpanel://localhost/show/<hash>`
+- Artifacts (`webengine`): ids and versions come from the engine (`src/old_artifacts.rs`: `Kind::key`, the `id`
+  attribute, `index`/`index_by`), one copy for the Qt app and its apps; a row shows "kind · v2 of 2" (an earlier
+  version quieter), the pane has a version picker and says when an older one is shown. The pages are in Graphite
+  (`src/pages.rs`: the window's colours, Adwaita Mono, a thin neutral scroll bar on every page; white stays behind a
+  plain page, an app and a picture).
+- Artifact isolation: what the egui app's viewer had, in the window. `llmpanel://localhost/show/<hash>`
   (the page around it, `src/artifact-frame.html`) and `lpart://localhost/a/<hash>/` (the artifact, sandboxed frame),
   from memory with the viewer's CSPs (`src/pages.rs`, `src/assets.rs` and `vendor/`: the viewer's page code and
   libraries, moved here when the viewer was removed); an off-the-record profile, every
@@ -622,7 +652,7 @@ other screen.
     isn't running. Only in memory, unless a chip saves the settings (into the fake home). The app refuses it in the
     real home or with the real window socket, and refuses `LLM_PANEL_QT_STEPS` without it. Markers in a message:
     `[[think]]` (thinks first), `[[short]]`, `[[slow]]` (120 ms a piece), `[[error]]` (HTTP 500), `[[drop]]` (the
-    connection ends halfway).
+    connection ends halfway), `[[artifact]]` (a page in an artifact block, the same id each time: a new version).
   - Unit tests: `session.rs`'s 14 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
@@ -637,7 +667,11 @@ other screen.
     process's seccomp, no_new_privs and namespaces), `canary` / `canaryreport` (`qt/kit/canary.html` tries every way
     out to a local listener, which must see nothing). The window's `card`, `where`, `hover` and `focus` steps help.
   - Chat scenarios: `chat.txt` (thinking, done, Stop, an error), `chat-down.txt` (a stopped model: the note, a send
-    given back); `one-window.sh`: the egui and Qt apps both ways round, the second launch raising the first.
+    given back), `chat-b.txt` (pins and folders, the thought, the reply's actions, Remember this, the menus, Search
+    in this chat, the palette, a held message, two versions of an artifact), `chat-b-pointer.txt` (the same with a
+    real pointer and keyboard: run it with `design/qt/drive.py`, which adds `find`); `one-window.sh`: the egui and
+    Qt apps both ways round, the second launch raising the first. drive.py types with `text WORDS`, right-clicks
+    with `rclick`, and `key` takes any one character; the app's `rect:` step finds buttons in menus and dialogs too.
   - For the owner's own try on the real screen, `qt/kit/try.sh` runs the built app on a throwaway home with the demo
     chats and the scripted server (`LLM_PANEL_QT_FAKE=1`, a socket in its own runtime folder) and removes both on
     exit. Never run it in a test.
@@ -674,6 +708,13 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-21, Qt Chat in Graphite** (branch `claude/qt-foundation`, not merged): the restyle (`claude/qt-redesign`)
+  merged and wired to the Chat backend (see "Qt app"): the list's pins, folders and times, the reply's thought,
+  speed, Copy, Remember this and Try again, the chat's menu, rename in place, Search in this chat, Ctrl+K, a message
+  held during a reply, the Think menu, attachments, and artifact versions with a picker. Engine: artifact ids and
+  versions are back in `src/old_artifacts.rs` (`Kind::key`, `index`, `index_by`), one copy for the Qt app and its
+  apps. The artifact pages are Graphite (colours, Adwaita Mono, a neutral scroll bar). On a private headless mutter:
+  the scenarios pass with no QML warning, the canary saw nothing, the first wheel notch scrolls with no click first.
 - **2026-12-21, Qt Chat backend** (branch `claude/qt-foundation`, not merged): Chat in the Qt app goes through the
   engine's `Core`, on a chat thread of its own (see "Qt app"); the artifact rule is back, for the Qt app only, behind
   its Artifacts switch (`Settings.artifacts`); the egui and Qt apps share one lock and socket
