@@ -1219,8 +1219,12 @@ impl RuleBook {
         gone
     }
 
-    /// Writes the file (owner-only), replacing it in one step.
+    /// Writes the file (owner-only), replacing it in one step. A file that was ignored is copied
+    /// aside first; one that can't be copied isn't replaced.
     pub(crate) fn save(&self) -> Result<(), String> {
+        if RuleBook::load(self.path.clone()).1.is_some() {
+            crate::store::keep_copy(&self.path)?;
+        }
         let text = serde_json::to_string_pretty(&RuleFile { version: 1, sessions: self.sessions.clone() }).map_err(|e| e.to_string())?;
         let tmp = self.path.with_extension("json.tmp");
         let _ = std::fs::remove_file(&tmp);
