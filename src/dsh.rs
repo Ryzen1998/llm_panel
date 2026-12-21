@@ -1,0 +1,241 @@
+//! DeepSeek Harness (dsh), the coding agent installed in `~/local-llm/dsh`.
+//!
+//! - **The launcher button** (`App::open_dsh`) starts `dsh web --patch ~/local-llm/dsh-patch.yml`
+//!   in a terminal. The patch is rewritten at every launch: the active profile's server and model,
+//!   then LLM Panel's privacy layer (`dsh/privacy.patch.yml`), so dsh uses the local model and
+//!   sends nothing to DeepSeek. The agent's `web_fetch` stays as it was. Only dsh's own settings
+//!   are used.
+//! - **The Code screen's engine** (`run`, `client`, `procs`, `watch`) runs its own dsh under
+//!   `~/local-llm/dsh-code` (`DSH_HOME`), with the same two layers and the terminal tools
+//!   (`dsh/terminals.patch.yml`), and lists every process dsh starts for the agent.
+use crate::store::{self, ModelProfile};
+use std::path::PathBuf;
+
+pub mod client;
+pub mod procs;
+pub mod run;
+pub mod settings;
+pub mod watch;
+
+/// The variable dsh reads the model server's key from (`apiKeyEnv` in the patch).
+pub const API_KEY_ENV: &str = "LLAMACPP_API_KEY";
+
+/// LLM Panel's privacy layer, after the model layer: telemetry, feedback, session logs sent to
+/// DeepSeek, DeepSeek's account and models, its web search, the Plugins page (installs, update
+/// checks, the market), recommendations and downloaded skills off. Every row it names must exist
+/// in dsh's web profile (dsh warns about a row it can't find).
+pub const PRIVACY_PATCH: &str = include_str!("dsh/privacy.patch.yml");
+
+/// What dsh is started with besides the key: dsh's own telemetry switches (`DSH_TELEMETRY_DISABLED`
+/// takes the telemetry row out after every layer, the user's included) and no update notices from
+/// npm or pnpm when the plugin manager runs them. The patch alone already turns telemetry off,
+/// for terminals that don't pass the environment on.
+pub const PRIVACY_ENV: &[(&str, &str)] =
+    &[("DSH_TELEMETRY_DISABLED", "1"), ("DSH_TELEMETRY_MODE", "DISABLED"), ("NO_UPDATE_NOTIFIER", "1"), ("npm_config_update_notifier", "false")];
+
+/// The terminal tools (`terminal_open`, `terminal_send`, …), an optional group dsh leaves out by
+/// default: the Code screen's dsh has them, so a server the agent starts in a terminal is one of
+/// the listed processes.
+pub const TERMINALS_PATCH: &str = include_str!("dsh/terminals.patch.yml");
+
+/// dsh as installed by Setup.
+pub fn program() -> PathBuf {
+    store::root().join("dsh/node_modules/.bin/dsh")
+}
+
+/// The Code screen's dsh keeps its data here (its `DSH_HOME`), apart from a standalone dsh's
+/// `~/.dsh` and the button's.
+pub fn code_home() -> PathBuf {
+    store::root().join("dsh-code")
+}
+
+/// The patches the Code screen's dsh starts with, in order: the model, privacy, the terminals.
+pub fn code_patches(prof: &ModelProfile, n_ctx: u64) -> [(&'static str, String); 3] {
+    [
+        ("llm-panel-model.patch.yml", model_patch(prof, n_ctx)),
+        ("llm-panel-privacy.patch.yml", PRIVACY_PATCH.to_string()),
+        ("llm-panel-terminals.patch.yml", TERMINALS_PATCH.to_string()),
+    ]
+}
+
+/// The key dsh gets: the profile's, or "local" (dsh wants one; a local server ignores it).
+pub fn api_key(prof: &ModelProfile) -> &str {
+    let key = prof.api_key.trim();
+    if key.is_empty() { "local" } else { key }
+}
+
+/// The profile's OpenAI-compatible base URL (`…/v1`).
+pub fn base_url(prof: &ModelProfile) -> String {
+    if prof.is_remote {
+        prof.base_url.trim_end_matches('/').to_string()
+    } else {
+        format!("http://127.0.0.1:{}/v1", prof.port)
+    }
+}
+
+/// The patch layer for a profile: one provider, `llamacpp`, with the profile's server and model
+/// (`n_ctx` tokens of context), made dsh's default model.
+pub fn model_patch(prof: &ModelProfile, n_ctx: u64) -> String {
+    let model_id = prof.api_model_id();
+    format!(
+        "- id: llm-pi-ai\n  config:\n    providers:\n      llamacpp:\n        displayName: {}\n        baseURL: {}\n        api: \"openai-completions\"\n        apiKeyEnv: \"{API_KEY_ENV}\"\n        models:\n          - id: {}\n            name: {}\n            contextWindow: {}\n            maxTokens: 16384\n\n- id: agent-default-model\n  config:\n    provider: \"llamacpp\"\n    model: {}\n",
+        yaml_str(&format!("LLM Panel ({})", prof.name)),
+        yaml_str(&base_url(prof)),
+        yaml_str(model_id),
+        yaml_str(&prof.name),
+        n_ctx,
+        yaml_str(model_id)
+    )
+}
+
+/// The whole patch the button writes before each launch: the model layer, then the privacy layer.
+pub fn launch_patch(prof: &ModelProfile, n_ctx: u64) -> String {
+    format!("{}\n{PRIVACY_PATCH}", model_patch(prof, n_ctx))
+}
+
+/// The environment dsh is started with: the key, then `PRIVACY_ENV`.
+pub fn launch_env(prof: &ModelProfile) -> Vec<(&'static str, &str)> {
+    std::iter::once((API_KEY_ENV, api_key(prof))).chain(PRIVACY_ENV.iter().copied()).collect()
+}
+
+/// Quote `s` as a YAML double-quoted scalar.
+pub fn yaml_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' || c == '\u{85}' || c == '\u{2028}' || c == '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The top-level rows of a patch: each `- id:` with the lines under it, trimmed (comments and
+    /// blank lines dropped).
+    fn rows(patch: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for line in patch.lines() {
+            if let Some(id) = line.strip_prefix("- id: ") {
+                out.push((id.trim().to_string(), String::new()));
+            } else if !line.trim_start().starts_with('#') && !line.trim().is_empty() {
+                assert!(line.starts_with("  "), "a line outside any row: {line:?}");
+                out.last_mut().expect("a row").1.push_str(&format!("{}\n", line.trim()));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn yaml_quoting() {
+        assert_eq!(yaml_str("plain"), "\"plain\"");
+        assert_eq!(yaml_str(r#"a "b" \c"#), r#""a \"b\" \\c""#);
+        assert_eq!(yaml_str("l1\nl2\t\u{1}"), "\"l1\\nl2\\t\\u0001\"");
+        assert_eq!(yaml_str("qwen3:32b #x"), "\"qwen3:32b #x\"");
+    }
+
+    #[test]
+    fn the_patch_names_the_profiles_server_and_model() {
+        let local = ModelProfile { name: "Qwen \"4\"".into(), port: 8090, ..Default::default() };
+        let p = model_patch(&local, 262144);
+        assert!(p.contains("baseURL: \"http://127.0.0.1:8090/v1\"\n"), "{p}");
+        assert!(p.contains("displayName: \"LLM Panel (Qwen \\\"4\\\")\"\n"), "{p}");
+        assert!(p.contains("- id: \"qwen4-unbound\"\n") && p.contains("contextWindow: 262144\n"), "{p}");
+        assert!(p.contains("apiKeyEnv: \"LLAMACPP_API_KEY\"\n") && p.ends_with("    model: \"qwen4-unbound\"\n"), "{p}");
+        assert_eq!(api_key(&local), "local");
+
+        let remote = ModelProfile {
+            is_remote: true,
+            base_url: "http://10.0.0.2:11434/v1/".into(),
+            model: "qwen3:32b".into(),
+            api_key: " sk-x ".into(),
+            ..Default::default()
+        };
+        let p = model_patch(&remote, 32768);
+        assert!(p.contains("baseURL: \"http://10.0.0.2:11434/v1\"\n") && p.contains("- id: \"qwen3:32b\"\n"), "{p}");
+        assert_eq!(api_key(&remote), "sk-x");
+    }
+
+    #[test]
+    fn the_privacy_layer_turns_off_what_reaches_deepseek_and_keeps_web_fetch() {
+        let rows = rows(PRIVACY_PATCH);
+        let off = [
+            "session-telemetry-otel",
+            "desktop-product-telemetry",
+            "product-analytics",
+            "ui-message-feedback",
+            "command-feedback",
+            "ui-settings-session-log",
+            "deepseek-account",
+            "deepseek-auth",
+            "llm-deepseek",
+            "llm-deepseek-account",
+            "ui-settings-account",
+            "ui-account-notifications",
+            "deepseek-chat-import",
+            "web-search-deepseek",
+            "web-deepseek-api",
+            "ui-plugin-manager",
+            "plugin-recommendations",
+            "client-ui-plugin-recommendations",
+            "creation-recommendations",
+            "client-ui-creation-recommendations",
+            "upstream-skills",
+        ];
+        for id in off {
+            assert!(rows.iter().any(|(r, body)| r == id && body == "disabled: true\n"), "{id} isn't turned off");
+        }
+        assert!(rows.iter().any(|(r, body)| r == "session-log-deepseek" && body == "config:\nenabled: false\n"));
+        assert_eq!(rows.len(), off.len() + 1, "a row nobody checked: {rows:?}");
+        // the agent's way onto the web stays, and so does the plugin manager every preset waits for
+        for kept in ["web-fetch-http", "plugin-manager", "tool-plugin-manager", "llm-pi-ai", "agent-default-model"] {
+            assert!(rows.iter().all(|(r, _)| r != kept), "{kept} must be left alone");
+        }
+    }
+
+    /// By hand, to run dsh as the button does somewhere else (a network jail):
+    /// `LLM_PANEL_DSH_LAUNCH_OUT=<folder> [LLM_PANEL_DSH_LAUNCH_PORT=<model server's port>] cargo
+    /// test --release -- --ignored --exact dsh::tests::write_a_launch` writes the patch the button
+    /// writes (`dsh-patch.yml`, default profile) and its environment (`dsh-env`, `NAME=value` lines).
+    #[test]
+    #[ignore]
+    fn write_a_launch() {
+        let Some(out) = std::env::var_os("LLM_PANEL_DSH_LAUNCH_OUT").map(std::path::PathBuf::from) else { return };
+        let port = std::env::var("LLM_PANEL_DSH_LAUNCH_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8080);
+        let prof = ModelProfile { name: "Local".into(), port, ..Default::default() };
+        std::fs::write(out.join("dsh-patch.yml"), launch_patch(&prof, 262144)).unwrap();
+        let env: String = launch_env(&prof).iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+        std::fs::write(out.join("dsh-env"), env).unwrap();
+    }
+
+    #[test]
+    fn a_launch_is_the_model_then_privacy_with_the_switches_in_its_environment() {
+        let prof = ModelProfile { name: "Local".into(), port: 8080, ..Default::default() };
+        let patch = launch_patch(&prof, 262144);
+        assert!(patch.starts_with(&model_patch(&prof, 262144)) && patch.ends_with(PRIVACY_PATCH), "{patch}");
+        let ids: Vec<String> = rows(&patch).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(&ids[..2], ["llm-pi-ai", "agent-default-model"]);
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len(), "a row named twice: {ids:?}");
+
+        let env = launch_env(&prof);
+        assert_eq!(env[0], (API_KEY_ENV, "local"));
+        for (k, v) in [("DSH_TELEMETRY_DISABLED", "1"), ("DSH_TELEMETRY_MODE", "DISABLED"), ("NO_UPDATE_NOTIFIER", "1"), ("npm_config_update_notifier", "false")] {
+            assert!(env.contains(&(k, v)), "{k}={v} missing: {env:?}");
+        }
+    }
+}

@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""Test only: a scripted OpenAI-compatible model server for DeepSeek Harness (dsh), so the Code
+screen prototype can be shown working without the real model. It never contacts anything.
+
+usage: fake_llm.py PORT LOGFILE   (listens on 127.0.0.1:PORT; every request is logged to LOGFILE
+as one JSON line, with a short summary on stdout)
+
+What it answers, by the words of the person's last message (case does not matter):
+  "greeting"  a coding task: looks around (bash), writes a file, edits it, runs it (a slow command,
+              so a screenshot can catch it running), then sums up
+  "cache"     asks to run a command outside dsh's sandbox (dsh then asks the person)
+  "plan"      in plan mode: looks around, then presents a plan with exit_plan_mode
+  "internet"  tries the network three ways: web_fetch, a curl from a command, web_search
+  "scenario:NAME", with "port N" (a server on 127.0.0.1:N) or "times N" where it applies:
+    bgserver      bash with run_in_background: python3 -m http.server
+    ampserver     a foreground bash that leaves the server running with a trailing &
+    nohupserver   the same with nohup
+    setsidserver  the same with setsid
+    termserver    terminal_open, then a foreground terminal_send that starts the server
+    slowserver    a foreground bash with a short timeoutMs, so dsh moves it to the background
+    loop          the same failing web_fetch N times (default 12), then gives up
+    sleep         a foreground bash `sleep N` ("secs N", default 6) with no time limit of its own,
+                  so dsh's shell time limit decides when it moves to the background
+    parallel      N web_fetch calls in one step ("times N", default 3) of this server's /slow page,
+                  which takes a second; the log shows how many ran at once
+    delegate      starts a subagent (the subagent tool), then says what the tool answered
+    search        one web_search, then says what the tool answered
+    models        one list_subagent_models, then says what the tool answered
+    delegateto    starts a subagent on the model the words name ("provider P model M"), then says
+                  what the tool answered
+    ask           ask_user_question with two options, then says what was picked
+  anything else: a short answer in Markdown
+A request for a session title gets a title. Replies stream as server-sent events, as a llama.cpp
+or Basalt server streams them, with a little thinking first.
+"""
+import json, re, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(sys.argv[1])
+LOG = open(sys.argv[2], "a", buffering=1)
+MODEL = "qwen4-unbound"
+lock = threading.Lock()
+seq = [0]
+
+
+def text_of(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return ""
+
+
+DSH_NOTES = ("<system-reminder>", "You are repeating the exact same tool call", "Repeated tool call detected")
+
+
+def last_user(messages):
+    """The index and text of the person's last message (not a tool result or a system note)."""
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if m.get("role") == "user":
+            t = text_of(m.get("content"))
+            # dsh adds its own notes as user messages after the person's (<system-reminder>…), and
+            # its reminders about a repeated call; this model doesn't heed them (the loop test's
+            # stubborn model)
+            if t.lstrip().startswith(DSH_NOTES):
+                continue
+            return i, t
+    return -1, ""
+
+
+SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
+             "parallel", "delegate", "search", "models", "delegateto")
+
+
+def kind_of(words):
+    w = words.lower()
+    m = re.search(r"scenario:([a-z]+)", w)
+    if m and m.group(1) in SCENARIOS:
+        return m.group(1)
+    for word, kind in (("greeting", "greeting"), ("cache", "approval"), ("internet", "internet"), ("plan", "plan")):
+        if word in w:
+            return kind
+    return "other"
+
+
+TITLES = {"greeting": "Add a greeting function", "approval": "Clear the build cache", "internet": "Check the network",
+          "plan": "Plan a --name option", "other": "A short question"}
+TITLES.update({k: "A scripted test" for k in SCENARIOS})
+
+
+def tool_names(body):
+    return [t.get("function", {}).get("name") for t in body.get("tools") or []]
+
+
+def pick(names, *wanted):
+    for w in wanted:
+        if w in names:
+            return w
+    return wanted[0]
+
+
+GREETING_PY = '''"""A tiny module the agent writes in the demo."""
+
+
+def greet(name: str) -> str:
+    return f"Hello, {name}!"
+
+
+if __name__ == "__main__":
+    print(greet("world"))
+'''
+
+GREETING_TEST = '''from hello import greet
+
+
+def test_greet():
+    assert greet("Ada") == "Hello, Ada!"
+
+
+if __name__ == "__main__":
+    test_greet()
+    print("1 passed")
+'''
+
+PLAN = """# Add a `--name` option to hello.py
+
+## What changes
+1. **hello.py**: read the name from `sys.argv` (default `world`), keep `greet()` as it is.
+2. **test_hello.py**: add a test that runs the script with `--name Ada` and checks the output.
+3. **README.md**: one line on the new option.
+
+## How it is checked
+- `python3 test_hello.py` passes.
+- `python3 hello.py --name Ada` prints `Hello, Ada!`.
+
+## Not in this change
+- No packaging, no new dependencies.
+"""
+
+
+def number_after(words, word, default):
+    m = re.search(word + r"\s+(\d+)", words.lower())
+    return int(m.group(1)) if m else default
+
+
+def last_tool_text(messages):
+    """The text of the last tool result, for an id the model has to pass on."""
+    for m in reversed(messages):
+        if m.get("role") == "tool":
+            return text_of(m.get("content"))
+    return ""
+
+
+def server_steps(kind, names, words, messages):
+    port = number_after(words, "port", 18765)
+    serve = f"python3 -m http.server {port} --bind 127.0.0.1"
+    bash = pick(names, "bash")
+    done = [("", f"The server is up on port {port}.", [])]
+    if kind == "bgserver":
+        return [("Start it in the background.", "Starting the server:",
+                 [(bash, {"command": serve, "description": "Serve the folder", "run_in_background": True})])] + done
+    if kind in ("ampserver", "nohupserver", "setsidserver"):
+        lead = {"ampserver": "", "nohupserver": "nohup ", "setsidserver": "setsid "}[kind]
+        return [("Start it and let the command return.", "Starting the server:",
+                 [(bash, {"command": f"{lead}{serve} >/dev/null 2>&1 < /dev/null &", "description": "Serve the folder"})])] + done
+    if kind == "slowserver":
+        return [("Run it in the foreground; it won't end.", "Starting the server:",
+                 [(bash, {"command": serve, "description": "Serve the folder", "timeoutMs": 3000})])] + done
+    if kind == "termserver":
+        opened = last_tool_text(messages)
+        m = re.search(r"terminal session (\S+)", opened)
+        sid = m.group(1) if m else "main"
+        return [("Open a terminal first.", "Opening a terminal:",
+                 [(pick(names, "terminal_open"), {"type": "shell", "name": "server"})]),
+                ("Start the server in it.", "Starting the server in the terminal:",
+                 [(pick(names, "terminal_send"), {"sessionId": sid, "text": serve})])] + done
+    return done
+
+
+def steps_for(kind, names, words="", messages=()):
+    """The replies of one task: each is (thinking, text, [(tool, arguments)])."""
+    if kind in ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver"):
+        return server_steps(kind, names, words, messages)
+    if kind == "loop":
+        times = number_after(words, "times", 12)
+        fetch = (pick(names, "web_fetch"), {"url": "http://127.0.0.1:9/refused"})
+        return [("Fetch the page.", "", [fetch]) for _ in range(times)] + [("", "Giving up: the page refuses every fetch.", [])]
+    if kind == "sleep":
+        secs = number_after(words, "secs", 6)
+        return [("Wait for it.", "", [(pick(names, "bash"), {"command": f"sleep {secs}; echo slept", "description": "Wait"})]),
+                ("", "Done waiting: " + last_tool_text(messages)[-200:], [])]
+    if kind == "parallel":
+        times = number_after(words, "times", 3)
+        fetch = pick(names, "web_fetch")
+        calls = [(fetch, {"url": f"http://127.0.0.1:{PORT}/slow?i={i}"}) for i in range(times)]
+        return [("Fetch them all at once.", "", calls), ("", "Fetched them.", [])]
+    if kind == "delegateto":
+        m = re.search(r"provider\s+(\S+)\s+model\s+(\S+)", words)
+        args = {"description": "Say a line", "prompt": "Reply with one short line.",
+                "provider": m.group(1) if m else "", "model": m.group(2) if m else ""}
+        return [("Hand it to a subagent on that model.", "", [(pick(names, "subagent"), args)]),
+                ("", "The subagent tool said: " + last_tool_text(messages)[:300], [])]
+    if kind == "models":
+        return [("Which models may subagents use?", "", [(pick(names, "list_subagent_models"), {})]),
+                ("", "The models tool said: " + last_tool_text(messages)[:300], [])]
+    if kind == "search":
+        return [("Search for it.", "", [(pick(names, "web_search"), {"queries": ["LLM Panel"]})]),
+                ("", "The search tool said: " + last_tool_text(messages)[:300], [])]
+    if kind == "delegate":
+        args = {"description": "Say a line", "prompt": "Reply with one short line."}
+        return [("Hand it to a subagent.", "", [(pick(names, "subagent"), args)]),
+                ("", "The subagent tool said: " + last_tool_text(messages)[:300], [])]
+    if kind == "ask":
+        q = {"questions": [{"id": "color", "question": "Which colour should the button be?", "header": "Colour",
+                            "options": [{"label": "Rose", "description": "The accent"}, {"label": "Grey"}]}]}
+        return [("Ask the person.", "", [(pick(names, "ask_user_question"), q)]),
+                ("", "Thanks, noted: " + last_tool_text(messages)[:200], [])]
+    # dsh's tools: bash {description, command}, write {file_path, content},
+    # edit {file_path, old_string, new_string}, exit_plan_mode {plan}
+    bash = pick(names, "bash")
+    write = pick(names, "write")
+    edit = pick(names, "edit")
+
+    def write_args(path, content):
+        return {"file_path": path, "content": content}
+
+    def edit_args(path, old, new):
+        return {"file_path": path, "old_string": old, "new_string": new}
+
+    if kind == "greeting":
+        return [
+            ("The person wants a greeting function with a test. Let me look at the project first.",
+             "I'll look at the project first.",
+             [(bash, {"command": "ls -la && git status --short && cat README.md", "description": "List the project"})]),
+            ("An almost empty repo. I'll add hello.py with greet() and a test.",
+             "Adding `hello.py` with a `greet()` function, and a test.",
+             [(write, write_args("hello.py", GREETING_PY)), (write, write_args("test_hello.py", GREETING_TEST))]),
+            ("Use it from main.py and mention it in the README.", "",
+             [(edit, edit_args("main.py", 'print("hi")\n', 'from hello import greet\n\nprint(greet("there"))\n')),
+              (edit, edit_args("README.md", "# demo", "# demo\n\n`python3 hello.py` prints a greeting."))]),
+            ("Run the test and the script.", "Running the test:",
+             [(bash, {"command": "sleep 6; python3 test_hello.py && python3 hello.py", "description": "Run the test and the script"})]),
+            ("Done.", "Done. `hello.py` has `greet(name)`, which returns `Hello, <name>!`, and `test_hello.py` checks it:\n\n"
+             "| File | Change |\n|---|---|\n| `hello.py` | new: `greet()` and a `__main__` |\n| `test_hello.py` | new: one test |\n"
+             "| `README.md` | a line on how to run it |\n\nThe test passes and `python3 hello.py` prints `Hello, world!`.", []),
+        ]
+    if kind == "approval":
+        args = {"command": "rm -rf ~/.cache/demo-build && mkdir -p ~/.cache/demo-build", "description": "Clear the build cache",
+                "sandbox_permissions": "danger-full-access",
+                "justification": "The build cache lives outside the project, in ~/.cache."}
+        return [
+            ("The cache is outside the workspace, so this needs permission.",
+             "The build cache is in `~/.cache`, outside the project, so I need your permission to clear it.",
+             [(bash, args)]),
+            ("", "Cleared the build cache.", []),
+        ]
+    if kind == "internet":
+        return [
+            ("Fetch the page with the web tool first.", "Fetching the page:",
+             [(pick(names, "web_fetch"), {"url": "https://example.com/"})]),
+            ("Now from a command.", "Trying from a command:",
+             [(bash, {"command": "curl -sS -m 5 -o /dev/null -w '%{http_code}\\n' https://example.com/; echo exit=$?",
+                      "description": "Reach example.com from a command"})]),
+            ("And a search.", "Searching:",
+             [(pick(names, "web_search"), {"queries": ["LLM Panel"]})]),
+            ("", "Done trying the network.", []),
+        ]
+    if kind == "plan":
+        return [
+            ("Plan mode: look first, change nothing.", "Let me look at what is there.",
+             [(bash, {"command": "ls -la && cat README.md", "description": "Look at the project"})]),
+            ("I know enough for a plan.", "",
+             [(pick(names, "exit_plan_mode"), {"plan": PLAN})]),
+            ("", "Plan approved; starting with `hello.py`.", []),
+        ]
+    return [("", "Here is a short answer.\n\n- It runs on **LLM Panel's** model server.\n- `code` and lists render as Markdown.", [])]
+
+
+def reply_for(body):
+    messages = body.get("messages") or []
+    names = tool_names(body)
+    system = text_of(messages[0].get("content")) if messages and messages[0].get("role") == "system" else ""
+    # a session title: dsh asks for one with its own short prompt, without tools
+    if not names and "title" in system.lower():
+        everything = " ".join(text_of(m.get("content")) for m in messages[1:])
+        return [("", TITLES[kind_of(everything)], [])], 0
+    i, words = last_user(messages)
+    kind = kind_of(words)
+    done = sum(1 for m in messages[i + 1:] if m.get("role") == "assistant")
+    steps = steps_for(kind, names, words, messages)
+    return steps, min(done, len(steps) - 1)
+
+
+def chunk(cid, delta, finish=None):
+    return {"id": cid, "object": "chat.completion.chunk", "created": int(time.time()), "model": MODEL,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def send_json(self, code, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        LOG.write(json.dumps({"t": time.time(), "method": "GET", "path": self.path}) + "\n")
+        if self.path.rstrip("/").endswith("/models"):
+            self.send_json(200, {"object": "list", "data": [{"id": MODEL, "object": "model", "owned_by": "llm-panel-test"}]})
+        elif self.path.startswith("/slow"):
+            # a page that takes a second, for the parallel scenario: the log has when each began and ended
+            begin = time.time()
+            time.sleep(1.0)
+            LOG.write(json.dumps({"t": time.time(), "slow": self.path, "begin": begin, "end": time.time()}) + "\n")
+            data = b"<html><body><p>slow page</p></body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        elif self.path in ("/health", "/props"):
+            self.send_json(200, {"status": "ok", "max_context": 262144, "default_generation_settings": {"n_ctx": 262144}})
+        else:
+            self.send_json(404, {"error": "not found"})
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n)
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            self.send_json(400, {"error": "bad json"})
+            return
+        with lock:
+            seq[0] += 1
+            k = seq[0]
+        steps, at = reply_for(body)
+        thinking, text, calls = steps[at]
+        LOG.write(json.dumps({"t": time.time(), "n": k, "method": "POST", "path": self.path, "host": self.headers.get("Host"),
+                              "auth": bool(self.headers.get("Authorization")), "body": body, "step": at,
+                              "reply": {"text": text, "calls": [c[0] for c in calls]}}) + "\n")
+        print(f"fake-llm: #{k} {self.path} tools={len(body.get('tools') or [])} msgs={len(body.get('messages') or [])} "
+              f"step={at} -> {[c[0] for c in calls] or 'text'}", flush=True)
+        cid = f"chatcmpl-{k}"
+        if not body.get("stream"):
+            msg = {"role": "assistant", "content": text or None}
+            if calls:
+                msg["tool_calls"] = [{"id": f"call_{k}_{j}", "type": "function",
+                                      "function": {"name": c[0], "arguments": json.dumps(c[1])}} for j, c in enumerate(calls)]
+            self.send_json(200, {"id": cid, "object": "chat.completion", "created": int(time.time()), "model": MODEL,
+                                 "choices": [{"index": 0, "message": msg, "finish_reason": "tool_calls" if calls else "stop"}],
+                                 "usage": {"prompt_tokens": 1200, "completion_tokens": 40, "total_tokens": 1240}})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+
+        def send(obj):
+            data = ("data: " + (obj if isinstance(obj, str) else json.dumps(obj)) + "\n\n").encode()
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+            self.wfile.flush()
+
+        try:
+            send(chunk(cid, {"role": "assistant", "content": ""}))
+            for word in thinking.split(" ") if thinking else []:
+                send(chunk(cid, {"reasoning_content": word + " "}))
+                time.sleep(0.02)
+            for word in text.split(" ") if text else []:
+                send(chunk(cid, {"content": word + " "}))
+                time.sleep(0.025)
+            for j, (name, args) in enumerate(calls):
+                a = json.dumps(args)
+                send(chunk(cid, {"tool_calls": [{"index": j, "id": f"call_{k}_{j}", "type": "function",
+                                                 "function": {"name": name, "arguments": ""}}]}))
+                for p in range(0, len(a), 40):
+                    send(chunk(cid, {"tool_calls": [{"index": j, "function": {"arguments": a[p:p + 40]}}]}))
+                    time.sleep(0.01)
+            send(chunk(cid, {}, "tool_calls" if calls else "stop"))
+            send({"id": cid, "object": "chat.completion.chunk", "created": int(time.time()), "model": MODEL, "choices": [],
+                  "usage": {"prompt_tokens": 1200 + 300 * at, "completion_tokens": 60, "total_tokens": 1260 + 300 * at}})
+            send("[DONE]")
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+if __name__ == "__main__":
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    print(f"fake-llm: listening on 127.0.0.1:{PORT}", flush=True)
+    srv.serve_forever()
