@@ -773,6 +773,13 @@ What the pieces ask for, as signals:
   started, where `RunningWatch.failed` also has an exit code other than 0 (a build that exits 1
   is a failure to the person looking). The pieces count for themselves, so nothing shows the
   engine's number.
+- **The quit prompt needs a third choice before it is the window's only one.** The window has a
+  prompt of its own now (`QuitPrompt.qml`, the foundation's, with egui's three choices: Cancel,
+  "Leave them and quit", "Stop them and quit"), and the owner chose to keep the choice to leave
+  things running, the model server above all (the foundation's `e9afc7a`). `RunningQuitPrompt` has
+  two buttons, and what the coding agent started is always stopped at quit. Making the two prompts
+  one belongs to the Code screen step, and the third choice wants a design first: which of the
+  things listed can be left, and how the prompt says so.
 - **Keys.** In these pieces Enter presses as well as Space (each button has the two `Keys`
   handlers). The kit's buttons elsewhere press on Space only, which is Qt's default; changing that
   is a kit-wide choice.
@@ -921,7 +928,11 @@ private headless display with a fake HOME, `--demo-data` and the foundation's GP
   the wheel, the scroll bar, maximise, restore and resizing by the edge;
 - no QML warning in any run, and the foundation's GPU check found none of the app's processes on
   the GPU;
-- the kit alone still loads and draws in `python3 design/src/qt_gallery.py` (`system/gallery.png`);
+- the kit alone loaded and drew in `python3 design/src/qt_gallery.py` (`system/gallery.png`).
+  **Since the Chat port's Part B that script stops at loading:** the gallery shows `Composer`,
+  which now takes the app's `MessageModel`, and `BlockFrame`, which reads `Backend`; both exist
+  only inside the app. The picture is the one from before. Open: stand-ins for the two in the
+  script, as the Running list and the settings have theirs;
 - the four text sizes were set in the running app (`design/qt/zoom.txt`): everything scales
   together, and the smallest window grows with the text (950 × 650 at 1.25);
 - the workspace builds with no warnings and the whole suite passes under a fake HOME

@@ -11,7 +11,7 @@ chats; nothing touches the desktop, the real `~/local-llm` or the model server.
 | The app's own screenshots | `shots/*.png` |
 | The scenarios | `states.txt`, `twin.txt`, `sizes.txt`, `zoom.txt`, `pointer.txt` |
 | The runner and the driver | `run.sh`, `drive.py` (the foundation's `qt/kit/drive.py` with two additions) |
-| The bar | `suite.sh`: the workspace builds with 0 warnings, the whole suite passes under a fake HOME |
+| The bar | `suite.sh`: the workspace builds with 0 warnings, the whole suite passes under a fake HOME (in the worktree; the tests' sockets go to a short folder of their own in `/tmp`, removed after: a socket's path may be 107 bytes at most) |
 
 The pictures in `shots/`:
 
