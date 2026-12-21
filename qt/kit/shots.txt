@@ -1,0 +1,25 @@
+start
+mark loaded
+app shot:SHOTS/01-window.png
+app open:Long chat (500 messages)
+app wait:800
+app shot:SHOTS/02-long-chat.png
+app send:Show me how to read a file line by line in Rust
+app wait:2600
+app shot:SHOTS/03-streaming.png
+app waitreply
+app wait:300
+app shot:SHOTS/04-reply-done.png
+app send:And a folder watcher in Python?
+app wait:1500
+app stop
+app wait:300
+app shot:SHOTS/09-stopped.png
+app open:Artifacts: one of each kind
+app wait:800
+app shot:SHOTS/10-artifact-cards.png
+app art:0
+app wait:400
+app shot:SHOTS/11-artifact-without-webengine.png
+mark done
+quit

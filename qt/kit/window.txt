@@ -1,0 +1,55 @@
+start
+app open:Fix the borrow checker error
+mark loaded
+locate 1200 900
+locate 1200 900
+# move: drag the title bar's empty part by +200,+100
+drag @700 @19 @900 @119
+wait 1
+locate 1300 950
+# maximise and restore by double-click
+dblclick @700 @19
+wait 1
+app size
+app shot:SHOTS/05-maximised.png
+mark shot5
+dblclick 960 19
+wait 1
+app size
+locate 1300 950
+# resize: right edge +150, bottom-right corner +100,+60, left edge -100, top edge -60
+drag @W-3 @400 @W+147 @400
+wait 1
+app size
+locate 1300 950
+drag @W-4 @H-4 @W+96 @H+56
+wait 1
+app size
+locate 1300 950
+drag @3 @300 @-97 @300
+wait 1
+app size
+locate 1300 950
+drag @400 @2 @400 @-58
+wait 1
+app size
+locate 1300 950
+app shot:SHOTS/06-resized.png
+mark shot6
+# buttons: maximise, restore, minimise (then back with a step), close
+click @W-69 @19
+wait 1
+app size
+click 1851 19
+wait 1
+app size
+locate 1300 950
+click @W-115 @19
+wait 1
+app size
+app normal
+wait 1
+app size
+locate 1300 950
+click @W-23 @19
+wait 2

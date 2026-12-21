@@ -4,12 +4,14 @@ version = "0.3.0"
 edition = "2024"
 
 # llm-panel-viewer (viewer/) is a separate program, so LLM Panel starts without a web engine.
-# The engine (engine/, the library `llm_panel_engine`) is everything that doesn't draw: the screens
-# use it, and so can another front end. Its sources stay in src/, listed in src/engine.rs.
-# `cargo build` here builds LLM Panel only; add `-p llm-panel-viewer` (or `--workspace`) for the
-# viewer. The engine's own unit tests run with `-p llm-panel-engine` or `--workspace`.
+# The engine (engine/, the library `llm_panel_engine`) is everything that doesn't draw: this egui app
+# and the Qt Quick app (qt/, being built to replace it) both use it. Its sources stay in src/,
+# listed in src/engine.rs.
+# `cargo build` here builds LLM Panel only; add `-p llm-panel-viewer`, `-p llm-panel-qt` (or
+# `--workspace`) for the others. The engine's own unit tests run with `-p llm-panel-engine` or
+# `--workspace`.
 [workspace]
-members = ["viewer", "engine"]
+members = ["viewer", "engine", "qt"]
 
 [dependencies]
 llm-panel-engine = { path = "engine" }

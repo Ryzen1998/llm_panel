@@ -1,0 +1,51 @@
+//! Builds the QML module `LlmPanel` (the QML files, compiled ahead of time by qmlcachegen), the
+//! QObjects the Rust side gives QML (cxx-qt), and the C++ start (`cpp/`), and links Qt.
+use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
+
+fn main() {
+    let webengine = std::env::var_os("CARGO_FEATURE_WEBENGINE").is_some();
+
+    let mut qml: Vec<QmlFile> = vec![QmlFile::from("qml/Theme.qml").singleton(true)];
+    for f in [
+        "Main", "TitleBar", "WindowButton", "ResizeEdges", "ChatList", "ChatView", "BlockFrame", "UserBlock", "TextBlock",
+        "CodeBlock", "ArtifactCard", "Composer", "TestSteps",
+    ] {
+        qml.push(format!("qml/{f}.qml").into());
+    }
+    if webengine {
+        qml.push("qml/ArtifactPane.qml".into());
+    }
+
+    let mut files = vec!["src/start.rs", "src/app.rs", "src/chats.rs", "src/messages.rs"];
+    if webengine {
+        files.push("src/artifacts.rs");
+    }
+
+    let mut builder = CxxQtBuilder::new_qml_module(QmlModule::new("LlmPanel").qml_files(qml))
+        .files(files)
+        .qt_module("Gui")
+        .qt_module("Quick")
+        .qt_module("QuickControls2")
+        // the egui app's fonts (the same text on Linux and Windows) and icon
+        .qrc("resources.qrc")
+        .cpp_file("cpp/tools.h")
+        .cpp_file("cpp/tools.cpp")
+        .cpp_file("cpp/app.cpp");
+    if webengine {
+        builder = builder
+            .qt_module("WebEngineCore")
+            .qt_module("WebEngineQuick")
+            .cpp_file("cpp/artifacts.h")
+            .cpp_file("cpp/artifacts.cpp");
+    }
+    if webengine {
+        // SAFETY: only adds a preprocessor define, which cxx-qt's own setup doesn't touch
+        builder = unsafe { builder.cc_builder(|cc| {
+            cc.define("LP_WEBENGINE", None);
+        }) };
+    }
+    for p in ["cpp", "qml", "resources.qrc", "src/artifact-frame.html"] {
+        println!("cargo::rerun-if-changed={p}");
+    }
+    builder.build();
+}

@@ -1,0 +1,2 @@
+# written by cxx-qt-build on every build, with this machine's paths (for the QML language server)
+.qmlls.ini

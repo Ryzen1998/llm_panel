@@ -1,0 +1,40 @@
+start
+app open:Long chat (500 messages)
+app wait:1500
+mark opened
+app spin:1
+app wait:300
+app log:phase-A-idle-scroll
+app frames
+app scrollup:3000:15000
+app wait:3300
+app stats
+mark A
+app end
+app wait:500
+app log:phase-B-stream-at-bottom
+app frames
+app send:Show me how to read a file line by line in Rust
+app wait:300
+app waitreply
+app stats
+mark B
+app end
+app wait:500
+app log:phase-C-stream-while-scrolling
+app frames
+app send:And a folder watcher in Python?
+app wait:800
+app scrollup:4000:12000
+app wait:4200
+app waitreply
+app stats
+mark C
+app end
+app wait:500
+app log:phase-D-idle-at-bottom
+app frames
+app wait:3000
+app stats
+mark D
+quit
