@@ -33,7 +33,7 @@ PAIRS = [
     ("chat-running", "chat-running", "chat-running-chip", "Chat with the agent's server still running"),
     ("code-mcp", "code-mcp", "code-mcp-ask", "a project's own MCP server asks first"),
     ("code-error", "code-error", "code-compact", "(no stopped agent drawn: a finished, compacted session)"),
-    ("quit-running", "quit-running", "quit-prompt", "quitting with the agent's server running"),
+    ("quit-both", "quit-both", "quit-prompt", "quitting: the agent's server and MCP server stop, the model and a tool can keep running"),
     ("settings-code", "settings-code", "settings-code", "Settings › Code agent › General"),
     ("settings-code-limits", "settings-code-limits", "settings-code-limits-saved", "Limits, from the running dsh, one change saved"),
 ]
