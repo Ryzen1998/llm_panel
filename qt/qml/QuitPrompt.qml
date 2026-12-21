@@ -15,6 +15,8 @@ Popup {
     property var items: []
     // a reply is on its way
     property bool generating: false
+    // what the coding agent says of what it runs (its engine's `quit_note`): "" when nothing
+    property string note: ""
     readonly property int count: items.length
 
     // quit, leaving what runs
@@ -22,10 +24,12 @@ Popup {
     // stop what runs, then quit
     signal stopRequested
 
-    // Asks, with what `Backend.running()` said: {items, generating}.
+    // Asks, with what `Backend.running()` said: {items, generating}, and the Code screen's
+    // `note` and its processes' names (`Code.quitInfo()`) put with them.
     function ask(r) {
         items = r.items;
         generating = r.generating;
+        note = r.note || "";
         open();
     }
 
@@ -95,6 +99,18 @@ Popup {
                     width: body.width
                     visible: prompt.generating
                     text: qsTr("A reply is on its way: quitting stops it and keeps what has come so far.")
+                    wrapMode: Text.WordWrap
+                    lineHeight: Math.round(19 * Theme.zoom)
+                    lineHeightMode: Text.FixedHeight
+                    color: Theme.textDim
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSize
+                }
+
+                Text {
+                    width: body.width
+                    visible: prompt.note !== ""
+                    text: prompt.note
                     wrapMode: Text.WordWrap
                     lineHeight: Math.round(19 * Theme.zoom)
                     lineHeightMode: Text.FixedHeight

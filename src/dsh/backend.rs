@@ -1340,6 +1340,7 @@ impl Worker {
             }
             Verdict::Deny(why) => deny(self, &why),
             Verdict::Ask(reason) => {
+                self.say(&format!("ask {tool}"));
                 let ev = Ev::PermissionRequest {
                     session_id: sid.clone(),
                     request_id: id.clone(),

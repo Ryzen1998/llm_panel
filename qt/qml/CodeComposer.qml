@@ -1,0 +1,304 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import LlmPanel
+
+// The Code screen's composer: Enter sends (a message while the agent works steers it), Shift+Enter
+// a new line, Esc stops, Shift+Tab turns Plan mode on and off, Ctrl+V takes a picture or files.
+// Over the text, the pictures that go with the next message; under it, the paperclip, Think, the
+// mode, then what the agent is doing and Stop or Send.
+Rectangle {
+    id: c
+
+    property var st: ({})
+    property alias text: input.text
+    readonly property alias thinkChip: think
+    readonly property alias modeChip: modeChip
+    readonly property alias field: input
+    readonly property bool running: st.running === true
+    readonly property var card: st.card || null
+    property int clock: 0
+    readonly property var pics: st.pics || []
+
+    signal act(string name, var args)
+    signal thinkMenuRequested
+    signal modeMenuRequested
+    signal attachRequested
+    // a key the docked card takes (Y, N, A, 1–9) while the composer is empty
+    signal cardKey(int key, var event)
+
+    function focusInput() {
+        input.forceActiveFocus();
+        input.cursorPosition = input.length;
+    }
+
+    function submit() {
+        const t = input.text.trim();
+        if (c.card && (c.card.kind === "question")) {
+            if (t === "")
+                return;
+            act("answer", {"i": c.card.i, "text": t});
+            input.text = "";
+            return;
+        }
+        if (c.card && c.card.kind === "plan") {
+            act("keepPlanning", {"i": c.card.i, "text": t});
+            input.text = "";
+            return;
+        }
+        if (t === "" && c.pics.length === 0)
+            return;
+        act("send", {"text": t});
+        input.text = "";
+    }
+
+    implicitHeight: col.implicitHeight
+    radius: Theme.radius
+    color: enabled ? Theme.bg2 : Theme.bg1
+    border.color: input.activeFocus ? Theme.lineHover : Theme.lineStrong
+
+    function modeName(m: string): string {
+        return m === "review" ? qsTr("Review") : m === "turbo" ? qsTr("Turbo") : m === "plan" ? qsTr("Plan") : qsTr("Ask");
+    }
+
+    function modeColor(m: string): color {
+        return m === "review" ? Theme.modeReview : m === "turbo" ? Theme.modeTurbo : m === "plan" ? Theme.modePlan : Theme.modeAsk;
+    }
+
+    function since(s: int): string {
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return m + ":" + (r < 10 ? "0" : "") + r;
+    }
+
+    Timer {
+        interval: 1000
+        repeat: true
+        running: c.running
+        onTriggered: c.clock++
+    }
+
+    Column {
+        id: col
+
+        width: parent.width
+
+        // the pictures for the next message
+        Flow {
+            visible: c.pics.length > 0 || (c.st.picsOnWay || 0) > 0
+            x: Theme.space12
+            width: parent.width - 2 * Theme.space12
+            topPadding: Theme.space10
+            spacing: Theme.space6
+
+            Repeater {
+                model: c.pics
+
+                Rectangle {
+                    id: chip
+
+                    required property string modelData
+                    required property int index
+
+                    width: Math.round(48 * Theme.zoom)
+                    height: width
+                    radius: Theme.radiusSm
+                    color: Theme.bg3
+                    border.color: Theme.lineStrong
+                    clip: true
+
+                    Image {
+                        anchors.fill: parent
+                        anchors.margins: 1
+                        fillMode: Image.PreserveAspectCrop
+                        source: chip.modelData
+                        asynchronous: true
+                    }
+
+                    IconButton {
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        width: Math.round(18 * Theme.zoom)
+                        height: width
+                        iconSize: Theme.iconSm
+                        iconName: "x"
+                        text: qsTr("Take the picture out")
+                        onClicked: c.act("unpic", {"i": chip.index})
+                    }
+                }
+            }
+
+            Rectangle {
+                visible: (c.st.picsOnWay || 0) > 0
+                width: Math.round(48 * Theme.zoom)
+                height: width
+                radius: Theme.radiusSm
+                color: Theme.bg3
+                border.color: Theme.lineStrong
+
+                Spinner {
+                    anchors.centerIn: parent
+                }
+            }
+        }
+
+        ScrollView {
+            id: scroll
+
+            width: parent.width
+            height: Math.min(Math.max(input.implicitHeight, Math.round(44 * Theme.zoom)), Math.round(200 * Theme.zoom))
+
+            TextArea {
+                id: input
+
+                objectName: "code-input"
+                leftPadding: Theme.space12
+                rightPadding: Theme.space12
+                topPadding: Theme.space12
+                bottomPadding: Theme.space6
+                wrapMode: TextArea.Wrap
+                color: Theme.text
+                placeholderTextColor: Theme.textMuted
+                selectionColor: Theme.selection
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeProse
+                placeholderText: {
+                    if (!c.st.project)
+                        return qsTr("Open a project folder to give the agent a task");
+                    if (c.card && c.card.kind === "question")
+                        return qsTr("Or type your own answer");
+                    if (c.card && c.card.kind === "plan")
+                        return qsTr("Type what to change, then choose Keep planning");
+                    if (c.running)
+                        return qsTr("Steer the agent: it reads this at its next step");
+                    if (c.st.mode === "plan")
+                        return qsTr("Describe the task: the agent plans first, nothing changes until you say so");
+                    return qsTr("Give the agent a task");
+                }
+                background: null
+                onTextChanged: Code.setInput(text)
+
+                Keys.onPressed: event => {
+                    if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) {
+                        event.accepted = true;
+                        c.submit();
+                    } else if (event.key === Qt.Key_Escape) {
+                        if (c.running) {
+                            event.accepted = true;
+                            c.act("stop", {});
+                        }
+                    } else if (event.key === Qt.Key_Backtab) {
+                        event.accepted = true;
+                        c.act("planKey", {});
+                    } else if (event.key === Qt.Key_V && (event.modifiers & Qt.ControlModifier)) {
+                        if (Code.paste())
+                            event.accepted = true;
+                    } else if (input.text === "" && c.card && event.modifiers === Qt.NoModifier) {
+                        c.cardKey(event.key, event);
+                    }
+                }
+            }
+        }
+
+        // the controls
+        Item {
+            width: parent.width
+            height: Math.round(40 * Theme.zoom)
+
+            Row {
+                x: Theme.space8
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.space6
+
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: "paperclip"
+                    text: qsTr("Attach pictures")
+                    enabled: c.st.takesPictures === true
+                    onClicked: c.attachRequested()
+                }
+
+                Chip {
+                    id: think
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: "lightbulb"
+                    text: qsTr("Think")
+                    value: {
+                        const t = c.st.think || "high";
+                        return t === "off" ? qsTr("Off") : t === "low" ? qsTr("Low") : t === "max" ? qsTr("Max") : qsTr("High");
+                    }
+                    menu: true
+                    onClicked: c.thinkMenuRequested()
+                }
+
+                Chip {
+                    id: modeChip
+
+                    objectName: "code-mode"
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: c.st.mode === "plan" ? "list-checks" : c.st.mode === "turbo" ? "zap" : c.st.mode === "review" ? "git-compare" : "shield"
+                    iconColor: c.modeColor(c.st.mode || "ask")
+                    text: c.modeName(c.st.mode || "ask")
+                    menu: true
+                    enabled: !!c.st.project
+                    onClicked: c.modeMenuRequested()
+                }
+            }
+
+            Row {
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space8
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.space10
+
+                Row {
+                    visible: c.running || c.card !== null
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.space6
+
+                    StatusDot {
+                        anchors.verticalCenter: parent.verticalCenter
+                        tone: c.card && c.card.kind === "approval" ? "busy" : "ok"
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: {
+                            const t = c.since((c.st.since || 0) + c.clock * 0);
+                            if (c.card && c.card.kind === "approval")
+                                return qsTr("waiting for you · %1").arg(t);
+                            if (c.card)
+                                return qsTr("the agent asked · %1").arg(t);
+                            if (c.st.stopping)
+                                return qsTr("stopping…");
+                            return (c.st.phase && c.st.phase !== "" ? c.st.phase : qsTr("working")) + " · " + t;
+                        }
+                        color: c.card && c.card.kind === "approval" ? Theme.warn : c.card ? Theme.accent : Theme.textMuted
+                        font.family: Theme.monoFamily
+                        font.pixelSize: Theme.monoSizeSmall
+                    }
+                }
+
+                PushButton {
+                    visible: c.running
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: "octagon-pause"
+                    text: qsTr("Stop")
+                    hint: "Esc"
+                    onClicked: c.act("stop", {})
+                }
+
+                PushButton {
+                    visible: !c.running
+                    anchors.verticalCenter: parent.verticalCenter
+                    kind: "primary"
+                    iconName: "arrow-up"
+                    text: c.card && c.card.kind === "question" ? qsTr("Answer") : c.card && c.card.kind === "plan" ? qsTr("Keep planning") : qsTr("Send")
+                    enabled: c.st.canSend === true && (input.text.trim() !== "" || c.pics.length > 0)
+                    onClicked: c.submit()
+                }
+            }
+        }
+    }
+}

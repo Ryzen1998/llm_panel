@@ -20,6 +20,11 @@ ApplicationWindow {
     property var artVersions: []
     // the sidebar is a rail: the user folded it, or the window is narrow
     property bool sidebarFolded: false
+    // "chat" | "code" (Ctrl+1, Ctrl+2, the sidebar's tabs)
+    property string screen: "chat"
+    // the Code screen's pane (changes, terminal, running) is open
+    property bool codePane: false
+    readonly property alias code: codeScreen
     readonly property bool narrow: width <= Math.round(1000 * Theme.zoom)
     // the pane takes all the room beside the sidebar
     property bool paneWide: false
@@ -202,7 +207,11 @@ ApplicationWindow {
         if (quitting)
             return;
         const r = JSON.parse(Backend.running());
-        if (r.items.length === 0 && !r.generating)
+        // the coding agent's processes, and what it says of them
+        const c = JSON.parse(Code.quitInfo());
+        r.items = r.items.concat(c.names || []);
+        r.note = c.note || "";
+        if (r.items.length === 0 && !r.generating && r.note === "")
             return;
         close.accepted = false;
         quitPrompt.ask(r);
@@ -214,6 +223,25 @@ ApplicationWindow {
             Backend.stopAllOnQuit();
         quitting = true;
         win.close();
+    }
+
+    // The Code screen opens its coding agent; leaving it lets the agent go once nothing runs.
+    function showScreen(key: string) {
+        if (key === screen) {
+            if (settingsPage.visible)
+                closeSettings();
+            return;
+        }
+        if (settingsPage.visible)
+            closeSettings();
+        screen = key;
+        if (key === "code") {
+            Code.open();
+            codeScreen.composer.focusInput();
+        } else {
+            Code.left();
+            composer.focusInput();
+        }
     }
 
     Component.onCompleted: {
@@ -308,7 +336,19 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+N"
-        onActivated: win.newChat()
+        onActivated: win.screen === "code" ? codeScreen.act("newSession", {}) : win.newChat()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+O"
+        enabled: win.screen === "code"
+        onActivated: codeScreen.openFolder()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+`"
+        enabled: win.screen === "code"
+        onActivated: win.codePane = !win.codePane
     }
 
     Shortcut {
@@ -344,10 +384,9 @@ ApplicationWindow {
         onActivated: settingsPage.visible ? win.closeSettings() : win.openSettings("")
     }
 
-    // Chat: the only screen there is yet, so it leaves Settings
     Shortcut {
         sequence: "Ctrl+1"
-        onActivated: win.closeSettings()
+        onActivated: win.showScreen("chat")
     }
 
     Shortcut {
@@ -357,7 +396,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+2"
-        onActivated: Placeholders.todo(qsTr("The Code screen"))
+        onActivated: win.showScreen("code")
     }
 
     Shortcut {
@@ -381,7 +420,7 @@ ApplicationWindow {
 
             width: parent.width
             window: win
-            title: win.messages.title
+            title: win.screen === "code" ? (codeScreen.st.title || codeScreen.st.projectName || qsTr("Code")) : win.messages.title
             search: !setupPage.visible
             onSearchRequested: cmdPalette.show()
         }
@@ -396,6 +435,11 @@ ApplicationWindow {
             currentId: win.messages.chatId
             folded: win.sidebarFolded || win.narrow
             onNewChat: win.newChat()
+            screen: win.screen
+            codeState: codeScreen.st
+            onScreenPicked: key => win.showScreen(key)
+            onCodeAct: (name, args) => codeScreen.act(name, args)
+            onCodeOpenFolder: codeScreen.openFolder()
             onSearchClicked: cmdPalette.show()
             settingsOpen: settingsPage.visible
             onSettingsClicked: page => settingsPage.visible && page === "" ? win.closeSettings() : win.openSettings(page)
@@ -462,7 +506,7 @@ ApplicationWindow {
             Item {
                 id: chatPane
 
-                visible: width > 0 && !settingsPage.visible
+                visible: width > 0 && !settingsPage.visible && win.screen === "chat"
                 width: parent.width - dock.width
                 height: parent.height - statusBar.height
 
@@ -604,7 +648,7 @@ ApplicationWindow {
                 x: main.width - width
                 width: artifactPane.active ? (win.paneWide ? main.width : Math.min(room, main.width)) : 0
                 height: parent.height - statusBar.height
-                visible: !settingsPage.visible
+                visible: !settingsPage.visible && win.screen === "chat"
 
                 Loader {
                     id: artifactPane
@@ -626,6 +670,45 @@ ApplicationWindow {
                         item.wideClicked.connect(() => win.paneWide = !win.paneWide);
                         item.versionPicked.connect(row => win.openArtifact(row, item.showCode));
                     }
+                }
+            }
+
+            // the Code screen, and its docked pane
+            CodeScreen {
+                id: codeScreen
+
+                objectName: "code-screen"
+                visible: !settingsPage.visible && win.screen === "code"
+                width: parent.width - codeDock.width
+                height: parent.height - statusBar.height
+                paneOpen: win.codePane
+                onPaneToggled: win.codePane = !win.codePane
+                onMcpRequested: win.openSettings("mcp")
+                onMemoryRequested: win.openSettings("memory")
+                onToast: (words, bad) => toast.show(words, bad)
+            }
+
+            Item {
+                id: codeDock
+
+                readonly property int room: main.width - Theme.dockWidth >= Math.round(400 * Theme.zoom) ? Theme.dockWidth : Math.max(Theme.dockMinWidth, Math.round(main.width / 2))
+
+                x: main.width - width
+                width: win.screen === "code" && win.codePane && codeScreen.hasProject ? (win.paneWide ? main.width : Math.min(room, main.width)) : 0
+                height: parent.height - statusBar.height
+                visible: !settingsPage.visible && width > 0
+
+                CodePane {
+                    id: codePane
+
+                    objectName: "code-pane"
+                    anchors.fill: parent
+                    st: codeScreen.st
+                    watch: running
+                    procs: processes
+                    onAct: (name, args) => codeScreen.act(name, args)
+                    onCloseRequested: win.codePane = false
+                    onWideRequested: win.paneWide = !win.paneWide
                 }
             }
 
@@ -653,8 +736,17 @@ ApplicationWindow {
                 status: win.messages.status
                 speed: win.messages.streaming ? Backend.liveSpeed : win.messages.messages > 0 ? Backend.lastSpeed : ""
                 thinkSecs: Backend.thinkSecs
-                think: Backend.thinkLevel
+                think: win.screen === "code" && !settingsPage.visible ? (codeScreen.st.think || "high") : Backend.thinkLevel
                 memory: Backend.memory
+                screen: settingsPage.visible ? "chat" : win.screen
+                mode: codeScreen.st.mode || ""
+                agent: codeScreen.st.engine || ""
+                watch: running
+                onRunningClicked: chip => {
+                    runningPop.parent = chip;
+                    chip.open = true;
+                    runningPop.open();
+                }
             }
         }
     }
@@ -886,6 +978,29 @@ ApplicationWindow {
         onAccepted: Backend.openTool(tool, decodeURIComponent(selectedFolder.toString().replace(/^file:\/\//, "")))
     }
 
+    // what the coding agent started, for the Running tab, the status bar's item and quitting
+    ProcessListModel {
+        id: processes
+    }
+
+    RunningWatch {
+        id: running
+
+        model: processes
+    }
+
+    RunningPopover {
+        id: runningPop
+
+        watch: running
+        onClosed: if (parent && parent.open !== undefined)
+            parent.open = false
+        onStopRequested: key => processes.stop(key)
+        onStopAllRequested: processes.stopAll()
+        onDismissRequested: key => processes.dismiss(key)
+        onOpenRequested: url => Backend.openLink(url)
+    }
+
     QuitPrompt {
         id: quitPrompt
 
@@ -947,6 +1062,10 @@ ApplicationWindow {
         setupPage: setupPage
         toolsMenu: toolsMenu
         quitPrompt: quitPrompt
+        codePane: codePane
+        running: running
+        runningPop: runningPop
+        statusBar: statusBar
         z: 70
     }
 }

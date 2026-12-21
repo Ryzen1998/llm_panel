@@ -26,4 +26,7 @@ def wrap():
     for f in sorted(os.listdir("/dev")):
         if f.startswith("nvidia") and not os.path.isdir("/dev/" + f):
             w += ["--ro-bind", "/dev/null", "/dev/" + f]
+    # folders the app may read but never change (NOGPU_RO, ":"-separated): dsh's install
+    for d in filter(None, os.environ.get("NOGPU_RO", "").split(":")):
+        w += ["--ro-bind", d, d]
     return w + ["--"]

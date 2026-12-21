@@ -1,0 +1,112 @@
+# The Code screen's other states (run with code-run.sh): Plan mode's plan card, Build it in
+# Review, the Review panel (reject one file, accept the rest); a question; a server left running in
+# the background (the Running tab, the status bar's item and its popover, Stop); a picture in the
+# composer; the Think menu; rewind and undo.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:newSession
+app codeact:mode:{"mode":"plan"}
+app wait:300
+app codesend:Please plan this first
+app codewait:plan
+app wait:400
+app shot:SHOTS/qt-code-screen/code-plan.png
+app codestate
+app codeact:buildIn:{"mode":"review"}
+app codeact:build
+app codewait:idle
+app codestate
+# a task in Review mode: nothing asks, the changed files wait for Accept or Reject
+app codeact:newSession
+app codeact:mode:{"mode":"review"}
+app codesend:Write a greeting program, please
+app codewait:review
+app codewait:idle
+app codepane:changes
+app wait:500
+app shot:SHOTS/qt-code-screen/code-review.png
+app codestate
+app codeact:reviewToggle:{"i":0}
+app wait:300
+app shot:SHOTS/qt-code-screen/code-review-open.png
+app codeact:reject:{"files":["main.py"]}
+app wait:600
+app codeact:acceptAll
+app codewait:noreview
+app codestate
+# a question of the agent's
+app codeact:newSession
+app codeact:mode:{"mode":"ask"}
+app codesend:scenario:ask
+app codewait:question
+app wait:300
+app shot:SHOTS/qt-code-screen/code-question.png
+app codeact:choose:{"n":0}
+app codewait:idle
+app codestate
+# a server left running
+app codeact:newSession
+app codeact:mode:{"mode":"turbo"}
+app codesend:scenario:bgserver port 18093
+app codewait:alive=1
+app codewait:idle
+app codepane:running
+app wait:1200
+app shot:SHOTS/qt-code-screen/code-running.png
+app runningpop
+app wait:400
+app shot:SHOTS/qt-code-screen/code-running-popover.png
+app closeall
+app screen:chat
+app wait:400
+app shot:SHOTS/qt-code-screen/chat-running-chip.png
+app running
+app screen:code
+app codestate
+# a picture, the Think menu
+app codeact:mode:{"mode":"ask"}
+app codepane:
+app codetype:What is in this picture?
+app log:ATTACH
+waitfor ATTACH 30
+app codeattach:HOMEDIR/shot.png
+app codewait:pics=1
+app wait:300
+app shot:SHOTS/qt-code-screen/code-picture.png
+app codemenu:think
+app wait:300
+app shot:SHOTS/qt-code-screen/code-think-menu.png
+app closeall
+app codeact:send:{"text":"What is in this picture?"}
+app codewait:idle
+app wait:400
+app shot:SHOTS/qt-code-screen/code-picture-sent.png
+app codeact:rewind
+app wait:800
+app shot:SHOTS/qt-code-screen/code-rewound.png
+app codestate
+app codeact:undoRewind
+app wait:1500
+app codestate
+# the server is still running: leave the screen (dsh stays for it), then Stop all (dsh goes)
+app screen:chat
+app wait:1500
+app dshstate
+app runningstop
+app codewait:none
+app wait:300
+app wait:4000
+app dshstate
+app screen:code
+app codepane:running
+app wait:300
+app shot:SHOTS/qt-code-screen/code-running-stopped.png
+app codestate
+app log:SCENARIODONE
+waitfor SCENARIODONE 600
+quit

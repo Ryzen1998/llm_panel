@@ -326,6 +326,9 @@ pub struct Step {
     pub ask: Option<Ask>,
     /// What the user's answer told the agent, until the call's result says it.
     pub reply: Option<String>,
+    /// Its command went on running after the step ended (DeepSeek Harness): the Running list's row
+    /// and the step's line ("in background", "exited with code 3 after 4s").
+    pub background: Option<agent::Background>,
 }
 
 /// A question or plan put to the user through LLM Panel's own tools, while it waits.
@@ -362,6 +365,7 @@ impl Step {
             unfinished: false,
             ask: None,
             reply: None,
+            background: None,
         }
     }
 
@@ -716,6 +720,9 @@ pub struct CodeState {
     pub build_pick: Option<ApprovalMode>,
     /// An approved plan waiting for Review mode's snapshot before the agent hears of it.
     pub pending_build: Option<PendingBuild>,
+    /// The engine works with a model on another computer too (DeepSeek Harness; jcode only uses
+    /// the local model).
+    pub remote_ok: bool,
 }
 
 /// An approved plan that builds in Review mode, while the snapshot is taken.
@@ -1017,6 +1024,7 @@ impl CodeState {
             plan_from: BTreeMap::new(),
             build_pick: None,
             pending_build: None,
+            remote_ok: false,
         }
     }
 
@@ -1399,7 +1407,7 @@ impl CodeState {
     /// `LLM_PANEL_CODE_MOCK=model`.
     pub fn model_ok(&self, env: &Env) -> bool {
         let needs = !self.is_mock() || std::env::var("LLM_PANEL_CODE_MOCK").as_deref() == Ok("model");
-        !needs || (env.status == Status::Ready && !env.remote)
+        !needs || (env.remote && self.remote_ok) || (env.status == Status::Ready && !env.remote)
     }
 
     pub fn can_send(&self, env: &Env) -> bool {
@@ -2269,7 +2277,11 @@ impl CodeState {
             }
             Ev::TextDone { .. } | Ev::MessageAccepted { .. } | Ev::Ok | Ev::Unknown => {}
             // (dsh only; the egui screen runs jcode)
-            Ev::ToolBackground { .. } => {}
+            Ev::ToolBackground { call_id, background, .. } => {
+                if let Some(s) = self.step_mut(&call_id) {
+                    s.background = Some(background);
+                }
+            }
             Ev::ReasoningDelta { text, .. } => match self.items.last_mut() {
                 Some(Item::Thinking { text: t, live: true, .. }) => t.push_str(&text),
                 _ => self.items.push(Item::Thinking { text, secs: None, live: true, t0: Instant::now(), open: false }),
@@ -2311,9 +2323,12 @@ impl CodeState {
             Ev::ToolExec { call_id, .. } => {
                 if let Some(s) = self.step_mut(&call_id) {
                     s.settle_input(project.as_deref());
-                    s.request = None;
-                    s.state = StepState::Running;
-                    s.t0.get_or_insert_with(Instant::now);
+                    // dsh says a call is made (its tool/call) on another path than its gate's
+                    // question, so this can come after the card: the card stays until answered
+                    if s.request.is_none() {
+                        s.state = StepState::Running;
+                        s.t0.get_or_insert_with(Instant::now);
+                    }
                 }
             }
             Ev::ToolOutputDelta { call_id, delta, .. } => {
@@ -2619,6 +2634,7 @@ impl CodeState {
                     let Some(t) = m.tool else { continue };
                     let mut s = Step::new(t.id, t.name);
                     s.input = t.input;
+                    s.background = t.background;
                     s.settle_input(project.as_deref());
                     s.push_output(&m.content);
                     s.state = StepState::Done;
@@ -2997,6 +3013,9 @@ pub fn diff_for(name: &str, input: &Value, project: Option<&str>) -> Option<Diff
             let content = input["content"].as_str()?;
             let path = resolve(project, input["file_path"].as_str().or_else(|| input["path"].as_str())?);
             let (cur, created) = match read_small(&path) {
+                // already written (dsh can run a call its gate let through before the screen
+                // hears of it): what the file held before is gone, so its text shows as added
+                Some(c) if c == content && !content.is_empty() => (String::new(), false),
                 Some(c) => (c, false),
                 None => (String::new(), !path.exists()),
             };
@@ -3417,6 +3436,45 @@ pub fn plan_gist(plan: &str) -> String {
     label.unwrap_or_default()
 }
 
+/// What Run offers the first time, guessed from the project's files.
+pub fn guess_run_command(dir: &Path) -> String {
+    let has = |f: &str| dir.join(f).is_file();
+    if has("Cargo.toml") {
+        return "cargo run".into();
+    }
+    if has("package.json") {
+        let pm = if has("pnpm-lock.yaml") {
+            "pnpm"
+        } else if has("yarn.lock") {
+            "yarn"
+        } else if has("bun.lockb") || has("bun.lock") {
+            "bun"
+        } else {
+            "npm"
+        };
+        let dev = std::fs::read_to_string(dir.join("package.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .is_some_and(|v| v["scripts"]["dev"].is_string());
+        return match (pm, dev) {
+            ("yarn", true) => "yarn dev".into(),
+            ("yarn", false) => "yarn start".into(),
+            (pm, true) => format!("{pm} run dev"),
+            (pm, false) => format!("{pm} start"),
+        };
+    }
+    if has("Makefile") || has("makefile") || has("GNUmakefile") {
+        return "make".into();
+    }
+    if has("go.mod") {
+        return "go run .".into();
+    }
+    if has("main.py") {
+        return "python3 main.py".into();
+    }
+    String::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3463,6 +3521,19 @@ mod tests {
         assert!(!d.exact);
         assert_eq!((d.added, d.removed), (1, 1));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_write_already_made_shows_its_text_as_added() {
+        let dir = std::env::temp_dir().join(format!("lp-written-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.txt");
+        std::fs::write(&f, "one\ntwo\n").unwrap();
+        let d = diff_for("write", &json!({"file_path": f.to_string_lossy(), "content": "one\ntwo\n"}), None).unwrap();
+        assert_eq!((d.added, d.removed), (2, 0));
+        let d = diff_for("write", &json!({"file_path": f.to_string_lossy(), "content": "one\n2\n"}), None).unwrap();
+        assert_eq!((d.added, d.removed), (1, 1));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -3680,6 +3751,19 @@ mod tests {
         assert_eq!((s.state, s.decision), (StepState::Denied, None));
         assert_eq!(c.waiting(), None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_late_tool_exec_leaves_the_card_up() {
+        let mut c = screen();
+        c.session = Some("s".into());
+        c.running = true;
+        c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: "c1".into(), name: "bash".into() });
+        c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: "gate-1".into(), tool_name: "bash".into(), description: String::new(), call_id: Some("c1".into()), input: Some(serde_json::json!({"command": "ls"})), reason: None });
+        c.on_event(Ev::ToolExec { session_id: "s".into(), call_id: "c1".into(), name: "bash".into() });
+        assert_eq!(c.waiting(), Some(0));
+        let Item::Step(s) = &c.items[0] else { panic!() };
+        assert_eq!(s.state, StepState::Waiting);
     }
 
     #[test]

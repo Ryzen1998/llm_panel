@@ -32,6 +32,8 @@ fn main() {
         "InstalledAppRow", "InstalledApps", "AppUpdateOffer", "AppInstallButton", "SettingsApps",
         // the MCP page and the setup wizard
         "McpPage", "McpEditor", "McpPaste", "McpInstall", "SetupPage",
+        // the Code screen (design/screens/code*.png)
+        "CodeScreen", "CodeSide", "CodeRow", "CodeDiff", "CodeCard", "CodeComposer", "CodePane", "CodeConsole",
     ] {
         qml.push(format!("qml/{f}.qml").into());
     }
@@ -55,7 +57,7 @@ fn main() {
         qml.push(format!("qml/{f}.qml").into());
     }
 
-    let mut files = vec!["src/start.rs", "src/app.rs", "src/chats.rs", "src/messages.rs", "src/apps.rs", "src/app_window.rs", "src/mcp_page.rs", "src/setup_page.rs"];
+    let mut files = vec!["src/start.rs", "src/app.rs", "src/chats.rs", "src/messages.rs", "src/apps.rs", "src/app_window.rs", "src/mcp_page.rs", "src/setup_page.rs", "src/code.rs", "src/running.rs"];
     if webengine {
         files.push("src/artifacts.rs");
     }

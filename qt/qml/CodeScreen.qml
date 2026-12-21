@@ -1,0 +1,865 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Dialogs
+import LlmPanel
+
+// The Code screen's middle: the header (the project and session, the context used, the session's
+// Always-allow rules, its MCP servers, the pane and the "…" menu), then the transcript, the card
+// that waits for you, and the composer. With no project: "Open a project" and the recent ones.
+// When the coding agent can't run: why, and the way out.
+Item {
+    id: scr
+
+    readonly property var st: {
+        try {
+            return JSON.parse(Code.state !== "" ? Code.state : "{}");
+        } catch (e) {
+            return {};
+        }
+    }
+    readonly property alias composer: composer
+    readonly property alias transcript: list
+    readonly property alias modeMenu: modeMenu
+    readonly property alias thinkMenu: thinkMenu
+    readonly property alias moreMenu: moreMenu
+    readonly property alias rulesMenu: rulesMenu
+    readonly property alias card: card
+    readonly property bool hasProject: !!st.project
+    property bool paneOpen: false
+    property int inputSeq: -1
+
+    signal paneToggled
+    signal mcpRequested
+    signal memoryRequested
+    signal toast(string text, bool bad)
+
+    function act(name: string, args: var) {
+        Code.act(name, JSON.stringify(args || {}));
+    }
+
+    function openFolder() {
+        folderDialog.open();
+    }
+
+    function amount(n: real): string {
+        return n < 1000 ? String(n) : n < 1000000 ? (n / 1000).toFixed(1) + "K" : (n / 1000000).toFixed(1) + "M";
+    }
+
+    onStChanged: {
+        if (st.inputSeq !== undefined && st.inputSeq !== inputSeq) {
+            inputSeq = st.inputSeq;
+            if (composer.text !== st.input)
+                composer.text = st.input;
+        }
+        if (st.focus)
+            composer.focusInput();
+        if (st.scrollEnd)
+            Qt.callLater(() => list.positionViewAtEnd());
+    }
+
+    CodeItems {
+        id: items
+    }
+
+    Connections {
+        function onToast(text, bad) {
+            scr.toast(text, bad);
+        }
+
+        function onMemoryAsked() {
+            scr.memoryRequested();
+        }
+
+        target: Code
+    }
+
+    // ------------------------------------------------------------ the header
+    Rectangle {
+        id: head
+
+        width: parent.width
+        height: Theme.barHeight
+        color: Theme.bg1
+
+        Row {
+            x: Theme.space16
+            height: parent.height
+            spacing: Theme.space6
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: scr.hasProject
+                text: scr.st.projectName || ""
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSize
+            }
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: scr.hasProject
+                text: "/"
+                color: Theme.textFaint
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSize
+            }
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, tools.x - Theme.space16 - Math.round(200 * Theme.zoom))
+                elide: Text.ElideRight
+                text: !scr.hasProject ? qsTr("Code") : scr.st.title ? scr.st.title : scr.st.session ? qsTr("Session") : qsTr("New session")
+                color: Theme.text
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSize
+                font.weight: Theme.weightStrong
+            }
+        }
+
+        Row {
+            id: tools
+
+            anchors.right: parent.right
+            anchors.rightMargin: Theme.space8
+            height: parent.height
+            spacing: Theme.space8
+
+            Row {
+                visible: scr.hasProject && (scr.st.ctxUsed || 0) > 0
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.space6
+
+                Meter {
+                    anchors.verticalCenter: parent.verticalCenter
+                    value: scr.st.budget > 0 ? scr.st.ctxUsed / scr.st.budget : 0
+                    tone: scr.st.budget > 0 && scr.st.ctxUsed / scr.st.budget > 0.85 ? "warn" : ""
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: scr.amount(scr.st.ctxUsed || 0) + (scr.st.budget > 0 && head.width > Math.round(560 * Theme.zoom) ? " / " + scr.amount(scr.st.budget) : "")
+                    color: Theme.textDim
+                    font.family: Theme.monoFamily
+                    font.pixelSize: Theme.monoSizeSmall
+                }
+            }
+
+            AbstractButton {
+                id: rulesButton
+
+                visible: scr.hasProject
+                anchors.verticalCenter: parent.verticalCenter
+                width: rulesRow.implicitWidth + Theme.space8
+                height: Math.round(24 * Theme.zoom)
+                hoverEnabled: true
+                Accessible.name: qsTr("Always-allow rules")
+                onClicked: rulesMenu.openUnder(rulesButton, true)
+
+                background: Rectangle {
+                    radius: Theme.radiusXs
+                    color: rulesButton.hovered ? Theme.bg3 : "transparent"
+                }
+
+                contentItem: Row {
+                    id: rulesRow
+
+                    x: Theme.space4
+                    spacing: Theme.space4
+
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "shield-check"
+                        size: Theme.iconSm
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: (scr.st.rules || []).length
+                        color: Theme.textMuted
+                        font.family: Theme.monoFamily
+                        font.pixelSize: Theme.monoSizeSmall
+                    }
+                }
+            }
+
+            AbstractButton {
+                id: mcpButton
+
+                visible: scr.hasProject
+                anchors.verticalCenter: parent.verticalCenter
+                width: mcpRow.implicitWidth + Theme.space8
+                height: Math.round(24 * Theme.zoom)
+                hoverEnabled: true
+                Accessible.name: qsTr("MCP servers")
+                onClicked: scr.mcpRequested()
+
+                background: Rectangle {
+                    radius: Theme.radiusXs
+                    color: mcpButton.hovered ? Theme.bg3 : "transparent"
+                }
+
+                contentItem: Row {
+                    id: mcpRow
+
+                    x: Theme.space4
+                    spacing: Theme.space4
+
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "plug"
+                        size: Theme.iconSm
+                        color: scr.st.mcpBroken ? Theme.warn : Theme.textMuted
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: scr.st.mcpOn ? scr.st.mcpOn[0] + scr.st.mcpOn[1] : 0
+                        color: Theme.textMuted
+                        font.family: Theme.monoFamily
+                        font.pixelSize: Theme.monoSizeSmall
+                    }
+                }
+            }
+
+            IconButton {
+                anchors.verticalCenter: parent.verticalCenter
+                iconName: "square-terminal"
+                text: scr.paneOpen ? qsTr("Hide the pane") : qsTr("Show the pane: changes, terminal, running")
+                hint: "Ctrl `"
+                checkable: true
+                checked: scr.paneOpen
+                enabled: scr.hasProject
+                onClicked: scr.paneToggled()
+            }
+
+            IconButton {
+                id: moreButton
+
+                anchors.verticalCenter: parent.verticalCenter
+                iconName: "ellipsis"
+                text: qsTr("More")
+                onClicked: moreMenu.openUnder(moreButton, true)
+            }
+        }
+
+        Rectangle {
+            y: parent.height - 1
+            width: parent.width
+            height: 1
+            color: Theme.line
+        }
+    }
+
+    // ------------------------------------------------------------ no project yet
+    Column {
+        visible: !scr.hasProject
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 2 * Theme.space24, Math.round(560 * Theme.zoom))
+        spacing: Theme.space12
+
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Math.round(36 * Theme.zoom)
+            height: width
+            radius: Theme.radiusSm
+            color: Theme.bg2
+            border.color: Theme.lineStrong
+
+            Icon {
+                anchors.centerIn: parent
+                name: "folder-open"
+            }
+        }
+
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: qsTr("Open a project")
+            color: Theme.text
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeTitle
+            font.weight: Theme.weightStrong
+        }
+
+        Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: qsTr("The agent works inside one folder: it reads, edits and runs commands there. Anything outside that folder asks you first, in every mode.")
+            color: Theme.textMuted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSize
+        }
+
+        PushButton {
+            objectName: "code-open-folder"
+            anchors.horizontalCenter: parent.horizontalCenter
+            kind: "primary"
+            iconName: "folder-open"
+            text: qsTr("Open a folder…")
+            hint: "Ctrl O"
+            onClicked: scr.openFolder()
+        }
+
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: qsTr("or drop a folder on the window")
+            color: Theme.textFaint
+            font.family: Theme.monoFamily
+            font.pixelSize: Theme.monoSizeSmall
+        }
+
+        Column {
+            visible: (scr.st.projects || []).length > 0
+            width: parent.width
+            topPadding: Theme.space12
+
+            Rectangle {
+                width: parent.width
+                height: 1
+                color: Theme.line
+            }
+
+            Text {
+                height: Math.round(30 * Theme.zoom)
+                leftPadding: Theme.space4
+                verticalAlignment: Text.AlignVCenter
+                text: qsTr("Recent projects")
+                color: Theme.textFaint
+                font.family: Theme.monoFamily
+                font.pixelSize: Theme.monoSizeCaps
+                font.capitalization: Font.AllUppercase
+                font.letterSpacing: Theme.capsTracking
+            }
+
+            Repeater {
+                model: scr.st.projects || []
+
+                AbstractButton {
+                    id: proj
+
+                    required property var modelData
+
+                    width: parent.width
+                    height: Math.round(32 * Theme.zoom)
+                    hoverEnabled: true
+                    onClicked: scr.act("openProject", {"dir": modelData.dir})
+
+                    background: Rectangle {
+                        color: proj.hovered ? Theme.bg2 : "transparent"
+
+                        Rectangle {
+                            y: parent.height - 1
+                            width: parent.width
+                            height: 1
+                            color: Theme.line
+                        }
+                    }
+
+                    contentItem: Row {
+                        x: Theme.space4
+                        spacing: Theme.space8
+
+                        Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "folder"
+                            size: Theme.iconSm
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: proj.modelData.name
+                            color: Theme.text
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSize
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: proj.modelData.short
+                            color: Theme.textMuted
+                            font.family: Theme.monoFamily
+                            font.pixelSize: Theme.monoSizeSmall
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ the coding agent can't run
+    Column {
+        visible: !!scr.st.down && scr.hasProject
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 2 * Theme.space24, Math.round(560 * Theme.zoom))
+        spacing: Theme.space12
+
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Math.round(36 * Theme.zoom)
+            height: width
+            radius: Theme.radiusSm
+            color: scr.st.down && scr.st.down.reason === "notInstalled" ? Theme.bg2 : Theme.badSoft
+            border.color: scr.st.down && scr.st.down.reason === "notInstalled" ? Theme.lineStrong : Theme.badLine
+
+            Icon {
+                anchors.centerIn: parent
+                name: scr.st.down && scr.st.down.reason === "notInstalled" ? "download" : "circle-alert"
+                color: scr.st.down && scr.st.down.reason === "notInstalled" ? Theme.textMuted : Theme.bad
+            }
+        }
+
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: !scr.st.down ? "" : scr.st.down.reason === "notInstalled" ? qsTr("Install the coding agent") : scr.st.down.reason === "exited" ? qsTr("The coding agent stopped") : qsTr("The coding agent isn't available")
+            color: Theme.text
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeTitle
+            font.weight: Theme.weightStrong
+        }
+
+        Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: !scr.st.down ? "" : scr.st.down.reason === "notInstalled" ? qsTr("The Code screen's agent is DeepSeek Harness, which isn't installed in LLM Panel's folder yet (%1). It runs on your model, on this computer.").arg("~/local-llm/dsh") : scr.st.down.text
+            color: Theme.textMuted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSize
+        }
+
+        PushButton {
+            anchors.horizontalCenter: parent.horizontalCenter
+            kind: "primary"
+            iconName: "refresh-cw"
+            text: qsTr("Try again")
+            onClicked: scr.act("retry", {})
+        }
+    }
+
+    // ------------------------------------------------------------ the transcript
+    ListView {
+        id: list
+
+        objectName: "code-transcript"
+        visible: scr.hasProject && !scr.st.down
+        y: head.height
+        width: parent.width
+        height: dock.y - y - Theme.space8
+        clip: true
+        model: items
+        spacing: 0
+        boundsBehavior: Flickable.StopAtBounds
+        topMargin: Theme.space16
+        bottomMargin: Theme.space16
+        property bool follow: true
+        onMovementEnded: follow = atYEnd
+        onCountChanged: if (follow)
+            Qt.callLater(positionViewAtEnd)
+        onContentHeightChanged: if (follow && !moving)
+            Qt.callLater(positionViewAtEnd)
+
+        ScrollBar.vertical: Scroller {}
+
+        delegate: CodeRow {
+            agent: scr.st.modelName ? scr.st.modelName.split(" ")[0] : qsTr("Agent")
+            onAct: (name, args) => scr.act(name, args)
+        }
+
+        Text {
+            visible: list.count === 0 && scr.hasProject
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 2 * Theme.space24, Math.round(520 * Theme.zoom))
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: !scr.st.server ? qsTr("Starting the coding agent…") : scr.st.loading ? qsTr("Loading the session…") : scr.st.mode === "plan" ? qsTr("Plan mode: the agent looks around, asks what it needs, and proposes a plan. Nothing changes until you approve it.") : qsTr("Give the agent a task in %1. It reads, edits and runs commands in this folder.").arg(scr.st.projectName || "")
+            color: Theme.textMuted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSize
+        }
+    }
+
+    // ------------------------------------------------------------ the card and the composer
+    Column {
+        id: dock
+
+        visible: scr.hasProject && !scr.st.down
+        width: Math.max(200, Math.min(Theme.contentWidth, parent.width - 2 * Theme.space16))
+        x: Math.round((parent.width - width) / 2)
+        y: parent.height - height - Theme.space12
+        spacing: Theme.space8
+
+        Rectangle {
+            visible: !scr.st.modelOk && scr.hasProject
+            width: parent.width
+            height: Math.round(34 * Theme.zoom)
+            radius: Theme.radiusSm
+            color: Theme.warnSoft
+            border.color: Theme.warnLine
+
+            Text {
+                x: Theme.space12
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("The model isn't running: start it to give the agent a task.")
+                color: Theme.warn
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+            }
+
+            PushButton {
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space4
+                anchors.verticalCenter: parent.verticalCenter
+                size: "sm"
+                text: qsTr("Start the model")
+                onClicked: scr.act("startModel", {})
+            }
+        }
+
+        Row {
+            visible: scr.st.canUndo === true && !scr.st.running
+            spacing: Theme.space8
+
+            PushButton {
+                size: "sm"
+                kind: "ghost"
+                iconName: "undo-2"
+                text: qsTr("Undo rewind")
+                onClicked: scr.act("undoRewind", {})
+            }
+        }
+
+        CodeCard {
+            id: card
+
+            objectName: "code-card"
+            width: parent.width
+            card: scr.st.card || null
+            mcp: scr.st.mcpAsk || null
+            mode: scr.st.mode || "ask"
+            typed: composer.text
+            onAct: (name, args) => {
+                scr.act(name, args);
+                if (name === "keepPlanning")
+                    composer.text = "";
+            }
+        }
+
+        CodeComposer {
+            id: composer
+
+            objectName: "code-composer"
+            width: parent.width
+            st: scr.st
+            enabled: scr.hasProject && !scr.st.mcpAsk
+            onAct: (name, args) => {
+                if (name === "send" || name === "answer" || name === "keepPlanning")
+                    list.follow = true;
+                scr.act(name, args);
+            }
+            onThinkMenuRequested: thinkMenu.openUnder(composer.thinkChip)
+            onModeMenuRequested: modeMenu.openUnder(composer.modeChip)
+            onAttachRequested: picDialog.open()
+            onCardKey: (key, event) => {
+                if (card.key(key))
+                    event.accepted = true;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ menus and dialogs
+    PopupMenu {
+        id: thinkMenu
+
+        minWidth: Math.round(220 * Theme.zoom)
+
+        Repeater {
+            model: [
+                {"level": "off", "name": qsTr("Off"), "note": qsTr("acts at once")},
+                {"level": "low", "name": qsTr("Low"), "note": ""},
+                {"level": "high", "name": qsTr("High"), "note": qsTr("default")},
+                {"level": "max", "name": qsTr("Max"), "note": qsTr("slowest")}
+            ]
+
+            MenuRow {
+                required property var modelData
+
+                text: modelData.name
+                note: modelData.note
+                ticked: (scr.st.think || "high") === modelData.level
+                tickSpace: true
+                onClicked: {
+                    thinkMenu.close();
+                    scr.act("think", {"level": modelData.level});
+                }
+            }
+        }
+    }
+
+    PopupMenu {
+        id: modeMenu
+
+        objectName: "code-mode-menu"
+        minWidth: Math.round(280 * Theme.zoom)
+
+        Text {
+            leftPadding: Theme.space8
+            topPadding: Theme.space4
+            bottomPadding: Theme.space4
+            text: qsTr("Approval mode · this project")
+            color: Theme.textFaint
+            font.family: Theme.monoFamily
+            font.pixelSize: Theme.monoSizeCaps
+            font.capitalization: Font.AllUppercase
+            font.letterSpacing: Theme.capsTracking
+        }
+
+        Repeater {
+            model: [
+                {"mode": "ask", "icon": "shield", "name": qsTr("Ask"), "line": qsTr("Each command, edit and tool call asks first."), "hint": ""},
+                {"mode": "review", "icon": "eye", "name": qsTr("Review"), "line": qsTr("Nothing asks. You accept or reject the changes when the task ends."), "hint": ""},
+                {"mode": "turbo", "icon": "zap", "name": qsTr("Turbo"), "line": qsTr("Nothing asks. sudo, git push and deletes outside the project still do."), "hint": ""},
+                {"mode": "plan", "icon": "list-checks", "name": qsTr("Plan"), "line": qsTr("Read-only. The agent asks questions and proposes a plan."), "hint": "Shift Tab"}
+            ]
+
+            AbstractButton {
+                id: m
+
+                required property var modelData
+
+                width: modeMenu.minWidth
+                height: mcol.implicitHeight + 2 * Theme.space6
+                hoverEnabled: true
+                onClicked: {
+                    modeMenu.close();
+                    scr.act("mode", {"mode": modelData.mode});
+                }
+
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: m.hovered || (scr.st.mode === m.modelData.mode) ? Theme.bg4 : "transparent"
+                }
+
+                contentItem: Item {
+                    Icon {
+                        visible: scr.st.mode === m.modelData.mode
+                        x: Theme.space4
+                        y: Theme.space8
+                        name: "check"
+                        size: Theme.iconSm
+                        color: Theme.text
+                    }
+
+                    Icon {
+                        x: Theme.space20
+                        y: Theme.space8
+                        name: m.modelData.icon
+                        size: Theme.iconSm
+                        color: scr.composer.modeColor(m.modelData.mode)
+                    }
+
+                    Column {
+                        id: mcol
+
+                        x: Theme.space20 + Theme.iconSm + Theme.space8
+                        y: Theme.space6
+                        width: parent.width - x - Theme.space8
+
+                        Row {
+                            spacing: Theme.space8
+
+                            Text {
+                                text: m.modelData.name
+                                color: Theme.text
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSize
+                            }
+
+                            Kbd {
+                                visible: m.modelData.hint !== ""
+                                text: m.modelData.hint
+                            }
+                        }
+
+                        Text {
+                            width: parent.width
+                            wrapMode: Text.Wrap
+                            text: m.modelData.line
+                            color: Theme.textMuted
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSizeSmall
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    PopupMenu {
+        id: rulesMenu
+
+        minWidth: Math.round(300 * Theme.zoom)
+
+        Text {
+            leftPadding: Theme.space8
+            topPadding: Theme.space4
+            bottomPadding: Theme.space4
+            text: (scr.st.rules || []).length > 0 ? qsTr("Always allowed in this session") : qsTr("Nothing is always allowed in this session")
+            color: Theme.textFaint
+            font.family: Theme.monoFamily
+            font.pixelSize: Theme.monoSizeCaps
+            font.capitalization: Font.AllUppercase
+            font.letterSpacing: Theme.capsTracking
+        }
+
+        Repeater {
+            model: scr.st.rules || []
+
+            MenuRow {
+                required property var modelData
+
+                iconName: "x"
+                text: modelData.text
+                note: qsTr("ask again")
+                onClicked: {
+                    rulesMenu.close();
+                    scr.act("revoke", {"rule": modelData.rule});
+                }
+            }
+        }
+    }
+
+    PopupMenu {
+        id: moreMenu
+
+        minWidth: Math.round(240 * Theme.zoom)
+
+        MenuRow {
+            iconName: "plus"
+            text: qsTr("New session")
+            hint: "Ctrl N"
+            enabled: scr.hasProject
+            onClicked: {
+                moreMenu.close();
+                scr.act("newSession", {});
+            }
+        }
+
+        MenuRow {
+            iconName: "layers"
+            text: qsTr("Compact the session")
+            enabled: scr.st.canCompact === true
+            onClicked: {
+                moreMenu.close();
+                scr.act("compact", {});
+            }
+        }
+
+        MenuRow {
+            iconName: "rotate-ccw"
+            text: qsTr("Rewind the last turn")
+            enabled: scr.st.canRewind === true
+            onClicked: {
+                moreMenu.close();
+                scr.act("rewind", {});
+            }
+        }
+
+        MenuRow {
+            iconName: "undo-2"
+            text: qsTr("Undo rewind")
+            enabled: scr.st.canUndo === true
+            onClicked: {
+                moreMenu.close();
+                scr.act("undoRewind", {});
+            }
+        }
+
+        MenuRule {}
+
+        MenuRow {
+            iconName: "brain"
+            text: qsTr("Memory")
+            ticked: scr.st.memory === true
+            tickSpace: true
+            onClicked: {
+                moreMenu.close();
+                scr.act("memory", {});
+            }
+        }
+
+        MenuRow {
+            iconName: "pencil"
+            text: qsTr("Edit memory…")
+            onClicked: {
+                moreMenu.close();
+                scr.memoryRequested();
+            }
+        }
+
+        MenuRow {
+            iconName: "plug"
+            text: qsTr("MCP servers…")
+            onClicked: {
+                moreMenu.close();
+                scr.mcpRequested();
+            }
+        }
+
+        MenuRule {}
+
+        MenuRow {
+            iconName: "terminal"
+            text: qsTr("Open in system terminal")
+            enabled: scr.hasProject
+            onClicked: {
+                moreMenu.close();
+                scr.act("systemTerminal", {});
+            }
+        }
+
+        MenuRow {
+            iconName: "folder-open"
+            text: qsTr("Open another project…")
+            hint: "Ctrl O"
+            onClicked: {
+                moreMenu.close();
+                scr.openFolder();
+            }
+        }
+
+        MenuRow {
+            iconName: "x"
+            text: qsTr("Close the project")
+            enabled: scr.hasProject
+            onClicked: {
+                moreMenu.close();
+                scr.act("closeProject", {});
+            }
+        }
+    }
+
+    FolderDialog {
+        id: folderDialog
+
+        title: qsTr("Open a project")
+        onAccepted: scr.act("openProject", {"dir": decodeURIComponent(selectedFolder.toString().replace(/^file:\/\//, ""))})
+    }
+
+    FileDialog {
+        id: picDialog
+
+        title: qsTr("Attach pictures")
+        fileMode: FileDialog.OpenFiles
+        nameFilters: [qsTr("Pictures (*.png *.jpg *.jpeg *.webp *.gif *.bmp)"), qsTr("All files (*)")]
+        onAccepted: Code.attach(Array.from(selectedFiles).map(u => u.toString()).join("\n"))
+    }
+
+    DropArea {
+        anchors.fill: parent
+        onDropped: drop => {
+            if (drop.hasUrls)
+                Code.attach(drop.urls.map(u => u.toString()).join("\n"));
+        }
+    }
+}

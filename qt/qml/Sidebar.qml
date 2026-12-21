@@ -20,7 +20,15 @@ Rectangle {
     readonly property alias toolsButton: toolsButton
     readonly property var profiles: JSON.parse(Backend.profiles)
 
+    // "chat" | "code": the Code screen's sidebar is CodeSide
+    property string screen: "chat"
+    property var codeState: ({})
+    readonly property alias codeSide: codeSide
+
     signal newChat
+    signal screenPicked(string key)
+    signal codeAct(string name, var args)
+    signal codeOpenFolder
     signal foldClicked
     signal searchClicked
     // Settings is open: its buttons show it
@@ -59,15 +67,26 @@ Rectangle {
             id: tabs
 
             width: parent.width
-            onPicked: key => {
-                if (key === "code")
-                    Placeholders.todo(qsTr("The Code screen"));
-            }
+            current: side.screen
+            onPicked: key => side.screenPicked(key)
+        }
+
+        CodeSide {
+            id: codeSide
+
+            visible: side.screen === "code"
+            y: tabs.height
+            width: parent.width
+            height: card.y - y
+            st: side.codeState
+            onAct: (name, args) => side.codeAct(name, args)
+            onOpenFolder: side.codeOpenFolder()
         }
 
         AbstractButton {
             id: fresh
 
+            visible: side.screen === "chat"
             x: Theme.space8
             y: tabs.height + Theme.space8
             width: parent.width - 2 * Theme.space8
@@ -119,6 +138,7 @@ Rectangle {
         ChatList {
             id: list
 
+            visible: side.screen === "chat"
             y: fresh.y + fresh.height + Theme.space4
             width: parent.width
             height: card.y - y
@@ -230,10 +250,8 @@ Rectangle {
         SidebarTabs {
             width: parent.width
             vertical: true
-            onPicked: key => {
-                if (key === "code")
-                    Placeholders.todo(qsTr("The Code screen"));
-            }
+            current: side.screen
+            onPicked: key => side.screenPicked(key)
         }
 
         RailRule {}

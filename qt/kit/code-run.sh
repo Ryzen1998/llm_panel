@@ -1,0 +1,35 @@
+#!/bin/sh
+# Test only, private display: runs a Code screen scenario (qt/kit/code-*.txt) with DeepSeek Harness
+# and the scripted model (tests/dsh/fake_llm.py) on a port of its own, in a fake home.
+# usage: T=<test folder> HOME=<fake home> [PORT=18091] code-run.sh SCENARIO
+# (the private display's variables as for drive.py: XDG_RUNTIME_DIR, WAYLAND_DISPLAY,
+# DBUS_SESSION_BUS_ADDRESS). dsh's install is mounted read-only in the GPU wall; dsh's own home is
+# inside the fake home; its own HTTP goes to a dead proxy (127.0.0.1:9), the loopback exempt.
+set -eu
+KIT=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$KIT/../.." && pwd)
+PORT=${PORT:-18091}
+DSH=${LLM_PANEL_DSH_PROGRAM:-/home/$(id -un)/local-llm/dsh/node_modules/.bin/dsh}
+DSH_DIR=$(cd "$(dirname "$(readlink -f "$DSH")")/../../../.." && pwd)
+case "$HOME" in "/home/$(id -un)"|"/home/$(id -un)/") echo "refusing: HOME is the real home" >&2; exit 1;; esac
+[ "$PORT" != 8080 ] || { echo "refusing: port 8080" >&2; exit 1; }
+python3 -I -c "import socket,sys; s=socket.socket(); sys.exit(1 if s.connect_ex(('127.0.0.1',$PORT))==0 else 0)" ||
+  { echo "127.0.0.1:$PORT is taken" >&2; exit 1; }
+# the project the scenarios open (HOMEDIR/proj/tollbooth), as the scripted model expects it
+P="$HOME/proj/tollbooth"
+rm -f "$P/hello.py" "$P/test_hello.py"
+if true; then
+  mkdir -p "$P/src"
+  printf '[package]\nname = "tollbooth"\nversion = "0.1.0"\nedition = "2021"\n' > "$P/Cargo.toml"
+  printf 'fn main() {\n    println!("tollbooth");\n}\n' > "$P/src/main.rs"
+  printf 'print("hi")\n' > "$P/main.py"
+  printf '# demo\n' > "$P/README.md"
+fi
+# a repository of its own: inside the worktree's ignored target/, git would call every file ignored
+[ -d "$P/.git" ] || git -C "$P" init -q
+python3 -I "$REPO/tests/dsh/fake_llm.py" "$PORT" "$T/llm.jsonl" > "$T/fake_llm.out" 2>&1 &
+LLM=$!
+trap 'kill $LLM 2>/dev/null' EXIT INT TERM
+for i in $(seq 1 50); do python3 -I -c "import socket; socket.create_connection(('127.0.0.1',$PORT),0.2).close()" 2>/dev/null && break; sleep 0.1; done
+NOGPU_RO="$DSH_DIR" DRIVE_ENV="LLM_PANEL_QT_CODE_LLM=$PORT LLM_PANEL_DSH_PROGRAM=$DSH LLM_PANEL_DSH_TEST_PROXY=http://127.0.0.1:9 ${CODE_ENV:-}" \
+  python3 "$KIT/drive.py" "$1"

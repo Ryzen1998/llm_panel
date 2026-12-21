@@ -1,0 +1,419 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import LlmPanel
+
+// What waits for you, docked above the composer (design/components/gates.png):
+// - an approval: what will run, then Allow (Y), Always allow (A), Deny (N); what asks in every mode
+//   says why in amber, with no Always allow;
+// - a question of the agent's (Plan mode): a button per option (1–9), or an answer typed below;
+// - its plan: Build in Ask / Review / Turbo (1–3), Keep planning (N), Build it (Y);
+// - a project's own MCP servers: Allow it / Don't allow.
+// `card` is the Code thread's JSON (code.rs, `card_json`), or `mcp` its `mcpAsk`.
+Rectangle {
+    id: c
+
+    property var card: null
+    property var mcp: null
+    property string mode: "ask"
+    // the composer's text, for Keep planning and a typed answer
+    property string typed: ""
+    readonly property string kind: mcp ? "mcp" : card ? card.kind : ""
+    readonly property bool amber: kind === "approval" || kind === "mcp"
+    readonly property color edge: amber ? Theme.warn : Theme.accent
+    property string buildPick: card && card.build ? card.build : "ask"
+
+    signal act(string name, var args)
+
+    visible: kind !== ""
+    implicitHeight: col.implicitHeight
+    radius: Theme.radius
+    color: Theme.bg2
+    border.color: amber ? Theme.warnLine : Theme.accentLine
+
+    // keys: the card's own, while it shows and the terminal doesn't have them
+    function key(k: int): bool {
+        if (kind === "approval") {
+            if (k === Qt.Key_Y) {
+                act("allow", {"i": card.i});
+                return true;
+            }
+            if (k === Qt.Key_A && card.always) {
+                act("always", {"i": card.i});
+                return true;
+            }
+            if (k === Qt.Key_N) {
+                act("deny", {"i": card.i});
+                return true;
+            }
+        } else if (kind === "question") {
+            const n = k - Qt.Key_1;
+            if (n >= 0 && n < Math.min(9, card.options.length)) {
+                act("choose", {"i": card.i, "n": n});
+                return true;
+            }
+        } else if (kind === "plan") {
+            const n = k - Qt.Key_1;
+            if (n >= 0 && n < 3) {
+                c.buildPick = ["ask", "review", "turbo"][n];
+                act("buildIn", {"mode": c.buildPick});
+                return true;
+            }
+            if (k === Qt.Key_Y) {
+                act("build", {"i": card.i});
+                return true;
+            }
+            if (k === Qt.Key_N) {
+                act("keepPlanning", {"i": card.i, "text": c.typed});
+                return true;
+            }
+        }
+        return false;
+    }
+
+    component Caps: Text {
+        color: c.edge
+        font.family: Theme.monoFamily
+        font.pixelSize: Theme.monoSizeCaps
+        font.capitalization: Font.AllUppercase
+        font.letterSpacing: Theme.capsTracking
+        font.wordSpacing: Theme.monoWordSpacing
+    }
+
+    // the 3 px bar on the left
+    Rectangle {
+        x: 0
+        width: 3
+        height: parent.height
+        radius: 1
+        color: c.edge
+    }
+
+    Column {
+        id: col
+
+        x: 3
+        width: parent.width - 3
+
+        // the header
+        Item {
+            width: parent.width
+            height: Math.round(28 * Theme.zoom)
+
+            Row {
+                x: Theme.space12
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.space8
+
+                Icon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: c.kind === "plan" ? "list-checks" : c.kind === "question" ? "message-circle" : c.kind === "mcp" ? "plug" : "shield-question-mark"
+                    size: Theme.iconSm
+                    color: c.edge
+                }
+
+                Caps {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: c.kind === "plan" ? qsTr("The agent's plan") : c.kind === "question" ? qsTr("The agent asks") : c.kind === "mcp" ? qsTr("This project's own MCP servers") : qsTr("Approval needed · %1").arg(c.card ? c.card.what : "")
+                }
+            }
+
+            Text {
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space12
+                anchors.verticalCenter: parent.verticalCenter
+                text: c.kind === "plan" ? qsTr("Plan mode · nothing changes until you say so") : c.kind === "question" ? qsTr("pick one, or type your own answer") : c.kind === "mcp" ? qsTr("nothing starts before you answer") : c.card && c.card.reason ? qsTr("asks in every mode") : c.mode === "ask" ? qsTr("Ask mode · asks before every change") : ""
+                color: Theme.textFaint
+                font.family: Theme.monoFamily
+                font.pixelSize: Theme.monoSizeSmall
+            }
+
+            Rectangle {
+                y: parent.height - 1
+                width: parent.width
+                height: 1
+                color: Theme.line
+            }
+        }
+
+        // the body
+        Column {
+            x: Theme.space12
+            width: parent.width - 2 * Theme.space12
+            topPadding: Theme.space10
+            bottomPadding: Theme.space10
+            spacing: Theme.space8
+
+            Text {
+                visible: c.kind === "approval" && c.card.reason
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: c.card && c.card.reason ? c.card.reason : ""
+                color: Theme.warn
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSize
+            }
+
+            Text {
+                visible: c.kind === "approval" && text !== ""
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: c.kind === "approval" ? (c.card.description !== "" ? c.card.description : c.card.label + (c.card.target !== "" ? " " + c.card.target : "")) : ""
+                color: Theme.textProse
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSize
+            }
+
+            // the command, as it will run
+            Rectangle {
+                visible: c.kind === "approval" && c.card.command !== ""
+                width: parent.width
+                height: cmd.implicitHeight + 2 * Theme.space8
+                radius: Theme.radiusSm
+                color: Theme.inset
+                border.color: Theme.line
+
+                Text {
+                    id: cmd
+
+                    x: Theme.space10
+                    y: Theme.space8
+                    width: parent.width - 2 * Theme.space10 - Theme.space20
+                    wrapMode: Text.WrapAnywhere
+                    textFormat: Text.PlainText
+                    text: c.kind === "approval" ? "$ " + c.card.command : ""
+                    color: Theme.textCode
+                    font.family: Theme.monoFamily
+                    font.pixelSize: Theme.monoSize
+                }
+
+                IconButton {
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.space4
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: "copy"
+                    text: qsTr("Copy the command")
+                    onClicked: Tools.copy(c.card.command)
+                }
+            }
+
+            CodeDiff {
+                visible: c.kind === "approval" && c.card.diff !== null && c.card.diff !== undefined
+                width: parent.width
+                diff: c.kind === "approval" ? c.card.diff : null
+            }
+
+            Text {
+                visible: c.kind === "approval" && c.card.input !== ""
+                width: parent.width
+                wrapMode: Text.WrapAnywhere
+                maximumLineCount: 12
+                elide: Text.ElideRight
+                text: c.kind === "approval" ? c.card.input : ""
+                color: Theme.textCode
+                font.family: Theme.monoFamily
+                font.pixelSize: Theme.monoSizeSmall
+            }
+
+            // the question, or the plan (a long plan scrolls)
+            Flickable {
+                visible: c.kind === "question" || c.kind === "plan"
+                width: parent.width
+                height: Math.min(planText.implicitHeight, Math.round(320 * Theme.zoom))
+                contentHeight: planText.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+
+                ScrollBar.vertical: Scroller {}
+
+                TextEdit {
+                    id: planText
+
+                    width: parent.width - Theme.space8
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: Text.Wrap
+                    textFormat: c.kind === "plan" ? TextEdit.MarkdownText : TextEdit.PlainText
+                    text: c.kind === "plan" ? c.card.text.replace(/^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm, "**$1**") : c.kind === "question" ? c.card.text : ""
+                    color: Theme.textProse
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeProse
+                    selectionColor: Theme.selection
+                }
+            }
+
+            // the project's servers
+            Repeater {
+                model: c.kind === "mcp" ? c.mcp.servers : []
+
+                Row {
+                    required property var modelData
+
+                    spacing: Theme.space8
+
+                    Text {
+                        text: parent.modelData.name
+                        color: Theme.text
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSize
+                        font.weight: Theme.weightStrong
+                    }
+
+                    Text {
+                        text: parent.modelData.target
+                        color: Theme.textCode
+                        font.family: Theme.monoFamily
+                        font.pixelSize: Theme.monoSizeSmall
+                    }
+
+                    Text {
+                        text: parent.modelData.file
+                        color: Theme.textFaint
+                        font.family: Theme.monoFamily
+                        font.pixelSize: Theme.monoSizeSmall
+                    }
+                }
+            }
+
+            Text {
+                visible: c.kind === "mcp"
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: c.mcp && c.mcp.changed ? qsTr("Some of them changed since you allowed them. They run commands on this computer with your rights.") : qsTr("They run commands on this computer with your rights. Allow them only if you trust this project.")
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+            }
+
+            // the buttons
+            Flow {
+                visible: c.kind === "question"
+                width: parent.width
+                spacing: Theme.space6
+
+                Repeater {
+                    model: c.kind === "question" ? c.card.options : []
+
+                    PushButton {
+                        required property string modelData
+                        required property int index
+
+                        text: modelData
+                        hint: index < 9 ? String(index + 1) : ""
+                        kind: index === 0 ? "primary" : "default"
+                        onClicked: c.act("choose", {
+                            "i": c.card.i,
+                            "n": index
+                        })
+                    }
+                }
+            }
+
+            Item {
+                visible: c.kind === "approval" || c.kind === "plan" || c.kind === "mcp"
+                width: parent.width
+                height: Theme.controlLg
+
+                Row {
+                    visible: c.kind === "approval"
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.space8
+
+                    PushButton {
+                        kind: "primary"
+                        text: qsTr("Allow")
+                        hint: "Y"
+                        onClicked: c.act("allow", {"i": c.card.i})
+                    }
+
+                    PushButton {
+                        visible: c.kind === "approval" && c.card.always !== null && c.card.always !== undefined
+                        text: qsTr("Always allow")
+                        hint: "A"
+                        onClicked: c.act("always", {"i": c.card.i})
+                    }
+
+                    PushButton {
+                        kind: "ghost"
+                        text: qsTr("Deny")
+                        hint: "N"
+                        onClicked: c.act("deny", {"i": c.card.i})
+                    }
+                }
+
+                Text {
+                    visible: c.kind === "approval"
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: c.kind === "approval" && c.card.always ? c.card.always : ""
+                    color: Theme.textMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                }
+
+                Row {
+                    visible: c.kind === "plan"
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.space8
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("Build in")
+                        color: Theme.textMuted
+                        font.family: Theme.monoFamily
+                        font.pixelSize: Theme.monoSizeSmall
+                    }
+
+                    Segmented {
+                        anchors.verticalCenter: parent.verticalCenter
+                        options: [qsTr("Ask  1"), qsTr("Review  2"), qsTr("Turbo  3")]
+                        current: ["ask", "review", "turbo"].indexOf(c.buildPick)
+                        onPicked: i => {
+                            c.buildPick = ["ask", "review", "turbo"][i];
+                            c.act("buildIn", {"mode": c.buildPick});
+                        }
+                    }
+                }
+
+                Row {
+                    visible: c.kind === "plan"
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.space8
+
+                    PushButton {
+                        kind: "ghost"
+                        text: qsTr("Keep planning")
+                        hint: "N"
+                        onClicked: c.act("keepPlanning", {"i": c.card.i, "text": c.typed})
+                    }
+
+                    PushButton {
+                        kind: "primary"
+                        text: qsTr("Build it")
+                        hint: "Y"
+                        onClicked: c.act("build", {"i": c.card.i})
+                    }
+                }
+
+                Row {
+                    visible: c.kind === "mcp"
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.space8
+
+                    PushButton {
+                        kind: "primary"
+                        text: qsTr("Allow it")
+                        onClicked: c.act("mcpAllow", {})
+                    }
+
+                    PushButton {
+                        kind: "ghost"
+                        text: qsTr("Don't allow")
+                        onClicked: c.act("mcpDeny", {})
+                    }
+                }
+            }
+        }
+    }
+}

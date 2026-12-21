@@ -14,6 +14,7 @@
 //!
 //! What depends on the OS (the PTY and the shell, the busy check, hang-up and kill, the system
 //! terminal) is in [`os`], for a Windows (ConPTY) port.
+use crate::code_state::guess_run_command;
 use crate::theme::{self, icon};
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, State as LoopState};
@@ -1250,45 +1251,6 @@ fn tilde(p: &Path) -> String {
         Ok(h) if !h.is_empty() && (s == h || s.starts_with(&format!("{h}/"))) => format!("~{}", &s[h.len()..]),
         _ => s,
     }
-}
-
-/// What Run offers the first time, guessed from the project's files.
-fn guess_run_command(dir: &Path) -> String {
-    let has = |f: &str| dir.join(f).is_file();
-    if has("Cargo.toml") {
-        return "cargo run".into();
-    }
-    if has("package.json") {
-        let pm = if has("pnpm-lock.yaml") {
-            "pnpm"
-        } else if has("yarn.lock") {
-            "yarn"
-        } else if has("bun.lockb") || has("bun.lock") {
-            "bun"
-        } else {
-            "npm"
-        };
-        let dev = std::fs::read_to_string(dir.join("package.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .is_some_and(|v| v["scripts"]["dev"].is_string());
-        return match (pm, dev) {
-            ("yarn", true) => "yarn dev".into(),
-            ("yarn", false) => "yarn start".into(),
-            (pm, true) => format!("{pm} run dev"),
-            (pm, false) => format!("{pm} start"),
-        };
-    }
-    if has("Makefile") || has("makefile") || has("GNUmakefile") {
-        return "make".into();
-    }
-    if has("go.mod") {
-        return "go run .".into();
-    }
-    if has("main.py") {
-        return "python3 main.py".into();
-    }
-    String::new()
 }
 
 // ======================================================================= bytes for the shell

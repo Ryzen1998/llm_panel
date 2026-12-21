@@ -2,7 +2,8 @@ import QtQuick
 import LlmPanel
 
 // The status bar: at the left the model and its server; at the right how the last reply went, the
-// Think level and whether memory is on.
+// Think level and whether memory is on. On the Code screen: the approval mode, the Think level and
+// the coding agent. Last, on every screen, what the coding agent left running (RunningChip).
 Rectangle {
     id: bar
 
@@ -19,6 +20,15 @@ Rectangle {
     property int thinkSecs: -1
     property string think
     property bool memory: true
+    // "chat" | "code"
+    property string screen: "chat"
+    // the Code screen's approval mode and its agent ("DeepSeek Harness")
+    property string mode
+    property string agent
+    property RunningWatch watch: null
+    readonly property alias runningChip: chip
+
+    signal runningClicked(Item chip)
     // the right side's items drop from the left as the bar gets short
     readonly property bool tight: width < Math.round(620 * Theme.zoom)
 
@@ -88,12 +98,12 @@ Rectangle {
         spacing: Theme.space16
 
         Dim {
-            visible: !bar.streaming && bar.status !== "" && !bar.tight
+            visible: bar.screen === "chat" && !bar.streaming && bar.status !== "" && !bar.tight
             text: bar.status.charAt(0).toLowerCase() + bar.status.slice(1)
         }
 
         Row {
-            visible: bar.thinkSecs >= 0 || bar.speed !== ""
+            visible: bar.screen === "chat" && (bar.thinkSecs >= 0 || bar.speed !== "")
             height: parent.height
             spacing: Theme.space6
 
@@ -103,6 +113,21 @@ Rectangle {
 
             Lit {
                 text: bar.thinkSecs >= 0 ? qsTr("%1 s").arg(bar.thinkSecs) : bar.speed
+            }
+        }
+
+        Row {
+            visible: bar.screen === "code" && bar.mode !== ""
+            height: parent.height
+            spacing: Theme.space6
+
+            Dim {
+                text: qsTr("mode")
+            }
+
+            Lit {
+                text: bar.mode
+                color: bar.mode === "review" ? Theme.modeReview : bar.mode === "turbo" ? Theme.modeTurbo : bar.mode === "plan" ? Theme.modePlan : Theme.textDim
             }
         }
 
@@ -120,7 +145,7 @@ Rectangle {
         }
 
         Row {
-            visible: !bar.tight
+            visible: !bar.tight && bar.screen === "chat"
             height: parent.height
             spacing: Theme.space6
 
@@ -131,6 +156,20 @@ Rectangle {
             Lit {
                 text: bar.memory ? qsTr("on") : qsTr("off")
             }
+        }
+
+        Dim {
+            visible: bar.screen === "code" && bar.agent !== "" && !bar.tight
+            text: bar.agent
+        }
+
+        RunningChip {
+            id: chip
+
+            visible: bar.watch !== null && (bar.watch.alive > 0 || bar.watch.failed > 0 || open)
+            anchors.verticalCenter: parent.verticalCenter
+            watch: bar.watch
+            onClicked: bar.runningClicked(chip)
         }
     }
 }

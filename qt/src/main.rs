@@ -2,6 +2,7 @@
 //! The engine (`llm_panel_engine`) is the egui app's own; this crate adds the QML screens, the
 //! QObjects they use, the chat thread that runs the engine's core for them, and artifacts inside
 //! the window (Qt WebEngine, feature `webengine`).
+#![recursion_limit = "256"] // the Code screen's `json!` blocks
 mod app;
 mod app_window;
 mod apps;
@@ -10,6 +11,7 @@ mod artifacts;
 #[cfg(any(feature = "webengine", test))]
 mod assets;
 mod chats;
+mod code;
 mod demo;
 mod fake_server;
 mod hub;
@@ -18,6 +20,7 @@ mod mcp_page;
 mod messages;
 #[cfg(any(feature = "webengine", test))]
 mod pages;
+mod running;
 mod rows;
 mod session;
 mod setup_page;
@@ -88,6 +91,8 @@ fn main() {
     #[cfg(feature = "webengine")]
     artifacts::before_qt(artifacts::Net::Pane);
     let code = start::ffi::run();
+    // the coding agent ends; what it started stops too if the quit prompt said so
+    code::shutdown(hub::stopping_all());
     // a reply still streaming is saved as far as it came
     hub::shutdown();
     drop(window);

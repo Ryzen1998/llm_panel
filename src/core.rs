@@ -50,7 +50,7 @@ struct PendingSend {
 }
 
 /// Settings a client may change with `Cmd::SetSetting`.
-const SETTABLE: [&str; 22] = [
+const SETTABLE: [&str; 27] = [
     "memory",
     "temperature",
     "top_p",
@@ -75,6 +75,12 @@ const SETTABLE: [&str; 22] = [
     "text_size",
     "enter_sends",
     "presets",
+    // the Qt app's Code screen (the egui app saves them itself)
+    "code_projects",
+    "code_think",
+    "code_effort",
+    "code_modes",
+    "code_run",
 ];
 
 /// How long a queued send tolerates a Stopped/Crashed status right after launching the model:

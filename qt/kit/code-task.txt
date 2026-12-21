@@ -1,0 +1,56 @@
+# The Code screen with DeepSeek Harness and the scripted model (run with code-run.sh): a project,
+# a coding task in Ask mode (approval cards, answered), the steps and the pane's Changes, a command
+# outside the sandbox, Turbo, then the Terminal's Run.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"ask"}
+app codeact:newSession
+app wait:300
+app shot:SHOTS/qt-code-screen/code-new-session.png
+app codestate
+app codesend:Write a greeting program, please
+app codewait:approval
+app wait:400
+app shot:SHOTS/qt-code-screen/code-ask.png
+app codestate
+app codeact:allow
+app codewait:approval
+app codeact:always
+app codeall:allow
+app wait:600
+app shot:SHOTS/qt-code-screen/code-done.png
+app codestate
+app codepane:changes
+app wait:400
+app shot:SHOTS/qt-code-screen/code-changes.png
+app codemenu:mode
+app wait:300
+app shot:SHOTS/qt-code-screen/code-mode-menu.png
+app closeall
+app codeact:mode:{"mode":"turbo"}
+app codesend:Clear the cache
+app codewait:card
+app wait:300
+app shot:SHOTS/qt-code-screen/code-outside.png
+app codestate
+app codeact:deny
+app codeall:deny
+app codepane:terminal
+app codeact:runCommand:{"command":"echo hello from the project; ls"}
+app codeact:termRun:{"command":"echo hello from the project; ls"}
+app codewait:term
+app wait:300
+app shot:SHOTS/qt-code-screen/code-terminal.png
+app codestate
+app codemenu:more
+app wait:300
+app shot:SHOTS/qt-code-screen/code-more.png
+app closeall
+app log:SCENARIODONE
+waitfor SCENARIODONE 400
+quit

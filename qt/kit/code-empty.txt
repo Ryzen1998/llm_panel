@@ -1,0 +1,21 @@
+# The Code screen with no project, then a project with no coding agent installed (no
+# LLM_PANEL_DSH_PROGRAM: dsh isn't in the fake home).
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app wait:500
+app shot:SHOTS/qt-code-screen/code-empty.png
+app codestate
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:down
+app wait:400
+app shot:SHOTS/qt-code-screen/code-not-installed.png
+app codestate
+app screen:chat
+app wait:300
+app shot:SHOTS/qt-code-screen/back-to-chat.png
+app log:SCENARIODONE
+waitfor SCENARIODONE 400
+quit

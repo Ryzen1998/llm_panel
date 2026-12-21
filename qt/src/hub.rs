@@ -94,7 +94,7 @@ pub fn stop_all_on_quit() {
     STOP_ALL.store(true, Ordering::Relaxed);
 }
 
-fn stopping_all() -> bool {
+pub fn stopping_all() -> bool {
     STOP_ALL.load(Ordering::Relaxed)
 }
 
@@ -230,6 +230,7 @@ impl Qt {
             }
             Msg::Backend(t) => {
                 if let Some(st) = s.status() {
+                    crate::code::status(&st);
                     let _ = t.queue(move |b| b.set_status(st));
                 }
                 self.backend = Some(t);
@@ -311,6 +312,7 @@ impl Qt {
                     }
                 }
                 Out::Status(st) => {
+                    crate::code::status(&st);
                     if let Some(t) = &self.backend {
                         if t.queue(move |b| b.set_status(st)).is_err() {
                             self.backend = None;

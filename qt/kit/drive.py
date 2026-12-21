@@ -4,7 +4,7 @@ pointer and keyboard through mutter's RemoteDesktop API on the private bus, meas
 the app and every process under it) and logs every line with times.
 
 usage: T=<test folder> drive.py <scenario file>   (env: what session.env holds; APP=<program>,
-default <T>/../release/llm-panel-qt; DRIVE_LOG; DRAG_STEPS / DRAG_PAUSE / DRAG_HOLD for slow drags)
+default <T>/../release/llm-panel-qt; DRIVE_LOG; DRIVE_ENV (NAME=VALUE ... for every start); DRAG_STEPS / DRAG_PAUSE / DRAG_HOLD for slow drags)
 Scenarios in this folder: smooth.txt (frame times in 4 phases), window.txt (move, maximise,
 resize, the buttons; leave room to grow, mutter keeps a resized window on screen), shots.txt
 (screenshots: edit the paths in it).
@@ -22,7 +22,7 @@ Scenario lines (# comments):
   pss NAME                 memory of the app and its child processes
   wait S
   quit                     ask the app to quit, wait for it
-  (SHOTS in a line is the shots folder, QTKIT this folder)
+  (SHOTS in a line is the shots folder, QTKIT this folder, HOMEDIR the test home)
   waitexit [S]             wait for the app to quit by itself (a step that closes its window)
 Artifacts (Qt WebEngine):
   where                    learn where the artifact's page (and its link button) is: "%web", "%link"
@@ -300,7 +300,8 @@ def run(step):
                # the scripted server in place of the model, and a window socket of the test's own
                "LLM_PANEL_QT_FAKE": "1", "LLM_PANEL_SOCK": os.path.join(os.environ["XDG_RUNTIME_DIR"], "llm-panel.sock")}
         env.update(NO_GPU)
-        for a in args:
+        # DRIVE_ENV: more NAME=VALUE for every start (code-run.sh: dsh and the scripted model)
+        for a in os.environ.get("DRIVE_ENV", "").split() + list(args):
             k, v = a.split("=", 1)
             if v == "-":
                 env.pop(k, None)  # NAME=- leaves it unset
@@ -494,7 +495,7 @@ SHOTS = os.environ.get("SHOTS") or os.path.join(T, "shots")
 os.makedirs(SHOTS, exist_ok=True)
 try:
     for raw in open(sys.argv[1]):
-        raw = raw.replace("SHOTS", SHOTS).replace("QTKIT", os.path.dirname(os.path.abspath(__file__)))
+        raw = raw.replace("SHOTS", SHOTS).replace("QTKIT", os.path.dirname(os.path.abspath(__file__))).replace("HOMEDIR", os.environ["HOME"])
         step = raw.split("#", 1)[0].strip() if not raw.lstrip().startswith("app ") else raw.strip()
         if step:
             run(step)

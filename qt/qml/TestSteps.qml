@@ -41,6 +41,14 @@ import LlmPanel
 //   setup (the wizard, from Settings)  setupbegin  setupwait:PHASE (up to 60 s)  setupfrac:PERCENT
 //   (until the model's download is that far)  setupcancel
 //   setupctx:TOKENS  setupopencode:1|0  setupfinish  setupremote (Use a model on another computer…)  setupclose  setupstate (logs what it shows)
+//   The Code screen: screen:chat|code  codeact:NAME[:JSON] (Code.act)  codetype:TEXT (the composer)
+//   codesend:TEXT (typed, then Enter)  codewait:COND (up to 90 s: ready, idle, running, card,
+//   approval, question, plan, review, noreview, project, down, mcpask, steps=N, term, alive=N,
+//   text=WORDS: an agent's text row holds them)  codestate (logs what it shows)  codepane:TAB
+//   (changes, terminal, running; "" closes it)  codemenu:mode|think|more|rules|project
+//   runningpop (the status bar's Running popover)  codeall:allow|deny (answers every approval card
+//   until the turn ends)  codeattach:PATH (a picture, as the paperclip's dialog gives it)
+//   runningstop (the Running list's Stop all); codewait also takes none (nothing runs), pics=N
 // spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
 // comes late is a real drop and not a frame there was nothing new to draw.
 Item {
@@ -64,6 +72,10 @@ Item {
     required property var setupPage
     required property var toolsMenu
     required property var quitPrompt
+    required property var codePane
+    required property var running
+    required property var runningPop
+    required property var statusBar
     property var steps: []
     property int at: 0
     property bool firstFrame: false
@@ -314,6 +326,12 @@ Item {
             t.settingsPage.mcp.editor.close();
             t.settingsPage.mcp.paste.close();
             t.settingsPage.mcp.installer.close();
+            t.win.code.modeMenu.close();
+            t.win.code.thinkMenu.close();
+            t.win.code.moreMenu.close();
+            t.win.code.rulesMenu.close();
+            t.sidebar.codeSide.projectMenu.close();
+            t.runningPop.close();
             break;
         case "hot":
             t.chatView.hoveredMsg = parseInt(arg);
@@ -654,6 +672,187 @@ Item {
             log("quit");
             Tools.quit(0);
             return;
+        case "screen":
+            t.win.showScreen(arg);
+            wait = 200;
+            break;
+        case "codeact":
+            {
+                const c = arg.indexOf(":");
+                const args = c < 0 ? {} : JSON.parse(arg.slice(c + 1));
+                // a card's answer without its index: the card shown
+                if (args.i === undefined && t.win.code.st.card)
+                    args.i = t.win.code.st.card.i;
+                t.win.code.act(c < 0 ? arg : arg.slice(0, c), args);
+                wait = 100;
+                break;
+            }
+        case "codetype":
+            t.win.code.composer.text = arg;
+            break;
+        case "codesend":
+            t.win.code.composer.text = arg;
+            t.win.code.composer.submit();
+            wait = 100;
+            break;
+        case "codewait":
+            {
+                const st = t.win.code.st;
+                const items = t.win.code.transcript;
+                let ok = false;
+                const eq = arg.indexOf("=");
+                const what = eq < 0 ? arg : arg.slice(0, eq);
+                const val = eq < 0 ? "" : arg.slice(eq + 1);
+                switch (what) {
+                case "ready":
+                    ok = !!st.server && !st.loading && st.canSend === true;
+                    break;
+                case "idle":
+                    ok = !st.running && !st.card;
+                    break;
+                case "running":
+                    ok = st.running === true;
+                    break;
+                case "card":
+                    ok = !!st.card;
+                    break;
+                case "approval":
+                case "question":
+                case "plan":
+                    ok = !!st.card && st.card.kind === what;
+                    break;
+                case "review":
+                    ok = !!st.review && st.review.rows.length > 0;
+                    break;
+                case "noreview":
+                    ok = !st.review || st.review.rows.length === 0;
+                    break;
+                case "project":
+                    ok = !!st.project;
+                    break;
+                case "down":
+                    ok = !!st.down;
+                    break;
+                case "mcpask":
+                    ok = !!st.mcpAsk;
+                    break;
+                case "steps":
+                    ok = items.count >= parseInt(val);
+                    break;
+                case "term":
+                    ok = !!st.term && !st.term.running && !!st.term.exit;
+                    break;
+                case "alive":
+                    ok = t.running.alive >= parseInt(val);
+                    break;
+                case "none":
+                    ok = t.running.alive === 0;
+                    break;
+                case "pics":
+                    ok = (st.pics || []).length >= parseInt(val) && !(st.picsOnWay > 0);
+                    break;
+                case "text":
+                    for (let r = 0; r < items.count && !ok; r++) {
+                        const it = items.itemAtIndex(r);
+                        if (it && it.row && it.row.indexOf(val) >= 0)
+                            ok = true;
+                    }
+                    if (!ok)
+                        ok = Code.state.indexOf(val) >= 0;
+                    break;
+                default:
+                    log("codewait: unknown " + arg);
+                    ok = true;
+                }
+                if (!ok && Date.now() - (waitingSince || Date.now()) < 90000) {
+                    if (!waitingSince)
+                        waitingSince = Date.now();
+                    at--;
+                    wait = 100;
+                    break;
+                }
+                log("codewait " + arg + (ok ? " ok" : " TIMED OUT") + " after " + (waitingSince ? Date.now() - waitingSince : 0) + " ms");
+                waitingSince = 0;
+                break;
+            }
+        case "codeall":
+            {
+                // answers each approval card with ARG (allow, deny) until the turn ends, up to 90 s
+                const st = t.win.code.st;
+                if (st.card && st.card.kind === "approval")
+                    t.win.code.act(arg, {"i": st.card.i});
+                if ((st.running || st.card) && Date.now() - (waitingSince || Date.now()) < 90000) {
+                    if (!waitingSince)
+                        waitingSince = Date.now();
+                    at--;
+                    wait = 150;
+                    break;
+                }
+                log("codeall " + arg + (st.running ? " TIMED OUT" : " ok"));
+                waitingSince = 0;
+                break;
+            }
+        case "codeattach":
+            Code.attach("file://" + arg);
+            wait = 100;
+            break;
+        case "dshstate":
+            log("dsh " + t.codePane.procs.dsh + " alive " + t.running.alive);
+            break;
+        case "runningstop":
+            t.codePane.procs.stopAll();
+            wait = 100;
+            break;
+        case "codestate":
+            {
+                const st = t.win.code.st;
+                log("codestate " + JSON.stringify({
+                    "project": st.projectName,
+                    "session": st.session,
+                    "title": st.title,
+                    "running": st.running,
+                    "mode": st.mode,
+                    "think": st.think,
+                    "card": st.card ? st.card.kind : null,
+                    "rows": t.win.code.transcript.count,
+                    "review": st.review ? st.review.rows.map(r => r.path) : [],
+                    "changes": (st.changes || []).length,
+                    "sessions": (st.sessions || []).length,
+                    "down": st.down || null,
+                    "rules": (st.rules || []).length,
+                    "server": st.server,
+                    "modelOk": st.modelOk,
+                    "alive": t.running.alive,
+                    "term": st.term ? st.term.exit : null
+                }));
+                break;
+            }
+        case "codepane":
+            if (arg === "")
+                t.win.codePane = false;
+            else {
+                t.win.codePane = true;
+                t.codePane.tab = arg;
+            }
+            wait = 200;
+            break;
+        case "codemenu":
+            if (arg === "mode")
+                t.win.code.modeMenu.openUnder(t.win.code.composer.modeChip);
+            else if (arg === "think")
+                t.win.code.thinkMenu.openUnder(t.win.code.composer.thinkChip);
+            else if (arg === "more")
+                t.win.code.moreMenu.open();
+            else if (arg === "rules")
+                t.win.code.rulesMenu.open();
+            else if (arg === "project")
+                t.sidebar.codeSide.projectMenu.openUnder(t.sidebar.codeSide);
+            wait = 200;
+            break;
+        case "runningpop":
+            t.statusBar.runningClicked(t.statusBar.runningChip);
+            wait = 200;
+            break;
         default:
             log("unknown step " + s);
         }
