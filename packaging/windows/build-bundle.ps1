@@ -5,12 +5,11 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\build-bundle.ps1
 #
 # It is build-bundle.sh (which cross-builds the same zip from Linux with cargo-xwin) for a Windows
-# PC. It builds llm-panel.exe and llm-panel-viewer.exe (the artifact viewer) with plain cargo
-# (MSVC, a static C runtime, so no Visual C++ runtime is needed), with the SHA-256 of LLM Panel's
-# build of jcode for Windows compiled in, and packs them with that build (made by
-# packaging\jcode\build-windows.ps1, or build-windows.sh): LLM Panel installs only the jcode it was
-# built with. The viewer uses the WebView2 runtime that comes with Windows 10/11; nothing of it is
-# packed. The checks and the zip are build-bundle.sh's, and the comments say where Windows needs
+# PC. It builds llm-panel.exe with plain cargo (MSVC, a static C runtime, so no Visual C++ runtime
+# is needed), with the SHA-256 of LLM Panel's build of jcode for Windows compiled in, and packs it
+# with that build (made by packaging\jcode\build-windows.ps1, or build-windows.sh): LLM Panel
+# installs only the jcode it was built with. The checks and the zip are build-bundle.sh's, and the
+# comments say where Windows needs
 # something else. Windows PowerShell 5.1, which comes with Windows 10 and 11, runs it (PowerShell 7
 # does too); -ExecutionPolicy Bypass because Windows runs no unsigned script by default.
 #
@@ -20,8 +19,7 @@
 # $env:LLM_PANEL_BUNDLE_OUT picks the zip (default: target\windows-bundle\llm-panel-windows-x64.zip
 # in the repo; never the Linux bundle). $env:JCODE_BUILD_DIR picks jcode's build folder (default
 # %USERPROFILE%\local-llm\jcode\build-windows, as for build-windows.ps1). $env:LLM_PANEL_EXE packs
-# an llm-panel.exe built already instead (it must have the same jcode sums compiled in; checked),
-# and $env:LLM_PANEL_VIEWER_EXE an llm-panel-viewer.exe (both or neither).
+# an llm-panel.exe built already instead (it must have the same jcode sums compiled in; checked).
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
@@ -199,17 +197,15 @@ foreach ($file in @($sumOf.Keys)) {
 # in the order the panel reads them: the program, then the bridge
 $pinned = '{0},{1}' -f $sumOf['jcode.exe'], $sumOf['jcode-harness-api-bridge.exe']
 
-if ($env:LLM_PANEL_EXE -or $env:LLM_PANEL_VIEWER_EXE) {
-    if (-not ($env:LLM_PANEL_EXE -and $env:LLM_PANEL_VIEWER_EXE)) { Die 'Set both LLM_PANEL_EXE and LLM_PANEL_VIEWER_EXE, or neither.' }
+if ($env:LLM_PANEL_EXE) {
     $exe = Resolve-FullPath $env:LLM_PANEL_EXE
-    $viewer = Resolve-FullPath $env:LLM_PANEL_VIEWER_EXE
 } else {
     foreach ($tool in 'cargo', 'rustup') {
         if (-not (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) { Die "$tool isn't installed (https://rustup.rs)." }
     }
     if (@(Invoke-Native { rustup target list --installed }) -notcontains $Target) { Die "rustup target add $Target" }
     Assert-MsvcTools
-    Write-Host "Building llm-panel.exe and llm-panel-viewer.exe for $Target..."
+    Write-Host "Building llm-panel.exe for $Target..."
     $buildEnv = @{
         # the repo's own target folder, where the exes are looked for below, whatever a
         # CARGO_TARGET_DIR or build.target-dir elsewhere says
@@ -229,31 +225,23 @@ if ($env:LLM_PANEL_EXE -or $env:LLM_PANEL_VIEWER_EXE) {
             # build-bundle.sh's CARGO_BUILD_RUSTC_WRAPPER="" (no rustc wrapper from any cargo
             # config) goes on cargo's command line: PowerShell can't give a program an empty
             # variable (setting one to "" deletes it)
-            Invoke-Checked 'cargo build' { cargo build --config "build.rustc-wrapper=''" --release --target $Target -p llm-panel -p llm-panel-viewer }
+            Invoke-Checked 'cargo build' { cargo build --config "build.rustc-wrapper=''" --release --target $Target -p llm-panel }
         } finally { Pop-Location }
     }
     $exe = Join-Path $Repo "target\$Target\release\llm-panel.exe"
-    $viewer = Join-Path $Repo "target\$Target\release\llm-panel-viewer.exe"
 }
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { Die "No $exe." }
-if (-not (Test-Path -LiteralPath $viewer -PathType Leaf)) { Die "No $viewer." }
 # the sums are in the program as text, so its bytes hold them (grep -aF in build-bundle.sh)
 if ([Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($exe)).IndexOf($pinned, [StringComparison]::Ordinal) -lt 0) {
     Die "$exe wasn't built with this jcode's sums (LLM_PANEL_JCODE_SHA256=$pinned)."
 }
-foreach ($program in $exe, $viewer) {
-    # no Visual C++ runtime import (vcruntime140.dll, msvcp140.dll, the UCRT's api-ms-win-crt-*)
-    if (@(Get-DllImports $program | Where-Object { $_ -match '^(vcruntime|msvcp|api-ms-win-crt|ucrtbase)' }).Count -gt 0) {
-        Die "$program needs the Visual C++ runtime: build it with -C target-feature=+crt-static."
-    }
-}
-# WebView2's loader is linked in (webview2-com-sys): no WebView2Loader.dll to ship
-if (@(Get-DllImports $viewer | Where-Object { $_ -match '^WebView2Loader' }).Count -gt 0) {
-    Die "$viewer needs WebView2Loader.dll; it should be linked in statically."
+# no Visual C++ runtime import (vcruntime140.dll, msvcp140.dll, the UCRT's api-ms-win-crt-*)
+if (@(Get-DllImports $exe | Where-Object { $_ -match '^(vcruntime|msvcp|api-ms-win-crt|ucrtbase)' }).Count -gt 0) {
+    Die "$exe needs the Visual C++ runtime: build it with -C target-feature=+crt-static."
 }
 
-# The zip, as build-bundle.sh's bsdtar makes it: the folder llm-panel-windows-x64\ with the two
-# programs, README.txt and jcode\, deflated, in the same order. Each file goes in under a name with
+# The zip, as build-bundle.sh's bsdtar makes it: the folder llm-panel-windows-x64\ with the
+# program, README.txt and jcode\, deflated, in the same order. Each file goes in under a name with
 # forward slashes, as zip wants (Windows PowerShell 5.1's Compress-Archive writes backslashes,
 # which unzip tools elsewhere take for part of a file's name), so nothing is staged first; and
 # Windows files have no Unix modes for the zip to carry (install -m 755/644 in build-bundle.sh).
@@ -271,7 +259,6 @@ try {
         $null = $zip.CreateEntry("$Name/")
         $null = $zip.CreateEntry("$Name/jcode/")
         Add-ZipFile $zip "$Name/llm-panel.exe" $exe
-        Add-ZipFile $zip "$Name/llm-panel-viewer.exe" $viewer
         Add-ZipBytes $zip "$Name/README.txt" $readmeBytes
         foreach ($file in 'jcode.exe', 'jcode-harness-api-bridge.exe', 'BUILD-INFO', 'LICENSE') {
             Add-ZipFile $zip "$Name/jcode/$file" (Join-Path $jcodeOut $file)

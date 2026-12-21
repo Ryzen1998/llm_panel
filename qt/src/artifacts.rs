@@ -1,6 +1,7 @@
-//! Artifacts inside the window (feature `webengine`), contained as in the viewer (CLAUDE.md,
-//! "Artifacts (Chat)"): the pages are made by the viewer's own code (`viewer/src/pages.rs`,
-//! `assets.rs`) and served from memory on two schemes of LLM Panel's own: the page around the
+//! Artifacts inside the window (feature `webengine`), contained as the egui app's viewer kept them
+//! (CLAUDE.md, "Qt app"): the pages are made by `pages.rs` with the libraries in `assets.rs` (the
+//! viewer's page code, moved here when the viewer was removed) and served from memory on two schemes
+//! of LLM Panel's own: the page around the
 //! artifact on `llmpanel://localhost`, the artifact in a sandboxed frame on `lpart://localhost`,
 //! each with the viewer's CSP. The web engine may load nothing else (`allowed`, checked for every
 //! request by `cpp/artifacts.cpp`), its proxy is a dead local port, and there's no channel from a
@@ -54,7 +55,7 @@ fn store() -> MutexGuard<'static, Store> {
 
 /// Registers an artifact; the address of the page that shows it.
 pub fn register(kind: &str, title: &str, source: &str) -> String {
-    let v = Version { title: title.to_string(), kind: Kind::parse(kind), source: source.to_string(), done: true };
+    let v = Version { title: title.to_string(), kind: Kind::parse(kind), source: source.to_string() };
     let hash = v.hash();
     store().known.insert(hash.clone(), v);
     format!("{CHROME}/show/{hash}")
@@ -108,7 +109,8 @@ fn serve(url: &str) -> ffi::Reply {
 fn serve_chrome(path: &str) -> ffi::Reply {
     if let Some(hash) = path.strip_prefix("/show/") {
         let Some(kind) = store().known.get(hash).map(|v| v.kind) else { return not_found() };
-        // the viewer's frame colours (chrome.html): pages may leave their background to the browser
+        // white behind web pages and React, which may leave their background to the browser (as in
+        // the viewer), dark behind the others
         let frame_bg = if matches!(kind, Kind::Html | Kind::React) { "#ffffff" } else { BG };
         let html = FRAME_HTML.replace("__SRC__", &format!("{FRAME}/a/{hash}/")).replace("__FRAME_BG__", frame_bg).replace("__BG__", BG);
         return reply("text/html; charset=utf-8", html.into_bytes(), Some(chrome_csp()));
@@ -119,7 +121,7 @@ fn serve_chrome(path: &str) -> ffi::Reply {
     not_found()
 }
 
-/// The viewer's `serve_frame`.
+/// The artifact origin: each page and its source by hash, the libraries and the fonts.
 fn serve_frame(path: &str) -> ffi::Reply {
     if let Some(rest) = path.strip_prefix("/a/") {
         let (hash, file) = rest.split_once('/').unwrap_or((rest, ""));
@@ -251,5 +253,22 @@ mod tests {
         assert_eq!(serve("lpart://localhost/a/nope/").status, 404);
         assert_eq!(serve("llmpanel://localhost/show/nope").status, 404);
         assert_eq!(serve("https://example.com/").status, 404);
+    }
+
+    #[test]
+    fn sources_libraries_and_fonts_are_served_by_path() {
+        // what the viewer's own server test checked of this page code, through this server
+        let url = register("svg", "Dot", "<svg xmlns='http://www.w3.org/2000/svg'/>");
+        let hash = url.rsplit('/').next().unwrap().to_string();
+        assert!(String::from_utf8_lossy(&serve(&format!("lpart://localhost/a/{hash}/")).body).contains("source.svg"));
+        let src = serve(&format!("lpart://localhost/a/{hash}/source.svg"));
+        assert_eq!((src.status, src.mime.as_str()), (200, "image/svg+xml; charset=utf-8"));
+        assert!(src.csp.starts_with("default-src 'self' lpart:"), "{}", src.csp);
+        assert_eq!(serve(&format!("lpart://localhost/a/{hash}/source.html")).status, 404, "only its own kind's source");
+        assert_eq!(serve(&format!("lpart://localhost/a/{hash}/lib/d3.js")).status, 200);
+        assert_eq!(serve("lpart://localhost/lib/esm/three.js").status, 200);
+        assert_eq!(serve("lpart://localhost/fonts/Inter-Regular.ttf").status, 200);
+        assert_eq!(serve("lpart://localhost/lib/nope.js").status, 404);
+        assert_eq!(serve("lpart://localhost/etc/passwd").status, 404);
     }
 }

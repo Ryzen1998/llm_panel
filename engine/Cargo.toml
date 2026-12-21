@@ -30,10 +30,8 @@ toml = "0.9"
 # the platform layer's Linux body (src/platform/linux)
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-# activation tokens with the click's serial (platform::desktop::Activator), on the window's own
-# Wayland connection: the versions winit already uses
+# Wayland protocols for screenshots (platform::screen): the versions winit already uses
 wayland-client = "0.31"
-wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 # screenshots (platform::screen): the compositor's screen copy on wlroots desktops, and X11's
 # root window; both are already built for winit and arboard

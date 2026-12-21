@@ -1,9 +1,10 @@
-# Libraries built into the artifact viewer
+# Libraries built into the Qt app's artifacts
 
-Artifacts run offline, so the viewer carries the libraries they usually load from a CDN and serves them
-itself (`viewer/src/assets.rs` embeds these files in the program). A page that asks for one of them by
-its CDN address gets this copy (`viewer/src/pages.rs` rewrites the address); anything else fails to
-load, and the viewer says the page tried to reach the network.
+Artifacts run offline, so the Qt app carries the libraries they usually load from a CDN and serves them
+itself (`qt/src/assets.rs` embeds these files in the program). A page that asks for one of them by
+its CDN address gets this copy (`qt/src/pages.rs` rewrites the address); anything else fails to
+load, and the artifact pane says the page tried to reach the network. (These came from the egui app's
+artifact viewer, `viewer/`, removed on 2026-12-21.)
 
 Each file is the package's own build, unchanged, from the npm registry
 (`https://registry.npmjs.org/<package>/-/<name>-<version>.tgz`). Licences are in `licenses/`.
@@ -27,12 +28,12 @@ re-exports that same build.
 
 ## `esm/`: the same libraries as modules
 
-`import ... from "react"` (through the viewer's import map) and `<script type="module">` pages get these
+`import ... from "react"` (through the page's import map) and `<script type="module">` pages get these
 small wrappers: each one runs the plain-script build above and re-exports what it defines, so a page
 that mixes both ways shares one copy. They are generated:
 
 ```bash
-node viewer/vendor/gen-esm.cjs
+node qt/vendor/gen-esm.cjs
 ```
 
 `gen-esm.cjs` evaluates each build in a sandbox to learn its exports' names. Run it after changing a
@@ -42,6 +43,6 @@ library, then check the export lists in `esm/` before committing.
 
 1. Download the package's `.tgz` from the npm registry (ask first: it's a new download) and check its licence.
 2. Copy the file named in the table over the one here, and its licence into `licenses/`.
-3. Update this table (version and `sha256sum`), run `gen-esm.cjs`, and run the viewer's tests:
-   `cargo test --release -p llm-panel-viewer`.
-4. Open a page that uses the library in the viewer.
+3. Update this table (version and `sha256sum`), run `gen-esm.cjs`, and run the Qt app's tests:
+   `cargo test --release -p llm-panel-qt`.
+4. Open a page that uses the library in the Qt app's artifact pane (on a private display: CLAUDE.md, "Qt app").

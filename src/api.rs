@@ -69,30 +69,10 @@ pub const FACT_PROMPT: &str = "You turn a chat message into one line for a memor
 of later chats with the same user. Reply with the line only: at most 25 words, plain text, no quotes and no lead-in. When it's \
 about the user, write it in the third person without a name, for example: Prefers Rust for desktop apps.";
 
-/// Chat's rule for artifacts (`artifact.rs`), in the system prompt while the Artifacts switch is on.
-pub const ARTIFACTS_PROMPT: &str = "Artifacts: for something the user will look at, run or keep (a web page, a small app \
-or game, a chart, a diagram, an SVG image, a long document), write an artifact. LLM Panel shows it as a card that opens in \
-its viewer. Reply normally, without one, for explanations, short code snippets and conversation.
-
-Write it on its own lines, like this:
-<artifact id=\"pomodoro-timer\" type=\"html\" title=\"Pomodoro timer\">
-<!DOCTYPE html>
-<html>…the complete page, with its CSS and JavaScript…</html>
-</artifact>
-
-- type: html (a complete page), react (one component with a default export), svg, mermaid or markdown.
-- It runs offline. Built in: React 18, Chart.js, D3, Three.js, Mermaid and Tailwind. In html, load one with \
-<script src=\"lib/NAME.js\"></script> (react, react-dom, chart, d3, three, mermaid, tailwind); react artifacts import them \
-by name and can use Tailwind classes. Nothing else loads: no CDNs, fonts or images from the internet.
-- To change an artifact, write the whole new version with the same id. Don't repeat its code outside the block.";
-
 /// The prompt's size in tokens before a send, as `api_messages` would build it (bytes / 3, plus the
 /// memory note and attachments).
 pub fn estimate_chat_tokens(s: &Settings, chat: &Chat) -> u64 {
     let mut chars: u64 = s.system.trim().len() as u64 + chat.system.trim().len() as u64;
-    if s.artifacts {
-        chars += ARTIFACTS_PROMPT.len() as u64;
-    }
     if let Some(c) = &chat.compact {
         chars += c.summary.len() as u64;
     }
@@ -111,12 +91,10 @@ pub fn estimate_chat_tokens(s: &Settings, chat: &Chat) -> u64 {
     toks
 }
 
-/// The messages array sent to the model. The memory block (`memory::for_prompt`), the artifacts
-/// rule (when `artifacts`: Chat replies only, never compaction) and the compaction summary go into
-/// the system prompt.
-pub fn api_messages(settings: &Settings, chat: &Chat, msgs: &[Message], memory: Option<&str>, artifacts: bool) -> Vec<Value> {
-    let rule = if artifacts { ARTIFACTS_PROMPT } else { "" };
-    let mut system: Vec<String> = [settings.system.trim(), chat.system.trim(), memory.unwrap_or("").trim(), rule]
+/// The messages array sent to the model. The memory block (`memory::for_prompt`) and the
+/// compaction summary go into the system prompt.
+pub fn api_messages(settings: &Settings, chat: &Chat, msgs: &[Message], memory: Option<&str>) -> Vec<Value> {
+    let mut system: Vec<String> = [settings.system.trim(), chat.system.trim(), memory.unwrap_or("").trim()]
         .into_iter()
         .filter(|s| !s.is_empty())
         .map(String::from)
@@ -724,25 +702,19 @@ mod tests {
         let mut s = Settings::default();
         s.system = "Be brief.".into();
         let chat = Chat { system: "Talk like a pirate.".into(), messages: vec![Message::user("hi".into(), vec![])], ..Default::default() };
-        let m = api_messages(&s, &chat, &chat.messages, Some("Memory: facts\n- Prefers Rust"), false);
+        let m = api_messages(&s, &chat, &chat.messages, Some("Memory: facts\n- Prefers Rust"));
         assert_eq!(m[0]["role"], "system");
         assert_eq!(m[0]["content"], "Be brief.\n\nTalk like a pirate.\n\nMemory: facts\n- Prefers Rust");
         assert_eq!(m[1]["content"], "hi");
-        let m = api_messages(&s, &chat, &chat.messages, None, false);
+        let m = api_messages(&s, &chat, &chat.messages, None);
         assert_eq!(m[0]["content"], "Be brief.\n\nTalk like a pirate.");
     }
 
     #[test]
-    fn the_artifacts_rule_follows_the_switch() {
+    fn no_system_message_without_a_prompt() {
         let chat = Chat { messages: vec![Message::user("hi".into(), vec![])], ..Default::default() };
-        let m = api_messages(&Settings::default(), &chat, &chat.messages, Some("Memory: facts\n- Likes tea"), true);
-        assert_eq!(m[0]["content"], format!("Memory: facts\n- Likes tea\n\n{ARTIFACTS_PROMPT}"));
-        let m = api_messages(&Settings::default(), &chat, &chat.messages, None, false);
+        let m = api_messages(&Settings::default(), &chat, &chat.messages, None);
         assert_eq!(m[0]["content"], "hi", "no system message at all");
-        // the rule's example is a block the parser reads as an artifact
-        let example = ARTIFACTS_PROMPT.split_once("like this:\n").unwrap().1.split("\n\n").next().unwrap();
-        let segs = crate::artifact::split(example, false);
-        assert!(matches!(&segs[..], [crate::artifact::Seg::Art(a)] if a.id == "pomodoro-timer" && a.kind == crate::artifact::Kind::Html));
     }
 
     #[test]

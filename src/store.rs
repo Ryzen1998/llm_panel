@@ -220,11 +220,6 @@ pub struct Settings {
     /// Long-term memory: the note in `~/local-llm/memory.md` goes into every chat (see `memory`).
     #[serde(default = "default_true")]
     pub memory: bool,
-    /// Artifacts: the model may write pages, small apps, charts, diagrams and long documents as
-    /// tagged blocks, shown as cards and opened in the viewer (see `artifact`). Only the system
-    /// prompt's rule depends on it; blocks already in chats always show as cards.
-    #[serde(default = "default_true")]
-    pub artifacts: bool,
     /// Set by [`Settings::load`] when `panel-state.json` exists but couldn't be read or parsed.
     /// Defaults are in use and the unreadable file was copied aside (path is in the message),
     /// so the next `save()` can't destroy it. Never serialized.
@@ -271,7 +266,6 @@ impl Default for Settings {
             code_run: Default::default(),
             term_height: default_term_height(),
             memory: true,
-            artifacts: true,
             load_error: None,
             extra: Default::default(),
         }

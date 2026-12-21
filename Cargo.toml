@@ -3,15 +3,14 @@ name = "llm-panel"
 version = "0.3.0"
 edition = "2024"
 
-# llm-panel-viewer (viewer/) is a separate program, so LLM Panel starts without a web engine.
+# A workspace of its own, so a checkout inside another one (a worktree) builds by itself.
 # The engine (engine/, the library `llm_panel_engine`) is everything that doesn't draw: this egui app
 # and the Qt Quick app (qt/, being built to replace it) both use it. Its sources stay in src/,
 # listed in src/engine.rs.
-# `cargo build` here builds LLM Panel only; add `-p llm-panel-viewer`, `-p llm-panel-qt` (or
-# `--workspace`) for the others. The engine's own unit tests run with `-p llm-panel-engine` or
-# `--workspace`.
+# `cargo build` here builds LLM Panel only; add `-p llm-panel-qt` (or `--workspace`) for the Qt app.
+# The engine's own unit tests run with `-p llm-panel-engine` or `--workspace`.
 [workspace]
-members = ["viewer", "engine", "qt"]
+members = ["engine", "qt"]
 
 [dependencies]
 llm-panel-engine = { path = "engine" }
@@ -33,7 +32,7 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm"]
 unicode-width = "0.2"
 # line diffs for the coding screen (no dependencies with only "text")
 similar = { version = "2", default-features = false, features = ["text"] }
-# the window's Wayland display and surface, for platform::desktop::Activator
+# the window's display and surface handles (which windowing system it's on)
 raw-window-handle = "0.6"
 
 # the platform layer (src/platform) is the engine's; tests/ compile it on its own (`#[path]`), so
@@ -47,7 +46,6 @@ libc = "0.2"
 
 [target.'cfg(unix)'.dev-dependencies]
 wayland-client = "0.31"
-wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 x11rb = { version = "0.13", features = ["randr"] }

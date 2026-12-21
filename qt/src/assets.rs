@@ -1,5 +1,5 @@
-//! Files built into the viewer: the libraries artifacts may use (see `vendor/README.md`) and the
-//! app's fonts. Nothing is fetched: an artifact gets these from the viewer, offline.
+//! Files built into the Qt app for artifacts: the libraries artifacts may use (see `../vendor/README.md`)
+//! and the app's fonts. Nothing is fetched: an artifact gets these from the app (`artifacts.rs`), offline.
 
 pub struct Asset {
     pub mime: &'static str,
@@ -35,9 +35,6 @@ const FONTS: &[(&str, &[u8])] = &[
     ("JetBrainsMono.ttf", include_bytes!("../../assets/JetBrainsMono.ttf")),
     ("Phosphor.ttf", include_bytes!("../../assets/Phosphor.ttf")),
 ];
-
-/// The window icon.
-pub const ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
 
 /// A library by its path under `/lib/`, also by the names CDNs and habits give it
 /// (`react.production.min.js`, `chart.umd.min.js`, `d3.v7.min.js`, `three.module.js`, …).
