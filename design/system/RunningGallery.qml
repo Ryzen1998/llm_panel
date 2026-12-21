@@ -17,7 +17,7 @@ Window {
     readonly property QtObject tokens: Theme
     property string opened: ""
     property int quits: 0
-    readonly property var spans: [0, 8, 59, 60, 724, 3599, 3600, 7380, 86399, 86400, 273600].map(s => codeWatch.span(s * 1000))
+    readonly property var spans: [0, 8, 42, 59, 60, 185, 724, 3599, 3600, 7380, 7620, 86399, 86400, 273600].map(s => codeWatch.span(s * 1000))
     readonly property string startedToday: codeWatch.startedAt(t0 - 724000)
     readonly property string startedBefore: codeWatch.startedAt(t0 - 86400000)
 
@@ -138,8 +138,8 @@ Window {
                     iconName: "activity"
                     label: "Running"
                     on: true
-                    count: frame.watch.alive > 0 ? frame.watch.alive : frame.watch.failed > 0 ? frame.watch.failed : ""
-                    tone: frame.watch.alive > 0 ? "ok" : "bad"
+                    count: frame.watch.count > 0 ? frame.watch.count : ""
+                    tone: "ok"
                 }
             }
 
@@ -171,9 +171,6 @@ Window {
             watch: frame.watch
             onStopRequested: key => frame.rows.stop(key)
             onStopAllRequested: frame.rows.stopAll()
-            onStopLeftoverRequested: frame.rows.stopLeftover()
-            onDismissRequested: key => frame.rows.dismiss(key)
-            onClearEndedRequested: frame.rows.clearEnded()
             onOpenRequested: url => win.opened = url
         }
     }
@@ -236,6 +233,7 @@ Window {
     }
 
     width: Math.round(1680 * Theme.zoom)
+    // no taller: the private display's window manager maximizes a window that nearly fills it
     height: Math.round(1090 * Theme.zoom)
     color: Theme.bg1
     flags: Qt.Window | Qt.FramelessWindowHint
@@ -305,16 +303,17 @@ Window {
     }
 
     RunningStandIn {
-        id: failedRows
+        id: lastRows
 
-        scene: "failed"
+        scene: "crash"
         t0: win.t0
     }
 
     RunningWatch {
-        id: failedWatch
+        id: lastWatch
 
-        model: failedRows.rows
+        objectName: "lastWatch"
+        model: lastRows.rows
         ticking: false
         now: win.t0
     }
@@ -332,22 +331,6 @@ Window {
 
         objectName: "manyWatch"
         model: manyRows.rows
-        ticking: false
-        now: win.t0
-    }
-
-    RunningStandIn {
-        id: onlyFailedRows
-
-        scene: "onlyfailed"
-        t0: win.t0
-    }
-
-    RunningWatch {
-        id: onlyFailedWatch
-
-        objectName: "onlyFailedWatch"
-        model: onlyFailedRows.rows
         ticking: false
         now: win.t0
     }
@@ -398,11 +381,11 @@ Window {
         }
 
         Caps {
-            text: "Rows · 620, 478, 440, 380"
+            text: "Rows · 620, 478, 460, 380"
         }
 
         Repeater {
-            model: [620, 478, 440, 380]
+            model: [620, 478, 460, 380]
 
             delegate: Rectangle {
                 id: wide
@@ -423,15 +406,47 @@ Window {
                     watch: codeWatch
                     last: true
                     key: "w" + wide.modelData
-                    kind: "background"
+                    kind: "other"
                     label: "python3 -m http.server 8000 --bind 127.0.0.1 --directory target/doc"
-                    project: "tollbooth"
+                    project: "/home/you/code/tollbooth"
                     status: "running"
-                    exitCode: 0
                     startedMs: win.t0 - 1600000
-                    endedMs: 0
                     addresses: "localhost:8000"
                 }
+            }
+        }
+
+        Item {
+            width: 1
+            height: Theme.space8
+        }
+
+        Caps {
+            text: "From last time, at its tightest · 380"
+        }
+
+        Rectangle {
+            width: Math.round(380 * Theme.zoom)
+            height: tight.height + 2
+            color: Theme.bg1
+            border.color: Theme.line
+
+            RunningRow {
+                id: tight
+
+                objectName: "tightRow"
+                x: 1
+                y: 1
+                width: parent.width - 2
+                watch: codeWatch
+                last: true
+                key: "t1"
+                kind: "background"
+                label: "npm run dev --prefix site"
+                project: "/home/you/code/tollbooth"
+                status: "fromLastTime"
+                startedMs: win.t0 - 5190000
+                addresses: "localhost:5173"
             }
         }
     }
@@ -477,7 +492,8 @@ Window {
         }
 
         Caps {
-            text: "Status: stopped by you, failed to start, two addresses, no web page, four"
+            // the first two rows give kind and status as the engine spells them: "Background", "FromLastTime"
+            text: "From last time · stopping · two addresses · no web page · four"
         }
 
         Rectangle {
@@ -497,28 +513,24 @@ Window {
                     width: parent.width
                     watch: codeWatch
                     key: "s1"
-                    kind: "background"
+                    kind: "Background"
                     label: "npm run dev --prefix site"
-                    project: "tollbooth"
-                    status: "stopped"
-                    exitCode: 0
-                    startedMs: win.t0 - 1600000
-                    endedMs: win.t0 - 60000
-                    addresses: "localhost:5173"
+                    project: "/home/you/code/tollbooth/"
+                    status: "FromLastTime"
+                    startedMs: win.t0 - 5190000
+                    addresses: ["localhost:5173"]
                 }
 
                 RunningRow {
                     width: parent.width
                     watch: codeWatch
                     key: "s2"
-                    kind: "background"
-                    label: "npm run preview --prefix site"
-                    project: "tollbooth"
-                    status: "failed"
-                    exitCode: 0
+                    kind: "Other"
+                    label: "node server.js"
+                    project: "C:\\code\\fieldnotes"
+                    status: "Stopping"
                     startedMs: win.t0 - 60000
-                    endedMs: win.t0 - 60000
-                    addresses: ""
+                    addresses: ["localhost:4000"]
                 }
 
                 RunningRow {
@@ -527,11 +539,9 @@ Window {
                     key: "s3"
                     kind: "background"
                     label: "docker compose up"
-                    project: "tollbooth"
+                    project: "/home/you/code/tollbooth"
                     status: "running"
-                    exitCode: 0
                     startedMs: win.t0 - 7398000
-                    endedMs: 0
                     addresses: ["localhost:8080", "localhost:5432"]
                 }
 
@@ -541,11 +551,9 @@ Window {
                     key: "s5"
                     kind: "background"
                     label: "npx y-websocket"
-                    project: "tollbooth"
+                    project: "/home/you/code/tollbooth"
                     status: "running"
-                    exitCode: 0
                     startedMs: win.t0 - 724000
-                    endedMs: 0
                     addresses: "ws://localhost:1234"
                     onOpenRequested: url => win.opened = url
                 }
@@ -557,11 +565,9 @@ Window {
                     key: "s4"
                     kind: "background"
                     label: "npm run storybook --prefix site"
-                    project: "tollbooth"
+                    project: ""
                     status: "running"
-                    exitCode: 0
                     startedMs: win.t0 - 8000
-                    endedMs: 0
                     addresses: "0.0.0.0:6006 http://localhost:6007/ localhost:6008 localhost:6009"
                 }
             }
@@ -580,8 +586,8 @@ Window {
         }
 
         Rectangle {
-            width: Math.round(456 * Theme.zoom)
-            height: Math.round(210 * Theme.zoom)
+            width: Math.round(480 * Theme.zoom)
+            height: Math.round(200 * Theme.zoom)
             color: Theme.bg1
             border.color: Theme.line
 
@@ -605,25 +611,26 @@ Window {
         }
 
         Caps {
-            text: "One running, one failed"
+            text: "After a crash: two from last time, one new"
         }
 
         Rectangle {
-            width: Math.round(456 * Theme.zoom)
-            height: Math.round(210 * Theme.zoom)
+            width: Math.round(480 * Theme.zoom)
+            height: Math.round(244 * Theme.zoom)
             color: Theme.bg1
             border.color: Theme.line
 
             Bar {
-                id: failedBar
+                id: lastBar
 
+                objectName: "lastBar"
                 x: 1
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 1
                 width: parent.width - 2
-                watch: failedWatch
-                chip.open: failedPop.visible
-                chip.onClicked: failedPop.visible ? failedPop.close() : failedPop.open()
+                watch: lastWatch
+                chip.open: lastPop.visible
+                chip.onClicked: lastPop.visible ? lastPop.close() : lastPop.open()
             }
         }
 
@@ -637,8 +644,8 @@ Window {
         }
 
         Rectangle {
-            width: Math.round(456 * Theme.zoom)
-            height: Math.round(392 * Theme.zoom)
+            width: Math.round(480 * Theme.zoom)
+            height: Math.round(376 * Theme.zoom)
             color: Theme.bg1
             border.color: Theme.line
 
@@ -662,17 +669,12 @@ Window {
         }
 
         Caps {
-            text: "Nothing runs: no item. Nothing runs, one failed"
+            text: "Nothing runs: no item"
         }
 
         Bar {
-            width: Math.round(456 * Theme.zoom)
+            width: Math.round(480 * Theme.zoom)
             watch: noWatch
-        }
-
-        Bar {
-            width: Math.round(456 * Theme.zoom)
-            watch: onlyFailedWatch
         }
     }
 
@@ -686,20 +688,19 @@ Window {
         visible: true
         onStopRequested: key => twoRows.stop(key)
         onStopAllRequested: twoRows.stopAll()
-        onDismissRequested: key => twoRows.dismiss(key)
         onOpenRequested: url => win.opened = url
     }
 
     RunningPopover {
-        id: failedPop
+        id: lastPop
 
-        parent: failedBar.chip
-        watch: failedWatch
+        objectName: "lastPop"
+        parent: lastBar.chip
+        watch: lastWatch
         closePolicy: Popup.NoAutoClose
         visible: true
-        onStopRequested: key => failedRows.stop(key)
-        onStopAllRequested: failedRows.stopAll()
-        onDismissRequested: key => failedRows.dismiss(key)
+        onStopRequested: key => lastRows.stop(key)
+        onStopAllRequested: lastRows.stopAll()
         onOpenRequested: url => win.opened = url
     }
 
@@ -713,7 +714,6 @@ Window {
         visible: true
         onStopRequested: key => manyRows.stop(key)
         onStopAllRequested: manyRows.stopAll()
-        onDismissRequested: key => manyRows.dismiss(key)
         onOpenRequested: url => win.opened = url
     }
 

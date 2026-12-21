@@ -2,10 +2,10 @@ import QtQuick
 import QtQuick.Controls.Basic
 import LlmPanel
 
-// The status bar's last item, on every screen: how many processes the coding agent left running,
-// and the way to their list. There while something runs or a failure is listed; a click opens
-// RunningPopover over it. Its tint reaches 6 px past its own box on each side, so in the bar's row
-// its words keep the bar's spacing.
+// The status bar's last item, on every screen: how many processes the coding agent started are
+// running, and the way to their list. There while something runs; a click opens RunningPopover over
+// it. Its tint reaches 6 px past its own box on each side, so in the bar's row its words keep the
+// bar's spacing.
 AbstractButton {
     id: chip
 
@@ -14,7 +14,7 @@ AbstractButton {
     property bool open: false
     readonly property bool lit: hovered || down || open || visualFocus
 
-    visible: watch.alive > 0 || watch.failed > 0 || open
+    visible: watch.count > 0 || open
     implicitWidth: said.implicitWidth
     implicitHeight: Math.round(18 * Theme.zoom)
     padding: 0
@@ -22,7 +22,7 @@ AbstractButton {
     rightInset: -Theme.space6
     hoverEnabled: true
     focusPolicy: Qt.TabFocus
-    Accessible.name: qsTr("Running: %1").arg(watch.alive)
+    Accessible.name: qsTr("Running: %1").arg(watch.count)
     Keys.onReturnPressed: click()
     Keys.onEnterPressed: click()
 
@@ -45,15 +45,14 @@ AbstractButton {
 
             StatusDot {
                 anchors.verticalCenter: parent.verticalCenter
-                tone: chip.watch.alive > 0 ? "ok" : chip.watch.failed > 0 ? "bad" : ""
+                tone: chip.watch.count > 0 ? "ok" : ""
             }
 
             Row {
                 anchors.verticalCenter: parent.verticalCenter
-                visible: chip.watch.alive > 0 || chip.watch.failed === 0
 
                 Text {
-                    text: chip.watch.alive
+                    text: chip.watch.count
                     color: chip.lit ? Theme.text : Theme.textDim
                     font.family: Theme.monoFamily
                     font.pixelSize: Theme.monoSizeSmall
@@ -66,16 +65,6 @@ AbstractButton {
                     font.pixelSize: Theme.monoSizeSmall
                     font.wordSpacing: Theme.monoWordSpacing
                 }
-            }
-
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                visible: chip.watch.failed > 0
-                text: (chip.watch.alive > 0 ? "· " : "") + qsTr("%1 failed").arg(chip.watch.failed)
-                color: Theme.bad
-                font.family: Theme.monoFamily
-                font.pixelSize: Theme.monoSizeSmall
-                font.wordSpacing: Theme.monoWordSpacing
             }
         }
     }
