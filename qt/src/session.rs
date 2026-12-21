@@ -1063,8 +1063,13 @@ impl Session {
                 continue;
             }
             let rows = rows::rows_of(m, i, streaming, compacted, &look);
-            if streaming {
+            // (its last update too: the colours are there, and the window needn't make them)
+            let was_streaming = v.cache.get(i).is_some_and(|(_, old)| old.first().is_some_and(|r| r.streaming));
+            if streaming || was_streaming {
                 v.colours.fill(&rows, &look);
+            }
+            if !streaming && was_streaming {
+                v.colours.clear();
             }
             if i < v.cache.len() {
                 v.cache[i] = (k, rows);
@@ -2174,6 +2179,37 @@ mod tests {
             assert!(text.contains("- The user asked for scripted replies and got them.") && !text.contains("apples"), "{text}");
             // the first message after the summary says so
             assert!(t.win().rows.iter().any(|r| r.msg == 4 && r.head.compacted));
+            t.check_rows();
+        });
+    }
+
+    /// The window colours a code row that comes without colours, on its own thread: a reply that
+    /// just streamed never leaves it one, however it ended.
+    #[test]
+    fn a_finished_replys_code_comes_coloured() {
+        isolated("a_finished_replys_code_comes_coloured", || {
+            let mut t = T::new();
+            let coloured = |t: &T, from: usize| {
+                let code: Vec<&Row> = t.win().rows.iter().filter(|r| r.msg >= from && r.kind == RowKind::Block(Kind::Code)).collect();
+                for r in &code {
+                    let want = crate::markdown::tests::coloured_from_the_start(&r.block.code, &r.block.lang, &Look::default());
+                    assert!(!r.streaming && r.code_html.borrow().as_deref() == Some(want.as_str()), "{}", r.block.code);
+                }
+                code.len()
+            };
+            t.send("hello");
+            assert_eq!(t.done(), "");
+            assert!(coloured(&t, 0) > 0, "the scripted reply has code");
+            assert!(t.s.views[&1].colours.is_empty(), "nothing kept after it");
+            // the next one too, and one stopped in its code
+            t.send("[[slow]] hello again");
+            t.until("some of it", |t| t.s.core.live_chat().is_some() && t.win().rows.last().is_some_and(|r| r.msg == 3 && !r.block.html.is_empty()));
+            t.act(Act::Stop);
+            t.done();
+            coloured(&t, 2);
+            t.send("and again");
+            assert_eq!(t.done(), "");
+            assert!(coloured(&t, 4) > 0);
             t.check_rows();
         });
     }

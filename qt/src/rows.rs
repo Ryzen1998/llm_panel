@@ -66,6 +66,14 @@ impl Row {
             && self.head == o.head
             && (self.art_version, self.art_versions) == (o.art_version, o.art_versions)
     }
+
+    /// Takes over the colours of the row it replaces, when that shows the same code.
+    pub fn keep_colours(&self, old: &Row) {
+        let mut mine = self.code_html.borrow_mut();
+        if mine.is_none() && self.kind == old.kind && self.block == old.block {
+            *mine = old.code_html.take();
+        }
+    }
 }
 
 fn head_of(m: &Message, streaming: bool, compacted: bool) -> Head {
@@ -173,6 +181,11 @@ impl Colours {
 
     pub fn clear(&mut self) {
         self.0.clear();
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     /// Lines coloured so far, over all blocks.
@@ -302,6 +315,26 @@ mod tests {
             for (lang, code, html) in coloured(&mut c, content, &look) {
                 assert_eq!(html, markdown::tests::coloured_from_the_start(&code, &lang, &look), "{content}");
             }
+        }
+    }
+
+    /// A message whose facts changed (Remember this, a version) gets new rows: the same code keeps
+    /// the colours it has, other code doesn't.
+    #[test]
+    fn a_row_that_replaces_one_with_the_same_code_keeps_its_colours() {
+        let look = Look::default();
+        let rows = |content: &str, remembered: &[&str]| rows_of(&Message { remembered: remembered.iter().map(|s| s.to_string()).collect(), ..reply(content) }, 0, false, false, &look);
+        let old = rows("```rust\nfn a() {}\n```", &[]);
+        *old[0].code_html.borrow_mut() = Some("colours".into());
+        for (new, want) in [
+            (rows("```python\nfn a() {}\n```", &[]), None),
+            (rows("```rust\nfn b() {}\n```", &[]), None),
+            (rows("fn a() {}", &[]), None),
+            (rows("```rust\nfn a() {}\n```", &["a fact"]), Some("colours")),
+        ] {
+            new[0].keep_colours(&old[0]);
+            assert!(!new[0].same(&old[0]));
+            assert_eq!(new[0].code_html.borrow().as_deref(), want);
         }
     }
 

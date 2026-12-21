@@ -821,6 +821,7 @@ impl qobject::MessageModel {
         for i in 0..common {
             let row = new.next().unwrap();
             if !self.rows[start + i].same(&row) {
+                row.keep_colours(&self.rows[start + i]);
                 self.as_mut().rust_mut().rows[start + i] = row;
                 lo = lo.min(start + i);
                 hi = start + i;
