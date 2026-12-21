@@ -890,7 +890,7 @@ impl Worker {
             self.sync_plan_mode(sid);
         }
         // never on another model than the one picked
-        if !self.sync_model(sid) {
+        if !self.model_or_say(sid) {
             return;
         }
         self.n += 1;
@@ -972,10 +972,8 @@ impl Worker {
         let Some(sess) = self.sessions.get(sid) else { return true };
         let want = match self.picks.route(&self.routes, sess.mode) {
             Ok(r) => r.clone(),
-            Err(e) => {
-                self.error(e);
-                return false;
-            }
+            // (the screen says it above the composer; `model_or_say` tells it when it's in the way)
+            Err(_) => return false,
         };
         let level = sess.effort.as_deref().map_or(Effort::High, screen_level);
         let effort = want.effort(level);
@@ -997,6 +995,16 @@ impl Worker {
             x.selected = Some(next);
         }
         true
+    }
+
+    /// `sync_model`, for something that can't go on without the model: says why when it's missing.
+    fn model_or_say(&mut self, sid: &str) -> bool {
+        let missing = self.sessions.get(sid).and_then(|x| self.picks.route(&self.routes, x.mode).err());
+        if let Some(e) = missing {
+            self.error(e);
+            return false;
+        }
+        self.sync_model(sid)
     }
 
     /// A request dsh is about to send to a model ([`models::may_send`]).
@@ -1645,7 +1653,7 @@ impl Worker {
                 // ends plan mode. The rest of the turn is the build model's: dsh reads the session's
                 // model at each step, so it must have it before the plan's call returns.
                 let sid = a.session.clone();
-                if !self.sync_model(&sid) {
+                if !self.model_or_say(&sid) {
                     // the card stays; the error says why
                     return;
                 }

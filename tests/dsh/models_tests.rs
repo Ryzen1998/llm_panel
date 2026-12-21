@@ -321,3 +321,45 @@ fn the_agent_never_finds_the_keys() {
     assert_eq!(String::from_utf8_lossy(&hits.stdout), "", "a key in dsh's folder");
     assert!(wait(1, || true));
 }
+
+/// A 5.6 session whose tools change (an MCP server set up between two messages) and whose system
+/// prompt may (Plan, then Turbo): the request's start stays byte for byte, so the prompt cache
+/// holds, and the change comes later in the conversation.
+#[test]
+fn a_change_of_tools_keeps_the_start_of_a_claude_5_6_request() {
+    if !on("a_change_of_tools_keeps_the_start_of_a_claude_5_6_request") {
+        return;
+    }
+    let home = std::env::var("HOME").unwrap();
+    assert!(home.contains("/target/"), "this test writes LocalLM's MCP file: a fake HOME only");
+    let file = llm_panel_engine::store::root().join("mcp.json");
+    let _ = std::fs::remove_file(&file);
+    let mut a = agent("models-tools", "claude", "claude");
+    let w0 = away().len();
+    let sid = a.session(ApprovalMode::Plan);
+    plan_then_build(&mut a, &sid, "Please run scenario:planbuild");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+
+    let echo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/dsh/mcp_echo.py");
+    let entry = serde_json::json!({"command": "/usr/bin/python3", "args": ["-I", echo, a.project.join("echo.jsonl")]});
+    std::fs::write(&file, serde_json::json!({"mcpServers": {"echo": entry}}).to_string()).unwrap();
+    a.send(Cmd::AttachSession { session_id: sid.clone() });
+    let mine = sid.clone();
+    a.until(90, move |e| matches!(e, Ev::McpReady { session_id, tool_count: 1, .. } if *session_id == mine));
+    a.say_to(&sid, "Hello again");
+    a.turn_done(&sid, 120);
+    let _ = std::fs::remove_file(&file);
+
+    assert_eq!(refused(w0), Vec::<String>::new());
+    // the conversation's own requests: not the title's, nor the subagent's
+    let all = away()[w0..].to_vec();
+    let main: Vec<&Value> = all.iter().filter(|r| !r["body"]["messages"][0].to_string().contains("Agent lead") && r["body"]["tools"].as_array().is_some_and(|t| t.len() > 3)).collect();
+    let last = main.last().expect("requests");
+    let offers = |r: &Value| r["offered"].to_string().contains("mcp__echo__shout");
+    assert!(!offers(main[0]) && offers(last), "the new tool never reached the model: {}", last["offered"]);
+    for r in &main {
+        assert_eq!(r["body"]["tools"].to_string(), main[0]["body"]["tools"].to_string(), "request {}: the tools at its start changed", r["n"]);
+        assert_eq!(r["body"]["system"].to_string(), main[0]["body"]["system"].to_string(), "request {}: the system prompt at its start changed", r["n"]);
+    }
+    assert!(last["beta"].as_str().is_some_and(|b| b.contains("inline-tools-2026-09-15")) && last["body"]["messages"].to_string().contains("tool_addition"));
+}

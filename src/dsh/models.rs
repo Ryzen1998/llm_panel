@@ -173,11 +173,24 @@ fn company(v: Vendor, p: &ModelProfile, routes: &[&Route], gated: bool) -> Value
             let levels: Map<String, Value> = m.levels.iter().map(|l| (m.wire(*l).to_string(), json!(if *l == Effort::Off { off } else { m.wire(*l) }))).collect();
             o.insert("reasoningEfforts".into(), if levels.is_empty() { json!(false) } else { Value::Object(levels) });
             let compat = match v {
-                Vendor::Anthropic => json!({"forceAdaptiveThinking": m.think == Think::Adaptive, "supportsTemperature": m.sampling}),
+                Vendor::Anthropic => {
+                    let mut c = json!({"forceAdaptiveThinking": m.think == Think::Adaptive, "supportsTemperature": m.sampling});
+                    if m.changes {
+                        for k in ["supportsMidConvoSystemMessages", "supportsMidConvoToolChanges", "supportsStrictTools"] {
+                            c[k] = json!(true);
+                        }
+                    }
+                    c
+                }
                 Vendor::DeepSeek => json!({"supportsStore": false, "maxTokensField": "max_tokens", "requiresReasoningContentOnAssistantMessages": true, "thinkingFormat": "deepseek"}),
                 _ => json!({}),
             };
             o.insert("compat".into(), compat);
+        }
+        if v == Vendor::Anthropic {
+            // each request carries the whole conversation: Anthropic keeps no thread of it between
+            // requests (pi-ai would use them on the company's own address only, so no test sees it)
+            o.entry("compat").or_insert_with(|| json!({}))["supportsMessageThreads"] = json!(false);
         }
         models.push(Value::Object(o));
     }

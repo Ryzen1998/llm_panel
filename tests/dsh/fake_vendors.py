@@ -36,6 +36,10 @@ CLAUDE.update({
     "claude-opus-4-6": ("off", True, True, True, True), "claude-sonnet-4-6": ("off", True, True, True, True),
     "claude-opus-4-5": ("off", False, True, True, True), "claude-haiku-4-5": ("off", False, True, True, True),
 })
+# a system message, and tools added or taken away, in mid-conversation (not Sonnet 5, nor 4.7 and before)
+CLAUDE_CHANGES = {"claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5-5", "claude-sonnet-5-5",
+                  "claude-haiku-5-5", "claude-opus-5", "claude-opus-4-8"}
+INLINE_TOOLS = "inline-tools-2026-09-15"
 CLAUDE_FIELDS = {"model", "messages", "max_tokens", "system", "stream", "tools", "tool_choice", "thinking", "output_config", "metadata",
                  "temperature", "top_p", "top_k", "stop_sequences", "cache_control", "service_tier", "container", "inference_geo", "diagnostics", "speed"}
 GPT_NO_OFF = ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra", "gpt-5", "gpt-5-mini", "o3")
@@ -115,9 +119,19 @@ def check_claude(h, b):
 
     if isinstance(b.get("system"), list):
         blocks(b["system"])
-    for tool in b.get("tools") or []:
+    inline = INLINE_TOOLS in (h.get("anthropic-beta") or "")
+    need(not inline or model in CLAUDE_CHANGES, f"{INLINE_TOOLS}: not supported on this model.")
+    known = {}
+
+    def tool_ok(tool):
         marks[0] += bool(tool.get("cache_control"))
         need(re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", tool.get("name", "")), "tools.name: not a name")
+        need(isinstance(tool.get("input_schema"), dict), "tools.input_schema: Field required")
+        need(not tool.get("strict") or tool["input_schema"].get("additionalProperties") is False, "tools.strict: additionalProperties must be false")
+    for tool in b.get("tools") or []:
+        tool_ok(tool)
+        known[tool["name"]] = not tool.get("defer_loading")
+    need(not known or any(known.values()), "tools: at least one tool must not be deferred")
     msgs = b.get("messages")
     need(isinstance(msgs, list) and msgs, "messages: at least one message is required")
     need(msgs[-1]["role"] != "assistant", "This model does not support assistant message prefill. The conversation must end with a user message.")
@@ -126,7 +140,21 @@ def check_claude(h, b):
     for i, m in enumerate(msgs):
         need(m["role"] in ("user", "assistant", "system"), "messages.role: not a role")
         if m["role"] == "system":  # a note in mid-conversation, on the models that take them
-            blocks(m["content"])
+            need(model in CLAUDE_CHANGES, f"messages.{i}.role: \"system\" is not supported on this model.")
+            need(not waiting, f"messages.{i}: `tool_result` blocks must follow their `tool_use` immediately.")
+            for x in blocks(m["content"]):
+                need(x["type"] in ("text", "tool_addition", "tool_removal"), f"messages.{i}.content: {x['type']} is not allowed in a system message")
+                if x["type"] == "text":
+                    continue
+                need(inline, f"messages.{i}.content: {x['type']} needs the {INLINE_TOOLS} beta")
+                t = x["tool"]
+                if x["type"] == "tool_addition":
+                    need(t["type"] == "tool_definition", "tool_addition.tool: not a definition")
+                    tool_ok(t["definition"])
+                    known[t["definition"]["name"]] = True
+                else:
+                    need(t["type"] == "tool_reference" and known.get(t["name"]), f"tool_removal: no tool called {t['name']}")
+                    known[t["name"]] = False
             continue
         c = blocks(m["content"])
         if m["role"] == "assistant":
@@ -164,7 +192,14 @@ def from_claude(b):
                 out.append({"role": "tool", "tool_call_id": x["tool_use_id"], "content": base.text_of(x.get("content") or "")})
         if m["role"] == "assistant" or any(x["type"] == "text" for x in c):
             out.append({"role": m["role"], "content": "\n".join(x["text"] for x in c if x["type"] == "text")})
-    return {"messages": out, "tools": [{"function": {"name": t["name"]}} for t in b.get("tools") or []]}
+    tools = {t["name"]: None for t in b.get("tools") or [] if not t.get("defer_loading")}
+    for m in b["messages"]:
+        for x in m["content"] if m["role"] == "system" and isinstance(m["content"], list) else []:
+            if x["type"] == "tool_addition":
+                tools[x["tool"]["definition"]["name"]] = None
+            elif x["type"] == "tool_removal":
+                tools.pop(x["tool"]["name"], None)
+    return {"messages": out, "tools": [{"function": {"name": t}} for t in tools]}
 
 
 # ---------------------------------------------------------------- OpenAI
@@ -379,7 +414,7 @@ class Handler(base.Handler):
         words = base.last_user(asked["messages"])[1]
         thinking = (thinking or "A short thought.") if on else ""
         base.LOG.write(json.dumps({"t": time.time(), "n": k, "vendor": vendor, "method": "POST", "path": self.path, "key": self.key(vendor)[-4:], "model": b["model"],
-                                   "agent": self.headers.get("User-Agent"), "headers": sorted(self.headers.keys()), "cache_marks": marks, "pictures": pictures(b), "body": b,
+                                   "agent": self.headers.get("User-Agent"), "headers": sorted(self.headers.keys()), "beta": self.headers.get("anthropic-beta"), "offered": [t["function"]["name"] for t in asked["tools"]], "cache_marks": marks, "pictures": pictures(b), "body": b,
                                    "messages": asked["messages"], "step": at, "reply": {"text": text, "calls": [c[0] for c in calls]}}) + "\n")
         print(f"fake-vendors: #{k} {vendor} {b['model']} tools={len(b.get('tools') or [])} step={at} -> {[c[0] for c in calls] or 'text'}", flush=True)
         if "[[fail]]" in words:

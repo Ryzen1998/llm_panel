@@ -54,6 +54,10 @@ pub struct Model {
     /// dsh's catalog has it, with the switches its protocol needs.
     #[serde(skip)]
     pub in_dsh: bool,
+    /// Not in dsh's catalog, and known to take a new system prompt or tool in mid-conversation
+    /// (and strict tools), so the request's start, and with it the prompt cache, stays as it was.
+    #[serde(skip)]
+    pub changes: bool,
 }
 
 impl Model {
@@ -218,6 +222,7 @@ fn row(line: &str) -> Option<Model> {
         },
         sampling: sampling == "y",
         in_dsh: in_dsh == "y",
+        changes: in_dsh == "c",
     })
 }
 
@@ -304,6 +309,9 @@ mod tests {
         let dated = Vendor::Anthropic.model("claude-haiku-4-5-20251001", None);
         assert!(dated.think == Think::Budget && !dated.in_dsh && dated.id == "claude-haiku-4-5-20251001");
         assert_eq!(Vendor::OpenAI.model("gpt-5.2-2026-01-05", None).context, 400_000);
+        let changes = |id: &str| Vendor::Anthropic.model(id, None).changes;
+        assert!(changes("claude-opus-5-6") && changes("claude-sonnet-5-6"));
+        assert!(!["claude-sonnet-5", "claude-sonnet-4-6", "claude-opus-5-7", "claude-opus-9"].iter().any(|id| changes(id)));
         let new = Vendor::Anthropic.model("claude-opus-9", None);
         assert!(new.think == Think::Adaptive && !new.sampling && !new.levels.contains(&Effort::Off));
         let listed = Model { id: "claude-opus-9".into(), context: 2_000_000, ..new };

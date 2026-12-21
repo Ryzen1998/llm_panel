@@ -741,7 +741,9 @@ fn publish(st: &mut CodeState, v: &mut View, env: &Env) {
     // the agent's name heads its first item after each message of yours
     let mut need_head = false;
     // the model that wrote it, as the rows before it say (`Item::Model`)
-    let mut who = String::new();
+    // (before the first such row in a session opened again, nobody noted who wrote them)
+    let noted = st.items.iter().any(|it| matches!(it, Item::Model { .. })) || st.models.plan.is_some() || st.models.build.is_some();
+    let mut who = if noted && !st.items.is_empty() { "Agent".to_string() } else { String::new() };
     let rows: Vec<String> = st
         .items
         .iter()
