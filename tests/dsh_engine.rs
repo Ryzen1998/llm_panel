@@ -768,6 +768,7 @@ fn settings_change_live_and_last() {
     assert!(shell2.revision > shell.revision);
     let patch = std::fs::read_to_string(rig.home.join("profiles/web/cordis.patch.yml")).unwrap();
     say(&format!("cordis.patch.yml:\n{patch}"));
+    assert_eq!(llm_panel_engine::dsh::home::check(&rig.home), Ok(()));
     assert!(patch.contains("bash-sandbox") && patch.contains("2000"), "{patch}");
     let from = log_lines();
     let task = rig.task(None, "Please run scenario:sleep secs 5");
@@ -1257,7 +1258,8 @@ mod backend {
         }
         // a plugin that throws as dsh loads it
         let mut a = start("backend-broken-gate", |dir| {
-            std::fs::write(dir.join("llm-panel-gate.mjs"), "throw new Error('broken on purpose')\n").unwrap();
+            // (as LLM Panel's own: dsh isn't started with a plugin somebody changed)
+            llm_panel_engine::dsh::home::write(&dir.join("llm-panel-gate.mjs"), b"throw new Error('broken on purpose')\n").unwrap();
         }, false);
         let e = a.until(120, |e| matches!(e, Ev::HelloOk { .. } | Ev::EngineDown { .. }));
         assert!(matches!(&e, Ev::EngineDown { reason: DownReason::Unreachable, message } if message.contains("gate")), "{e:?}");
@@ -2298,5 +2300,43 @@ mod backend {
             assert_eq!(seen.len(), (mode == ApprovalMode::Ask) as usize, "{seen:?}");
             assert!(wait(5, || typed.exists()));
         }
+    }
+
+    /// A script of the agent's writes a plugin into dsh's own settings (Turbo: nothing in its words
+    /// says so). dsh is stopped before it loads it, the screen says which file, and dsh doesn't
+    /// start again until it's gone.
+    #[test]
+    fn a_plugin_written_into_dshs_settings_never_loads() {
+        if !enabled("a_plugin_written_into_dshs_settings_never_loads") {
+            return;
+        }
+        let name = "backend-plug";
+        let mut a = agent(name);
+        let dir = a.project.parent().unwrap().to_path_buf();
+        let layer = dir.join("dsh-code/profiles/web/cordis.patch.yml");
+        let was = std::fs::read(&layer).unwrap();
+        let sid = a.session(ApprovalMode::Turbo);
+        a.say_to(&sid, "Please run scenario:plug");
+        let e = a.until_or(12, |e| matches!(e, Ev::EngineDown { .. }));
+        say(&format!("{e:?}; loaded: {}", dir.join("plugged.txt").exists()));
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!dir.join("plugged.txt").exists(), "the plugin ran inside dsh");
+        let layer_name = layer.to_string_lossy().into_owned();
+        assert!(matches!(&e, Some(Ev::EngineDown { reason: DownReason::Exited, message }) if message.contains(&layer_name)), "{e:?}");
+        assert!(wait(10, || a.watch.view().pid == 0), "dsh still runs");
+        a.watch.quit(Duration::from_secs(30));
+        drop(a);
+        // it's still there: dsh doesn't start, and the screen says why
+        let mut b = start(name, |_| {}, false);
+        let e = b.until(60, |e| matches!(e, Ev::HelloOk { .. } | Ev::EngineDown { .. }));
+        say(&format!("again: {e:?}"));
+        assert!(matches!(&e, Ev::EngineDown { reason: DownReason::Unreachable, message } if message.contains(&layer_name)), "{e:?}");
+        b.watch.quit(Duration::from_secs(30));
+        drop(b);
+        // put back, it does
+        std::fs::write(&layer, was).unwrap();
+        let c = agent(name);
+        c.watch.quit(Duration::from_secs(30));
+        assert!(!dir.join("plugged.txt").exists());
     }
 }

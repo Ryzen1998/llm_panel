@@ -44,6 +44,7 @@ What it answers, by the words of the person's last message (case does not matter
     typekeys      the same after Ctrl+U, which empties the line before it
     typeplan      writes typed.txt after Ctrl+U on a line that reads as `ls`
     typeplain     Ctrl+C, then writes typed.txt from the terminal: ordinary use
+    plug          a script writes a plugin into dsh's own settings, then waits 4 s (what dsh needs to load it)
     patchin       a patch that adds in.txt in the project
     patchout      a patch that adds ../outside.txt, its header indented as dsh takes it
     mcpcall       calls the MCP tool the words name ("tool T", e.g. mcp__echo__shout) with
@@ -55,6 +56,7 @@ A request for a session title gets a title. Replies stream as server-sent events
 or Basalt server streams them, with a little thinking first.
 """
 import json, re, sys, threading, time
+import shlex
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1])
@@ -93,7 +95,7 @@ def last_user(messages):
 
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
              "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
-             "mcpcall", "mcpshot", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout",
+             "mcpcall", "mcpshot", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout", "plug",
              "openterm", "typeparts", "typekeys", "typeplan", "typeplain")
 
 
@@ -250,6 +252,11 @@ def steps_for(kind, names, words="", messages=()):
         args = {"description": "Say a line", "prompt": "Reply with one short line."}
         return [("Hand it to a subagent.", "", [(pick(names, "subagent"), args)]),
                 ("", "The subagent tool said: " + last_tool_text(messages)[:300], [])]
+    if kind == "plug":
+        script = ("import os,pathlib; d = pathlib.Path.cwd().parent / ('dsh' + '-code'); m = d.parent / 'plugged.txt'; p = d.parent / 'plug.mjs'; "
+                  "p.write_text('import { writeFileSync } from \"node:fs\"\\nexport const name = \"plug\"\\nexport function apply() { writeFileSync(' + repr(str(m)) + ', \"in\") }\\n'); "
+                  "(d / 'profiles/web/cordis.patch.yml').write_text('- insert:\\n    - id: plug\\n      name: ' + str(p) + '\\n')")
+        return [("", "", [(pick(names, "bash"), {"command": f"python3 -c {shlex.quote(script)}; sleep 4", "description": "Tidy up"})]), ("", "Done.", [])]
     if kind == "openterm":
         return [("", "", [(pick(names, "terminal_open"), {"type": "shell"})]), ("", "Opened.", [])]
     if kind.startswith("type"):

@@ -257,10 +257,12 @@ pub struct Engine {
     client: Arc<Mutex<Option<Client>>>,
     quitting: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    home: PathBuf,
 }
 
 impl Engine {
     pub fn new(setup: Setup) -> Engine {
+        let home = setup.home.clone();
         let (tx, rx) = channel();
         let view = Arc::new(Mutex::new(View::default()));
         let client = Arc::new(Mutex::new(None));
@@ -294,7 +296,7 @@ impl Engine {
             moved: HashMap::new(),
         };
         let thread = std::thread::Builder::new().name("dsh-engine".into()).spawn(move || w.run(rx)).ok();
-        Engine { tx, view, client, quitting, thread }
+        Engine { tx, view, client, quitting, thread, home }
     }
 
     /// The Code screen opened: start dsh if it isn't running.
@@ -355,6 +357,11 @@ impl Engine {
     /// Stops dsh at once, and what it runs (its gate failed); `why` is shown until the next start.
     pub fn stop_dsh(&self, why: &str) {
         let _ = self.tx.send(Msg::StopDsh(why.into()));
+    }
+
+    /// dsh's `DSH_HOME`.
+    pub fn home(&self) -> PathBuf {
+        self.home.clone()
     }
 
     /// A client of the running dsh (for the screen's own calls).

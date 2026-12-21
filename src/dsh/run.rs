@@ -60,7 +60,8 @@ impl Config {
         Config {
             program: super::program(),
             home: super::code_home(),
-            cwd: crate::store::root(),
+            // (dsh takes a `.env` where it's started, too)
+            cwd: super::code_home(),
             patches: super::code_patches(prof, n_ctx).into_iter().map(|(n, t)| (n.to_string(), t)).collect(),
             agents: None,
             env,
@@ -118,7 +119,7 @@ fn write_patches(cfg: &Config) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
     for (name, text) in &cfg.patches {
         let p = cfg.home.join(name);
-        crate::store::write_atomic(&p, text.as_bytes())?;
+        super::home::write(&p, text.as_bytes())?;
         out.push(p);
     }
     let note = cfg.home.join(AGENTS_FILE);
@@ -143,6 +144,7 @@ impl Instance {
             return Err(format!("DeepSeek Harness isn't installed at {}.", cfg.program.display()));
         }
         let patches = write_patches(cfg)?;
+        super::home::check(&cfg.home)?;
         let port = free_port().ok_or("No free local port for DeepSeek Harness.")?;
         let mut cmd = platform::command(&cfg.program);
         cmd.arg("web");

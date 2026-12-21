@@ -301,6 +301,7 @@ struct Worker {
     lines: HashMap<String, Line>,
     asking: HashMap<String, Asking>,
     rules: RuleBook,
+    rules_path: PathBuf,
     rewinds: Rewinds,
     rewinds_path: PathBuf,
     mcp: Arc<Mcp>,
@@ -326,6 +327,8 @@ fn s(v: &Value, k: &str) -> String {
 impl Worker {
     fn new(d: Dsh, out: Emitter, tx: Sender<In>) -> Worker {
         let rewinds_path = d.rules.with_file_name("rewinds.json");
+        let rules_path = d.rules.clone();
+        super::home::found(&rules_path);
         let (rules, why) = RuleBook::load(d.rules);
         let log = std::env::var_os("LLM_PANEL_DSH_LOG").is_some_and(|v| v != "0");
         if let Some(why) = why {
@@ -339,6 +342,7 @@ impl Worker {
             phase: Phase::Starting { since: Instant::now(), ready_at: None },
             client: None,
             mux: None,
+            rules_path,
             gate_no: None,
             held: VecDeque::new(),
             sessions: HashMap::new(),
@@ -498,6 +502,14 @@ impl Worker {
     fn up(&mut self, client: Client, no: u64) {
         self.gate_no = Some(no);
         self.lines.clear();
+        // dsh's own files are watched while it runs: a change there could take the gate away
+        let tx = self.tx.clone();
+        super::home::watch(self.watch.home(), self.watch.view().pid, move |why| {
+            let _ = tx.send(In::Done(Box::new(move |w: &mut Worker| {
+                w.watch.stop_dsh(&why);
+                w.down(DownReason::Exited, why);
+            })));
+        });
         self.mux = client.mux().ok();
         self.catalog = client.call("models/catalog", json!({}), CALL).ok().and_then(|v| inner(v).ok());
         self.client = Some(client);
@@ -1619,7 +1631,7 @@ impl Worker {
     }
 
     fn save_rules(&self) {
-        if let Err(e) = self.rules.save() {
+        if let Err(e) = super::home::saved(&self.rules_path, || self.rules.save()) {
             self.error(format!("Couldn't save the Always-allow rules: {e}"));
         }
     }

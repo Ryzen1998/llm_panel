@@ -161,7 +161,7 @@ impl Mcp {
         if text == st.text {
             return Ok(false);
         }
-        crate::store::write_atomic(&self.home.join(PATCH_FILE), text.as_bytes())?;
+        super::home::write(&self.home.join(PATCH_FILE), text.as_bytes())?;
         st.text = text;
         Ok(true)
     }

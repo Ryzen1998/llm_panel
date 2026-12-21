@@ -15,6 +15,7 @@ pub mod backend;
 pub mod client;
 pub mod conv;
 pub mod gate;
+pub mod home;
 pub mod mcp;
 pub mod opened;
 pub mod policy;
