@@ -4,9 +4,8 @@ import QtQuick.Controls.Basic
 import LlmPanel
 
 // The quit prompt. Quitting asks only when it would stop something: it says how many processes are
-// running, in the engine's own words (`quit_note`), and names the first few, with nothing to click.
-// "Keep running" has the keyboard; Esc, the cross and a click on it close the prompt and nothing
-// stops.
+// running and names the first few, with nothing to click. "Keep running" has the keyboard; Esc, the
+// cross and a click on it close the prompt and nothing stops.
 Popup {
     id: prompt
 
@@ -14,7 +13,7 @@ Popup {
     // whatever else quitting would end, one sentence each, above the processes' line:
     // "The agent is in the middle of a task; quitting stops it."
     property list<string> reasons: []
-    readonly property int count: watch.count
+    readonly property int count: watch.alive
 
     // "Quit and stop them": stop everything, then quit. The prompt has closed by then.
     signal quitRequested
@@ -132,7 +131,7 @@ Popup {
                         width: parent.width - 2
 
                         Repeater {
-                            model: prompt.watch.first
+                            model: prompt.watch.firstAlive
 
                             delegate: RunningRow {
                                 required property var modelData
@@ -141,13 +140,15 @@ Popup {
                                 width: named.width
                                 watch: prompt.watch
                                 plain: true
-                                last: index === prompt.watch.first.length - 1 && prompt.count <= prompt.watch.first.length
+                                last: index === prompt.watch.firstAlive.length - 1 && prompt.count <= prompt.watch.firstAlive.length
                                 key: modelData.key
                                 kind: modelData.kind
                                 label: modelData.label
                                 project: modelData.project
                                 status: modelData.status
+                                exitCode: modelData.exitCode
                                 startedMs: modelData.startedMs
+                                endedMs: modelData.endedMs
                                 addresses: modelData.addresses
                             }
                         }
@@ -155,12 +156,12 @@ Popup {
                         Item {
                             width: named.width
                             height: Math.round(26 * Theme.zoom)
-                            visible: prompt.count > prompt.watch.first.length
+                            visible: prompt.count > prompt.watch.firstAlive.length
 
                             Text {
                                 x: Math.round(33 * Theme.zoom)
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: qsTr("and %1 more").arg(prompt.count - prompt.watch.first.length)
+                                text: qsTr("and %1 more").arg(prompt.count - prompt.watch.firstAlive.length)
                                 color: Theme.textMuted
                                 font.family: Theme.monoFamily
                                 font.pixelSize: Theme.monoSizeSmall

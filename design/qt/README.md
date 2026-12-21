@@ -97,9 +97,10 @@ python3 design/src/qt_settings.py --display   # on the private display above, in
 and fonts, finding items, the pointer and keyboard, checks, crops and their stacked picture, the
 two ways to run), so a new gallery's script is only its checks. It also asks Qt for eight bits a
 colour channel. A Wayland window without decorations asks for no depth, and Mesa then gives it a
-16-bit surface, which moves every colour a little: the Running list's three pictures were taken
-that way. `qt_running.py` still has its own copy of this code; it moves onto `qt_bench.py`, and
-its pictures get retaken, the next time the Running list changes.
+16-bit surface, which moves every colour a little (the background came out `#101010` where the
+token is `#111214`). `qt_running.py` is older than `qt_bench.py` and still has its own copy of
+this code, with the same request for eight bits; it can move onto `qt_bench.py` when it next
+changes.
 
 ## What the driver adds
 
