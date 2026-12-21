@@ -1,5 +1,7 @@
-//! Artifact blocks in older chats. LLM Panel no longer has artifacts, but replies from before they
-//! were removed still hold their tagged blocks, which stayed in `Message::content`:
+//! Artifact blocks: pages, small apps, charts, diagrams and documents a model writes in a tagged
+//! block of its reply. The egui app no longer shows artifacts: its chats show such a block as code
+//! ([`to_markdown`]). The Qt app shows each as a card that opens beside the chat. The block stays
+//! in `Message::content` either way:
 //!
 //! ```text
 //! <artifact id="pomodoro-timer" type="html" title="Pomodoro timer">
@@ -7,13 +9,15 @@
 //! </artifact>
 //! ```
 //!
-//! [`to_markdown`] turns such a reply into Markdown, each block its title and a fenced code block,
-//! for the chat, Copy and Export. Models didn't always write the block the same way, so [`split`]
-//! takes the attributes in any order and quoting, Claude's MIME types for `type` (or none: the kind
-//! is then guessed from the source), and a code fence inside the block or around it. A block still
-//! being streamed parses too: while its opening tag is unfinished it is [`State::Opening`], and
-//! until its closing tag arrives it is [`State::Writing`].
+//! An artifact's versions are its blocks with the same id along a chat's messages, in order
+//! ([`index`]). Models didn't always write the block the same way, so [`split`] takes the
+//! attributes in any order and quoting, `identifier` for `id` (none: the id is made from the
+//! title), Claude's MIME types for `type` (or none: the kind is then guessed from the source), and
+//! a code fence inside the block or around it. A block still being streamed parses too: while its
+//! opening tag is unfinished it is [`State::Opening`], and until its closing tag arrives it is
+//! [`State::Writing`].
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 /// What a block holds, which decides its code block's language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -39,6 +43,18 @@ impl Kind {
             Kind::Svg => "SVG",
             Kind::Mermaid => "Diagram",
             Kind::Markdown => "Document",
+        }
+    }
+
+    /// The name a block's `type` gives it, as the artifact rule teaches it (and the Qt app's pages
+    /// know it by).
+    pub fn key(self) -> &'static str {
+        match self {
+            Kind::Html => "html",
+            Kind::React => "react",
+            Kind::Svg => "svg",
+            Kind::Mermaid => "mermaid",
+            Kind::Markdown => "markdown",
         }
     }
 
@@ -100,6 +116,8 @@ pub enum State {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Artifact {
+    /// Blocks with the same id are versions of one artifact.
+    pub id: String,
     pub kind: Kind,
     pub title: String,
     pub source: String,
@@ -224,6 +242,27 @@ fn push_text(segs: &mut Vec<Seg>, text: &str) {
 }
 
 
+/// The ids of a chat's artifacts, each with the places of its versions (message, segment) in order.
+pub fn index<'a>(messages: impl IntoIterator<Item = (usize, &'a [Seg])>) -> HashMap<String, Vec<(usize, usize)>> {
+    let places = messages.into_iter().flat_map(|(mi, segs)| {
+        segs.iter().enumerate().filter_map(move |(si, s)| match s {
+            Seg::Art(a) => Some(((mi, si), a.id.as_str())),
+            _ => None,
+        })
+    });
+    index_by(places)
+}
+
+/// [`index`] for blocks a caller keeps its own way: each place a block with this id is at, in the
+/// chat's order; the versions of each id, in order.
+pub fn index_by<'a, P>(places: impl IntoIterator<Item = (P, &'a str)>) -> HashMap<String, Vec<P>> {
+    let mut out: HashMap<String, Vec<P>> = HashMap::new();
+    for (place, id) in places {
+        out.entry(id.to_string()).or_default().push(place);
+    }
+    out
+}
+
 /// A reply as Markdown: each block becomes its title in bold and a fenced code block with the whole
 /// source. A reply without blocks comes back as it is.
 pub fn to_markdown(content: &str) -> Cow<'_, str> {
@@ -297,7 +336,8 @@ fn parse_block(content: &str, at: usize, streaming: bool) -> (Artifact, usize) {
         // the opening tag isn't finished: what it has so far
         let kind = attr(&["type"]).and_then(|t| Kind::parse(&t)).unwrap_or(Kind::Html);
         let title = attr(&["title"]).filter(|t| !t.is_empty()).unwrap_or_default();
-        let art = Artifact { kind, title, source: String::new(), state: State::Opening };
+        let id = attr(&["id", "identifier"]).unwrap_or_default();
+        let art = Artifact { id, kind, title, source: String::new(), state: State::Opening };
         return (art, content.len());
     };
     let self_closing = content[at..at + tag_end].trim_end_matches('>').trim_end().ends_with('/');
@@ -333,6 +373,10 @@ fn parse_block(content: &str, at: usize, streaming: bool) -> (Artifact, usize) {
         .filter(|t| !t.is_empty())
         .or_else(|| guess_title(kind, &source))
         .unwrap_or_else(|| kind.label().to_string());
+    let id = attr(&["id", "identifier"])
+        .map(|i| i.trim().to_string())
+        .filter(|i| !i.is_empty())
+        .unwrap_or_else(|| slug(&title));
     // the rest of the closing tag's line goes with the block when it's blank
     let mut end = end;
     if state == State::Done {
@@ -342,7 +386,21 @@ fn parse_block(content: &str, at: usize, streaming: bool) -> (Artifact, usize) {
             end = (end + line.len() + 1).min(content.len());
         }
     }
-    (Artifact { kind, title, source, state }, end)
+    (Artifact { id, kind, title, source, state }, end)
+}
+
+/// `Pomodoro Timer!` → `pomodoro-timer`.
+fn slug(title: &str) -> String {
+    let mut s = String::new();
+    for c in title.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            s.push(c);
+        } else if !s.is_empty() && !s.ends_with('-') {
+            s.push('-');
+        }
+    }
+    let s = s.trim_end_matches('-').to_string();
+    if s.is_empty() { "artifact".into() } else { s }
 }
 
 /// The attributes of an opening tag (`tag` starts at `<artifact`), and the length of the tag up to
@@ -542,7 +600,7 @@ mod tests {
         assert_eq!(segs.len(), 3);
         assert_eq!(segs[0], Seg::Text("Here it is:\n\n".into()));
         let Seg::Art(a) = &segs[1] else { panic!() };
-        assert_eq!((a.kind, a.title.as_str(), a.state), (Kind::Html, "Pomodoro timer", State::Done));
+        assert_eq!((a.id.as_str(), a.kind, a.title.as_str(), a.state), ("timer", Kind::Html, "Pomodoro timer", State::Done));
         assert_eq!(a.source, PAGE);
         assert_eq!(segs[2], Seg::Text("\nEnjoy!".into()));
     }
@@ -552,22 +610,22 @@ mod tests {
         let msg = "<artifact title='Tom &amp; Jerry' type=\"application/vnd.ant.react\" identifier=cats>\nexport default function A() { return <b/> }\n</artifact>";
         let segs = split(msg, false);
         let a = arts(&segs)[0];
-        assert_eq!((a.kind, a.title.as_str()), (Kind::React, "Tom & Jerry"));
+        assert_eq!((a.id.as_str(), a.kind, a.title.as_str()), ("cats", Kind::React, "Tom & Jerry"));
         // Claude's own tag name, upper case, and MIME types
         let msg = "<antArtifact identifier=\"d\" type=\"image/svg+xml\" title=\"Dot\">\n<svg></svg>\n</antArtifact>";
         let a = split(msg, false).into_iter().next().unwrap();
         assert!(matches!(a, Seg::Art(Artifact { kind: Kind::Svg, state: State::Done, .. })));
         let msg = "<ARTIFACT ID=\"x\" TYPE=\"MERMAID\">\ngraph TD; A-->B\n</ARTIFACT>";
         let a = arts(&split(msg, false))[0].clone();
-        assert_eq!(a.kind, Kind::Mermaid);
+        assert_eq!((a.id.as_str(), a.kind), ("x", Kind::Mermaid));
     }
 
     #[test]
     fn missing_attributes_are_guessed() {
         let a = arts(&split(&format!("<artifact>\n{PAGE}\n</artifact>"), false))[0].clone();
-        assert_eq!((a.kind, a.title.as_str()), (Kind::Html, "Timer"));
+        assert_eq!((a.kind, a.title.as_str(), a.id.as_str()), (Kind::Html, "Timer", "timer"));
         let a = arts(&split("<artifact title=\"Flow!\">\nflowchart LR\n  a --> b\n</artifact>", false))[0].clone();
-        assert_eq!((a.kind, a.title.as_str()), (Kind::Mermaid, "Flow!"));
+        assert_eq!((a.kind, a.title.as_str(), a.id.as_str()), (Kind::Mermaid, "Flow!", "flow"));
         let a = arts(&split("<artifact>\n# Plan\n\nSteps.\n</artifact>", false))[0].clone();
         assert_eq!((a.kind, a.title.as_str()), (Kind::Markdown, "Plan"));
         let a = arts(&split("<artifact type=\"python\">\nimport React from 'react'\nexport default () => null\n</artifact>", false))[0].clone();
@@ -615,7 +673,7 @@ mod tests {
         let segs = split("Here:\n<artifact id=\"pomodoro\" type=\"html\" title=\"Pomo", true);
         assert_eq!(segs[0], Seg::Text("Here:\n".into()));
         let a = arts(&segs)[0];
-        assert_eq!((a.kind, a.title.as_str(), a.state), (Kind::Html, "", State::Opening));
+        assert_eq!((a.id.as_str(), a.kind, a.title.as_str(), a.state), ("pomodoro", Kind::Html, "", State::Opening));
         // the body streaming in, with a closing tag cut off
         let segs = split("<artifact id=\"t\" type=\"html\" title=\"T\">\n<!DOCTYPE html>\n<p>one</p>\n</arti", true);
         let a = arts(&segs)[0];
@@ -633,7 +691,22 @@ mod tests {
         let segs = split(msg, false);
         assert_eq!(segs.len(), 3);
         assert_eq!(arts(&segs).iter().map(|a| a.title.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+        assert_eq!(arts(&segs).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!(segs[1], Seg::Text("and\n".into()));
+    }
+
+    #[test]
+    fn versions_follow_the_messages() {
+        let v1 = split("<artifact id=\"t\" type=\"html\" title=\"T\">\n<p>1</p>\n</artifact>", false);
+        let other = split("<artifact id=\"o\" type=\"svg\" title=\"O\">\n<svg/>\n</artifact>", false);
+        let v2 = split("Changed it.\n<artifact id=\"t\" type=\"html\" title=\"T\">\n<p>2</p>\n</artifact>", false);
+        let idx = index([(1, v1.as_slice()), (3, other.as_slice()), (5, v2.as_slice())]);
+        assert_eq!(idx["t"], vec![(1, 0), (5, 1)]);
+        assert_eq!(idx["o"], vec![(3, 0)]);
+        // the same for places a caller keeps itself
+        let rows = index_by([(10, "t"), (11, "o"), (14, "t")]);
+        assert_eq!((rows["t"].as_slice(), rows["o"].as_slice()), ([10, 14].as_slice(), [11].as_slice()));
+        assert_eq!([Kind::Html, Kind::React, Kind::Svg, Kind::Mermaid, Kind::Markdown].map(Kind::key), ["html", "react", "svg", "mermaid", "markdown"]);
     }
 
     #[test]

@@ -74,15 +74,16 @@ pub struct Block {
     pub code: String,
     /// Code: the fence's language. Artifact: its kind ("html", "react", …).
     pub lang: String,
-    /// Artifact: its title.
+    /// Artifact: its title, and its id (blocks with the same id are versions of one artifact).
     pub title: String,
+    pub id: String,
     /// Artifact: "opening", "writing" or "done".
     pub state: &'static str,
 }
 
 impl Block {
     fn text(html: String) -> Block {
-        Block { kind: Kind::Text, html, code: String::new(), lang: String::new(), title: String::new(), state: "" }
+        Block { kind: Kind::Text, html, code: String::new(), lang: String::new(), title: String::new(), id: String::new(), state: "" }
     }
 }
 
@@ -95,7 +96,8 @@ pub fn blocks(content: &str, streaming: bool, look: &Look) -> Vec<Block> {
             Seg::Art(a) => out.push(Block {
                 kind: Kind::Artifact,
                 html: String::new(),
-                lang: kind_key(a.kind).into(),
+                lang: a.kind.key().into(),
+                id: a.id,
                 title: a.title.clone(),
                 state: match a.state {
                     State::Opening => "opening",
@@ -107,16 +109,6 @@ pub fn blocks(content: &str, streaming: bool, look: &Look) -> Vec<Block> {
         }
     }
     out
-}
-
-pub fn kind_key(k: artifact::Kind) -> &'static str {
-    match k {
-        artifact::Kind::Html => "html",
-        artifact::Kind::React => "react",
-        artifact::Kind::Svg => "svg",
-        artifact::Kind::Mermaid => "mermaid",
-        artifact::Kind::Markdown => "markdown",
-    }
 }
 
 /// A user's message: their text as written (no Markdown), escaped, line breaks kept.
@@ -169,7 +161,7 @@ fn markdown_blocks(text: &str, look: &Look, out: &mut Vec<Block>) {
                         body.pop();
                     }
                     flush(&mut html, out);
-                    out.push(Block { kind: Kind::Code, html: String::new(), code: body, lang, title: String::new(), state: "" });
+                    out.push(Block { kind: Kind::Code, html: String::new(), code: body, lang, title: String::new(), id: String::new(), state: "" });
                 }
                 _ => {}
             }
@@ -315,7 +307,7 @@ fn markdown_blocks(text: &str, look: &Look, out: &mut Vec<Block>) {
     // a code block still streaming: what has come so far
     if let Some((lang, body)) = code.take() {
         flush(&mut html, out);
-        out.push(Block { kind: Kind::Code, html: String::new(), code: body, lang, title: String::new(), state: "" });
+        out.push(Block { kind: Kind::Code, html: String::new(), code: body, lang, title: String::new(), id: String::new(), state: "" });
     }
     flush(&mut html, out);
 }

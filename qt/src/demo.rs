@@ -289,7 +289,7 @@ mod tests {
         let kinds: std::collections::HashSet<_> = artifacts_chat()
             .iter()
             .flat_map(|m| artifact::split(&m.content, false))
-            .filter_map(|s| if let Seg::Art(a) = s { Some(crate::markdown::kind_key(a.kind)) } else { None })
+            .filter_map(|s| if let Seg::Art(a) = s { Some(a.kind.key()) } else { None })
             .collect();
         assert_eq!(kinds.len(), 5, "{kinds:?}");
     }
