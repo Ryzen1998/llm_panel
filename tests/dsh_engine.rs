@@ -1616,14 +1616,18 @@ mod backend {
         assert!(wait(20, || mcp_rows(&a).iter().any(|(n, r)| n == "echo" && r.status.live())), "{:#?}", a.watch.view().rows);
         // this test's echo server (its log's path is in its command line): only looked at
         let log_s = log.to_string_lossy().into_owned();
-        let pids: Vec<i32> = platform::proc::pids()
-            .into_iter()
-            .filter(|&p| {
-                platform::proc::env_value(p, "LLM_PANEL_MCP_SERVER").as_deref() == Some("echo")
-                    && platform::proc::cmdline(p).is_some_and(|c| String::from_utf8_lossy(&c).contains(&log_s))
-            })
-            .collect();
-        assert!(!pids.is_empty(), "the echo server's process");
+        let find = || -> Vec<i32> {
+            platform::proc::pids()
+                .into_iter()
+                .filter(|&p| {
+                    platform::proc::env_value(p, "LLM_PANEL_MCP_SERVER").as_deref() == Some("echo")
+                        && platform::proc::cmdline(p).is_some_and(|c| String::from_utf8_lossy(&c).contains(&log_s))
+                })
+                .collect()
+        };
+        // the row can show before the server's process carries its marks: wait for it
+        assert!(wait(20, || !find().is_empty()), "the echo server's process");
+        let pids = find();
         // MCP servers alone: the quit prompt doesn't ask for them
         assert!(a.watch.view().quit_note().is_none());
         let at = Instant::now();
