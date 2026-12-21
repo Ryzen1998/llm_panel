@@ -906,9 +906,6 @@ ApplicationWindow {
             case "sidebar":
                 win.sidebarFolded = !win.sidebarFolded;
                 break;
-            case "compare":
-                Placeholders.todo(qsTr("Comparing two models"));
-                break;
             case "mcp":
                 win.openSettings("mcp");
                 break;

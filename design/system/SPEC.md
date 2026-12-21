@@ -401,7 +401,7 @@ All 53 are on `screens/overview.png`. 1440 × 900 unless said.
 | `chat-remember` | the Remember this dialog |
 | `chat-think` | the Think menu over its chip |
 | `chat-palette` | the command palette with a search |
-| `chat-compare` | two models side by side, one composer |
+| `chat-compare` | two models side by side, one composer (not built in the Qt app, by the user's choice, 2026-12-21; the egui app keeps it) |
 | `chat-error` | a reply cut off, and a model that didn't start |
 | `code-empty`, `code-install` | no project yet; the coding agent not installed yet |
 | `code-mcp` | a new session in a project that has its own MCP servers |

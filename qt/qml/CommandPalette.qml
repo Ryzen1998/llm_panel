@@ -34,12 +34,6 @@ Popup {
             "hint": "Ctrl B"
         },
         {
-            "key": "compare",
-            "icon": "columns-2",
-            "text": qsTr("Compare two models"),
-            "hint": ""
-        },
-        {
             "key": "mcp",
             "icon": "plug",
             "text": qsTr("MCP servers…"),
