@@ -14,7 +14,7 @@ base = {"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": f"{T}/run", "LANG": "C.UTF-8
 W = nogpu.wrap()
 qt_app = os.environ.get("QT_APP") or f"{root}/target/release/locallm-app"
 def qt():
-    env = dict(base, HOME=qt_home, QT_QPA_PLATFORM="wayland", LLM_PANEL_QT_STEPS="wait:200;quit")
+    env = dict(base, HOME=qt_home, QT_QPA_PLATFORM="wayland", LLM_PANEL_QT_FAKE="1", LLM_PANEL_SOCK=f"{T}/run/startup.sock", LLM_PANEL_QT_STEPS="wait:200;quit")
     t0 = time.monotonic()
     p = subprocess.Popen(W + [qt_app], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     ms = None
