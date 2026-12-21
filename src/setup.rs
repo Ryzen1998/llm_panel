@@ -47,6 +47,21 @@ pub fn merge_setup_profile(profiles: &mut Vec<ModelProfile>, new: ModelProfile) 
     }
 }
 
+/// Where setup's finished profile goes among the user's, and its index: an existing profile of its
+/// name keeps the user's fields (`merge_setup_profile`); on a fresh install it takes the place of
+/// the default profile while that one's script doesn't exist yet; else it's added.
+pub fn place_setup_profile(profiles: &mut Vec<ModelProfile>, new: ModelProfile) -> usize {
+    if profiles.iter().any(|p| p.name == new.name) {
+        merge_setup_profile(profiles, new)
+    } else if profiles.len() == 1 && profiles[0].use_script && !start_script().is_file() {
+        profiles[0] = new;
+        0
+    } else {
+        profiles.push(new);
+        profiles.len() - 1
+    }
+}
+
 pub fn needs_setup() -> bool {
     !(server::has_basalt() && has_basalt_model() && start_script().is_file())
 }
@@ -114,7 +129,8 @@ fn has_cublas13() -> bool {
     platform::sys::has_system_cublas13()
 }
 
-fn is_blackwell(cap: &str, name: &str) -> bool {
+/// A card Basalt runs on: compute capability 12 or later, or an RTX 50 / Blackwell name.
+pub fn is_blackwell(cap: &str, name: &str) -> bool {
     if let Ok(v) = cap.parse::<f32>() {
         if v >= 12.0 {
             return true;
@@ -203,7 +219,7 @@ impl SetupWizard {
         let ctx_size = self.ctx_size;
         let ram_gb = self.ram_gb;
         std::thread::spawn(move || {
-            let res = run_setup(&tx, &cancel, &ctx, install_opencode, ctx_size, ram_gb);
+            let res = run_setup(&tx, &cancel, &ctx, install_opencode, ctx_size, ram_gb, true);
             let _ = tx.send(SetupEvent::Done(res));
             ctx.request_repaint();
         });
@@ -517,11 +533,15 @@ pub fn run_setup(
     install_opencode: bool,
     ctx_size: u64,
     ram_gb: u64,
+    install_self: bool,
 ) -> Result<(ModelProfile, u64), String> {
     let check_cancel = || -> Result<(), String> { if cancel.load(Ordering::Relaxed) { Err(CANCELLED.into()) } else { Ok(()) } };
 
-    // 0. Self-install binary & desktop entry
-    self_install_panel(tx, ctx);
+    // 0. Self-install binary & desktop entry (the egui app: the program running is `llm-panel`;
+    // the Qt app, not shipping yet, leaves the installed one alone)
+    if install_self {
+        self_install_panel(tx, ctx);
+    }
 
     // 1. Ensure uv is installed
     let uv_bin = if let Some(u) = find_uv() {
@@ -989,13 +1009,7 @@ fn download_model(
                 let frac = (cur as f64 / expected as f64).clamp(0.0, 0.99) as f32;
                 let elapsed = t0.elapsed().as_secs_f64().max(0.5);
                 let mbps = (cur.saturating_sub(start_bytes) as f64 / (1024.0 * 1024.0)) / elapsed;
-                let detail = format!(
-                    "{:.2} / {:.2} GiB  ({:.1} MB/s)",
-                    cur as f64 / (1024.0 * 1024.0 * 1024.0),
-                    expected as f64 / (1024.0 * 1024.0 * 1024.0),
-                    mbps
-                );
-                let _ = tx.send(SetupEvent::Progress(0.14 + frac * 0.78, detail));
+                let _ = tx.send(SetupEvent::Progress(0.14 + frac * 0.78, download_detail(cur, expected, mbps)));
                 ctx.request_repaint();
             },
         )
@@ -1015,6 +1029,25 @@ fn download_model(
     drop(lock);
     let _ = std::fs::remove_file(with_suffix(".lock"));
     Ok(())
+}
+
+/// Where the model's download is: "Downloading · 13.2 of 32.0 GiB · 28 MB/s · about 11 minutes left"
+/// (`mbps`: MiB a second since it started; the time left once there is a speed to go by).
+pub fn download_detail(cur: u64, expected: u64, mbps: f64) -> String {
+    let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
+    let mut s = format!("Downloading · {:.1} of {:.1} GiB", gib(cur), gib(expected));
+    if mbps >= 0.05 {
+        s.push_str(&format!(" · {} MB/s", if mbps >= 10.0 { format!("{mbps:.0}") } else { format!("{mbps:.1}") }));
+        let secs = expected.saturating_sub(cur) as f64 / (mbps * 1024.0 * 1024.0);
+        let left = match secs {
+            s if s < 60.0 => "less than a minute left".to_string(),
+            s if s < 90.0 => "about a minute left".to_string(),
+            s if s < 3600.0 => format!("about {} minutes left", (s / 60.0).round()),
+            s => format!("about {:.1} hours left", s / 3600.0),
+        };
+        s.push_str(&format!(" · {left}"));
+    }
+    s
 }
 
 /// `llm-panel setup`: the same install as the GUI wizard, with progress printed to the terminal.
@@ -1058,7 +1091,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
     let ctx = Repaint::default();
     let ram_gb = wiz.ram_gb;
     std::thread::spawn(move || {
-        let res = run_setup(&tx, &cancel, &ctx, install_opencode, ctx_size, ram_gb);
+        let res = run_setup(&tx, &cancel, &ctx, install_opencode, ctx_size, ram_gb, true);
         let _ = tx.send(SetupEvent::Done(res));
     });
     use std::io::Write;
@@ -1132,6 +1165,17 @@ mod tests {
         let mut ps = vec![ModelProfile { name: "Other".into(), ..Default::default() }];
         assert_eq!(merge_setup_profile(&mut ps, new), 1);
         assert_eq!(ps.len(), 2);
+    }
+
+    #[test]
+    fn the_downloads_progress_reads_as_the_wizard_writes_it() {
+        let g = 1u64 << 30;
+        assert_eq!(download_detail(0, 32 * g, 0.0), "Downloading · 0.0 of 32.0 GiB");
+        // 18.8 GiB left at 28 MiB/s: 11.5 minutes
+        let cur = (13.2 * g as f64) as u64;
+        assert_eq!(download_detail(cur, 32 * g, 28.0), "Downloading · 13.2 of 32.0 GiB · 28 MB/s · about 11 minutes left");
+        assert!(download_detail(31 * g, 32 * g, 40.0).ends_with("less than a minute left"));
+        assert!(download_detail(0, 32 * g, 2.5).ends_with("2.5 MB/s · about 3.6 hours left"));
     }
 
     #[test]

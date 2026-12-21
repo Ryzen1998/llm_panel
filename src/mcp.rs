@@ -327,7 +327,9 @@ pub fn free_name(base: &str, taken: &dyn Fn(&str) -> bool) -> String {
 
 fn secret_word(w: &str) -> bool {
     let l = w.to_ascii_lowercase();
-    ["token", "key", "secret", "password", "passwd", "auth", "bearer", "credential", "pat"].iter().any(|s| l.contains(s))
+    // "pat" (a personal access token) only as a word of its own: `--db-path` names no secret
+    ["token", "key", "secret", "password", "passwd", "auth", "bearer", "credential"].iter().any(|s| l.contains(s))
+        || l.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == "pat")
 }
 
 /// The value looks like a token: a known prefix, or a long run of letters and digits.
@@ -690,6 +692,9 @@ pub struct Answer {
     /// What the server ran when the user answered ([`Server::fingerprint_of`]).
     pub fingerprint: String,
     pub on: bool,
+    /// When the user answered, as "2026-12-18" (answers from before it was kept have none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
 }
 
 /// Every project's answers, by project folder, then server name.
@@ -715,7 +720,8 @@ impl Answers {
     }
 
     pub fn set(&mut self, dir: &Path, ps: &ProjectServer, on: bool) {
-        let a = Answer { file: ps.file.clone(), fingerprint: ps.fingerprint.clone(), on };
+        let at = Some(chrono::Local::now().format("%Y-%m-%d").to_string());
+        let a = Answer { file: ps.file.clone(), fingerprint: ps.fingerprint.clone(), on, at };
         self.projects.entry(project_key(dir)).or_default().insert(ps.server.name.clone(), a);
     }
 }
@@ -1804,6 +1810,9 @@ mod tests {
         let s = Server::from_json("g", &json!({"command": "x", "env": {"A": "1", "B": ""}, "args": ["${TOKEN}", "${input:pat}"]})).unwrap();
         assert_eq!(s.secrets(), 1);
         assert_eq!(s.env_refs(), vec!["TOKEN".to_string()]);
+        // a path is no personal access token; a PAT is
+        let args: Vec<String> = ["--db-path", "~/data/notes.db", "--gitlab-pat", "abc", "--paths=/x"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(command_line("uvx", &args), format!("uvx --db-path ~/data/notes.db --gitlab-pat {MASK} --paths=/x"));
     }
 
     #[test]
