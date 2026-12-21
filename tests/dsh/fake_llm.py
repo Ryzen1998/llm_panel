@@ -30,6 +30,8 @@ What it answers, by the words of the person's last message (case does not matter
                   what the tool answered
     ask           ask_user_question with two options, then says what was picked
     asktwo        ask_user_question with two questions in one call, then says what was picked
+    flaky         a refused web_fetch twice, a command that works, the refused fetch twice more, then
+                  says it's done (a loop guard must not count across the command)
     bgexit        bash with run_in_background: `sleep N; exit C` ("secs N code C", default 2 and 3)
     loosesleep    a foreground bash that leaves `setsid sleep N` running ("secs N", default 3)
   anything else: a short answer in Markdown
@@ -73,7 +75,7 @@ def last_user(messages):
 
 
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
-             "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo")
+             "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky")
 
 
 def kind_of(words):
@@ -222,6 +224,11 @@ def steps_for(kind, names, words="", messages=()):
         args = {"description": "Say a line", "prompt": "Reply with one short line."}
         return [("Hand it to a subagent.", "", [(pick(names, "subagent"), args)]),
                 ("", "The subagent tool said: " + last_tool_text(messages)[:300], [])]
+    if kind == "flaky":
+        fetch = (pick(names, "web_fetch"), {"url": "http://127.0.0.1:9/refused"})
+        ok = (pick(names, "bash"), {"command": "echo fine", "description": "Something that works"})
+        return [("Fetch it.", "", [fetch]), ("Again.", "", [fetch]), ("Something else.", "", [ok]),
+                ("Fetch it.", "", [fetch]), ("Again.", "", [fetch]), ("", "Done with the flaky fetches.", [])]
     if kind == "asktwo":
         q = {"questions": [{"id": "color", "question": "Which colour should the button be?", "header": "Colour",
                             "options": [{"label": "Rose"}, {"label": "Grey"}]},

@@ -882,7 +882,7 @@ mod backend {
             let end = Instant::now() + Duration::from_secs(secs);
             loop {
                 for e in self.eng.poll() {
-                    if std::env::var_os("LLM_PANEL_DSH_TEST_EVENTS").is_some() {
+                    if std::env::var("LLM_PANEL_DSH_TEST_EVENTS").is_ok_and(|v| !v.is_empty() && v != "0") {
                         say(&format!("ev {}", serde_json::to_string(&e).unwrap_or_default().chars().take(240).collect::<String>()));
                     }
                     self.evs.push(e);
@@ -1265,5 +1265,16 @@ mod backend {
         assert!(stopped.as_deref().is_some_and(|m| m.contains("3 times in a row")), "{evs:#?}");
         let fetches = tool_dones(&evs).iter().filter(|d| d.0 == "web_fetch").count();
         assert!((3..=4).contains(&fetches), "{fetches} fetches");
+        assert!(stopped.unwrap().starts_with("Stopped: the web_fetch call failed 3 times"));
+
+        // a call that works in between ends the streak
+        let from = a.evs.len();
+        a.say_to(&sid, "Please run scenario:flaky");
+        let done = a.turn_done(&sid, 120);
+        let evs = a.since(from).to_vec();
+        assert!(!evs.iter().any(|e| matches!(e, Ev::TurnStopped { .. })), "{evs:#?}");
+        assert!(matches!(done, Ev::TurnDone { success: Some(true), .. }), "{done:?}");
+        assert_eq!(tool_dones(&evs).iter().filter(|d| d.1.is_some()).count(), 4);
+        assert!(said(&evs).contains("Done with the flaky fetches"));
     }
 }

@@ -59,6 +59,24 @@ pub struct Conv {
     pub offered: Vec<ToolInfo>,
     /// The model route the session's requests use (provider, model).
     pub route: Option<(String, String)>,
+    /// dsh's input waiting for its own turn, and for the next step (`agent/inbox/spliced`).
+    pub next_turn: Vec<Queued>,
+    next_step: Vec<Queued>,
+    /// Everything ever queued for a next step, by id.
+    was_step: HashSet<String>,
+    /// What the last splice took out of its queue.
+    claimed: Vec<Queued>,
+}
+
+/// An item of dsh's input queue.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Queued {
+    pub id: String,
+    /// The person's own words (not one of dsh's notes).
+    pub person: bool,
+    /// It was waiting for a step first: a stopped turn hands what its next step didn't take back
+    /// to the head of the turn queue.
+    pub from_step: bool,
 }
 
 /// What a frame meant beyond the events it gave.
@@ -70,8 +88,9 @@ pub struct Noted {
     pub turn_ended: bool,
     /// Steering reached the model (a `next-step` item was taken).
     pub steered: bool,
-    /// A tool call failed: (tool, error text, its input).
-    pub failed: Vec<(String, String, Value)>,
+    /// Tool calls that ended, in order: (tool, its error if it failed, its input), for the loop
+    /// guard.
+    pub ended: Vec<(String, Option<String>, Value)>,
     /// Compaction ran (manual or automatic): its summary was committed.
     pub compacted: bool,
 }
@@ -120,7 +139,7 @@ impl Noted {
         self.turn_started |= o.turn_started;
         self.turn_ended |= o.turn_ended;
         self.steered |= o.steered;
-        self.failed.extend(o.failed);
+        self.ended.extend(o.ended);
         self.compacted |= o.compacted;
     }
 }
@@ -292,6 +311,38 @@ impl Conv {
     }
 
     /// Keeps what a past event says about the session's state, without telling the screen.
+    /// Applies one of dsh's queue changes, keeping what it took out in `claimed`.
+    fn splice(&mut self, d: &Value) {
+        let step = match d["target"].as_str() {
+            Some("next-step") => true,
+            Some("next-turn") => false,
+            _ => return,
+        };
+        let inserted: Vec<Queued> = d["inserted"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| {
+                let id = s(m, "id");
+                Queued { person: m.pointer("/source/kind").and_then(Value::as_str) == Some("user"), from_step: !step && self.was_step.contains(&id), id }
+            })
+            .collect();
+        if step {
+            self.was_step.extend(inserted.iter().map(|q| q.id.clone()));
+        }
+        let q = if step { &mut self.next_step } else { &mut self.next_turn };
+        // a window of the log may not hold every earlier change: stay inside what is known
+        let start = (d["start"].as_u64().unwrap_or(0) as usize).min(q.len());
+        let n = (d["removedCount"].as_u64().unwrap_or(0) as usize).min(q.len() - start);
+        self.claimed = q.splice(start..start + n, inserted).collect();
+    }
+
+    /// dsh's own notes a stopped turn handed back to the head of the turn queue: each would get a
+    /// turn of its own before the person's next message.
+    pub fn stale(&self) -> Vec<String> {
+        self.next_turn.iter().filter(|q| !q.person && q.from_step).map(|q| q.id.clone()).collect()
+    }
+
     fn quiet(&mut self, e: &Value) {
         let d = &e["data"];
         if let Some(seq) = e["seq"].as_u64() {
@@ -313,6 +364,7 @@ impl Conv {
                 self.route = Some((s(d, "provider"), s(d, "model")));
             }
             Some("plan/mode") => self.plan_mode = d["active"].as_bool(),
+            Some("agent/inbox/spliced") => self.splice(d),
             Some("request/header") => {
                 if let Some(tools) = d.pointer("/header/tools").and_then(Value::as_array) {
                     self.offered = tools.iter().filter_map(|t| Some(ToolInfo { name: t["name"].as_str()?.to_string(), description: s(t, "description") })).collect();
@@ -472,9 +524,7 @@ impl Conv {
                     let t = text.strip_prefix("Error: ").unwrap_or(&text).trim().to_string();
                     if t.is_empty() { d.pointer("/error/code").and_then(Value::as_str).unwrap_or("failed").to_string() } else { t }
                 });
-                if let Some(err) = &error {
-                    noted.failed.push((name.clone(), err.clone(), self.inputs.get(&id).cloned().unwrap_or(Value::Null)));
-                }
+                noted.ended.push((name.clone(), error.clone(), self.inputs.get(&id).cloned().unwrap_or(Value::Null)));
                 out.push(Ev::ToolDone { session_id: sid.into(), call_id: id, name: screen_tool(&name).to_string(), output: if failed { String::new() } else { text }, error });
             }
             Some("todo/write") => {
@@ -496,8 +546,8 @@ impl Conv {
                 });
             }
             Some("agent/inbox/spliced") => {
-                // a steer the model took at a step's end
-                if d["target"] == "next-step" && d["removedCount"].as_u64().unwrap_or(0) > 0 && d["outcome"] != "canceled" {
+                // the person's steer, taken by the model at a step's end
+                if d["target"] == "next-step" && d["outcome"] != "canceled" && self.claimed.iter().any(|q| q.person) {
                     noted.steered = true;
                 }
             }
@@ -667,6 +717,34 @@ mod tests {
     /// One reply as dsh streams it (the shapes seen from dsh 0.3.0-rc.2): thinking, text, a tool
     /// call, the durable message, the stream's end, the call and its result, the turn's end.
     #[test]
+    fn a_stopped_turns_notes_are_known() {
+        let mut c = Conv::default();
+        let mut out = Vec::new();
+        let splice = |seq, target: &str, start, removed, inserted: Value| ev(seq, "agent/inbox/spliced", json!({"target": target, "start": start, "removedCount": removed, "inserted": inserted}));
+        let note = json!([{"id": "n1", "role": "user", "content": [], "source": {"kind": "system-reminder"}}]);
+        let steer = json!([{"id": "u1", "role": "user", "content": [], "source": {"kind": "user"}}]);
+        // dsh's note and the person's steer wait for a step; the step takes the note alone
+        c.frame("s", &splice(1, "next-step", 0, 0, note.clone()), &mut out);
+        assert!(!c.frame("s", &splice(2, "next-step", 0, 1, json!([])), &mut out).steered, "dsh's note isn't a steer");
+        c.frame("s", &splice(3, "next-step", 0, 0, note), &mut out);
+        c.frame("s", &splice(4, "next-step", 1, 0, steer.clone()), &mut out);
+        // the turn is stopped: both come back to the head of the turn queue, then the person's message
+        c.frame("s", &splice(5, "next-step", 0, 2, json!([])), &mut out);
+        let back = json!([{"id": "n1", "role": "user", "content": [], "source": {"kind": "system-reminder"}}, steer[0]]);
+        c.frame("s", &splice(6, "next-turn", 0, 0, back), &mut out);
+        c.frame("s", &splice(7, "next-turn", 2, 0, json!([{"id": "u2", "role": "user", "content": [], "source": {"kind": "user"}}])), &mut out);
+        assert_eq!(c.stale(), ["n1"]);
+        // dsh's own follow-up (a background job ended) was never a step's: it stays
+        c.frame("s", &splice(8, "next-turn", 3, 0, json!([{"id": "f1", "role": "user", "content": [], "source": {"kind": "job"}}])), &mut out);
+        assert_eq!(c.stale(), ["n1"]);
+        c.frame("s", &splice(9, "next-turn", 0, 1, json!([])), &mut out);
+        assert!(c.stale().is_empty());
+        // a steer the step takes is noted
+        c.frame("s", &splice(10, "next-step", 0, 0, json!([{"id": "u3", "role": "user", "content": [], "source": {"kind": "user"}}])), &mut out);
+        assert!(c.frame("s", &splice(11, "next-step", 0, 1, json!([])), &mut out).steered);
+    }
+
+    #[test]
     fn a_patch_reads_as_jcodes() {
         let v = screen_input("apply_patch", r#"{"input": "*** Begin Patch\n*** Add File: a.txt\n+a\n*** End Patch"}"#);
         assert_eq!(v["patch_text"], v["input"]);
@@ -730,7 +808,7 @@ mod tests {
         // an error result: the error without dsh's "Error: ", and noted for the loop guard
         c.frame("s", &ev(1, "tool/call", json!({"callId": "c1", "name": "web_fetch", "arguments": "{\"url\":\"http://x\"}"})), &mut out);
         let n = c.frame("s", &ev(2, "tool/result", json!({"message": {"toolCallId": "c1", "isError": true, "content": [{"type": "text", "text": "Error: refused"}]}})), &mut out);
-        assert_eq!(n.failed, [("web_fetch".to_string(), "refused".to_string(), json!({"url": "http://x"}))]);
+        assert_eq!(n.ended, [("web_fetch".to_string(), Some("refused".to_string()), json!({"url": "http://x"}))]);
         assert!(matches!(&out[..], [Ev::ToolStart { .. }, Ev::ToolCall { .. }, Ev::ToolExec { .. }, Ev::ToolDone { error: Some(e), .. }] if e == "refused"));
         // a turn stopped with a call still running: the call is closed, the turn says why
         out.clear();

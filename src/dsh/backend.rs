@@ -736,6 +736,22 @@ impl Worker {
                 return;
             }
         };
+        if self.log {
+            let what = match v["type"].as_str() {
+                Some("event") => format!("event {} {}", v.pointer("/event/seq").unwrap_or(&Value::Null), v.pointer("/event/type").and_then(Value::as_str).unwrap_or("?")),
+                Some("assistant-stream") => format!("stream {}", v.pointer("/frame/type").and_then(Value::as_str).unwrap_or("?")),
+                t => t.unwrap_or("?").to_string(),
+            };
+            if !what.ends_with("stream chunk") {
+                let t = v.pointer("/event/type").and_then(Value::as_str).unwrap_or("");
+                let data = if matches!(t, "user/message" | "agent/inbox/spliced" | "agent/inbox/queued" | "turn/end" | "turn/start") || t.starts_with("agent/inbox") {
+                    v.pointer("/event/data").map(|d| d.to_string().chars().take(300).collect::<String>()).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                eprintln!("[dsh-backend] {sid}: {what} {data}");
+            }
+        }
         let mut out = Vec::new();
         let noted = sess.conv.frame(sid, &v, &mut out);
         if noted.turn_started {
@@ -751,8 +767,13 @@ impl Worker {
             sess.steers -= 1;
             out.push(Ev::SoftInterruptInjected { session_id: sid.to_string(), content: None, point: "step".into() });
         }
+        // the loop guard: a call that worked ends a streak
         let mut stuck = None;
-        for (tool, err, input) in &noted.failed {
+        for (tool, err, input) in &noted.ended {
+            let Some(err) = err else {
+                sess.failing = None;
+                continue;
+            };
             let key = format!("{tool}\u{1}{err}\u{1}{}", if tool == "bash" { input["command"].as_str().unwrap_or("") } else { "" });
             let n = match &sess.failing {
                 Some((k, n)) if *k == key => n + 1,
@@ -773,6 +794,13 @@ impl Worker {
         if ended && let Some(x) = self.sessions.get_mut(sid) {
             x.failing = None;
             x.queued = 0;
+            // a stopped turn hands dsh's own notes back to the head of its queue, where each would
+            // get a turn of its own before the person's next message: they're stale now
+            let stale = x.conv.stale();
+            for id in stale {
+                let r = self.call("session/updateQueue", json!({"request": {"sessionId": sid, "itemId": id, "action": {"kind": "remove"}}}));
+                self.say(&format!("{sid}: dropped dsh's note {id} from the queue: {}", r.map(|_| "ok".to_string()).unwrap_or_else(|e| e.to_string())));
+            }
         }
     }
 
@@ -781,9 +809,12 @@ impl Worker {
         if let Some(x) = self.sessions.get_mut(sid) {
             x.failing = None;
         }
+        // named as the jcode screen names it
         let what = match tool {
-            "bash" => "the same command".to_string(),
-            t => format!("the {t} tool"),
+            "todo_write" => "the plan update".to_string(),
+            "bash" => "the command".to_string(),
+            "edit" | "write" | "apply_patch" | "str_replace_editor" => "the edit".to_string(),
+            t => format!("the {} call", conv::screen_tool(t)),
         };
         self.say(&format!("{sid}: stuck on {tool} ({n} times)"));
         self.out.emit(Ev::TurnStopped {
