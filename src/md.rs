@@ -90,23 +90,6 @@ fn is_container(f: &F) -> bool {
     matches!(f, F::Quote(_) | F::List(..) | F::Item(_))
 }
 
-/// The code blocks of a Markdown text, as (language, code), nested ones included.
-pub fn code_blocks(text: &str) -> Vec<(String, String)> {
-    fn walk(blocks: &[Block], out: &mut Vec<(String, String)>) {
-        for b in blocks {
-            match b {
-                Block::Code { lang, code } => out.push((lang.clone(), code.clone())),
-                Block::Quote(inner) => walk(inner, out),
-                Block::List { items, .. } => items.iter().for_each(|item| walk(item, out)),
-                _ => {}
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(&parse(text), &mut out);
-    out
-}
-
 pub fn parse(text: &str) -> Vec<Block> {
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
@@ -371,11 +354,9 @@ pub struct Md {
     theme: Theme,
     pub size: f32,
     pub highlight: String,
-    /// Code blocks whose Open button was clicked (HTML, SVG and Mermaid ones have one): the kind
-    /// and the code, for the caller to show in the artifact viewer.
-    pub open_requests: Vec<(crate::artifact::Kind, String)>,
-    /// The open chat's artifact cards (see `artifact_ui::reply`).
-    pub arts: crate::artifact_ui::Ctx,
+    /// Replies with artifact blocks (older chats have them), as Markdown with the blocks as code,
+    /// by the reply's text.
+    old_arts: HashMap<u64, Rc<str>>,
 }
 
 impl Md {
@@ -390,14 +371,23 @@ impl Md {
             theme,
             size,
             highlight: String::new(),
-            open_requests: Vec::new(),
-            arts: Default::default(),
+            old_arts: HashMap::new(),
         }
     }
 
-    /// A code card on its own (an artifact's source under its card).
-    pub fn show_code(&mut self, ui: &mut Ui, lang: &str, code: &str) {
-        self.code_block(ui, lang, code);
+    /// A reply: Markdown, with any artifact blocks in it (from chats made before artifacts were
+    /// removed) shown as code (see `old_artifacts`).
+    pub fn reply(&mut self, ui: &mut Ui, content: &str) {
+        if !crate::old_artifacts::may_have(content) {
+            self.show(ui, content, theme::TEXT);
+            return;
+        }
+        if self.old_arts.len() > 200 {
+            self.old_arts.clear();
+        }
+        let key = hash_of(content, "old artifacts");
+        let text = self.old_arts.entry(key).or_insert_with(|| Rc::from(crate::old_artifacts::to_markdown(content).as_ref())).clone();
+        self.show(ui, &text, theme::TEXT);
     }
 
     pub fn blocks(&mut self, text: &str) -> Rc<Vec<Block>> {
@@ -659,14 +649,6 @@ impl Md {
                                     self.wrapped_blocks.remove(&code_hash);
                                 } else {
                                     self.wrapped_blocks.insert(code_hash);
-                                }
-                            }
-                            if let Some(kind) = crate::artifact::Kind::of_code(lang, code) {
-                                if theme::flat_btn(ui, &format!("{}  Open", crate::artifact_ui::OPEN), small, 24.0, true, false)
-                                    .on_hover_text("Open it in LLM Panel's viewer")
-                                    .clicked()
-                                {
-                                    self.open_requests.push((kind, code.to_string()));
                                 }
                             }
                         });

@@ -847,8 +847,7 @@ impl Core {
         let n = self.chats[ci].messages.len();
         let start = self.chats[ci].compact.as_ref().map(|c| c.upto).unwrap_or(0).min(n - 1);
         let memory = memory::for_prompt(&self.s);
-        // no artifacts rule: the terminal UI can't open the viewer
-        let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..n - 1], memory.as_deref(), false);
+        let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..n - 1], memory.as_deref());
         let stream = api::stream_reply(profile, msgs, sampling, self.ctx.clone());
         self.live = Some(Live { chat_id, stream, t0: Instant::now(), t_answer: None, usage: None, speed: None });
         self.changed(ci);
@@ -951,7 +950,7 @@ impl Core {
         let upto = chat.messages.len() - if then_reply { 1 } else { 0 };
         let start = chat.compact.as_ref().map(|c| c.upto).unwrap_or(0).min(upto);
         // (the summary is of the conversation: the memory note stays out of it)
-        let msgs = api::api_messages(&self.s, chat, &chat.messages[start..upto], None, false);
+        let msgs = api::api_messages(&self.s, chat, &chat.messages[start..upto], None);
         let cancel = Arc::new(AtomicBool::new(false));
         let rx = api::compact(self.s.profile().clone(), msgs, cancel.clone(), self.ctx.clone());
         self.compacting = Some(Compacting { chat_id: chat_id.to_string(), upto, then_reply, client, rx, cancel });
