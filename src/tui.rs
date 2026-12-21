@@ -1,5 +1,6 @@
 //! `llm-panel tui`: a terminal client for the daemon. Everything it shows comes from the daemon and
 //! every action is a command sent to it, so quitting (or losing the terminal) only detaches.
+use crate::programs::CLI;
 use crate::daemon;
 use crate::memory;
 use crate::md::{self, Block as MdBlock};
@@ -838,7 +839,7 @@ struct Tui {
 pub fn run() -> Result<(), String> {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        return Err("llm-panel tui needs a terminal — run it directly, without redirecting its input or output".into());
+        return Err(format!("{CLI} tui needs a terminal — run it directly, without redirecting its input or output"));
     }
     let stream = daemon::connect_or_start()?;
     let rx = daemon::reader(&stream).map_err(|e| e.to_string())?;
@@ -1013,7 +1014,7 @@ impl Tui {
             Ev::State(s) => {
                 if !self.warned_version && s.version != env!("CARGO_PKG_VERSION") {
                     self.warned_version = true;
-                    self.err(format!("The daemon is v{} but this client is v{} — run `llm-panel stop` and reattach", s.version, env!("CARGO_PKG_VERSION")));
+                    self.err(format!("The daemon is v{} but this client is v{} — run `{CLI} stop` and reattach", s.version, env!("CARGO_PKG_VERSION")));
                 }
                 // the last message shows a "working" line only while its reply is streaming
                 if self.st.as_ref().map(|o| &o.live_chat) != Some(&s.live_chat) {
@@ -1479,11 +1480,11 @@ impl Tui {
                 }
             }
             Act::Help => {
-                let lines = HELP.lines().map(String::from).collect();
+                let lines = HELP.replace("locallm", CLI).lines().map(String::from).collect();
                 self.modal = Modal::Text { title: "Keys — Esc close".into(), lines, scroll: 0, log: false };
             }
             Act::Detach => {
-                self.exit_msg = Some("Detached — LLM Panel keeps running. Reattach: llm-panel tui · Stop it: llm-panel stop".into());
+                self.exit_msg = Some(format!("Detached — LocalLM keeps running. Reattach: {CLI} tui · Stop it: {CLI} stop"));
                 self.quit = true;
             }
             Act::ShutdownMenu => self.pick(
@@ -2192,7 +2193,7 @@ impl Tui {
     }
 
     fn draw_welcome(&self, f: &mut Frame, area: Rect) {
-        let name = self.st.as_ref().map(|s| s.profile.clone()).unwrap_or_else(|| "LLM Panel".into());
+        let name = self.st.as_ref().map(|s| s.profile.clone()).unwrap_or_else(|| "LocalLM".into());
         let remote = self.st.as_ref().is_some_and(|s| s.is_remote);
         let sub = match self.status() {
             Status::Ready if remote => format!("Remote endpoint · {} context", fmt_k(self.n_ctx())),
@@ -2276,7 +2277,7 @@ impl Tui {
         let head_line = if self.filtering || !self.list_filter.is_empty() {
             Line::from(vec![Span::styled(" / ", fg(LILAC)), Span::raw(self.list_filter.clone()), Span::styled(if self.filtering { "▏" } else { "" }, fg(LILAC))])
         } else {
-            Line::from(Span::styled(" LLM Panel", bold(Color::Reset)))
+            Line::from(Span::styled(" LocalLM", bold(Color::Reset)))
         };
         f.render_widget(Paragraph::new(vec![head_line]), head);
 
@@ -2466,7 +2467,7 @@ impl Tui {
                     }
                     Ok(None) | Err(TryRecvError::Disconnected) => {
                         if self.exit_msg.is_none() {
-                            self.exit_msg = Some("The daemon went away. Start again with: llm-panel tui".into());
+                            self.exit_msg = Some(format!("The daemon went away. Start again with: {CLI} tui"));
                         }
                         return Ok(());
                     }
@@ -2477,7 +2478,7 @@ impl Tui {
                 return Ok(());
             }
             if platform::signals::terminal_signalled() {
-                self.exit_msg = Some("Detached (the terminal was closed or the TUI was told to quit) — LLM Panel keeps running.".into());
+                self.exit_msg = Some("Detached (the terminal was closed or the TUI was told to quit) — LocalLM keeps running.".into());
                 return Ok(());
             }
             // toasts expire on their own
@@ -2550,7 +2551,7 @@ impl Tui {
     /// can't be set up again.
     fn run_job(&mut self, term: &mut DefaultTerminal, job: Job) -> Result<(), String> {
         term_leave();
-        println!("Starting {} — quit it to come back to LLM Panel.", job.label);
+        println!("Starting {} — quit it to come back to LocalLM.", job.label);
         let mut cmd = platform::command(&job.program);
         cmd.args(&job.args).env(&job.env.0, &job.env.1);
         // like system(3): Ctrl+C / Ctrl+\ are for the program while this process waits
@@ -2608,12 +2609,12 @@ CHAT LIST
   r  rename        p  pin        m  move to folder        d  delete
 
 OUTSIDE THE TUI
-  llm-panel tui              attach (starts the daemon if needed)
-  llm-panel status           is it running, what is the model doing
-  llm-panel stop             stop the daemon and the model
-  llm-panel stop --keep-model
-  llm-panel install-service  start the daemon at login (systemd user unit)
-  llm-panel setup            first-time install, without the desktop app";
+  locallm tui              attach (starts the daemon if needed)
+  locallm status           is it running, what is the model doing
+  locallm stop             stop the daemon and the model
+  locallm stop --keep-model
+  locallm install-service  start the daemon at login (systemd user unit)
+  locallm setup            first-time install, without the desktop app";
 
 #[cfg(test)]
 mod tests {

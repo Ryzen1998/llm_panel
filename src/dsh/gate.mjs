@@ -9,8 +9,8 @@ import { randomUUID } from 'node:crypto'
 
 export const name = 'llm-panel-gate'
 
-const NO_PANEL = 'LLM Panel is not answering, so this tool call was not run. Do not retry it.'
-const NO_ANSWER = 'LLM Panel could not answer this question.'
+const NO_PANEL = 'LocalLM is not answering, so this tool call was not run. Do not retry it.'
+const NO_ANSWER = 'LocalLM could not answer this question.'
 
 export function apply(ctx, config) {
   const pending = new Map() // id -> settle(answer)

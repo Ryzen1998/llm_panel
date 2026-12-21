@@ -1418,7 +1418,7 @@ mod tests {
         assert_eq!(v.quit_note().unwrap(), "1 process is running; quitting stops it.");
         v.rows.push(row("b", Kind::Leftover, Status::Running));
         assert!(v.stop_all_shown());
-        assert_eq!(v.leftover_note().unwrap(), "LLM Panel didn't shut down cleanly last time, so 1 process it had started is still running.");
+        assert_eq!(v.leftover_note().unwrap(), "LocalLM didn't shut down cleanly last time, so 1 process it had started is still running.");
         v.rows[1].status = Status::Stopping;
         assert!(!v.stop_all_shown());
         assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");

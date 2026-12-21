@@ -26,7 +26,7 @@ pub fn still_asks(tool: &str, input: &Value, project: Option<&Path>, cwd: Option
         for f in edit_targets(input) {
             let p = resolve(&f, cwd.as_deref()).map(|p| real(&p));
             if p.as_deref().is_some_and(|p| panel_owns(p, project.as_deref())) {
-                return Some(format!("it changes {f}, in LLM Panel's own folder"));
+                return Some(format!("it changes {f}, in LocalLM's own folder"));
             }
             let inside = p.zip(project.as_ref()).is_some_and(|(p, root)| p.starts_with(root) && p != *root);
             if !inside {
@@ -923,12 +923,12 @@ fn panel_owns(p: &Path, project: Option<&Path>) -> bool {
 /// follows a word's `=`, or a redirection's file) is a path in it.
 fn panel_risk(words: &[String], project: Option<&Path>, cwd: Option<&Path>, resolve: &dyn Fn(&str, Option<&Path>) -> Option<PathBuf>) -> Option<String> {
     if cwd.is_some_and(|d| panel_owns(&real(d), project)) {
-        return Some("it runs in LLM Panel's own folder".into());
+        return Some("it runs in LocalLM's own folder".into());
     }
     let paths = words.iter().flat_map(|w| std::iter::once(w.as_str()).chain(w.split_once('=').map(|(_, v)| v)));
     paths.filter(|w| !w.is_empty()).find_map(|w| {
         let p = resolve(w, cwd)?;
-        panel_owns(&real(&p), project).then(|| format!("it uses {w}, in LLM Panel's own folder"))
+        panel_owns(&real(&p), project).then(|| format!("it uses {w}, in LocalLM's own folder"))
     })
 }
 
@@ -1453,7 +1453,7 @@ mod tests {
         let (gate, config, mcp) = (at(&["jcode", "gate", "llm-panel-gate"]), at(&["jcode", "home", "config.toml"]), at(&["mcp.json"]));
         let edit = |f: &str, proj: &Path| still_asks("write", &json!({ "file_path": f }), Some(proj), None);
         for f in [&gate, &config, &mcp] {
-            assert_eq!(edit(f, &proj), Some(format!("it changes {f}, in LLM Panel's own folder")));
+            assert_eq!(edit(f, &proj), Some(format!("it changes {f}, in LocalLM's own folder")));
         }
         let ask = |cmd: &str| still_asks("bash", &json!({ "command": cmd }), Some(&proj), None);
         let lines = if crate::platform::WINDOWS {
@@ -1478,7 +1478,7 @@ mod tests {
             ]
         };
         for l in &lines {
-            assert!(ask(l).is_some_and(|why| why.contains("LLM Panel's own folder")), "{l}: {:?}", ask(l));
+            assert!(ask(l).is_some_and(|why| why.contains("LocalLM's own folder")), "{l}: {:?}", ask(l));
         }
         // a project kept there is the user's, but not one in jcode's folder
         let users = root.join("panel-rs");

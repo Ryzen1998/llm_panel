@@ -258,7 +258,7 @@ Rectangle {
 
         Text {
             width: about.bodyWidth
-            text: qsTr("Made in LLM Panel from the chat “%1”. It runs on its own, without LLM Panel or the model.").arg(AppText.esc(f.chatTitle)) + "<br><br>" + (f.online ? qsTr("It can use the internet, but never this computer or your local network.") : f.internet ? qsTr("Its internet access starts when it restarts.") : qsTr("It can't reach the internet.")) + " " + qsTr("A link it wants to open goes to your browser only when you say so. What it saves stays in its folder, %1:").arg(AppText.esc(f.savedSize)) + "<br>" + AppText.mono(f.folder, Theme.monoFamily, Theme.textDim)
+            text: qsTr("Made in LocalLM from the chat “%1”. It runs on its own, without LocalLM or the model.").arg(AppText.esc(f.chatTitle)) + "<br><br>" + (f.online ? qsTr("It can use the internet, but never this computer or your local network.") : f.internet ? qsTr("Its internet access starts when it restarts.") : qsTr("It can't reach the internet.")) + " " + qsTr("A link it wants to open goes to your browser only when you say so. What it saves stays in its folder, %1:").arg(AppText.esc(f.savedSize)) + "<br>" + AppText.mono(f.folder, Theme.monoFamily, Theme.textDim)
             textFormat: Text.RichText
             wrapMode: Text.Wrap
             color: Theme.textMuted

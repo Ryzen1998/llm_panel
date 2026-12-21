@@ -56,12 +56,12 @@ pub const STUCK_AFTER: usize = 3;
 /// How many older pages of a session's events the transcript reads at most.
 const HISTORY_PAGES: usize = 40;
 
-const DENIED: &str = "The user denied this tool call.";
+const DENIED: &str = crate::code_state::USER_DENIED;
 const STOPPED: &str = "The user stopped the task, so this tool call was not run.";
-const CLOSED: &str = "LLM Panel closed, so this tool call was not run.";
-const REMOTE: &str = "LLM Panel only approves tool calls on this computer.";
-const NO_GATE: &str = "LLM Panel's gate didn't load in DeepSeek Harness, so the coding agent wasn't used. Try again; if it keeps happening, DeepSeek Harness may need updating.";
-const GATE_GONE: &str = "LLM Panel lost its gate inside DeepSeek Harness, so the coding agent was stopped. Nothing ran without asking.";
+const CLOSED: &str = "LocalLM closed, so this tool call was not run.";
+const REMOTE: &str = "LocalLM only approves tool calls on this computer.";
+const NO_GATE: &str = "LocalLM's gate didn't load in DeepSeek Harness, so the coding agent wasn't used. Try again; if it keeps happening, DeepSeek Harness may need updating.";
+const GATE_GONE: &str = "LocalLM lost its gate inside DeepSeek Harness, so the coding agent was stopped. Nothing ran without asking.";
 /// The gate went because dsh itself ended (it crashed, or something outside LLM Panel ended it).
 const DSH_ENDED: &str = "DeepSeek Harness stopped by itself in the middle of the task. Nothing ran without asking.";
 
@@ -1207,7 +1207,7 @@ impl Worker {
                 "connected" | "disabled" | "closed" => {}
                 "connecting" | "reconnecting" => settled = false,
                 // failed, or waiting for a credential or a sign-in
-                _ if name == plan::SERVER => eprintln!("dsh: LLM Panel's own MCP server didn't start ({}): no screenshots", s["status"]),
+                _ if name == plan::SERVER => eprintln!("dsh: LocalLM's own MCP server didn't start ({}): no screenshots", s["status"]),
                 _ => failed.push(match &g.origin {
                     Origin::User(n) | Origin::Project(n) => n.clone(),
                     Origin::Panel => name.to_string(),

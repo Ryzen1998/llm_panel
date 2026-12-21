@@ -61,10 +61,10 @@ pub fn free_port() -> u16 {
 pub fn install_launchers(exe: &str) -> io::Result<()> {
     let root = store::root();
     let start = format!(
-        "#!/bin/sh\n# LLM Panel under test: the scripted model server, never a real one\nexport LLM_PANEL_QT_SERVE=1\nexec {exe} -m serve.server --port \"$PORT\" --ctx \"$CTX\"\n"
+        "#!/bin/sh\n# LocalLM under test: the scripted model server, never a real one\nexport LLM_PANEL_QT_SERVE=1\nexec {exe} -m serve.server --port \"$PORT\" --ctx \"$CTX\"\n"
     );
     write_launcher(&root.join("start-server.sh"), &start)?;
-    let llama = "#!/bin/sh\n# LLM Panel under test: llama-server's port and context, given to the scripted model server\n\
+    let llama = "#!/bin/sh\n# LocalLM under test: llama-server's port and context, given to the scripted model server\n\
                  PORT=; CTX=\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --port) PORT=$2; shift ;;\n    -c) CTX=$2; shift ;;\n  esac\n  shift\ndone\n\
                  export PORT CTX\nexec \"$(dirname \"$0\")/../../start-server.sh\"\n";
     write_launcher(&root.join("llama.cpp").join("current").join("llama-server"), llama)
@@ -173,7 +173,7 @@ fn linger() -> Duration {
 /// as files that are never run (a tool opens as a stand-in).
 pub fn install_tool_stubs() -> io::Result<()> {
     let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    let stub = "#!/bin/sh\n# LLM Panel under test: a tool that is never run (the Tools menu opens a stand-in)\nexit 1\n";
+    let stub = "#!/bin/sh\n# LocalLM under test: a tool that is never run (the Tools menu opens a stand-in)\nexit 1\n";
     for p in [".local/bin/hermes", ".local/bin/opencode", "local-llm/dsh/node_modules/.bin/dsh", ".local/bin/aider"] {
         let p = home.join(p);
         if let Some(d) = p.parent() {

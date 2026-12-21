@@ -224,7 +224,7 @@ FormDialog {
             y: Math.round((Theme.control - height) / 2)
             checkable: false
             checked: ed.script
-            text: Qt.platform.os === "windows" ? qsTr("Use LLM Panel's Basalt (basalt_config.json)") : qsTr("Use ~/local-llm/start-server.sh (Basalt)")
+            text: Qt.platform.os === "windows" ? qsTr("Use LocalLM's Basalt (basalt_config.json)") : qsTr("Use ~/local-llm/start-server.sh (Basalt)")
             onClicked: ed.script = !ed.script
         }
     }

@@ -126,7 +126,7 @@ SettingsSheet {
 
     SettingSection {
         title: qsTr("Shortcuts")
-        caption: qsTr("every key LLM Panel answers to")
+        caption: qsTr("every key LocalLM answers to")
         first: true
 
         Row {

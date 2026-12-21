@@ -53,9 +53,9 @@ const FORMAT: u32 = 1;
 /// The kinds of artifact that install, with the extension their copy is saved under.
 const KINDS: [(&str, &str); 5] = [("html", "html"), ("react", "jsx"), ("svg", "svg"), ("mermaid", "mmd"), ("markdown", "md")];
 /// The Start menu folder the shortcuts go in (Windows).
-const MENU_FOLDER: &str = "LLM Panel apps";
+const MENU_FOLDER: &str = "LocalLM apps";
 /// What a launcher says about the app (a menu's tooltip, a shortcut's comment).
-const COMMENT: &str = "An app made in LLM Panel";
+const COMMENT: &str = "An app made in LocalLM";
 /// A removal the app's folder couldn't finish yet (files still open): `list` leaves it out and
 /// `sweep` finishes it.
 const REMOVED_MARK: &str = ".removed";
@@ -360,12 +360,12 @@ fn check_source(kind: &str, source: &str) -> Result<&'static str, String> {
 }
 
 fn check_program(p: &Path) -> Result<String, String> {
-    let s = p.to_str().ok_or_else(|| format!("LLM Panel's path isn't valid text, so a launcher can't name it: {}", p.display()))?;
+    let s = p.to_str().ok_or_else(|| format!("LocalLM's path isn't valid text, so a launcher can't name it: {}", p.display()))?;
     if !p.is_absolute() || s.chars().any(char::is_control) {
-        return Err(format!("LLM Panel's path can't go in a launcher: {s}"));
+        return Err(format!("LocalLM's path can't go in a launcher: {s}"));
     }
     if !p.is_file() {
-        return Err(format!("LLM Panel's program isn't at {s}."));
+        return Err(format!("LocalLM's program isn't at {s}."));
     }
     Ok(s.to_string())
 }
@@ -1243,7 +1243,7 @@ mod tests {
         assert_eq!(install(&places, &bad, &icons()).unwrap_err(), "The artifact is empty.");
         let gone = s.0.join("not/there");
         bad = new_app(&gone, false);
-        assert!(install(&places, &bad, &icons()).unwrap_err().starts_with("LLM Panel's program isn't at"));
+        assert!(install(&places, &bad, &icons()).unwrap_err().starts_with("LocalLM's program isn't at"));
         assert_eq!(files(&s.0), vec!["bin dir/llm-panel-qt".to_string()]);
 
         // a launcher that can't be written: the folder and the launchers already made go again

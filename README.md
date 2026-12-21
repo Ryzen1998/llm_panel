@@ -1,9 +1,11 @@
 <div align="center">
 
-# LLM Panel
+# LocalLM
 
 **A native, blazing-fast local AI desktop studio for NVIDIA RTX 50-Series (Blackwell) GPUs.**  
-Powered by **[Basalt](https://github.com/jesdga95/basalt)** and **[Qwen4-35B-A3B Unbound](https://huggingface.co/nokeepai/Qwen4-35B-A3B-Unbound-Basalt)**, with a built-in coding agent (**[jcode](https://github.com/1jehuang/jcode)**) and **[OpenCode v2](https://opencode.ai)** — installed in one click with zero terminal commands.
+Powered by **[Basalt](https://github.com/jesdga95/basalt)** and **[Qwen4-35B-A3B Unbound](https://huggingface.co/nokeepai/Qwen4-35B-A3B-Unbound-Basalt)**, with a built-in Code screen (running **DeepSeek Harness** on your own model) and **[OpenCode v2](https://opencode.ai)**, set up by a wizard.
+
+LocalLM was called **LLM Panel** until December 2026. Your chats and settings stay where they are, in `~/local-llm`.
 
 ![RTX 50-Series](https://img.shields.io/badge/GPU-NVIDIA%20RTX%2050--Series%20(Blackwell)-76b900?style=flat-square)
 ![Engine](https://img.shields.io/badge/Engine-Basalt%20NVFP4-b4a1db?style=flat-square)
@@ -13,7 +15,7 @@ Powered by **[Basalt](https://github.com/jesdga95/basalt)** and **[Qwen4-35B-A3B
 
 <br/>
 
-<img src="assets/screenshot.png" alt="LLM Panel — Native Desktop UI" width="900"/>
+<img src="assets/screenshot.png" alt="LocalLM: chats on the left, a conversation, the model card" width="900"/>
 
 </div>
 
@@ -38,14 +40,24 @@ Running local AI used to mean choosing between *smart* and *fast* — or crushin
 
 ---
 
-## One-Click Install (No Terminal or `sudo` Required)
+## Install (Linux)
 
-1. Download **`llm-panel-cachyos.tar.gz`** from the **[Latest Release](https://github.com/Ryzen1998/llm_panel/releases/latest)** page.
-2. Extract it and double-click **`llm-panel`**.
-3. Click **Install & Set Up** in the GUI wizard.
+LocalLM's window uses your system's **Qt 6.12 or newer**, with Qt WebEngine. On CachyOS or Arch:
 
-The built-in installer handles everything automatically with live progress bars and logs:
-- **Self-installs** `llm-panel` into `~/local-llm/bin/` and adds it to your desktop app menu.
+```bash
+sudo pacman -S --needed qt6-base qt6-declarative qt6-webengine qt6-webchannel qt6-positioning
+```
+
+If one is missing, LocalLM names it when it starts.
+
+1. Download **`locallm-cachyos.tar.gz`** from the **[Latest Release](https://github.com/Ryzen1998/llm_panel/releases/latest)** page.
+2. Extract it and double-click **`locallm`**.
+3. Follow the setup wizard.
+
+**Coming from LLM Panel?** Quit it, then run `./install.sh` from the extracted folder instead. It puts LocalLM in LLM Panel's place, leaves your chats, settings and model alone, and keeps what it replaces. `./install.sh --dry-run` shows the changes first; `./install.sh --undo` puts LLM Panel back.
+
+The wizard shows live progress and logs, and needs no `sudo`. It:
+- **Installs LocalLM** into `~/local-llm/bin/`, adds it to your app menu and puts the `locallm` command on your PATH.
 - **Installs `uv` + latest Basalt** (Linux x64 Blackwell build) and syncs its Python environment.
 - **Fetches CUDA 13 cuBLAS** (`libcublas.so.13` / `libcublasLt.so.13`) directly from PyPI into `~/local-llm/basalt/lib/` — **no `sudo` and no 4 GB CUDA toolkit install needed**.
 - **Downloads `Qwen4-35B-A3B-Unbound-NVFP4.basalt`** (~32.0 GiB, resumable if interrupted).
@@ -54,13 +66,15 @@ The built-in installer handles everything automatically with live progress bars 
 
 ---
 
-## Features Built Into LLM Panel
+## Features
 
-- **Native Rust + egui Desktop App** — instant startup, low RAM overhead, Archcraft "Lilac & Rose" dark theme.
+- **Native Rust + Qt Quick app**, with a dark graphite look.
+- **Artifacts**: pages, small apps, diagrams and documents the model writes open beside the chat, sandboxed and with no network. Any of them can be installed as an app of its own in your app menu.
+- **A terminal side**: `locallm tui`, `locallm daemon`, `locallm status` and `locallm stop` work without the window (and without Qt).
 - **One-Click Server Control** — Start, Stop, live RAM and VRAM meters, context switcher (`128K / 192K / 256K`), auto-start on first message, and smart idle auto-unload (automatically pauses while OpenCode is running).
 - **Built-in Coding Agent Launcher** — Open **OpenCode v2** directly in any project folder from **Tools → OpenCode** (with recent folders history). On Linux, **Tools** also installs and runs **Hermes Agent** and **DeepSeek Harness** (started so it sends nothing to DeepSeek: no telemetry, feedback uploads, DeepSeek account or DeepSeek web search).
-- **Rich Chat Workspace** — Markdown & syntax-highlighted code blocks, collapsible Thinking traces, a **Think** level picker for how hard the model thinks (Off · Low · High · Max, also on the Code screen), file/PDF/image attachments (`@` file picker, Ctrl+V for screenshots, copied images and copied files, or drag-and-drop), chat folders, pinning, search (`Ctrl+K`), auto-compaction, and side-by-side comparison.
-- **Code Screen (`Ctrl+2`)** — a coding agent ([jcode](https://github.com/1jehuang/jcode)) running on your local model in any project folder: sessions, diffs, a live plan checklist, steering mid-task, pictures in your messages (Ctrl+V a screenshot or copied picture, the paperclip, or drag-and-drop), a built-in terminal panel for running your project, and a screenshot tool so the agent can look at your screen (Ask mode asks first). Four modes:
+- **Rich Chat Workspace** — Markdown & syntax-highlighted code blocks, collapsible Thinking traces, a **Think** level picker for how hard the model thinks (Off · Low · High · Max, also on the Code screen), file/PDF/image attachments (`@` file picker, Ctrl+V for screenshots, copied images and copied files, or drag-and-drop), chat folders, pinning, search (`Ctrl+K`), auto-compaction.
+- **Code Screen (`Ctrl+2`)** — a coding agent (DeepSeek Harness, found in `~/local-llm/dsh`; not in the bundle) running on your local model in any project folder, with everything that reaches DeepSeek turned off: sessions, a list of what's running, diffs, a live plan checklist, steering mid-task, pictures in your messages (Ctrl+V a screenshot or copied picture, the paperclip, or drag-and-drop), a built-in terminal panel for running your project, and a screenshot tool so the agent can look at your screen (Ask mode asks first). Four modes:
   - **Ask** — approve each edit and command before it runs.
   - **Review** — the agent works freely; afterwards you see each changed file as a diff and accept or reject it.
   - **Turbo** — no prompts, except for the few risky commands (such as deleting outside the project) that always ask.
@@ -84,7 +98,7 @@ The built-in installer handles everything automatically with live progress bars 
 
 ## Windows (Preview)
 
-LLM Panel also runs on **Windows 10 (1903+) and 11, x64**, with the same Chat, model server and Code screen. Hermes Agent and DeepSeek Harness stay Linux-only, and OpenCode is found rather than installed. The Windows build is new: it is cross-built from Linux and passes its tests under Wine, but it hasn't been tried on a real Windows PC yet.
+Windows still has the older app, **LLM Panel** (egui, with [jcode](https://github.com/1jehuang/jcode) as its coding agent), until LocalLM's window is ready there. It runs on **Windows 10 (1903+) and 11, x64**, with Chat, the model server and a Code screen, but no artifacts. Hermes Agent and DeepSeek Harness stay Linux-only, and OpenCode is found rather than installed. The Windows build is new: it is cross-built from Linux and passes its tests under Wine, but it hasn't been tried on a real Windows PC yet.
 
 1. Download **`llm-panel-windows-x64.zip`** from the **[Latest Release](https://github.com/Ryzen1998/llm_panel/releases/latest)** page.
 2. Unzip it anywhere and run `llm-panel.exe`. It isn't signed, so SmartScreen warns: click **More info → Run anyway**.
@@ -97,14 +111,14 @@ To build the zip yourself, on Linux: `packaging/jcode/build-windows.sh`, then `X
 ## Building From Source
 
 ```bash
-cargo build --release
-install -m 755 target/release/llm-panel ~/local-llm/bin/
+cargo build --release -p locallm -p llm-panel-qt   # the command, and the window (needs Qt 6's development files)
+packaging/linux/install-local.sh --dry-run          # what it would change; then without --dry-run
 ```
 
-The Code screen uses LLM Panel's own build of jcode, with two small patches: `packaging/jcode/build.sh` builds it, and [`packaging/jcode/README.md`](packaging/jcode/README.md) explains the patches. For the Windows zip, see **Windows (Preview)** above.
+`packaging/linux/build-bundle.sh` packs the Linux bundle. For the Windows zip, see **Windows (Preview)** above; the Windows app uses its own build of jcode ([`packaging/jcode/README.md`](packaging/jcode/README.md)).
 
 ---
 
 <div align="center">
-<sub>Built with Rust, egui, Basalt, jcode and OpenCode v2.</sub>
+<sub>Built with Rust, Qt, Basalt, DeepSeek Harness and OpenCode v2.</sub>
 </div>

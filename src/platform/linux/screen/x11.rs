@@ -51,7 +51,7 @@ pub fn capture() -> Result<Captured, String> {
         y += n;
     }
     let img = pixels::from_masks(&data, w as u32, h as u32, stride, bits as u32, msb_first, masks)
-        .ok_or_else(|| format!("the X server's pixel format ({bits} bits, depth {}) isn't one LLM Panel reads", screen.root_depth))?;
+        .ok_or_else(|| format!("the X server's pixel format ({bits} bits, depth {}) isn't one LocalLM reads", screen.root_depth))?;
     Ok(Captured { img, monitors: monitors(&conn, screen.root).unwrap_or(1) })
 }
 

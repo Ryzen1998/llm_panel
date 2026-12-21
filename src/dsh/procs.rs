@@ -161,8 +161,8 @@ pub fn quit_note(running: usize) -> Option<String> {
 pub fn leftover_note(n: usize) -> Option<String> {
     match n {
         0 => None,
-        1 => Some("LLM Panel didn't shut down cleanly last time, so 1 process it had started is still running.".into()),
-        n => Some(format!("LLM Panel didn't shut down cleanly last time, so {n} processes it had started are still running.")),
+        1 => Some("LocalLM didn't shut down cleanly last time, so 1 process it had started is still running.".into()),
+        n => Some(format!("LocalLM didn't shut down cleanly last time, so {n} processes it had started are still running.")),
     }
 }
 
@@ -907,7 +907,7 @@ mod tests {
         assert_eq!(quit_note(1).unwrap(), "1 process is running; quitting stops it.");
         assert_eq!(quit_note(2).unwrap(), "2 processes are running; quitting stops them.");
         assert_eq!(leftover_note(0), None);
-        assert_eq!(leftover_note(2).unwrap(), "LLM Panel didn't shut down cleanly last time, so 2 processes it had started are still running.");
+        assert_eq!(leftover_note(2).unwrap(), "LocalLM didn't shut down cleanly last time, so 2 processes it had started are still running.");
     }
 
     #[test]

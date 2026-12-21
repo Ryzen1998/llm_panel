@@ -19,7 +19,7 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-app="$root/target/release/llm-panel-qt"
+app="$root/target/release/locallm-app"
 if [ ! -x "$app" ]; then
     echo "Build the Qt app first, in $root: cargo build --release -p llm-panel-qt" >&2
     exit 1

@@ -132,3 +132,9 @@ pub fn open_console() {
     // SAFETY: no preconditions; AllocConsole sets the standard handles to the new console
     unsafe { AllocConsole() };
 }
+
+/// The DLLs `program` needs that can't be found. Not worked out on Windows (a missing DLL there
+/// shows its own message box): always empty.
+pub fn missing_libraries(_program: &Path) -> Vec<String> {
+    Vec::new()
+}

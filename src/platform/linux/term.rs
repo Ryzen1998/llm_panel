@@ -256,7 +256,7 @@ pub fn open_system_terminal(dir: &Path) -> Result<(), String> {
             Err(e) => Err(format!("Couldn't open {app}: {e}")),
         };
     }
-    Err("No terminal app was found. LLM Panel looks for Konsole, Ptyxis, GNOME Console and Terminal, kitty, Alacritty, Ghostty, WezTerm, foot, xdg-terminal-exec and xterm.".into())
+    Err("No terminal app was found. LocalLM looks for Konsole, Ptyxis, GNOME Console and Terminal, kitty, Alacritty, Ghostty, WezTerm, foot, xdg-terminal-exec and xterm.".into())
 }
 
 /// `name` on the PATH, if it's there and executable.

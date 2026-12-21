@@ -189,7 +189,7 @@ fn grab(conn: &Connection, queue: &mut EventQueue<State>, state: &mut State, how
         }
         buf.buffer.destroy();
         let Some(img) = pixels::to_rgba(buf.format, buf.w, buf.h, buf.stride as usize, &data) else {
-            why = Some(format!("the copy came in a pixel format LLM Panel doesn't read ({:#x})", buf.format));
+            why = Some(format!("the copy came in a pixel format LocalLM doesn't read ({:#x})", buf.format));
             continue;
         };
         // ext says how the copy is turned; wlr's copy is turned as the monitor is
@@ -283,7 +283,7 @@ fn start_ext(state: &mut State, i: usize, qh: &QueueHandle<State>) {
     let cap = &mut state.outs[i].cap;
     let (Some(session), Some((w, h))) = (cap.session.clone(), cap.size) else { return };
     let Some(format) = fmt::SUPPORTED.iter().copied().find(|f| cap.formats.contains(f)) else {
-        cap.failed = Some(format!("the compositor offers only pixel formats LLM Panel doesn't read ({:x?})", cap.formats));
+        cap.failed = Some(format!("the compositor offers only pixel formats LocalLM doesn't read ({:x?})", cap.formats));
         return;
     };
     let stride = w * fmt::bytes_per_pixel(format).unwrap_or(4);

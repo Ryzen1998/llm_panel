@@ -28,7 +28,7 @@ pub const STOPPED: &str = "The user stopped the task before the screenshot was t
 /// The call ended some other way first (the turn ended, jcode moved it to the background).
 pub const ENDED: &str = "The screenshot was called off before it was taken.";
 /// LLM Panel quit meanwhile.
-pub const CLOSED: &str = "LLM Panel closed before the screenshot was taken.";
+pub const CLOSED: &str = "LocalLM closed before the screenshot was taken.";
 
 /// Told after every refusal and failure: the model's own attempts were what went wrong before
 /// this tool existed (screenshot programs, scripts, packages to install, for a quarter of an hour).
@@ -117,7 +117,7 @@ pub fn take(input: &Value, cancel: &AtomicBool, call: Option<&str>) -> (String, 
     match platform::screen::capture(cancel) {
         Ok(shot) => match save(&dir(), &shot, chrono::Local::now()) {
             Ok(saved) => (taken(&shot, &saved), false),
-            Err(e) => (format!("The screenshot was taken, but LLM Panel couldn't save it: {e}"), true),
+            Err(e) => (format!("The screenshot was taken, but LocalLM couldn't save it: {e}"), true),
         },
         Err(e) => (not_taken(&e), true),
     }
@@ -133,13 +133,13 @@ pub fn for_dsh(text: &str) -> String {
 pub fn not_taken(e: &ShotError) -> String {
     match e {
         ShotError::Refused { undo: None } => {
-            format!("The user declined the desktop's request to let LLM Panel take screenshots, so there is no screenshot. {NO_WORKAROUND} Tell the user, and carry on without it.")
+            format!("The user declined the desktop's request to let LocalLM take screenshots, so there is no screenshot. {NO_WORKAROUND} Tell the user, and carry on without it.")
         }
         ShotError::Refused { undo: Some(undo) } => format!(
-            "The desktop refused the screenshot without asking: it keeps an earlier \"Deny\" for LLM Panel taking screenshots. {NO_WORKAROUND} Tell the user that LLM Panel needs their permission for screenshots, and that this command makes the desktop ask them again on the next screenshot: {undo}. Run it only if they ask you to."
+            "The desktop refused the screenshot without asking: it keeps an earlier \"Deny\" for LocalLM taking screenshots. {NO_WORKAROUND} Tell the user that LocalLM needs their permission for screenshots, and that this command makes the desktop ask them again on the next screenshot: {undo}. Run it only if they ask you to."
         ),
         ShotError::Unasked => format!(
-            "No screenshot: the desktop asks the user once before LLM Panel may take screenshots, and it asks only while LLM Panel's window is in front, which it wasn't. {NO_WORKAROUND} Ask the user to click on LLM Panel's window and tell you when they have; then call screenshot again and the desktop will ask them. If they want another window on the screenshot, pass delay_seconds so they have time to bring it to the front after they allow it."
+            "No screenshot: the desktop asks the user once before LocalLM may take screenshots, and it asks only while LocalLM's window is in front, which it wasn't. {NO_WORKAROUND} Ask the user to click on LocalLM's window and tell you when they have; then call screenshot again and the desktop will ask them. If they want another window on the screenshot, pass delay_seconds so they have time to bring it to the front after they allow it."
         ),
         ShotError::Cancelled => format!("The user closed the desktop's screenshot question without answering, so there is no screenshot. {NO_WORKAROUND} Ask the user whether they want one."),
         ShotError::Stopped => STOPPED.into(),

@@ -36,7 +36,7 @@ What it answers, by the words of the person's last message (case does not matter
     loosesleep    a foreground bash that leaves `setsid sleep N` running ("secs N", default 3)
     mcpcall       calls the MCP tool the words name ("tool T", e.g. mcp__echo__shout) with
                   {"text": "hello from dsh"}, then says what it answered
-    mcpshot       calls LLM Panel's screenshot tool ("secs N": its delay, default 0), then says what
+    mcpshot       calls LocalLM's screenshot tool ("secs N": its delay, default 0), then says what
                   it answered
   anything else: a short answer in Markdown
 A request for a session title gets a title. Replies stream as server-sent events, as a llama.cpp
@@ -223,7 +223,7 @@ def steps_for(kind, names, words="", messages=()):
         return [("Which models may subagents use?", "", [(pick(names, "list_subagent_models"), {})]),
                 ("", "The models tool said: " + last_tool_text(messages)[:300], [])]
     if kind == "search":
-        return [("Search for it.", "", [(pick(names, "web_search"), {"queries": ["LLM Panel"]})]),
+        return [("Search for it.", "", [(pick(names, "web_search"), {"queries": ["LocalLM"]})]),
                 ("", "The search tool said: " + last_tool_text(messages)[:300], [])]
     if kind == "delegate":
         args = {"description": "Say a line", "prompt": "Reply with one short line."}
@@ -302,7 +302,7 @@ def steps_for(kind, names, words="", messages=()):
              [(bash, {"command": "curl -sS -m 5 -o /dev/null -w '%{http_code}\\n' https://example.com/; echo exit=$?",
                       "description": "Reach example.com from a command"})]),
             ("And a search.", "Searching:",
-             [(pick(names, "web_search"), {"queries": ["LLM Panel"]})]),
+             [(pick(names, "web_search"), {"queries": ["LocalLM"]})]),
             ("", "Done trying the network.", []),
         ]
     if kind == "plan":
@@ -313,7 +313,7 @@ def steps_for(kind, names, words="", messages=()):
              [(pick(names, "exit_plan_mode"), {"plan": PLAN})]),
             ("", "Plan approved; starting with `hello.py`.", []),
         ]
-    return [("", "Here is a short answer.\n\n- It runs on **LLM Panel's** model server.\n- `code` and lists render as Markdown.", [])]
+    return [("", "Here is a short answer.\n\n- It runs on **LocalLM's** model server.\n- `code` and lists render as Markdown.", [])]
 
 
 def reply_for(body):

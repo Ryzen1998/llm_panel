@@ -8,7 +8,7 @@
 set -u
 T=${T:?the test folder, e.g. target/qt-test}
 . "$T/session.env"
-APP_QT=${APP_QT:-$T/../release/llm-panel-qt}
+APP_QT=${APP_QT:-$T/../release/locallm-app}
 APP_EGUI=${APP_EGUI:-$T/../release/llm-panel}
 home=$(mktemp -d "$T/home-one.XXXXXX")
 env -i PATH=/usr/bin:/bin HOME="$home" LLM_PANEL_QT_DEMO=1 "$APP_QT" --demo-data > /dev/null || exit 1

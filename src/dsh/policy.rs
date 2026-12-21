@@ -61,25 +61,25 @@ const REFUSED: &[(&str, &str)] = &[
     ("schedule_edit", NO_SCHEDULES),
 ];
 
-const NO_PLUGINS: &str = "The coding agent's plugins and insides are managed by LLM Panel, so this tool doesn't run. Do the task with your other tools.";
-const NO_SCHEDULES: &str = "Scheduled tasks don't run in LLM Panel: nothing runs while the user isn't watching. Do the work now, or tell the user what to run later.";
-pub const NOT_OWNED: &str = "LLM Panel only approves tool calls of sessions open on its Code screen.";
-const MCP_UNKNOWN: &str = "This MCP tool isn't from a server the user set up in LLM Panel, so it was not run.";
-const MCP_OFF: &str = "The user turned this MCP server off in LLM Panel, so its tools don't run.";
-const MCP_STOPPED: &str = "The user stopped this MCP server in LLM Panel's list of running processes, so its tools don't run until the coding agent starts again. Do the task without it.";
+const NO_PLUGINS: &str = "The coding agent's plugins and insides are managed by LocalLM, so this tool doesn't run. Do the task with your other tools.";
+const NO_SCHEDULES: &str = "Scheduled tasks don't run in LocalLM: nothing runs while the user isn't watching. Do the work now, or tell the user what to run later.";
+pub const NOT_OWNED: &str = "LocalLM only approves tool calls of sessions open on its Code screen.";
+const MCP_UNKNOWN: &str = "This MCP tool isn't from a server the user set up in LocalLM, so it was not run.";
+const MCP_OFF: &str = "The user turned this MCP server off in LocalLM, so its tools don't run.";
+const MCP_STOPPED: &str = "The user stopped this MCP server in LocalLM's list of running processes, so its tools don't run until the coding agent starts again. Do the task without it.";
 const MCP_ELSEWHERE: &str = "This MCP server is another project's own, so its tools don't run in this project.";
 /// dsh's tools that list or read an MCP server's resources (`server` names it): they only read.
 const MCP_RESOURCES: &[&str] = &["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
 
 // Plan mode's refusals: the model reads them as the tool's error, so they say why and what to do
 // instead, and not to try again.
-const PLAN_EDIT: &str = "Blocked: LLM Panel is in Plan mode, which is read-only, so no file can be changed yet. Don't retry this or look for another way to change files. Keep exploring with read, grep and glob, ask the user with ask_user_question if something is unclear, and when your plan is ready, call exit_plan_mode with it. Once the user approves it, you can build.";
-const PLAN_CMD: &str = "Blocked: LLM Panel is in Plan mode, which is read-only, and this command isn't on its short list of commands that only read. Don't run it again or work around it. Plan mode runs simple commands such as ls, cat, head, tail, wc, grep, rg, find (without -exec or -delete) and git status, log, diff and show, with no redirection into files, no $ or backquotes, and wildcards only in quotes. Use read, grep and glob for the rest, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
-const PLAN_CMD_WINDOWS: &str = "Blocked: LLM Panel is in Plan mode, which is read-only, and this command isn't on its short list of commands that only read. Don't run it again or work around it. Plan mode runs simple commands such as dir, type, findstr, where, tree and git status, log, diff and show, and PowerShell's Get-ChildItem, Get-Content and Select-String, with no redirection into files and no % or $ variables. Use read, grep and glob for the rest, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
-const PLAN_MCP: &str = "Blocked: LLM Panel is in Plan mode, which is read-only, and it can't tell whether this MCP tool changes anything, so MCP tools don't run while planning. Don't retry it. Say in your plan where you would use it, and call exit_plan_mode when your plan is ready.";
-const PLAN_OTHER: &str = "Blocked: LLM Panel is in Plan mode, which is read-only, so this tool doesn't run while planning. Don't retry it. Explore with read, grep, glob and read-only commands, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
+const PLAN_EDIT: &str = "Blocked: LocalLM is in Plan mode, which is read-only, so no file can be changed yet. Don't retry this or look for another way to change files. Keep exploring with read, grep and glob, ask the user with ask_user_question if something is unclear, and when your plan is ready, call exit_plan_mode with it. Once the user approves it, you can build.";
+const PLAN_CMD: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and this command isn't on its short list of commands that only read. Don't run it again or work around it. Plan mode runs simple commands such as ls, cat, head, tail, wc, grep, rg, find (without -exec or -delete) and git status, log, diff and show, with no redirection into files, no $ or backquotes, and wildcards only in quotes. Use read, grep and glob for the rest, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
+const PLAN_CMD_WINDOWS: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and this command isn't on its short list of commands that only read. Don't run it again or work around it. Plan mode runs simple commands such as dir, type, findstr, where, tree and git status, log, diff and show, and PowerShell's Get-ChildItem, Get-Content and Select-String, with no redirection into files and no % or $ variables. Use read, grep and glob for the rest, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
+const PLAN_MCP: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and it can't tell whether this MCP tool changes anything, so MCP tools don't run while planning. Don't retry it. Say in your plan where you would use it, and call exit_plan_mode when your plan is ready.";
+const PLAN_OTHER: &str = "Blocked: LocalLM is in Plan mode, which is read-only, so this tool doesn't run while planning. Don't retry it. Explore with read, grep, glob and read-only commands, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
 /// A sandbox escalation (dsh asks to go wider than the session's sandbox) in Plan mode.
-pub const PLAN_ESCALATION: &str = "Blocked: LLM Panel is in Plan mode, which is read-only, so the sandbox stays read-only. Don't retry this. Call exit_plan_mode when your plan is ready.";
+pub const PLAN_ESCALATION: &str = "Blocked: LocalLM is in Plan mode, which is read-only, so the sandbox stays read-only. Don't retry this. Call exit_plan_mode when your plan is ready.";
 
 /// A dsh tool call in jcode's terms, for the guard and the Always-allow rules: edits as `edit`
 /// (with the file as `path`), command lines as `bash` (`command`). Other calls as they are.

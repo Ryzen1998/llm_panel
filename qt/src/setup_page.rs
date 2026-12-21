@@ -239,7 +239,9 @@ impl qobject::Setup {
             let res = if testing() {
                 fake_run(&tx, &cancel, opencode, ctx)
             } else {
-                setup::run_setup(&tx, &cancel, &Repaint::default(), opencode, ctx, ram_gb, false)
+                // (LocalLM's programs go into ~/local-llm/bin first, with the launcher: from a
+                // bundle, the wizard is the install)
+                setup::run_setup(&tx, &cancel, &Repaint::default(), opencode, ctx, ram_gb, true)
             };
             let _ = tx.send(SetupEvent::Done(res));
         });

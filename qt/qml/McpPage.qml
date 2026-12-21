@@ -649,7 +649,7 @@ Item {
                 topPadding: Theme.space20
                 wrapMode: Text.Wrap
                 lineHeight: 1.4
-                text: page.installed.project ? qsTr("A project's servers come from its own files, which LLM Panel never edits. If what a server runs changes, it asks again.\nThe agent only gets servers that are switched on here.") : qsTr("A server runs on your computer with your permissions; a remote one gets what the agent sends it. Add only servers you trust.\nThe agent only gets servers that are switched on here.")
+                text: page.installed.project ? qsTr("A project's servers come from its own files, which LocalLM never edits. If what a server runs changes, it asks again.\nThe agent only gets servers that are switched on here.") : qsTr("A server runs on your computer with your permissions; a remote one gets what the agent sends it. Add only servers you trust.\nThe agent only gets servers that are switched on here.")
                 color: Theme.textMuted
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.monoSizeSmall
@@ -693,7 +693,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - x - Theme.space16
                 wrapMode: Text.Wrap
-                text: qsTr("Servers that other apps on this computer are set up with. LLM Panel only reads their settings: Add copies a server into your own list, and the other app stays as it is.")
+                text: qsTr("Servers that other apps on this computer are set up with. LocalLM only reads their settings: Add copies a server into your own list, and the other app stays as it is.")
                 color: Theme.textDim
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeSmall
@@ -844,7 +844,7 @@ Item {
                 visible: page.machine.scanned === true && (page.machine.sections || []).length === 0
                 topPadding: Theme.space12
                 wrapMode: Text.Wrap
-                text: qsTr("None found: no other app on this computer has MCP servers set up in a place LLM Panel knows.")
+                text: qsTr("None found: no other app on this computer has MCP servers set up in a place LocalLM knows.")
                 color: Theme.textMuted
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeSmall

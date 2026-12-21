@@ -1885,6 +1885,7 @@ dependencies = [
  "fastrand",
  "image",
  "libc",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "sha2",
@@ -1914,6 +1915,17 @@ dependencies = [
  "pulldown-cmark",
  "serde_json",
  "syntect",
+]
+
+[[package]]
+name = "locallm"
+version = "0.3.0"
+dependencies = [
+ "base64 0.22.1",
+ "llm-panel-engine",
+ "ratatui",
+ "serde_json",
+ "unicode-width 0.2.3",
 ]
 
 [[package]]

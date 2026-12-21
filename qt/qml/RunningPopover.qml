@@ -108,7 +108,7 @@ Popup {
                 x: Theme.space12
                 y: Theme.space8
                 width: parent.width - 2 * Theme.space12
-                text: pop.watch.listed > 0 ? qsTr("They keep running while you're in Chat. Quitting LLM Panel stops them.") : qsTr("Nothing is running. Servers and commands the agent starts in the background are listed here.")
+                text: pop.watch.listed > 0 ? qsTr("They keep running while you're in Chat. Quitting LocalLM stops them.") : qsTr("Nothing is running. Servers and commands the agent starts in the background are listed here.")
                 wrapMode: Text.WordWrap
                 lineHeight: Math.round(17 * Theme.zoom)
                 lineHeightMode: Text.FixedHeight

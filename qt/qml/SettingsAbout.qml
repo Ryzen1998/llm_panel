@@ -9,7 +9,7 @@ SettingsSheet {
     id: pg
 
     readonly property var info: JSON.parse(Backend.about())
-    readonly property var running: [[qsTr("LLM Panel"), info.version], [qsTr("Model"), Backend.modelName], [qsTr("Engine"), Backend.engine], [qsTr("Coding agent"), qsTr("DeepSeek Harness · with the Code screen")], ["Qt", info.qt], [qsTr("Graphics card"), info.gpu !== "" ? info.gpu : qsTr("none found")]]
+    readonly property var running: [[qsTr("LocalLM"), info.version], [qsTr("Model"), Backend.modelName], [qsTr("Engine"), Backend.engine], [qsTr("Coding agent"), qsTr("DeepSeek Harness · with the Code screen")], ["Qt", info.qt], [qsTr("Graphics card"), info.gpu !== "" ? info.gpu : qsTr("none found")]]
     readonly property var parts: [["Qt 6", "LGPL v3"], ["Inter", "SIL Open Font License 1.1"], ["Adwaita Mono", "SIL Open Font License 1.1"], ["JetBrains Mono", "SIL Open Font License 1.1"], [qsTr("Lucide icons"), "ISC"], [qsTr("Phosphor icons"), "MIT"], ["React", "MIT"], ["Babel", "MIT"], ["Chart.js", "MIT"], ["D3", "ISC"], ["Mermaid", "MIT"], ["Tailwind CSS", "MIT"], ["three.js", "MIT"]]
 
     signal setupAsked
@@ -86,7 +86,7 @@ SettingsSheet {
             spacing: Theme.space2
 
             Text {
-                text: "LLM Panel"
+                text: "LocalLM"
                 color: Theme.text
                 font.family: Theme.fontFamily
                 font.pixelSize: Math.round(20 * Theme.zoom)

@@ -10,7 +10,7 @@ pub fn notify(title: &str, body: &str) {
     std::thread::spawn(move || {
         // `status()` waits, so the child is reaped on this thread
         let _ = Command::new("notify-send")
-            .args(["-a", "LLM Panel", &title, &body])
+            .args(["-a", "LocalLM", &title, &body])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -20,7 +20,7 @@ pub fn notify(title: &str, body: &str) {
 
 /// A message the user must see before LLM Panel exits ("LLM Panel didn't open").
 pub fn alert(title: &str, body: &str) {
-    let _ = Command::new("notify-send").args(["-a", "LLM Panel", title, body]).spawn();
+    let _ = Command::new("notify-send").args(["-a", "LocalLM", title, body]).spawn();
 }
 
 /// Runs a command-line program in whichever terminal app is installed (Konsole, Ptyxis, GNOME
@@ -97,7 +97,7 @@ pub fn terminal_command(dir: &str, title: &str, program: &Path, args: &[&str], h
         c
     } else {
         return Err(format!(
-            "Couldn't open a terminal for {}: no terminal app was found. LLM Panel looks for Konsole, Ptyxis, GNOME Console and \
+            "Couldn't open a terminal for {}: no terminal app was found. LocalLM looks for Konsole, Ptyxis, GNOME Console and \
              Terminal, kitty, Alacritty, Ghostty, WezTerm, foot, xdg-terminal-exec and xterm.",
             program.display()
         ));
@@ -119,24 +119,60 @@ pub fn color_emoji_font() -> Option<&'static [u8]> {
     super::fs::map_readonly(&path)
 }
 
-/// Puts LLM Panel in the desktop's app list and on the user's `PATH`: a link in `~/.local/bin`
-/// and a `.desktop` entry. `exe` is the installed binary, `icon` its icon.
+/// Puts LocalLM in the desktop's app list and on the user's `PATH`: a link `~/.local/bin/locallm`
+/// and `locallm.desktop`. `exe` is the installed command, `icon` its icon. The egui app's link and
+/// entry (`llm-panel`, `llm-panel.desktop`) go when they start a program in `exe`'s folder, so
+/// the menu shows one app, not two.
 pub fn install_launcher(home: &Path, exe: &Path, icon: &Path) {
     let local_bin = home.join(".local/bin");
     let apps_dir = home.join(".local/share/applications");
     let _ = std::fs::create_dir_all(&local_bin);
     let _ = std::fs::create_dir_all(&apps_dir);
-    let link = local_bin.join("llm-panel");
+    let link = local_bin.join("locallm");
     let _ = std::fs::remove_file(&link);
     let _ = std::os::unix::fs::symlink(exe, &link);
-
-    let desktop = format!(
-        "[Desktop Entry]\nType=Application\nName=LLM Panel\nGenericName=Local AI Chat (Basalt)\nComment=Chat with local Qwen4 on Basalt, start/stop server, open OpenCode\nExec={}\nIcon={}\nTerminal=false\nCategories=Development;\nStartupWMClass=llm-panel\n",
-        exe.display(),
-        icon.display()
-    );
-    let _ = std::fs::write(apps_dir.join("llm-panel.desktop"), desktop);
+    if let Some(dir) = exe.parent() {
+        let old_link = local_bin.join("llm-panel");
+        if std::fs::read_link(&old_link).is_ok_and(|t| t.parent() == Some(dir)) {
+            let _ = std::fs::remove_file(&old_link);
+        }
+        let old_entry = apps_dir.join("llm-panel.desktop");
+        let old_exec = format!("Exec={}", dir.join("llm-panel").display());
+        if std::fs::read_to_string(&old_entry).is_ok_and(|t| t.lines().any(|l| l.trim_end() == old_exec)) {
+            let _ = std::fs::remove_file(&old_entry);
+        }
+    }
+    let _ = std::fs::write(apps_dir.join("locallm.desktop"), desktop_entry(exe, icon));
     let _ = Command::new("update-desktop-database").arg(&apps_dir).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// LocalLM's `.desktop` entry: its name, the command by its absolute path, the icon, and the
+/// window's X11 class (on Wayland the window's app id is the entry's name, `locallm`).
+fn desktop_entry(exe: &Path, icon: &Path) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=LocalLM\nGenericName=Local AI Chat\nComment=Chat with your local model, code with it, and run its server\nExec={}\nIcon={}\nTerminal=false\nCategories=Development;\nStartupWMClass=locallm\n",
+        exec_word(exe),
+        icon.display()
+    )
+}
+
+/// A path as one word of an `Exec=` line: quoted (with `"`, `` ` ``, `$` and `\\` escaped) when it
+/// holds a space or another reserved character; then every `\\` doubled, as a desktop entry's
+/// strings are unescaped before the line is split into words.
+fn exec_word(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if !s.chars().any(|c| " \t\n\"'\\><~|&;$*?#()`".contains(c)) {
+        return s.into_owned();
+    }
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        if matches!(c, '"' | '`' | '$' | '\\') {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o.push('"');
+    o.replace('\\', "\\\\")
 }
 
 /// Quote the executable of an `ExecStart=` line for systemd: double quotes with C-style escapes,
@@ -167,23 +203,64 @@ pub fn install_autostart(exe: &Path, locked_exit: i32) -> Result<Vec<String>, St
     if exe.contains('\n') {
         return Err("the binary's path contains a newline".into());
     }
-    // KillMode=process: the model server lives in this unit's cgroup, and `llm-panel stop
+    // KillMode=process: the model server lives in this unit's cgroup, and `locallm stop
     // --keep-model` must leave it running; otherwise the daemon stops the model itself on SIGTERM.
     let unit = format!(
-        "[Unit]\nDescription=LLM Panel daemon (headless local AI chat)\n\n[Service]\nExecStart={} daemon\nRestart=on-failure\n\
+        "[Unit]\nDescription=LocalLM daemon (headless local AI chat)\n\n[Service]\nExecStart={} daemon\nRestart=on-failure\n\
          # {locked_exit}: the desktop app (or another daemon) holds the lock — restarting won't help\n\
          RestartPreventExitStatus={locked_exit}\nKillMode=process\n\n[Install]\nWantedBy=default.target\n",
         systemd_quote(exe)
     );
-    let path = dir.join("llm-panel.service");
+    let path = dir.join("locallm.service");
     std::fs::write(&path, unit).map_err(|e| e.to_string())?;
     let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
     Ok(vec![
         format!("wrote {} (runs {exe})", path.display()),
-        "start it now and at every login:   systemctl --user enable --now llm-panel".into(),
+        "start it now and at every login:   systemctl --user enable --now locallm".into(),
         "keep it running while logged out:  loginctl enable-linger".into(),
     ])
 }
 
 /// Lets the running instance bring its window to the front. (Nothing to allow on Linux.)
 pub fn allow_raise() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The launcher: `locallm` on the PATH and in the menu (a path with a space quoted), and
+    /// LLM Panel's own link and entry gone when they started the program beside it; anyone
+    /// else's stay.
+    #[test]
+    fn the_launcher_replaces_llm_panels() {
+        let d = std::env::temp_dir().join(format!("lp-launcher-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let home = d.join("my home");
+        let bin = home.join("local-llm/bin");
+        let apps = home.join(".local/share/applications");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        std::os::unix::fs::symlink(bin.join("llm-panel"), home.join(".local/bin/llm-panel")).unwrap();
+        std::fs::write(apps.join("llm-panel.desktop"), format!("[Desktop Entry]\nName=LLM Panel\nExec={}\n", bin.join("llm-panel").display())).unwrap();
+        install_launcher(&home, &bin.join("locallm"), &home.join("local-llm/llm-panel.svg"));
+        assert_eq!(std::fs::read_link(home.join(".local/bin/locallm")).unwrap(), bin.join("locallm"));
+        assert!(!home.join(".local/bin/llm-panel").exists() && !apps.join("llm-panel.desktop").exists());
+        let entry = std::fs::read_to_string(apps.join("locallm.desktop")).unwrap();
+        assert!(entry.contains("\nName=LocalLM\n") && entry.contains("\nStartupWMClass=locallm\n"), "{entry}");
+        assert!(entry.contains(&format!("\nExec=\"{}\"\n", bin.join("locallm").display())), "{entry}");
+        // another program's entry of that name is the user's: it stays
+        std::fs::write(apps.join("llm-panel.desktop"), "[Desktop Entry]\nExec=/opt/other/llm-panel\n").unwrap();
+        install_launcher(&home, &bin.join("locallm"), &home.join("local-llm/llm-panel.svg"));
+        assert!(apps.join("llm-panel.desktop").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn exec_words_are_quoted_as_the_spec_says() {
+        assert_eq!(exec_word(Path::new("/home/me/local-llm/bin/locallm")), "/home/me/local-llm/bin/locallm");
+        assert_eq!(exec_word(Path::new("/home/a b/locallm")), "\"/home/a b/locallm\"");
+        // in the file: \\" (read as \", then as ")
+        assert_eq!(exec_word(Path::new("/x/a\"b")), "\"/x/a\\\\\"b\"");
+    }
+}

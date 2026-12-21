@@ -188,7 +188,7 @@ SettingsSheet {
 
         SettingRow {
             label: qsTr("Engine")
-            desc: pg.engine.installed ? qsTr("DeepSeek Harness%1, in %2. LLM Panel starts it with a privacy layer that turns off everything that reaches DeepSeek.").arg(pg.engine.version ? " " + pg.engine.version : "").arg(pg.home(pg.engine.folder)) : qsTr("DeepSeek Harness isn't installed. The setup wizard installs it, in %1.").arg(pg.home(pg.engine.folder))
+            desc: pg.engine.installed ? qsTr("DeepSeek Harness%1, in %2. LocalLM starts it with a privacy layer that turns off everything that reaches DeepSeek.").arg(pg.engine.version ? " " + pg.engine.version : "").arg(pg.home(pg.engine.folder)) : qsTr("DeepSeek Harness isn't installed. LocalLM looks for it in %1.").arg(pg.home(pg.engine.folder))
             words: qsTr("deepseek harness dsh engine privacy installed")
 
             Row {

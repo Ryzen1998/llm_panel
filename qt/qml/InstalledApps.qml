@@ -128,7 +128,7 @@ Item {
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: Math.min(implicitWidth, Math.round(420 * Theme.zoom))
-                text: qsTr("Open an artifact and choose Install as app. It gets a window of its own and a place in %1, and runs without LLM Panel.").arg(s.windows ? qsTr("the Start menu") : qsTr("your app menu"))
+                text: qsTr("Open an artifact and choose Install as app. It gets a window of its own and a place in %1, and runs without LocalLM.").arg(s.windows ? qsTr("the Start menu") : qsTr("your app menu"))
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
                 color: Theme.textMuted

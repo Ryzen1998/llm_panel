@@ -112,7 +112,7 @@ Item {
                 x: Theme.space12 + Math.round(13 * Theme.zoom) + Theme.space8
                 y: Math.round(7 * Theme.zoom)
                 width: stopThem.x - x - Theme.space8
-                text: pane.watch.leftover === 1 ? qsTr("LLM Panel didn't shut down cleanly last time, so 1 process it had started is still running.") : qsTr("LLM Panel didn't shut down cleanly last time, so %1 processes it had started are still running.").arg(pane.watch.leftover)
+                text: pane.watch.leftover === 1 ? qsTr("LocalLM didn't shut down cleanly last time, so 1 process it had started is still running.") : qsTr("LocalLM didn't shut down cleanly last time, so %1 processes it had started are still running.").arg(pane.watch.leftover)
                 wrapMode: Text.WordWrap
                 lineHeight: Math.round(17 * Theme.zoom)
                 lineHeightMode: Text.FixedHeight
@@ -166,7 +166,7 @@ Item {
                 x: Theme.space12
                 y: Theme.space10
                 width: parent.width - 2 * Theme.space12
-                text: qsTr("Started by the coding agent, in this project or another. They keep running while you're in Chat; quitting LLM Panel stops them.")
+                text: qsTr("Started by the coding agent, in this project or another. They keep running while you're in Chat; quitting LocalLM stops them.")
                 wrapMode: Text.WordWrap
                 lineHeight: Math.round(17 * Theme.zoom)
                 lineHeightMode: Text.FixedHeight

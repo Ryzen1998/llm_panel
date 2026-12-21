@@ -437,7 +437,7 @@ impl qobject::Backend {
     fn set_setting(&self, key: &QString, value: &QString) {
         match serde_json::from_str::<Value>(&value.to_string()) {
             Ok(v) => hub().send(Msg::Setting(key.to_string(), v)),
-            Err(e) => eprintln!("llm-panel-qt: setting {key}: not JSON ({e})"),
+            Err(e) => eprintln!("locallm-app: setting {key}: not JSON ({e})"),
         }
     }
 

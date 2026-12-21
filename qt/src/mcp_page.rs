@@ -734,7 +734,7 @@ fn installed_json(m: &McpRust) -> String {
     match &m.user {
         Err(e) => {
             out["error"] = json!(format!(
-                "{path} can't be read: {}. Fix the file in a text editor; LLM Panel won't save over it until it reads again.",
+                "{path} can't be read: {}. Fix the file in a text editor; LocalLM won't save over it until it reads again.",
                 e.say()
             ));
         }
@@ -928,7 +928,7 @@ fn catalog_json(m: &McpRust) -> String {
                 "icon": icon_of(&e.name, &format!("{} {}", target, e.description), way.is_some_and(|w| matches!(w, mcp::Way::Remote { .. }))),
                 "inList": in_list,
                 "installable": way.is_some() && m.user.is_ok(),
-                "why": if way.is_some() { String::new() } else { e.ways.iter().find_map(|w| w.unsupported()).unwrap_or_else(|| "It has no way to run that LLM Panel supports.".into()) },
+                "why": if way.is_some() { String::new() } else { e.ways.iter().find_map(|w| w.unsupported()).unwrap_or_else(|| "It has no way to run that LocalLM supports.".into()) },
             })
         })
         .collect();
@@ -1150,7 +1150,7 @@ fn stand_in_path() -> PathBuf {
 /// any other lists three.
 fn write_stand_in_server() {
     const SCRIPT: &str = r#"#!/bin/sh
-# Test only (LLM Panel's Qt app, fake home): stands in for an MCP server named $1.
+# Test only (LocalLM's Qt app, fake home): stands in for an MCP server named $1.
 name="$1"
 case "$name" in
   *playwright*|*fail*)

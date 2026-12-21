@@ -92,7 +92,7 @@ pub fn model_patch(prof: &ModelProfile, n_ctx: u64) -> String {
     };
     format!(
         "- id: llm-pi-ai\n  config:\n    providers:\n      llamacpp:\n        displayName: {}\n        baseURL: {}\n        api: \"openai-completions\"\n        apiKeyEnv: \"{API_KEY_ENV}\"\n{route}        models:\n          - id: {}\n            name: {}\n            contextWindow: {}\n            maxTokens: 16384\n            input: [\"text\", \"image\"]\n{levels}\n- id: agent-default-model\n  config:\n    provider: \"llamacpp\"\n    model: {}\n",
-        yaml_str(&format!("LLM Panel ({})", prof.name)),
+        yaml_str(&format!("LocalLM ({})", prof.name)),
         yaml_str(&base_url(prof)),
         yaml_str(model_id),
         yaml_str(&prof.name),
@@ -164,7 +164,7 @@ mod tests {
         let local = ModelProfile { name: "Qwen \"4\"".into(), port: 8090, ..Default::default() };
         let p = model_patch(&local, 262144);
         assert!(p.contains("baseURL: \"http://127.0.0.1:8090/v1\"\n"), "{p}");
-        assert!(p.contains("displayName: \"LLM Panel (Qwen \\\"4\\\")\"\n"), "{p}");
+        assert!(p.contains("displayName: \"LocalLM (Qwen \\\"4\\\")\"\n"), "{p}");
         assert!(p.contains("- id: \"qwen4-unbound\"\n") && p.contains("contextWindow: 262144\n"), "{p}");
         assert!(p.contains("input: [\"text\", \"image\"]\n") && p.contains("reasoning: \"high\"\n") && p.contains("              off: \"none\"\n"), "{p}");
         assert!(p.contains("apiKeyEnv: \"LLAMACPP_API_KEY\"\n") && p.ends_with("    model: \"qwen4-unbound\"\n"), "{p}");

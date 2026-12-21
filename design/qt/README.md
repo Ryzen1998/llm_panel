@@ -1,6 +1,6 @@
 # Graphite in the real app
 
-What `llm-panel-qt` looks like with Graphite in it, next to the design's pictures, and the scenarios
+What the window (`locallm-app`, package `llm-panel-qt`) looks like with Graphite in it, next to the design's pictures, and the scenarios
 that took the pictures. Everything here ran on a private headless display with a fake HOME and demo
 chats; nothing touches the desktop, the real `~/local-llm` or the model server.
 
@@ -43,7 +43,7 @@ env -i PATH=/usr/bin:/bin T=$T HOME=$T/home XDG_RUNTIME_DIR=$T/run LANG=C.UTF-8 
   setsid dbus-run-session -- sh qt/kit/up.sh &
 
 # demo chats, then the design's own conversation, into the fake HOME only
-LLM_PANEL_QT_DEMO=1 HOME=$T/home target/release/llm-panel-qt --demo-data
+LLM_PANEL_QT_DEMO=1 HOME=$T/home target/release/locallm-app --demo-data
 python3 design/src/qt_twin.py $T/home
 
 # the pictures, then the sheets
