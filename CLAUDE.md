@@ -416,16 +416,17 @@ project; ignore it here.
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
   (246 unit tests: 96 in the app, one of them ignored (the terminal's memory use, run by hand), and 150 in
   the engine; plus 32 in `tests/jcode_gate.rs`, 23 in `tests/plan_mcp.rs`, 32 in `tests/platform.rs` (one ignored: a real
-  screenshot, below) and 2 in `tests/platform_boundary.rs`; the Qt app's 24, 10 of them its artifact pages'
-  tests (`qt/src/pages.rs`, `assets.rs`)). Without `--workspace` the engine's 150 and the Qt app's don't run. The
+  screenshot, below) and 2 in `tests/platform_boundary.rs`; the Qt app's 39: 10 its artifact pages' tests
+  (`qt/src/pages.rs`, `assets.rs`) and 14 its chat backend's (`qt/src/session.rs`)). Without `--workspace` the engine's 150 and the Qt app's don't run. The
   platform layer's own tests run in each test program that includes it. The Qt app needs Qt 6's development files
   (qt6-base, qt6-declarative, and for its default build qt6-webengine with qt6-webchannel and qt6-positioning).
   - The two Code screen `try_again` tests only do something with `LLM_PANEL_CODE_MOCK=1` (without it they print "left
     out" and pass, since Try again would start the real jcode): `LLM_PANEL_CODE_MOCK=1 cargo test --release try_again`
     under the same fake HOME.
   - Leave `TMPDIR` short or unset: with a long one, jcode's tests can collide (`AddrInUse`).
-  - Known flaky, rarely: `a_lock_keeps_its_file_readable` (a flock outlives its close while another thread starts a
-    process) and `llm_panels_build_of_jcode_replaces_another_once_and_only_whole` ("didn't answer --version").
+  - Known flaky, rarely: `llm_panels_build_of_jcode_replaces_another_once_and_only_whole` ("didn't answer
+    --version"). `a_lock_keeps_its_file_readable` was (a flock outlives its close while another test's child process
+    holds it between fork and exec); it now waits up to 2 s for that (`fbbe0fa`).
 - A real screenshot, by hand, of a private display only (never the user's screen):
   `env -i HOME=… XDG_RUNTIME_DIR=… WAYLAND_DISPLAY=… DBUS_SESSION_BUS_ADDRESS=… LLM_PANEL_SHOT_TEST_OUT=/x/shot.png
   <tests/platform's program> --ignored --exact screenshot_of_the_display_the_environment_names --nocapture`
@@ -541,23 +542,58 @@ project; ignore it here.
 ## Qt app (`qt/`)
 `llm-panel-qt`: LLM Panel moving from egui to Qt Quick, one screen at a time, while the egui app stays the one that
 ships. Qt 6.12 from the system, CXX-Qt 0.10 between Rust and QML, native Wayland; the engine is the egui app's own
-(`llm_panel_engine`). So far (branch `claude/qt-foundation`): its own frameless window, the chat list and a chat read
-from the store, a reply streamed through `api::stream_reply`, and artifacts in the window through Qt WebEngine (the
-egui app dropped artifacts on 2026-12-21; the Qt app keeps them). Not yet: saving, a real model, every other screen.
+(`llm_panel_engine`). So far (branch `claude/qt-foundation`): its own frameless window, the chat list, Chat through
+the engine's headless `Core` (the daemon's: send, stream with thinking, stop, retry and versions, errors, token counts
+and tok/s, attachments and pasted pictures, compaction, memory, thinking effort, saving), and artifacts in the window
+through Qt WebEngine (the egui app dropped artifacts on 2026-12-21; the Qt app keeps them). Not yet: the server
+controls, Settings and the model card (step 3), the restyled QML (design B Graphite, `claude/qt-redesign`), every
+other screen.
 - Build: `cargo build --release -p llm-panel-qt` (artifacts through Qt WebEngine, the default feature `webengine`;
   `--no-default-features` leaves it out: chat only, and every start about 30 ms quicker). 0 warnings.
-- Layout: `src/main.rs` (entry; `--version`, `--demo-data`), `app.rs` (`Backend`: links, test hooks, artifacts),
-  `chats.rs` / `messages.rs` (the list models), `markdown.rs` (Markdown → Qt rich text, one row per top-level block;
+- Layout: `src/main.rs` (entry; `--version`, `--demo-data`; the single window), `app.rs` (`Backend`: the status
+  properties, links, test hooks, artifacts), `chats.rs` / `messages.rs` (the list models), `hub.rs` (the chat
+  thread and its messages), `session.rs` (`Session`: the core, per-window views, the status), `rows.rs` (a message's
+  rows), `markdown.rs` (Markdown → Qt rich text, one row per top-level block;
   code coloured by syntect), `fake_server.rs` (scripted OpenAI stream on 127.0.0.1:0), `demo.rs`, `artifacts.rs`
   (the pages from memory, the URL rule, the dead proxy, Chromium's flags), `pages.rs` (a page per kind), `assets.rs`
   (the built-in libraries in `vendor/`, see its README, and the fonts), `helper.js` and `react-boot.js` (scripts those
   pages run), `artifact-frame.html` (the page around an artifact); `cpp/` (`app.cpp`: start-up, the PNG-only image
-  provider; `tools.cpp`: grabs, clipboard, frame times; `artifacts.cpp`: WebEngine's scheme handler, interceptor and
+  provider; `tools.cpp`: grabs, clipboard, frame times; `desktop.cpp`: raising the window, a pasted picture or files;
+  `artifacts.cpp`: WebEngine's scheme handler, interceptor and
   profile); `qml/` (`Theme.qml` holds every colour, font and size; the window, title bar, edges, list, blocks).
 - Window: frameless, `startSystemMove` from the title bar (double-click maximises), `startSystemResize` from 6 px edges
   and 12 px corners, buttons on the right.
-- Streaming: a worker thread per reply takes the stream, renders the reply's rows (Markdown, code colours) at most
-  every 33 ms and hands them to the UI thread, which only swaps in the rows that changed.
+- Chat: one chat thread (`hub.rs`) runs `Session` (`session.rs`), which holds the engine's `Core` (`Core::with`, woken
+  by `Repaint`, so nothing polls while idle). The QObjects send it `hub::Msg`s; it answers through
+  `CxxQtThread::queue`, never blocking the window (only `open` and `reload` wait for it, up to 3 s). Each window
+  (`MessageModel`) is a view with its own chat: rows are built on the chat thread (`rows.rs`, `markdown.rs`), only for
+  messages that changed; a streaming reply is drawn again at most every 33 ms, and not before the window has taken
+  the last update (an ack, given up after 1 s). Updates carry a sequence number and the command they answer: the
+  window drops stale ones and asks for a resync on a gap; one that changes nothing it shows is never sent. `streaming`
+  turns on as soon as a send leaves, and a refused send gives its text (`sendRejected`) and attachments back.
+  - It follows the owner's settings, like egui: the profile they point at; a local model with `auto_start` on is
+    started by a send. Until step 3 adds the controls, a stopped model gets a note in the status line, and a send it
+    refuses says what to do (start it from LLM Panel, closing this window first).
+  - The artifact rule: `session::ARTIFACT_RULE` (from `93a82ce:src/api.rs`'s `ARTIFACTS_PROMPT`, reworded for this
+    app), given with `Core::set_artifacts_rule`. Replies get it after the memory block while the `artifacts` setting
+    (the composer's Artifacts chip, `Backend.setArtifacts`) is on; its tokens count in the chat's estimate. The
+    daemon gives none, so its replies never get it.
+  - QML names: `Backend` (`serverState`, `serverNote`, `serverAddress`, `modelName`, `modelShort`, `modelId`,
+    `contextTokens`, `contextSize`, `ramUsed`/`ramTotal`/`vramUsed`/`vramTotal` in GB, `chatTokens`, `thinking`,
+    `thinkLevel`, `memory`, `artifacts`, `lastSpeed`, `liveSpeed`, `activity` (the status bar's line), `busy`;
+    `setThink`, `setMemory`, `setArtifacts`; `toast(text, error)`). `MessageModel` (`title`, `streaming`, `messages`,
+    `status`, `chatId`, `instructions`, `chatTokens`, `compacting`, `attachments` (JSON), `attaching`; `load`, `open`,
+    `newChat`, `send`, `edit`, `stop`, `retry`, `switchBranch`, `compact`, `remember`, `forget`, `suggestFact`,
+    `setInstructions`, `genTitle`, `exportChat`, `attach`, `pasteAttachments`, `removeAttachment`,
+    `clearAttachments`; `replyDone`, `sendRejected`, `factSuggested`; per row `reasoning`, `thinkSecs`, `thinking`,
+    `speed`, `versions`, `version`, `files`, `remembered`, `error`, `stopped`, `compacted` beside the old roles).
+    `ChatListModel` (`count`, `folders`; `rename`, `remove`, `togglePin`, `moveToFolder`, `newFolder`,
+    `deleteFolder`, `search` → `found`).
+- Single window, shared with the egui app: `daemon::start_window` and `serve_raises` take the lock
+  (`~/local-llm/llm-panel.lock`) and the socket (`$XDG_RUNTIME_DIR/llm-panel.sock`, or `LLM_PANEL_SOCK`). A second
+  launch of either app asks the open window forward and exits; the socket goes when the window closes. With
+  `LLM_PANEL_SOCK` (or `LLM_PANEL_SHOT`) set no lock is taken: test windows and `try.sh` point it into their own
+  runtime folder, so they never reach the owner's window.
 - Images: only through `image://lp/…` (`cpp/app.cpp`). A QML `Image` reading a file itself makes Qt load every image
   plugin installed (30 here, Widgets and PrintSupport with them): 12 MB and 15 ms for nothing.
 - Artifacts (`webengine`): the isolation the egui app's viewer had, in the window. `llmpanel://localhost/show/<hash>`
@@ -578,8 +614,19 @@ egui app dropped artifacts on 2026-12-21; the Qt app keeps them). Not yet: savin
   - The page around the artifact and the artifact share one renderer process (no site isolation for custom schemes),
     as in the viewer.
 - Tests and test windows: a fake HOME always. `LLM_PANEL_QT_DEMO=1 HOME=<fake> llm-panel-qt --demo-data` writes 12
-  made-up chats (one of 500 messages, one with an artifact of each kind); it refuses the real home or a folder with
-  chats. `LLM_PANEL_QT_STEPS` (`;`-separated, then more on stdin) drives the window: `qml/TestSteps.qml` lists them.
+  made-up chats (one of 500 messages, one with an artifact of each kind) and settings that name no model server; it
+  refuses the real home or a folder with chats. `LLM_PANEL_QT_STEPS` (`;`-separated, then more on stdin) drives the
+  window: `qml/TestSteps.qml` lists them.
+  - `LLM_PANEL_QT_FAKE=1`: the in-process scripted server (`fake_server.rs`, `127.0.0.1:0`) in place of the profile
+    (remote, model `scripted`), with `auto_start` off and `idle_unload_mins` 0; `=down`: a local model on port 9 that
+    isn't running. Only in memory, unless a chip saves the settings (into the fake home). The app refuses it in the
+    real home or with the real window socket, and refuses `LLM_PANEL_QT_STEPS` without it. Markers in a message:
+    `[[think]]` (thinks first), `[[short]]`, `[[slow]]` (120 ms a piece), `[[error]]` (HTTP 500), `[[drop]]` (the
+    connection ends halfway).
+  - Unit tests: `session.rs`'s 14 run each in a child process with its own home (`target/qt-test/session/`) and
+    runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
+    thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
+    send while busy, a 400-message chat streaming only its last rows, one window at a time.
   Windows only on the private headless display of `qt/kit/` (`up.sh`; `drive.py` runs a scenario with a virtual
   pointer and keyboard through mutter's RemoteDesktop; `memrun.py`, `startup.py`, `smaps.py`: memory and start-up).
   - And off the GPU: Qt WebEngine opens `/dev/dri/renderD128` (the NVIDIA GPU, the model server's) at start even under
@@ -589,8 +636,11 @@ egui app dropped artifacts on 2026-12-21; the Qt app keeps them). Not yet: savin
   - Artifact checks in drive.py: `wheelcheck` (one wheel notch, grabs before and after), `sandbox` (each Chromium
     process's seccomp, no_new_privs and namespaces), `canary` / `canaryreport` (`qt/kit/canary.html` tries every way
     out to a local listener, which must see nothing). The window's `card`, `where`, `hover` and `focus` steps help.
+  - Chat scenarios: `chat.txt` (thinking, done, Stop, an error), `chat-down.txt` (a stopped model: the note, a send
+    given back); `one-window.sh`: the egui and Qt apps both ways round, the second launch raising the first.
   - For the owner's own try on the real screen, `qt/kit/try.sh` runs the built app on a throwaway home with the demo
-    chats and removes it on exit. Never run it in a test.
+    chats and the scripted server (`LLM_PANEL_QT_FAKE=1`, a socket in its own runtime folder) and removes both on
+    exit. Never run it in a test.
 - Windows: `.github/workflows/qt-windows.yml` (by hand only, not run yet) builds it with Qt for MSVC and windeployqt;
   the Windows workflow leaves the Qt app out until then.
 
@@ -624,6 +674,13 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-21, Qt Chat backend** (branch `claude/qt-foundation`, not merged): Chat in the Qt app goes through the
+  engine's `Core`, on a chat thread of its own (see "Qt app"); the artifact rule is back, for the Qt app only, behind
+  its Artifacts switch (`Settings.artifacts`); the egui and Qt apps share one lock and socket
+  (`daemon::start_window`). Engine hooks for it: `Core::with`, `set_artifacts_rule`, `send_with`, `live_chat` /
+  `pending_chat` / `compacting_chat` / `live_speed`; `think_effort` and `artifacts` settable; `SendRejected` carries
+  attachments, `StateView` the RAM, `ChatMeta` the message count. On a private headless mutter: streaming into the
+  500-message chat at 60 fps with no frame over 25 ms, both ways; the QML is the old one until the restyle lands.
 - **2026-12-21, Qt foundation** (branch `claude/qt-foundation`, not merged): the engine became a library both apps
   use (no files moved; `egui::Context` became `Repaint`), and `qt/` is the start of the Qt Quick app (see "Qt app").
   On a private headless mutter, software-rendered: a reply streaming into the 500-message chat at 60 fps with no frame

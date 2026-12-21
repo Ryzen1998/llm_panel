@@ -1,0 +1,25 @@
+# Chat through the engine's core and the scripted server (screenshots: edit SHOTS): a reply that
+# thinks first, Stop, an error. chat-down.txt: a model server that isn't running.
+start
+mark loaded
+app open:Fix the borrow checker error
+app wait:500
+app shot:SHOTS/chat-01-open.png
+app send:[[think]] Why does it not compile?
+app wait:120
+app shot:SHOTS/chat-02-thinking.png
+app waitreply
+app wait:300
+app shot:SHOTS/chat-03-done.png
+app send:[[slow]] Explain it again, slowly
+app wait:1500
+app stop
+app waitreply
+app wait:300
+app shot:SHOTS/chat-04-stopped.png
+app send:[[error]] And now?
+app waitreply
+app wait:300
+app shot:SHOTS/chat-05-error.png
+mark done
+quit
