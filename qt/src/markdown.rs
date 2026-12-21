@@ -332,7 +332,14 @@ fn syntaxes() -> &'static SyntaxSet {
 
 fn theme(name: &str) -> &'static Theme {
     static T: OnceLock<ThemeSet> = OnceLock::new();
-    let ts = T.get_or_init(ThemeSet::load_defaults);
+    let ts = T.get_or_init(|| {
+        let mut ts = ThemeSet::load_defaults();
+        // the design's own code colours (written by design/src/tokens.py), under the name Theme.syntaxTheme has
+        if let Ok(t) = ThemeSet::load_from_reader(&mut std::io::Cursor::new(include_str!("graphite.tmTheme"))) {
+            ts.themes.insert("graphite".into(), t);
+        }
+        ts
+    });
     ts.themes.get(name).or_else(|| ts.themes.get("base16-ocean.dark")).unwrap_or_else(|| ts.themes.values().next().unwrap())
 }
 

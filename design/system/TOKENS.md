@@ -6,7 +6,7 @@ GENERATED from design/system/tokens.toml by design/src/tokens.py. Change the tok
 
 ## Surfaces
 
-Five flat steps, darkest at the window's edge. A step up means nearer to you; nothing is lit from above.
+Six flat steps, darkest at the window's edge. A step up means nearer to you; nothing is lit from above.
 
 | Token | Value | For |
 |---|---|---|

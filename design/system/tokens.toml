@@ -14,7 +14,7 @@
 
 [surface]
 title = "Surfaces"
-note = "Five flat steps, darkest at the window's edge. A step up means nearer to you; nothing is lit from above."
+note = "Six flat steps, darkest at the window's edge. A step up means nearer to you; nothing is lit from above."
 bg0 = ["#0c0d0f", "chrome: title bar, sidebar, tab strips, status bar"]
 bg1 = ["#111214", "the canvas: the conversation, pages"]
 bg2 = ["#17181b", "raised: composer, cards, menus, the approval"]

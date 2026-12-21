@@ -6,6 +6,9 @@ The new look for the Qt Quick version of LLM Panel. Nothing here carries over th
 - **Step 2**, this folder's main content, turns Graphite into the design system: the tokens as a `Theme.qml`
   singleton, every component with its states, every screen, and a QML kit that fits the Qt foundation
   (`claude/qt-foundation`).
+- **Step 3** put Graphite into the Qt app (`qt/`, the program `llm-panel-qt`): the kit moved into the app's QML
+  module `qt/qml/`, and everything the app has today was restyled: the window, the sidebar, Chat, the composer,
+  the artifact rows and the artifact pane. `qt/` shows it in the real app, next to the design's pictures.
 
 ## Where to look
 
@@ -17,10 +20,11 @@ Start with **[system/SPEC.md](system/SPEC.md)**: the rules, the screen list and 
 | Every value (159 tokens) | `system/TOKENS.md`, generated from `system/tokens.toml` |
 | Every component and state, 8 sheets | `components/`: `foundations`, `buttons`, `inputs`, `overlays`, `lists`, `messages`, `gates`, `chrome` |
 | Every screen, 43 pictures | `screens/`; all of them on one sheet in `screens/overview.png` |
-| The QML kit (module `LlmPanel`) | `system/LlmPanel/`: `Theme.qml`, `Icons.qml` and 25 components |
+| The QML (module `LlmPanel`) | `../qt/qml/`: `Theme.qml`, `Icons.qml`, the kit and the app's own files (spec, section 9) |
 | The kit drawn by Qt itself | `system/gallery.png`, from `system/Gallery.qml` |
-| Code colours for syntect | `system/graphite.tmTheme` |
-| The mono font and its licence | `system/fonts/` |
+| The real app beside the design | `qt/compare/` (design on the left, Qt on the right), `qt/shots/` (every state), `qt/README.md` |
+| Code colours for syntect | `../qt/src/graphite.tmTheme` |
+| The mono font and its licence | `../assets/AdwaitaMono-Regular.ttf`, `AdwaitaMono-OFL.txt` |
 | Step 1's three directions | `directions/` |
 
 Screens are 1440×900 PNGs (`window-narrow` is 1000×700). The sheets are 1440 wide and as tall as they need.
@@ -28,13 +32,16 @@ Screens are 1440×900 PNGs (`window-narrow` is 1000×700). The sheets are 1440 w
 ## Rebuilding
 
 ```
-python3 design/src/tokens.py       # tokens.toml -> Theme.qml, TOKENS.md, graphite.tmTheme, the mockups' CSS
-python3 design/src/icons_qml.py    # src/icons/*.svg -> LlmPanel/Icons.qml
+python3 design/src/tokens.py       # tokens.toml -> qt/qml/Theme.qml, qt/src/graphite.tmTheme, TOKENS.md, the mockups' CSS
+python3 design/src/icons_qml.py    # src/icons/*.svg -> qt/qml/Icons.qml
 python3 design/src/build.py        # templates -> design/.build/*.html
 design/src/render.sh screens/ components/    # -> design/screens/*.png, design/components/*.png
 python3 design/src/contact.py      # -> design/screens/overview.png
-python3 design/src/qt_gallery.py   # loads the kit in Qt, checks it, -> system/gallery.png
+python3 design/src/qt_gallery.py   # loads the kit (qt/qml) in Qt, checks it, -> system/gallery.png
+python3 design/src/qt_compare.py   # design/screens + design/qt/shots -> design/qt/compare/*.png
 ```
+
+The app's own screenshots (`qt/shots/`) come from the real program on a private display: see `qt/README.md`.
 
 - Needs Python 3 with Jinja2, Pillow and PySide6 (Qt 6), and Firefox. Nothing is downloaded.
 - `render.sh` takes name filters (`render.sh screens/code-`) and makes each picture at 1x and 2x; `SCALES=1` makes
@@ -64,12 +71,16 @@ that (details and reasons in the spec):
 ## What is checked, and what isn't
 
 - Every picture was looked at after its last change.
-- The QML kit loads in Qt 6.12 without warnings, `qmllint` passes, and a script checks with a real pointer and
-  keyboard that a button's hover, pressed and focus colours are the tokens'.
-- The foundation's `Theme.qml` and the five files the kit replaces were compared by script: the kit has every
-  name, property and signal they have.
-- **Not checked:** the kit inside the real app, anything on a GPU (shadows and glows are not drawn by Qt's software
-  renderer, which is what the gallery uses), Windows.
+- **In the real app** (Step 3; private headless display, fake HOME, demo chats, the GPU wall on): every state the
+  app has was photographed and set beside the design's picture; a real pointer and keyboard went through every
+  control that is wired, the shortcuts, typing, selecting, the wheel, the scroll bar, maximise and resize; the
+  four text sizes; windows from 1920 × 1080 down to the smallest, 760 × 520. No QML warning in any run.
+- The workspace builds with no warnings and the whole test suite passes (`design/qt/suite.sh`).
+- The kit alone still loads in Qt 6.12 without warnings, and a script checks with a real pointer and keyboard that
+  a button's hover, pressed and focus colours are the tokens' (`qt_gallery.py`).
+- **Not checked:** Windows, a real GPU (the private display and the gallery draw in software, which leaves out
+  shadows and glows in the gallery), a HiDPI screen. The screens the app doesn't have yet (Code, Review, Settings,
+  MCP, setup, menus) exist only as design pictures.
 
 # Step 1: the three directions
 

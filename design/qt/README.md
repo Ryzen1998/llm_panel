@@ -1,0 +1,81 @@
+# Graphite in the real app
+
+What `llm-panel-qt` looks like with Graphite in it, next to the design's pictures, and the scenarios
+that took the pictures. Everything here ran on a private headless display with a fake HOME and demo
+chats; nothing touches the desktop, the real `~/local-llm` or the model server.
+
+| What | Where |
+|---|---|
+| Design on the left, Qt on the right | `compare/chat.png`, `empty.png`, `narrow.png`, `notices.png`, `error.png`, `streaming.png` |
+| Every state the app has, on one sheet | `compare/states.png` |
+| The app's own screenshots | `shots/*.png` |
+| The scenarios | `states.txt`, `twin.txt`, `sizes.txt`, `zoom.txt`, `pointer.txt` |
+| The runner and the driver | `run.sh`, `drive.py` (the foundation's `qt/kit/drive.py` with two additions) |
+| The bar | `suite.sh`: the workspace builds with 0 warnings, the whole suite passes under a fake HOME |
+
+The pictures in `shots/`:
+
+- `01`–`15`: the app's states at 1440 × 900 with the foundation's demo chats (`states.txt`): a new
+  chat, a long chat, streaming, a finished reply, stopped, an artifact being written, artifact rows,
+  each kind of artifact open (page, app, diagram, document, picture), an artifact's code, maximised
+  at 1920 × 1080, and 1000 × 700 without and with the pane;
+- `t01`–`t07`: the design's own conversation as chats (`twin.txt`), in a window 2 px larger than the
+  design's pictures so that its 1 px edge can be cut off and the two line up pixel for pixel;
+- `s01`–`s05`: narrow windows down to the smallest, 760 × 520 (`sizes.txt`);
+- `z…`: the four text sizes, 0.9 to 1.25 (`zoom.txt`).
+
+`pointer.txt` drives a real pointer and keyboard: what lights up under the pointer, a click on every
+control that is wired, the shortcuts, typing, Enter, Esc, Tab, selecting text, the wheel, the scroll
+bar, maximise, restore, and resizing by the window's edge. Its pictures stay in `target/qt-test/shots`.
+
+## Running it again
+
+From the repository's root. `T` is the test folder; it is in `target/`, so git ignores it, and it is
+on disk (`/tmp` is RAM).
+
+```sh
+cargo build --release -p llm-panel-qt
+T=$PWD/target/qt-test
+mkdir -p $T/home $T/run $T/logs && chmod 700 $T/run
+
+# the private display (qt/kit/up.sh says what it needs); it writes $T/session.env
+env -i PATH=/usr/bin:/bin T=$T HOME=$T/home XDG_RUNTIME_DIR=$T/run LANG=C.UTF-8 MON=1920x1080 \
+  setsid dbus-run-session -- sh qt/kit/up.sh &
+
+# demo chats, then the design's own conversation, into the fake HOME only
+LLM_PANEL_QT_DEMO=1 HOME=$T/home target/release/llm-panel-qt --demo-data
+python3 design/src/qt_twin.py $T/home
+
+# the pictures, then the sheets
+for s in states twin sizes zoom; do SHOTS=$PWD/design/qt/shots design/qt/run.sh design/qt/$s.txt $s; done
+design/qt/run.sh design/qt/pointer.txt pointer
+python3 design/src/qt_compare.py
+
+# the bar (a few minutes)
+design/qt/suite.sh
+```
+
+Each run's log is `target/qt-test/logs/<name>.log`; a QML warning shows there as a line with
+`.qml:`. Stop the display with `kill $MUTTER_PID` (the number is in `$T/session.env`), then stop
+what the session leaves behind, each by its pid: its `dbus-daemon`, `gvfsd` and `gvfsd-fuse` (the
+processes whose `XDG_RUNTIME_DIR` is `$T/run`).
+
+## What the driver adds
+
+`drive.py` runs the foundation's `qt/kit/drive.py` unchanged after two additions:
+
+- keys `b`, `k`, `n`, `2` and `backslash`, for the shortcuts;
+- `find KEY TEXT[:N]`: asks the app where the Nth button named TEXT is (its text or its tooltip; the
+  app's step is `rect:TEXT[:N]`), so that `click %KEY` and `move %KEY` find a button by name instead
+  of by a point that moves with the layout.
+
+## Three things about the kit worth knowing
+
+- **The first key of a session is lost.** The virtual keyboard's first key press never arrives
+  (typing i, h, a gives "ha"). Send a key that does nothing first.
+- **Put a `mark` after every `app shot:`** before the pointer moves on. `app` steps are sent without
+  waiting, so the picture can be taken after the next `move`.
+- **The test overlay took the hover.** `TestSteps` fills the window, and its `HoverHandler` (the
+  `hover` step's) made it the item under the pointer, so nothing beside it saw hover in a test run
+  (a normal run was never affected). The handler now sits on the window's content item. The
+  foundation's own `TestSteps.qml` has the same overlay.

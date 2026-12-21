@@ -225,13 +225,13 @@ Window {
 
                 Chip {
                     text: "Memory"
-                    checkable: true
-                    checked: true
+                    lamp: true
+                    on: true
                 }
 
                 Chip {
                     text: "Artifacts"
-                    checkable: true
+                    lamp: true
                 }
 
                 Chip {
@@ -694,24 +694,27 @@ Window {
                     UserBlock {
                         width: parent.width
                         index: 0
+                        msg: 0
                         first: true
                         last: true
                         streaming: false
                         footer: ""
-                        time: "14:02"
                         html: "Make the focus sessions 50 minutes."
                     }
 
                     BlockFrame {
                         width: parent.width
                         index: 1
+                        msg: 1
                         first: true
                         last: true
                         streaming: false
-                        footer: "74 tok/s · 212 tokens · 2.9 s"
-                        time: "14:02"
+                        footer: "74.0 tok/s"
+                        contentHeight: words.height
 
                         Text {
+                            id: words
+
                             width: parent.width
                             wrapMode: Text.Wrap
                             lineHeight: Theme.lineHeightProse

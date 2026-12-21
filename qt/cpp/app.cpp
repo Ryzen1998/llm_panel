@@ -10,6 +10,7 @@
 #include <QQmlApplicationEngine>
 #include <QQuickImageProvider>
 #include <QQuickStyle>
+#include <QQuickWindow>
 
 #ifdef LP_WEBENGINE
 #include "artifacts.h"
@@ -62,11 +63,18 @@ std::int32_t run()
 #endif
     QGuiApplication app(argc, argv);
     QQuickStyle::setStyle(QStringLiteral("Basic"));
-    for (const char *f : {":/lp/fonts/Inter-Regular.ttf", ":/lp/fonts/Inter-SemiBold.ttf", ":/lp/fonts/JetBrainsMono.ttf"})
+    for (const char *f : {":/lp/fonts/Inter-Regular.ttf", ":/lp/fonts/Inter-SemiBold.ttf", ":/lp/fonts/AdwaitaMono-Regular.ttf",
+                          ":/lp/fonts/JetBrainsMono.ttf"})
         QFontDatabase::addApplicationFont(QString::fromLatin1(f));
+    // the design's base size (Theme.fontSize); a message's text is 14 (Theme.fontSizeProse)
     QFont font(QStringLiteral("Inter"));
-    font.setPixelSize(14);
+    font.setPixelSize(13);
+    // Text as the system draws it (FreeType on Linux, DirectWrite on Windows), in greyscale: what the
+    // design's pictures show, and the same on both systems. Qt Quick's own text rendering is softer
+    // at these sizes and colours the edges of the glyphs.
+    font.setStyleStrategy(QFont::StyleStrategy(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
     QGuiApplication::setFont(font);
+    QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);
     QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/lp/icon.png")));
 
     QQmlApplicationEngine engine;

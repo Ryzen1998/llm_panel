@@ -3,7 +3,7 @@ import QtQuick.Controls.Basic
 import LlmPanel
 
 // The saved chats, grouped by day.
-Rectangle {
+Item {
     id: root
 
     required property ChatListModel model
@@ -19,60 +19,55 @@ Rectangle {
         opened(model.path(row));
     }
 
-    color: Theme.sidebar
-
     ListView {
         id: list
 
         anchors.fill: parent
-        anchors.topMargin: 4
-        anchors.bottomMargin: 6
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         model: root.model
         section.property: "group"
-        section.delegate: Label {
+
+        section.delegate: Item {
             required property string section
 
-            text: section
-            color: Theme.textDim
-            font.pixelSize: Theme.fontSizeSmall
-            font.weight: Font.DemiBold
-            leftPadding: 16
-            topPadding: 12
-            bottomPadding: 4
+            width: ListView.view.width
+            height: Theme.rowHeight
+
+            Text {
+                x: Theme.space12
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Theme.space6
+                text: parent.section
+                color: Theme.textFaint
+                font.family: Theme.monoFamily
+                font.pixelSize: Theme.monoSizeCaps
+                font.capitalization: Font.AllUppercase
+                font.letterSpacing: Theme.capsTracking
+                font.wordSpacing: Theme.monoWordSpacing
+            }
         }
 
-        delegate: ItemDelegate {
-            id: d
-
+        delegate: ListRow {
             required property int index
             required property string title
 
             width: ListView.view.width
-            height: 34
-            leftPadding: 16
-            rightPadding: 12
-            highlighted: index === root.current
-            hoverEnabled: true
+            text: title
+            selected: index === root.current
             onClicked: root.select(index)
-
-            contentItem: Label {
-                text: d.title
-                elide: Text.ElideRight
-                color: Theme.text
-                verticalAlignment: Text.AlignVCenter
-            }
-
-            background: Rectangle {
-                anchors.fill: parent
-                anchors.leftMargin: 6
-                anchors.rightMargin: 6
-                radius: 6
-                color: d.highlighted ? Theme.selected : d.hovered ? Theme.hover : "transparent"
-            }
         }
 
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: Scroller {}
+    }
+
+    Text {
+        visible: list.count === 0
+        x: Theme.space12
+        y: Theme.space12
+        text: qsTr("No chats yet")
+        color: Theme.textFaint
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontSize
     }
 }

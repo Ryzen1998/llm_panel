@@ -4,7 +4,7 @@
     python3 design/src/icons_qml.py
 
 Reads design/src/icons/*.svg (Lucide, ISC licence) and writes
-design/system/LlmPanel/Icons.qml: a singleton holding each icon as one SVG path
+qt/qml/Icons.qml: a singleton holding each icon as one SVG path
 string in Lucide's 24-unit box. Icon.qml draws it with QtQuick.Shapes, so the app
 needs no SVG plugin and no image files, and an icon takes any colour and size.
 
@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 
 DESIGN = pathlib.Path(__file__).resolve().parent.parent
 ICONS = DESIGN / "src" / "icons"
-OUT = DESIGN / "system" / "LlmPanel" / "Icons.qml"
+OUT = DESIGN.parent / "qt" / "qml" / "Icons.qml"
 
 # drawn by hand for LLM Panel, not from Lucide
 OWN = {
@@ -115,7 +115,7 @@ def main():
     ]
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text("\n".join(out))
-    print(f"{len(names)} icons -> {OUT.relative_to(DESIGN)}")
+    print(f"{len(names)} icons -> {OUT.relative_to(DESIGN.parent)}")
 
 
 if __name__ == "__main__":

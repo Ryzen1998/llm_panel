@@ -4,20 +4,41 @@
     python3 design/src/qt_gallery.py          # design/system/gallery.png and gallery@2x.png
 
 It opens design/system/Gallery.qml on Qt's "offscreen" platform (no window appears
-anywhere), with the fonts the app bundles, and fails if any QML file gives a warning.
+anywhere), with the app's own QML files (qt/qml) and fonts, and fails if any QML file gives a warning.
 Then it does what a picture can't show: it moves a pointer onto a button, presses it,
 gives it the keyboard, flips a switch, and compares what the controls report with
 the tokens. Needs PySide6 (Qt 6.7 or later).
 """
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 
 DESIGN = pathlib.Path(__file__).resolve().parent.parent
 REPO = DESIGN.parent
+QML = REPO / "qt" / "qml"
 FONTS = [REPO / "assets" / "Inter-Regular.ttf", REPO / "assets" / "Inter-SemiBold.ttf",
-         DESIGN / "system" / "fonts" / "AdwaitaMono-Regular.ttf"]
+         REPO / "assets" / "AdwaitaMono-Regular.ttf"]
+
+
+def module() -> pathlib.Path:
+    """The app's QML files as a module that Qt can import outside the app.
+
+    The app compiles qt/qml into its binary; here the same files are linked into
+    design/.build/qml/LlmPanel beside a qmldir written from them.
+    """
+    root = DESIGN / ".build" / "qml"
+    mod = root / "LlmPanel"
+    shutil.rmtree(mod, ignore_errors=True)
+    mod.mkdir(parents=True)
+    lines = ["module LlmPanel"]
+    for f in sorted(QML.glob("*.qml")):
+        (mod / f.name).symlink_to(f)
+        single = f.read_text().lstrip().startswith("pragma Singleton")
+        lines.append(f"{'singleton ' if single else ''}{f.stem} 1.0 {f.name}")
+    (mod / "qmldir").write_text("\n".join(lines) + "\n")
+    return root
 
 
 def run(scale: int) -> int:
@@ -35,7 +56,7 @@ def run(scale: int) -> int:
             print(f"couldn't load {font}")
             return 1
     engine = QQmlApplicationEngine()
-    engine.addImportPath(str(DESIGN / "system"))
+    engine.addImportPath(str(module()))
     engine.load(QUrl.fromLocalFile(str(DESIGN / "system" / "Gallery.qml")))
     if not engine.rootObjects():
         print("Gallery.qml didn't load:\n  " + "\n  ".join(said))

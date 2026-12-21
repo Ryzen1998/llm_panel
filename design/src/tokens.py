@@ -4,9 +4,9 @@
     python3 design/src/tokens.py
 
 Writes
-    design/system/LlmPanel/Theme.qml  the QML singleton (drop-in for qt/qml/Theme.qml)
+    qt/qml/Theme.qml                 the app's QML singleton
     design/system/TOKENS.md          the values as tables
-    design/system/graphite.tmTheme   the code colours for syntect
+    qt/src/graphite.tmTheme          the code colours for syntect (the app reads it at build time)
     design/src/g/tokens.css          CSS variables with the same names, for the mockups
 
 The token file's own header explains its format.
@@ -119,7 +119,7 @@ def write_qml(groups, index):
             line = f"    readonly property {k} {name}: {expr}"
             out.append(line + (f" // {why}" if why else ""))
     out += ["}", ""]
-    (DESIGN / "system" / "LlmPanel" / "Theme.qml").write_text("\n".join(out))
+    (DESIGN.parent / "qt" / "qml" / "Theme.qml").write_text("\n".join(out))
 
 
 def write_css(groups, index):
@@ -219,7 +219,7 @@ def write_tmtheme(index):
         "</dict></dict>"
     )
     body = "\n    ".join([head] + [entry(*r) for r in rules])
-    (DESIGN / "system" / "graphite.tmTheme").write_text(
+    (DESIGN.parent / "qt" / "src" / "graphite.tmTheme").write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
         f"<!-- {GENERATED} -->\n"
@@ -249,7 +249,7 @@ def main():
     write_css(groups, index)
     write_md(groups, index)
     write_tmtheme(index)
-    print(f"{len(index)} tokens -> system/LlmPanel/Theme.qml, system/TOKENS.md, system/graphite.tmTheme, src/g/tokens.css")
+    print(f"{len(index)} tokens -> ../qt/qml/Theme.qml, ../qt/src/graphite.tmTheme, system/TOKENS.md, src/g/tokens.css")
 
 
 if __name__ == "__main__":

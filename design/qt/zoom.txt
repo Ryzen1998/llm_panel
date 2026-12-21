@@ -1,0 +1,57 @@
+# The four text sizes (Settings > General > Text size will set Theme.zoom): 0.9, 1, 1.1 and 1.25,
+# each with a chat and its artifact, then a new chat. 1440 x 900; the largest also at 1000 x 700 and
+# at its smallest window, 950 x 650 (the smallest size grows with the text).
+start
+mark loaded
+app wait:1500
+app resize:1440x900
+app wait:700
+app open:Pomodoro timer for deep work
+app wait:900
+app art:1
+app wait:1500
+app theme:zoom=0.9
+app wait:900
+app shot:SHOTS/z090-chat.png
+mark z1
+app theme:zoom=1.1
+app wait:900
+app shot:SHOTS/z110-chat.png
+mark z2
+app theme:zoom=1.25
+app wait:900
+app shot:SHOTS/z125-chat.png
+mark z3
+app closeart
+app open:How a token bucket works
+app wait:900
+app end
+app wait:500
+app shot:SHOTS/z125-prose.png
+mark z4
+app newchat
+app wait:500
+app shot:SHOTS/z125-empty.png
+mark z5
+app open:Pomodoro timer for deep work
+app wait:700
+app art:1
+app wait:1200
+app resize:1000x700
+app wait:900
+app shot:SHOTS/z125-narrow.png
+mark z6
+app resize:760x520
+app wait:900
+app size
+app shot:SHOTS/z125-min.png
+mark z7
+# a real drag of the right edge stops at the smallest size too
+app resize:1100x700
+app wait:900
+hoverlocate
+drag @1098 @300 @500 @300
+wait 1.0
+app size
+mark z8
+quit
