@@ -325,7 +325,7 @@ impl CodeState {
         let who = self.models.of(self.mode()).and_then(|m| m.goes_to.clone());
         let vendor = [Vendor::DeepSeek, Vendor::OpenAI, Vendor::Anthropic].into_iter().find(|v| Some(v.name()) == who.as_deref());
         match vendor.and_then(|v| crate::vendor::api::explain_dsh(v, &message)) {
-            Some(said) => format!("{said} You can send again, or pick another model under the message box."),
+            Some(said) => format!("{said}{} You can send again, or pick another model under the message box.", if said.ends_with(['.', '!', '?', ')']) { "" } else { "." }),
             None => message,
         }
     }

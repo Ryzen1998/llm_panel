@@ -527,8 +527,11 @@ impl qobject::Backend {
     fn ask_company(self: Pin<&mut Self>, ticket: i32, what: &QString, profile: &QString) {
         let (qt, what, profile) = (self.qt_thread(), what.to_string(), profile.to_string());
         std::thread::spawn(move || {
-            let (had, _) = hub().ask(Msg::Profiles, Duration::from_secs(5)).unwrap_or_default();
-            let answer = crate::vendors::ask(&what, &profile, &had).to_string();
+            // (no answer isn't "no key": the saved one couldn't be asked for)
+            let answer = match hub().ask(Msg::Profiles, Duration::from_secs(5)) {
+                Some((had, _)) => crate::vendors::ask(&what, &profile, &had).to_string(),
+                None => serde_json::json!({"ok": false, "text": "LocalLM is busy and didn't send anything. Try again in a moment."}).to_string(),
+            };
             let _ = qt.queue(move |b| b.company_answered(ticket, QString::from(answer.as_str())));
         });
     }

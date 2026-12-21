@@ -414,7 +414,7 @@ class Handler(base.Handler):
         words = base.last_user(asked["messages"])[1]
         thinking = (thinking or "A short thought.") if on else ""
         base.LOG.write(json.dumps({"t": time.time(), "n": k, "vendor": vendor, "method": "POST", "path": self.path, "key": self.key(vendor)[-4:], "model": b["model"],
-                                   "agent": self.headers.get("User-Agent"), "headers": sorted(self.headers.keys()), "beta": self.headers.get("anthropic-beta"), "offered": [t["function"]["name"] for t in asked["tools"]], "cache_marks": marks, "pictures": pictures(b), "body": b,
+                                   "agent": self.headers.get("User-Agent"), "headers": sorted(self.headers.keys()), "beta": self.headers.get("anthropic-beta"), "offered": [t["function"]["name"] for t in asked.get("tools") or []], "cache_marks": marks, "pictures": pictures(b), "body": b,
                                    "messages": asked["messages"], "step": at, "reply": {"text": text, "calls": [c[0] for c in calls]}}) + "\n")
         print(f"fake-vendors: #{k} {vendor} {b['model']} tools={len(b.get('tools') or [])} step={at} -> {[c[0] for c in calls] or 'text'}", flush=True)
         if "[[fail]]" in words:
