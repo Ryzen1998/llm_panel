@@ -6,8 +6,8 @@
 //!   `~/.agents` (another app's instructions and skills) stays out.
 //! - **Start:** the patches (model, privacy, terminals) are written into `DSH_HOME`, then
 //!   `dsh web --patch … --host 127.0.0.1 --port <free> --no-open` starts with a cleared
-//!   environment: what jcode keeps (`jcode::kept_env`, the desktop session included), the model
-//!   server's key, the privacy switches, and `LLM_PANEL_DSH_HOME`, the mark every process that
+//!   environment: what jcode keeps (`jcode::kept_env`, the desktop session included), the privacy
+//!   switches (no API key: the gate puts those on each request, see `models::Key`), and `LLM_PANEL_DSH_HOME`, the mark every process that
 //!   inherits dsh's environment carries (dsh's own commands get a cleaned environment, with
 //!   `DSH_PROFILE_DIR` under `DSH_HOME` instead). dsh is in a process group of its own and gets
 //!   SIGTERM if the thread that started it ends (`platform::proc::spawn_owned`).
@@ -46,6 +46,8 @@ pub struct Config {
     pub agents: Option<String>,
     /// The environment besides the mark and `DSH_HOME` (the environment is cleared first).
     pub env: Vec<(String, OsString)>,
+    /// The models dsh is given, in `patches`' first layer (the first is its default).
+    pub routes: Vec<super::models::Route>,
     /// How long dsh may take to print its address.
     pub ready_within: Duration,
 }
@@ -53,17 +55,23 @@ pub struct Config {
 impl Config {
     /// The Code screen's dsh for a model profile: LLM Panel's patches and environment.
     pub fn for_profile(prof: &crate::store::ModelProfile, n_ctx: u64) -> Config {
+        Config::for_profiles(&[prof], n_ctx)
+    }
+
+    /// The same for several models (Plan's and Build's): the first is dsh's default.
+    pub fn for_profiles(profs: &[&crate::store::ModelProfile], n_ctx: u64) -> Config {
         let mut env: Vec<(String, OsString)> = crate::jcode::kept_env().map(|(k, v)| (k.to_string(), v)).collect();
-        for (k, v) in super::launch_env(prof) {
+        for (k, v) in super::code_env() {
             env.push((k.to_string(), v.into()));
         }
         Config {
             program: super::program(),
             home: super::code_home(),
             cwd: crate::store::root(),
-            patches: super::code_patches(prof, n_ctx).into_iter().map(|(n, t)| (n.to_string(), t)).collect(),
+            patches: super::code_patches(profs, n_ctx).into_iter().map(|(n, t)| (n.to_string(), t)).collect(),
             agents: None,
             env,
+            routes: super::models::routes(profs, n_ctx),
             ready_within: Duration::from_secs(90),
         }
     }
@@ -327,6 +335,7 @@ mod tests {
             patches: vec![],
             agents: None,
             env: vec![],
+            routes: vec![],
             ready_within: Duration::from_secs(1),
         };
         let e = Instance::start(&cfg, &Default::default()).err().unwrap();
@@ -343,6 +352,7 @@ mod tests {
             patches: vec![("a.patch.yml".into(), "- id: x\n".into())],
             agents: Some("## Memory\n- The cat is called Biscuit".into()),
             env: vec![],
+            routes: vec![],
             ready_within: Duration::from_secs(1),
         };
         let written = write_patches(&cfg).unwrap();

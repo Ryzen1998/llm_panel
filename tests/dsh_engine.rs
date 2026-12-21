@@ -2064,3 +2064,7 @@ mod backend {
         b.watch.quit(Duration::from_secs(30));
     }
 }
+
+/// Plan's and Build's models, the companies' protocols and the keys (in the jail only).
+#[path = "dsh/models_tests.rs"]
+mod models;

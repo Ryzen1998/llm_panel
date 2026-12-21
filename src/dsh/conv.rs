@@ -157,6 +157,8 @@ pub struct Conv {
     pub offered: Vec<ToolInfo>,
     /// The model route the session's requests use (provider, model).
     pub route: Option<(String, String)>,
+    /// The model that wrote the last reply (provider, model).
+    pub answered: Option<(String, String)>,
     /// dsh's input waiting for its own turn, and for the next step (`agent/inbox/spliced`).
     pub next_turn: Vec<Queued>,
     next_step: Vec<Queued>,
@@ -394,7 +396,8 @@ impl Conv {
             Some("usage") => {
                 let u = &c["usage"];
                 let input = u["inputTokens"].as_u64().unwrap_or(0);
-                let cache = u["cacheReadTokens"].as_u64().unwrap_or(0);
+                // what a company's cache keeps is part of the prompt too (Anthropic counts it apart)
+                let cache = u["cacheReadTokens"].as_u64().unwrap_or(0) + u["cacheWriteTokens"].as_u64().unwrap_or(0);
                 let output = u["outputTokens"].as_u64().unwrap_or(0);
                 self.used = Some((input + cache, output));
                 out.push(Ev::TokenUsage {
@@ -471,8 +474,11 @@ impl Conv {
                 }
             }
             Some("assistant/message") => {
+                if let (Some(p), Some(m)) = (d.pointer("/message/source/provider").and_then(Value::as_str), d.pointer("/message/source/model").and_then(Value::as_str)) {
+                    self.answered = Some((p.to_string(), m.to_string()));
+                }
                 if let Some(u) = d.get("usage").filter(|u| u.is_object()) {
-                    let input = u["inputTokens"].as_u64().unwrap_or(0) + u["cacheReadTokens"].as_u64().unwrap_or(0);
+                    let input = u["inputTokens"].as_u64().unwrap_or(0) + u["cacheReadTokens"].as_u64().unwrap_or(0) + u["cacheWriteTokens"].as_u64().unwrap_or(0);
                     self.used = Some((input, u["outputTokens"].as_u64().unwrap_or(0)));
                 }
             }

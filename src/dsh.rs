@@ -16,6 +16,7 @@ pub mod client;
 pub mod conv;
 pub mod gate;
 pub mod mcp;
+pub mod models;
 pub mod policy;
 pub mod procs;
 pub mod run;
@@ -54,10 +55,11 @@ pub fn code_home() -> PathBuf {
     store::root().join("dsh-code")
 }
 
-/// The patches the Code screen's dsh starts with, in order: the model, privacy, the terminals.
-pub fn code_patches(prof: &ModelProfile, n_ctx: u64) -> [(&'static str, String); 3] {
+/// The patches the Code screen's dsh starts with, in order: the models (the first of `profs` is
+/// dsh's default), privacy, the terminals. No key is in them (`models::Key`).
+pub fn code_patches(profs: &[&ModelProfile], n_ctx: u64) -> [(&'static str, String); 3] {
     [
-        ("llm-panel-model.patch.yml", model_patch(prof, n_ctx)),
+        ("llm-panel-model.patch.yml", models::layer(profs, n_ctx, true)),
         ("llm-panel-privacy.patch.yml", PRIVACY_PATCH.to_string()),
         ("llm-panel-terminals.patch.yml", TERMINALS_PATCH.to_string()),
     ]
@@ -69,36 +71,19 @@ pub fn api_key(prof: &ModelProfile) -> &str {
     if key.is_empty() { "local" } else { key }
 }
 
-/// The profile's OpenAI-compatible base URL (`…/v1`).
+/// The profile's address (`…/v1` for an OpenAI-compatible one).
 pub fn base_url(prof: &ModelProfile) -> String {
     if prof.is_remote {
-        prof.base_url.trim_end_matches('/').to_string()
+        prof.address()
     } else {
         format!("http://127.0.0.1:{}/v1", prof.port)
     }
 }
 
-/// The patch layer for a profile: one provider, `llamacpp`, with the profile's server and model
-/// (`n_ctx` tokens of context), made dsh's default model.
+/// The launcher button's model layer: the profile's server and model (`n_ctx` tokens of context),
+/// made dsh's default model, its key from the environment.
 pub fn model_patch(prof: &ModelProfile, n_ctx: u64) -> String {
-    let model_id = prof.api_model_id();
-    // the local model's own Think levels, sent as Chat sends them (`reasoning_effort` none, low,
-    // high, max; Basalt reads max as xhigh), High unless a session picks another; a remote server
-    // gets none of it, as in Chat
-    let (route, levels) = if prof.is_remote {
-        (String::new(), String::new())
-    } else {
-        ("        reasoning: \"high\"\n".to_string(), "            reasoningEfforts:\n              off: \"none\"\n              low: \"low\"\n              high: \"high\"\n              max: \"max\"\n".to_string())
-    };
-    format!(
-        "- id: llm-pi-ai\n  config:\n    providers:\n      llamacpp:\n        displayName: {}\n        baseURL: {}\n        api: \"openai-completions\"\n        apiKeyEnv: \"{API_KEY_ENV}\"\n{route}        models:\n          - id: {}\n            name: {}\n            contextWindow: {}\n            maxTokens: 16384\n            input: [\"text\", \"image\"]\n{levels}\n- id: agent-default-model\n  config:\n    provider: \"llamacpp\"\n    model: {}\n",
-        yaml_str(&format!("LocalLM ({})", prof.name)),
-        yaml_str(&base_url(prof)),
-        yaml_str(model_id),
-        yaml_str(&prof.name),
-        n_ctx,
-        yaml_str(model_id)
-    )
+    models::layer(&[prof], n_ctx, false)
 }
 
 /// The whole patch the button writes before each launch: the model layer, then the privacy layer.
@@ -106,9 +91,18 @@ pub fn launch_patch(prof: &ModelProfile, n_ctx: u64) -> String {
     format!("{}\n{PRIVACY_PATCH}", model_patch(prof, n_ctx))
 }
 
-/// The environment dsh is started with: the key, then `PRIVACY_ENV`.
+/// The environment the launcher button's dsh is started with: the key, then `PRIVACY_ENV`. (The Code
+/// screen's gets no key: [`code_env`].)
 pub fn launch_env(prof: &ModelProfile) -> Vec<(&'static str, &str)> {
-    std::iter::once((API_KEY_ENV, api_key(prof))).chain(PRIVACY_ENV.iter().copied()).collect()
+    let name = prof.company().and_then(|v| v.key_name()).unwrap_or(API_KEY_ENV);
+    std::iter::once((name, api_key(prof))).chain(PRIVACY_ENV.iter().copied()).collect()
+}
+
+/// What the Code screen's dsh is started with besides what jcode keeps: "local" as the key of an
+/// endpoint that has none (dsh wants one), a stand-in for the others' keys, then `PRIVACY_ENV`. Never a real key: the terminals the
+/// agent opens can see dsh's environment.
+pub fn code_env() -> Vec<(&'static str, &'static str)> {
+    [(API_KEY_ENV, "local"), (models::NO_KEY_ENV, models::NO_KEY)].into_iter().chain(PRIVACY_ENV.iter().copied()).collect()
 }
 
 /// Quote `s` as a YAML double-quoted scalar.
@@ -181,6 +175,36 @@ mod tests {
         assert!(p.contains("baseURL: \"http://10.0.0.2:11434/v1\"\n") && p.contains("- id: \"qwen3:32b\"\n"), "{p}");
         assert!(!p.contains("reasoning"), "{p}");
         assert_eq!(api_key(&remote), "sk-x");
+    }
+
+    /// The Code screen's patch: a provider per place, the company's in its own protocol, and no key.
+    #[test]
+    fn the_code_patch_has_every_model_and_no_key() {
+        let local = ModelProfile { id: "a".into(), name: "Local".into(), port: 8090, ..Default::default() };
+        let claude = |id: &str, m: &str| ModelProfile { id: id.into(), name: m.into(), is_remote: true, vendor: crate::vendor::Vendor::Anthropic, model: m.into(), api_key: "sk-ant-secret".into(), ..Default::default() };
+        let (opus, haiku) = (claude("b", "claude-opus-5-6"), claude("c", "claude-haiku-5-5"));
+        let far = ModelProfile { id: "d".into(), name: "Far".into(), is_remote: true, base_url: "http://10.0.0.2/v1".into(), model: "m".into(), api_key: "sk-far-secret".into(), default_ctx: 9000, ..Default::default() };
+        let profs = [&local, &opus, &haiku, &far];
+        let [(_, p), ..] = code_patches(&profs, 262144);
+        assert!(!p.contains("secret") && !format!("{profs:?}").contains("secret"), "{p}");
+        assert!(code_env().iter().all(|(_, v)| !v.contains("secret")));
+        assert!(p.contains("      llamacpp:\n") && p.contains("      endpoint-d:\n") && p.contains("apiKeyEnv: \"LOCALLM_NO_KEY\"\n") && p.contains("contextWindow: 9000\n"), "{p}");
+        assert_eq!(p.matches("      anthropic: ").count(), 1);
+        let line = p.lines().find_map(|l| l.strip_prefix("      anthropic: ")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!((v["api"].as_str(), v["baseURL"].as_str(), v["apiKeyEnv"].as_str()), (Some("anthropic-messages"), Some("https://api.anthropic.com"), Some("LOCALLM_NO_KEY")));
+        assert_eq!(v["models"][0]["compat"]["forceAdaptiveThinking"], true);
+        assert!(v["models"][0]["reasoningEfforts"].get("off").is_none());
+        assert_eq!(v["models"][1], serde_json::json!({"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5"}), "dsh's catalog knows it");
+        let r = models::routes(&profs, 262144);
+        let k = r[1].key.as_ref().unwrap();
+        assert_eq!(k.for_gate(), serde_json::json!({"base": "https://api.anthropic.com", "header": "x-api-key", "value": "sk-ant-secret"}));
+        assert_eq!(r[3].key.as_ref().unwrap().for_gate()["value"], "Bearer sk-far-secret");
+        assert!(r[0].key.is_none() && !format!("{r:?}").contains("secret"));
+        assert_eq!(r.iter().map(|r| r.provider.as_str()).collect::<Vec<_>>(), ["llamacpp", "anthropic", "anthropic", "endpoint-d"]);
+        assert_eq!(r.iter().map(|r| r.goes_to.as_deref()).collect::<Vec<_>>(), [None, Some("Anthropic"), Some("Anthropic"), Some("10.0.0.2")]);
+        // one endpoint alone keeps the provider it always had
+        assert_eq!(models::routes(&[&far], 1)[0].provider, "llamacpp");
     }
 
     #[test]

@@ -65,6 +65,8 @@ pub struct View {
     pub port: u16,
     /// dsh's process while it runs (0 when it doesn't).
     pub pid: i32,
+    /// The models it was given ([`Config::routes`]).
+    pub routes: Vec<super::models::Route>,
     /// Grows at each change.
     pub seq: u64,
 }
@@ -650,6 +652,8 @@ impl Worker {
         };
         match Instance::start(&cfg, &self.quitting) {
             Ok(inst) => {
+                let routes = cfg.routes.clone();
+                self.set_view(|v| v.routes = routes);
                 let mux = inst.client.mux().ok();
                 let cgroup = platform::proc::cgroup(inst.pid);
                 *self.client.lock().unwrap_or_else(|e| e.into_inner()) = Some(inst.client.clone());

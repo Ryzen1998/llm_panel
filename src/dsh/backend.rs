@@ -24,11 +24,13 @@ use super::client::{CallError, Client, Mux, StreamMsg, inner};
 use super::conv::{self, Conv};
 use super::gate::{self, Gate};
 use super::mcp::Mcp;
+use super::models::{self, Picks, Route};
 use super::policy::{self, Verdict};
 use super::watch::{self, DshState};
 use crate::agent::{
     ApprovalMode, Backend, Cmd, DownReason, Emitter, Ev, HistoryMessage, HistoryTool, Image, Link, PermissionDecision, QuestionKind, SessionInfo, StopReason,
 };
+use crate::effort::Effort;
 use crate::jcode::RuleBook;
 use crate::mcp::Origin;
 use crate::plan;
@@ -79,18 +81,25 @@ fn shot_tool() -> String {
     format!("mcp__{}__{}", plan::SERVER, plan::SHOT_TOOL)
 }
 
-/// The Think level as dsh's model entry names it (the screen sends jcode's names).
-pub fn dsh_effort(effort: &str) -> &str {
+/// The Think level behind the screen's name for it (it sends jcode's names).
+fn screen_level(effort: &str) -> Effort {
     match effort {
-        "none" | "off" => "off",
-        "medium" | "xhigh" => "high",
-        e => e,
+        "none" => Effort::Off,
+        e => Effort::parse(e).unwrap_or_default(),
     }
 }
 
-/// The screen's name for dsh's Think level.
-pub fn screen_effort(effort: &str) -> &str {
-    if effort == "off" { "none" } else { effort }
+/// 200000 as "200,000".
+fn thousands(n: u64) -> String {
+    let d = n.to_string();
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The Code screen's engine on dsh.
@@ -171,6 +180,11 @@ struct Sess {
     failing: Option<(String, usize)>,
     /// The events of the last transcript read (for `context`'s unfinished calls).
     records: Vec<Value>,
+    /// The Think level the screen gave it (jcode's names).
+    effort: Option<String>,
+    /// What dsh was last told to use (provider, model, effort), and the model before it.
+    selected: Option<(String, String, Option<String>)>,
+    was: Option<(String, String)>,
     /// dsh holds the session live (made by this dsh, or resumed by [`Worker::resume`]): only then
     /// does it take a sandbox.
     live: bool,
@@ -291,8 +305,9 @@ struct Worker {
     servers_retry: Option<Instant>,
     /// The servers' state when they last settled: the tools they offer and those that failed.
     mcp_ready: Option<(usize, Vec<String>)>,
-    /// dsh's model catalog, read once up.
-    catalog: Option<Value>,
+    /// The models dsh was given, and which of them Plan and Build use.
+    routes: Vec<Route>,
+    picks: Picks,
     n: u64,
     /// When this backend started (in the messages' request ids, [`request_id`]).
     started_ms: i64,
@@ -334,7 +349,8 @@ impl Worker {
             servers_watch: None,
             servers_retry: None,
             mcp_ready: None,
-            catalog: None,
+            routes: Vec::new(),
+            picks: Picks::default(),
             n: 0,
             started_ms: now_ms(),
             log,
@@ -476,7 +492,7 @@ impl Worker {
     fn up(&mut self, client: Client, no: u64) {
         self.gate_no = Some(no);
         self.mux = client.mux().ok();
-        self.catalog = client.call("models/catalog", json!({}), CALL).ok().and_then(|v| inner(v).ok());
+        self.routes = self.watch.view().routes;
         self.client = Some(client);
         self.phase = Phase::Up;
         self.say("up");
@@ -575,6 +591,13 @@ impl Worker {
                 self.emit(Ev::Tools { session_id, tools });
             }
             Cmd::AnswerQuestion { request_id, answer, .. } => self.answer(&request_id, &answer),
+            Cmd::SetModels { plan, build } => {
+                self.picks = Picks { plan, build };
+                let live: Vec<String> = self.sessions.iter().filter(|(_, x)| x.live).map(|(k, _)| k.clone()).collect();
+                for sid in live {
+                    self.sync_model(&sid);
+                }
+            }
         }
     }
 
@@ -618,6 +641,7 @@ impl Worker {
         sess.live = true;
         self.watch.track(&sid, &dir);
         self.sync_preset(&sid);
+        self.sync_model(&sid);
         self.follow(&sid);
         self.emit(Ev::Attached { session: SessionInfo { session_id: sid.clone(), title: None, working_dir: Some(dir), status: "idle".into(), updated_at_ms: Some(now_ms()) } });
         self.mcp_ready_to(&sid);
@@ -660,6 +684,7 @@ impl Worker {
             info = now;
         }
         self.sync_preset(sid);
+        self.sync_model(sid);
         self.follow(sid);
         self.emit(Ev::Attached { session: info });
         self.mcp_ready_to(sid);
@@ -801,7 +826,7 @@ impl Worker {
     /// The screen's session moves from dsh's session `from` to `to`: the follow stream, the
     /// Running list's tracking, the mode, the Always-allow rules and the Think level go with it.
     fn switch_session(&mut self, from: &str, to: &str) {
-        let (project, mode, model) = match self.sessions.get_mut(from) {
+        let (project, mode, effort) = match self.sessions.get_mut(from) {
             Some(x) => {
                 if let Some((_, id)) = x.follow.take()
                     && let Some(m) = &self.mux
@@ -809,13 +834,15 @@ impl Worker {
                     m.cancel(&id);
                 }
                 x.refollow = None;
-                (x.project.clone(), x.mode, x.conv.model.clone())
+                (x.project.clone(), x.mode, x.effort.clone())
             }
             None => (None, ApprovalMode::default(), None),
         };
         let sess = self.sessions.entry(to.to_string()).or_default();
         sess.project = project.clone();
         sess.mode = mode;
+        sess.effort = effort;
+        sess.selected = None;
         if let Some(d) = &project {
             self.watch.track(to, &d.to_string_lossy());
         }
@@ -834,11 +861,9 @@ impl Worker {
             self.error(format!("Couldn't open the session: {e}"));
         }
         self.sync_preset(to);
+        self.sync_model(to);
         self.follow(to);
         self.sync_plan_mode(to);
-        if let Some((_, _, Some(effort))) = model {
-            self.set_effort(to, screen_effort(&effort));
-        }
     }
 
     fn save_rewinds(&self) {
@@ -863,6 +888,10 @@ impl Worker {
         }
         if !steer {
             self.sync_plan_mode(sid);
+        }
+        // never on another model than the one picked
+        if !self.sync_model(sid) {
+            return;
         }
         self.n += 1;
         let req = json!({"request": {"requestId": request_id(self.started_ms, self.n), "sessionId": sid, "mode": if steer { "steer" } else { "queue" }, "content": content}});
@@ -921,38 +950,97 @@ impl Worker {
         });
     }
 
-    /// The model route a session uses (for `selectModel`): its own, else dsh's default.
-    fn route(&self, sid: &str) -> Option<(String, String)> {
-        if let Some(r) = self.sessions.get(sid).and_then(|x| x.conv.route.clone()) {
-            return Some(r);
-        }
-        let d = self.catalog.as_ref()?.get("default")?;
-        Some((d["provider"].as_str()?.to_string(), d["model"].as_str()?.to_string()))
-    }
-
     fn set_effort(&mut self, sid: &str, effort: &str) {
-        let Some((provider, model)) = self.route(sid) else {
-            return self.error("DeepSeek Harness has no model to set the Think level on.");
-        };
-        // a model with no levels (a remote profile's, as in Chat) gets none: the level stays the
-        // screen's choice for when it has them
-        if self.catalog.as_ref().is_some_and(|c| model_efforts(c, &provider, &model).is_none()) {
-            self.emit(Ev::ModelInfo { session_id: sid.to_string(), provider: Some(provider), model: Some(model), reasoning_effort: Some(effort.to_string()) });
+        self.sessions.entry(sid.to_string()).or_default().effort = Some(effort.to_string());
+        if !self.sync_model(sid) {
             return;
         }
-        let want = dsh_effort(effort);
-        let r = self.call("session/selectModel", json!({"request": {"sessionId": sid, "provider": provider, "model": model, "reasoningEffort": want}}));
-        match r {
-            Ok(v) => {
-                let sel = &v["selected"];
-                self.emit(Ev::ModelInfo {
-                    session_id: sid.to_string(),
-                    provider: sel["provider"].as_str().map(str::to_string).or(Some(provider)),
-                    model: sel["model"].as_str().map(str::to_string).or(Some(model)),
-                    reasoning_effort: Some(screen_effort(sel["reasoningEffort"].as_str().unwrap_or(want)).to_string()),
-                });
+        // the level stays the screen's choice, also for a model that has none or a nearer one
+        let r = self.sessions.get(sid).and_then(|x| x.selected.clone());
+        self.emit(Ev::ModelInfo {
+            session_id: sid.to_string(),
+            provider: r.as_ref().map(|r| r.0.clone()),
+            model: r.map(|r| r.1),
+            reasoning_effort: Some(effort.to_string()),
+        });
+    }
+
+    /// dsh's model for the session: the one of its mode, at the screen's Think level (or the
+    /// nearest the model has). dsh reads it at each step, so a change counts from the next one.
+    /// False, with the reason told, when it couldn't be set: then nothing may be sent.
+    fn sync_model(&mut self, sid: &str) -> bool {
+        let Some(sess) = self.sessions.get(sid) else { return true };
+        let want = match self.picks.route(&self.routes, sess.mode) {
+            Ok(r) => r.clone(),
+            Err(e) => {
+                self.error(e);
+                return false;
             }
-            Err(e) => self.error(format!("Couldn't set the Think level: {e}")),
+        };
+        let level = sess.effort.as_deref().map_or(Effort::High, screen_level);
+        let effort = want.effort(level);
+        let next = (want.provider.clone(), want.model.clone(), effort.clone());
+        if sess.selected.as_ref() == Some(&next) {
+            return true;
+        }
+        let mut req = json!({"sessionId": sid, "provider": want.provider, "model": want.model});
+        if let Some(e) = &effort {
+            req["reasoningEffort"] = json!(e);
+        }
+        if let Err(e) = self.call("session/selectModel", json!({"request": req})) {
+            self.error(format!("Couldn't switch to {}: {e}", want.name));
+            return false;
+        }
+        self.say(&format!("{sid}: model {}/{} {effort:?}", want.provider, want.model));
+        if let Some(x) = self.sessions.get_mut(sid) {
+            x.was = x.selected.take().map(|(p, m, _)| (p, m)).or(x.was.take());
+            x.selected = Some(next);
+        }
+        true
+    }
+
+    /// A request dsh is about to send to a model ([`models::may_send`]).
+    fn model_request(&mut self, no: u64, v: &Value) {
+        let id = s(v, "id");
+        let (provider, model, purpose) = (s(v, "provider"), s(v, "model"), s(v, "purpose"));
+        let own_id = s(v, "sessionId");
+        let owner = self.owner(v);
+        let q = models::Request { provider: &provider, model: &model, purpose: &purpose, own: owner.as_deref() == Some(own_id.as_str()) };
+        let may = match owner.as_ref().and_then(|o| self.sessions.get(o)) {
+            Some(x) => {
+                let want = self.picks.route(&self.routes, x.mode).ok();
+                models::may_send(&q, &self.routes, want, x.was.as_ref(), x.conv.answered.as_ref())
+            }
+            // a session the screen doesn't have open: only what every mode would use
+            None => [ApprovalMode::Plan, ApprovalMode::Ask]
+                .into_iter()
+                .try_for_each(|m| models::may_send(&q, &self.routes, self.picks.route(&self.routes, m).ok(), None, None)),
+        };
+        // the summary the last model makes so that the next one can take the conversation
+        if let (Ok(()), Some(o), "compaction") = (&may, &owner, purpose.as_str())
+            && let Some(x) = self.sessions.get(o)
+            && let Ok(next) = self.picks.route(&self.routes, x.mode)
+            && (next.provider != provider || next.model != model)
+        {
+            let by = self.routes.iter().find(|r| r.provider == provider && r.model == model).map_or(model.as_str(), |r| r.name.as_str());
+            self.emit(Ev::ModelNote {
+                session_id: o.clone(),
+                text: format!("The conversation so far is too long for {} ({} tokens), so {by} is summarizing it first.", next.name, thousands(next.context)),
+            });
+        }
+        match may {
+            Ok(()) => {
+                let key = self.routes.iter().find(|r| r.provider == provider && r.model == model).and_then(|r| r.key.as_ref());
+                let mut a = json!({"id": id, "allow": true});
+                if let Some(k) = key {
+                    a["key"] = k.for_gate();
+                }
+                self.gate.send(no, &a);
+            }
+            Err(why) => {
+                self.say(&format!("model request refused ({purpose}): {why}"));
+                self.gate.send(no, &json!({"id": id, "allow": false, "reason": why}));
+            }
         }
     }
 
@@ -982,6 +1070,7 @@ impl Worker {
         sess.mode = mode;
         self.say(&format!("{sid}: mode {} -> {}", was.key(), mode.key()));
         self.sync_preset(sid);
+        self.sync_model(sid);
         self.sync_plan_mode(sid);
     }
 
@@ -1324,6 +1413,7 @@ impl Worker {
                 match v["type"].as_str() {
                     Some("pre_tool") => self.pre_tool(no, &v),
                     Some("approval") => self.escalation(no, &v),
+                    Some("model") => self.model_request(no, &v),
                     Some("question") => self.question(no, &v),
                     Some("cancel") => {
                         let id = s(&v, "id");
@@ -1550,9 +1640,15 @@ impl Worker {
         let q = a.questions[at].clone();
         let qid = q["id"].clone();
         if a.plan {
-            let reply = if let Some(mode) = plan::approved_in(answer) {
-                // the screen set the mode already: the sandbox follows it, and approving ends plan mode
-                let _ = mode;
+            let reply = if plan::approved_in(answer).is_some() {
+                // the screen set the mode already: the sandbox and the model follow it, and approving
+                // ends plan mode. The rest of the turn is the build model's: dsh reads the session's
+                // model at each step, so it must have it before the plan's call returns.
+                let sid = a.session.clone();
+                if !self.sync_model(&sid) {
+                    // the card stays; the error says why
+                    return;
+                }
                 json!({"id": qid, "selected": [q.pointer("/intent/approve").and_then(Value::as_str).unwrap_or("Approve")]})
             } else if let Some(f) = plan::feedback_in(answer) {
                 json!({"id": qid, "selected": ["Keep planning"], "custom": f})
@@ -1564,6 +1660,7 @@ impl Worker {
                 self.sync_plan_mode(&sid);
                 return;
             };
+            let Some(a) = self.asking.get_mut(&id) else { return };
             a.answers.push(reply);
         } else {
             let text = plan::answer_in(answer).unwrap_or(answer).trim().to_string();
@@ -1590,16 +1687,6 @@ fn not_running() -> CallError {
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
-
-/// The Think levels dsh's catalog lists for a model (dsh's names), `None` when it lists none.
-pub fn model_efforts(catalog: &Value, provider: &str, model: &str) -> Option<Vec<String>> {
-    let groups = catalog["groups"].as_array()?;
-    let in_group = |g: &&Value| g["models"].as_array().is_some_and(|ms| ms.iter().any(|m| m["id"] == model));
-    let group = groups.iter().filter(in_group).find(|g| g["id"] == provider).or_else(|| groups.iter().find(in_group))?;
-    let m = group["models"].as_array()?.iter().find(|m| m["id"] == model)?;
-    let efforts: Vec<String> = m.pointer("/reasoning/efforts")?.as_array()?.iter().filter_map(|e| e["id"].as_str().map(str::to_string)).collect();
-    (!efforts.is_empty()).then_some(efforts)
 }
 
 /// An item of `session/list` as the screen lists it.
@@ -1658,15 +1745,8 @@ mod tests {
     #[test]
     fn levels_and_sandboxes() {
         assert_eq!(ApprovalMode::ALL.map(preset), ["workspace-write", "workspace-write", "danger-full-access", "read-only"]);
-        assert_eq!(["none", "off", "low", "high", "max", "xhigh"].map(dsh_effort), ["off", "off", "low", "high", "max", "high"]);
-        assert_eq!(["off", "low", "high", "max"].map(screen_effort), ["none", "low", "high", "max"]);
-        let catalog = json!({"groups": [
-            {"id": "llamacpp", "models": [{"id": "qwen4-unbound", "reasoning": {"efforts": [{"id": "off"}, {"id": "low"}, {"id": "high"}, {"id": "max"}], "defaultEffort": "high"}}]},
-            {"id": "remote", "models": [{"id": "qwen3:32b"}]}
-        ]});
-        assert_eq!(model_efforts(&catalog, "llamacpp", "qwen4-unbound").unwrap(), ["off", "low", "high", "max"]);
-        assert_eq!(model_efforts(&catalog, "remote", "qwen3:32b"), None);
-        assert_eq!(model_efforts(&catalog, "llamacpp", "nope"), None);
+        assert_eq!(["none", "low", "high", "max"].map(screen_level), Effort::ALL);
+        assert_eq!([thousands(999), thousands(32768), thousands(1_000_000)], ["999", "32,768", "1,000,000"]);
     }
 
     #[test]

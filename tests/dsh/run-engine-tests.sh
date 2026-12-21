@@ -35,8 +35,10 @@ if [ "${1:-}" = --scopes ]; then
     "$BIN" --test-threads=1 --nocapture "$@"
   exit
 fi
+# LLM_PANEL_DSH_TEST_OUT: another folder, so parts of the suite can run side by side (each in a jail)
+OUT=${LLM_PANEL_DSH_TEST_OUT:-$OUT}
 rm -rf "$OUT"; mkdir -p "$OUT/home" "$OUT/run"; chmod 700 "$OUT/run"
-python3 -I "$REPO/tests/dsh/netjail.py" "$OUT/jail" --fake-llm 18080 --ro "$HOME/local-llm/dsh" -- \
+FAKE_HOME="$OUT/home" python3 -I "$REPO/tests/dsh/netjail.py" "$OUT/jail" --fake-llm 18080 --fake-vendors 18081 --ro "$HOME/local-llm/dsh" -- \
   env -i HOME="$OUT/home" PATH=/usr/bin:/bin LANG=C.UTF-8 XDG_RUNTIME_DIR="$OUT/run" \
-  LLM_PANEL_DSH_ENGINE_TEST=1 LLM_PANEL_DSH_LOG="${LLM_PANEL_DSH_LOG:-0}" LLM_PANEL_DSH_TEST_EVENTS="${LLM_PANEL_DSH_TEST_EVENTS:-0}" LLM_PANEL_DSH_PROGRAM="$DSH" LLM_PANEL_DSH_LLM_LOG="$OUT/jail/llm.jsonl" \
+  LLM_PANEL_DSH_ENGINE_TEST=1 LLM_PANEL_DSH_LOG="${LLM_PANEL_DSH_LOG:-0}" LLM_PANEL_DSH_TEST_EVENTS="${LLM_PANEL_DSH_TEST_EVENTS:-0}" LLM_PANEL_DSH_PROGRAM="$DSH" LLM_PANEL_DSH_LLM_LOG="$OUT/jail/llm.jsonl" LLM_PANEL_DSH_VENDOR_LOG="$OUT/jail/vendors.jsonl" \
   "$BIN" --test-threads=1 --nocapture "$@"

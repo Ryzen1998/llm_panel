@@ -2277,6 +2277,7 @@ impl CodeState {
                     self.compaction = Some(Compaction { mark: self.compact_mark.clone(), t0: now, next: now + COMPACT_POLL / 2 });
                 }
             }
+            Ev::ModelNote { text, .. } => self.note(Glyph::Compact, text, Tone::Faint),
             Ev::ModelInfo { session_id, model, reasoning_effort, .. } => {
                 self.model = model;
                 if let Some(e) = reasoning_effort

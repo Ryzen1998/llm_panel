@@ -1311,6 +1311,9 @@ fn verdict(owned: bool, tool: &str, input: &Value, rules: &[AlwaysRule], mode: A
     if !owned {
         return Verdict::Deny("LLM Panel only approves tool calls of sessions open on its Code screen.");
     }
+    if crate::keys::named_by(tool, input, at.project, at.cwd) {
+        return Verdict::Deny(crate::keys::DENIED);
+    }
     if READ_ONLY.contains(&tool) {
         return Verdict::Allow;
     }
@@ -1465,7 +1468,7 @@ fn cmd_session(c: &Cmd) -> Option<&str> {
         | Cmd::SetApprovalMode { session_id, .. }
         | Cmd::ListTools { session_id }
         | Cmd::AnswerQuestion { session_id, .. } => Some(session_id),
-        Cmd::CreateSession { .. } | Cmd::ListSessions { .. } => None,
+        Cmd::CreateSession { .. } | Cmd::ListSessions { .. } | Cmd::SetModels { .. } => None,
     }
 }
 
@@ -1769,6 +1772,10 @@ impl Live {
 
     fn on_cmd(&mut self, cmd: Cmd) {
         if self.dead {
+            return;
+        }
+        // jcode has one model
+        if matches!(cmd, Cmd::SetModels { .. }) {
             return;
         }
         // so is the mode: it applies from the session's next gate request

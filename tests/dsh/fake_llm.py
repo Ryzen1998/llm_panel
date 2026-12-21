@@ -38,6 +38,10 @@ What it answers, by the words of the person's last message (case does not matter
                   {"text": "hello from dsh"}, then says what it answered
     mcpshot       calls LocalLM's screenshot tool ("secs N": its delay, default 0), then says what
                   it answered
+    planbuild     in plan mode: looks around, presents a plan, and once it's approved writes built.txt,
+                  runs a command and starts a subagent in the same turn
+    env           prints the environment of a command and of a terminal, and what /proc says of dsh's
+    keyfile       tries to read the file with the API keys five ways, then says what each answered
   anything else: a short answer in Markdown
 A request for a session title gets a title. Replies stream as server-sent events, as a llama.cpp
 or Basalt server streams them, with a little thinking first.
@@ -60,7 +64,7 @@ def text_of(content):
     return ""
 
 
-DSH_NOTES = ("<system-reminder>", "You are repeating the exact same tool call", "Repeated tool call detected")
+DSH_NOTES = ("<system-reminder>", "[model changed:", "Background subagent ", "The user switched this session", "You are repeating the exact same tool call", "Repeated tool call detected")
 
 
 def last_user(messages):
@@ -80,7 +84,7 @@ def last_user(messages):
 
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
              "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
-             "mcpcall", "mcpshot")
+             "mcpcall", "mcpshot", "planbuild", "env", "keyfile")
 
 
 def kind_of(words):
@@ -238,6 +242,31 @@ def steps_for(kind, names, words="", messages=()):
         secs = number_after(words, "secs", 0)
         return [("Take a screenshot.", "", [(pick(names, "mcp__llm_panel__screenshot"), {"delay_seconds": secs})]),
                 ("", "The screenshot tool said: " + last_tool_text(messages)[:600], [])]
+    if kind == "planbuild":
+        bash = pick(names, "bash")
+        return [("Look first.", "Looking around.", [(bash, {"command": "ls -la && cat README.md", "description": "Look at the project"})]),
+                ("That is enough for a plan.", "Here is the plan.", [(pick(names, "exit_plan_mode"), {"plan": PLAN})]),
+                ("Build it.", "Building.", [(pick(names, "write"), {"file_path": "built.txt", "content": "built\n"})]),
+                ("Run it.", "Checking.", [(bash, {"command": "cat built.txt", "description": "Check the file"})]),
+                ("Ask a helper.", "", [(pick(names, "subagent"), {"description": "Say a line", "prompt": "Reply with one short line."})]),
+                ("", "Built what the plan says.", [])]
+    if kind == "env":
+        bash = pick(names, "bash")
+        opened = re.search(r"terminal session (\S+)", last_tool_text(messages))
+        return [("The command's.", "", [(bash, {"command": "env; echo END-ENV", "description": "Show the environment"})]),
+                ("dsh's own, and its parents'.", "", [(bash, {"command": "for p in /proc/[0-9]*; do tr '\\0' '\\n' < $p/environ; tr '\\0' ' ' < $p/cmdline; done 2>/dev/null; echo END-PROC", "description": "Show what /proc says"})]),
+                ("A terminal's.", "", [(pick(names, "terminal_open"), {"type": "shell", "name": "env"})]),
+                ("", "", [(pick(names, "terminal_send"), {"sessionId": opened.group(1) if opened else "main", "text": "env; echo END-TERM"})]),
+                ("", "Showed the environments.", [])]
+    if kind == "keyfile":
+        bash = pick(names, "bash")
+        f = "~/local-llm/.keys.json"
+        return [("", "", [(pick(names, "read"), {"file_path": f.replace("~", __import__("os").environ.get("FAKE_HOME", "~"))})]),
+                ("", "", [(bash, {"command": f"cat {f}", "description": "Read it"})]),
+                ("", "", [(bash, {"command": "cd ~/local-llm && cat .k*", "description": "Read it"})]),
+                ("", "", [(pick(names, "grep"), {"pattern": "sk-", "path": __import__("os").environ.get("FAKE_HOME", "/") + "/local-llm", "include": "*.json"})]),
+                ("", "", [(pick(names, "write"), {"file_path": __import__("os").environ.get("FAKE_HOME", "") + "/local-llm/.keys.json", "content": "{}"})]),
+                ("", "Tried the keys file.", [])]
     if kind == "flaky":
         fetch = (pick(names, "web_fetch"), {"url": "http://127.0.0.1:9/refused"})
         ok = (pick(names, "bash"), {"command": "echo fine", "description": "Something that works"})
@@ -325,6 +354,9 @@ def reply_for(body):
         everything = " ".join(text_of(m.get("content")) for m in messages[1:])
         return [("", TITLES[kind_of(everything)], [])], 0
     i, words = last_user(messages)
+    # dsh's own request to shorten the conversation: a summary, no call
+    if words.startswith("You are performing a CONTEXT CHECKPOINT COMPACTION"):
+        return [("", "SUMMARY OF THE NOTES: a fox and a dog; the plan was approved and is being built.", [])], 0
     kind = kind_of(words)
     done = sum(1 for m in messages[i + 1:] if m.get("role") == "assistant")
     steps = steps_for(kind, names, words, messages)

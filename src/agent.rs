@@ -387,6 +387,9 @@ pub enum Cmd {
     /// The user's answer to [`Ev::Question`]: the text the agent gets as the tool's result. Not
     /// part of jcode's protocol: the engine hands it to LLM Panel's own MCP server. No reply.
     AnswerQuestion { session_id: String, request_id: String, answer: String },
+    /// Which model Plan and Build use, by profile id (none: the one in use), from the next model
+    /// call on. Only the dsh engine takes it. No reply.
+    SetModels { plan: Option<String>, build: Option<String> },
 }
 
 /// Events from the engine to the screen: jcode's `ApiEvent`, the part the screen uses, plus
@@ -432,6 +435,9 @@ pub enum Ev {
         title: Option<String>,
         display_title: String,
     },
+    /// What a model did while the models changed, for the transcript (a summary made for the next
+    /// one). Only from the dsh engine.
+    ModelNote { session_id: String, text: String },
     ModelInfo {
         session_id: String,
         #[serde(default)]
@@ -640,6 +646,7 @@ impl Ev {
             | Compacted { session_id, .. }
             | SessionRenamed { session_id, .. }
             | ModelInfo { session_id, .. }
+            | ModelNote { session_id, .. }
             | TodoState { session_id, .. }
             | ContextCapChanged { session_id, .. }
             | RuntimeCommandResult { session_id, .. }
@@ -737,7 +744,7 @@ impl Cmd {
             | SetApprovalMode { session_id, .. }
             | ListTools { session_id }
             | AnswerQuestion { session_id, .. } => session_id,
-            ListSessions { .. } | CreateSession { .. } => return None,
+            ListSessions { .. } | CreateSession { .. } | SetModels { .. } => return None,
         })
     }
 }
@@ -1443,7 +1450,7 @@ impl Mock {
             // the scripted engine has no MCP servers
             Cmd::ListTools { session_id } => link.emit(Ev::Tools { session_id, tools: vec![] }),
             // nothing is asking
-            Cmd::AnswerQuestion { .. } => true,
+            Cmd::AnswerQuestion { .. } | Cmd::SetModels { .. } => true,
             Cmd::SendMessage { .. } | Cmd::SoftInterrupt { .. } => unreachable!("handled by run"),
         }
     }

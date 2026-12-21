@@ -2,7 +2,7 @@
 """Test only: runs a command in a private network namespace where nothing can leave the machine,
 and logs every attempt to.
 
-usage: netjail.py LOGDIR [--fake-llm PORT] [--ro PATH]... -- COMMAND [ARGS...]
+usage: netjail.py LOGDIR [--fake-llm PORT] [--fake-vendors PORT] [--ro PATH]... -- COMMAND [ARGS...]
 
 Inside (a user, network and mount namespace of its own; no root needed):
 - loopback works as usual (127.0.0.1 is the jail's own, not the machine's: the owner's model
@@ -18,6 +18,7 @@ Inside (a user, network and mount namespace of its own; no root needed):
 - a browser can't be opened: xdg-open, gio and the usual browsers are stand-ins that log;
 - the command runs as the same user it was started by (a second user namespace maps it back).
 With --fake-llm, fake_llm.py serves on the jail's 127.0.0.1:PORT (log in LOGDIR/llm.jsonl).
+With --fake-vendors, fake_vendors.py does too (Anthropic, OpenAI and DeepSeek; LOGDIR/vendors.jsonl).
 --ro PATH makes PATH read-only inside (a program used but never to be changed, like dsh's install).
 Logs: LOGDIR/net.jsonl (one JSON object per attempt), LOGDIR/opened.log, LOGDIR/jail.log.
 """
@@ -39,12 +40,14 @@ def main():
         outer()
     args = sys.argv[1:]
     logdir = os.path.abspath(args.pop(0))
-    fake_llm = None
+    fake_llm = fake_vendors = None
     readonly = []
     while args and args[0] != "--":
         a = args.pop(0)
         if a == "--fake-llm":
             fake_llm = int(args.pop(0))
+        elif a == "--fake-vendors":
+            fake_vendors = int(args.pop(0))
         elif a == "--ro":
             readonly.append(os.path.realpath(args.pop(0)))
     args = args[1:]
@@ -215,12 +218,15 @@ def main():
             f.write(f'#!/bin/sh\necho "$(date +%s) {name} $*" >> "{opened}"\nexit 0\n')
         os.chmod(p, 0o755)
 
-    if fake_llm:
-        llm = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "fake_llm.py"), str(fake_llm), os.path.join(logdir, "llm.jsonl")],
-                               stdout=open(os.path.join(logdir, "llm.out"), "a"), stderr=subprocess.STDOUT)
+    servers = []
+    for script, port, log in (("fake_llm.py", fake_llm, "llm"), ("fake_vendors.py", fake_vendors, "vendors")):
+        if not port:
+            continue
+        servers.append(subprocess.Popen([sys.executable, "-I", os.path.join(HERE, script), str(port), os.path.join(logdir, log + ".jsonl")],
+                                        stdout=open(os.path.join(logdir, log + ".out"), "a"), stderr=subprocess.STDOUT))
         for _ in range(100):
             try:
-                socket.create_connection(("127.0.0.1", fake_llm), 0.2).close()
+                socket.create_connection(("127.0.0.1", port), 0.2).close()
                 break
             except OSError:
                 time.sleep(0.05)
@@ -234,8 +240,8 @@ def main():
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, lambda n, f: child.send_signal(n))
     code = child.wait()
-    if fake_llm:
-        llm.terminate()
+    for p in servers:
+        p.terminate()
     jlog.write(f"command exited {code}\n")
     sys.exit(code)
 

@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 export const name = 'llm-panel-gate'
 
 const NO_PANEL = 'LocalLM is not answering, so this tool call was not run. Do not retry it.'
+const NO_MODEL = 'LocalLM is not answering, so this was not sent to the model.'
 const NO_ANSWER = 'LocalLM could not answer this question.'
 
 export function apply(ctx, config) {
@@ -130,6 +131,50 @@ export function apply(ctx, config) {
     }
     return next() // dsh's own listeners and guards still run
   }, { prepend: true })
+
+  // Every request to a model, before it is sent: LocalLM says whether it may go to that model now
+  // (the one of the session's mode), titles, summaries and subagents included. Its yes brings the
+  // API key, if the model has one: kept here only while that request runs, and put on it only when
+  // it goes to the address LocalLM named. So no key is in dsh's settings, files or environment.
+  const keys = new Map() // request -> { base, header, value }
+  const requestKey = (r) => JSON.stringify([r.sessionId ?? '', r.provider, r.model, r.purpose ?? ''])
+  ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
+    const k = keys.get(requestKey(request))
+    if (k && String(request.baseURL).replace(/\/+$/, '') === k.base) headers.set(k.header, k.value)
+    return next()
+  }, { global: true })
+  ctx.on('llm/stream', (options, next) => (async function* () {
+    let answer
+    try {
+      let session
+      try { session = ctx.get('sessions')?.get(options.sessionId) } catch {}
+      answer = await ask({
+        type: 'model',
+        provider: options.provider,
+        model: options.model,
+        purpose: options.purpose,
+        sessionId: options.sessionId,
+        parentSession: session?.header?.parentSession,
+        origin: session?.header?.origin,
+      }, options.signal)
+    } catch {
+      answer = null
+    }
+    if (answer?.allow === true) {
+      const id = requestKey(options)
+      if (answer.key) keys.set(id, answer.key)
+      try {
+        yield* next()
+      } finally {
+        if (answer.key && keys.get(id) === answer.key) keys.delete(id)
+      }
+      return
+    }
+    const failure = answer?.cancelled
+      ? { message: 'the turn was stopped', code: 'ABORTED' }
+      : { message: String(answer?.reason || NO_MODEL), code: 'LOCALLM_REFUSED' }
+    yield { type: 'finish', reason: { kind: answer?.cancelled ? 'aborted' : 'error', failure } }
+  })(), { global: true, prepend: true })
 
   // dsh's sandbox asking to go wider than the session's preset.
   ctx.on('approval/request', async (req) => {

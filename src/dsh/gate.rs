@@ -6,9 +6,10 @@
 //! everything once its connection is gone.
 //!
 //! Lines, one JSON object each. From the plugin: `{"type":"hello","nonce","pid"}`, then
-//! `{"type":"pre_tool"|"approval"|"question","id",…}` and `{"type":"cancel","id"}` (the turn was
+//! `{"type":"pre_tool"|"approval"|"question"|"model","id",…}` (`model`: a request about to go
+//! to a model) and `{"type":"cancel","id"}` (the turn was
 //! stopped while it waited). To it: `{"id","allow":bool,"reason"?}` for a tool call or an
-//! escalation, `{"id","answers":[…]}` or `{"id","dismissed":true}` for a question.
+//! escalation (for a request to a model also its `key`), `{"id","answers":[…]}` or `{"id","dismissed":true}` for a question.
 use crate::platform::{
     self,
     ipc::{Listener, Stream},
@@ -343,7 +344,7 @@ pub fn refusal(req: &Value, why: &str) -> Option<Value> {
     let id = req["id"].as_str()?;
     Some(match req["type"].as_str() {
         Some("question") => json!({"id": id, "dismissed": true}),
-        Some("pre_tool") | Some("approval") => json!({"id": id, "allow": false, "reason": why}),
+        Some("pre_tool" | "approval" | "model") => json!({"id": id, "allow": false, "reason": why}),
         _ => return None,
     })
 }
