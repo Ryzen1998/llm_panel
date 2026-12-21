@@ -2,7 +2,7 @@
 //! and one per message of the user's. Every row carries its message's facts (`Head`), which QML
 //! reads on a message's first or last row. Rows are made on the session's thread (`session.rs`),
 //! never the window's: the window only swaps in the rows that changed.
-use crate::markdown::{self, Block, Kind, Look};
+use crate::markdown::{self, Block, Highlighter, Kind, Look};
 use llm_panel_engine::store::Message;
 use serde_json::json;
 use std::cell::RefCell;
@@ -139,30 +139,33 @@ pub fn rows_of(m: &Message, msg: usize, streaming: bool, compacted: bool, look: 
     rows
 }
 
-/// The colouring of a streaming reply's code blocks, kept between renders: only a block that
-/// changed (in practice the one still streaming) is coloured again.
+/// The colouring of a streaming reply's code blocks, kept between renders: a block that didn't
+/// change keeps its colours, and one that grew (the one still streaming) gets only its new lines
+/// coloured. For one look: `clear` when it changes.
 #[derive(Default)]
-pub struct Colours(Vec<(String, String, String)>);
+pub struct Colours(Vec<Coloured>);
+
+struct Coloured {
+    by: Highlighter,
+    code: String,
+    html: String,
+}
 
 impl Colours {
     pub fn fill(&mut self, rows: &[Row], look: &Look) {
         let mut n = 0;
         for r in rows.iter().filter(|r| r.kind == RowKind::Block(Kind::Code)) {
             let (lang, code) = (&r.block.lang, &r.block.code);
-            let html = match self.0.get(n) {
-                Some((l, c, h)) if l == lang && c == code => h.clone(),
-                _ => {
-                    let h = markdown::highlight(code, lang, look);
-                    let entry = (lang.clone(), code.clone(), h.clone());
-                    if n < self.0.len() {
-                        self.0[n] = entry;
-                    } else {
-                        self.0.push(entry);
-                    }
-                    h
-                }
-            };
-            *r.code_html.borrow_mut() = Some(html);
+            if self.0.get(n).is_none_or(|c| c.by.lang() != lang) {
+                self.0.truncate(n);
+                self.0.push(Coloured { by: Highlighter::new(lang), code: String::new(), html: String::new() });
+            }
+            let c = &mut self.0[n];
+            if c.html.is_empty() || c.code != *code {
+                c.html = c.by.html(code, look);
+                c.code.clone_from(code);
+            }
+            *r.code_html.borrow_mut() = Some(c.html.clone());
             n += 1;
         }
         self.0.truncate(n);
@@ -170,5 +173,213 @@ impl Colours {
 
     pub fn clear(&mut self) {
         self.0.clear();
+    }
+
+    /// Lines coloured so far, over all blocks.
+    #[cfg(test)]
+    pub fn lines(&self) -> usize {
+        self.0.iter().map(|c| c.by.lines).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply(content: &str) -> Message {
+        Message { role: "assistant".into(), content: content.into(), ..Default::default() }
+    }
+
+    /// The code rows' (language, code, colours) at one moment of a reply.
+    fn coloured(c: &mut Colours, content: &str, look: &Look) -> Vec<(String, String, String)> {
+        let rows = rows_of(&reply(content), 0, true, false, look);
+        c.fill(&rows, look);
+        rows.iter()
+            .filter(|r| r.kind == RowKind::Block(Kind::Code))
+            .map(|r| (r.block.lang.clone(), r.block.code.clone(), r.code_html.borrow().clone().expect("coloured")))
+            .collect()
+    }
+
+    /// Streams `content` in pieces cut at random and checks each code block against a colouring of
+    /// all of it from the start. Returns the blocks' languages, as they came.
+    fn stream(name: &str, content: &str, look: &Look, rng: &mut fastrand::Rng, pieces: usize) -> Vec<String> {
+        let mut cuts: Vec<usize> = (0..pieces).map(|_| content.floor_char_boundary(rng.usize(..=content.len()))).collect();
+        cuts.push(content.len());
+        cuts.sort();
+        let mut c = Colours::default();
+        let mut langs = Vec::new();
+        for cut in cuts {
+            for (lang, code, html) in coloured(&mut c, &content[..cut], look) {
+                assert_eq!(html, markdown::tests::coloured_from_the_start(&code, &lang, look), "{name} at {cut}: {code:?}");
+                if !langs.contains(&lang) {
+                    langs.push(lang);
+                }
+            }
+        }
+        langs
+    }
+
+    const SAMPLES: &[(&str, &str)] = &[
+        ("rust", "/* a /* nested */ note */\n#[derive(Debug)]\nfn main<'a>() -> Result<(), String> {\n    let s = r#\"raw \"text\"\n over lines\"#; // end\n    println!(\"{s}\\n\");\n    Ok(())\n}\n"),
+        ("python", "\"\"\"doc\nstring\"\"\"\n@dec\ndef f(x: int = 1) -> str:\n    return f\"{x!r:>10} é\"  # note\n\nclass A(B):\n    r = r'\\d+'\n"),
+        ("js", "const f = async (a) => `x ${a.map(b => `${b}`)}\nmore`;\n/* note\n * x */\nlet r = /ab+c/gi.test('x') ? 1 : 0;\n"),
+        ("html", "<!DOCTYPE html>\n<style>\nbody { color: red; /* c */ }\n</style>\n<script>\nlet a = \"</b>\";\n// x\n</script>\n<p class=\"a\">hi &amp; <b>there</b></p>\n<!-- a\nb -->\n"),
+        ("css", "@media (max-width: 10px) {\n  .a > #b:hover::after { content: \"x\"; margin: 1px 2em; }\n}\n/* open\n"),
+        ("json", "{\n  \"a\": [1, 2.5e3, true, null],\n  \"b\": {\"c\": \"\\u00e9 x\"}\n}\n"),
+        ("yaml", "a: &x\n  - 1\n  - \"two\"\nb: |\n  text\n  more\nc: *x # note\n"),
+        ("sh", "#!/bin/sh\ncat <<'EOF' | grep x\nin $HOME \"here\nEOF\nfor i in 1 2; do echo \"${i}\" $(ls); done # x\n"),
+        ("bash", "x=$((1 + 2))\ncat <<A <<B\none $x\nA\ntwo\nB\n[[ -f x ]] && echo 'a\nb'\n"),
+        ("c", "#include <stdio.h>\n#define M(x) \\\n  ((x) + 1)\n#if 0\nint dead;\n#endif\nint main(void) { char *s = \"a\\\nb\"; return M('c'); }\n"),
+        ("cpp", "template <typename T> struct A : B<T> { auto f() -> int { return R\"(raw\nx)\"[0]; } };\n// c\n"),
+        ("cs", "using System;\nclass A { string s = @\"a\nb\"; int X => 1; }\n"),
+        ("java", "/** doc\n * @param x */\npublic class A<T> { @Override int f() { return 'a' + 1L; } }\n"),
+        ("go", "package main\n\nfunc main() {\n\ts := `raw\nx`\n\tfmt.Printf(\"%d\\n\", len(s)) // c\n}\n"),
+        ("rb", "def f(x)\n  s = <<~T\n    a #{x + 1}\n  T\n  %w[a b].map { |y| y =~ /z#{y}/ }\nend\n=begin\nnote\n=end\n"),
+        ("php", "<h1><?php echo \"a $b {$c['d']}\"; ?></h1>\n<?php\n$x = <<<EOT\ntext $y\nEOT;\n// c\n"),
+        ("sql", "SELECT a, 'it''s' FROM t -- note\nWHERE b = \"c\" /* x\ny */ AND d IN (1, 2);\n"),
+        ("lua", "--[[ a\nb ]]\nlocal s = [==[x\ny]==]\nfunction f(a) return a .. 'z' end\n"),
+        ("pl", "my $x = q{a\nb};\n$x =~ s/a(b)/$1/g;\n=pod\n\ntext\n\n=cut\nprint \"$x\\n\";\n"),
+        ("hs", "module M where\n{- a {- b -} -}\nf :: Int -> Maybe Int\nf x = Just (x + 1) -- c\n"),
+        ("xml", "<?xml version=\"1.0\"?>\n<a b='c'><![CDATA[ x\n <y> ]]></a>\n"),
+        ("md", "# Title\n\n*a* `b`\n\n- x\n\n    code\n\n> q\n"),
+        ("diff", "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n same\n"),
+        ("tex", "\\documentclass{a}\n% c\n\\begin{verbatim}\nx $y\n\\end{verbatim}\n$a_1^2$\n"),
+        ("makefile", "A := $(shell ls)\nall: a.o\n\t@echo \"$@\" \\\n\t  more\n# c\n"),
+        ("r", "f <- function(x, ...) { # c\n  x %in% c(1L, NA, \"a\")\n}\n"),
+        ("scala", "object A { val s = s\"\"\"a $b\nc\"\"\"; def f[T](x: T) = x match { case _ => 1 } }\n"),
+        ("clj", "(defn f [x] ; c\n  {:a \"b\nc\" :d #\"re\"})\n"),
+        ("erl", "-module(a).\nf(X) when X > 1 -> <<\"a\">>; % c\nf(_) -> ok.\n"),
+        ("groovy", "def s = \"\"\"a ${b}\nc\"\"\"\nclass A { int x = 1 }\n"),
+        ("RUST", "fn upper() { 1u8; }\n"),
+        ("no-such-language", "<b> & \"x\"\n"),
+        ("", "plain <i>\ntext\n"),
+    ];
+
+    #[test]
+    fn a_growing_code_block_is_coloured_as_from_the_start() {
+        let mut rng = fastrand::Rng::with_seed(7);
+        let look = Look { syntax: "graphite".into(), ..Default::default() };
+        for (lang, code) in SAMPLES {
+            assert_eq!(stream(lang, &format!("Here:\n\n````{lang}\n{code}````\n\nDone."), &look, &mut rng, 14).last().map(String::as_str), Some(*lang));
+            // CRLF line ends, and in a list (the block's lines lose their indent)
+            stream(lang, &format!("````{lang}\n{code}````\n").replace('\n', "\r\n"), &look, &mut rng, 6);
+            stream(lang, &format!("1. x\n\n````{lang}\n{code}````\n").replace('\n', "\n   "), &look, &mut rng, 6);
+            // never closed, with no line end after it
+            stream(lang, &format!("````{lang}\n{code}{}", code.trim_end()), &look, &mut rng, 6);
+        }
+    }
+
+    #[test]
+    fn odd_code_blocks_are_coloured_as_from_the_start() {
+        let mut rng = fastrand::Rng::with_seed(11);
+        let look = Look::default();
+        let long = format!("let s = \"{}\"; f({});\nlet t = 1;\n", "é<x>".repeat(700), "a + 1, ".repeat(300));
+        let odd: Vec<(&str, String)> = vec![
+            ("a long line", format!("```rust\n{long}```")),
+            ("a string never closed", "```c\nchar *s = \"never\nint x = 1;\n'\n\"\nint y;\n```".into()),
+            ("a comment never closed", format!("```js\nlet a = 1; /* open\n{}", "still & in it\n".repeat(20))),
+            ("blank lines", "```python\n\n\n'''\n\n\nx = 1\n\n```".into()),
+            ("lone carriage returns", "```rust\nfn a() {}\r// x\rlet b;\n\r\nfn c() {}\n```".into()),
+            ("tabs and NUL", "```go\n\t\t`a\0b\n\t`\n\u{2028}x := 1\n```".into()),
+            ("fences of another length", "````md\n```rust\nfn a() {}\n```\n````\n\n~~~sh\necho 'x\n~~~".into()),
+            ("several blocks", "```rust\nfn a() {}\n```\nand\n\n```python\nx = 'a'\n```\n\n```rust\nfn a() {}\n```\n\n    indented = 1\n\nend".into()),
+        ];
+        for (name, content) in &odd {
+            for _ in 0..3 {
+                stream(name, content, &look, &mut rng, 14);
+            }
+        }
+        // the language changes while the block streams, with the same code and more
+        let mut c = Colours::default();
+        for (lang, code) in [("j", "let a"), ("java", "let a = 1;\nle"), ("javascript", "let a = 1;\nlet b"), ("rust", "let a = 1;\nlet b"), ("rs", "let a = 1;\nlet b = 2;\n")] {
+            let got = coloured(&mut c, &format!("```{lang}\n{code}"), &look);
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].0, lang);
+            assert_eq!(got[0].2, markdown::tests::coloured_from_the_start(&got[0].1, lang, &look), "{lang}");
+        }
+        // the same place in another reply: other code, another language, less code
+        for content in ["```rust\nfn a() {}\nfn b() {}\n", "```rust\nfn a() {}\nstruct B;\n", "```rust\nfn a() {}\n", "```py\nfn a() {}\nx\n", "no code", "```rust\nfn a() {}\nx\n"] {
+            for (lang, code, html) in coloured(&mut c, content, &look) {
+                assert_eq!(html, markdown::tests::coloured_from_the_start(&code, &lang, &look), "{content}");
+            }
+        }
+    }
+
+    /// Too long to colour: plain from there on, whichever way it came.
+    #[test]
+    fn very_long_code_turns_plain_while_it_streams() {
+        let look = Look::default();
+        let mut c = Colours::default();
+        let line = "x < 1\n";
+        let code = format!("```rust\n{}", line.repeat(200_000 / line.len() + 50));
+        // (one long comment line first, so the coloured part is cheap)
+        let code = code.replacen("x < 1\n", &format!("//{}\n", " ".repeat(199_000)), 1);
+        for cut in [199_500, 200_000, 201_000, 201_100] {
+            for (lang, code, html) in coloured(&mut c, &code[..cut], &look) {
+                assert!(html == markdown::tests::coloured_from_the_start(&code, &lang, &look), "{cut}");
+                assert_eq!(html.contains("<span"), code.len() <= 200_000, "{cut}");
+            }
+        }
+    }
+
+    /// The work a streaming block takes: each line once when it's finished, and the line being
+    /// written once an update.
+    #[test]
+    fn a_streaming_code_block_colours_only_its_new_lines() {
+        let look = Look::default();
+        let n = 300;
+        let code: String = (0..n).map(|i| format!("fn f{i}(x: &str) -> usize {{ x.len() * {i} }} // {i}\n")).collect();
+        let content = format!("Here:\n\n```rust\n{code}```\n");
+        let mut c = Colours::default();
+        let mut updates = 0;
+        for cut in (0..content.len()).step_by(10).chain([content.len()]) {
+            coloured(&mut c, &content[..cut], &look);
+            updates += 1;
+        }
+        assert!((n..=n + updates).contains(&c.lines()), "{} lines coloured for {n} lines in {updates} updates", c.lines());
+        let before = c.lines();
+        // the text after it: nothing is coloured again
+        coloured(&mut c, &format!("{content}\nAnd some words."), &look);
+        assert_eq!(c.lines(), before);
+    }
+
+    /// By hand: what an update costs while code streams, and a whole reply.
+    /// `cargo test --release -p llm-panel-qt what_streaming_code_costs -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn what_streaming_code_costs() {
+        use std::time::Instant;
+        let look = Look { syntax: "graphite".into(), ..Default::default() };
+        let mut text = String::from("Here:\n\n```rust\n");
+        for i in 0.. {
+            if text.len() > 64_000 {
+                break;
+            }
+            text.push_str(&format!("fn f{i}(x: &str) -> Result<usize, String> {{ let v = x.len() * {i}; Ok(v) }} // {i}\n"));
+        }
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+        for len in [2_000, 8_000, 20_000, 64_000] {
+            let mut c = Colours::default();
+            coloured(&mut c, &text[..len - 410], &look);
+            let mut v: Vec<f64> = (0..=40)
+                .map(|i| {
+                    let m = reply(&text[..len - 400 + i * 10]);
+                    let t = Instant::now();
+                    let rows = rows_of(&m, 0, true, false, &look);
+                    c.fill(&rows, &look);
+                    ms(t)
+                })
+                .collect();
+            v.sort_by(f64::total_cmp);
+            println!("{len:6} chars: {:.2} ms an update (median of 41; {:.2} to {:.2})", v[20], v[0], v[40]);
+        }
+        for _ in 0..3 {
+            let (mut c, t) = (Colours::default(), Instant::now());
+            for cut in (10..=20_000).step_by(10) {
+                let rows = rows_of(&reply(&text[..cut]), 0, true, false, &look);
+                c.fill(&rows, &look);
+            }
+            println!("20 KB in 2,000 updates: {:.0} ms in all", ms(t));
+        }
     }
 }

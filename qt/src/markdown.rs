@@ -7,9 +7,9 @@ use llm_panel_engine::old_artifacts::{self as artifact, Seg, State};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::sync::OnceLock;
 use syntect::easy::HighlightLines;
-use syntect::highlighting::{Theme, ThemeSet};
+use syntect::highlighting::{HighlightState, Theme, ThemeSet};
 use syntect::html::{IncludeBackground, styled_line_to_highlighted_html};
-use syntect::parsing::SyntaxSet;
+use syntect::parsing::{ParseState, SyntaxSet};
 use syntect::util::LinesWithEndings;
 
 /// The colours and fonts the rich text uses, from `Theme.qml` (QML hands them over as JSON).
@@ -444,33 +444,115 @@ fn theme(name: &str) -> &'static Theme {
     ts.themes.get(name).or_else(|| ts.themes.get("base16-ocean.dark")).unwrap_or_else(|| ts.themes.values().next().unwrap())
 }
 
-/// Code as rich text, coloured by syntect. Very long code is shown plain: highlighting it would
-/// stall the window.
+/// Longer code is shown plain: colouring it would take too long.
+const COLOUR_MAX: usize = 200_000;
+
+/// Code as rich text, coloured by syntect. Very long code is shown plain.
 pub fn highlight(code: &str, lang: &str, look: &Look) -> String {
-    let mut out = format!("<pre style=\"margin-top:0; margin-bottom:0; white-space:pre-wrap; font-family:'{}'; color:{}\">", look.mono, look.text);
-    let ss = syntaxes();
-    let syntax = (!lang.is_empty())
-        .then(|| ss.find_syntax_by_token(lang).or_else(|| ss.find_syntax_by_token(&lang.to_ascii_lowercase())))
-        .flatten();
-    match syntax {
-        Some(syntax) if code.len() <= 200_000 => {
-            let mut h = HighlightLines::new(syntax, theme(&look.syntax));
-            for line in LinesWithEndings::from(code) {
-                match h.highlight_line(line, ss).ok().and_then(|r| styled_line_to_highlighted_html(&r, IncludeBackground::No).ok()) {
-                    Some(s) => out.push_str(&s),
-                    None => out.push_str(&esc(line)),
-                }
-            }
+    Highlighter::new(lang).html(code, look)
+}
+
+/// Colours a code block that grows: the finished lines are coloured once, and the next call goes on
+/// from the state after them. Only the last line, while it has no line end, is done again. What
+/// comes out is what `highlight` makes of the whole code.
+pub struct Highlighter {
+    lang: String,
+    /// The finished lines coloured so far, and their rich text (with the opening tag).
+    done: String,
+    html: String,
+    /// The highlighter's state after `done`; `None` before the first line.
+    state: Option<(HighlightState, ParseState)>,
+    /// Lines coloured in all, for the tests.
+    #[cfg(test)]
+    pub lines: usize,
+}
+
+impl Highlighter {
+    pub fn new(lang: &str) -> Self {
+        Highlighter {
+            lang: lang.into(),
+            done: String::new(),
+            html: String::new(),
+            state: None,
+            #[cfg(test)]
+            lines: 0,
         }
-        _ => out.push_str(&esc(code)),
     }
-    out.push_str("</pre>");
-    out
+
+    pub fn lang(&self) -> &str {
+        &self.lang
+    }
+
+    /// The whole block as rich text. `code` is the code of the call before with more at its end;
+    /// anything else is coloured from the start. The look must stay the same.
+    pub fn html(&mut self, code: &str, look: &Look) -> String {
+        let ss = syntaxes();
+        let syntax = (!self.lang.is_empty())
+            .then(|| ss.find_syntax_by_token(&self.lang).or_else(|| ss.find_syntax_by_token(&self.lang.to_ascii_lowercase())))
+            .flatten()
+            .filter(|_| code.len() <= COLOUR_MAX);
+        if self.state.is_none() || syntax.is_none() || !code.starts_with(self.done.as_str()) {
+            self.done.clear();
+            self.state = None;
+            self.html = format!("<pre style=\"margin-top:0; margin-bottom:0; white-space:pre-wrap; font-family:'{}'; color:{}\">", look.mono, look.text);
+        }
+        let Some(syntax) = syntax else { return format!("{}{}</pre>", self.html, esc(code)) };
+        let theme = theme(&look.syntax);
+        let mut h = match self.state.take() {
+            Some((hs, ps)) => HighlightLines::from_state(theme, hs, ps),
+            None => HighlightLines::new(syntax, theme),
+        };
+        let mut line = |h: &mut HighlightLines, line: &str, out: &mut String| {
+            #[cfg(test)]
+            {
+                self.lines += 1;
+            }
+            match h.highlight_line(line, ss).ok().and_then(|r| styled_line_to_highlighted_html(&r, IncludeBackground::No).ok()) {
+                Some(s) => out.push_str(&s),
+                None => out.push_str(&esc(line)),
+            }
+        };
+        let (new, last) = code[self.done.len()..].split_at(code[self.done.len()..].rfind('\n').map_or(0, |i| i + 1));
+        for l in LinesWithEndings::from(new) {
+            line(&mut h, l, &mut self.html);
+        }
+        self.done.push_str(new);
+        let (hs, ps) = h.state();
+        let mut out = self.html.clone();
+        if !last.is_empty() {
+            line(&mut HighlightLines::from_state(theme, hs.clone(), ps.clone()), last, &mut out);
+        }
+        self.state = Some((hs, ps));
+        out.push_str("</pre>");
+        out
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// The code coloured line by line from its start, with no state kept: what `Highlighter` is
+    /// compared with.
+    pub fn coloured_from_the_start(code: &str, lang: &str, look: &Look) -> String {
+        let mut out = format!("<pre style=\"margin-top:0; margin-bottom:0; white-space:pre-wrap; font-family:'{}'; color:{}\">", look.mono, look.text);
+        let ss = syntaxes();
+        let syntax = ss.find_syntax_by_token(lang).or_else(|| ss.find_syntax_by_token(&lang.to_ascii_lowercase()));
+        match syntax.filter(|_| !lang.is_empty() && code.len() <= 200_000) {
+            Some(syntax) => {
+                let mut h = HighlightLines::new(syntax, theme(&look.syntax));
+                for line in LinesWithEndings::from(code) {
+                    match h.highlight_line(line, ss).ok().and_then(|r| styled_line_to_highlighted_html(&r, IncludeBackground::No).ok()) {
+                        Some(s) => out.push_str(&s),
+                        None => out.push_str(&esc(line)),
+                    }
+                }
+            }
+            None => out.push_str(&esc(code)),
+        }
+        out.push_str("</pre>");
+        out
+    }
 
     #[test]
     fn code_blocks_split_the_text_and_the_rest_is_rich_text() {
