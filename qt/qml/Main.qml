@@ -206,6 +206,8 @@ ApplicationWindow {
         Theme.zoom = zoomFor(textSize);
         messages.setLook(Prose.look);
         chats.reload();
+        // installed apps: what an earlier run left half done is finished, and the list read
+        Apps.refresh();
         const first = sidebar.chatList.firstChat();
         if (first >= 0)
             sidebar.chatList.select(first);
@@ -577,6 +579,7 @@ ApplicationWindow {
                         item.artifact = Qt.binding(() => win.artifact);
                         item.versions = Qt.binding(() => win.artVersions);
                         item.wide = Qt.binding(() => win.paneWide);
+                        item.chatTitle = Qt.binding(() => win.messages.title);
                         item.closed.connect(() => {
                             win.lastArtifact = null;
                             win.artifact = null;

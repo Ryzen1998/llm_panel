@@ -30,6 +30,24 @@ Rectangle {
     property string problem: ""
     // the pane has the whole width beside the sidebar
     property bool wide: false
+    // the chat the artifact is in, for an app made from it ("from “…”")
+    property string chatTitle
+    // the app made from this artifact, if one is installed (Apps.list's entry)
+    readonly property var app: {
+        const a = artifact;
+        if (a === null || !a.id || !a.chat)
+            return undefined;
+        return JSON.parse(Apps.list).find(x => x.chat === a.chat && x.artifact === a.id);
+    }
+    readonly property alias installButton: installButton
+    readonly property alias installDialog: installDialog
+    readonly property string kindWord: artifact ? ({
+            "html": qsTr("page"),
+            "react": qsTr("app"),
+            "svg": qsTr("image"),
+            "mermaid": qsTr("diagram"),
+            "markdown": qsTr("document")
+        })[artifact.kind] || qsTr("artifact") : ""
     readonly property string kindIcon: artifact ? ({
             "html": "app-window",
             "react": "app-window",
@@ -249,6 +267,38 @@ Rectangle {
                 anchors.rightMargin: Theme.space8
                 height: parent.height - 1
                 spacing: Theme.space6
+
+                // Install as app; Open app once it is one; Update app while this is a later version
+                AppInstallButton {
+                    id: installButton
+
+                    objectName: "installApp"
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: pane.artifact !== null && !!pane.artifact.id && !!pane.artifact.chat
+                    installed: pane.app !== undefined
+                    appVersion: pane.app !== undefined ? pane.app.version : 0
+                    shownVersion: pane.artifact ? pane.artifact.version || 1 : 0
+                    onClicked: {
+                        const a = pane.artifact;
+                        if (!installed) {
+                            installDialog.name = "";
+                            installDialog.phase = "ask";
+                            installDialog.open();
+                        } else if (behind) {
+                            Apps.update(pane.app.id, a.kind, a.title, a.source, a.version);
+                        } else {
+                            Apps.open(pane.app.id);
+                        }
+                    }
+                }
+
+                Rectangle {
+                    visible: installButton.visible
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 1
+                    height: Math.round(16 * Theme.zoom)
+                    color: Theme.line
+                }
 
                 IconButton {
                     anchors.verticalCenter: parent.verticalCenter
@@ -640,5 +690,115 @@ Rectangle {
                 }
             }
         }
+    }
+
+    InstallAppDialog {
+        id: installDialog
+
+        // the app installed from here, for Open it
+        property string installedId
+
+        artifactTitle: pane.artifact ? pane.artifact.title : ""
+        kindWord: pane.kindWord
+        version: pane.artifact ? pane.artifact.version || 1 : 1
+        versions: pane.artifact ? pane.artifact.versions || 1 : 1
+        chatTitle: pane.chatTitle
+        windows: Apps.windows
+        canDesktop: Apps.canDesktop
+        onInstall: (name, desktop, internet) => {
+            phase = "busy";
+            iconGrab.start(name, icons => {
+                const a = pane.artifact;
+                if (icons === "" || a === null) {
+                    installDialog.failure = qsTr("Its icon couldn't be drawn.");
+                    installDialog.phase = "failed";
+                    return;
+                }
+                Apps.install(JSON.stringify({
+                    name: name,
+                    desktop: desktop,
+                    internet: internet,
+                    kind: a.kind,
+                    title: a.title,
+                    source: a.source,
+                    version: a.version || 1,
+                    chat: a.chat,
+                    artifact: a.id,
+                    chatTitle: pane.chatTitle,
+                    icons: icons
+                }));
+            });
+        }
+        onOpenApp: {
+            close();
+            Apps.open(installedId);
+        }
+
+        Connections {
+            target: Apps
+
+            function onFinished(op, id, error) {
+                if (op !== "install" || installDialog.phase !== "busy")
+                    return;
+                installDialog.installedId = id;
+                installDialog.failure = error;
+                installDialog.phase = error === "" ? "done" : "failed";
+                if (Backend.testing)
+                    Backend.log("qt: installed " + (error === "" ? id : "failed: " + error));
+            }
+        }
+    }
+
+    // The launchers' icon: AppIcon drawn at each of artifact_apps::ICON_SIZES (a sixteenth of its
+    // side left around the tile, as other apps' icons have), grabbed at exactly that many pixels
+    // and saved as PNGs into a folder Apps gives. Behind the page, so it is never seen.
+    AppIcon {
+        id: iconGrab
+
+        readonly property var sizes: [16, 20, 24, 32, 40, 48, 64, 128, 256, 512]
+        property int at: -1
+        property string folder
+        property var done: null
+
+        function start(name, then) {
+            folder = Apps.iconFolder();
+            done = then;
+            if (folder === "") {
+                then("");
+                return;
+            }
+            iconGrab.name = name;
+            at = 0;
+            grabNext();
+        }
+
+        function grabNext() {
+            if (at >= sizes.length) {
+                at = -1;
+                done(folder);
+                return;
+            }
+            const n = sizes[at];
+            size = n;
+            margin = n / 16;
+            Qt.callLater(() => {
+                if (!iconGrab.grabToImage(result => {
+                        if (!result.saveToFile(iconGrab.folder + "/" + n + ".png")) {
+                            iconGrab.at = -1;
+                            iconGrab.done("");
+                            return;
+                        }
+                        iconGrab.at++;
+                        iconGrab.grabNext();
+                    }, Qt.size(n, n))) {
+                    at = -1;
+                    done("");
+                }
+            });
+        }
+
+        z: -1
+        x: 1
+        y: bars.height
     }
 }

@@ -26,6 +26,12 @@ import LlmPanel
 //   tools (the Tools menu)  toolspage:KEY (a tool's page)  tool:KEY=DIR (opens a tool: a stand-in)
 //   running (logs what quitting would leave running)  close (the window's close: it may ask)
 //   quitchoice:cancel|leave|stop (the quit prompt's answer)
+//   apps (logs Apps.list)  appbutton (the pane's Install as app / Open app / Update app)
+//   appclick (presses it)  installask:NAME (the install dialog open, with a name)
+//   installgo:DESK:NET (0|1 each: ticked, then Install)  installopen (the dialog's Open it)
+//   appsop:OP:ID[:ARG] (Apps.OP(ID[, ARG]): open, remove, updateFromChat, undoUpdate,
+//   setInternet, setDesktop, showFolder)  offer:N (artifact N's update offer, logged)
+//   offerclick:N:update|undo
 // spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
 // comes late is a real drop and not a frame there was nothing new to draw.
 Item {
@@ -356,6 +362,64 @@ Item {
         case "settings":
             t.win.openSettings(arg);
             break;
+        case "apps":
+            log("apps " + Apps.list);
+            break;
+        case "appbutton":
+            {
+                const b = t.artifactPane.item ? t.artifactPane.item.installButton : null;
+                log("appbutton " + (b && b.visible ? b.text + " installed=" + b.installed + " app=v" + b.appVersion + " shown=v" + b.shownVersion : "none"));
+                break;
+            }
+        case "appclick":
+            t.artifactPane.item.installButton.clicked();
+            break;
+        case "installask":
+            {
+                const d = t.artifactPane.item.installDialog;
+                t.artifactPane.item.installButton.clicked();
+                d.name = arg;
+                log("install dialog " + d.opened + " name=" + d.name);
+                break;
+            }
+        case "installgo":
+            {
+                const d = t.artifactPane.item.installDialog;
+                const [desk, net] = arg.split(":");
+                d.desktop = desk === "1";
+                d.internet = net === "1";
+                d.submit();
+                break;
+            }
+        case "installopen":
+            t.artifactPane.item.installDialog.submit();
+            break;
+        case "appsop":
+            {
+                const [op, id, a] = arg.split(":");
+                if (a === undefined)
+                    Apps[op](id);
+                else
+                    Apps[op](id, a === "1" || a === "true");
+                log("appsop " + op + " " + id);
+                break;
+            }
+        case "offer":
+        case "offerclick":
+            {
+                const [n, what] = arg.split(":");
+                const row = t.win.messages.artifactRow(parseInt(n));
+                t.chatView.follow = false;
+                t.chatView.positionViewAtIndex(row, ListView.Center);
+                const o = named(t.chatView.itemAtIndex(row), "appOffer");
+                if (cmd === "offer")
+                    log("offer " + n + " " + (o && o.visible ? o.phase + " " + o.appName + " v" + o.appVersion + "->v" + o.version : "none"));
+                else if (o && what === "undo")
+                    o.undo();
+                else if (o)
+                    o.update();
+                break;
+            }
         case "settingsclose":
             t.win.closeSettings();
             break;
@@ -521,5 +585,15 @@ Item {
 
         enabled: Backend.testing
         target: t.win
+    }
+
+    // what Apps did, for the apps checks (qt/kit/apps/apps_drive.py)
+    Connections {
+        function onFinished(op, id, error) {
+            t.log("apps finished " + op + " " + id + (error !== "" ? " error: " + error : ""));
+        }
+
+        enabled: Backend.testing
+        target: Apps
     }
 }
