@@ -1903,6 +1903,63 @@ mod backend {
         assert!(bgs[1].0 == call3 && bgs[1].1.starts_with("stopped after "), "{bgs:?}");
     }
 
+    /// A server left running, then Rewind: dsh forks the session, but the server is the same one and
+    /// still runs, so its step says "in background", not that it stopped with the agent. When it
+    /// ends, the rewound session's step says so, on the screen and read back, and so does the
+    /// session Undo rewind goes back to.
+    #[test]
+    fn a_server_left_running_keeps_its_line_through_a_rewind() {
+        if !enabled("a_server_left_running_keeps_its_line_through_a_rewind") {
+            return;
+        }
+        let mut a = agent("backend-rewind-bg");
+        let sid = a.session(ApprovalMode::Turbo);
+        let lines = |a: &mut Agent| -> (Vec<agent::Background>, usize) {
+            a.send(Cmd::GetHistory { session_id: sid.clone() });
+            let s2 = sid.clone();
+            let Ev::History { messages, .. } = a.until(30, move |e| matches!(e, Ev::History { session_id, .. } if *session_id == s2)) else { unreachable!() };
+            (messages.iter().filter_map(|m| m.tool.as_ref()?.background.clone()).collect(), messages.iter().filter(|m| m.role == "user" || m.role == "assistant").count())
+        };
+        a.say_to(&sid, "Please run scenario:bgserver port 18812");
+        a.turn_done(&sid, 60);
+        let (bg, keep) = lines(&mut a);
+        assert_eq!((bg.len(), bg[0].text.as_str()), (1, "in background"));
+        let row = bg[0].row_id.clone();
+        assert!(wait(10, || a.watch.view().rows.iter().any(|r| r.id == row && r.status == Status::Running)), "no row {row}");
+        a.say_to(&sid, "Thanks, second question");
+        a.turn_done(&sid, 60);
+
+        let from = a.evs.len();
+        a.send(Cmd::Rewind { session_id: sid.clone(), message_index: keep });
+        let e = a.until(30, |e| matches!(e, Ev::Error { .. } | Ev::Ok));
+        assert!(matches!(e, Ev::Ok), "{e:?}");
+        assert!(a.watch.view().rows.iter().any(|r| r.id == row && r.status == Status::Running), "it still runs");
+        let (bg, _) = lines(&mut a);
+        say(&format!("rewound: {bg:?}"));
+        assert_eq!((bg.len(), bg[0].text.as_str(), bg[0].row_id.as_str()), (1, "in background", row.as_str()));
+        a.until_or(2, |_| false);
+        let ends = |evs: &[Ev]| evs.iter().filter_map(|e| if let Ev::ToolBackground { session_id, background, .. } = e { Some((session_id.clone(), background.clone())) } else { None }).filter(|(_, b)| !b.running()).collect::<Vec<_>>();
+        assert!(ends(a.since(from)).is_empty(), "{:?}", ends(a.since(from)));
+
+        // it ends while the rewound session is on the screen
+        a.watch.stop(&row);
+        let s2 = sid.clone();
+        a.until(30, move |e| matches!(e, Ev::ToolBackground { session_id, background, .. } if *session_id == s2 && background.status == "stopped" && background.text.starts_with("stopped after ")));
+        let (bg, _) = lines(&mut a);
+        say(&format!("rewound, then stopped: {bg:?}"));
+        assert!(bg.len() == 1 && bg[0].text.starts_with("stopped after "), "{bg:?}");
+        a.until_or(2, |_| false);
+        assert_eq!(ends(a.since(from)).len(), 1, "said once: {:?}", ends(a.since(from)));
+
+        // and in the session as it was
+        a.send(Cmd::RewindUndo { session_id: sid.clone() });
+        let e = a.until(30, |e| matches!(e, Ev::Error { .. } | Ev::Ok));
+        assert!(matches!(e, Ev::Ok), "{e:?}");
+        let (bg, _) = lines(&mut a);
+        say(&format!("undone: {bg:?}"));
+        assert!(bg.len() == 1 && bg[0].text.starts_with("stopped after "), "{bg:?}");
+    }
+
     /// The preset dsh holds the live session to, as its `/permission` command says it.
     fn preset_now(a: &Agent, sid: &str) -> String {
         let c = a.watch.client().expect("dsh's client");

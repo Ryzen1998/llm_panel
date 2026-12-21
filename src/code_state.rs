@@ -2629,6 +2629,25 @@ impl CodeState {
         );
     }
 
+    /// While no engine runs (the screen was left): steps whose background command ended, by the
+    /// Running list, say how. `up`: dsh still runs; without it a command that isn't listed is gone.
+    pub fn commands_ended(&mut self, rows: &[crate::dsh::procs::Row], up: bool) {
+        let row = |s: &Step| s.background.as_ref().filter(|b| b.running()).map(|b| rows.iter().find(|r| r.id == b.row_id));
+        self.items.change(
+            |_, it| matches!(it, Item::Step(s) if row(s).is_some_and(|r| r.map_or(!up, |r| !r.status.live()))),
+            |_, it| {
+                if let Item::Step(s) = it
+                    && let Some(bg) = s.background.as_mut()
+                {
+                    match rows.iter().find(|r| r.id == bg.row_id).and_then(crate::dsh::conv::end_of) {
+                        Some(end) => *bg = end,
+                        None => bg.end_with_agent(),
+                    }
+                }
+            },
+        );
+    }
+
     pub fn close_thinking(&mut self, secs: Option<f64>) {
         // (only the newest thought can be live)
         let newest = self.items.iter().rposition(|it| matches!(it, Item::Thinking { .. }));
@@ -4154,6 +4173,31 @@ mod tests {
         assert_eq!(st.iter().map(|s| s.state).collect::<Vec<_>>(), [StepState::Stopped, StepState::Denied], "the running one was cut short, the waiting one never ran");
         assert!(!c.running);
         assert_eq!(c.down.as_ref().map(|d| d.0), Some(DownReason::Exited));
+    }
+
+    /// The screen was left (no engine) with a server running, and Stop all ended it: back on the
+    /// screen, its step says how it ended, before the session is read again.
+    #[test]
+    fn a_command_that_ends_while_the_screen_is_away_is_said_to_have_ended() {
+        use crate::dsh::procs::{Kind, Row, Status as RowStatus};
+        let (mut c, _log) = recorded();
+        let running = |n: u32| agent::Background { row_id: format!("job:s:bash-{n}"), status: "running".into(), exit_code: None, ran_ms: None, text: "in background".into() };
+        for n in 1..=2 {
+            let mut s = Step::new(format!("c{n}"), "bash".into());
+            (s.state, s.background) = (StepState::Done, Some(running(n)));
+            c.items.push(Item::Step(Box::new(s)));
+        }
+        let row = |n: u32, status, ended_ms| Row { id: format!("job:s:bash-{n}"), kind: Kind::Background, label: String::new(), project: String::new(), status, started_ms: 1_000, ended_ms, ports: vec![] };
+        let said = |c: &CodeState| c.items.iter().filter_map(|it| if let Item::Step(s) = it { s.background.as_ref().map(|b| b.text.clone()) } else { None }).collect::<Vec<_>>();
+        let marks = c.items.marks().to_vec();
+        c.commands_ended(&[row(1, RowStatus::Running, 0), row(2, RowStatus::Stopping, 0)], true);
+        c.commands_ended(&[], true);
+        assert_eq!(c.items.marks(), marks, "nothing ended (one not listed yet may still run)");
+        c.commands_ended(&[row(1, RowStatus::Stopped, 13_000), row(2, RowStatus::Running, 0)], true);
+        assert_eq!(said(&c), ["stopped after 12s", "in background"]);
+        // dsh went, and the row with it (cleared from the list)
+        c.commands_ended(&[], false);
+        assert_eq!(said(&c), ["stopped after 12s", agent::ENDED_WITH_AGENT]);
     }
 
     /// A command the agent left in the background ends when the agent stops: its step no longer

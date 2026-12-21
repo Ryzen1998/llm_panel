@@ -7,6 +7,7 @@
 //! `block-end`, the usage, the finish), the durable `assistant/message`, then the stream's `end`
 //! (committed, with the message's seq, or abandoned). Then a `tool/call` and a `tool/result` per
 //! call, and at last `turn/end`.
+use super::procs::Status;
 use crate::agent::{Background, Ev, HistoryMessage, HistoryTool, Image, StopReason, TodoItem, TodoSnapshot, ToolInfo};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -32,7 +33,9 @@ struct Attempt {
 /// A dsh that dies settles nothing. When a later dsh takes the session live again, it writes a
 /// result for a call that was cut off (an error, [`OUTCOME_UNKNOWN`]: the command never went to
 /// the background), then `session/end-seed`: a job still open there was the dead dsh's, and
-/// ended with it.
+/// ended with it. A fork (Rewind) starts with the events it was forked with and an end-seed that
+/// says `inherited`: a job open there goes on in the session it was forked from, whose events
+/// tell its end ([`backgrounds`]).
 #[derive(Default)]
 struct Jobs {
     /// By job id: (call id, the Running list's row id, started ms, in the background).
@@ -44,6 +47,9 @@ impl Jobs {
     /// background, or whose background command ended, come back with what each step shows.
     fn feed(&mut self, sid: &str, e: &Value) -> Vec<(String, Background)> {
         if e["type"] == "session/end-seed" {
+            if e["data"]["inherited"] == true {
+                return Vec::new();
+            }
             let mut gone: Vec<(String, String, u64, bool)> = self.open.drain().map(|(_, t)| t).filter(|t| t.3).collect();
             gone.sort_by(|a, b| (a.2, &a.0).cmp(&(b.2, &b.0)));
             return gone.into_iter().map(|(call, row, _, _)| (call, with_dsh(row))).collect();
@@ -106,17 +112,41 @@ pub fn with_dsh(row_id: String) -> Background {
 /// never ran.
 fn ended(row_id: String, d: &Value, started: u64) -> Background {
     let ran_ms = d["finishedAt"].as_u64().map(|f| f.saturating_sub(d["startedAt"].as_u64().unwrap_or(started)));
-    let after = ran_ms.map(|ms| format!(" after {}", super::procs::elapsed_text(ms))).unwrap_or_default();
     let exit_code = d["exitCode"].as_i64().or_else(|| d["detail"].as_str()?.split("exit code: ").nth(1)?.split(|c: char| !c.is_ascii_digit() && c != '-').next()?.parse().ok()).and_then(|c| i32::try_from(c).ok());
-    let (status, exit_code, text) = match d["status"].as_str() {
-        Some("killed") => ("stopped", None, format!("stopped{after}")),
-        Some("failed") => ("failed", None, "failed".to_string()),
-        _ => match exit_code {
-            Some(c) => ("exited", Some(c), format!("exited with code {c}{after}")),
-            None => ("exited", None, format!("exited{after}")),
-        },
+    let status = match d["status"].as_str() {
+        Some("killed") => Status::Stopped,
+        Some("failed") => Status::Failed,
+        _ => Status::Exited(exit_code),
+    };
+    ended_as(row_id, status, ran_ms)
+}
+
+/// What a step whose background command ended as `status` shows.
+fn ended_as(row_id: String, status: Status, ran_ms: Option<u64>) -> Background {
+    let after = ran_ms.map(|ms| format!(" after {}", super::procs::elapsed_text(ms))).unwrap_or_default();
+    let (status, exit_code, text) = match status {
+        Status::Failed => ("failed", None, "failed".to_string()),
+        Status::Exited(Some(c)) => ("exited", Some(c), format!("exited with code {c}{after}")),
+        Status::Exited(None) => ("exited", None, format!("exited{after}")),
+        _ => ("stopped", None, format!("stopped{after}")),
     };
     Background { row_id, status: status.into(), exit_code, ran_ms: if status == "failed" { None } else { ran_ms }, text }
+}
+
+/// How the background command of the Running list's `row` ended, for its step; `None` while it lives.
+pub fn end_of(row: &super::procs::Row) -> Option<Background> {
+    (!row.status.live()).then(|| ended_as(row.id.clone(), row.status, (row.ended_ms > 0).then(|| row.elapsed_ms(row.ended_ms))))
+}
+
+/// The session a background command's row belongs to (`job:<session>:<job>`).
+pub fn owner_of(row_id: &str) -> Option<&str> {
+    Some(row_id.strip_prefix("job:")?.rsplit_once(':')?.0)
+}
+
+/// What a session's own events say of the commands its steps left in the background, by row id.
+pub fn backgrounds(records: &[Value]) -> HashMap<String, Background> {
+    let mut jobs = Jobs::default();
+    records.iter().flat_map(|r| jobs.feed("", &r["event"])).map(|(_, bg)| (bg.row_id.clone(), bg)).collect()
 }
 
 /// One session's translation state.
@@ -889,6 +919,25 @@ mod tests {
         // the call cut off reads as one that never finished
         let c2 = rows.iter().find(|(m, _)| m.tool.as_ref().is_some_and(|t| t.id == "c2")).unwrap();
         assert!(c2.0.content.trim_start_matches("Error: ").starts_with(crate::code_state::TOOL_MISSING), "{}", c2.0.content);
+    }
+
+    /// A fork (Rewind) starts with the events it was made from: a server left running there still
+    /// runs, and its end is in the first session's events. A later dsh that opens the fork ends it.
+    #[test]
+    fn a_fork_doesnt_end_what_runs_in_the_session_it_was_made_from() {
+        let assistant = |seq, id: &str| ev(seq, "assistant/message", json!({"message": {"content": [{"type": "tool-call", "id": id, "name": "bash", "arguments": "{\"command\":\"x\"}"}]}}));
+        let reg = |seq, job: &str, call: &str| ev(seq, "job/registered", json!({"jobId": job, "owner": "s", "kind": "bash", "label": "x", "startedAt": 1_000, "toolCall": {"callId": call}}));
+        let res = |seq, call: &str| ev(seq, "tool/result", json!({"message": {"toolCallId": call, "isError": false, "content": [{"type": "text", "text": "started"}]}}));
+        let text = |evs: &[Value]| history(evs, &HashMap::new()).into_iter().find_map(|(m, _)| m.tool?.background).map(|b| b.text);
+        let mut fork = vec![assistant(0, "c1"), reg(2, "bash-1", "c1"), res(3, "c1"), ev(4, "session/end-seed", json!({"inherited": true}))];
+        assert_eq!(text(&fork).as_deref(), Some("in background"));
+        let mut first = fork[..3].to_vec();
+        assert!(backgrounds(&first)["job:s:bash-1"].running());
+        first.push(ev(4, "job/settled", json!({"jobId": "bash-1", "owner": "s", "status": "killed", "startedAt": 1_000, "finishedAt": 5_000})));
+        assert_eq!(backgrounds(&first)["job:s:bash-1"].text, "stopped after 4s");
+        assert_eq!(owner_of("job:s:bash-1"), Some("s"));
+        fork.push(ev(5, "session/end-seed", json!({})));
+        assert_eq!(text(&fork).as_deref(), Some(crate::agent::ENDED_WITH_AGENT));
     }
 
     /// A step whose command outlives it is marked "in background" with its row; its end comes

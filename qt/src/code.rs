@@ -419,6 +419,10 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
             park(&mut st);
         }
         st.pump(&env);
+        if st.engine.is_none() {
+            let now = watch.view();
+            st.commands_ended(&now.rows, matches!(now.dsh, watch::DshState::Ready | watch::DshState::Starting));
+        }
         if debug() {
             eprintln!("[code] items {} waiting {:?} running {} session {:?}", st.items.len(), st.waiting(), st.running, st.session);
         }

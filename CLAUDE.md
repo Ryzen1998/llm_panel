@@ -996,6 +996,12 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, two Code screen fixes** (branch `claude/qt-combine`, not merged): after Rewind a server left running
+  read "stopped with the agent" (dsh forks the session; the job stays the first session's, and its fork's
+  `session/end-seed` says `inherited`). It reads "in background" now, and its end comes from the first session's
+  events (`Worker::watch_inherited`); one that ends while the screen is left reads as ended at once
+  (`CodeState::commands_ended`). And a killed dsh is no longer sometimes said to have "lost its gate": the gate's
+  socket closes just before the process counts as ended (`platform::proc::ending` reads the kernel's exiting flag).
 - **2026-12-22, chat speed** (branch `claude/chat-speed`, not merged): four things that did work twice. A compaction's
   request now starts with the last reply's whole prompt (it shared 46 characters before), so the model server reads
   only the last answer and the question for the summary (see "Compaction"). A streaming code block colours only its

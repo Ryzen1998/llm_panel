@@ -27,7 +27,7 @@ use super::mcp::Mcp;
 use super::policy::{self, Verdict};
 use super::watch::{self, DshState};
 use crate::agent::{
-    ApprovalMode, Backend, Cmd, DownReason, Emitter, Ev, HistoryMessage, HistoryTool, Image, Link, PermissionDecision, QuestionKind, SessionInfo, StopReason,
+    ApprovalMode, Backend, Background, Cmd, DownReason, Emitter, Ev, HistoryMessage, HistoryTool, Image, Link, PermissionDecision, QuestionKind, SessionInfo, StopReason,
 };
 use crate::jcode::RuleBook;
 use crate::mcp::Origin;
@@ -48,6 +48,8 @@ const START_WITHIN: Duration = Duration::from_secs(150);
 const HELLO_WITHIN: Duration = Duration::from_secs(20);
 /// A call to dsh.
 const CALL: Duration = Duration::from_secs(30);
+/// How often a session's events are read again for how a command it left running ended.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// A compaction (a model call).
 const COMPACT: Duration = Duration::from_secs(900);
 /// The loop guard: the same call failing the same way this many times in a row stops the turn,
@@ -174,6 +176,11 @@ struct Sess {
     /// dsh holds the session live (made by this dsh, or resumed by [`Worker::resume`]): only then
     /// does it take a sandbox.
     live: bool,
+    /// A fork's steps whose command goes on in the session it was forked from, by call: that
+    /// session's events tell how it ends, not this one's.
+    inherited: Vec<(String, Background)>,
+    /// When that session's events were last read for it.
+    looked: Option<Instant>,
 }
 
 /// Rewound sessions: the screen's session id, and dsh's forks of it standing behind it.
@@ -468,6 +475,7 @@ impl Worker {
                 for sid in due {
                     self.follow(&sid);
                 }
+                self.watch_inherited(&v.rows);
             }
             Phase::Down => {}
         }
@@ -703,11 +711,69 @@ impl Worker {
                 }
             }
         }
-        let messages = conv::history(&records, &images).into_iter().map(|(m, _)| m).collect();
+        let mut messages: Vec<HistoryMessage> = conv::history(&records, &images).into_iter().map(|(m, _)| m).collect();
+        let inherited = self.settle_inherited(sid, &mut messages);
         if let Some(sess) = self.sessions.get_mut(sid) {
             sess.records = records;
+            sess.inherited = inherited;
         }
         self.emit(Ev::History { session_id: sid.to_string(), messages });
+    }
+
+    /// Steps of a fork whose command was started in the session it was forked from: how each ended
+    /// comes from that session. Those still running come back.
+    fn settle_inherited(&mut self, sid: &str, messages: &mut [HistoryMessage]) -> Vec<(String, Background)> {
+        let mut said: HashMap<String, HashMap<String, Background>> = HashMap::new();
+        let mut open = Vec::new();
+        for t in messages.iter_mut().filter_map(|m| m.tool.as_mut()) {
+            let Some(bg) = &mut t.background else { continue };
+            let Some(owner) = conv::owner_of(&bg.row_id).filter(|o| *o != sid && !o.is_empty()).map(str::to_string) else { continue };
+            // (one the fork saw end in the session itself, before the fork, stays as it is)
+            if !bg.running() && bg.text != crate::agent::ENDED_WITH_AGENT {
+                continue;
+            }
+            if !said.contains_key(&owner) {
+                let of = self.records(&owner).map(|r| conv::backgrounds(&r)).unwrap_or_default();
+                said.insert(owner.clone(), of);
+            }
+            if let Some(end) = said[&owner].get(&bg.row_id).filter(|b| !b.running()) {
+                *bg = end.clone();
+            }
+            if bg.running() {
+                open.push((t.id.clone(), bg.clone()));
+            }
+        }
+        open
+    }
+
+    /// A fork's inherited commands: once one's row doesn't live any more, the step says how it ended.
+    fn watch_inherited(&mut self, rows: &[super::procs::Row]) {
+        let now = Instant::now();
+        let live = |id: &str| rows.iter().any(|r| r.id == id && r.status.live());
+        let due: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(_, x)| x.inherited.iter().any(|(_, b)| !live(&b.row_id)) && x.looked.is_none_or(|t| now >= t + LOOK_AGAIN))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for sid in due {
+            let Some(sess) = self.sessions.get_mut(&sid) else { continue };
+            sess.looked = Some(now);
+            let mut open = std::mem::take(&mut sess.inherited);
+            let owners: HashSet<String> = open.iter().filter(|(_, b)| !live(&b.row_id)).filter_map(|(_, b)| conv::owner_of(&b.row_id).map(str::to_string)).collect();
+            let mut said: HashMap<String, Background> = HashMap::new();
+            for o in owners {
+                said.extend(self.records(&o).map(|r| conv::backgrounds(&r)).unwrap_or_default());
+            }
+            open.retain(|(call, b)| {
+                let Some(end) = said.get(&b.row_id).filter(|e| !e.running()) else { return true };
+                self.emit(Ev::ToolBackground { session_id: sid.clone(), call_id: call.clone(), background: end.clone() });
+                false
+            });
+            if let Some(sess) = self.sessions.get_mut(&sid) {
+                sess.inherited = open;
+            }
+        }
     }
 
     /// The session's events, every page.
@@ -809,6 +875,7 @@ impl Worker {
                     m.cancel(&id);
                 }
                 x.refollow = None;
+                x.inherited.clear();
                 (x.project.clone(), x.mode, x.conv.model.clone())
             }
             None => (None, ApprovalMode::default(), None),
