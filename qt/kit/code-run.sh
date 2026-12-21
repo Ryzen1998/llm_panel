@@ -11,6 +11,8 @@ REPO=$(cd "$KIT/../.." && pwd)
 PORT=${PORT:-18091}
 DSH=${LLM_PANEL_DSH_PROGRAM:-/home/$(id -un)/local-llm/dsh/node_modules/.bin/dsh}
 DSH_DIR=$(cd "$(dirname "$(readlink -f "$DSH")")/../../../.." && pwd)
+# CODE_NO_DSH=1: a dsh that is not there (code-empty.txt: the screen asks to install it)
+[ "${CODE_NO_DSH:-}" = 1 ] && DSH="$HOME/no-dsh/dsh"
 case "$HOME" in "/home/$(id -un)"|"/home/$(id -un)/") echo "refusing: HOME is the real home" >&2; exit 1;; esac
 [ "$PORT" != 8080 ] || { echo "refusing: port 8080" >&2; exit 1; }
 python3 -I -c "import socket,sys; s=socket.socket(); sys.exit(1 if s.connect_ex(('127.0.0.1',$PORT))==0 else 0)" ||

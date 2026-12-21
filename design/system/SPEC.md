@@ -584,10 +584,8 @@ Graphite is in the Qt app (`qt/`, the program `llm-panel-qt`). The kit that Step
 | `ArtifactPane` | the artifact beside the chat (only in a build with Qt WebEngine) |
 | `RunningWatch`, `RunningRow`, `RunningList`, `RunningStop`, `CountPill` | the Running list's parts: its counts and clock, a row, the rows, Stop, a count on a tab |
 | `RunningPane`, `RunningChip`, `RunningPopover`, `RunningQuitPrompt` | where the list shows: the Code pane's tab, the status bar's item, its popover, the quit prompt |
-| `RunningStandIn` | a stand-in for the engine's list of processes (below) |
 | `AgentSettings` | the coding agent's settings: the Limits tab of Settings › Code agent |
 | `AgentSettingRow`, `AgentSettingNumber`, `AgentSettingChoice`, `AgentSettingModels`, `AgentSettingWords` | its parts: one setting's frame, a number with its unit, a dropdown, the list of models, how a value is written and read |
-| `AgentSettingsStandIn` | a stand-in for the engine's settings (below) |
 | `TestSteps` | the test hooks of `--steps` (the foundation's, with a few more steps) |
 
 The backend's interface is as the foundation left it: no property, signal or invokable was added,
@@ -643,7 +641,7 @@ versions.
 > browser.
 >
 > **Status (Part C):** wired now: the model's Start/Stop, its profile and context menus, the
-> engine's name, Settings (its Code agent and MCP servers pages are stand-ins), Tools (a menu in
+> engine's name, Settings (its Code agent and MCP servers pages were stand-ins then; both are wired since), Tools (a menu in
 > the kit's style: the design has no picture of it), the server's log (the kit's dialog: no picture
 > either), and a quit prompt for what LLM Panel started (egui's three choices, drawn as
 > `quit-running`; the Running list's own prompt comes with the Code screen). Still the toast: the
@@ -726,9 +724,9 @@ the browser expects white. A picture's page can also be dark or a checker (`data
 nothing sends that choice now: the pane could get a small switch for it, and `artifact-frame.html`
 would pass it on.
 
-**The Running list: built, not mounted.** Its files are in the module (`qt/build.rs` names them)
-and nothing in the window shows them yet: `Main`, `StatusBar` and the Code screen are the
-foundation's to wire. `design/system/RunningGallery.qml` shows every piece
+**The Running list: mounted** (2026-12-21, `claude/qt-code-screen-59a7ac`): the Code pane's Running tab, the
+status bar's chip and popover, and Chat's chip read `ProcessListModel` (`qt/src/running.rs`), the processes dsh
+started; the stand-in moved out of the module to `design/system/RunningStandIn.qml`, for the gallery only. `design/system/RunningGallery.qml` shows every piece
 (`python3 design/src/qt_running.py`).
 
 All of them read one model, the engine's list of the processes it started, oldest first:
@@ -799,8 +797,9 @@ What the pieces ask for, as signals:
 - **Not there:** a third and later address is named in a tip but can't be opened; a process's
   output isn't shown (the row has no role for it).
 
-**The agent's settings: built, not mounted.** `AgentSettings` is the body of the Limits tab
-(section 6). Nothing in the window shows it yet; `design/system/SettingsGallery.qml` does
+**The agent's settings: mounted** (2026-12-21): `SettingsCode.qml` is Settings › Code agent, General and Limits;
+Limits' `AgentSettings` reads and saves the running dsh's settings through `AgentPrefs`
+(`qt/src/agent_prefs.rs`). The stand-in moved to `design/system/AgentSettingsStandIn.qml`, for the gallery only; `design/system/SettingsGallery.qml` does
 (`python3 design/src/qt_settings.py`). Its files all start with `AgentSetting`, so none shares a
 name with the Settings page's own (`SettingRow`, `SettingHead`, `Settings…`).
 

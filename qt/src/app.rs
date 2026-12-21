@@ -173,6 +173,9 @@ pub mod qobject {
         /// The data folder, as "~/local-llm".
         #[qinvokable]
         fn data_folder(self: &Backend) -> QString;
+        /// A path as the user knows it: the home folder as "~".
+        #[qinvokable]
+        fn tilde(self: &Backend, path: &QString) -> QString;
         /// The saved chats: JSON `{count, bytes}`.
         #[qinvokable]
         fn chats_size(self: &Backend) -> QString;
@@ -493,6 +496,10 @@ impl qobject::Backend {
 
     fn data_folder(&self) -> QString {
         QString::from(tilde(&store::root()).as_str())
+    }
+
+    fn tilde(&self, path: &QString) -> QString {
+        QString::from(tilde(std::path::Path::new(&path.to_string())).as_str())
     }
 
     fn chats_size(&self) -> QString {

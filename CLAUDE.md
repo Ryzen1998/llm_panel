@@ -54,7 +54,8 @@ project; ignore it here.
 | `memory_ui.rs` | Chat's memory UI: the Remember this dialog, the memory view, the on/off switch, the Remembered line under a message. |
 | `search.rs` | Chat search: an in-memory inverted index over saved chats (BM25, word starts), snippets with marked words. |
 | `theme.rs` | Palette, type, radii, custom-painted controls. |
-| `code.rs` | The Code screen: state and drawing, the review panel, the project MCP card, the loop guard, pictures in the composer and transcript. |
+| `code_state.rs` | The Code screen's state, shared by both apps (engine): sessions, steps, cards, modes, Review, the run commands, `guess_run_command`. |
+| `code.rs` | The Code screen: drawing (the state is `code_state.rs`), the review panel, the project MCP card, the loop guard, pictures in the composer and transcript. |
 | `terminal.rs` | The Code screen's terminal (`alacritty_terminal`): PTY, drawing, keys; OS-specific code in `mod os`. |
 | `mcp.rs` | MCP servers: the user's list, projects' own servers and the answers, what jcode gets, the scan of other apps, the registry. |
 | `mcp_page.rs` | The MCP page: Installed / On this machine / Catalog, the editor, Paste JSON, Check, Install. |
@@ -417,10 +418,12 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (285 unit tests: 95 in the app, one of them ignored (the terminal's memory use, run by hand), and 190 in
-  the engine, three of them ignored (among them `dsh::tests::write_a_launch`, under Platform); plus 33 in `tests/jcode_gate.rs`, 24 in `tests/plan_mcp.rs`, 33 in `tests/platform.rs` (one ignored: a real
-  screenshot, below) and 2 in `tests/platform_boundary.rs`; the Qt app's 64, 24 of them its chat backend's
-  (`qt/src/session.rs`, each in a child process)). Without `--workspace` the engine's and the Qt app's don't run.
+  (328 unit tests: 42 in the app, one of them ignored (the terminal's memory use, run by hand), and 286 in
+  the engine, three of them ignored (among them `dsh::tests::write_a_launch`, under Platform); plus 36 in
+  `tests/jcode_gate.rs`, 27 in `tests/plan_mcp.rs`, 36 in `tests/platform.rs` (one ignored: a real screenshot,
+  below), 2 in `tests/platform_boundary.rs` and 28 in `tests/dsh_engine.rs` (two ignored; the real dsh, run in the
+  jail by `tests/dsh/run-engine-tests.sh`); the Qt app's 70, 24 of them its chat backend's (`qt/src/session.rs`,
+  each in a child process)). Without `--workspace` the engine's and the Qt app's don't run.
   Keep `XDG_RUNTIME_DIR` short (the Qt app's session tests put sockets under it, and a socket's path is limited to
   about 100 bytes: under a worktree's `target/` the window test fails with "the first window opens"). The
   platform layer's own tests run in each test program that includes it. The Qt app needs Qt 6's development files
@@ -554,12 +557,32 @@ tok/s, attachments and pasted pictures, compaction, memory, thinking effort, sav
 reply's Copy, Remember this and Try again; the chat's menu: pin, move to a folder, rename, make a title, export,
 delete; Search in this chat; Ctrl+K's search and commands; a message typed during a reply goes when it ends), and
 artifacts in the window through Qt WebEngine, with their versions (the egui app dropped artifacts on 2026-12-21; the
-Qt app keeps them), Settings as a page (every setting the egui app has; Code agent is a stand-in), the MCP page, the
+Qt app keeps them), Settings as a page (every setting the egui app has, Code agent included), the MCP page, the
 setup wizard, the
 model card (Start and Stop, the model and context menus, RAM and VRAM, the server log, the engine in the status bar)
-and Tools (each tool in a terminal for a project; quitting asks as egui does). Not yet: the Code screen and every other
-screen. The owner decided (2026-12-21): the Qt Code screen is our own Graphite
-screen with DeepSeek Harness as its only engine (no jcode), and dsh starts only when the Code screen opens.
+and Tools (each tool in a terminal for a project; quitting asks as egui does), and the Code screen on DeepSeek Harness
+(branch `claude/qt-code-screen-59a7ac`, below). Not yet: Compare and the screens after it. The owner decided
+(2026-12-21): the Qt Code screen is our own Graphite screen with DeepSeek Harness as its only engine (no jcode), and
+dsh starts only when the Code screen opens.
+- The Code screen (`CodeScreen.qml`, `CodeSide`, `CodeRow`, `CodeDiff`, `CodeCard`, `CodeComposer`, `CodePane`,
+  `CodeConsole`; `qt/src/code.rs`, the QML singletons `Code` and `CodeItems`): the state is the engine's
+  `code_state::CodeState` (moved out of egui's `code.rs`, which now draws it), pumped by a thread of its own; dsh is the
+  `Backend` (`src/dsh/`), started when the screen first opens and kept while anything runs. Every `code*.png` state:
+  the project picker and recent projects, sessions, the transcript (steps, diffs, thinking, pictures), Ask approval
+  cards with Always allow, Turbo's still-asks, Plan's question and plan cards (Build in Ask / Review / Turbo), Review's
+  changed files with Accept / Reject, a project's own MCP servers asked first, compact, rewind and undo, Think and the
+  modes, pictures by paste, the paperclip and a drop, the pane's Changes, Terminal (its own PTY, `Console`) and
+  Running tabs. A Write step's diff is from an empty file when dsh had written it already (`diff_for`).
+  - Running (`running.rs`, `ProcessListModel`; `RunningPane`, `RunningChip`, `RunningPopover`): every process dsh
+    starts, its time (a 1 s clock while any run), Stop and Stop all; the status bar's "N running"; rows from last time
+    (after a crash) with their own Stop. dsh's processes are its children and end with it: the quit prompt shows them in
+    a well of their own under the engine's `quit_note()`, never among what "Leave them and quit" leaves.
+  - Settings › Code agent (`SettingsCode.qml`, `agent_prefs.rs`, `AgentPrefs`): General (the engine, Thinking effort,
+    memory, screenshots' folder, the projects' modes and run commands, the shell and system terminal) and Limits
+    (`AgentSettings`, rows from the running dsh's `settings::read`, saved with `save` / `reset`, conflicts reloaded;
+    without dsh it says to open a project first).
+  - The MCP page's Check goes through the running dsh (`mcpManager/probe`, `code::dsh_probe`) for a saved server; a
+    draft, or no dsh, still uses `jcode mcp test`.
 - Build: `cargo build --release -p llm-panel-qt` (artifacts through Qt WebEngine, the default feature `webengine`;
   `--no-default-features` leaves it out: chat only, and every start about 30 ms quicker). 0 warnings.
 - Layout: `src/main.rs` (entry; `--version`, `--demo-data`; the single window), `app.rs` (`Backend`: the status
@@ -635,7 +658,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   names the engine (`server::engine_name`: Basalt and its BUILD.json version, llama.cpp, remote).
 - Settings (`SettingsPage.qml`, per `design/screens/settings-*.png` and SPEC section 7) takes the chat's place
   (Ctrl+,, the sidebar's gear, the palette; Esc, Ctrl+1 or opening a chat leave it). Pages General, Chat, Model,
-  Memory, Shortcuts, About, MCP servers (below); Code agent is a stand-in (`SettingsLater.qml`). The header's search
+  Memory, Shortcuts, About, MCP servers (below), Code agent (above). The header's search
   (Ctrl+F there) shows every section with the words (`SettingsSearch.qml`: a row's label, description and `words`).
   A page is a `SettingsSheet` of `SettingSection`s and `SettingRow`s; values go out through `Backend.setSetting` (the
   core's SETTABLE keys) and come back in `Backend.settings`. The text size is `Theme.zoom` (90, 100, 110, 125 % ↔
@@ -648,9 +671,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   server, Paste JSON: one server opens in the editor, several are added at once), the most recent project's own
   servers (`Settings.recent[0]`) with their answers in `mcp-projects.json` (an answer now keeps its date,
   `mcp::Answer::at`, "allowed on 21 Dec"), On this machine (other apps' settings, read only; Add copies), Catalog (the
-  registry, only when the tab opens; Install adds the server, its runtime fetches it on the first start). Check runs
-  `jcode mcp test` in a private home as egui does (Check stays on jcode until the Code screen's dsh can test a
-  server). Not wired into any coding agent here. Under test the catalog is read from `LLM_PANEL_MCP_CATALOG` only
+  registry, only when the tab opens; Install adds the server, its runtime fetches it on the first start). Check goes
+  through the Code screen's dsh when it runs, else `jcode mcp test` in a private home as egui does. Under test the catalog is read from `LLM_PANEL_MCP_CATALOG` only
   (never the network) and Check runs a stand-in script written into the fake home (`filesystem` 14 tools, `fetch` 1,
   `sqlite` 30 s, `playwright`/`fail` don't start).
 - The setup wizard (`SetupPage.qml`; `setup_page.rs`, the QML singleton `Setup`; `design/screens/setup*.png`): over
@@ -674,7 +696,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     is on its way: Cancel (it has the keyboard), "Leave them and quit" (egui's "Keep running"), "Stop them and quit"
     (the tools by their process groups, the coding agents and the Hermes dashboard by what they run, the model
     through `Core::shutdown(true)`, which gives it time to exit). Drawn as the design's quit prompt; the Code screen's
-    `RunningQuitPrompt` (merged from `claude/qt-redesign`, not mounted) takes it over then.
+    `RunningQuitPrompt` (merged from `claude/qt-redesign`, not mounted) may take it over later; for now the prompt adds
+    the Code screen's note and dsh's processes (above).
 - Single window, shared with the egui app: `daemon::start_window` and `serve_raises` take the lock
   (`~/local-llm/llm-panel.lock`) and the socket (`$XDG_RUNTIME_DIR/llm-panel.sock`, or `LLM_PANEL_SOCK`). A second
   launch of either app asks the open window forward and exits; the socket goes when the window closes. With
@@ -753,8 +776,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (61): `session.rs`'s 24 run each in a child process with its own home (`target/qt-test/session/`) and
-  - Unit tests (64): `mcp_page.rs`'s 3 (arguments, the editor, the rows' icons), `setup_page.rs`'s 2 (steps on the
+  - Unit tests (70): `code.rs`'s 3, `agent_prefs.rs`'s 1, `mcp_page.rs`'s 3 (arguments, the editor, the rows' icons), `setup_page.rs`'s 2 (steps on the
     design's rows, times and sizes); `session.rs`'s 24 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
@@ -773,6 +795,10 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   - Artifact checks in drive.py: `wheelcheck` (one wheel notch, grabs before and after), `sandbox` (each Chromium
     process's seccomp, no_new_privs and namespaces), `canary` / `canaryreport` (`qt/kit/canary.html` tries every way
     out to a local listener, which must see nothing). The window's `card`, `where`, `hover` and `focus` steps help.
+  - Code scenarios (`code-run.sh <scenario>`: the scripted model on its own port, a seeded project with git, the
+    user's dsh with its own home in the fake one): `code-empty.txt` (`CODE_NO_DSH=1`), `code-task.txt`,
+    `code-plan.txt`, `code-settings.txt`, `code-mcp.txt` (`CODE_MCP_ECHO=1`), `code-quit.txt`, `code-more.txt`;
+    `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`.
   - Chat scenarios: `chat.txt` (thinking, done, Stop, an error), `chat-down.txt` (a stopped model: the note, a send
     given back), `chat-b.txt` (pins and folders, the thought, the reply's actions, Remember this, the menus, Search
     in this chat, the palette, a held message, two versions of an artifact), `chat-b-pointer.txt` (the same with a

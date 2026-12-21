@@ -1,5 +1,5 @@
 # The Code screen with no project, then a project with no coding agent installed (no
-# LLM_PANEL_DSH_PROGRAM: dsh isn't in the fake home).
+# CODE_NO_DSH=1 with code-run.sh: the program it names isn't there).
 start LLM_PANEL_QT_FAKE=1
 mark loaded
 app wait:600
