@@ -192,6 +192,20 @@ pub fn running(pid: i32) -> bool {
             .unwrap_or(false)
 }
 
+/// The process has ended or is on its way out: the kernel closes its files and sockets a moment
+/// before it counts as ended, so whoever reads the other end can hear of it first.
+pub fn ending(pid: i32) -> bool {
+    pid <= 0 || std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| stat_ending(&s))
+}
+
+/// [`ending`] from the text of `/proc/<pid>/stat`: a zombie, or its flags have the kernel's
+/// `PF_EXITING`.
+fn stat_ending(stat: &str) -> bool {
+    const PF_EXITING: u64 = 0x4;
+    let f: Vec<&str> = stat.rsplit_once(')').map_or(stat, |(_, r)| r).split_whitespace().collect();
+    f.first().is_none_or(|s| matches!(*s, "Z" | "X")) || f.get(6).and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n & PF_EXITING != 0)
+}
+
 /// Every process id there is now.
 pub fn pids() -> Vec<i32> {
     std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok()).collect()
@@ -413,6 +427,18 @@ mod dsh_list_tests {
         assert_eq!((f.ppid, f.pgid, f.sid, f.tpgid, f.start), (4200, 4241, 4241, -1, 12345));
         assert_eq!(f.start_ms, 1_700_000_000_000 + 123_450);
         assert!(parse_facts(1, &stat.replace(") S ", ") Z "), 0, 100).is_none());
+    }
+
+    /// A killed process still shows as running or sleeping for a moment after its sockets closed;
+    /// its flags say it's on its way out.
+    #[test]
+    fn a_process_on_its_way_out_is_ending() {
+        let stat = "4242 (python3 (x) y) R 4200 4241 4241 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 12345 1000 10 18446744073709551615";
+        assert!(!stat_ending(stat));
+        assert!(stat_ending(&stat.replace("4194560", "4194564")), "PF_EXITING");
+        assert!(stat_ending(&stat.replace(") R ", ") Z ")));
+        assert!(!ending(std::process::id() as i32));
+        assert!(ending(0) && ending(i32::MAX));
     }
 
     #[test]

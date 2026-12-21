@@ -1960,6 +1960,26 @@ mod backend {
         assert!(bg.len() == 1 && bg[0].text.starts_with("stopped after "), "{bg:?}");
     }
 
+    /// dsh killed: the card says it stopped by itself, not that the gate was lost (the gate's socket
+    /// closes a moment before the process is gone).
+    #[test]
+    fn a_killed_dsh_is_said_to_have_stopped_by_itself() {
+        if !enabled("a_killed_dsh_is_said_to_have_stopped_by_itself") {
+            return;
+        }
+        let mut wrong = Vec::new();
+        for k in 0..6 {
+            let mut a = agent(&format!("backend-killed-{k}"));
+            platform::proc::signal(a.watch.view().pid, platform::Sig::Kill);
+            let Ev::EngineDown { message, .. } = a.until(30, |e| matches!(e, Ev::EngineDown { .. })) else { unreachable!() };
+            say(&format!("{k}: {message}"));
+            if message.contains("gate") {
+                wrong.push(k);
+            }
+        }
+        assert!(wrong.is_empty(), "lost its gate, it said, in {wrong:?} of 6");
+    }
+
     /// The preset dsh holds the live session to, as its `/permission` command says it.
     fn preset_now(a: &Agent, sid: &str) -> String {
         let c = a.watch.client().expect("dsh's client");

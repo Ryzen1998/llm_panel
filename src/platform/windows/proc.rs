@@ -351,6 +351,11 @@ pub fn running(pid: i32) -> bool {
     pid > 0 && open(pid as u32, PROCESS_QUERY_LIMITED_INFORMATION).is_some_and(|h| still_active(h.0))
 }
 
+/// The process has ended (here nothing tells that one is on its way out).
+pub fn ending(pid: i32) -> bool {
+    !running(pid)
+}
+
 /// One process in a snapshot: pid, parent pid, program file name.
 struct Entry {
     pid: u32,

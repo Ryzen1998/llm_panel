@@ -1373,8 +1373,9 @@ impl Worker {
                     self.asking.clear();
                     if self.phase == Phase::Up {
                         // either way dsh and what it runs stop now; the words say which happened
-                        // (a dying dsh takes its gate with it, before the watch sees it end)
-                        let why = if crate::platform::proc::running(self.watch.view().pid) { GATE_GONE } else { DSH_ENDED };
+                        // (a dying dsh takes its gate with it, before the watch sees it end and even
+                        // before it counts as ended)
+                        let why = if crate::platform::proc::ending(self.watch.view().pid) { DSH_ENDED } else { GATE_GONE };
                         self.watch.stop_dsh(why);
                         self.down(DownReason::Exited, why.into());
                     }
