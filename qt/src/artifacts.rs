@@ -23,7 +23,7 @@ const CHROME_SRC: &str = "llmpanel:";
 const FRAME_SRC: &str = "lpart:";
 const FRAME_HTML: &str = include_str!("artifact-frame.html");
 /// The page colour behind an artifact while it loads (Theme.qml's bg).
-const BG: &str = "#18181b";
+const BG: &str = "#111214";
 
 #[cxx::bridge(namespace = "lp")]
 mod ffi {
