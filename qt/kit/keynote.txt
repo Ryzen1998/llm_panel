@@ -1,0 +1,21 @@
+# Two pictures, with a key saved (Anthropic) and without (DeepSeek). The text beside a company's API key that says what protects it, at the text size 125 % in the
+# smallest window (run with CODE_VENDORS=PORT code-run.sh): nothing may be cut.
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app wait:600
+app theme:zoom=1.25
+app resize:950x650
+app settings:model
+app wait:400
+app editprofile:-1
+app editor:remote
+app wait:300
+app editor:vendor=anthropic
+app wait:400
+app editor:state
+app shot:SHOTS/guard-key-note.png
+app editor:vendor=deepseek
+app wait:300
+app shot:SHOTS/guard-key-note-none.png
+mark shot
+quit
