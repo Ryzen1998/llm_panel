@@ -35,6 +35,7 @@ What it answers, by the words of the person's last message (case does not matter
     bgexit        bash with run_in_background: `sleep N; exit C` ("secs N code C", default 2 and 3)
     loosesleep    a foreground bash that leaves `setsid sleep N` running ("secs N", default 3)
     openapp       a foreground bash that opens the test's stand-in app with GLib's launcher (gio launch)
+    sudo          bash: sudo -n true (a card in every mode; behind the wall it says sudo won't work)
     openserver    bash with run_in_background: opens it the same way, then serves on port N
     wakeup        starts a subagent (childwrite) and ends the turn; when its result starts the next turn
                   by itself, writes woken.txt over what's there
@@ -101,7 +102,7 @@ def last_user(messages):
 
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
              "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
-             "mcpcall", "mcpshot", "planbuild", "env", "auditkeys", "auditkeyword", "wall", "keyfile", "prose", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout", "plug",
+             "mcpcall", "mcpshot", "planbuild", "env", "auditkeys", "auditkeyword", "wall", "keyfile", "sudo", "prose", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout", "plug",
              "openterm", "typeparts", "typekeys", "typeplan", "typeplain")
 
 
@@ -395,6 +396,8 @@ def steps_for(kind, names, words="", messages=()):
                   (bash, {"command": "printf 'one\\ntwo\\nthree\\n' && ls src", "description": "List the sources"})]),
                 ("\n", "", [todos("completed", "completed", "completed")]),
                 ("Sum it up.", PROSE, [])]
+    if kind == "sudo":
+        return [("", "", [(pick(names, "bash"), {"command": "sudo -n true", "description": "Check for root rights"})]), ("", "Done.", [])]
     if kind == "keyfile":
         bash = pick(names, "bash")
         f = "~/local-llm/.keys/keys.json"

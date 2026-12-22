@@ -1,0 +1,28 @@
+# How the safety fixes' own words look in the polished window: sudo's card while an API key is saved (so
+# dsh is behind the wall), wide and in a small window, and the Memory page's sentence. The card is
+# denied: nothing runs. Run with code-run.sh on a home whose local-llm/.keys/keys.json holds a made-up key.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do codeact:mode:{"mode":"turbo"}
+do codesend:Please run scenario:sudo
+do codewait:approval
+do wait:500
+do shot:SHOTS/review/sudo-card.png
+app resize:950x650
+do wait:500
+do shot:SHOTS/review/sudo-card-small.png
+do codeact:deny:{}
+do codewait:idle
+app resize:1442x902
+app settings:memory
+do wait:600
+do shot:SHOTS/review/memory-page.png
+app resize:950x650
+do wait:500
+do shot:SHOTS/review/memory-page-small.png
+quit
