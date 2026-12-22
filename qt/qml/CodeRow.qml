@@ -492,9 +492,22 @@ Item {
                         })
                     }
 
+                    Loader {
+                        active: r.d.open === true && r.d.found === true && r.text !== ""
+                        visible: active
+                        width: parent.width
+
+                        sourceComponent: WebResults {
+                            found: JSON.parse(r.text)
+                            onShowAll: r.act("showAll", {
+                                "i": r.index
+                            })
+                        }
+                    }
+
                     Rectangle {
                         // (what the plan tool answers is for the model: the checklist says it)
-                        visible: r.d.open && r.text !== "" && r.shownDiff === null && !(r.d.verb === "plan" && r.d.todos)
+                        visible: r.d.open && !r.d.found && r.text !== "" && r.shownDiff === null && !(r.d.verb === "plan" && r.d.todos)
                         width: parent.width
                         height: out.implicitHeight + 2 * Theme.space8
                         radius: Theme.radiusSm

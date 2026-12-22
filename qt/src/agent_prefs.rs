@@ -6,6 +6,8 @@
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use llm_panel_engine::dsh::settings::{self as ds, ModelChoice, SaveError, Section, Settings};
+use llm_panel_engine::keys;
+use llm_panel_engine::web_search::{self, searxng};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -32,6 +34,10 @@ pub mod qobject {
         #[qproperty(QString, failure, READ, NOTIFY)]
         #[qproperty(bool, writable, READ, NOTIFY)]
         #[qproperty(bool, conflict, READ, NOTIFY)]
+        // Web search (SettingsCode.qml): {key, service, note, error, server: {url, user, password}
+        // or null, busy: "" | "key" | "server" | "test", problem: {of, text}, tested}. The key and
+        // the password never come this way, only whether there is one.
+        #[qproperty(QString, search, READ, NOTIFY)]
         type AgentPrefs = super::AgentPrefsRust;
     }
 
@@ -50,6 +56,19 @@ pub mod qobject {
         /// The note about a change made elsewhere was seen.
         #[qinvokable]
         fn seen(self: Pin<&mut AgentPrefs>);
+        /// Reads which web search is set up and which one works now.
+        #[qinvokable]
+        fn load_search(self: Pin<&mut AgentPrefs>);
+        /// The Tavily key: saved, or removed if empty.
+        #[qinvokable]
+        fn save_search_key(self: Pin<&mut AgentPrefs>, key: &QString);
+        /// The user's own SearXNG server. `answer`: what to do with the password: "keep", "set" or
+        /// "remove". An empty address removes the server and its password.
+        #[qinvokable]
+        fn save_search_server(self: Pin<&mut AgentPrefs>, url: &QString, user: &QString, answer: &QString, password: &QString);
+        /// One search on it, to see whether it works.
+        #[qinvokable]
+        fn test_search_server(self: Pin<&mut AgentPrefs>);
         /// The General tab's engine line: JSON {installed, version, folder, shell, terminal}.
         #[qinvokable]
         fn engine(self: &AgentPrefs) -> QString;
@@ -63,6 +82,7 @@ pub struct AgentPrefsRust {
     failure: QString,
     writable: bool,
     conflict: bool,
+    search: QString,
     settings: Option<Settings>,
     models: Option<Vec<ModelChoice>>,
     busy: HashSet<String>,
@@ -80,6 +100,7 @@ impl Default for AgentPrefsRust {
             failure: QString::default(),
             writable: true,
             conflict: false,
+            search: QString::from(&search_json(&Default::default(), "", None, "")),
             settings: None,
             models: None,
             busy: HashSet::new(),
@@ -87,6 +108,18 @@ impl Default for AgentPrefsRust {
             round: 0,
         }
     }
+}
+
+/// `AgentPrefs.search`.
+fn search_json(s: &web_search::Status, busy: &str, problem: Option<(&str, &str)>, tested: &str) -> String {
+    json!({
+        "key": s.key, "service": s.service, "note": s.note, "error": s.error,
+        "server": s.server.as_ref().map(|(url, user, password)| json!({"url": url, "user": user, "password": password})),
+        "busy": busy,
+        "problem": problem.map(|(of, text)| json!({"of": of, "text": text})),
+        "tested": tested,
+    })
+    .to_string()
 }
 
 /// The section by the name the rows give it.
@@ -351,6 +384,76 @@ impl qobject::AgentPrefs {
 
     pub fn seen(self: Pin<&mut Self>) {
         self.set_conflict_to(false);
+    }
+
+    pub fn load_search(self: Pin<&mut Self>) {
+        self.search_work("", || Ok(String::new()));
+    }
+
+    pub fn save_search_key(self: Pin<&mut Self>, key: &QString) {
+        let key = key.to_string();
+        self.search_work("key", move || {
+            let key = Some(key.trim()).filter(|k| !k.is_empty());
+            keys::set_one(keys::TAVILY, key).map(|_| String::new())
+        });
+    }
+
+    pub fn save_search_server(self: Pin<&mut Self>, url: &QString, user: &QString, answer: &QString, password: &QString) {
+        let (url, user, answer, password) = (url.to_string(), user.to_string(), answer.to_string(), password.to_string());
+        self.search_work("server", move || {
+            if url.trim().is_empty() {
+                return searxng::remove().map(|_| String::new());
+            }
+            let password = match answer.as_str() {
+                "set" => searxng::Password::Set(password),
+                "remove" => searxng::Password::Remove,
+                _ => searxng::Password::Keep,
+            };
+            searxng::save(&url, &user, password).map(|_| String::new())
+        });
+    }
+
+    pub fn test_search_server(self: Pin<&mut Self>) {
+        self.search_work("test", || {
+            web_search::test_server().map(|n| match n {
+                0 => "It answers, but found nothing for a test word.".to_string(),
+                _ => format!("It works: {n} results for a test word."),
+            })
+        });
+    }
+
+    /// Does `work` on a thread (it reads and writes files, and may look a name up), then shows how
+    /// things are. One at a time: the page's buttons wait.
+    fn search_work(mut self: Pin<&mut Self>, busy: &'static str, work: impl FnOnce() -> Result<String, String> + Send + 'static) {
+        let now: Value = serde_json::from_str(&self.rust().search.to_string()).unwrap_or_default();
+        if now["busy"].as_str().is_some_and(|b| !b.is_empty()) {
+            return;
+        }
+        if !busy.is_empty() {
+            let mut now = now;
+            now["busy"] = json!(busy);
+            now["problem"] = Value::Null;
+            now["tested"] = json!("");
+            self.as_mut().set_search_to(&now.to_string());
+        }
+        let qt = self.qt_thread();
+        std::thread::spawn(move || {
+            let r = work();
+            let status = web_search::status();
+            let said = match &r {
+                Ok(tested) => search_json(&status, "", None, tested),
+                Err(e) => search_json(&status, "", Some((busy, e)), ""),
+            };
+            let _ = qt.queue(move |o| o.set_search_to(&said));
+        });
+    }
+
+    fn set_search_to(mut self: Pin<&mut Self>, json: &str) {
+        let json = QString::from(json);
+        if self.rust().search != json {
+            self.as_mut().rust_mut().search = json;
+            self.search_changed();
+        }
     }
 
     pub fn engine(&self) -> QString {

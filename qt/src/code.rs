@@ -1159,6 +1159,8 @@ fn card_json(st: &CodeState) -> Value {
                 Kind::Edit | Kind::Patch => "edit a file",
                 Kind::Write => "write a file",
                 Kind::Mcp => "use an MCP tool",
+                Kind::Web if cs::is_web_search(s) => "search the web",
+                Kind::Web => "open a web page",
                 _ if s.name.contains("screenshot") => "take a screenshot",
                 _ => "use a tool",
             };
@@ -1172,15 +1174,23 @@ fn card_json(st: &CodeState) -> Value {
                 })
             };
             let (_, label, target) = cs::step_label(s, st.project.as_deref());
+            // a search's words (one alone is in the line over it), a page's whole address
+            let web = (s.kind() == Kind::Web).then(|| match cs::web_queries(s) {
+                q if q.len() > 1 => q.join("\n"),
+                q if q.is_empty() => args["url"].as_str().unwrap_or_default().to_string(),
+                _ => String::new(),
+            });
+            let several = web.as_ref().is_some_and(|w| !w.is_empty());
             return json!({
                 "kind": "approval", "i": i, "what": what,
                 "description": s.description,
                 "command": command,
-                "label": label, "target": target,
+                "label": if several && cs::is_web_search(s) { "Search the web for".to_string() } else if several { "Open the page".into() } else { label },
+                "target": if several { String::new() } else { target },
                 "reason": s.reason,
                 "always": always,
                 "diff": s.diff.as_ref().map(|d| rows::diff_value(d, false)),
-                "input": if command.is_empty() && s.diff.is_none() { serde_json::to_string_pretty(args).unwrap_or_default() } else { String::new() },
+                "input": if let Some(web) = web { web } else if command.is_empty() && s.diff.is_none() { serde_json::to_string_pretty(args).unwrap_or_default() } else { String::new() },
             });
         }
     }

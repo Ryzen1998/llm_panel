@@ -393,8 +393,8 @@ a time. Section 7 says why they are a tab, section 8 has the words, section 9 wh
   what went wrong in mono, and "Try again"); read-only (a blue note, every control greyed, the
   values still shown); a part the agent isn't running (the note under that section's heading; its
   controls greyed and empty).
-- **Web** has no control. One line under the heading says how pages are fetched and that there is
-  no web search.
+- **Web** has no control. One line under the heading says how pages are fetched and who searches
+  (the service is picked on the General tab, "Web search").
 - **Narrow**: the hint wraps; the control keeps its place and size. Where the default and Reset
   would leave the words less than 160, the default isn't written out: the dot and Reset stay, and
   Reset's tip names it.
@@ -569,8 +569,8 @@ data.
     list." * (The engine's ends "in the list of running processes".) "Output kept per stream":
     "How much of a command's output, and of its errors, is kept in memory. The rest goes to a
     temporary file, not lost."
-  - Web, the page's own line: "Web pages are fetched directly from this computer. Web search isn't
-    available: DeepSeek's search is off."
+  - Web, the page's own line: "Web pages are fetched directly from this computer. Web searches go
+    through LocalLM, to the service set up under General."
 - On that tab a number carries its unit in its field: "60 s", "64 KB", "2 MB"; a count has none.
   The page never shows ms or bytes.
 - After "default" comes the value as its control writes it: "default 60 s", "default off",

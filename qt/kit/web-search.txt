@@ -1,0 +1,54 @@
+# Settings › Code agent › Web search (run with CODE_SEARCH=PORT code-run.sh; SEARCHPORT below is that
+# port, 18095): nothing set up, a key saved and removed, the server's dialog, a refused address, a
+# saved server, its test, one that has no JSON.
+start
+mark loaded
+app wait:600
+app resize:1440x1000
+app settings:code
+app wait:700
+app websearch:state
+app shot:SHOTS/web-search/settings-none.png
+app websearch:key=tvly-test-good
+app wait:700
+app websearch:state
+app shot:SHOTS/web-search/settings-key.png
+app websearch:dialog
+app wait:500
+app shot:SHOTS/web-search/settings-dialog.png
+app websearch:server=http://8.8.8.8,ann,sx-test-secret
+app wait:900
+app shot:SHOTS/web-search/settings-dialog-refused.png
+app websearch:server=http://127.0.0.1:18095/sx/,ann,sx-test-secret
+app wait:900
+app websearch:state
+app websearch:test
+app wait:1200
+app shot:SHOTS/web-search/settings-both.png
+app websearch:dialog
+app wait:400
+app shot:SHOTS/web-search/settings-dialog-saved.png
+app closeall
+app websearch:dropkey
+app wait:500
+app websearch:dropserver
+app wait:500
+app websearch:server=http://127.0.0.1:18095/sxnojson,,
+app wait:900
+app websearch:test
+app wait:1200
+app websearch:state
+app shot:SHOTS/web-search/settings-nojson.png
+app theme:zoom=1.25
+app wait:400
+app shot:SHOTS/web-search/settings-125.png
+app theme:zoom=1
+app websearch:dropserver
+app wait:500
+app settingsfind:tavily
+app wait:500
+app shot:SHOTS/web-search/settings-find.png
+app settingsfind:
+app log:SCENARIODONE
+waitfor SCENARIODONE 60
+quit

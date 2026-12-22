@@ -26,6 +26,8 @@ import LlmPanel
 //   memorymode:0|1  addfact:TEXT
 //   tools (the Tools menu)  toolspage:KEY (a tool's page)  tool:KEY=DIR (opens a tool: a stand-in)
 //   running (logs what quitting would leave running)  close (the window's close: it may ask)
+//   websearch:ACT (Settings > Code agent > Web search: key=TEXT, server=URL,USER,PASSWORD, dialog,
+//   dropkey, dropserver, test, state)
 //   quitchoice:cancel|leave|stop (the quit prompt's answer)
 //   apps (logs Apps.list)  appbutton (the pane's Install as app / Open app / Update app)
 //   appclick (presses it)  installask:NAME (the install dialog open, with a name)
@@ -579,6 +581,39 @@ Item {
             }
         case "codetab":
             t.settingsPage.codeSheet.tab = arg;
+            break;
+        case "websearch":
+            {
+                // websearch:key=TEXT | server=URL,USER,PASSWORD | dialog | dropkey | dropserver | test | state
+                const c = t.settingsPage.codeSheet;
+                const act = arg.split("=")[0];
+                const what = arg.slice(act.length + 1);
+                if (JSON.parse(c.prefsObj.search).busy !== "") {
+                    at--;
+                    wait = 100;
+                    break;
+                }
+                if (act === "key") {
+                    c.keyInput.text = what;
+                    c.saveKey();
+                } else if (act === "dialog") {
+                    c.searchDialog.edit(c.web.server);
+                } else if (act === "server") {
+                    const parts = what.split(",");
+                    if (!c.searchDialog.opened)
+                        c.searchDialog.edit(c.web.server);
+                    c.searchDialog.fill(parts[0], parts[1] || "", parts[2] || "");
+                } else if (act === "dropkey") {
+                    c.prefsObj.saveSearchKey("");
+                } else if (act === "dropserver") {
+                    c.prefsObj.saveSearchServer("", "", "remove", "");
+                } else if (act === "test") {
+                    c.prefsObj.testSearchServer();
+                } else {
+                    log("websearch " + c.prefsObj.search);
+                }
+                wait = 200;
+            }
             break;
         case "agentprefs":
             {

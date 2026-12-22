@@ -64,5 +64,17 @@ if [ -n "${CODE_VENDORS:-}" ]; then
   CODE_ENV="LLM_PANEL_QT_CODE_VENDORS=$CODE_VENDORS ${CODE_ENV:-}"
   sleep 0.5
 fi
-NOGPU_RO="$DSH_DIR" DRIVE_ENV="LLM_PANEL_QT_CODE_LLM=$PORT LLM_PANEL_DSH_PROGRAM=$DSH LLM_PANEL_DSH_TEST_PROXY=http://127.0.0.1:9 KIT=$KIT ${CODE_ENV:-}" \
+# CODE_SEARCH=PORT: the web search services' stand-in (tests/dsh/fake_search.py), which also answers for
+# every plain http page dsh opens (it's the proxy then): code-search.txt, web-search.txt
+PROXY=http://127.0.0.1:9
+if [ -n "${CODE_SEARCH:-}" ]; then
+  [ "$CODE_SEARCH" != 8080 ] || { echo "refusing: port 8080" >&2; exit 1; }
+  python3 -I -B "$REPO/tests/dsh/fake_search.py" "$CODE_SEARCH" "$T/search.jsonl" > "$T/fake_search.out" 2>&1 &
+  SEARCH=$!
+  trap 'kill $LLM ${VENDORS:-} $SEARCH 2>/dev/null' EXIT INT TERM
+  CODE_ENV="LLM_PANEL_QT_SEARCH=$CODE_SEARCH ${CODE_ENV:-}"
+  PROXY=http://127.0.0.1:$CODE_SEARCH
+  sleep 0.5
+fi
+NOGPU_RO="$DSH_DIR" DRIVE_ENV="LLM_PANEL_QT_CODE_LLM=$PORT LLM_PANEL_DSH_PROGRAM=$DSH LLM_PANEL_DSH_TEST_PROXY=$PROXY KIT=$KIT ${CODE_ENV:-}" \
   python3 "$KIT/drive.py" "$1"

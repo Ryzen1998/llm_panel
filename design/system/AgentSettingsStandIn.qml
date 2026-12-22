@@ -103,7 +103,7 @@ QtObject {
         demo.add("Shell", "Commands", "timeoutMs", "Command time limit", "How long a command may run before the agent stops waiting for it. The command isn't stopped: it moves to the background, where it shows in the Running list.", "Whole", "ms", s === "page" ? 120000 : 60000, 60000, "1", "600000");
         demo.add("Shell", "Commands", "maxOutputBytes", "Output kept per stream", "How much of a command's output, and of its errors, is kept in memory. The rest goes to a temporary file, not lost.", "Whole", "bytes", 64000, 64000, "1", "");
         demo.add("Web", "Web", "fetchProvider", "Fetch provider", "What fetches a web page for the agent.", "Provider(Fetch)", "", "http", "http", "", "");
-        demo.add("Web", "Web", "searchProvider", "Search provider", "What searches the web for the agent.", "Provider(Search)", "", null, null, "", "");
+        demo.add("Web", "Web", "searchProvider", "Search provider", "What searches the web for the agent.", "Provider(Search)", "", "locallm", "locallm", "", "");
         if (s === "unserved") {
             for (const key of ["timeoutMs", "maxOutputBytes"]) {
                 const i = demo.at(key);
