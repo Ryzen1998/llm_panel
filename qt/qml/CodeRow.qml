@@ -340,7 +340,7 @@ Item {
                             Text {
                                 visible: r.d.reply !== null && r.d.reply !== undefined && r.d.reply !== ""
                                 text: r.d.reply || ""
-                                width: Math.min(implicitWidth, Math.round(260 * Theme.zoom))
+                                width: Math.min(implicitWidth, Math.round(260 * Theme.zoom), Math.round(stepHead.width * 0.42))
                                 elide: Text.ElideRight
                                 color: Theme.textMuted
                                 font.family: Theme.monoFamily
@@ -357,6 +357,9 @@ Item {
                                 }
 
                                 Text {
+                                    // (a narrow transcript keeps room for the command)
+                                    width: Math.min(implicitWidth, Math.max(0, Math.round(stepHead.width * 0.42)))
+                                    elide: Text.ElideRight
                                     text: r.d.bgText || ""
                                     color: r.d.bgStatus === "running" ? Theme.ok : Theme.textMuted
                                     font.family: Theme.monoFamily

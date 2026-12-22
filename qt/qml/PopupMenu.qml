@@ -17,21 +17,23 @@ Popup {
     property bool startAtTicked: false
 
     // Opens it at (px, py) of `item`, kept inside the window.
-    // (open first: the rows show, so the width is the widest row's)
+    // (open first: the rows show, so the width is the widest row's; bound, as rows that come with
+    // it are laid out a moment later)
     function openAt(item, px, py) {
         open();
         const p = item.mapToItem(null, px, py);
-        x = Math.round(Math.max(Theme.space4, Math.min(p.x, parent.width - implicitWidth - Theme.space4)));
-        y = Math.round(Math.max(Theme.space4, Math.min(p.y, parent.height - implicitHeight - Theme.space4)));
+        x = Qt.binding(() => Math.round(Math.max(Theme.space4, Math.min(p.x, parent.width - implicitWidth - Theme.space4))));
+        y = Qt.binding(() => Math.round(Math.max(Theme.space4, Math.min(p.y, parent.height - implicitHeight - Theme.space4))));
     }
 
     // Opens it under `item`, its left edge (or its right edge, `right`) lined up with the item's.
     function openUnder(item, right = false) {
         open();
         const p = item.mapToItem(null, right ? item.width : 0, item.height + Theme.space4);
-        x = Math.round(Math.max(Theme.space4, Math.min(right ? p.x - implicitWidth : p.x, parent.width - implicitWidth - Theme.space4)));
+        const top = p.y - item.height - 2 * Theme.space4;
+        x = Qt.binding(() => Math.round(Math.max(Theme.space4, Math.min(right ? p.x - implicitWidth : p.x, parent.width - implicitWidth - Theme.space4))));
         // over the item when there is no room under it
-        y = Math.round(p.y + implicitHeight <= parent.height - Theme.space4 ? p.y : Math.max(Theme.space4, p.y - item.height - 2 * Theme.space4 - implicitHeight));
+        y = Qt.binding(() => Math.round(p.y + implicitHeight <= parent.height - Theme.space4 ? p.y : Math.max(Theme.space4, top - implicitHeight)));
     }
 
     // Opens it over `item` (a button at the window's foot), its left edge lined up with the item's

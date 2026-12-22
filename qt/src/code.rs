@@ -1507,6 +1507,29 @@ pub(crate) mod tests {
         st.on_event(agent::Ev::TextDelta { session_id: "s".into(), text: "word ".into(), message_id: None });
     }
 
+    /// The branch from HEAD alone: in the repository, in a folder of it, in a worktree, detached.
+    #[test]
+    fn the_git_branch_is_read_from_head() {
+        let dir = std::env::temp_dir().join(format!("lp-branch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let put = |p: &str, t: &str| {
+            let p = dir.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, t).unwrap();
+        };
+        put("repo/.git/HEAD", "ref: refs/heads/claude/polish\n");
+        put("repo/src/a", "");
+        put("repo/.git/worktrees/w/HEAD", "0123456789abcdef0123456789abcdef01234567\n");
+        put("w/.git", "gitdir: ../repo/.git/worktrees/w\n");
+        put("bad/.git/HEAD", "x");
+        let at = |p: &str| git_branch(&dir.join(p));
+        assert_eq!(at("repo").as_deref(), Some("claude/polish"));
+        assert_eq!(at("repo/src").as_deref(), Some("claude/polish"));
+        assert_eq!(at("w").as_deref(), Some("0123456"));
+        assert_eq!(at("bad"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// What the window is told beside its lists is as long for a long session as for a short one,
     /// and a streamed word doesn't change it.
     #[test]

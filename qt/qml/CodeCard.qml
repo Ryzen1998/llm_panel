@@ -14,6 +14,8 @@ Rectangle {
     id: c
 
     property var card: null
+    // the height there is for it
+    property int room: 100000
     property var mcp: null
     property string mode: "ask"
     // the composer's text, for Keep planning and a typed answer
@@ -119,6 +121,8 @@ Rectangle {
             height: Math.round(28 * Theme.zoom)
 
             Row {
+                id: what
+
                 x: Theme.space12
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Theme.space8
@@ -132,14 +136,18 @@ Rectangle {
 
                 Caps {
                     anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, col.width - x - 2 * Theme.space12)
+                    elide: Text.ElideRight
                     text: c.kind === "plan" ? qsTr("The agent's plan") : c.kind === "question" ? qsTr("The agent asks") : c.kind === "mcp" ? qsTr("This project's own MCP servers") : qsTr("Approval needed · %1").arg(c.card ? c.card.what : "")
                 }
             }
 
+            // (only where there is room for all of it)
             Text {
                 anchors.right: parent.right
                 anchors.rightMargin: Theme.space12
                 anchors.verticalCenter: parent.verticalCenter
+                visible: x >= what.x + what.width + Theme.space12
                 text: c.kind === "plan" ? qsTr("Plan mode · nothing changes until you say so") : c.kind === "question" ? qsTr("pick one, or type your own answer") : c.kind === "mcp" ? qsTr("nothing starts before you answer") : c.card && c.card.reason ? qsTr("asks in every mode") : c.mode === "ask" ? qsTr("Ask mode · asks before every change") : ""
                 color: Theme.textMuted
                 font.family: Theme.monoFamily
@@ -156,6 +164,8 @@ Rectangle {
 
         // the body
         Column {
+            id: body
+
             x: Theme.space12
             width: parent.width - 2 * Theme.space12
             topPadding: Theme.space10
@@ -235,9 +245,21 @@ Rectangle {
 
             // the question, or the plan (a long plan scrolls)
             Flickable {
+                id: said
+
+                // the card's height without these words
+                readonly property real rest: {
+                    let h = Math.round(28 * Theme.zoom) + body.topPadding + body.bottomPadding;
+                    for (const k of body.children)
+                        if (k !== said && k.visible && k.height > 0)
+                            h += k.height + body.spacing;
+                    return h;
+                }
+
                 visible: c.kind === "question" || c.kind === "plan"
                 width: parent.width
-                height: Math.min(planText.implicitHeight, Math.round(320 * Theme.zoom))
+                // (in a low window, what the rest of the card leaves of its room)
+                height: Math.min(planText.implicitHeight, Math.round(320 * Theme.zoom), Math.max(Math.round(66 * Theme.zoom), c.room - rest))
                 contentHeight: planText.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds

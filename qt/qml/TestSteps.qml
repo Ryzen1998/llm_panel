@@ -415,13 +415,31 @@ Item {
             waitingSince = 0;
             break;
         case "modelmenu":
-            t.sidebar.modelMenu.openUnder(t.sidebar.modelCard.nameItem);
+            t.sidebar.openModelMenu();
             break;
         case "ctxmenu":
             t.sidebar.contextMenu.openUnder(t.sidebar.modelCard.contextItem);
             break;
         case "ctx":
             Backend.setContext(parseInt(arg));
+            break;
+        // manymodels:N  so many more profiles, with long names, elsewhere (nothing answers there)
+        case "manymodels": {
+            const seen = Backend.profileList();
+            const d = JSON.parse(seen);
+            const list = d.profiles;
+            for (let i = 1; i <= parseInt(arg); i++)
+                list.push(Object.assign({}, list[list.length - 1], {
+                    "name": i % 3 === 0 ? "Model " + i : "Qwen4 235B-A22B Thinking 2607 Unbound NVFP4 long context, build " + i,
+                    "base_url": "http://127.0.0.1:9/v1"
+                }));
+            Backend.saveProfiles(JSON.stringify(list), d.active, seen);
+            wait = 300;
+            break;
+        }
+        // calm:1  as if the system asked for less motion
+        case "calm":
+            t.win.calm = arg === "1";
             break;
         case "profile":
             Backend.selectProfile(parseInt(arg));
@@ -1008,7 +1026,7 @@ Item {
             else if (arg === "model")
                 t.win.code.modelMenu.openOver(t.win.code.composer.modelChip);
             else if (arg === "more")
-                t.win.code.moreMenu.open();
+                t.win.code.moreMenu.openUnder(t.win.code.moreButton, true);
             else if (arg === "rules")
                 t.win.code.rulesMenu.open();
             else if (arg === "project")

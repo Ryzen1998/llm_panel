@@ -887,6 +887,47 @@ mod tests {
         assert!(!target.contains('#') && !target.contains('`'), "{target}");
     }
 
+    /// Where rows stand: a thought with nothing in it takes no room, one before a step folds into
+    /// it, one at the turn's start into the head; and each row knows what's over it.
+    #[test]
+    fn thoughts_fold_into_the_head_or_the_step_after_them() {
+        let think = |text: &str, secs: f64, open: bool| Item::Thinking { text: text.into(), secs: Some(secs), live: false, t0: std::time::Instant::now(), open };
+        let user = || Item::User { text: "go".into(), pics: vec![], steer: false, queued: false };
+        let words = || Item::Text { text: "Here.".into(), id: None };
+        let step = || Item::Step(Box::new(Step::new("c".into(), "bash".into())));
+        let at = |items: Vec<Item>| places(&items.into(), false);
+        // the turn's first thought: its chip is the head's
+        let p = at(vec![user(), think("Hm.", 2.0, false), words(), think("", 0.2, false), step(), think("So.", 0.4, false), step(), words()]);
+        assert!(p[1].head.is_some() && !p[1].hidden && p[2].head.is_none());
+        assert_eq!(p.iter().map(|p| p.over).collect::<Vec<_>>(), ["", "user", "head", "text", "text", "step", "step", "step"]);
+        // under a second and wordless: gone; under a second with words: in the step after it
+        assert!(p[3].hidden && !p[3].carried && p[4].thought.is_none());
+        assert!(p[5].hidden && p[5].carried);
+        assert_eq!(p[6].thought, Some(Thought { back: 1, secs: 1, open: false }));
+        // opened, its words show over the step
+        let p = at(vec![user(), words(), think("So.", 3.0, true), step()]);
+        assert!(!p[2].hidden && p[2].carried);
+        assert_eq!((p[3].over, p[3].thought.clone()), ("think", Some(Thought { back: 1, secs: 3, open: true })));
+        // a blank thought that is all there is yet still holds the head; then the next row has it
+        let p = at(vec![user(), think("", 0.1, false)]);
+        assert!(p[1].head.is_some() && !p[1].hidden);
+        let p = at(vec![user(), think("", 0.1, false), words()]);
+        assert!(p[1].hidden && p[1].head.is_none() && p[2].head.is_some());
+    }
+
+    /// A command's exit code is read from the last line dsh adds.
+    #[test]
+    fn a_failed_commands_exit_code_shows() {
+        let mut s = Step::new("c".into(), "bash".into());
+        s.input = json!({"command": "false"});
+        s.state = StepState::Done;
+        for (out, right, tone) in [("one\n[exit code: 1]", "exit 1", "err"), ("[exit code: 3]\nmore", "exit 0", ""), ("one", "exit 0", "")] {
+            s.output = out.into();
+            let row = step_json(&s, None);
+            assert_eq!((row["right"].as_str(), row["tone"].as_str()), (Some(right), Some(tone)), "{out}");
+        }
+    }
+
     /// A streamed word makes one row of one list, and as many bytes in a session of 1,200 rows
     /// as in one of 30, with its steps open and with pictures too. (Counted, not timed: this
     /// fails if every row is made again.)

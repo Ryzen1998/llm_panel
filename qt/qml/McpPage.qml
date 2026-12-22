@@ -391,9 +391,11 @@ Item {
         }
     }
 
-    // the tabs, and the buttons that add a server
+    // the tabs, and the buttons that add a server (Paste JSON by its icon where there is less room)
     Item {
         id: bar
+
+        readonly property bool tight: width < Math.round(620 * Theme.zoom)
 
         width: parent.width
         height: Math.round(40 * Theme.zoom)
@@ -430,7 +432,16 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.space12
 
+            IconButton {
+                visible: bar.tight
+                iconName: "clipboard-paste"
+                text: qsTr("Paste JSON")
+                enabled: !page.installed.error
+                onClicked: pasteDialog.ask()
+            }
+
             PushButton {
+                visible: !bar.tight
                 iconName: "clipboard-paste"
                 text: qsTr("Paste JSON")
                 enabled: !page.installed.error

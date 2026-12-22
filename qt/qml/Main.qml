@@ -26,8 +26,11 @@ ApplicationWindow {
     property bool codePane: false
     readonly property alias code: codeScreen
     readonly property alias instructionsDialog: instructionsDialog
+    // why nothing can be sent; it names the button that starts the model, which is in the rail's menu
+    // while the sidebar is folded
+    readonly property string note: sidebarFolded || narrow ? Backend.serverNote.replace("press Start, under the chats", "click the dot at the left to start it") : Backend.serverNote
     // the system asks for less motion: nothing glides
-    readonly property bool calm: Application.styleHints.accessibility.motionPreference === Qt.MotionPreference.ReducedMotion
+    property bool calm: Application.styleHints.accessibility.motionPreference === Qt.MotionPreference.ReducedMotion
     readonly property bool narrow: width <= Math.round(1000 * Theme.zoom)
     // the pane takes all the room beside the sidebar
     property bool paneWide: false
@@ -776,7 +779,7 @@ ApplicationWindow {
                     visible: !chatView.visible
                     line: {
                         if (!Backend.canSend)
-                            return Backend.serverNote;
+                            return win.note;
                         const name = Backend.modelName !== "" ? Backend.modelName : qsTr("The model");
                         let s;
                         if (Backend.serverState === "ready")
@@ -835,7 +838,7 @@ ApplicationWindow {
                     streaming: win.messages.streaming
                     enterSends: win.settings.enter_sends !== false
                     status: win.messages.status
-                    placeholder: !Backend.canSend ? Backend.serverNote : streaming ? qsTr("Write the next message: it is sent when this reply ends") : qsTr("Message %1").arg(Backend.modelShort)
+                    placeholder: !Backend.canSend ? win.note : streaming ? qsTr("Write the next message: it is sent when this reply ends") : qsTr("Message %1").arg(Backend.modelShort)
                     thinkLevel: Backend.thinkLevel
                     memory: Backend.memory
                     artifacts: Backend.artifacts
@@ -989,7 +992,8 @@ ApplicationWindow {
                 model: worker ? worker.name : Backend.modelName !== "" ? Backend.modelName : Backend.modelId
                 server: !worker ? Backend.serverState : worker.off !== "" ? "stopped" : worker.ours ? Backend.sideState || "stopped" : "ready"
                 streaming: win.messages.streaming
-                status: win.messages.status
+                // (what the composer says already isn't said twice)
+                status: Backend.canSend || win.messages.status.toLowerCase() !== Backend.serverNote.toLowerCase() ? win.messages.status : ""
                 speed: win.messages.streaming ? Backend.liveSpeed : win.messages.messages > 0 ? Backend.lastSpeed : ""
                 thinkSecs: Backend.thinkSecs
                 switches: composer.hiddenSwitches

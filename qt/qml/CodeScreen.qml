@@ -25,6 +25,7 @@ Item {
     // what the model of this mode still needs: "" | start | loading | pick | restart
     readonly property string need: st.models ? st.models.need : ""
     readonly property alias moreMenu: moreMenu
+    readonly property alias moreButton: moreButton
     readonly property alias rulesMenu: rulesMenu
     readonly property alias card: card
     readonly property bool hasProject: !!st.project
@@ -108,6 +109,11 @@ Item {
     Rectangle {
         id: head
 
+        // little room (the pane is open in a small window): the session's title, the amount used
+        // and the buttons stay; the project (the sidebar names it),
+        // the meter's cells and counts of nothing go
+        readonly property bool tight: width < Math.round(420 * Theme.zoom)
+
         width: parent.width
         height: Theme.barHeight
         color: Theme.bg1
@@ -123,7 +129,7 @@ Item {
                 id: crumbProject
 
                 anchors.verticalCenter: parent.verticalCenter
-                visible: scr.hasProject
+                visible: scr.hasProject && !head.tight
                 text: scr.st.projectName || ""
                 color: Theme.textMuted
                 font.family: Theme.fontFamily
@@ -134,7 +140,7 @@ Item {
                 id: crumbSlash
 
                 anchors.verticalCenter: parent.verticalCenter
-                visible: scr.hasProject
+                visible: crumbProject.visible
                 text: "/"
                 color: Theme.textFaint
                 font.family: Theme.fontFamily
@@ -168,6 +174,7 @@ Item {
                 spacing: Theme.space6
 
                 Meter {
+                    visible: !head.tight
                     anchors.verticalCenter: parent.verticalCenter
                     value: scr.st.budget > 0 ? scr.st.ctxUsed / scr.st.budget : 0
                     tone: scr.st.budget > 0 && scr.st.ctxUsed / scr.st.budget > 0.85 ? "warn" : ""
@@ -185,7 +192,7 @@ Item {
             AbstractButton {
                 id: rulesButton
 
-                visible: scr.hasProject
+                visible: scr.hasProject && (!head.tight || (scr.st.rules || []).length > 0)
                 anchors.verticalCenter: parent.verticalCenter
                 width: rulesRow.implicitWidth + Theme.space8
                 height: Math.round(24 * Theme.zoom)
@@ -225,7 +232,7 @@ Item {
             AbstractButton {
                 id: mcpButton
 
-                visible: scr.hasProject
+                visible: scr.hasProject && (!head.tight || scr.st.mcpBroken === true || mcpCount.text !== "0")
                 anchors.verticalCenter: parent.verticalCenter
                 width: mcpRow.implicitWidth + Theme.space8
                 height: Math.round(24 * Theme.zoom)
@@ -254,6 +261,8 @@ Item {
                     }
 
                     Text {
+                        id: mcpCount
+
                         anchors.verticalCenter: parent.verticalCenter
                         text: scr.st.mcpOn ? scr.st.mcpOn[0] + scr.st.mcpOn[1] : 0
                         color: Theme.textMuted
@@ -680,6 +689,7 @@ Item {
             mcp: scr.st.mcpAsk || null
             mode: scr.st.mode || "ask"
             typed: composer.text
+            room: scr.height - head.height - composer.height - Theme.space32
             onAct: (name, args) => {
                 scr.act(name, args);
                 if (name === "keepPlanning")

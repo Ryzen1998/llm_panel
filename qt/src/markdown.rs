@@ -649,6 +649,22 @@ pub mod tests {
     }
 
     #[test]
+    fn a_users_words_stay_as_typed_but_for_code() {
+        let look = Look::default();
+        let kinds = |t: &str| user_blocks(t, &look).iter().map(|b| b.kind).collect::<Vec<_>>();
+        let b = user_blocks("Fix *this* & `a<b>`:\n\n```rust\nfn main() {}\n```\n\n# not a heading", &look);
+        assert_eq!(b.iter().map(|b| b.kind).collect::<Vec<_>>(), [Kind::Text, Kind::Code, Kind::Text]);
+        assert!(b[0].html.contains("*this* &amp; ") && b[0].html.contains("a&lt;b&gt;</code>"), "{}", b[0].html);
+        assert_eq!((b[1].code.as_str(), b[1].lang.as_str()), ("fn main() {}", "rust"));
+        assert!(b[2].html.contains("# not a heading"), "{}", b[2].html);
+        // a fence that never closes, or closes with another mark, is words
+        assert_eq!(kinds("```\nhalf"), [Kind::Text]);
+        assert_eq!(kinds("```\nhalf\n~~~"), [Kind::Text]);
+        assert_eq!(kinds("~~~\na\n~~~"), [Kind::Code]);
+        assert!(kinds("  \n").is_empty());
+    }
+
+    #[test]
     fn code_blocks_split_the_text_and_the_rest_is_rich_text() {
         let b = blocks("Some **bold** and `code`.\n\n```rust\nfn main() {}\n```\n\nAfter.", false, &Look::default());
         assert_eq!(b.iter().map(|b| b.kind).collect::<Vec<_>>(), [Kind::Text, Kind::Code, Kind::Text]);

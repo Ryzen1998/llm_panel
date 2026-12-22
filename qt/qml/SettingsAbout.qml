@@ -36,11 +36,11 @@ SettingsSheet {
 
         Text {
             anchors.right: parent.right
-            width: parent.width - Math.round(200 * Theme.zoom)
+            width: parent.width - Math.round(130 * Theme.zoom)
             height: parent.height - 1
             verticalAlignment: Text.AlignVCenter
             horizontalAlignment: Text.AlignRight
-            elide: Text.ElideLeft
+            elide: Text.ElideRight
             text: line.modelData[1]
             color: Theme.textMuted
             font.family: Theme.monoFamily
@@ -113,7 +113,9 @@ SettingsSheet {
                 onClicked: Backend.openLink("https://github.com/Ryzen1998/llm_panel")
             }
 
+            // (the list at the left has it too: it goes where there is no room)
             PushButton {
+                visible: pg.width >= Math.round(460 * Theme.zoom)
                 iconName: "wand-sparkles"
                 text: qsTr("Run setup again…")
                 onClicked: pg.setupAsked()

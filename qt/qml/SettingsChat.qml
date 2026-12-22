@@ -91,6 +91,7 @@ SettingsSheet {
             desc: qsTr("Lower is more exact, higher more varied.")
 
             ValueSlider {
+                width: Math.min(implicitWidth, Math.round(pg.width * 0.24))
                 anchors.verticalCenter: parent.verticalCenter
                 from: 0
                 to: 1.5
@@ -121,6 +122,7 @@ SettingsSheet {
             words: qsTr("compact summary context full")
 
             ValueSlider {
+                width: Math.min(implicitWidth, Math.round(pg.width * 0.24))
                 anchors.verticalCenter: parent.verticalCenter
                 enabled: pg.s.auto_compact === true
                 from: 50
