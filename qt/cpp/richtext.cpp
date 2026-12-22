@@ -16,6 +16,7 @@ public:
     using QObject::QObject;
     QString html;
     int grown = 0;
+    int recoloured = 0;
 };
 
 Shown *shownOf(QTextDocument *doc)
@@ -95,6 +96,56 @@ bool grow(QTextDocument *doc, const QString &was, const QString &html)
     return true;
 }
 
+// Whether two rich texts differ in nothing but colours ("#rrggbb" in a tag or a style sheet).
+bool onlyColours(const QString &a, const QString &b)
+{
+    if (a.size() != b.size())
+        return false;
+    const QChar *p = a.constData(), *q = b.constData();
+    const qsizetype n = a.size();
+    bool tag = false;
+    for (qsizetype i = 0; i < n; ++i) {
+        const QChar c = p[i];
+        if (c != q[i])
+            return false;
+        // (a "<" or ">" of the words is written "&lt;", "&gt;"; a style sheet is between two tags)
+        if (c == u'<')
+            tag = true;
+        else if (c == u'>')
+            tag = QStringView(a).first(i).endsWith(QLatin1String("<style"));
+        else if (c == u'#' && tag && i + 6 < n)
+            i += 6;
+    }
+    return true;
+}
+
+// The same words in other colours: each piece takes its new format where it stands, so a selection
+// stays, and what is on the screen keeps its place. False: nothing was done.
+bool recolour(QTextDocument *doc, const QString &html)
+{
+    QTextDocument to;
+    to.setUndoRedoEnabled(false);
+    to.setDefaultFont(doc->defaultFont());
+    to.setHtml(html);
+    if (to.blockCount() != doc->blockCount() || to.characterCount() != doc->characterCount())
+        return false;
+    QTextCursor c(doc);
+    c.beginEditBlock();
+    for (QTextBlock b = to.begin(), mine = doc->begin(); b.isValid() && mine.isValid(); b = b.next(), mine = mine.next()) {
+        c.setPosition(mine.position());
+        if (mine.charFormat() != b.charFormat())
+            c.setBlockCharFormat(b.charFormat());
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment f = it.fragment();
+            c.setPosition(f.position());
+            c.setPosition(f.position() + f.length(), QTextCursor::KeepAnchor);
+            c.setCharFormat(f.charFormat());
+        }
+    }
+    c.endEditBlock();
+    return true;
+}
+
 // Every block's text and formats, as one says them.
 QStringList described(const QTextDocument &doc)
 {
@@ -128,12 +179,14 @@ void showRich(QTextDocument *doc, const QString &html)
         return;
     if (!shown->html.isEmpty() && grow(doc, shown->html, html))
         ++shown->grown;
+    else if (!shown->html.isEmpty() && onlyColours(shown->html, html) && recolour(doc, html))
+        ++shown->recoloured;
     else
         doc->setHtml(html);
     shown->html = html;
 }
 
-rust::String compare_grown(rust::Str texts, std::int32_t &grown)
+rust::String compare_grown(rust::Str texts, std::int32_t &grown, std::int32_t &recoloured)
 {
     static int argc = 1;
     static char name[] = "test";
@@ -160,6 +213,7 @@ rust::String compare_grown(rust::Str texts, std::int32_t &grown)
         }
     }
     grown = shownOf(&doc)->grown;
+    recoloured = shownOf(&doc)->recoloured;
     const QByteArray u = why.toUtf8();
     return rust::String(u.constData(), std::size_t(u.size()));
 }

@@ -67,6 +67,12 @@ pub mod qobject {
         /// The window is closing for Remove: the app is removed once it has.
         #[qinvokable]
         fn remove_app(self: &AppHost);
+        /// The settings about themes (`Theme.asked`), as JSON.
+        #[qinvokable]
+        fn theme_settings(self: &AppHost) -> QString;
+        /// The theme on show, and what the page is told of it (as `Backend.showTheme`, `pageTheme`).
+        #[qinvokable]
+        fn show_theme(self: &AppHost, key: &QString) -> QString;
         /// The window is closing to start again (Restart now).
         #[qinvokable]
         fn restart(self: &AppHost);
@@ -476,6 +482,15 @@ impl qobject::AppHost {
             Ok(m) => self.as_mut().apply_internet(m.internet),
             Err(e) => eprintln!("locallm-app --app {}: the switch wasn't saved: {e}", cx.id),
         }
+    }
+
+    fn theme_settings(&self) -> QString {
+        QString::from(crate::theme::settings().to_string().as_str())
+    }
+
+    fn show_theme(&self, key: &QString) -> QString {
+        crate::theme::show_everywhere(&key.to_string());
+        QString::from(crate::pages::theme_message(crate::theme::now()).as_str())
     }
 
     fn remove_app(&self) {

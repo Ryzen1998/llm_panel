@@ -71,6 +71,8 @@ fn main() {
     let mut builder = CxxQtBuilder::new_qml_module(QmlModule::new("LlmPanel").qml_files(qml))
         .files(files)
         .qt_module("Gui")
+        // the desktop portal, asked whether the desktop is dark (Tools.desktopDark)
+        .qt_module("DBus")
         .qt_module("Quick")
         .qt_module("QuickControls2")
         // the fonts (the same text on Linux and Windows) and the icon

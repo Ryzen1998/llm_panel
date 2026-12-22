@@ -13,6 +13,7 @@ import LlmPanel
 //   resize:WxH (not under the smallest size)  newchat  type:TEXT (composer text, not sent)
 //   fold:1|0 (the sidebar)  code:N (artifact N's source)  wide:1|0 (the pane)  toast:TEXT (!TEXT an error, !!TEXT one that stays)
 //   theme:NAME=VALUE (a Theme value, e.g. zoom=1.25)
+//   stay:select (ten letters of the text with the focus)  stay:keep, then stay:same (the scroll places, the selected words and the composer's are what they were)
 //   rect:TEXT[:N] (where the Nth button named TEXT is: a button's name is its text or tooltip)
 //   submit:TEXT (typed and sent from the composer)  held (the message waiting for the reply)
 //   palette:QUERY  pick:N (the palette's Nth entry)  find:TEXT  findnext  chatmenu  folders
@@ -91,6 +92,7 @@ Item {
     required property var running
     required property var runningPop
     required property var statusBar
+    property string stayed
     property var steps: []
     property int at: 0
     // what place:keep saw
@@ -266,6 +268,25 @@ Item {
         case "frames":
             Tools.resetFrames();
             break;
+        case "stay":
+            {
+                const item = t.win.activeFocusItem;
+                if (arg === "select") {
+                    item.select(5, 15);
+                    break;
+                }
+                const code = t.win.screen === "code";
+                const now = JSON.stringify({
+                    "chat": code ? 0 : Math.round(t.chatView.contentY),
+                    "code": code ? Math.round(t.win.code.transcript.contentY) : 0,
+                    "selected": item && item.selectedText !== undefined ? item.selectedText : null,
+                    "from": item && item.selectionStart !== undefined ? item.selectionStart : -1
+                });
+                if (arg === "keep")
+                    stayed = now;
+                log("stay " + (arg === "keep" ? "kept " : now === stayed ? "same " : "CHANGED from " + stayed + " to ") + now + " " + Theme.key);
+                break;
+            }
         case "stats":
             log("frames " + Tools.frameStats() + " | " + t.win.messages.renderStats());
             break;

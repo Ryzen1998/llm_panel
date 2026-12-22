@@ -1,0 +1,119 @@
+# Chalk: white pages in a pale grey frame, for daylight and bright rooms.
+# Structure is still 1 px lines; a card is white on white with a line and, once it floats, a small
+# hard shadow. One cobalt. The greys lean blue by a hair, so they look clean and not dirty.
+#
+# What each name is for is in ../tokens.toml; its aliases that this file leaves out follow these.
+
+name = "Chalk"
+dark = false
+about = "White and crisp, for bright rooms"
+
+# Surfaces
+bg0 = "#f3f4f6"
+bg1 = "#ffffff"
+bg2 = "#ffffff"
+bg3 = "#f0f1f4"
+bg4 = "#e3e5ea"
+bg5 = "#c9cdd5"
+inset = "#f7f8fa"
+field = "#ffffff"
+toastFill = "#ffffff"
+tipFill = "#ffffff"
+scrim = "#20242c@0.26"
+line = "#e4e6ea"
+lineStrong = "#cfd3da"
+lineHover = "#b3b9c4"
+windowBorder = "#b7bcc6"
+
+# State tints
+hoverTint = "#272e3a@0.05"
+selectTint = "#272e3a@0.10"
+pressTint = "#272e3a@0.14"
+keyTint = "#272e3a@0.08"
+
+# Text
+text = "#13161c"
+textProse = "#23272c"
+textCode = "#2b2e34"
+textDim = "#494d54"
+textMuted = "#5f636a"
+textFaint = "#888c94"
+
+# Accent
+accent = "#1656d5"
+accentHover = "#0346c3"
+accentPressed = "#0039a9"
+textOnAccent = "#ffffff"
+accentSoft = "#296aea@0.11"
+accentSoftHover = "#296aea@0.18"
+accentLine = "#1656d5@0.65"
+accentDim = "#7aa4f2"
+focusRing = "#1656d5@0.67"
+selection = "#296aea@0.2"
+
+# Meaning
+ok = "#007152"
+okSoft = "#18a873@0.14"
+textOnOk = "#ffffff"
+okLine = "#18a873@0.70"
+warn = "#965b01"
+warnSoft = "#f2ad27@0.18"
+warnLine = "#c68102"
+bad = "#a00013"
+badHover = "#88000d"
+badPressed = "#710009"
+badSoft = "#dc3a44@0.12"
+badLine = "#dc3a44@0.60"
+warnWash = "#f2ad27@0.12"
+badWash = "#dc3a44@0.08"
+badRing = "#a00013@0.52"
+textOnBad = "#ffffff"
+closeHover = "#d9453d"
+closePressed = "#b8372f"
+closeInk = "#ffffff"
+hunk = "#296aea@0.07"
+modeReview = "#047781"
+
+# Switches and sliders
+knobOn = "#ffffff"
+handle = "#1656d5"
+
+# Code colours
+synKeyword = "#2d53ca"
+synFunction = "#067272"
+synType = "#8f5d04"
+synNumber = "#b24b0a"
+synString = "#2f7434"
+synComment = "#6d7178"
+
+# Terminal colours: the inks a program expects on a light ground. Black is the darkest, "white" a grey that can be read here
+termBlack = "#05070c"
+termRed = "#c52c2a"
+termGreen = "#1d7d3e"
+termYellow = "#986603"
+termBlue = "#285cc2"
+termMagenta = "#9240a4"
+termCyan = "#107c8b"
+termBrightRed = "#b00c15"
+termBrightGreen = "#0f6a31"
+termBrightYellow = "#845500"
+termBrightBlue = "#1148b3"
+termBrightMagenta = "#7f2c91"
+termBrightCyan = "#056774"
+termWhite = "#6d7178"
+termBrightBlack = "#8b8f97"
+termBrightWhite = "#6d7178"
+
+# A diagram's lines
+pageFaint = "#5f636a"
+
+# Shadows
+shadowPopupColor = "#1b2333@0.18"
+shadowPopupBlur = 22
+shadowPopupY = 6
+shadowDialogColor = "#1b2333@0.26"
+shadowDialogBlur = 48
+shadowDialogY = 16
+shadowDockColor = "#1b2333@0.12"
+shadowDockBlur = 20
+shadowDockY = 5

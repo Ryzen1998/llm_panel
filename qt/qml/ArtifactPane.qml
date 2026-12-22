@@ -561,8 +561,31 @@ Rectangle {
                 else if (m.t === "left") {
                     pane.frameGone = true;
                     pane.problem = qsTr("The artifact tried to go to %1, which artifacts can't.").arg(m.uri);
-                } else if (m.t === "loaded" && !pane.frameGone)
-                    pane.problem = "";
+                } else if (m.t === "loaded") {
+                    if (!pane.frameGone)
+                        pane.problem = "";
+                    // the theme changed while the page was on its way
+                    if (madeIn !== Theme.key)
+                        tellTheme();
+                }
+            }
+
+            // the theme the page was made in. A page LocalLM made (a document, a diagram) follows
+            // the theme where it stands; one the model wrote keeps its own colours.
+            property string madeIn: Theme.key
+            onUrlChanged: madeIn = Theme.key
+
+            function tellTheme() {
+                madeIn = Theme.key;
+                runJavaScript("window.lpTheme && lpTheme(" + Backend.pageTheme() + ")");
+            }
+
+            Connections {
+                function onKeyChanged() {
+                    web.tellTheme();
+                }
+
+                target: Theme
             }
         }
 

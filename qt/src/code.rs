@@ -620,8 +620,13 @@ fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &En
             }
         }
         Msg::Look(look) => {
-            v.look = Some(look);
+            v.look = Some(look.clone());
             v.colours = Default::default();
+            // (after the rows sent before, which may have come with their blocks made)
+            for list in [&v.items, &v.changes].into_iter().flatten() {
+                let look = look.clone();
+                let _ = list.queue(move |m| m.look_again(look));
+            }
         }
         Msg::Procs(t) => {
             v.procs_seq = u64::MAX;
@@ -1465,8 +1470,30 @@ impl qobject::CodeItems {
 
     fn set_look(mut self: Pin<&mut Self>, json: &QString) {
         let look = Look::from_json(&json.to_string());
-        self.as_mut().rust_mut().look = look.clone();
-        send(Msg::Look(look));
+        if look != self.look {
+            self.as_mut().rust_mut().look = look.clone();
+            send(Msg::Look(look));
+        }
+    }
+
+    /// Every message's blocks are made again in this look, as each is on the screen.
+    fn look_again(mut self: Pin<&mut Self>, look: Look) {
+        {
+            let mut m = self.as_mut().rust_mut();
+            m.look = look;
+            m.colours.take();
+        }
+        for r in &self.rows {
+            r.blocks.take();
+        }
+        if self.rows.is_empty() {
+            return;
+        }
+        let mut roles = cxx_qt_lib::QList::<i32>::default();
+        roles.append(BLOCKS);
+        let root = QModelIndex::default();
+        let (first, last) = (self.index(0, 0, &root), self.index(self.rows.len() as i32 - 1, 0, &root));
+        self.as_mut().data_changed(&first, &last, &roles);
     }
 
     fn role_names(&self) -> QHash<QHashPair_i32_QByteArray> {

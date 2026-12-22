@@ -12,6 +12,7 @@
 #![cfg_attr(not(feature = "webengine"), allow(dead_code))]
 use crate::assets;
 use crate::pages::{self, Kind, Version};
+use crate::theme;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -22,8 +23,6 @@ const FRAME: &str = "lpart://localhost";
 const CHROME_SRC: &str = "llmpanel:";
 const FRAME_SRC: &str = "lpart:";
 const FRAME_HTML: &str = include_str!("artifact-frame.html");
-/// The page colour behind an artifact while it loads (Theme.qml's bg).
-const BG: &str = "#111214";
 
 #[cxx::bridge(namespace = "lp")]
 mod ffi {
@@ -63,6 +62,12 @@ pub fn register(kind: &str, title: &str, source: &str) -> String {
     let hash = v.hash();
     store().known.insert(hash.clone(), v);
     format!("{CHROME}/show/{hash}")
+}
+
+/// The pages are made again in the theme on show the next time they're asked for. The one in the
+/// pane is told by the window (`Backend.pageTheme`), so it keeps its place.
+pub fn show_theme() {
+    store().pages.clear();
 }
 
 /// Only the page around the artifact, artifact pages and what they make themselves (`about:`,
@@ -158,9 +163,9 @@ fn serve_chrome(path: &str) -> ffi::Reply {
     if let Some(hash) = path.strip_prefix("/show/") {
         let Some(kind) = store().known.get(hash).map(|v| v.kind) else { return not_found() };
         // white behind web pages and React, which may leave their background to the browser (as in
-        // the viewer), dark behind the others
-        let frame_bg = if matches!(kind, Kind::Html | Kind::React) { "#ffffff" } else { BG };
-        let html = FRAME_HTML.replace("__SRC__", &format!("{FRAME}/a/{hash}/")).replace("__FRAME_BG__", frame_bg).replace("__BG__", BG);
+        // the viewer), the window's own colour behind the others
+        let frame_bg = if matches!(kind, Kind::Html | Kind::React) { "#ffffff" } else { "var(--bg)" };
+        let html = FRAME_HTML.replace("__SRC__", &format!("{FRAME}/a/{hash}/")).replace("__FRAME_BG__", frame_bg).replace("__BG__", theme::now().css("bg1"));
         return reply("text/html; charset=utf-8", html.into_bytes(), Some(chrome_csp()));
     }
     if let Some(f) = path.strip_prefix("/fonts/").and_then(assets::font) {
@@ -313,7 +318,7 @@ mod tests {
         assert!(html.contains(&format!("src=\"lpart://localhost/a/{hash}/\"")), "{html}");
         assert!(html.contains("sandbox=\"allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock\""));
         assert!(chrome.csp.contains("frame-src lpart:") && chrome.csp.contains("form-action 'none'"), "{}", chrome.csp);
-        assert!(html.contains(&format!("background: {BG}; }}")) && !html.contains("__"), "a document's frame is dark: {html}");
+        assert!(html.contains(&format!("background: var(--bg); }}")) && !html.contains("__"), "a document's frame has the window's colour: {html}");
         let react = String::from_utf8(serve(&register("react", "App", "export default () => null")).body).unwrap();
         assert!(react.contains("background: #ffffff; }"), "a React page's frame is white, as in the viewer: {react}");
 

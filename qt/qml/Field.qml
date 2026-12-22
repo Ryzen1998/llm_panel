@@ -60,7 +60,7 @@ TextField {
 
     background: Rectangle {
         radius: Theme.radiusSm
-        color: f.enabled ? Theme.inset : Theme.bg1
+        color: f.enabled ? Theme.field : Theme.bg1
         border.color: !f.enabled ? Theme.line : f.error !== "" ? Theme.bad : f.activeFocus ? Theme.accent : f.hovered ? Theme.bg5 : Theme.lineStrong
 
         FocusRing {

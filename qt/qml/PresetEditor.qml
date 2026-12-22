@@ -68,7 +68,7 @@ FormDialog {
             width: parent.width
             height: Math.round(132 * Theme.zoom)
             radius: Theme.radius
-            color: Theme.inset
+            color: Theme.field
             border.color: promptArea.activeFocus ? Theme.accent : Theme.lineStrong
 
             ScrollView {

@@ -96,7 +96,7 @@ Item {
             width: parent.width
             height: said.height + 2 * Math.round(7 * Theme.zoom) + 1
             visible: pane.watch.leftover > 0
-            color: Theme.tint(Theme.warn, 0.05)
+            color: Theme.warnWash
 
             Icon {
                 x: Theme.space12

@@ -4,11 +4,12 @@
 //!   map for bare imports (`import * as THREE from "three"`), and the helper script.
 //! - react: a page that loads React, Tailwind and the libraries the component imports, compiles
 //!   the component with Babel and renders its default export.
-//! - svg, mermaid, markdown: pages styled like LLM Panel around the image, diagram or document.
+//! - svg, mermaid, markdown: pages styled like LocalLM's window around the image, diagram or document.
 //!
 //! The helper script (`helper.js`) reports errors, blocked requests and link clicks to the window
 //! around the frame, which shows them; the frame can't open anything itself.
 use pulldown_cmark::{Options, Parser, html};
+use crate::theme::{self, Theme};
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,21 +132,64 @@ macro_rules! scrollbar_css {
 }
 const SCROLLBAR_CSS: &str = scrollbar_css!();
 
-/// Fonts and colours shared by the pages made here: Graphite (`design/system/SPEC.md`), the
-/// window's own values (`qt/qml/Theme.qml`): bg1, bg2, bg3, line, lineStrong, textProse, text,
-/// textDim, textMuted, accent, inset, bad.
+/// Fonts, and the look shared by the pages made here: the window's own (`design/system/SPEC.md`), in
+/// the theme's colours ([`vars`]).
 const BASE_CSS: &str = concat!(
     r#"
 @font-face { font-family: Inter; src: url(/fonts/Inter-Regular.ttf); font-weight: 400; }
 @font-face { font-family: Inter; src: url(/fonts/Inter-SemiBold.ttf); font-weight: 600; }
 @font-face { font-family: "Adwaita Mono"; src: url(/fonts/AdwaitaMono-Regular.ttf); }
-:root { color-scheme: dark; --bg: #111214; --surface: #17181b; --raised: #1d1f23; --border: #1f2126;
-  --border-strong: #2b2e35; --text: #dcdde1; --strong: #e8e9ec; --muted: #a4a8b0; --faint: #7b808a;
-  --accent: #6e8bff; --code: #0c0d0f; --err: #f06a62; }
 html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 Inter, system-ui, sans-serif; }
 "#,
     scrollbar_css!()
 );
+
+/// The CSS variables of the pages made here, and the tokens they are.
+const VARS: [(&str, &str); 14] = [
+    ("--bg", "bg1"),
+    ("--surface", "bg2"),
+    ("--raised", "bg3"),
+    ("--border", "line"),
+    ("--border-strong", "lineStrong"),
+    ("--text", "textProse"),
+    ("--strong", "text"),
+    ("--muted", "textDim"),
+    ("--faint", "pageFaint"),
+    ("--accent", "link"),
+    ("--code", "inset"),
+    ("--err", "bad"),
+    ("--err-line", "badLine"),
+    ("--err-soft", "badSoft"),
+];
+
+fn scheme(t: &Theme) -> &'static str {
+    if t.dark { "dark" } else { "light" }
+}
+
+/// `:root`'s rule for a theme.
+fn vars(t: &Theme) -> String {
+    let all: String = VARS.iter().map(|(v, token)| format!(" {v}: {};", t.css(token))).collect();
+    format!(":root {{ color-scheme: {};{all} }}", scheme(t))
+}
+
+/// What a page made here gets when the theme changes under it ([`FOLLOW`]), as JSON. The pages a
+/// model wrote get it too and do nothing with it: their colours are their own.
+pub fn theme_message(t: &Theme) -> String {
+    let vars: Map<String, Value> = VARS.iter().map(|(v, token)| (v.to_string(), t.css(token).into())).collect();
+    json!({"lp": 1, "t": "theme", "scheme": scheme(t), "vars": vars, "mermaid": mermaid_vars(t)}).to_string()
+}
+
+/// The page's side of it. A diagram is drawn again (`lpDraw`).
+const FOLLOW: &str = r#"<script>
+addEventListener("message", (e) => {
+  const d = e.data;
+  if (e.source !== parent || !d || d.lp !== 1 || d.t !== "theme") return;
+  const root = document.documentElement.style;
+  root.colorScheme = d.scheme;
+  for (const k in d.vars) root.setProperty(k, d.vars[k]);
+  if (window.lpDraw) window.lpDraw(d.mermaid);
+});
+</script>"#;
 
 // ------------------------------------------------------------------ html
 
@@ -463,8 +507,9 @@ pub fn svg_page(title: &str) -> String {
 <meta charset="utf-8">
 <title>{title}</title>
 <script>{HELPER}</script>
+{FOLLOW}
 <style>
-{BASE_CSS}
+{vars}{BASE_CSS}
 html, body {{ height: 100%; margin: 0; overflow: hidden; }}
 /* a body of fixed height, so the image can fill it (a grid row would take the image's height) */
 body {{ box-sizing: border-box; padding: 24px; }}
@@ -478,59 +523,82 @@ img {{ width: 100%; height: 100%; object-fit: contain; display: block; }}
 </html>
 "#,
         title = esc(title),
+        vars = vars(theme::now()),
     )
 }
 
 // ------------------------------------------------------------------ mermaid
 
-fn mermaid_init() -> &'static str {
-    r##"mermaid.initialize({
+/// Mermaid's `themeVariables`, from the tokens.
+fn mermaid_vars(t: &Theme) -> Value {
+    const OF: &[(&str, &str)] = &[
+        ("background", "bg1"),
+        ("primaryColor", "bg3"),
+        ("primaryTextColor", "text"),
+        ("primaryBorderColor", "lineStrong"),
+        ("secondaryColor", "bg4"),
+        ("secondaryTextColor", "text"),
+        ("secondaryBorderColor", "lineStrong"),
+        ("tertiaryColor", "bg2"),
+        ("tertiaryTextColor", "textProse"),
+        ("tertiaryBorderColor", "lineStrong"),
+        ("lineColor", "pageFaint"),
+        ("textColor", "textProse"),
+        ("mainBkg", "bg3"),
+        ("nodeBorder", "lineStrong"),
+        ("clusterBkg", "bg2"),
+        ("clusterBorder", "lineStrong"),
+        ("titleColor", "text"),
+        ("edgeLabelBackground", "bg2"),
+        ("noteBkgColor", "bg4"),
+        ("noteTextColor", "text"),
+        ("noteBorderColor", "accent"),
+        ("actorBkg", "bg3"),
+        ("actorBorder", "lineStrong"),
+        ("actorTextColor", "text"),
+        ("signalColor", "textProse"),
+        ("signalTextColor", "textProse"),
+        ("labelBoxBkgColor", "bg3"),
+        ("labelBoxBorderColor", "lineStrong"),
+        ("labelTextColor", "text"),
+        ("loopTextColor", "textProse"),
+        ("activationBkgColor", "bg4"),
+        ("activationBorderColor", "accent"),
+        ("sequenceNumberColor", "bg1"),
+        ("pie1", "accent"),
+        ("pie2", "synFunction"),
+        ("pie3", "ok"),
+        ("pie4", "warn"),
+        ("pie5", "synKeyword"),
+        ("pie6", "bad"),
+        ("pieTitleTextColor", "text"),
+        ("pieSectionTextColor", "bg1"),
+        ("pieLegendTextColor", "textProse"),
+        ("pieStrokeColor", "bg1"),
+        ("git0", "accent"),
+        ("git1", "synFunction"),
+        ("git2", "ok"),
+        ("git3", "warn"),
+    ];
+    let mut v = json!({"darkMode": t.dark, "fontFamily": "Inter, system-ui, sans-serif", "fontSize": "15px"});
+    for (name, token) in OF {
+        v[*name] = t.css(token).into();
+    }
+    v
+}
+
+fn mermaid_init(t: &Theme) -> String {
+    format!(
+        r#"const lpMermaid = (vars) => mermaid.initialize({{
   startOnLoad: false,
   securityLevel: "strict",
   theme: "base",
   fontFamily: "Inter, system-ui, sans-serif",
-  themeVariables: {
-    darkMode: true,
-    background: "#111214",
-    fontFamily: "Inter, system-ui, sans-serif",
-    fontSize: "15px",
-    primaryColor: "#1d1f23",
-    primaryTextColor: "#e8e9ec",
-    primaryBorderColor: "#2b2e35",
-    secondaryColor: "#26282e",
-    secondaryTextColor: "#e8e9ec",
-    secondaryBorderColor: "#2b2e35",
-    tertiaryColor: "#17181b",
-    tertiaryTextColor: "#dcdde1",
-    tertiaryBorderColor: "#2b2e35",
-    lineColor: "#7b808a",
-    textColor: "#dcdde1",
-    mainBkg: "#1d1f23",
-    nodeBorder: "#2b2e35",
-    clusterBkg: "#17181b",
-    clusterBorder: "#2b2e35",
-    titleColor: "#e8e9ec",
-    edgeLabelBackground: "#17181b",
-    noteBkgColor: "#26282e",
-    noteTextColor: "#e8e9ec",
-    noteBorderColor: "#6e8bff",
-    actorBkg: "#1d1f23",
-    actorBorder: "#2b2e35",
-    actorTextColor: "#e8e9ec",
-    signalColor: "#dcdde1",
-    signalTextColor: "#dcdde1",
-    labelBoxBkgColor: "#1d1f23",
-    labelBoxBorderColor: "#2b2e35",
-    labelTextColor: "#e8e9ec",
-    loopTextColor: "#dcdde1",
-    activationBkgColor: "#26282e",
-    activationBorderColor: "#6e8bff",
-    sequenceNumberColor: "#111214",
-    pie1: "#6e8bff", pie2: "#7fd6c2", pie3: "#3fcf8e", pie4: "#f0b450", pie5: "#9aa9ff", pie6: "#f06a62",
-    pieTitleTextColor: "#e8e9ec", pieSectionTextColor: "#111214", pieLegendTextColor: "#dcdde1", pieStrokeColor: "#111214",
-    git0: "#6e8bff", git1: "#7fd6c2", git2: "#3fcf8e", git3: "#f0b450",
-  },
-});"##
+  themeVariables: vars,
+}});
+lpMermaid({});"#,
+        mermaid_vars(t)
+    )
 }
 
 pub fn mermaid_page(title: &str) -> String {
@@ -541,14 +609,15 @@ pub fn mermaid_page(title: &str) -> String {
 <meta charset="utf-8">
 <title>{title}</title>
 <script>{HELPER}</script>
+{FOLLOW}
 <style>
-{BASE_CSS}
+{vars}{BASE_CSS}
 body {{ box-sizing: border-box; min-height: 100vh; padding: 32px; display: flex; align-items: flex-start; justify-content: center; }}
 #out {{ width: 100%; display: flex; justify-content: center; }}
 #out svg {{ max-width: 100%; height: auto; }}
 .lp-wait {{ color: var(--muted); margin-top: 20vh; }}
 .lp-fail {{ max-width: 720px; width: 100%; margin-top: 8vh; padding: 16px 18px; border-radius: 12px;
-  border: 1px solid rgba(240, 106, 98, 0.5); background: rgba(240, 106, 98, 0.11); color: var(--text); }}
+  border: 1px solid var(--err-line); background: var(--err-soft); color: var(--text); }}
 .lp-fail b {{ color: var(--err); font-weight: 600; }}
 .lp-fail pre {{ margin: 10px 0 0; font: 13px/1.5 "Adwaita Mono", ui-monospace, monospace; white-space: pre-wrap; color: var(--muted); }}
 </style>
@@ -558,9 +627,10 @@ body {{ box-sizing: border-box; min-height: 100vh; padding: 32px; display: flex;
 <div id="out"><div class="lp-wait">Drawing…</div></div>
 <script>
 {init}
-(async () => {{
+const source = fetch("source.mmd").then((r) => r.text());
+const draw = async () => {{
   const out = document.getElementById("out");
-  const src = await (await fetch("source.mmd")).text();
+  const src = await source;
   try {{
     const r = await mermaid.render("lp-diagram", src);
     out.innerHTML = typeof r === "string" ? r : r.svg;
@@ -573,13 +643,16 @@ body {{ box-sizing: border-box; min-height: 100vh; padding: 32px; display: flex;
     out.replaceChildren(box);
     window.__lpReport && window.__lpReport("Mermaid: " + String((e && e.message) || e).split("\n")[0]);
   }}
-}})();
+}};
+draw();
+window.lpDraw = (vars) => {{ lpMermaid(vars); draw(); }};
 </script>
 </body>
 </html>
 "#,
         title = esc(title),
-        init = mermaid_init(),
+        vars = vars(theme::now()),
+        init = mermaid_init(theme::now()),
     )
 }
 
@@ -601,10 +674,21 @@ pub fn markdown_html(source: &str) -> String {
         .collect()
 }
 
+/// A document's diagrams, drawn, and drawn again from their words in another theme.
+const DRAW_ALL: &str = r#"const diagrams = [...document.querySelectorAll("pre.mermaid")].map((el) => [el, el.textContent]);
+const draw = () => mermaid.run({ querySelector: "pre.mermaid" }).catch(e => window.__lpReport && window.__lpReport("Mermaid: " + (e && e.message || e)));
+draw();
+window.lpDraw = (vars) => {
+  lpMermaid(vars);
+  for (const [el, words] of diagrams) { el.removeAttribute("data-processed"); el.textContent = words; }
+  draw();
+};
+"#;
+
 pub fn markdown_page(title: &str, source: &str) -> String {
     let body = markdown_html(source);
     let mermaid = if body.contains("<pre class=\"mermaid\">") {
-        format!("<script src=\"/lib/mermaid.js\"></script>\n<script>\n{}\nmermaid.run({{ querySelector: \"pre.mermaid\" }}).catch(e => window.__lpReport && window.__lpReport(\"Mermaid: \" + (e && e.message || e)));\n</script>\n", mermaid_init())
+        format!("<script src=\"/lib/mermaid.js\"></script>\n<script>\n{}\n{DRAW_ALL}</script>\n", mermaid_init(theme::now()))
     } else {
         String::new()
     };
@@ -616,8 +700,9 @@ pub fn markdown_page(title: &str, source: &str) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
 <script>{HELPER}</script>
+{FOLLOW}
 <style>
-{BASE_CSS}
+{vars}{BASE_CSS}
 main {{ max-width: 760px; margin: 0 auto; padding: 40px 32px 80px; }}
 h1, h2, h3, h4, h5, h6 {{ color: var(--strong); font-weight: 600; line-height: 1.3; margin: 1.6em 0 0.6em; }}
 h1 {{ font-size: 1.9em; margin-top: 0.2em; }}
@@ -648,6 +733,7 @@ input[type=checkbox] {{ accent-color: var(--accent); }}
 </html>
 "#,
         title = esc(title),
+        vars = vars(theme::now()),
     )
 }
 

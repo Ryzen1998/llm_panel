@@ -29,6 +29,27 @@ ApplicationWindow {
     // the window closes for Remove or Restart now: nothing more to ask
     property bool leaving: false
 
+    // the main window's theme, as the settings had it when this window came to the front last
+    onActiveChanged: if (active)
+        showTheme()
+    Component.onCompleted: showTheme()
+
+    // asked only while the theme goes with it
+    property bool follows: false
+    readonly property bool desktopDark: follows && Tools.desktopDark
+    onDesktopDarkChanged: showTheme()
+
+    function showTheme() {
+        const s = JSON.parse(AppHost.themeSettings());
+        follows = s.theme === "system";
+        const to = Theme.asked(s, follows && Tools.desktopDark);
+        if (to === Theme.key)
+            return;
+        const page = AppHost.showTheme(to);
+        Theme.apply(to);
+        web.runJavaScript("window.lpTheme && lpTheme(" + page + ")");
+    }
+
     function reload() {
         frameGone = false;
         link = "";

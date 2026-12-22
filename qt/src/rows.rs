@@ -371,14 +371,41 @@ mod tests {
                     // then all of it, and other, shorter code in the same place
                     cuts.extend([code.len(), code.floor_char_boundary(code.len() / 2)]);
                     let shown: Vec<String> = cuts.iter().map(|n| format!("{sheet}{}", c.of(0, &block(&code[..*n], lang), &look)).replace('\0', "")).collect();
-                    let mut grown = 0;
-                    let why = crate::start::ffi::compare_grown(&shown.join("\0"), &mut grown);
+                    let (mut grown, mut recoloured) = (0, 0);
+                    let why = crate::start::ffi::compare_grown(&shown.join("\0"), &mut grown, &mut recoloured);
                     assert_eq!(why, "", "{lang}: {code:?}");
                     (texts, added) = (texts + shown.len() as i32, added + grown);
                 }
             }
         }
         assert!(added * 2 > texts, "{added} of {texts} were added to what was there");
+        // another theme: the same words, recoloured where they stand, as if set whole
+        let looks: Vec<Look> = crate::themes::THEMES
+            .iter()
+            .map(|t| Look {
+                text: t.css("textCode").into(),
+                dim: t.css("textDim").into(),
+                link: t.css("link").into(),
+                code_bg: t.css("bg3").into(),
+                code_fg: t.css("text").into(),
+                border: t.css("lineStrong").into(),
+                syntax: t.key.into(),
+                ..Default::default()
+            })
+            .collect();
+        let words = "# A heading\n\nSome *words* with `code`, **strong** and [a link](https://example.com) #6e8bff.\n\n1. one\n2. two\n   - in it\n\n> a quote\n\n| a | b |\n|---|--:|\n| `x` | 1 < 2 |\n";
+        let in_all = |make: &dyn Fn(&Look) -> String, what: &str| {
+            let shown: Vec<String> = looks.iter().chain([&looks[0]]).map(make).collect();
+            let (mut grown, mut recoloured) = (0, 0);
+            assert_eq!(crate::start::ffi::compare_grown(&shown.join("\0"), &mut grown, &mut recoloured), "", "{what}");
+            assert_eq!(recoloured + grown, looks.len() as i32, "{what}: set again whole");
+        };
+        for i in 0..markdown::blocks(words, false, &looks[0]).len() {
+            in_all(&|l| format!("<style>b{{color:{}}} li{{color:{}}}</style>{}", l.code_fg, l.dim, markdown::blocks(words, false, l)[i].html), &format!("block {i}"));
+        }
+        for (lang, code) in SAMPLES {
+            in_all(&|l| markdown::highlight(&code.replace('\0', ""), lang, l), lang);
+        }
     }
 
     fn block(code: &str, lang: &str) -> Block {

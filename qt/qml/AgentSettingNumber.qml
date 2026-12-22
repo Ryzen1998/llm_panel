@@ -86,7 +86,7 @@ Field {
 
     background: Rectangle {
         radius: Theme.radiusSm
-        color: n.enabled ? Theme.inset : Theme.bg1
+        color: n.enabled ? Theme.field : Theme.bg1
         border.color: n.edge
 
         FocusRing {

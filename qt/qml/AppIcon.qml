@@ -13,8 +13,8 @@ Item {
     // room left around the tile: none in the window; the launchers' icons keep 1/16 of their side,
     // as other apps' icons do
     property real margin: 0
-    // the terminal palette's six hues: neutral colours, not the meaning colours
-    readonly property var tones: [Theme.termBlue, Theme.termCyan, Theme.termGreen, Theme.termYellow, Theme.termRed, Theme.termMagenta]
+    // the same in every theme: an icon stays as it was written to disk
+    readonly property var tones: [Theme.iconBlue, Theme.iconCyan, Theme.iconGreen, Theme.iconYellow, Theme.iconRed, Theme.iconMagenta]
     readonly property real side: size - 2 * margin
     readonly property string letters: initials(name, side < 24 ? 1 : 2)
 
@@ -67,7 +67,7 @@ Item {
             anchors.verticalCenterOffset: Math.round(a.side * 0.01)
             text: a.letters
             textFormat: Text.PlainText
-            color: Theme.textOnAccent
+            color: Theme.iconInk
             font.family: Theme.fontFamily
             font.weight: Theme.weightStrong
             font.pixelSize: Math.max(6, Math.round(a.side * (a.letters.length > 1 ? 0.4 : 0.52)))

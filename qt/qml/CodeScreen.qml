@@ -97,6 +97,14 @@ Item {
     }
 
     Connections {
+        function onLookChanged() {
+            items.setLook(Prose.look);
+        }
+
+        target: Prose
+    }
+
+    Connections {
         function onToast(text, bad) {
             scr.toast(text, bad);
         }

@@ -1,0 +1,119 @@
+# Fog: light that never glares: an overcast sky, for tired eyes and evenings by a lamp.
+# Nothing is white. The page is a mid grey with a breath of blue; what is raised, and code,
+# is lighter than the page. A deep teal is the accent.
+#
+# What each name is for is in ../tokens.toml; its aliases that this file leaves out follow these.
+
+name = "Fog"
+dark = false
+about = "Soft grey, light without the glare"
+
+# Surfaces
+bg0 = "#d0d6da"
+bg1 = "#dde2e5"
+bg2 = "#e9edef"
+bg3 = "#d3dadd"
+bg4 = "#c8d0d4"
+bg5 = "#aab4ba"
+inset = "#e6eaec"
+field = "#eff2f3"
+toastFill = "#edf0f2"
+tipFill = "#edf0f2"
+scrim = "#1c262b@0.28"
+line = "#c9d0d5"
+lineStrong = "#b2bbc1"
+lineHover = "#95a0a7"
+windowBorder = "#8e9aa1"
+
+# State tints
+hoverTint = "#203138@0.05"
+selectTint = "#203138@0.10"
+pressTint = "#203138@0.14"
+keyTint = "#203138@0.08"
+
+# Text
+text = "#121a1d"
+textProse = "#20282b"
+textCode = "#252d30"
+textDim = "#394145"
+textMuted = "#4a5357"
+textFaint = "#6f787d"
+
+# Accent
+accent = "#005860"
+accentHover = "#00494f"
+accentPressed = "#003b40"
+textOnAccent = "#f4f7f7"
+accentSoft = "#086a73@0.11"
+accentSoftHover = "#086a73@0.18"
+accentLine = "#005860@0.65"
+accentDim = "#69959a"
+focusRing = "#005860@0.68"
+selection = "#086a73@0.24"
+
+# Meaning
+ok = "#025f46"
+okSoft = "#12906a@0.14"
+textOnOk = "#f4f7f7"
+okLine = "#12906a@0.70"
+warn = "#7c4800"
+warnSoft = "#d98c1a@0.18"
+warnLine = "#a56300"
+bad = "#7c0008"
+badHover = "#650004"
+badPressed = "#4f0002"
+badSoft = "#c33a3a@0.12"
+badLine = "#c33a3a@0.60"
+warnWash = "#d98c1a@0.12"
+badWash = "#c33a3a@0.08"
+badRing = "#7c0008@0.51"
+textOnBad = "#f4f7f7"
+closeHover = "#d9453d"
+closePressed = "#b8372f"
+closeInk = "#ffffff"
+hunk = "#086a73@0.07"
+modeReview = "#204b7f"
+
+# Switches and sliders
+knobOn = "#f4f7f7"
+handle = "#005860"
+
+# Code colours
+synKeyword = "#224a8d"
+synFunction = "#045c59"
+synType = "#6f4a06"
+synNumber = "#8e3b1c"
+synString = "#2c5c2f"
+synComment = "#556065"
+
+# Terminal colours: the inks a program expects on a light ground. Black is the darkest, "white" a grey that can be read here
+termBlack = "#03080b"
+termRed = "#ab2e2a"
+termGreen = "#226d39"
+termYellow = "#855b15"
+termBlue = "#2651a6"
+termMagenta = "#7f3b8e"
+termCyan = "#1d6d7a"
+termBrightRed = "#961718"
+termBrightGreen = "#155b2c"
+termBrightYellow = "#724a0d"
+termBrightBlue = "#123e97"
+termBrightMagenta = "#6c297b"
+termBrightCyan = "#105863"
+termWhite = "#616a6e"
+termBrightBlack = "#7d868b"
+termBrightWhite = "#616a6e"
+
+# A diagram's lines
+pageFaint = "#4a5357"
+
+# Shadows
+shadowPopupColor = "#142224@0.22"
+shadowPopupBlur = 26
+shadowPopupY = 7
+shadowDialogColor = "#142224@0.32"
+shadowDialogBlur = 54
+shadowDialogY = 18
+shadowDockColor = "#142224@0.15"
+shadowDockBlur = 22
+shadowDockY = 6

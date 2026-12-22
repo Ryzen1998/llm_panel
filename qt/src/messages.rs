@@ -893,6 +893,9 @@ impl qobject::MessageModel {
             self.as_mut().end_reset_model();
         } else {
             self.as_mut().replace_from(u.start, u.rows);
+            if u.relook {
+                self.as_mut().colour_again();
+            }
             if u.streaming || u.done.is_some() {
                 let us = t.elapsed().as_micros().min(u32::MAX as u128) as u32;
                 self.as_mut().rust_mut().update_us.push(us);
@@ -933,6 +936,20 @@ impl qobject::MessageModel {
         self.as_mut().put_streaming(busy);
         if let Some(e) = u.done {
             self.as_mut().reply_done(QString::from(e.as_str()));
+        }
+    }
+
+    /// Every code row loses its colours; those on the screen ask for new ones.
+    fn colour_again(mut self: Pin<&mut Self>) {
+        for r in &self.rows {
+            r.code_html.take();
+        }
+        let mut roles = QList::<i32>::default();
+        roles.append(CODE_HTML);
+        let root = QModelIndex::default();
+        for i in (0..self.rows.len()).filter(|i| self.rows[*i].kind.is_code()).collect::<Vec<_>>() {
+            let at = self.index(i as i32, 0, &root);
+            self.as_mut().data_changed(&at, &at, &roles);
         }
     }
 

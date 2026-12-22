@@ -1,0 +1,108 @@
+# Umber: a room lit by one lamp, for the evening.
+# Brown-black, never grey; text the colour of old paper; brass for the accent, dark letters on it.
+# Amber leans to orange here, so that what needs you is not taken for the accent.
+#
+# What each name is for is in ../tokens.toml; its aliases that this file leaves out follow these.
+
+name = "Umber"
+dark = true
+about = "Warm and dim, for the evening"
+
+# Surfaces
+bg0 = "#15110d"
+bg1 = "#1b1611"
+bg2 = "#231d17"
+bg3 = "#2b241c"
+bg4 = "#372e25"
+bg5 = "#463b2f"
+scrim = "#0b0805@0.62"
+line = "#2a231b"
+lineStrong = "#3a3026"
+lineHover = "#4a3e31"
+
+# State tints
+hoverTint = "#f3dfc0@0.055"
+selectTint = "#f3dfc0@0.10"
+pressTint = "#f3dfc0@0.14"
+keyTint = "#f3dfc0@0.09"
+
+# Text
+text = "#ebe3d9"
+textProse = "#dfd8ce"
+textCode = "#dbd3c9"
+textDim = "#b5aea4"
+textMuted = "#9d968c"
+textFaint = "#706960"
+
+# Accent
+accent = "#dfc084"
+accentHover = "#edcd8f"
+accentPressed = "#ccad70"
+textOnAccent = "#211707"
+accentSoft = "#dfc084@0.12"
+accentSoftHover = "#dfc084@0.19"
+accentLine = "#dfc084@0.46"
+accentDim = "#7b5f20"
+focusRing = "#dfc084@0.46"
+selection = "#dfc084@0.26"
+
+# Meaning
+ok = "#6ccb9b"
+okSoft = "#6ccb9b@0.11"
+textOnOk = "#15110d"
+okLine = "#6ccb9b@0.45"
+warn = "#f79643"
+warnSoft = "#f79643@0.11"
+warnLine = "#f79643@0.53"
+bad = "#ee665b"
+badHover = "#fe786a"
+badPressed = "#d95248"
+badSoft = "#ee665b@0.12"
+badLine = "#ee665b@0.50"
+warnWash = "#f79643@0.06"
+badWash = "#ee665b@0.07"
+badRing = "#ee665b@0.67"
+textOnBad = "#1f0906"
+closeHover = "#d9453d"
+closePressed = "#b8372f"
+closeInk = "#ffffff"
+hunk = "#dfc084@0.07"
+modeReview = "#7cc7c2"
+
+# Switches and sliders
+knobOn = "#211707"
+handle = "#f3eadb"
+
+# Code colours
+synKeyword = "#e69875"
+synFunction = "#cec691"
+synType = "#deb775"
+synNumber = "#db9eab"
+synString = "#a8be82"
+synComment = "#8f8476"
+
+# Terminal colours
+termBlack = "#2b241c"
+termRed = "#ee6e63"
+termGreen = "#76c788"
+termYellow = "#edbb64"
+termBlue = "#7cacdf"
+termMagenta = "#d98bb8"
+termCyan = "#7cc7c2"
+termBrightRed = "#fc9287"
+termBrightGreen = "#95dfa4"
+termBrightYellow = "#f9d68c"
+termBrightBlue = "#9ac5f3"
+termBrightMagenta = "#f0a7d0"
+termBrightCyan = "#9be0db"
+termWhite = "#b5aea4"
+termBrightBlack = "#706960"
+termBrightWhite = "#ebe3d9"
+
+# A diagram's lines
+pageFaint = "#9d968c"
+
+# Shadows
+shadowPopupColor = "#060402@0.55"
+shadowDialogColor = "#060402@0.65"
+shadowDockColor = "#060402@0.40"

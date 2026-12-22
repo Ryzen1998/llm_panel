@@ -79,7 +79,7 @@ Item {
                 Rectangle {
                     anchors.fill: parent
                     radius: Theme.radiusLg
-                    color: m.bad ? Qt.tint(Theme.bg3, Theme.badSoft) : Theme.bg3
+                    color: m.bad ? Qt.tint(Theme.toastFill, Theme.badSoft) : Theme.toastFill
                     border.color: m.bad ? Theme.badLine : Theme.bg5
                 }
 

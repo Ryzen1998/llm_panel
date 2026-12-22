@@ -68,7 +68,7 @@ AbstractButton {
         FocusRing {
             visible: b.visualFocus
             gap: b.filled ? 1 : 0
-            tone: b.kind === "danger" ? Theme.tint(Theme.bad, 0.45) : Theme.focusRing
+            tone: b.kind === "danger" ? Theme.badRing : Theme.focusRing
         }
 
         Behavior on color {
@@ -122,7 +122,7 @@ AbstractButton {
 
                     text: b.hint
                     iconName: b.hintIcon
-                    fill: !b.enabled ? Theme.bg3 : b.filled ? Theme.tint(b.ink, 0.16) : Theme.tint("#ffffff", 0.08)
+                    fill: !b.enabled ? Theme.bg3 : b.filled ? Theme.tint(b.ink, 0.16) : Theme.keyTint
                     ink: !b.enabled ? Theme.textFaint : b.filled ? Theme.tint(b.ink, 0.75) : Theme.textDim
                 }
             }

@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- GENERATED from design/system/tokens.toml by design/src/tokens.py. Change the tokens there, then run it again. -->
+<!-- GENERATED from design/system/tokens.toml and themes/ by design/src/tokens.py. Change them there, then run it again. -->
 <plist version="1.0">
 <dict>
   <key>name</key><string>Graphite</string>
-  <key>author</key><string>LLM Panel</string>
+  <key>author</key><string>LocalLM</string>
   <key>settings</key>
   <array>
     <dict><key>settings</key><dict><key>background</key><string>#0c0d0f</string><key>foreground</key><string>#d5d7dc</string><key>caret</key><string>#6e8bff</string><key>selection</key><string>#2b355c</string><key>lineHighlight</key><string>#17181b</string><key>gutterForeground</key><string>#5c616b</string></dict></dict>

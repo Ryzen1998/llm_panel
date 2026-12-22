@@ -1,16 +1,18 @@
-# LLM Panel design tokens: Graphite (dark).
+# LocalLM's design tokens: Graphite (dark), the default theme, and what every theme shares.
 #
-# The one place values are decided. `python3 design/src/tokens.py` turns this file into
-#   design/system/LlmPanel/Theme.qml  the QML singleton the app reads
-#   design/system/TOKENS.md         the same values as tables, for people
-#   design/system/graphite.tmTheme  the code colours, for syntect
-#   design/src/g/tokens.css         the same values as CSS variables, for the mockups
+# The one place values are decided, with system/themes/*.toml for the other themes.
+# `python3 design/src/tokens.py` turns them into what the app and the mockups read (the list is at
+# the top of that script); `--check` says whether that is up to date, and tests run it.
 #
 # Each token is  name = [value, "what it is for"].
 #   "#rrggbb"        a colour            "#rrggbb@0.13"  a colour at 13 % opacity
 #   "=other"         the same as another token
 #   a number         in a group with px = true it is a size in pixels that follows `zoom`
-# A group's `title` heads its section; `px = true` marks its numbers as sizes.
+# A group's `title` heads its section; `px = true` marks its numbers as sizes; `fixed = true` its
+# colours as the same in every theme.
+#
+# A theme's file gives every colour here that isn't an alias or fixed, and may give the aliases and
+# the shadows' sizes: an alias it leaves out follows the theme's own colour of that name.
 
 [surface]
 title = "Surfaces"
@@ -22,6 +24,9 @@ bg3 = ["#1d1f23", "a default button; a tile on bg2"]
 bg4 = ["#26282e", "tracks, key hints, tags, count pills"]
 bg5 = ["#30333a", "the strongest neutral fill"]
 inset = ["=bg0", "wells: code, diffs, the terminal, text fields"]
+field = ["=inset", "a text field"]
+toastFill = ["=bg3", "a toast"]
+tipFill = ["=bg4", "a tooltip"]
 scrim = ["#06070a@0.62", "over the window, behind a dialog or the palette"]
 
 [line]
@@ -38,6 +43,7 @@ note = "Laid over whatever is underneath, so one value works on every surface."
 hoverTint = ["#c8d2eb@0.055", "under the pointer"]
 selectTint = ["#c8d2eb@0.09", "the selected row, a toggled icon button"]
 pressTint = ["#c8d2eb@0.12", "while pressed"]
+keyTint = ["#ffffff@0.08", "a key hint inside a button that isn't filled"]
 
 [text]
 title = "Text"
@@ -52,6 +58,7 @@ textFaint = ["#5c616b", "disabled text, line numbers, decoration: never words to
 title = "Accent"
 note = "One blue. It marks where you are (selection, focus) and the one main action."
 accent = ["#6e8bff", "the main button, the selection bar, links, focus"]
+link = ["=accent", "a link in words, where the accent is no colour of its own"]
 accentHover = ["#8299ff", "the main button under the pointer"]
 accentPressed = ["#5d79ee", "the main button while pressed"]
 textOnAccent = ["#0a0e1f", "text and icons on the accent"]
@@ -77,10 +84,31 @@ badHover = ["#f58178", "the destructive button under the pointer"]
 badPressed = ["#d9584f", "the destructive button while pressed"]
 badSoft = ["#f06a62@0.11", "the background of a removed line or an error"]
 badLine = ["#f06a62@0.50", "the outline of an error"]
+warnWash = ["#f0b450@0.05", "a whole banner in amber"]
+badWash = ["#f06a62@0.06", "a whole banner in red"]
+badRing = ["#f06a62@0.45", "the focus ring of the destructive button"]
 textOnBad = ["#210a08", "text on the destructive button"]
 closeHover = ["#d9453d", "the window's close button under the pointer (white cross)"]
 closePressed = ["#b8372f", "the window's close button while pressed"]
+closeInk = ["#ffffff", "the cross on it"]
 hunk = ["#6e8bff@0.07", "a diff's @@ line"]
+
+[control]
+title = "Switches and sliders"
+knobOn = ["#ffffff", "the knob of a switch that is on, on the accent"]
+handle = ["#ffffff", "a slider's handle"]
+
+[icon]
+title = "App icons"
+note = "The tiles of installed artifact apps. Written to disk once, so they are the same in every theme."
+fixed = true
+iconBlue = ["#6e8bff", ""]
+iconCyan = ["#5fd0d6", ""]
+iconGreen = ["#3fcf8e", ""]
+iconYellow = ["#f0b450", ""]
+iconRed = ["#f06a62", ""]
+iconMagenta = ["#c08cf5", ""]
+iconInk = ["#0a0e1f", "the letters"]
 
 [mode]
 title = "Code modes"
@@ -92,7 +120,7 @@ modePlan = ["=accent", "Plan: read-only"]
 
 [syntax]
 title = "Code colours"
-note = "Also written out as graphite.tmTheme for syntect."
+note = "Also written out as a .tmTheme for syntect."
 synText = ["=textCode", "names, punctuation"]
 synKeyword = ["#9aa9ff", "keywords, storage"]
 synFunction = ["#7fd6c2", "function and method names"]
@@ -120,6 +148,11 @@ termBrightBlue = ["#97abff", "12"]
 termBrightMagenta = ["#d6b3ff", "13"]
 termBrightCyan = ["#8fe3e8", "14"]
 termBrightWhite = ["#e8e9ec", "15"]
+
+[page]
+title = "Pages"
+note = "The pages LocalLM makes round a Markdown, Mermaid or SVG artifact use the colours above, and this one."
+pageFaint = ["#7b808a", "a diagram's lines"]
 
 [font]
 title = "Type: families and weights"
@@ -239,4 +272,3 @@ userBubble = ["=bg2", "Graphite has no bubble; kept for UserBlock.qml"]
 codeBg = ["=inset", ""]
 inlineCode = ["=text", ""]
 danger = ["=bad", ""]
-syntaxTheme = ["graphite", "falls back to base16-ocean.dark until graphite.tmTheme is loaded"]

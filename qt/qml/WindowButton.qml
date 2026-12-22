@@ -9,7 +9,7 @@ AbstractButton {
 
     property string kind: "close"
     readonly property bool closing: kind === "close" && (hovered || down)
-    readonly property color ink: closing ? "#ffffff" : hovered || down ? Theme.text : Window.active ? Theme.textDim : Theme.textFaint
+    readonly property color ink: closing ? Theme.closeInk : hovered || down ? Theme.text : Window.active ? Theme.textDim : Theme.textFaint
 
     implicitWidth: Theme.windowButtonWidth
     hoverEnabled: true

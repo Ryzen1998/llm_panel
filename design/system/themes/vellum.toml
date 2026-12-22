@@ -1,0 +1,119 @@
+# Vellum: paper and ink, for reading long answers.
+# The page is the colour of book paper, the frame round it a shade deeper, like the desk. Raised
+# things are a lighter sheet. Text is sepia-black, the accent blue-black fountain-pen ink.
+#
+# What each name is for is in ../tokens.toml; its aliases that this file leaves out follow these.
+
+name = "Vellum"
+dark = false
+about = "Warm paper and ink, for long reading"
+
+# Surfaces
+bg0 = "#ebe3d2"
+bg1 = "#f7f2e6"
+bg2 = "#fdfaf2"
+bg3 = "#f1e9d9"
+bg4 = "#e4dac5"
+bg5 = "#c9bb9f"
+inset = "#f1eadb"
+field = "#fdfaf2"
+toastFill = "#fdfaf2"
+tipFill = "#fdfaf2"
+scrim = "#2e2417@0.28"
+line = "#e2d8c3"
+lineStrong = "#cfc2a7"
+lineHover = "#b6a787"
+windowBorder = "#b3a486"
+
+# State tints
+hoverTint = "#3b2a17@0.05"
+selectTint = "#3b2a17@0.10"
+pressTint = "#3b2a17@0.14"
+keyTint = "#3b2a17@0.08"
+
+# Text
+text = "#241b12"
+textProse = "#352c22"
+textCode = "#3d3429"
+textDim = "#554b40"
+textMuted = "#62584d"
+textFaint = "#8a7f74"
+
+# Accent
+accent = "#274a7d"
+accentHover = "#1a3c6d"
+accentPressed = "#0c2f5e"
+textOnAccent = "#fdfaf2"
+accentSoft = "#385b8f@0.11"
+accentSoftHover = "#385b8f@0.18"
+accentLine = "#274a7d@0.61"
+accentDim = "#748bac"
+focusRing = "#274a7d@0.63"
+selection = "#385b8f@0.2"
+
+# Meaning
+ok = "#006452"
+okSoft = "#2f9a6c@0.14"
+textOnOk = "#fdfaf2"
+okLine = "#2f9a6c@0.70"
+warn = "#895100"
+warnSoft = "#e39a2b@0.18"
+warnLine = "#c27405"
+bad = "#8b0106"
+badHover = "#740003"
+badPressed = "#5d0002"
+badSoft = "#c8402f@0.12"
+badLine = "#c8402f@0.60"
+warnWash = "#e39a2b@0.12"
+badWash = "#c8402f@0.08"
+badRing = "#8b0106@0.51"
+textOnBad = "#fdfaf2"
+closeHover = "#d9453d"
+closePressed = "#b8372f"
+closeInk = "#ffffff"
+hunk = "#385b8f@0.07"
+modeReview = "#13676f"
+
+# Switches and sliders
+knobOn = "#fdfaf2"
+handle = "#274a7d"
+
+# Code colours
+synKeyword = "#2a4a88"
+synFunction = "#056662"
+synType = "#7e5403"
+synNumber = "#983e1b"
+synString = "#496527"
+synComment = "#736756"
+
+# Terminal colours: the inks a program expects on a light ground. Black is the darkest, "white" a grey that can be read here
+termBlack = "#0c0602"
+termRed = "#b0342e"
+termGreen = "#27713d"
+termYellow = "#89601b"
+termBlue = "#2a56ab"
+termMagenta = "#834092"
+termCyan = "#23727e"
+termBrightRed = "#9b1e1d"
+termBrightGreen = "#1a5f30"
+termBrightYellow = "#764f13"
+termBrightBlue = "#16439b"
+termBrightMagenta = "#712e80"
+termBrightCyan = "#175d67"
+termWhite = "#72685c"
+termBrightBlack = "#8f8478"
+termBrightWhite = "#72685c"
+
+# A diagram's lines
+pageFaint = "#62584d"
+
+# Shadows
+shadowPopupColor = "#3b2c14@0.20"
+shadowPopupBlur = 26
+shadowPopupY = 7
+shadowDialogColor = "#3b2c14@0.30"
+shadowDialogBlur = 54
+shadowDialogY = 18
+shadowDockColor = "#3b2c14@0.14"
+shadowDockBlur = 22
+shadowDockY = 6

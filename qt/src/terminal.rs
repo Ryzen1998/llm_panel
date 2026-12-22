@@ -113,29 +113,37 @@ mod ffi {
 }
 use ffi::{TermFrame, TermQuad, TermRow, TermSpan};
 
-const fn rgb(v: u32) -> Rgb {
-    Rgb { r: (v >> 16) as u8, g: (v >> 8) as u8, b: v as u8 }
+/// A theme's terminal colours: `term…`, `textCode` on `inset`, `text`; and `selection`, with how
+/// much of it goes over a selected cell's background.
+fn colours_of(t: &crate::theme::Theme) -> (Palette, (Rgb, f32)) {
+    let c = |name: &str| {
+        let [r, g, b] = t.rgba(name).0;
+        Rgb { r, g, b }
+    };
+    const HUES: [&str; 8] = ["Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"];
+    let ansi = std::array::from_fn(|i| c(&format!("term{}{}", if i < 8 { "" } else { "Bright" }, HUES[i % 8])));
+    let palette = Palette { ansi, fg: c("textCode"), bg: c("inset"), cursor: c("text"), bright_fg: c("text") };
+    // (as Qt rounds it in Theme.qml)
+    (palette, (c("selection"), (t.rgba("selection").1 * 255.0).round() / 255.0))
 }
 
-/// Graphite's terminal colours (`Theme.qml`: `term…`, `textCode`, `inset`, `text`); a test keeps
-/// them the same.
-const PALETTE: Palette = Palette {
-    ansi: [
-        rgb(0x1d1f23), rgb(0xf06a62), rgb(0x3fcf8e), rgb(0xf0b450), rgb(0x6e8bff), rgb(0xc08cf5), rgb(0x5fd0d6), rgb(0xa4a8b0),
-        rgb(0x5c616b), rgb(0xff8f88), rgb(0x74e3ad), rgb(0xffcb7a), rgb(0x97abff), rgb(0xd6b3ff), rgb(0x8fe3e8), rgb(0xe8e9ec),
-    ],
-    fg: rgb(0xd5d7dc),
-    bg: rgb(0x0c0d0f),
-    cursor: rgb(0xe8e9ec),
-    bright_fg: rgb(0xe8e9ec),
-};
-/// `Theme.selection`: the accent, and how much of it goes over a selected cell's background.
-const SELECTION: (Rgb, f32) = (rgb(0x6e8bff), 0x52 as f32 / 255.0);
+/// The terminal in the theme on show now: a shell that runs keeps running, and is drawn again.
+pub fn show_theme() {
+    let mut t = term();
+    let (palette, selection) = colours_of(crate::theme::now());
+    (t.palette, t.selection) = (palette, selection);
+    t.session.set_palette(palette);
+    drop(t);
+    wake();
+}
+
 /// The item has been told something changed and hasn't taken a frame since.
 static POSTED: AtomicBool = AtomicBool::new(false);
 
 struct Term {
     session: Session,
+    palette: Palette,
+    selection: (Rgb, f32),
     /// The mouse, for programs that ask: the button held and the cell last reported.
     held: Option<u8>,
     cell: Option<(usize, usize)>,
@@ -160,8 +168,11 @@ fn wake() {
 
 fn term() -> MutexGuard<'static, Term> {
     static T: LazyLock<Mutex<Term>> = LazyLock::new(|| {
+        let (palette, selection) = colours_of(crate::theme::now());
         Mutex::new(Term {
-            session: Session::new(PALETTE, Arc::new(wake)),
+            session: Session::new(palette, Arc::new(wake)),
+            palette,
+            selection,
             held: None,
             cell: None,
             press: None,
@@ -411,13 +422,13 @@ impl Hash for Drawn<'_> {
     }
 }
 
-/// A row's shapes and pieces of text.
-fn row(cells: &[Drawn], b: &CellBox) -> (Vec<TermQuad>, Vec<TermSpan>) {
+/// A row's shapes and pieces of text. `ground`: the terminal's own background, which nothing draws.
+fn row(cells: &[Drawn], b: &CellBox, ground: Rgb) -> (Vec<TermQuad>, Vec<TermSpan>) {
     let mut quads: Vec<TermQuad> = vec![];
     let mut spans: Vec<TermSpan> = vec![];
     // backgrounds first, under everything
     for (i, d) in cells.iter().enumerate() {
-        if d.bg == PALETTE.bg {
+        if d.bg == ground {
             continue;
         }
         let (x, c) = (i as f32 * b.w, rgba(d.bg, 1.0));
@@ -499,7 +510,8 @@ fn term_frame(frame: &mut TermFrame, known: &[u64], all: bool) -> bool {
     // before the look: output that comes during it asks for the next frame
     POSTED.store(false, Ordering::Release);
     let mut t = term();
-    frame.background = u(PALETTE.bg);
+    let (palette, selected) = (t.palette, t.selection);
+    frame.background = u(palette.bg);
     let state = t.session.shell().map(|sh| (sh.busy(), sh.ended().is_some())).unwrap_or_default();
     if t.state != state || crate::hub::testing() {
         t.state = state;
@@ -534,11 +546,11 @@ fn term_frame(frame: &mut TermFrame, known: &[u64], all: bool) -> bool {
         let cells: Vec<Drawn> = (0..cols)
             .map(|c| {
                 let cell = &grid.grid()[line][Column(c)];
-                let (fg, mut bg) = PALETTE.cell_colors(cell, colors);
+                let (fg, mut bg) = palette.cell_colors(cell, colors);
                 if selection.is_some_and(|s| s.contains(Point::new(line, Column(c)))) {
-                    bg = tc::mix(bg, SELECTION.0, SELECTION.1);
+                    bg = tc::mix(bg, selected.0, selected.1);
                 }
-                let underline = cell.underline_color().map(|u| PALETTE.cell_colors(&Cell { fg: u, ..Cell::default() }, colors).0).unwrap_or(fg);
+                let underline = cell.underline_color().map(|u| palette.cell_colors(&Cell { fg: u, ..Cell::default() }, colors).0).unwrap_or(fg);
                 Drawn { cell, fg, bg, underline }
             })
             .collect();
@@ -550,7 +562,7 @@ fn term_frame(frame: &mut TermFrame, known: &[u64], all: bool) -> bool {
             frame.rows.push(TermRow { hash, known: true, quads: vec![], spans: vec![] });
             continue;
         }
-        let (quads, spans) = row(&cells, &b);
+        let (quads, spans) = row(&cells, &b, palette.bg);
         frame.rows.push(TermRow { hash, known: false, quads, spans });
     }
     let cur = content.cursor;
@@ -568,7 +580,7 @@ fn term_frame(frame: &mut TermFrame, known: &[u64], all: bool) -> bool {
         CursorShape::Underline => 3,
         CursorShape::HollowBlock => 4,
     };
-    frame.cursor_rgb = u(colors[258].unwrap_or(PALETTE.cursor));
+    frame.cursor_rgb = u(colors[258].unwrap_or(palette.cursor));
     frame.cursor_text.clear();
     if !cell.flags.contains(Flags::HIDDEN) && !matches!(cell.c, ' ' | '\t' | '\0') {
         frame.cursor_text.push(cell.c);
@@ -883,24 +895,25 @@ mod tests {
     use super::*;
     use llm_panel_engine::term_core::alacritty_terminal::vte::ansi::{Color, NamedColor};
 
+    fn graphite() -> Palette {
+        colours_of(&crate::themes::THEMES[0]).0
+    }
+
     #[test]
     fn the_terminal_has_the_designs_colours() {
-        let theme = include_str!("../qml/Theme.qml");
-        let of = |name: &str| -> u32 {
-            let line = theme.lines().find(|l| l.contains(&format!(" {name}: "))).unwrap_or_else(|| panic!("{name}"));
-            let hex = line.split("\"#").nth(1).and_then(|s| s.split('"').next()).unwrap();
-            u32::from_str_radix(hex, 16).unwrap()
-        };
-        for (i, n) in ["Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"].iter().enumerate() {
-            assert_eq!(u(PALETTE.ansi[i]), of(&format!("term{n}")));
-            assert_eq!(u(PALETTE.ansi[i + 8]), of(&format!("termBright{n}")));
+        // Graphite's, as they were when it was the only theme
+        let ansi = [
+            0x1d1f23, 0xf06a62, 0x3fcf8e, 0xf0b450, 0x6e8bff, 0xc08cf5, 0x5fd0d6, 0xa4a8b0, 0x5c616b, 0xff8f88, 0x74e3ad, 0xffcb7a, 0x97abff, 0xd6b3ff, 0x8fe3e8,
+            0xe8e9ec,
+        ];
+        let (p, sel) = colours_of(&crate::themes::THEMES[0]);
+        assert_eq!(p.ansi.map(u), ansi);
+        assert_eq!((u(p.fg), u(p.bg), u(p.cursor), u(p.bright_fg)), (0xd5d7dc, 0x0c0d0f, 0xe8e9ec, 0xe8e9ec));
+        assert_eq!((u(sel.0), sel.1), (0x6e8bff, 0x52 as f32 / 255.0));
+        // each theme has its own
+        for t in &crate::themes::THEMES[1..] {
+            assert_ne!(colours_of(t).0, p, "{}", t.key);
         }
-        assert_eq!(u(PALETTE.fg), of("textCode"));
-        assert!(theme.contains("inset: bg0"));
-        assert_eq!(u(PALETTE.bg), of("bg0"));
-        assert_eq!(u(PALETTE.cursor), of("text"));
-        let sel = of("selection");
-        assert_eq!((sel & 0xFF_FFFF, (sel >> 24) as f32 / 255.0), (u(SELECTION.0), SELECTION.1));
     }
 
     #[test]
@@ -934,11 +947,11 @@ mod tests {
         let drawn: Vec<Drawn> = cells
             .iter()
             .map(|cell| {
-                let (fg, bg) = PALETTE.cell_colors(cell, &Default::default());
+                let (fg, bg) = graphite().cell_colors(cell, &Default::default());
                 Drawn { cell, fg, bg, underline: fg }
             })
             .collect();
-        row(&drawn, &CellBox::new(8.0, 20.0, 1.0))
+        row(&drawn, &CellBox::new(8.0, 20.0, 1.0), graphite().bg)
     }
 
     #[test]
@@ -974,23 +987,23 @@ mod tests {
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let b = CellBox::new(7.2, 24.0 / 1.25, scale);
             let mut q = vec![];
-            assert!(shape('─', 0.0, &b, PALETTE.fg, &mut q));
+            assert!(shape('─', 0.0, &b, graphite().fg, &mut q));
             let (x0, x1) = (q.iter().map(|q| q.x).fold(9.0, f32::min), q.iter().map(|q| q.x + q.w).fold(0.0, f32::max));
             assert_eq!((x0, x1), (0.0, 7.2));
             let px = q[0].h * scale;
             assert!((px - px.round()).abs() < 1e-3 && px >= 1.0, "{px}");
             q.clear();
-            assert!(shape('│', 0.0, &b, PALETTE.fg, &mut q));
+            assert!(shape('│', 0.0, &b, graphite().fg, &mut q));
             assert_eq!((q.iter().map(|q| q.y).fold(9.0, f32::min), q.iter().map(|q| q.y + q.h).fold(0.0, f32::max)), (0.0, b.h));
         }
         let b = CellBox::new(8.0, 20.0, 1.0);
         let n = |c| {
             let mut q = vec![];
-            assert!(shape(c, 0.0, &b, PALETTE.fg, &mut q), "{c}");
+            assert!(shape(c, 0.0, &b, graphite().fg, &mut q), "{c}");
             q.len()
         };
         assert_eq!((n('█'), n('▚'), n('⣿'), n('┼'), n('╬')), (1, 2, 8, 4, 8));
-        assert!(!shape('╱', 0.0, &b, PALETTE.fg, &mut vec![]));
-        assert!(!shape('a', 0.0, &b, PALETTE.fg, &mut vec![]));
+        assert!(!shape('╱', 0.0, &b, graphite().fg, &mut vec![]));
+        assert!(!shape('a', 0.0, &b, graphite().fg, &mut vec![]));
     }
 }
