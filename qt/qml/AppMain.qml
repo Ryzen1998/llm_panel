@@ -59,6 +59,7 @@ ApplicationWindow {
         note = "";
         problem = unsafe;
         AppHost.dismissProblem();
+        pageZoom.reset();
         pageAsks.leave(() => web.reload());
     }
 
@@ -214,7 +215,7 @@ ApplicationWindow {
                 }
                 if (AppHost.testing)
                     AppHost.log("app " + message.slice(3, 1000));
-                if (pageAsks.message(m))
+                if (pageAsks.message(m) || pageZoom.message(m))
                     return;
                 if (m.t === "start")
                     pageAsks.loading = true;
@@ -246,6 +247,17 @@ ApplicationWindow {
         testing: AppHost.testing
         onSaid: (words, bad) => win.note = words
         onLogged: line => AppHost.log("app: " + line)
+    }
+
+    PageZoom {
+        id: pageZoom
+
+        parent: frame.pageHome
+        web: web
+        kind: AppHost.kind
+        visible: win.problem === "" && !pageAsks.wholeScreen
+        keys: true
+        onExportAsked: pageAsks.unwanted = 0
     }
 
     // why nothing is shown, over where the page would be
@@ -340,6 +352,13 @@ ApplicationWindow {
                 break;
             case "state":
                 log("state name=" + AppHost.name + " id=" + AppHost.appId + " internet=" + AppHost.internet + " online=" + AppHost.online + " blocked=" + AppHost.blocked + " local=" + AppHost.blockedLocal + " restartBanner=" + frame.restartToApply + " link=" + win.link + " title=" + win.title + " saved=" + AppHost.savedSize + " version=" + AppHost.version + " newVersion=" + AppHost.newVersion + " stuck=" + pageAsks.stuck + " problem=" + win.problem + " note=" + win.note);
+                break;
+            case "zoom":
+                if (arg.startsWith("png") || arg === "svg")
+                    pageZoom.exportAs(arg);
+                else if (arg !== "")
+                    pageZoom.go(arg);
+                log("zoom " + pageZoom.percent + " " + pageZoom.mode + " drawing=" + pageZoom.drawing + " usable=" + pageZoom.usable);
                 break;
             case "pagesave":
                 pageAsks.saveFile(arg);

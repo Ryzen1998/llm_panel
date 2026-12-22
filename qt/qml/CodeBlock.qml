@@ -10,6 +10,11 @@ BlockFrame {
     required property string codeHtml
     required property string lang
     required property bool mine
+    required property string opensAs
+    // this is what the pane shows (the list says so)
+    property bool shown: false
+
+    signal open(int row)
 
     user: mine
     below: Theme.blockGap + 1
@@ -28,5 +33,8 @@ BlockFrame {
         code: b.code
         codeHtml: b.codeHtml
         lang: b.lang
+        opensAs: Backend.webengine ? b.opensAs : ""
+        shown: b.shown
+        onOpened: b.open(b.index)
     }
 }

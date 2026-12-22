@@ -4,7 +4,8 @@ import LlmPanel
 
 // Code in a message: its language, Wrap and Copy in a header, then the code coloured by syntect
 // beside its line numbers. Long lines scroll sideways unless Wrap is on. Chat's CodeBlock and
-// MessageBody (the Code screen, a plan) draw it.
+// MessageBody (the Code screen, a plan) draw it. In Chat a block that is a whole page, an SVG or a
+// diagram has a button that opens it as an artifact.
 Rectangle {
     id: b
 
@@ -13,6 +14,10 @@ Rectangle {
     property string lang
     property bool wrap: false
     property bool copied: false
+    // what the block can open as beside the chat ("html", "svg", "mermaid"), or ""
+    property string opensAs: ""
+    // it's what the pane shows
+    property bool shown: false
     readonly property int lines: code.split("\n").length
     readonly property int codeX: Math.round(46 * Theme.zoom)
     readonly property int padTop: Theme.space8
@@ -34,6 +39,8 @@ Rectangle {
         }
         return Prose.numbered(out);
     }
+
+    signal opened
 
     // the code goes in by Tools.show: while it streams only its new lines are laid out
     property bool made: false
@@ -99,6 +106,16 @@ Rectangle {
                     font.family: Theme.monoFamily
                     font.pixelSize: Theme.monoSizeSmall
                 }
+            }
+
+            IconButton {
+                visible: b.opensAs !== ""
+                size: "sm"
+                iconSize: Math.round(13 * Theme.zoom)
+                iconName: b.opensAs === "svg" ? "shapes" : b.opensAs === "mermaid" ? "share-2" : "app-window"
+                text: qsTr("Open as artifact")
+                checked: b.shown
+                onClicked: b.opened()
             }
 
             IconButton {

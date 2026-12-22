@@ -92,6 +92,12 @@ const HELPER: &str = "<script src=\"/lib/lp/helper.js\"></script>";
 /// Tailwind with version 3's config and defaults (`tailwind3.js`).
 const TAILWIND3: &str = "<script src=\"/lib/lp/tailwind3.js\"></script>";
 const REACT_BOOT: &str = include_str!("react-boot.js");
+/// How large a drawing stands and what it's saved as (`zoom.js`), and its page's layout: in the
+/// middle while it fits, and the page scrolls when it doesn't.
+const ZOOM: &str = concat!("<script>", include_str!("zoom.js"), "</script>");
+const ZOOM_CSS: &str = "body { box-sizing: border-box; width: max-content; min-width: 100%; min-height: 100vh; padding: 24px; display: grid; place-items: center; user-select: none; }
+.lp-more { cursor: grab; }
+.lp-drag, .lp-drag * { cursor: grabbing !important; }";
 
 /// Where bare module names point (merged into a page's own import map, if it has one).
 const IMPORTS: &[(&str, &str)] = &[
@@ -714,6 +720,22 @@ document.querySelector("img").addEventListener("error", async (e) => {
 }, { once: true });
 </script>"#;
 
+/// The image's size, once it's in, and what it's saved as: itself, with nothing that runs or loads.
+const SVG_ZOOM: &str = r#"<script>
+document.querySelector("img").addEventListener("load", async (e) => {
+  const img = e.target;
+  const text = await (await fetch(img.src)).text(), svg = new DOMParser().parseFromString(text, "image/svg+xml").documentElement;
+  const [w, h] = lpZoom.sizeOf(svg);
+  lpZoom.show(img, w, h, { start: "fit", file: { svg: async () => lpZoom.clean(svg), image: async () => {
+    // (from an address of its own, a picture with HTML words in it can't be made a file)
+    const own = new Image();
+    own.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text);
+    await own.decode();
+    return own;
+  } } });
+});
+</script>"#;
+
 pub fn svg_page(title: &str) -> String {
     format!(
         r#"<!DOCTYPE html>
@@ -725,18 +747,16 @@ pub fn svg_page(title: &str) -> String {
 {FOLLOW}
 <style>
 {vars}{BASE_CSS}
-html, body {{ height: 100%; margin: 0; overflow: hidden; }}
-/* a body of fixed height, so the image can fill it (a grid row would take the image's height) */
-body {{ box-sizing: border-box; padding: 24px; }}
+{ZOOM_CSS}
 html[data-lp-bg="light"] body {{ background: #ffffff; }}
 html[data-lp-bg="dark"] body {{ background: var(--bg); }}
 html[data-lp-bg="checker"] body {{ background: repeating-conic-gradient(#d9dce3 0% 25%, #ffffff 0% 50%) 0 0 / 20px 20px; }}
-img {{ width: 100%; height: 100%; object-fit: contain; display: block; }}
-.lp-fail {{ max-width: 720px; margin: 8vh auto 0; padding: 16px 18px; border-radius: 12px; border: 1px solid var(--err-line);
+img {{ display: block; }}
+.lp-fail {{ box-sizing: border-box; width: calc(100vw - 48px); max-width: 720px; padding: 16px 18px; border-radius: 12px; border: 1px solid var(--err-line);
   background: linear-gradient(var(--err-soft), var(--err-soft)), var(--bg); color: var(--text); }}
 </style>
 </head>
-<body><img src="source.svg" alt="{title}">{SVG_SLIPS}</body>
+<body><img src="source.svg" alt="{title}">{ZOOM}{SVG_ZOOM}{SVG_SLIPS}</body>
 </html>
 "#,
         title = esc(title),
@@ -883,7 +903,8 @@ fn mermaid_vars(t: &Theme) -> Value {
 
 fn mermaid_init(t: &Theme) -> String {
     format!(
-        r#"const lpMermaid = ({{ lpJourney, ...vars }}) => mermaid.initialize({{
+        r#"const lpMermaid = ({{ lpJourney, ...vars }}, more) => mermaid.initialize({{
+  ...more,
   journey: lpJourney,
   startOnLoad: false,
   securityLevel: "strict",
@@ -896,6 +917,99 @@ lpMermaid({});"#,
     )
 }
 
+/// What a diagram is saved as. The picture is the one on the page, with the page's fonts put in (an
+/// image sees none of them). The SVG is drawn again with its words as SVG text, which every
+/// program that opens an SVG can show (Mermaid's are HTML), on the page's colour: its own are made for it.
+const MERMAID_FILES: &str = r##"const lpOwnSize = (svg) => {
+  // (the page's width is no size of its own)
+  const own = svg.cloneNode(false);
+  if (own.getAttribute("viewBox")) { own.removeAttribute("width"); own.removeAttribute("height"); }
+  return own;
+};
+const lpFonts = async () => {
+  let css = "";
+  for (const rule of [...document.styleSheets].flatMap((s) => [...s.cssRules]).filter((r) => r instanceof CSSFontFaceRule && /Inter/.test(r.style.fontFamily))) {
+    const from = /url\("?([^")]+)"?\)/.exec(rule.style.getPropertyValue("src"))[1];
+    const data = await (await fetch(from)).blob();
+    const url = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(data); });
+    css += `@font-face { font-family: Inter; font-weight: ${rule.style.fontWeight || 400}; src: url("${url}"); }`;
+  }
+  return css;
+};
+const lpSized = (svg, back) => {
+  const [w, h] = lpZoom.sizeOf(lpOwnSize(svg)), out = svg.cloneNode(true);
+  // (the rest of its style is Mermaid's: the colours by name)
+  for (const p of ["width", "height", "max-width"]) out.style.removeProperty(p);
+  out.setAttribute("width", w);
+  out.setAttribute("height", h);
+  if (back) {
+    const [x, y, bw, bh] = (svg.getAttribute("viewBox") || `0 0 ${w} ${h}`).trim().split(/[\s,]+/);
+    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    for (const [k, v] of Object.entries({ x, y, width: bw, height: bh, style: `fill:${getComputedStyle(document.body).backgroundColor};stroke:none` })) rect.setAttribute(k, v);
+    out.prepend(rect);
+  }
+  return out;
+};
+// Colours and sizes by name (`var(--x)`) are the browser's own: other programs draw them black. So each
+// gets its value, in rgb. `svg` is in the page meanwhile, or it has no values.
+const lpPlain = (svg) => {
+  const g = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
+  const plain = (v) => {
+    if (!/^(color|color-mix|ok|lab|lch|hwb|light-dark)/.test(v)) return v;
+    g.clearRect(0, 0, 1, 1);
+    g.fillStyle = v;
+    g.fillRect(0, 0, 1, 1);
+    const [r, gr, b, a] = g.getImageData(0, 0, 1, 1).data;
+    return a === 255 ? `rgb(${r}, ${gr}, ${b})` : `rgba(${r}, ${gr}, ${b}, ${(a / 255).toFixed(3)})`;
+  };
+  const byName = (text, css) => {
+    for (let n = 0; n < 5 && /var\(/.test(text); n++) text = text.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*(?:\([^()]*\)[^()]*)*))?\)/g, (_, name, or) => plain(css.getPropertyValue(name).trim() || (or || "").trim()));
+    return text;
+  };
+  const root = getComputedStyle(svg), set = [];
+  for (const el of [svg, ...svg.querySelectorAll("*")]) {
+    const css = getComputedStyle(el);
+    if (el.localName === "style") set.push(() => { el.textContent = byName(el.textContent, root); });
+    for (const a of [...el.attributes]) {
+      if (!/var\(|color-mix\(|light-dark\(/.test(a.value)) continue;
+      const own = a.name === "style" ? "" : css.getPropertyValue(a.name);
+      const v = own ? plain(own) : byName(a.value, css);
+      set.push(() => el.setAttribute(a.name, v));
+    }
+  }
+  // (at the end: a value may be a parent's)
+  set.forEach((f) => f());
+  for (const el of [svg, ...svg.querySelectorAll("[style*='--']")]) for (const p of [...el.style]) if (p.startsWith("--")) el.style.removeProperty(p);
+};
+const lpFiles = (svg, src) => ({
+  svg: async () => {
+    lpMermaid(lpVars, { htmlLabels: false, flowchart: { htmlLabels: false }, class: { htmlLabels: false } });
+    try {
+      const box = document.createElement("div");
+      box.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;overflow:hidden;visibility:hidden";
+      box.innerHTML = (await mermaid.render("lp-file", src)).svg;
+      document.body.append(box);
+      lpPlain(box.firstElementChild);
+      const text = lpZoom.clean(lpSized(box.querySelector("svg"), true));
+      box.remove();
+      return text;
+    } finally {
+      lpMermaid(lpVars);
+    }
+  },
+  image: async () => {
+    const out = lpSized(svg, false);
+    // (first: a style sheet's font rules may stand anywhere, but this keeps Mermaid's as they are)
+    const style = document.createElementNS("http://www.w3.org/2000/svg", "style");
+    style.textContent = await lpFonts();
+    out.prepend(style);
+    const img = new Image();
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(out));
+    await img.decode();
+    return img;
+  },
+});"##;
+
 pub fn mermaid_page(title: &str) -> String {
     format!(
         r#"<!DOCTYPE html>
@@ -907,11 +1021,10 @@ pub fn mermaid_page(title: &str) -> String {
 {FOLLOW}
 <style>
 {vars}{BASE_CSS}
-body {{ box-sizing: border-box; min-height: 100vh; padding: 32px; display: flex; align-items: flex-start; justify-content: center; }}
-#out {{ width: 100%; display: flex; justify-content: center; }}
-#out svg {{ max-width: 100%; height: auto; }}
-.lp-wait {{ color: var(--muted); margin-top: 20vh; }}
-.lp-fail {{ max-width: 720px; width: 100%; margin-top: 8vh; padding: 16px 18px; border-radius: 12px;
+{ZOOM_CSS}
+#out svg {{ display: block; }}
+.lp-wait {{ color: var(--muted); }}
+.lp-fail {{ box-sizing: border-box; width: calc(100vw - 48px); max-width: 720px; padding: 16px 18px; border-radius: 12px;
   border: 1px solid var(--err-line); background: var(--err-soft); color: var(--text); }}
 .lp-fail b {{ color: var(--err); font-weight: 600; }}
 .lp-fail pre {{ margin: 10px 0 0; font: 13px/1.5 "Adwaita Mono", ui-monospace, monospace; white-space: pre-wrap; color: var(--muted); }}
@@ -920,8 +1033,11 @@ body {{ box-sizing: border-box; min-height: 100vh; padding: 32px; display: flex;
 </head>
 <body>
 <div id="out"><div class="lp-wait">Drawing…</div></div>
+{ZOOM}
 <script>
 {init}
+let lpVars = {vars_now};
+{MERMAID_FILES}
 const source = fetch("source.mmd").then((r) => r.text());
 const draw = async () => {{
   const out = document.getElementById("out");
@@ -930,17 +1046,20 @@ const draw = async () => {{
     const r = await mermaid.render("lp-diagram", src);
     out.innerHTML = typeof r === "string" ? r : r.svg;
     if (r && r.bindFunctions) r.bindFunctions(out);
+    const svg = out.querySelector("svg");
+    lpZoom.show(svg, ...lpZoom.sizeOf(lpOwnSize(svg)), {{ start: "width", file: lpFiles(svg, src) }});
   }} catch (e) {{
     const box = document.createElement("div");
     box.className = "lp-fail";
     box.innerHTML = "<b>This diagram has an error.</b><pre></pre>";
     box.querySelector("pre").textContent = String((e && e.message) || e);
     out.replaceChildren(box);
+    lpZoom.none();
     window.__lpReport && window.__lpReport("Mermaid: " + String((e && e.message) || e).split("\n")[0]);
   }}
 }};
 draw();
-window.lpDraw = (vars) => {{ lpMermaid(vars); draw(); }};
+window.lpDraw = (vars) => {{ lpVars = vars; lpMermaid(vars); draw(); }};
 </script>
 </body>
 </html>
@@ -948,6 +1067,7 @@ window.lpDraw = (vars) => {{ lpMermaid(vars); draw(); }};
         title = esc(title),
         vars = vars(theme::now()),
         init = mermaid_init(theme::now()),
+        vars_now = mermaid_vars(theme::now()),
     )
 }
 

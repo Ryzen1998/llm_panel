@@ -38,6 +38,8 @@ pub mod qobject {
         #[qproperty(QString, name, READ, NOTIFY)]
         // "app", "page", "image", "diagram", "document"
         #[qproperty(QString, kind_word, READ, NOTIFY)]
+        // "react", "html", "svg", "mermaid", "markdown"
+        #[qproperty(QString, kind, READ, NOTIFY)]
         #[qproperty(i32, version, READ, NOTIFY)]
         // the version installed since this window opened (it runs at the next start), or 0
         #[qproperty(i32, new_version, READ, NOTIFY)]
@@ -369,6 +371,7 @@ pub struct AppHostRust {
     app_id: QString,
     name: QString,
     kind_word: QString,
+    kind: QString,
     version: i32,
     new_version: i32,
     chat_title: QString,
@@ -393,6 +396,7 @@ impl Default for AppHostRust {
                 app_id: QString::default(),
                 name: QString::default(),
                 kind_word: QString::default(),
+                kind: QString::default(),
                 version: 0,
                 new_version: 0,
                 chat_title: QString::default(),
@@ -417,6 +421,7 @@ impl Default for AppHostRust {
             app_id: QString::from(m.id.as_str()),
             name: QString::from(m.name.as_str()),
             kind_word: QString::from(kind_word(&m.kind)),
+            kind: QString::from(m.kind.as_str()),
             version: m.version.max(1) as i32,
             new_version: 0,
             chat_title: QString::from(m.origin.as_ref().map(|o| o.chat_title.as_str()).unwrap_or("")),
@@ -457,6 +462,7 @@ impl qobject::AppHost {
         let Ok((m, _)) = artifact_apps::load(&cx.places, &cx.id) else { return };
         put!(self, name, name_changed, QString::from(m.name.as_str()));
         put!(self, kind_word, kind_word_changed, QString::from(kind_word(&m.kind)));
+        put!(self, kind, kind_changed, QString::from(m.kind.as_str()));
         // the page on show is the version the window started with
         put!(self, new_version, new_version_changed, if m.hash == cx.first.hash { 0 } else { m.version.max(1) as i32 });
         put!(self, on_desktop, on_desktop_changed, m.desktop);

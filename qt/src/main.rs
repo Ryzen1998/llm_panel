@@ -21,6 +21,7 @@ mod hub;
 mod markdown;
 mod mcp_page;
 mod messages;
+mod pane;
 #[cfg(any(feature = "webengine", test))]
 mod pages;
 mod running;

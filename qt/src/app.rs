@@ -136,6 +136,12 @@ pub mod qobject {
         /// An artifact's source as highlighted rich text, for its Code view.
         #[qinvokable]
         fn highlight(self: &Backend, code: &QString, lang: &QString) -> QString;
+        /// The message "Ask for a fix" writes about an artifact's error (`pane::fix_request`).
+        #[qinvokable]
+        fn fix_request(self: &Backend, about: &QString) -> QString;
+        /// What changed between two sources, for `CodeCompare.qml` (JSON).
+        #[qinvokable]
+        fn compare(self: &Backend, old: &QString, new_: &QString) -> QString;
         /// Markdown as the blocks `MessageBody` draws, with `look` (`Prose.look`): a plan.
         #[qinvokable]
         fn blocks(self: &Backend, text: &QString, look: &QString) -> QString;
@@ -845,6 +851,14 @@ impl qobject::Backend {
         use crate::markdown::{Look, blocks_json, highlight, prose_blocks};
         let look = Look::from_json(&look.to_string());
         QString::from(blocks_json(&prose_blocks(&text.to_string(), &look), false, |b| highlight(&b.code, &b.lang, &look)).as_str())
+    }
+
+    fn fix_request(&self, about: &QString) -> QString {
+        QString::from(crate::pane::fix_request(&serde_json::from_str(&about.to_string()).unwrap_or_default()).as_str())
+    }
+
+    fn compare(&self, old: &QString, new: &QString) -> QString {
+        QString::from(crate::pane::compare(&old.to_string(), &new.to_string()).to_string().as_str())
     }
 
     fn highlight(&self, code: &QString, lang: &QString) -> QString {

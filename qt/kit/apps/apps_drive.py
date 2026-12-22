@@ -18,6 +18,7 @@ stdin (TestSteps.qml, AppMain.qml); every line they print is logged to $T/apps-r
             file where rebind.lp-test is 127.0.0.1), every row blocked, the listener hears nothing; on while
             running: the restart banner, Restart now; off while online: the proxy closes at once
   versions  updated while its window is open, a version written again, its chat deleted
+  zoom      a diagram installed as an app: its size by the window's keys, and saved as PNG and SVG
   remove    Remove from the app's window; Remove from Settings while the app is open (it closes first);
             nothing left in the fake home's menu, icons, desktop or apps folder
 
@@ -671,7 +672,43 @@ def scenario_versions():
     return m
 
 
-SCENARIOS = {"versions": scenario_versions, "install": scenario_install, "storage": scenario_storage, "internet": scenario_internet, "remove": scenario_remove}
+def scenario_zoom():
+    """A diagram from a plain code block, installed: its size and its files in the app's own window."""
+    flow = "```mermaid\nflowchart LR\n  A[Write] --> B{Works?}\n  B -->|yes| C[Ship]\n  B -->|no| A\n```"
+    home = make_home("zoom", [{"role": "user", "content": "The steps?"}, {"role": "assistant", "content": "These:\n\n" + flow}])
+    m = Main(home)
+    m.step("open:Apps check")
+    m.step("openas:0")
+    m.step("wait:900")
+    m.step("installask:Steps")
+    n = len(m.seen)
+    m.send("installgo:0:0")
+    line = m.waitfor("qt: installed ", 30, n)
+    check(line is not None and "failed" not in line, f"a code block installed as an app: {line}")
+    a = App(home, line.split("qt: installed ", 1)[1].strip())
+    a.step("wait:1500")
+    a.step("zoom")
+    check("drawing=true usable=true" in a.lines("app: zoom ")[-1], "the app's window has the size buttons")
+    a.step("zoom:in")
+    a.step("wait:300")
+    a.step("zoom")
+    check(" free " in a.lines("app: zoom ")[-1], "larger: " + a.lines("app: zoom ")[-1])
+    shot(a, "app-zoom")
+    for what, name, head in [("png", "steps.png", b"\x89PNG"), ("svg", "steps.svg", b"<?xml")]:
+        n = len(a.seen)
+        a.send("zoom:" + what)
+        check(a.waitfor("page saves", 10, n) is not None, f"{what}: the window asks where to")
+        a.step(f"pagesave:{home}/{name}")
+        a.step("wait:400")
+        f = home / name
+        check(f.is_file() and f.read_bytes().startswith(head), f"{name} is written")
+    for p in (a, m):
+        p.send("quit")
+        p.wait_exit()
+    return m
+
+
+SCENARIOS = {"versions": scenario_versions, "zoom": scenario_zoom, "install": scenario_install, "storage": scenario_storage, "internet": scenario_internet, "remove": scenario_remove}
 
 
 def main():

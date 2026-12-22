@@ -650,6 +650,9 @@ Graphite is in the Qt app (`qt/`, the program `llm-panel-qt`). The kit that Step
 | `ChatHeader`, `ChatView`, `EmptyChat` | a chat's bar, its messages, and a new chat's starters |
 | `BlockFrame`, `UserBlock`, `TextBlock`, `CodeBlock`, `ArtifactCard` | a message's parts (one list row each, as the foundation built them) |
 | `MessageBody`, `ProseText`, `CodeBox` | a whole message's words: text (with its tables and code chips) and code blocks, for the Code transcript, plans and summaries; the chat's blocks use the last two |
+| `PageZoom` | an artifact page's size: − 87 % + , all of it, save as a picture; floats in the page's lower right corner |
+| `PickButton` | a small button with the version picked on it, opening a menu: "v1 of 2 ⌄" |
+| `DiffLine`, `CodeCompare` | one line of a diff; a diff of any length, as a list with the keyboard (`CodeDiff` stacks the same lines) |
 | `Avatar`, `ThoughtPill`, `ThoughtText` | who speaks, "Thought 6 s", and the thought opened |
 | `Composer` | the input with its chips, Send and Stop |
 | `ArtifactPane` | the artifact beside the chat (only in a build with Qt WebEngine) |

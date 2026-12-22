@@ -9,6 +9,7 @@
 //! own, it lays out only the last paragraph each time.
 use crate::hub::{self, Msg, hub};
 use crate::markdown::{self, Kind, Look};
+use crate::pane;
 use crate::rows::{self, Row, RowKind};
 use crate::session::{Act, ViewUpdate};
 use cxx_qt::{CxxQtType, Threading};
@@ -269,6 +270,7 @@ const DRAFT_CHARS: usize = 280;
 const ART_VERSION: i32 = 281;
 const ART_VERSIONS: i32 = 282;
 const MINE: i32 = 283;
+const OPENS_AS: i32 = 284;
 
 pub struct MessageRust {
     title: QString,
@@ -414,6 +416,7 @@ impl qobject::MessageModel {
             TITLE => s(&r.block.title),
             STATE => s(r.block.state),
             MINE => QVariant::from(&r.kind.is_user()),
+            OPENS_AS => s(pane::opens_as(r).map_or("", |k| k.key())),
             LINES => QVariant::from(&(r.block.code.lines().count() as i32)),
             REASONING => s(&h.reasoning),
             THINK_SECS => QVariant::from(&h.think_secs.unwrap_or(-1.0)),
@@ -449,6 +452,7 @@ impl qobject::MessageModel {
             (STATE, "artState"),
             (LINES, "lines"),
             (MINE, "mine"),
+            (OPENS_AS, "opensAs"),
             (REASONING, "reasoning"),
             (THINK_SECS, "thinkSecs"),
             (THINKING, "thinking"),
@@ -651,7 +655,7 @@ impl qobject::MessageModel {
     }
 
     fn artifact_versions(&self, id: &QString, source: &QString) -> QString {
-        QString::from(versions_of(&self.rows, &id.to_string(), &source.to_string()).to_string().as_str())
+        QString::from(pane::versions_of(&self.rows, &id.to_string(), &source.to_string()).to_string().as_str())
     }
 
     fn last_reply(&self) -> i32 {
@@ -815,21 +819,8 @@ impl qobject::MessageModel {
     }
 
     fn artifact(&self, row: i32) -> QString {
-        let Some(r) = usize::try_from(row).ok().and_then(|i| self.rows.get(i)) else { return QString::default() };
-        if r.kind != RowKind::Block(Kind::Artifact) {
-            return QString::default();
-        }
-        let v = json!({
-            "kind": r.block.lang,
-            "title": r.block.title,
-            "source": r.block.code,
-            "state": r.block.state,
-            "id": r.block.id,
-            "version": r.art_version,
-            "versions": r.art_versions,
-            "row": row,
-        });
-        QString::from(v.to_string().as_str())
+        let v = usize::try_from(row).ok().and_then(|i| pane::artifact(&self.rows, i));
+        v.map_or_else(QString::default, |v| QString::from(v.to_string().as_str()))
     }
 
     fn artifact_row(&self, n: i32) -> i32 {
@@ -1171,17 +1162,10 @@ fn draft_words(rows: &[Row], msg: usize) -> Option<String> {
     (!text.is_empty()).then(|| text.join(" "))
 }
 
-fn versions_of(rows: &[Row], id: &str, source: &str) -> serde_json::Value {
-    rows.iter()
-        .enumerate()
-        .filter(|(_, r)| r.kind == RowKind::Block(Kind::Artifact) && r.block.id == id)
-        .map(|(i, r)| json!({"row": i, "version": r.art_version, "same": r.block.code == source, "done": r.block.state == "done"}))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{draft_words, find_rows, plain, prose, versions_of};
+    use super::{draft_words, find_rows, plain, prose};
+    use crate::pane::versions_of;
     use crate::markdown::{Look, blocks};
     use crate::rows::rows_of;
     use llm_panel_engine::store::Message;

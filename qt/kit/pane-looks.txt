@@ -1,0 +1,19 @@
+# The pane's new parts in one theme (THEME) at scale 1.5 and a narrow window. On a home seeded by pane-seed.py.
+start LLM_PANEL_QT_FAKE=1 QT_SCALE_FACTOR=1.5
+mark loaded
+app setting:theme="THEME"
+app resize:1240x780
+app wait:500
+app open:Pane
+app wait:600
+app openas:1
+app wait:900
+app shot:SHOTS/looks-flow-THEME.png
+app art:2
+app wait:800
+app shot:SHOTS/looks-fix-THEME.png
+app code:1
+app compare:1
+app wait:500
+app shot:SHOTS/looks-compare-THEME.png
+quit

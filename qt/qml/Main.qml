@@ -562,18 +562,24 @@ ApplicationWindow {
         onActivated: win.copyLastReply()
     }
 
+    // (with the keyboard in the artifact pane these are its page's)
+    readonly property bool pageKeys: artifactPane.item !== null && artifactPane.item.zoomKeys
+
     Shortcut {
         sequences: ["Ctrl+=", "Ctrl++"]
+        enabled: !win.pageKeys
         onActivated: win.stepText(1)
     }
 
     Shortcut {
         sequence: "Ctrl+-"
+        enabled: !win.pageKeys
         onActivated: win.stepText(-1)
     }
 
     Shortcut {
         sequence: "Ctrl+0"
+        enabled: !win.pageKeys
         onActivated: win.stepText(0)
     }
 
@@ -962,6 +968,17 @@ ApplicationWindow {
                         item.versions = Qt.binding(() => win.artVersions);
                         item.gone = Qt.binding(() => win.artGone);
                         item.wide = Qt.binding(() => win.paneWide);
+                        item.askable = Qt.binding(() => win.artifact !== null && !win.artGone && win.artifact.chat === win.messages.chatId);
+                        item.sourceOf = row => {
+                            const a = win.messages.artifact(row);
+                            return a === "" ? "" : JSON.parse(a).source;
+                        };
+                        item.fixAsked.connect(words => {
+                            // (the composer is behind a pane that has the whole width)
+                            win.paneWide = false;
+                            if (!composer.add(words))
+                                toast.show(qsTr("The error report is in the composer when this edit ends."));
+                        });
                         item.chatTitle = Qt.binding(() => win.messages.title);
                         item.closed.connect(() => {
                             win.lastArtifact = null;

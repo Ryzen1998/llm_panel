@@ -12,6 +12,8 @@ import LlmPanel
 //   branch:MSG:N (version N of a reply, from 0)  artbanners (what they say, and the version shown)  runagain  stoppage (its buttons)
 //   saved (what the artifact in the pane, and all on disk, have saved)
 //   pagesave:PATH  pagefile:PATH (the answer to a page that saves or opens a file; "" cancels)
+//   zoom[:in|out|full|fit|png|png-clear|svg] (the page's size, logged after)  composer (what it holds, logged)
+//   openas:N (the reply's Nth code block that can, as an artifact)  compare:0|1|vN (Code's What changed, and with which)
 //   focus (which item has the keyboard focus)  hover (where the pointer is, found without a click)
 //   resize:WxH (not under the smallest size)  newchat  type:TEXT (composer text, not sent)
 //   fold:1|0 (the sidebar)  code:N (artifact N's source)  wide:1|0 (the pane)  toast:TEXT (!TEXT an error, !!TEXT one that stays)
@@ -357,6 +359,43 @@ Item {
         case "stoppage":
             named(t.artifactPane.item, "stopPage").clicked();
             break;
+        case "zoom":
+            {
+                const z = t.artifactPane.item.pageZoom;
+                if (arg.startsWith("png") || arg === "svg")
+                    z.exportAs(arg);
+                else if (arg !== "")
+                    z.go(arg);
+                log("zoom " + z.percent + " " + z.mode + " drawing=" + z.drawing + " usable=" + z.usable + " keys=" + z.keys);
+                break;
+            }
+        case "composer":
+            log("composer " + JSON.stringify(t.composer.text) + " focus=" + t.win.inside(t.win.activeFocusItem, t.composer) + " wide=" + t.win.paneWide);
+            break;
+        case "openas":
+            {
+                const m = t.win.messages, all = [];
+                for (let i = 0; i < t.chatView.count; i++) {
+                    const a = m.artifact(i);
+                    if (a !== "" && JSON.parse(a).block)
+                        all.push(i);
+                }
+                if (parseInt(arg) < all.length)
+                    t.win.openArtifact(all[parseInt(arg)]);
+                const a = t.win.artifact;
+                log("openas " + all.length + (a ? " " + a.kind + " " + a.id + " v" + a.version + "/" + a.versions : ""));
+                break;
+            }
+        case "compare":
+            {
+                const c = t.artifactPane.item.compare;
+                if (arg.startsWith("v"))
+                    c.picked = parseInt(arg.slice(1));
+                else if (arg !== "")
+                    c.wanted = arg === "1";
+                log("compare on=" + c.on + (c.other ? " v" + c.older.version + " to v" + c.newer.version : "") + (c.diff ? " +" + c.diff.added + " -" + c.diff.removed + " lines=" + c.diff.lines.length : ""));
+                break;
+            }
         case "pagesave":
             t.artifactPane.item.pageAsks.saveFile(arg);
             break;

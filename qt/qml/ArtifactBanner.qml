@@ -3,7 +3,8 @@ import LlmPanel
 
 // A banner under a pane's tool row, full width, until its cause is gone: amber asks for care (the
 // page wants to open a link), "info" informs, "bad" reports what failed. At most one button
-// (`buttons`, with a ghost Dismiss beside it if need be); `closable` puts a cross at the end instead.
+// (`buttons`, with a ghost Dismiss beside it if need be); `closable` puts a cross at the end. In a
+// narrow pane the button goes under the words.
 // `text` is rich text: build it with AppText.js (esc, mono), never from outside strings as they are.
 Rectangle {
     id: n
@@ -13,11 +14,13 @@ Rectangle {
     property string text
     property bool closable: false
     property alias buttons: buttonRow.data
+    // the button under the words, which would have less than 220 px beside it
+    readonly property bool stacked: buttonRow.width > 0 && width - buttonRow.width - (closable ? close.width : 0) < Math.round(290 * Theme.zoom)
     readonly property color ink: tone === "bad" ? Theme.bad : tone === "info" ? Theme.textDim : Theme.warn
 
     signal closed
 
-    implicitHeight: Math.max(label.implicitHeight, buttonRow.implicitHeight - Theme.space6) + 2 * Math.round(7 * Theme.zoom) + 1
+    implicitHeight: (stacked ? label.implicitHeight + Theme.space6 + buttonRow.height : Math.max(label.implicitHeight, buttonRow.implicitHeight - Theme.space6)) + 2 * Math.round(7 * Theme.zoom) + 1
     color: tone === "bad" ? Theme.badWash : tone === "info" ? Theme.bg2 : Theme.warnWash
 
     Icon {
@@ -33,7 +36,7 @@ Rectangle {
 
         x: Theme.space12 + Math.round(13 * Theme.zoom) + Theme.space8
         y: Math.round(7 * Theme.zoom)
-        width: (closable ? close.x : buttonRow.x) - x - Theme.space10
+        width: (!n.stacked && buttonRow.width > 0 ? buttonRow.x : n.closable ? close.x : n.width) - x - Theme.space10
         text: n.text
         textFormat: Text.RichText
         wrapMode: Text.Wrap
@@ -47,9 +50,8 @@ Rectangle {
     Row {
         id: buttonRow
 
-        anchors.right: parent.right
-        anchors.rightMargin: Theme.space10
-        y: Theme.space4
+        x: n.stacked ? label.x : (n.closable ? close.x - Theme.space4 : n.width - Theme.space10) - width
+        y: n.stacked ? label.y + label.implicitHeight + Theme.space6 : Theme.space4
         spacing: Theme.space6
     }
 
