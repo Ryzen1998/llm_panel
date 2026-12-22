@@ -866,7 +866,7 @@ fn model_path(file: &str) -> std::path::PathBuf {
     let p = std::path::PathBuf::from(file);
     if p.is_absolute() {
         p
-    } else if (store::ModelProfile { model: file.into(), ..Default::default() }).is_glimmer() {
+    } else if (store::ModelProfile { model: file.into(), use_script: false, ..Default::default() }).is_glimmer() {
         store::root().join(p)
     } else if file.to_lowercase().ends_with(".basalt") {
         store::root().join("models").join(p)
@@ -1016,6 +1016,15 @@ mod tests {
     use llm_panel_engine::store::ModelProfile;
 
     /// A chat thread too slow to answer is an error for the editor, never "there are no profiles".
+    #[test]
+    fn a_model_is_looked_for_where_its_engine_keeps_it() {
+        let root = llm_panel_engine::store::root();
+        for (file, at) in [("glimmer-exl3-cpp/models/honkware-uncensored-sc", "glimmer-exl3-cpp/models/honkware-uncensored-sc"), ("q.basalt", "models/q.basalt")] {
+            assert_eq!(super::model_path(file), root.join(at));
+        }
+        assert_eq!(super::model_path("a.gguf"), llm_panel_engine::store::models_dir().join("a.gguf"));
+    }
+
     #[test]
     fn profiles_that_cant_be_read_are_an_error_not_an_empty_list() {
         let none: serde_json::Value = serde_json::from_str(&profiles_answer(None)).unwrap();
