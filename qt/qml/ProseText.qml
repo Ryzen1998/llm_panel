@@ -172,6 +172,8 @@ Item {
                 onImplicitWidthChanged: if (b.table)
                     b.natural = implicitWidth
                 onContentWidthChanged: b.measure()
+                onSelectedTextChanged: if (b.table)
+                    Tools.redraw(body)
                 onLinkActivated: link => Backend.openLink(link)
 
                 HoverHandler {

@@ -49,5 +49,8 @@ pub mod ffi {
         /// Tests: which word a double click takes at each row of pixels of `items` (see there).
         #[allow(dead_code)]
         fn rows_picked(items: &str, zoom: f64, with: bool) -> String;
+        /// Tests: what a selection leaves behind once it's cleared (see there).
+        #[allow(dead_code)]
+        fn marks_left(items: &str) -> String;
     }
 }

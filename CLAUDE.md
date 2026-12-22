@@ -587,7 +587,7 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/select-fix`: 806 passed, 11 ignored; the parts as of `claude/web-search`, 796: 33 unit tests in the egui
+  (as of 2026-12-22, `claude/select-fix`: 807 passed, 11 ignored; the parts as of `claude/web-search`, 796: 33 unit tests in the egui
   app, one ignored (the terminal's memory use, run by hand); 446 in the engine, four ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
   disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 119 in the Qt app, three ignored (`standalone.rs` writes the canary page;
@@ -786,6 +786,8 @@ dsh starts only when the Code screen opens.
       wherever the pointer is, so a double click took the lower line's first word and a link didn't open. The filter moves
       the event into the nearest line; the layout stays Qt's. Public API only: Qt's private symbols change with each minor
       version, and the app wouldn't start after a system update.
+    - **A table is drawn again whole when its selection changes** (`Tools.redraw`): Qt draws only some of it again and leaves
+      the old words under the new, so they look bold until something else redraws them. Only text in tables does it.
     - A list goes to its end by `Prose.toEnd`: `positionViewAtEnd` alone drops every row and makes them again.
     - The tests compare the rows with a full rebuild after each kind of change (add new kinds there) and count the rows
       and bytes a streamed word makes.
@@ -1245,7 +1247,9 @@ Windows PC).
   merged): on a line's lower edge (and the first line's upper one) a double click or drag took words of the next line, and
   links didn't open, in every text with fixed lines. See "The pointer over a text" under "Qt app". The unit test
   `the_pointer_takes_the_line_it_is_on` double-clicks each row of pixels of 16 kinds of text at the four text sizes. Looks and frame times as
-  before. Known, older: a table's words stay a little bolder after they were selected (Qt draws them twice).
+  before.
+  A table's words no longer stay bold after they were selected (`Tools.redraw`; `a_cleared_selection_leaves_no_mark`).
+  `themes-live-chat.txt` wants `qt_twin.py`'s chats, and clicks in its list now, not wherever `locate` lands.
 - **2026-12-22, web search** (branch `claude/web-search`, from main `07f1481`; not merged): the agent had no search
   provider at all, and Plan refused `web_search` and `web_fetch`. Both work now, in every mode (see "Web search"). Checked with
   stand-ins for the three services, with the local and a company's model; `web_fetch` also on example.com and iana.org.

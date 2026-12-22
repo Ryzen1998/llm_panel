@@ -3,6 +3,7 @@
 
 #include <QAbstractTextDocumentLayout>
 #include <QGuiApplication>
+#include <QImage>
 #include <QHoverEvent>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -169,9 +170,7 @@ void mouse(QQuickWindow *w, QEvent::Type t, QPointF p, quint64 time)
     QCoreApplication::sendEvent(w, &e);
 }
 
-} // namespace
-
-rust::String rows_picked(rust::Str items, double zoom, bool with)
+void startQt()
 {
     static int argc = 1;
     static char name[] = "test";
@@ -180,6 +179,13 @@ rust::String rows_picked(rust::Str items, double zoom, bool with)
         new QGuiApplication(argc, argv);
         setLook();
     }
+}
+
+} // namespace
+
+rust::String rows_picked(rust::Str items, double zoom, bool with)
+{
+    startQt();
     QQmlEngine engine;
     if (auto *theme = engine.singletonInstance<QObject *>("LlmPanel", "Theme"))
         theme->setProperty("zoom", zoom);
@@ -255,6 +261,87 @@ rust::String rows_picked(rust::Str items, double zoom, bool with)
         out += QStringLiteral("%1\t%2\t%3\t%4\t%5\n").arg(part[0]).arg(height, 0, 'f', 0).arg(tried).arg(wrong).arg(first);
         root->setParentItem(nullptr);
         delete root;
+    }
+    const QByteArray u = out.toUtf8();
+    return rust::String(u.constData(), std::size_t(u.size()));
+}
+
+rust::String marks_left(rust::Str items)
+{
+    startQt();
+    QString out;
+    for (const QString &item : QString::fromUtf8(items.data(), qsizetype(items.size())).split(QChar(u'\0'))) {
+        const QStringList part = item.split(QChar(1));
+        QQmlEngine engine;
+        const auto props = [&](int i) { return QJsonDocument::fromJson(part.value(i).toUtf8()).object().toVariantMap(); };
+        QQuickWindow w;
+        w.setColor(Qt::gray);
+        w.resize(520, 700);
+        w.show();
+        const auto make = [&](const QVariantMap &with) {
+            QQmlComponent type(&engine);
+            type.loadFromModule("LlmPanel", part.value(1));
+            auto *i = qobject_cast<QQuickItem *>(type.createWithInitialProperties(with));
+            if (i)
+                i->setParentItem(w.contentItem());
+            return i;
+        };
+        const auto drawn = [&] {
+            QCoreApplication::processEvents();
+            return w.grabWindow();
+        };
+        QQuickItem *shown = make(props(2));
+        if (!shown) {
+            out += part[0] + QStringLiteral(": not made\n");
+            continue;
+        }
+        drawn();
+        QList<QQuickItem *> all;
+        edits(shown, all);
+        // some words, others beside them, then most of it
+        const auto select = [&](int n) {
+            for (QQuickItem *edit : all) {
+                const int len = edit->property("length").toInt();
+                QMetaObject::invokeMethod(edit, "select", Q_ARG(int, len * n / 7), Q_ARG(int, std::min(len, len * n / 7 + (n == 6 ? len : 9))));
+            }
+        };
+        const auto clear = [&] {
+            for (QQuickItem *edit : all)
+                QMetaObject::invokeMethod(edit, "deselect");
+        };
+        const QImage plain = drawn();
+        bool marked = false;
+        int bad = 0;
+        for (int n = 0; n < 7; ++n) {
+            select(n);
+            marked = marked || drawn() != plain;
+            // (from one selection straight to the next, as a drag does)
+            select((n + 3) % 7);
+            drawn();
+            clear();
+            bad += drawn() != plain;
+        }
+        if (bad > 0 || !marked)
+            out += QStringLiteral("%1: %2 of 7 selections left a mark%3\n").arg(part[0]).arg(bad).arg(marked ? QString() : QStringLiteral("; none was drawn"));
+        if (part.size() > 3) {
+            select(2);
+            drawn();
+            if (part.size() > 4)
+                QMetaObject::invokeMethod(engine.singletonInstance<QObject *>("LlmPanel", "Theme"), "apply", Q_ARG(QString, part[4]));
+            const QVariantMap later = props(3);
+            for (auto it = later.begin(); it != later.end(); ++it)
+                shown->setProperty(it.key().toUtf8().constData(), it.value());
+            drawn();
+            select(4);
+            drawn();
+            clear();
+            const QImage after = drawn();
+            delete shown;
+            shown = make(later);
+            if (after != drawn())
+                out += part[0] + QStringLiteral(": a mark is left after it changed\n");
+        }
+        delete shown;
     }
     const QByteArray u = out.toUtf8();
     return rust::String(u.constData(), std::size_t(u.size()));
