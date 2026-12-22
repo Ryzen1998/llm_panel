@@ -4,6 +4,138 @@
 (async function () {
   "use strict";
   var root = document.getElementById("root");
+  // ---- what an error means, in words: React's built-in copy says only a number, and a name a library
+  // doesn't have says only "undefined"
+  var REACT = {
+    31: "Objects are not valid as a React child (found: %s). To show a list, use an array; to show an object, one of its values.",
+    60: "Can only set one of `children` or `dangerouslySetInnerHTML`.",
+    61: "`dangerouslySetInnerHTML` must be in the form `{__html: ...}`.",
+    62: "The `style` prop expects a mapping from style properties to values, not a string. For example, style={{marginRight: 8}}.",
+    130: "Element type is invalid: expected a string (for built-in components) or a class/function (for composite components) but got: %s. A component used here isn't defined.",
+    137: "<%s> is a void element: it can have neither `children` nor `dangerouslySetInnerHTML`.",
+    185: "Maximum update depth exceeded. A component sets state again and again, in an effect whose dependencies change on every render or while it renders.",
+    200: "Target container is not a DOM element.",
+    231: "Expected `%s` listener to be a function, instead got a value of `%s` type.",
+    290: "Element ref was given as a string (%s) where that can't work. Use useRef.",
+    299: "createRoot(...): Target container is not a DOM element.",
+    300: "Rendered fewer hooks than expected. This may be caused by an accidental early return statement.",
+    301: "Too many re-renders. A component sets state while it renders, which makes a loop.",
+    306: "Element type is invalid. Received a promise that resolves to: %s. Lazy element type must resolve to a class or function.",
+    310: "Rendered more hooks than during the previous render. A hook is called after an early return or inside a condition.",
+    321: "Invalid hook call. Hooks can only be called inside of the body of a function component.",
+    426: "A component suspended while responding to synchronous input. Wrap it in <Suspense>, or the update in startTransition.",
+  };
+  // names the component takes from a library that the library doesn't have: [{name, from, lib, close, …how it's used}], known
+  // before it runs. Told of only when something fails for want of one: many are behind a check.
+  var absent = [];
+  var lacks = function (a) {
+    return "\"" + a.name + "\" isn't in the built-in " + a.lib + "." + (a.close.length ? " Close to it there: " + a.close.join(", ") + "." : "");
+  };
+  var explain = function (message) {
+    message = String(message);
+    var n = /Minified React error #(\d+)/.exec(message);
+    if (n) {
+      var args = [];
+      message.replace(/args(?:\[\]|%5B%5D)=([^&;\s]*)/g, function (_, a) { try { a = decodeURIComponent(a); } catch (e) {} args.push(a); return _; });
+      if (n[1] === "130" && args[0] === "undefined") {
+        var drawn = absent.filter(function (a) { return a.drawn; });
+        if (!drawn.length) drawn = absent;
+        if (drawn.length) return drawn.map(lacks).join(" ");
+      }
+      if (!REACT[n[1]]) return message;
+      return REACT[n[1]].replace(/%s/g, function () { return args.shift() || "nothing"; });
+    }
+    // "(0, _drei.useThing) is not a function", "THREE.Geometry is not a constructor"; Firefox: "_lib.Thing is undefined"
+    var word = /(?:^|[^\w$.])([\w$]+)\.([\w$]+)\)? is (?:not a (?:function|constructor)|undefined)/.exec(message);
+    var read = /undefined \(reading '([^']+)'\)/.exec(message), base = /^(?:Uncaught TypeError: )?Class extends value undefined/.test(message);
+    var one = absent.filter(function (a) {
+      return word ? a.from === word[1] && a.name === word[2] : read ? a.reads.indexOf(read[1]) >= 0 : base && a.extended;
+    })[0];
+    return one ? lacks(one) : message;
+  };
+  window.__lpExplain = explain;
+  // the names in a library most like one it doesn't have
+  var close = function (all, name) {
+    var low = name.toLowerCase();
+    var words = name.match(/[A-Z]?[a-z]{4,}/g) || [];
+    var near = function (k) {
+      var l = k.toLowerCase();
+      if (l === low) return 3;
+      if (Math.min(l.length, low.length) > 3 && (l.indexOf(low) >= 0 || (low.indexOf(l) >= 0 && l.length > low.length / 2))) return 2;
+      return words.length > 1 && words.filter(function (w) { return l.indexOf(w.toLowerCase()) >= 0; }).length > words.length / 2 ? 1 : 0;
+    };
+    return all.map(function (k) { return [near(k), k]; }).filter(function (p) { return p[0] && p[1] !== "default"; })
+      .sort(function (a, b) { return b[0] - a[0] || a[1].length - b[1].length; }).slice(0, 3).map(function (p) { return p[1]; });
+  };
+  // looks through the compiled code, where types and imports nobody uses are gone already
+  var look = function (code) {
+    var find = /(?:^|\n)\s*(?:var|const|let) ([\w$]+) = (?:_interopRequire\w+\()?require\("([^"]+)"\)/g, m;
+    while ((m = find.exec(code))) {
+      var it = modules[m[2]], from = m[1], seen = {};
+      if (!it || /\.css$/.test(m[2])) continue;
+      var use = new RegExp("(^|[^\\w$.])" + from.replace(/\$/g, "\\$") + "\\.([A-Za-z_$][\\w$]*)(?![\\w$]|\\s*=[^=])", "g"), u;
+      while ((u = use.exec(code))) {
+        var name = u[2], a = seen[name];
+        if (a === null || name === "default" || name === "__esModule") continue;
+        if (!a) {
+          try { if (it[name] !== undefined) { seen[name] = null; continue; } } catch (e) { continue; }
+          a = seen[name] = { name: name, from: from, lib: m[2], reads: [], close: close(names.has(it) ? names.get(it)() : Object.keys(it), name) };
+          absent.push(a);
+        }
+        var before = code.slice(Math.max(0, u.index - 40), u.index + u[1].length), read = /^\.([\w$]+)/.exec(code.slice(use.lastIndex, use.lastIndex + 80));
+        if (/createElement\(\s*$/.test(before)) a.drawn = true;
+        if (/\bextends\s+$/.test(before)) a.extended = true;
+        if (read) a.reads.push(read[1]);
+      }
+    }
+  };
+
+  // ---- the height of the page. A component's outer element is often `height: 100%`: the root fills the
+  // window for it, and grows with a longer page (the stylesheet's grid). Where something is drawn to the
+  // size it finds (a 3D scene, a chart, a list that scrolls by itself), growing with it would never end or
+  // never go back: there the root is the window's height, as in a page with `html, body, #root { height: 100% }`.
+  var html = document.documentElement;
+  var measure = function () {
+    var all = Array.prototype.slice.call(root.getElementsByTagName("*"), 0, 2000);
+    var high = function (el) { return el.getBoundingClientRect().height; };
+    var x = scrollX, y = scrollY, view = html.clientHeight;
+    html.setAttribute("data-lp-fixed", "");
+    var before = all.map(high);
+    root.style.setProperty("height", "calc(100% + 240px)", "important");
+    var after = all.map(high);
+    root.style.removeProperty("height");
+    var follows = {};
+    var grows = function (el) { var i = all.indexOf(el); return i >= 0 && Math.abs(after[i] - before[i]) > 1; };
+    // out of the flow (a backdrop), it makes nothing longer
+    var apart = function (el) {
+      for (; el && el !== root; el = el.parentElement) if (/^(absolute|fixed)$/.test(getComputedStyle(el).position)) return true;
+      return false;
+    };
+    var fixed = all.some(function (el, i) {
+      if (/^(canvas|video|iframe|svg)$/i.test(el.tagName)) {
+        // (a small picture beside words isn't what the page is for)
+        if (!/^canvas$/i.test(el.tagName) && before[i] < view / 3) return false;
+        return (grows(el) || grows(el.parentElement)) && !apart(el);
+      }
+      return after[i] - before[i] > 1 && before[i] > view / 3 && /^(auto|scroll)$/.test(getComputedStyle(el).overflowY) && !apart(el);
+    });
+    if (!fixed) html.removeAttribute("data-lp-fixed");
+    // words under such a scene: the page goes on in the colour of its outer element
+    var box = root.firstElementChild, back = "";
+    if (fixed && box && root.scrollHeight > root.clientHeight + 1 && grows(box)) back = getComputedStyle(box).backgroundColor;
+    html.style.setProperty("--lp-back", back && back !== "rgba(0, 0, 0, 0)" ? back : "transparent");
+    if (scrollX !== x || scrollY !== y) scrollTo(x, y);
+  };
+  var last = 0, later = 0;
+  new MutationObserver(function (changes) {
+    if (later || !changes.some(function (c) { return c.addedNodes.length || c.removedNodes.length; })) return;
+    var wait = last ? Math.max(0, last + 250 - performance.now()) : 0;
+    var go = function () { later = 0; last = performance.now(); measure(); };
+    // the first before anything is on screen
+    if (wait) later = setTimeout(go, wait);
+    else go();
+  }).observe(root, { childList: true, subtree: true });
+
   var fail = function (message) {
     var box = document.createElement("pre");
     box.id = "lp-error";
@@ -12,8 +144,9 @@
     if (window.__lpReport) window.__lpReport(message.split("\n")[0]);
   };
   // a module object: named members of a global, with the global as its default
+  var names = new Map();
   var mod = function (lib, extra) {
-    return new Proxy({}, {
+    var it = new Proxy({}, {
       get: function (_, k) {
         if (k === "__esModule") return true;
         if (k === "default") return lib;
@@ -22,6 +155,8 @@
       },
       has: function (_, k) { return k === "default" || k === "__esModule" || k in lib; },
     });
+    names.set(it, function () { return Object.keys(lib).concat(Object.keys(extra || {})).filter(function (k, i, all) { return all.indexOf(k) === i; }); });
+    return it;
   };
   // an icon lucide doesn't have (or had under another name) draws as a small neutral glyph instead of failing
   var icon = function (props) {
@@ -118,6 +253,7 @@
       if (/^(\.{0,2}|@|~|src)\//.test(name)) throw new Error("\"" + name + "\" is another file, and an artifact is one file: its parts belong in it.");
       throw new Error("\"" + name + "\" isn't built in. " + (window.__lpNear && __lpNear(name) || "Built in: " + builtIn + "."));
     };
+    look(code);
     var module = { exports: {} };
     // hooks used without an import: there under their names, unless the component has its own
     var hooks = Object.keys(React).filter(function (k) { return /^(use[A-Z]|Fragment$|memo$|forwardRef$|createContext$|Suspense$|lazy$)/.test(k); });
@@ -131,18 +267,29 @@
     }
     if (!App) throw new Error("The component has no default export to show.");
     var Boundary = (function (Base) {
-      function B(p) { Base.call(this, p); this.state = { error: null }; }
+      function B(p) { Base.call(this, p); this.state = { failed: false }; }
       B.prototype = Object.create(Base.prototype);
-      B.getDerivedStateFromError = function (error) { return { error: error }; };
-      B.prototype.componentDidCatch = function (error) { if (window.__lpReport) window.__lpReport(String(error && error.message || error)); };
+      B.getDerivedStateFromError = function (error) { return { failed: true, error: error }; };
+      B.prototype.componentDidCatch = function (error, info) {
+        // the component it was in, and those around it: of the stack only that is the artifact's own
+        var own = " " + (code.match(/\b(?:function|class|const|let|var)\s+[A-Z]\w*/g) || []).map(function (w) { return w.split(/\s+/)[1]; }).join(" ") + " ";
+        var inside = [];
+        String(info && info.componentStack || "").split("\n").forEach(function (l) {
+          var n = /^\s*(?:at |in )?([\w$]+)/.exec(l);
+          if (n && own.indexOf(" " + n[1] + " ") >= 0 && inside.indexOf(n[1]) < 0) inside.push(n[1]);
+        });
+        this.setState({ inside: inside });
+        if (window.__lpReport) window.__lpReport(String(error && error.message || error), inside.length ? "component " + inside[0] : "");
+      };
       B.prototype.render = function () {
-        if (this.state.error) return React.createElement("pre", { id: "lp-error" }, String(this.state.error.stack || this.state.error));
+        var e = this.state.error, inside = this.state.inside || [];
+        if (this.state.failed) return React.createElement("pre", { id: "lp-error" }, explain(e && e.message || e) + (inside.length ? "\n\nIn " + inside.slice(0, 6).join(", in ") : ""));
         return this.props.children;
       };
       return B;
     })(React.Component);
     createRoot.call(ReactDOM, root).render(React.createElement(Boundary, null, React.createElement(App)));
   } catch (e) {
-    fail(String((e && (e.message || e)) || e));
+    fail(explain((e && (e.message || e)) || e));
   }
 })();

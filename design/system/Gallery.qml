@@ -341,12 +341,14 @@ Window {
 
                 Segmented {
                     options: ["Preview", "Code"]
+                    onPicked: index => current = index
                 }
 
                 Segmented {
                     size: "lg"
                     options: ["Small", "Default", "Large", "Larger"]
                     current: 1
+                    onPicked: index => current = index
                 }
 
                 Segmented {

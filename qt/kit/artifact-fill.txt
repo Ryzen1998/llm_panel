@@ -1,0 +1,65 @@
+# A component's page and its height: `height: 100%`, h-full, a long page, a scene, a chart, a list. Each page says how it went.
+# Seed the home first: art-seed.py HOME "Fill" fill-full.jsx fill-tail.jsx fill-long.jsx fill-plain.jsx fill-scene.jsx fill-chart.jsx fill-list.jsx fill-body.jsx
+# (THEME in the environment)
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app setting:theme="THEME"
+app resize:1442x902
+app wait:300
+app open:Fill
+app wait:600
+mark at-full
+app art:0
+says CHECK full ok
+app wait:200
+app shot:SHOTS/fill-full-THEME.png
+mark at-tail
+app art:1
+says CHECK tail ok
+app wait:200
+app shot:SHOTS/fill-tail-THEME.png
+mark at-long
+app art:2
+says CHECK long ok
+app wait:200
+app shot:SHOTS/fill-long-THEME.png
+mark at-plain
+app art:3
+says CHECK plain ok
+app wait:200
+app shot:SHOTS/fill-plain-THEME.png
+mark at-scene
+app art:4
+says CHECK scene ok
+app wait:200
+app shot:SHOTS/fill-scene-THEME.png
+mark scene-smaller
+app resize:1442x702
+says CHECK scene resized ok
+mark scene-larger
+app resize:1442x902
+says CHECK scene resized ok
+mark at-chart
+app art:5
+says CHECK chart ok
+app wait:900
+app shot:SHOTS/fill-chart-THEME.png
+mark chart-smaller
+app resize:1442x702
+says CHECK chart resized ok
+mark chart-larger
+app resize:1442x902
+says CHECK chart resized ok
+mark at-list
+app art:6
+says CHECK list ok
+app wait:200
+app shot:SHOTS/fill-list-THEME.png
+mark at-body
+app art:7
+says CHECK body ok
+app wait:200
+app shot:SHOTS/fill-body-THEME.png
+never ResizeObserver loop
+never .qml:
+quit

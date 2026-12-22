@@ -81,7 +81,8 @@ window.addEventListener("message", (e) => {
   const d = e.data;
   let m = null;
   if (d.t === "error") m = { t: "error", message: String(d.message || "").slice(0, 2000), where: String(d.where || "").slice(0, 100) };
-  else if (d.t === "blocked") m = { t: "blocked", uri: String(d.uri || "").slice(0, 500), near: String(d.near || "").slice(0, 160) };
+  else if (d.t === "blocked") m = { t: "blocked", uri: String(d.uri || "").slice(0, 500), near: String(d.near || "").slice(0, 160),
+    soft: ["picture", "font", "sound"].includes(d.soft) ? d.soft : "" };
   else if (d.t === "link") m = { t: "link", url: String(d.url || "").slice(0, 2000) };
   else if (d.t === "start" || d.t === "form") m = { t: d.t };
   else if (d.t === "missing") m = { t: "missing", uri: String(d.uri || "").slice(0, 200) };

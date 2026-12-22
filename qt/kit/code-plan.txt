@@ -17,7 +17,19 @@ app codewait:plan
 app wait:400
 app shot:SHOTS/qt-code-screen/code-plan.png
 app codestate
+# (a click, then the key's way: what's lit is what it will be built in)
+mark build-in
+hoverlocate
+find choice-Turbo--3
+click %choice-Turbo--3
+app wait:200
+app choices
+says choice Ask  1,Review  2,Turbo  3 lit=2
+mark build-in-review
 app codeact:buildIn:{"mode":"review"}
+app wait:200
+app choices
+says choice Ask  1,Review  2,Turbo  3 lit=1
 app codeact:build
 app codewait:idle
 app codestate

@@ -10,6 +10,7 @@ import LlmPanel
 //   card:N (where artifact N's Open button is)  where (the artifact's page and its link button)
 //   artlink:URL  artproblem:TEXT (the pane's two banners, as if its page had reported them)
 //   branch:MSG:N (version N of a reply, from 0)  artbanners (what they say, and the version shown)  runagain  stoppage (its buttons)
+//   choices (every Preview | Code and the like on screen, and which is lit)
 //   saved (what the artifact in the pane, and all on disk, have saved)
 //   pagesave:PATH  pagefile:PATH (the answer to a page that saves or opens a file; "" cancels)
 //   zoom[:in|out|full|fit|png|png-clear|svg] (the page's size, logged after)  composer (what it holds, logged)
@@ -343,10 +344,37 @@ Item {
         case "saved":
             log("saved pane=" + (t.artifactPane.item ? t.artifactPane.item.saves.has : "-") + " disk=" + Backend.savedData());
             break;
+        case "choices":
+            {
+                // each row of choices on screen, and the one that is drawn as picked
+                const seen = [];
+                const go = item => {
+                    if (!item || !item.visible)
+                        return;
+                    if (item.options !== undefined && typeof item.picked === "function") {
+                        const segs = [];
+                        const lit = i => {
+                            if (i.objectName.startsWith("choice-"))
+                                segs.push(i);
+                            for (const c of i.children)
+                                lit(c);
+                        };
+                        lit(item);
+                        seen.push("choice " + segs.map(x => x.modelData).join(",") + " lit=" + segs.filter(x => x.on).map(x => x.index).join());
+                        return;
+                    }
+                    for (const c of item.children)
+                        go(c);
+                };
+                go(t.win.contentItem);
+                go(Overlay.overlay);
+                log("choices " + seen.join(" | "));
+                break;
+            }
         case "artbanners":
             {
                 const a = t.artifactPane.item;
-                log("banners problem=" + a.problem + " | note=" + a.note + " | link=" + a.link + " | stuck=" + a.pageAsks.stuck + " | version=" + (a.gone ? "gone" : a.current ? a.current.version : "-") + "/" + a.versions.length + " row=" + a.artifact.row + " | whole=" + a.pageAsks.wholeScreen + " vis=" + t.win.visibility);
+                log("banners problem=" + a.problem + " | absent=" + a.absent.length + " " + (a.problem === "" ? a.absentWords : "(waits)") + " | note=" + a.note + " | link=" + a.link + " | stuck=" + a.pageAsks.stuck + " | version=" + (a.gone ? "gone" : a.current ? a.current.version : "-") + "/" + a.versions.length + " row=" + a.artifact.row + " | whole=" + a.pageAsks.wholeScreen + " vis=" + t.win.visibility);
                 break;
             }
         case "branch":

@@ -1,0 +1,133 @@
+# Preview | Code and the other choices of its kind: what's lit is always what is, with a real pointer. The parts are found by what they say.
+# Seed the home first: pane-seed.py HOME, then art-seed.py HOME "Other" todo-a.html (THEME in the environment)
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app setting:theme="THEME"
+app resize:1442x902
+app wait:300
+hoverlocate
+app open:Pane
+app wait:600
+# ---- v2, Code, then v1 by its card: the page shows, Preview is lit, and Code can be picked
+mark v2
+app art:1
+says "t":"loaded"
+app wait:300
+find choice-Code
+click %choice-Code
+app wait:300
+app choices
+says choice Preview,Code lit=1
+mark v1
+card 0
+click %card
+app wait:600
+app choices
+says choice Preview,Code lit=0
+app shot:SHOTS/toggle-v1-THEME.png
+mark code-again
+find choice-Code
+click %choice-Code
+app wait:300
+app choices
+says choice Preview,Code lit=1
+app shot:SHOTS/toggle-code-THEME.png
+# ---- another chat's artifact
+mark other
+app open:Other
+app wait:500
+card 0
+click %card
+app wait:600
+app choices
+says choice Preview,Code lit=0
+# ---- by the keyboard
+mark keys
+find choice-Code
+click %choice-Code
+app wait:200
+app choices
+says choice Preview,Code lit=1
+mark what-changed
+app open:Pane
+app wait:400
+app code:1
+app wait:300
+find choice-What-changed
+click %choice-What-changed
+app wait:300
+app choices
+says choice All of it,What changed lit=1
+mark all-again
+find choice-Preview
+click %choice-Preview
+app wait:200
+app choices
+says choice Preview,Code lit=0
+# ---- Settings: the text size by a click, then by its keys, then as it's set elsewhere
+mark size
+app closeart
+app settings:general
+app wait:500
+find choice-Large
+click %choice-Large
+app wait:400
+app choices
+says choice Small,Default,Large,Larger lit=2
+mark size-elsewhere
+app setting:text_size=14.5
+app wait:400
+app choices
+says choice Small,Default,Large,Larger lit=1
+app shot:SHOTS/toggle-size-THEME.png
+# ---- Memory: List | Text
+mark memory
+app settings:memory
+app wait:400
+find choice-Text
+click %choice-Text
+app wait:300
+app choices
+says choice List,Text lit=1
+mark memory-list
+find choice-List
+click %choice-List
+app wait:300
+app choices
+says choice List,Text lit=0
+# ---- the profile's editor, and a new MCP server's
+mark profile
+app settings:model
+app wait:400
+app editprofile:-1
+app wait:500
+find choice-Elsewhere-(an-API)
+click %choice-Elsewhere-(an-API)
+app wait:400
+app choices
+says choice On this computer,Elsewhere (an API) lit=1 | choice DeepSeek,OpenAI,Anthropic,Other lit=2
+mark company
+find choice-OpenAI
+click %choice-OpenAI
+app wait:300
+app choices
+says choice DeepSeek,OpenAI,Anthropic,Other lit=1
+mark here
+find choice-On-this-computer
+click %choice-On-this-computer
+app wait:300
+app choices
+says choice On this computer,Elsewhere (an API) lit=0
+mark mcp
+app closeall
+app mcp
+app wait:400
+app mcpedit:
+app wait:400
+find choice-URL
+click %choice-URL
+app wait:300
+app choices
+says choice Command,URL lit=1
+never .qml:
+quit

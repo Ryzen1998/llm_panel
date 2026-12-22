@@ -36,6 +36,20 @@ Rectangle {
     property string problem: ""
     // the problem as the chat's model is told of it ("Ask for a fix"), or null: {what, words, where}
     property var fault: null
+    // pictures, fonts and sounds from the internet that stay out, [{soft, uri}]: the page works
+    // without them, so it's said quietly, and only while nothing is wrong
+    property var absent: []
+    readonly property string absentWords: {
+        const of = soft => absent.filter(a => a.soft === soft).length;
+        const pictures = of("picture"), sounds = of("sound");
+        if (absent.length === 0)
+            return "";
+        if (pictures > 0 && sounds === 0)
+            return pictures === 1 ? qsTr("A picture on this page is on the internet, which artifacts can't reach, so its place stays empty.") : qsTr("%1 pictures on this page are on the internet, which artifacts can't reach, so their places stay empty.").arg(pictures);
+        if (pictures === 0 && sounds === 0)
+            return qsTr("This page wants a font from the internet, which artifacts can't reach. It uses another one.");
+        return qsTr("Pictures, sounds or videos on this page are on the internet, which artifacts can't reach. It runs without them.");
+    }
     // the chat on show is the artifact's, and it still has this version
     property bool askable: false
     // the source in a row of the chat (the window gives it), for what changed between versions
@@ -122,13 +136,18 @@ Rectangle {
         const a = artifact;
         if (a === null || fault === null)
             return;
+        askAbout(fault);
+    }
+
+    function askAbout(what) {
+        const a = artifact;
         fixAsked(Backend.fixRequest(JSON.stringify(Object.assign({
             kind: a.kind,
             title: a.title,
             id: a.id || "",
             block: a.block === true,
             version: current ? current.version : a.version || 1
-        }, fault))));
+        }, what))));
     }
 
     color: Theme.bg1
@@ -149,6 +168,7 @@ Rectangle {
         link = "";
         note = "";
         fault = null;
+        absent = [];
         if (web.safe)
             problem = "";
     }
@@ -473,10 +493,7 @@ Rectangle {
                 y: Math.round((parent.height - 1 - height) / 2)
                 options: [qsTr("All of it"), qsTr("What changed")]
                 current: compare.wanted ? 1 : 0
-                onPicked: index => {
-                    compare.wanted = index === 1;
-                    current = Qt.binding(() => compare.wanted ? 1 : 0);
-                }
+                onPicked: index => compare.wanted = index === 1
             }
 
             PickButton {
@@ -675,6 +692,29 @@ Rectangle {
                 onClicked: pane.askFix()
             }
         }
+
+        // no fault of the page's, so it's calm, and never in the way of one
+        ArtifactBanner {
+            objectName: "artifactAbsent"
+            width: parent.width
+            visible: pane.absent.length > 0 && pane.problem === ""
+            tone: "info"
+            text: pane.absentWords
+            closable: true
+            onClosed: pane.absent = []
+            buttons: PushButton {
+                objectName: "askWithout"
+                // (a font is replaced well enough by another)
+                visible: pane.askable && pane.absent.some(a => a.soft !== "font")
+                size: "sm"
+                kind: "ghost"
+                text: qsTr("Ask for one without")
+                onClicked: pane.askAbout({
+                    what: "picture",
+                    words: pane.absent.filter(a => a.soft !== "font").map(a => a.uri).join(" ")
+                })
+            }
+        }
     }
 
     Item {
@@ -802,7 +842,13 @@ Rectangle {
                     pane.note = qsTr("“%1” isn't here: an artifact is one page.").arg(m.uri);
                 else if (m.t === "form")
                     pane.note = qsTr("The form's answers went nowhere: the page has no code that takes them, and artifacts can't reach a server.");
-                else if (m.t === "blocked")
+                else if (m.t === "blocked" && m.soft) {
+                    if (pane.absent.length < 50 && !pane.absent.some(a => a.uri === m.uri))
+                        pane.absent = pane.absent.concat([{
+                                soft: m.soft,
+                                uri: String(m.uri)
+                            }]);
+                } else if (m.t === "blocked")
                     pane.wentWrong(qsTr("The artifact tried to load %1, which artifacts can't: they have no access to the internet.").arg(m.uri) + (m.near ? " " + m.near : ""), {
                         what: "blocked",
                         words: String(m.uri) + (m.near ? " " + m.near : "")

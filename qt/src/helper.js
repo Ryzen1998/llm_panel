@@ -12,6 +12,8 @@
   // a new page is running: what the one before it reported is over
   post({ t: "start" });
   var report = function (message, where) {
+    // (a component's page knows what React's error numbers and its libraries' missing names mean)
+    if (window.__lpExplain) message = window.__lpExplain(message);
     post({ t: "error", message: String(message).slice(0, 2000), where: where || "" });
   };
   window.__lpReport = report;
@@ -61,6 +63,8 @@
   addEventListener("error", function (e) {
     // a failed <img>/<script> load has no message; the CSP report below covers blocked ones
     if (!(e instanceof ErrorEvent)) return;
+    // the browser put a measurement off to the next picture: nothing went wrong
+    if (/^ResizeObserver loop/.test(e.message)) return;
     // the browser's words for an import that has been told of already
     if (told && /^Uncaught TypeError: Failed to resolve module specifier/.test(e.message)) return;
     // the line of the artifact's source; another file's (a library's) by its name
@@ -76,11 +80,19 @@
     var r = e.reason;
     report("Unhandled promise rejection: " + ((r && (r.message || r.stack)) || r));
   });
+  // a picture, a font or a sound that isn't there leaves the page working: which it was, for a quieter word
+  var soft = function (directive, uri) {
+    if (/^img/.test(directive)) return "picture";
+    if (/^media/.test(directive)) return "sound";
+    // a stylesheet of a font service holds nothing but fonts
+    if (/^font/.test(directive) || (/^style/.test(directive) && /^https?:\/\/(fonts\.(googleapis|bunny|gstatic)\.|use\.typekit\.net|api\.fontshare\.com|rsms\.me\/inter)/.test(uri))) return "font";
+    return "";
+  };
   document.addEventListener("securitypolicyviolation", function (e) {
     var directive = e.effectiveDirective || e.violatedDirective || "";
     // a form with nothing in the page to take its answers
     if (directive === "form-action") post({ t: "form" });
-    else post({ t: "blocked", uri: e.blockedURI || "", directive: directive, near: /^(script|style)/.test(directive) ? near(e.blockedURI) : "" });
+    else post({ t: "blocked", uri: e.blockedURI || "", directive: directive, soft: soft(directive, e.blockedURI || ""), near: /^(script|style)/.test(directive) ? near(e.blockedURI) : "" });
   });
 
   // ---- links
