@@ -47,6 +47,9 @@ struct PendingSend {
     /// Attachments the client loaded itself (`Core::send_with`): they go before those in `files`.
     atts: Vec<Attachment>,
     edit: Option<usize>,
+    /// An edit that names no attachments keeps the message's own: for a client that can't show them
+    /// (`Cmd::Send`). One that can has sent what's left of them.
+    keeps: bool,
 }
 
 /// Settings a client may change with `Cmd::SetSetting`.
@@ -394,7 +397,7 @@ impl Core {
     /// Like `Cmd::Send`, with attachments the client has loaded itself (a pasted picture, files
     /// read as they were added): for a client in the same process.
     pub fn send_with(&mut self, client: u64, chat_id: String, text: String, atts: Vec<Attachment>, edit: Option<usize>) {
-        self.send(PendingSend { client, chat_id, text, files: vec![], atts, edit });
+        self.send(PendingSend { client, chat_id, text, files: vec![], atts, edit, keeps: false });
     }
 
     /// A message's attachments, whole (`Ev::Chat` leaves the pictures' data out).
@@ -711,7 +714,7 @@ impl Core {
                     }
                 }
             }
-            Cmd::Send { chat_id, text, files, edit } => self.send(PendingSend { client, chat_id, text, files, atts: vec![], edit }),
+            Cmd::Send { chat_id, text, files, edit } => self.send(PendingSend { client, chat_id, text, files, atts: vec![], edit, keeps: true }),
             Cmd::Stop => {
                 self.drop_pending("Stopped — message not sent");
                 if let Some(l) = &self.live {
@@ -1187,15 +1190,14 @@ impl Core {
         }
         let mut atts = std::mem::take(&mut p.atts);
         atts.extend(loaded);
-        let PendingSend { client, chat_id, text, edit, .. } = p;
+        let PendingSend { client, chat_id, text, edit, keeps, .. } = p;
         self.last_activity = Instant::now();
         let est_add: u64 = text.len() as u64 / 3 + atts.iter().map(|a| a.approx_tokens()).sum::<u64>() + self.rule_tokens();
         {
             let c = &mut self.chats[ci];
             match edit {
                 Some(ei) => {
-                    // an edit keeps the original attachments unless new ones were given
-                    if atts.is_empty() {
+                    if atts.is_empty() && keeps {
                         atts = c.messages[ei].attachments.clone();
                     }
                     c.branch_at(ei, Message::user(text, atts));

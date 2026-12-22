@@ -2010,6 +2010,29 @@ mod tests {
         });
     }
 
+    /// A file taken off a message while it's edited doesn't go to the model; one left on does.
+    #[test]
+    fn an_edit_goes_with_the_attachments_left_on_it() {
+        isolated("an_edit_goes_with_the_attachments_left_on_it", || {
+            let mut c = Chat { title: "Private".into(), ..Default::default() };
+            let atts = vec![attachment("salary.txt", "text", "PRIVATE-FILE-TEXT", ""), attachment("other.txt", "text", "THE-OTHER", "")];
+            c.messages.push(Message { role: "user".into(), content: "[[short]] see this".into(), attachments: atts.clone(), ..Default::default() });
+            c.save().unwrap();
+            let mut t = T::new();
+            let n = t.cmd();
+            t.s.open(1, &c.id, n);
+            t.pump();
+            for left in [vec![atts[1].clone()], vec![]] {
+                let names: Vec<String> = left.iter().map(|a| a.name.clone()).collect();
+                let n = t.cmd();
+                t.s.send(1, "[[short]] with what's left".into(), left, Some(0), n);
+                t.pump();
+                assert_eq!(t.done(), "");
+                assert_eq!(t.saved().messages[0].attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>(), names);
+            }
+        });
+    }
+
     #[test]
     fn stop_keeps_what_came_and_says_stopped() {
         isolated("stop_keeps_what_came_and_says_stopped", || {
