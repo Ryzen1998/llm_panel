@@ -153,6 +153,13 @@ project; ignore it here.
   switches the model inside the same turn (`session/selectModel`; dsh reads the model at each step). dsh compacts first
   when the new window is too small, with the model that planned. dsh's own prompt and tools take ~50,000 tokens, so a local context
   of 32K can't take over. Never a fallback to another model: a pick that can't work asks for another.
+  - **One answer to "which model":** `CodeModels::answer` (nothing picked: Chat's profile) is what the screen shows, and
+    the engine is told the same (`Cmd::SetModels`), so the words go where the screen says. While a task is on, Chat's
+    profile changing doesn't move it. A turn the agent starts itself goes only where the user last sent something.
+  - **A step caught by a change:** dsh fixes a step's model when it prepares it. The panel refuses the old one and names
+    the new (`now`); `gate.mjs` waits until dsh has it (`MOVED_WAIT`, 5 s; Stop ends the wait) and takes the same step
+    again, subagents' too. The model before never gets the conversation's own step, not even a local one.
+  - A plan whose model dsh refuses comes back as a card, in Plan, with the reason.
   - A local builder starts loading when planning starts, if `auto_start` is on. Approved too early, the card waits
     (`models.building`) and the gate stays in Plan until the model is ready.
   - Idle unload: `AgentUse` gets the task only when the local model has a part in it (`CodeState::concerns_local`: it
@@ -497,13 +504,13 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/model-vendors` with qt-combine merged: 688 passed, 10 ignored: 33 unit tests in the egui
-  app, one ignored (the terminal's memory use, run by hand); 376 in the engine, three ignored (among them
-  `dsh::tests::write_a_launch`, under Platform); 104 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  (as of 2026-12-22, `claude/safety-fixes`: 701 passed, 10 ignored: 33 unit tests in the egui
+  app, one ignored (the terminal's memory use, run by hand); 381 in the engine, three ignored (among them
+  `dsh::tests::write_a_launch`, under Platform); 105 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's) and 3 in `cli/tests/command.rs`; 39 in `tests/jcode_gate.rs`, 30 in
   `tests/plan_mcp.rs`, 38 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
-  `tests/platform_boundary.rs`, 6 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 46 in
+  `tests/platform_boundary.rs`, 6 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 53 in
   `tests/dsh_engine.rs` (two ignored; the real dsh, run in the jail by `tests/dsh/run-engine-tests.sh`; without the jail
   they pass without doing anything). `LLM_PANEL_DSH_TEST_OUT=<repo>/target/dsh-engine-test-<n>` gives a part of the jail
   suite a folder of its own, so parts run side by side (keep that name: some tests check it); run
@@ -729,6 +736,12 @@ dsh starts only when the Code screen opens.
     `patch-cases.mjs` from dsh's code; run it again when dsh changes). An edit whose files can't be told asks.
   - An app the agent opened through `xdg-open` or `gio open` is the user's: a "desktop" row with its own Stop, which
     nothing else ends. KDE's launcher leaves no mark, so apps it starts still end with the command.
+  - **The mode has one way in:** the chip, Shift+Tab, a plan's Build and Settings all go through `set_approval_mode`;
+    `CodeState::sync_gate` compares what the gate was last given with what the screen shows, at each look. A status older
+    than the screen's own last write doesn't undo it (`View::wrote`, `hub::Msg::CodeWrote`): so for Think, the run
+    commands, the projects and the models too.
+  - **The memory note** goes into dsh's `AGENTS.md` before each task (`code.rs`' `note`, `run::write_note`), never during
+    one. dsh reads it per session: a new one gets the note as it is, one that had an older note keeps that in its history.
   - Picking Plan judges the calls still waiting on a card again. A message isn't sent until dsh took the mode's sandbox.
   - The model isn't unloaded for idleness during a turn, a subagent or a compaction (`agent_use.rs`); a card left open
     past the idle time does let it go.
@@ -967,8 +980,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (104): `standalone.rs`'s 5, `code.rs`'s 7 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 5, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 4 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 2 (steps on the
-    design's rows, times and sizes); `rows.rs`'s 6 (streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 31 run each in a child process with its own home (`target/qt-test/session/`) and
+  - Unit tests (105): `standalone.rs`'s 5, `code.rs`'s 7 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 5, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 4 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 2 (steps on the
+    design's rows, times and sizes); `rows.rs`'s 6 (streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 32 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
     send while busy, a 400-message chat streaming only its last rows, one window at a time; the scripted model
@@ -1062,6 +1075,13 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, safety fixes** (branch `claude/safety-fixes`, cut from `claude/model-vendors`, not merged): the words
+  could go to another model than the screen named; a mode set in Settings didn't reach the gate; a step prepared as the
+  model changed ended the turn; a plan whose model was refused left the agent waiting; memory turned off still went out
+  in new Code sessions; a file taken off an edited message was sent; the local model never unloaded after dsh died with a
+  plan waiting; Esc didn't close the Code pane. See "Models from companies" and the Code screen's notes. New kit
+  scenarios: `code-models-follow.txt`, `code-modes.txt`, `code-memory.txt`. 701 workspace tests, 53 jail tests and all
+  45 kit scenarios pass, with scripted models only.
 - **2026-12-22, models from companies** (branch `claude/model-vendors`, not merged into main; it has `claude/qt-combine`
   `129971c` in it): DeepSeek, OpenAI and Anthropic with the user's own keys in Chat and Code, a key file, and a model for
   Plan and one for Build (see "Models from companies"). A plan's row now says "you approved it". 688 workspace tests, 46
