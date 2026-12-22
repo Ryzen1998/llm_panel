@@ -816,6 +816,10 @@ impl Worker {
             }
         }
         let mut messages: Vec<HistoryMessage> = conv::history(&records, &images).into_iter().map(|(m, _)| m).collect();
+        // the models by the names the user knows; one that isn't in their list any more has none
+        for m in &mut messages {
+            m.model = m.model.take().and_then(|(provider, id)| models::named(&self.routes, &provider, &id?));
+        }
         let inherited = self.settle_inherited(sid, &mut messages);
         if let Some(sess) = self.sessions.get_mut(sid) {
             sess.records = records;
@@ -1108,6 +1112,8 @@ impl Worker {
                 Ok(v) => {
                     let text = v.pointer("/result/text").and_then(Value::as_str).unwrap_or_default().to_string();
                     match v.pointer("/result/kind").and_then(Value::as_str) {
+                        // (no summary was made: there's no end to wait for)
+                        Some("success") if text.starts_with("No compactable") => "Cannot compact: Nothing to compact yet.".into(),
                         Some("success") => text,
                         _ => format!("Cannot compact: {}", if text.is_empty() { "DeepSeek Harness refused." } else { &text }),
                     }

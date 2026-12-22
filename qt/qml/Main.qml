@@ -205,6 +205,8 @@ ApplicationWindow {
                 codeScreen.act("stop", {});
             else if (codeScreen.st.waits)
                 codeScreen.act("unsend", {});
+            else if (codeScreen.st.compacting)
+                codeScreen.act("stop", {});
             else if (win.codePane)
                 win.codePane = false;
             else
@@ -1106,6 +1108,7 @@ ApplicationWindow {
                 screen: settingsPage.visible ? "settings" : win.screen
                 branch: codeScreen.st.branch || ""
                 agentStopped: !!codeScreen.st.down && codeScreen.st.down.reason !== "notInstalled"
+                compacting: codeScreen.summing
                 watch: running
                 onRunningClicked: chip => {
                     runningPop.parent = chip;
@@ -1243,7 +1246,7 @@ ApplicationWindow {
                 {
                     "level": "Off",
                     "name": qsTr("Off"),
-                    "note": Backend.glimmer && !Backend.remote ? qsTr("not quite: thinks a word or two") : qsTr("answers at once"),
+                    "note": Backend.glimmer && !Backend.remote ? qsTr("nearly: thinks a word or two, unseen") : qsTr("answers at once"),
                     "bars": 0
                 },
                 {

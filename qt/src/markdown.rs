@@ -3,6 +3,7 @@
 //! artifact cards. Raw HTML in a reply shows as text, and images as links: Qt's text items would
 //! otherwise fetch an `<img>` from the network.
 // the engine's parser for artifact blocks (named for the egui app, which shows them only as code)
+use crate::formula::{self, Formula};
 use llm_panel_engine::old_artifacts::{self as artifact, Seg, State};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::sync::OnceLock;
@@ -94,9 +95,11 @@ impl Block {
 /// A reply's blocks. `streaming` hides a tail that may be the start of an artifact block.
 pub fn blocks(content: &str, streaming: bool, look: &Look) -> Vec<Block> {
     let mut out = Vec::new();
-    for seg in artifact::split(content, streaming) {
+    let segs = artifact::split(content, streaming);
+    let last = segs.len().saturating_sub(1);
+    for (i, seg) in segs.into_iter().enumerate() {
         match seg {
-            Seg::Text(t) => markdown_blocks(&t, look, &mut out),
+            Seg::Text(t) => markdown_blocks(&t, streaming && i == last, look, &mut out),
             Seg::Art(a) => out.push(Block {
                 kind: Kind::Artifact,
                 html: String::new(),
@@ -116,10 +119,10 @@ pub fn blocks(content: &str, streaming: bool, look: &Look) -> Vec<Block> {
 }
 
 /// A reply of the coding agent's: Markdown alone (it writes no artifact blocks, and one it quotes
-/// is text).
-pub fn prose_blocks(text: &str, look: &Look) -> Vec<Block> {
+/// is text). `streaming`: more of it is on its way.
+pub fn prose_blocks(text: &str, streaming: bool, look: &Look) -> Vec<Block> {
     let mut out = Vec::new();
-    markdown_blocks(text, look, &mut out);
+    markdown_blocks(text, streaming, look, &mut out);
     out
 }
 
@@ -322,7 +325,11 @@ fn quote_tag(bottom: u32, look: &Look) -> String {
 /// Markdown as rows: each top-level block (paragraph, heading, list, table, quote, rule) is a
 /// row of its own, so a reply that grows only ever changes its last row, and the window lays out
 /// a paragraph, not the whole reply, each time more comes. Code blocks are rows of their own too.
-fn markdown_blocks(text: &str, look: &Look, out: &mut Vec<Block>) {
+/// LaTeX is taken out before (`formula::lift`) and comes back as readable text where its mark stands.
+fn markdown_blocks(text: &str, streaming: bool, look: &Look, out: &mut Vec<Block>) {
+    let (text, maths) = formula::lift(text, streaming);
+    // a display formula just ended: what follows in its paragraph starts a line
+    let mut after_display = false;
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut html = String::new();
     // how many block containers are open: a row ends when this comes back to 0
@@ -341,10 +348,10 @@ fn markdown_blocks(text: &str, look: &Look, out: &mut Vec<Block>) {
         }
         html.clear();
     };
-    for ev in Parser::new_ext(text, opts) {
+    for ev in Parser::new_ext(&text, opts) {
         if let Some((_, buf)) = code.as_mut() {
             match ev {
-                Event::Text(t) => buf.push_str(&t),
+                Event::Text(t) => buf.push_str(&as_written(&t, &maths)),
                 Event::End(TagEnd::CodeBlock) => {
                     let (lang, mut body) = code.take().unwrap_or_default();
                     if body.ends_with('\n') {
@@ -369,6 +376,9 @@ fn markdown_blocks(text: &str, look: &Look, out: &mut Vec<Block>) {
             ev,
             Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::BlockQuote(_) | TagEnd::List(_) | TagEnd::Table | TagEnd::HtmlBlock)
         );
+        if closes {
+            after_display = false;
+        }
         match ev {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => html.push_str(&format!("<p style=\"margin-top:0; margin-bottom:{}px\">", bottom_of(depth, 10))),
@@ -447,7 +457,7 @@ fn markdown_blocks(text: &str, look: &Look, out: &mut Vec<Block>) {
                 Tag::Strikethrough => html.push_str("<s>"),
                 // an image is never an <img>: Qt would fetch it
                 Tag::Link { ref dest_url, .. } | Tag::Image { ref dest_url, .. } => {
-                    let u = llm_panel_engine::links::openable(dest_url);
+                    let u = llm_panel_engine::links::openable(&as_written(dest_url, &maths));
                     match &u {
                         Some(u) => html.push_str(&format!("<a href=\"{}\" style=\"color:{}; text-decoration:none\">", esc(u), look.link)),
                         None => html.push_str("<span>"),
@@ -484,9 +494,10 @@ fn markdown_blocks(text: &str, look: &Look, out: &mut Vec<Block>) {
                 }
                 _ => {}
             },
-            Event::Text(t) => html.push_str(&prose_esc(&t)),
-            Event::Code(c) => html.push_str(&inline_code(&c, look)),
-            Event::Html(h) | Event::InlineHtml(h) => html.push_str(&prose_esc(&h)),
+            Event::Text(t) => with_maths(&t, &maths, &mut after_display, &mut html),
+            Event::Code(c) => html.push_str(&inline_code(&as_written(&c, &maths), look)),
+            Event::Html(h) | Event::InlineHtml(h) => html.push_str(&prose_esc(&as_written(&h, &maths))),
+            Event::SoftBreak if after_display => {}
             Event::SoftBreak => html.push(' '),
             Event::HardBreak => html.push_str("<br/>"),
             Event::Rule => {
@@ -512,6 +523,63 @@ fn markdown_blocks(text: &str, look: &Look, out: &mut Vec<Block>) {
         out.push(Block::code(body, lang));
     }
     flush(&mut html, out);
+}
+
+/// `t` with its marks as the LaTeX they stand for: in code, a link, raw HTML.
+fn as_written(t: &str, maths: &[Formula]) -> String {
+    if maths.is_empty() {
+        return t.to_string();
+    }
+    let mut out = String::new();
+    for part in marks(t, maths) {
+        out.push_str(part.map_or_else(|t| t, |f| &f.raw));
+    }
+    out
+}
+
+/// A text's words and the formulas in it, in order.
+fn marks<'a>(t: &'a str, maths: &'a [Formula]) -> Vec<Result<&'a Formula, &'a str>> {
+    let mut out = Vec::new();
+    let mut rest = t;
+    while let Some((before, n, after)) = rest.split_once(formula::MARK).and_then(|(b, r)| r.split_once(formula::MARK_END).map(|(n, a)| (b, n, a))) {
+        out.push(Err(before));
+        out.extend(n.parse().ok().and_then(|n: usize| maths.get(n)).map(Ok));
+        rest = after;
+    }
+    out.push(Err(rest));
+    out
+}
+
+/// Words of a line, with their formulas as readable text. A display formula has lines of its own.
+fn with_maths(t: &str, maths: &[Formula], after_display: &mut bool, html: &mut String) {
+    for part in marks(t, maths) {
+        match part {
+            Err(words) => {
+                let words = if *after_display { words.trim_start() } else { words };
+                if words.is_empty() {
+                    continue;
+                }
+                if std::mem::take(after_display) {
+                    html.push_str("<br/>");
+                }
+                html.push_str(&prose_esc(words));
+            }
+            Ok(f) => {
+                // (what can't be read stays as written, its line ends too)
+                let lines: Vec<String> = match &f.lines {
+                    Some(l) => l.iter().map(|l| prose_esc(l).replace(formula::BOX, "<b>").replace(formula::BOX_END, "</b>")).collect(),
+                    None => f.raw.split('\n').map(prose_esc).collect(),
+                };
+                if (f.display || *after_display) && !html.ends_with("\">") {
+                    let end = html.trim_end_matches(' ').len();
+                    html.truncate(end);
+                    html.push_str("<br/>");
+                }
+                *after_display = f.display;
+                html.push_str(&lines.join("<br/>"));
+            }
+        }
+    }
 }
 
 /// A block's bottom margin: none at the top level (the gap between rows does that), `px` inside
@@ -664,6 +732,33 @@ pub mod tests {
         assert_eq!(kinds("```\nhalf\n~~~"), [Kind::Text]);
         assert_eq!(kinds("~~~\na\n~~~"), [Kind::Code]);
         assert!(kinds("  \n").is_empty());
+    }
+
+    /// Formulas come out of LaTeX as readable text, a display one on lines of its own; what isn't
+    /// one, code and what can't be read stay as written.
+    #[test]
+    fn formulas_are_readable_text() {
+        let html = |md: &str| {
+            let made = blocks(md, false, &Look::default()).into_iter().map(|b| if b.kind == Kind::Code { format!("[{}]", b.code) } else { b.html });
+            made.collect::<Vec<_>>().join("|").replace("<p style=\"margin-top:0; margin-bottom:0px\">", "<p>")
+        };
+        assert_eq!(html(r"So $x^2$ is **$\frac{a}{b}$**."), "<p>So x² is <b>a/b</b>.</p>");
+        assert_eq!(html("Then\n$$ \\frac{18}{12} $$\nand on"), "<p>Then</p>|<p>18/12</p>|<p>and on</p>");
+        assert_eq!(html(r"\[ \boxed{x = 4} \]"), "<p><b>x = 4</b></p>");
+        assert_eq!(html(r"\[ a &= b < c \\ d &= e \]"), "<p>a = b &lt; c<br/>d = e</p>");
+        // in a list: lines inside its item
+        let h = html(r"- take \[ a = b \] then");
+        assert!(h.contains("take<br/>a = b<br/>then</li>"), "{h}");
+        let h = html("1. one\n   \\[ a = b \\]\n   two");
+        assert!(h.contains("one<br/>a = b<br/>two</li>"), "{h}");
+        // a bar in a table's formula doesn't end its cell
+        let h = html("|a|b|\n|-|-|\n|$|x| = 1$|2|");
+        assert!(h.contains("|x| = 1</td>"), "{h}");
+        // unknown: as written, where Markdown would have eaten half of it
+        assert_eq!(html(r"\[ \foo_a * b_c * d \]"), r"<p>\[ \foo_a * b_c * d \]</p>");
+        assert_eq!(html("It costs $5 to $10."), "<p>It costs $5 to $10.</p>");
+        assert_eq!(html("```\n$$x^2$$\n```"), "[$$x^2$$]");
+        assert!(html("`$x^2$`").contains(">$x^2$</code>"));
     }
 
     #[test]

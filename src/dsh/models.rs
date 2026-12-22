@@ -52,6 +52,16 @@ impl std::fmt::Debug for Key {
     }
 }
 
+/// The name of the model dsh's log calls `provider` and `model`, and who gets what it reads.
+pub fn named(routes: &[Route], provider: &str, model: &str) -> Option<(String, Option<String>)> {
+    let r = routes.iter().find(|r| r.provider == provider && r.model == model).or_else(|| {
+        // (logged under a provider's older name: the model's own is enough if only one has it)
+        let mut same = routes.iter().filter(|r| r.model == model);
+        same.next().filter(|_| same.next().is_none())
+    })?;
+    Some((r.name.clone(), r.goes_to.clone()))
+}
+
 /// A model dsh can be told to use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {

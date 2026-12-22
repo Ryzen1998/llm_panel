@@ -20,6 +20,7 @@ import LlmPanel
 //   theme:NAME=VALUE (a Theme value, e.g. zoom=1.25)
 //   stay:select (ten letters of the text with the focus)  stay:keep, then stay:same (the scroll places, the selected words and the composer's are what they were)
 //   rect:TEXT[:N] (where the Nth button named TEXT is: a button's name is its text or tooltip)
+//   codegap (the room between a title and its time in the Code screen's list)
 //   submit:TEXT (typed and sent from the composer)  held (the message waiting for the reply)
 //   palette:QUERY  pick:N (the palette's Nth entry)  find:TEXT  findnext  chatmenu  folders
 //   listmenu:ROW  thinkmenu  remember:MSG  closeall  hot:MSG (the pointer on message MSG)
@@ -1067,6 +1068,12 @@ Item {
                 case "running":
                     ok = st.running === true;
                     break;
+                case "sum":
+                    ok = (st.summingAt || 0) > 0;
+                    break;
+                case "nosum":
+                    ok = !st.summingAt && st.compacting !== true;
+                    break;
                 case "card":
                     ok = !!st.card;
                     break;
@@ -1206,6 +1213,24 @@ Item {
         case "panestate":
             log("pane " + (t.win.codePane ? t.codePane.tab : "closed") + " files " + t.win.code.toReview + " keys " + (t.win.code.composer.field.activeFocus ? "composer" : "elsewhere"));
             break;
+        case "codegap":
+            {
+                // the least room between a session's title and its time in the Code screen's list
+                const titles = buttons(t.win.contentItem, "session-title", []);
+                const whens = buttons(t.win.contentItem, "session-when", []);
+                let least = 1e6;
+                let cut = 0;
+                for (const n of titles) {
+                    const w = whens.find(x => x.parent === n.parent);
+                    if (!w)
+                        continue;
+                    const end = n.mapToItem(null, Math.min(n.width, n.contentWidth), 0).x;
+                    least = Math.min(least, w.mapToItem(null, 0, 0).x - end);
+                    cut += n.truncated ? 1 : 0;
+                }
+                log("codegap " + (titles.length > 0 && least >= 6 ? "ok" : "TOUCHES") + " " + least.toFixed(1) + " cut " + cut + " of " + titles.length);
+                break;
+            }
         case "codebox":
             {
                 // the composer's words, what they wait for, the user's messages in the transcript

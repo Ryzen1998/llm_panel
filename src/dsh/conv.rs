@@ -715,6 +715,9 @@ impl Conv {
                     noted.steered = true;
                 }
             }
+            // (by hand, or by itself when the context runs full)
+            Some("compaction/start") => out.push(Ev::SessionStatus { session_id: sid.into(), status: "summarizing".into() }),
+            Some("compaction/end") => out.push(Ev::SessionStatus { session_id: sid.into(), status: "summarized".into() }),
             Some("compaction/summary") => noted.compacted = true,
             Some("user/message") if is_checkpoint(e) => {
                 if let Some((tokens, _)) = self.used.filter(|_| self.estimated) {
@@ -812,7 +815,7 @@ pub fn history(records: &[Value], images: &HashMap<String, Image>) -> Vec<Row> {
                     continue;
                 }
                 content = content.trim_end().to_string();
-                rows.push((HistoryMessage { role: "user".into(), content, tool: None, images: pics }, seq));
+                rows.push((HistoryMessage { images: pics, ..HistoryMessage::new("user", content, None) }, seq));
             }
             Some("user/message") if is_checkpoint(e) => {
                 rows.push((HistoryMessage::new("system", format!("{COMPACTED} (at event {seq}): the messages before this were summarized for the model."), None), seq));
@@ -820,14 +823,15 @@ pub fn history(records: &[Value], images: &HashMap<String, Image>) -> Vec<Row> {
             Some("assistant/message") => {
                 let msg = &d["message"];
                 let text = text_of(&msg["content"]);
+                let model = msg.pointer("/source/model").and_then(Value::as_str).map(|m| (s(&msg["source"], "provider"), Some(m.to_string())));
                 if !text.trim().is_empty() {
-                    rows.push((HistoryMessage::new("assistant", text, None), seq));
+                    rows.push((HistoryMessage { model: model.clone(), ..HistoryMessage::new("assistant", text, None) }, seq));
                 }
                 for b in msg["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool-call") {
                     let id = s(b, "id");
                     let tool = HistoryTool { id: id.clone(), name: screen_tool(&s(b, "name")).to_string(), input: screen_input(&s(b, "name"), b["arguments"].as_str().unwrap_or("")), background: None };
                     calls.insert(id, rows.len());
-                    rows.push((HistoryMessage::new("tool", String::new(), Some(tool)), seq));
+                    rows.push((HistoryMessage { model: model.clone(), ..HistoryMessage::new("tool", String::new(), Some(tool)) }, seq));
                 }
             }
             Some("tool/result") if !replace => {

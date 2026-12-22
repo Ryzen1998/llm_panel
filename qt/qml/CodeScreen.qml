@@ -33,6 +33,8 @@ Item {
     // (design/screens/code-error.png); with nothing to show, the error takes the screen
     readonly property bool stoppedHere: !!st.down && st.down.reason !== "notInstalled" && hasProject && items.count > 0
     property bool paneOpen: false
+    // the session is being compacted, by hand or by itself in a task
+    readonly property bool summing: (st.summingAt || 0) > 0
     // Review's files that wait for a yes or no
     readonly property int toReview: st.review ? st.review.rows.length : 0
     property int reviewEnds: 0
@@ -573,8 +575,39 @@ Item {
 
         delegate: CodeRow {
             writing: scr.st.running === true && index === list.count - 1
-            agent: scr.st.modelShort || qsTr("Agent")
             onAct: (name, args) => scr.act(name, args)
+        }
+
+        // the older messages are being summed up, by hand or by itself in a task
+        footer: Item {
+            width: list.width
+            height: scr.summing ? Theme.blockGap + Theme.lineHeightCode : 0
+            visible: scr.summing
+
+            Row {
+                readonly property real columnWidth: Math.max(200, Math.min(Theme.contentWidth, parent.width - 2 * Theme.pagePadding))
+
+                objectName: "code-summing"
+                x: Math.round((parent.width - columnWidth) / 2) + Theme.avatar + Theme.space12
+                y: Theme.blockGap
+                height: Theme.lineHeightCode
+                spacing: Theme.space8
+
+                Spinner {
+                    anchors.verticalCenter: parent.verticalCenter
+                    running: scr.summing && scr.visible
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, parent.columnWidth - Theme.avatar - Theme.space12 - Theme.iconSm - Theme.space8)
+                    elide: Text.ElideRight
+                    text: scr.st.stopping ? qsTr("Stopping…") : qsTr("Compacting: the older messages become a short summary · %1").arg(composer.since(composer.summed))
+                    color: Theme.textMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                }
+            }
         }
 
         Text {

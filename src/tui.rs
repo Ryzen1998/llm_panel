@@ -2012,7 +2012,7 @@ impl Tui {
                 meta.push("stopped".into());
             }
             let meta = if meta.is_empty() { String::new() } else { format!("   {}", meta.join(" · ")) };
-            out.push(Line::from(vec![Span::styled("Assistant", bold(ROSE)), Span::styled(meta, fg(FAINT)), Span::styled(versions, fg(FAINT))]));
+            out.push(Line::from(vec![Span::styled(m.by().to_string(), bold(ROSE)), Span::styled(meta, fg(FAINT)), Span::styled(versions, fg(FAINT))]));
             if !m.reasoning.is_empty() {
                 if self.show_thoughts {
                     let bar = Span::styled("  ┊ ", fg(FAINT));

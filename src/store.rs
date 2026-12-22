@@ -463,9 +463,21 @@ pub struct Message {
     /// Facts saved to memory from this message with "Remember this" (shown under it, with Undo).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remembered: Vec<String>,
+    /// A reply: the name of the model that wrote it (its profile's). Empty in chats from before
+    /// this was kept: nobody can say then.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
 }
 
 impl Message {
+    /// Whose words a reply is, as its head and an export say it: the model's short name.
+    pub fn by(&self) -> &str {
+        match crate::glimmer::short_name(&self.model) {
+            "" => "Assistant",
+            n => n,
+        }
+    }
+
     pub fn user(content: String, attachments: Vec<Attachment>) -> Self {
         Self { role: "user".into(), content, attachments, ..Default::default() }
     }

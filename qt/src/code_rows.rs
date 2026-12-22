@@ -10,6 +10,7 @@
 //! made it.
 use llm_panel_engine::agent::{PermissionDecision, QuestionKind};
 use llm_panel_engine::code_state::{self as cs, Item, Kind, Pic, Step, StepState};
+use llm_panel_engine::glimmer::short_name;
 use llm_panel_engine::plan;
 use llm_panel_engine::transcript::{Items, Mark};
 use llm_panel_engine::web_search;
@@ -35,6 +36,8 @@ pub struct Row {
     pub pics: Vec<Pic>,
     /// A diff to show, and how many of its lines.
     pub diff: Option<(Arc<cs::Diff>, usize)>,
+    /// More of a message's words are on their way.
+    pub growing: bool,
     /// `text` as the window draws it, once a row on the screen asked (`CodeItems::blocks`).
     pub blocks: RefCell<Option<String>>,
 }
@@ -61,7 +64,7 @@ impl Row {
             (None, None) => true,
             _ => false,
         };
-        Parts { row: self.row != o.row, text: self.text != o.text, pics: self.pics != o.pics, diff: !same_diff }
+        Parts { row: self.row != o.row, text: self.text != o.text || self.growing != o.growing, pics: self.pics != o.pics, diff: !same_diff }
     }
 
     /// Its pictures as QML takes them: a JSON array of data URLs ("" for none).
@@ -103,8 +106,8 @@ pub struct Made {
 /// What a row shows that isn't its item's own: where it stands among the others.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Place {
-    /// The agent's name over it, if it heads the agent's turn: the model's that wrote it, or ""
-    /// where only one ever worked (the window has that name).
+    /// The agent's name over it, if it heads the agent's turn: the model's that wrote it, or "Agent"
+    /// where nobody can say.
     head: Option<Rc<str>>,
     /// The kind of the row shown over it ("" for the first): how much room to leave (`CodeRow.gap`).
     /// "head" is a turn's first thought, folded: only the head shows.
@@ -115,6 +118,9 @@ struct Place {
     carried: bool,
     /// The thought just before a step, whose chip the step has.
     thought: Option<Thought>,
+    /// The agent's words, the last there are while it works: more may come (`markdown` waits for the
+    /// end of a formula then).
+    growing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,13 +136,15 @@ fn is_blank(it: &Item) -> bool {
     matches!(it, Item::Thinking { text, secs: Some(s), .. } if *s < 1.0 && text.trim().is_empty())
 }
 
-/// Where each row stands. `many`: more than one model works here, so each turn says whose it is.
-fn places(items: &Items, many: bool) -> Vec<Place> {
+/// Where each row stands.
+fn places(items: &Items) -> Vec<Place> {
     let mut out: Vec<Place> = Vec::with_capacity(items.len());
     // the agent's name heads its first item after each message of yours, and after a change of
     // model (`Item::Model`), whose name it is from there on
     let mut need_head = false;
-    let mut who: Rc<str> = if many { "Agent" } else { "" }.into();
+    let mut who: Rc<str> = "Agent".into();
+    // (a row that names a model has its whole name, and so do the heads from there on)
+    let mut whole = false;
     let mut over = "";
     // a thought that can go into the step after it
     let mut thought: Option<usize> = None;
@@ -150,9 +158,12 @@ fn places(items: &Items, many: bool) -> Vec<Place> {
         }
         let kind = kind_of(it);
         match it {
-            Item::User { .. } => need_head = true,
-            Item::Model { name, .. } => {
+            Item::User { by, .. } => {
                 need_head = true;
+                who = by.as_deref().map_or("Agent", |n| if whole { n } else { short_name(n) }).into();
+            }
+            Item::Model { name, .. } => {
+                (need_head, whole) = (true, true);
                 who = name.as_str().into();
             }
             Item::Thinking { .. } | Item::Text { .. } | Item::Step(_) => p.head = std::mem::take(&mut need_head).then(|| who.clone()),
@@ -220,12 +231,16 @@ impl List {
         self.seen.clear();
     }
 
-    /// The transcript: what changed since the last time. `picked`: the user picked models for the
-    /// Code screen, so what no row names (a session from before) isn't put under today's name.
-    pub fn transcript(&mut self, items: &Items, project: Option<&str>, picked: bool) -> Vec<Op> {
-        let many = picked || items.iter().any(|it| matches!(it, Item::Model { .. }));
-        let want = items.marks().iter().copied().zip(places(items, many)).collect();
-        self.sync(want, project, &|i, place| short(&items[i], place, project), &|i, short| full(&items[i], short), &|i| ticks(&items[i]))
+    /// The transcript: what changed since the last time.
+    pub fn transcript(&mut self, items: &Items, project: Option<&str>, running: bool) -> Vec<Op> {
+        let mut at = places(items);
+        let growing = running && matches!(items.last(), Some(Item::Text { .. }));
+        if let Some(p) = at.last_mut() {
+            p.growing = growing;
+        }
+        let last = items.len();
+        let want = items.marks().iter().copied().zip(at).collect();
+        self.sync(want, project, &|i, place| short(&items[i], place, project), &|i, short| Row { growing: growing && i + 1 == last, ..full(&items[i], short) }, &|i| ticks(&items[i]))
     }
 
     /// The changes of this session's steps, newest first.
@@ -353,9 +368,7 @@ fn short(it: &Item, place: &Place, project: Option<&str>) -> String {
     }
     if let Some(who) = &place.head {
         r["head"] = json!(true);
-        if !who.is_empty() {
-            r["who"] = json!(who.as_ref());
-        }
+        r["who"] = json!(who.as_ref());
     }
     r.to_string()
 }
@@ -709,7 +722,7 @@ mod tests {
     }
 
     fn ops(list: &mut List, which: usize, st: &CodeState) -> Vec<Op> {
-        if which == 0 { list.transcript(&st.items, st.project.as_deref(), st.models.plan.is_some() || st.models.build.is_some()) } else { list.changes(&st.items, st.project.as_deref()) }
+        if which == 0 { list.transcript(&st.items, st.project.as_deref(), st.running) } else { list.changes(&st.items, st.project.as_deref()) }
     }
 
     impl Window {
@@ -814,7 +827,7 @@ mod tests {
         // a task: the message, a thought (folded, then open), words
         st.running = true;
         st.turn_t0 = Some(std::time::Instant::now());
-        st.items.push(Item::User { text: "go".into(), pics: vec![Pic::new("image/png", "BBBB".into())], steer: false, queued: false });
+        st.items.push(Item::User { text: "go".into(), pics: vec![Pic::new("image/png", "BBBB".into())], steer: false, queued: false, by: None });
         w.check(&st, "sent");
         for t in ["Let me ", "look."] {
             st.on_event(Ev::ReasoningDelta { session_id: sid(), text: t.into() });
@@ -866,7 +879,7 @@ mod tests {
         st.act(Act::Answer(20, PermissionDecision::Deny), &env);
         w.check(&st, "denied");
         // a steer, and it's taken
-        st.items.push(Item::User { text: "and the tests".into(), pics: vec![], steer: true, queued: true });
+        st.items.push(Item::User { text: "and the tests".into(), pics: vec![], steer: true, queued: true, by: None });
         w.check(&st, "a steer");
         st.on_event(Ev::SoftInterruptInjected { session_id: sid(), content: None, point: String::new() });
         w.check(&st, "the steer was taken");
@@ -950,7 +963,7 @@ mod tests {
                     n += 1;
                     let len = st.items.len();
                     let it = match rng.u8(0..5) {
-                        0 => Item::User { text: format!("m{n}"), pics: vec![], steer: false, queued: rng.bool() },
+                        0 => Item::User { text: format!("m{n}"), pics: vec![], steer: false, queued: rng.bool(), by: None },
                         1 => Item::Thinking { text: format!("t{n}"), secs: rng.bool().then_some(2.0), live: false, t0: std::time::Instant::now(), open: rng.bool() },
                         2 => Item::End { secs: 1.0, ok: true, steps: n },
                         3 => {
@@ -1063,10 +1076,10 @@ mod tests {
     #[test]
     fn thoughts_fold_into_the_head_or_the_step_after_them() {
         let think = |text: &str, secs: f64, open: bool| Item::Thinking { text: text.into(), secs: Some(secs), live: false, t0: std::time::Instant::now(), open };
-        let user = || Item::User { text: "go".into(), pics: vec![], steer: false, queued: false };
+        let user = || Item::User { text: "go".into(), pics: vec![], steer: false, queued: false, by: None };
         let words = || Item::Text { text: "Here.".into(), id: None };
         let step = || Item::Step(Box::new(Step::new("c".into(), "bash".into())));
-        let at = |items: Vec<Item>| places(&items.into(), false);
+        let at = |items: Vec<Item>| places(&items.into());
         // the turn's first thought: its chip is the head's
         let p = at(vec![user(), think("Hm.", 2.0, false), words(), think("", 0.2, false), step(), think("So.", 0.4, false), step(), words()]);
         assert!(p[1].head.is_some() && !p[1].hidden && p[2].head.is_none());
@@ -1107,19 +1120,19 @@ mod tests {
         let per_word = |rows: usize, open: bool, pics: usize| {
             let mut st = crate::code::tests::long(rows, open, pics);
             let (mut a, mut b) = (List::default(), List::default());
-            assert_eq!(a.transcript(&st.items, None, false).len(), 1, "a session opens in one go");
+            assert_eq!(a.transcript(&st.items, None, st.running).len(), 1, "a session opens in one go");
             b.changes(&st.items, None);
             let was = (a.made, b.made);
             for _ in 0..100 {
                 word(&mut st, "word ");
-                let ops = a.transcript(&st.items, None, false);
+                let ops = a.transcript(&st.items, None, st.running);
                 assert!(matches!(&ops[..], [Op::Set(i, _)] if *i == rows - 1), "{} changes for a word", ops.len());
                 assert!(b.changes(&st.items, None).is_empty());
             }
             assert_eq!(b.made, was.1);
             // woken with nothing new: nothing is made
             let made = a.made;
-            assert!(a.transcript(&st.items, None, false).is_empty() && a.made == made);
+            assert!(a.transcript(&st.items, None, st.running).is_empty() && a.made == made);
             (a.made.rows - was.0.rows, a.made.bytes - was.0.bytes)
         };
         let short = per_word(30, false, 0);
@@ -1174,7 +1187,7 @@ mod tests {
     fn long_things_are_shared() {
         let st = crate::code::tests::long(30, true, 2);
         let mut rows = Vec::new();
-        apply(&mut rows, List::default().transcript(&st.items, None, false));
+        apply(&mut rows, List::default().transcript(&st.items, None, st.running));
         let Item::User { pics, .. } = &st.items[0] else { panic!() };
         assert!(Arc::ptr_eq(&pics[0].data, &rows[0].pics[0].data));
         let Item::Step(s) = &st.items[1] else { panic!() };

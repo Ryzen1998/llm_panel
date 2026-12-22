@@ -25,8 +25,6 @@ Item {
     required property string diff
     readonly property var d: JSON.parse(row)
     readonly property var shownDiff: diff !== "" ? JSON.parse(diff) : null
-    // the agent's name over its first item after yours
-    property string agent: qsTr("Qwen4")
     // more of its words are on their way
     property bool writing: false
 
@@ -74,7 +72,7 @@ Item {
 
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: r.kind === "user" ? (r.d.steer ? qsTr("You · steering") : qsTr("You")) : r.d.who ? r.d.who : r.agent
+                    text: r.kind === "user" ? (r.d.steer ? qsTr("You · steering") : qsTr("You")) : r.d.who || ""
                     color: Theme.text
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize

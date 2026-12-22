@@ -124,6 +124,13 @@ impl T {
         self.pump();
     }
 
+    /// The reply begins, and ends.
+    fn ended(&mut self) {
+        self.until("the reply", |t| t.core.live_chat().is_some());
+        self.until("the reply's end", |t| t.core.live_chat().is_none());
+        self.settle(100);
+    }
+
     fn stop(&mut self) {
         self.cmd(Cmd::StopModel);
         self.until("the model to stop", |t| !t.st().status.running());
@@ -534,5 +541,72 @@ fn busy_is_not_loading() {
         assert!(t.evs[from..].iter().all(|e| !matches!(e, Ev::State(s) if s.status != Status::Ready)), "it was said to be loading");
         t.stop();
         assert_eq!(t.st().status, Status::Stopped);
+    });
+}
+
+/// Think Off: the scrap of a thought Glimmer can't leave out isn't shown, live or later, unless it's
+/// all there is.
+#[test]
+fn with_think_off_its_scrap_of_a_thought_stays_away() {
+    alone("with_think_off_its_scrap_of_a_thought_stays_away", |_| {
+        let mut t = T::new();
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        t.cmd(Cmd::StartModel);
+        t.ready("Glimmer");
+        let last = |t: &T| t.evs.iter().rev().find_map(|e| if let Ev::Chat { chat } = e { chat.messages.last().filter(|m| m.role == "assistant").cloned() } else { None });
+        let thought = |t: &T, from: usize| t.evs[from..].iter().any(|e| matches!(e, Ev::Delta { reasoning, .. } if !reasoning.is_empty()));
+        t.cmd(Cmd::SetSetting { key: "thinking".into(), value: false.into() });
+        let from = t.evs.len();
+        t.send("Hello");
+        t.ended();
+        let m = last(&t).unwrap();
+        assert_eq!((m.content.as_str(), m.reasoning.as_str(), m.think_secs, m.error), ("Hello there.", "", None, None));
+        assert!(!thought(&t, from), "it showed while it came");
+        // nothing but the thought: it's shown, and said
+        t.send("[[only thinks]] Hello");
+        t.ended();
+        let m = last(&t).unwrap();
+        assert_eq!((m.content.as_str(), m.reasoning.as_str()), ("", "Hm."));
+        assert!(m.error.unwrap().contains("only thought"));
+        // Think on: as ever
+        t.cmd(Cmd::SetSetting { key: "thinking".into(), value: true.into() });
+        t.send("Hello again");
+        t.ended();
+        assert_eq!(last(&t).unwrap().reasoning, "Hm.");
+        t.stop();
+    });
+}
+
+/// Each reply keeps the name of the model that wrote it: in the file, after a switch, for each
+/// version, and in an export.
+#[test]
+fn a_reply_keeps_the_name_of_its_model() {
+    alone("a_reply_keeps_the_name_of_its_model", |home| {
+        let mut t = T::new();
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        t.cmd(Cmd::StartModel);
+        t.ready("Glimmer");
+        t.send("Hello");
+        t.ended();
+        let id = t.evs.iter().rev().find_map(|e| if let Ev::Created { id } = e { Some(id.clone()) } else { None }).unwrap();
+        t.stop();
+        t.cmd(Cmd::SelectProfile { idx: 0 });
+        t.cmd(Cmd::StartModel);
+        t.ready("Qwen4");
+        t.cmd(Cmd::Retry { chat_id: id.clone(), idx: 1 });
+        t.ended();
+        t.settle(300);
+        let file = home.join(format!("local-llm/chats/{id}.json"));
+        let c: llm_panel_engine::store::Chat = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let mut names: Vec<&str> = c.messages.iter().chain(c.messages.iter().flat_map(|m| m.siblings.iter().flatten())).filter(|m| m.role == "assistant").map(|m| m.by()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names, ["Glimmer", "Qwen4"], "{}", std::fs::read_to_string(&file).unwrap());
+        assert!(c.messages.iter().all(|m| m.role == "assistant" || m.model.is_empty()));
+        // a chat from before says no name, and its file gets none
+        let old: llm_panel_engine::store::Message = serde_json::from_str(r#"{"role":"assistant","content":"Hi"}"#).unwrap();
+        assert_eq!(old.by(), "Assistant");
+        assert!(!serde_json::to_string(&old).unwrap().contains("model"));
+        t.stop();
     });
 }

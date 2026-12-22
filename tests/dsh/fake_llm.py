@@ -507,11 +507,11 @@ def reply_for(body):
     # a session title: dsh asks for one with its own short prompt, without tools
     if not names and "title" in system.lower():
         everything = " ".join(text_of(m.get("content")) for m in messages[1:])
-        return [("", TITLES[kind_of(everything)], [])], 0
+        return [("", "Fix the loop guard in src/dsh/gate.py and the tests around it" if "LONGTITLE" in everything else TITLES[kind_of(everything)], [])], 0
     i, words = last_user(messages)
     # dsh's own request to shorten the conversation: a summary, no call
     if words.startswith("You are performing a CONTEXT CHECKPOINT COMPACTION"):
-        return [("", "SUMMARY OF THE NOTES: a fox and a dog; the plan was approved and is being built.", [])], 0
+        return [("", "SUMMARY OF THE NOTES: a fox and a dog; the plan was approved and is being built." + (" and so on" * 80 if "SLOWSUMMARY" in json.dumps(messages) else ""), [])], 0
     kind = kind_of(words)
     done = sum(1 for m in messages[i + 1:] if m.get("role") == "assistant")
     steps = steps_for(kind, names, words, messages)

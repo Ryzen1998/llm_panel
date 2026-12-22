@@ -2134,6 +2134,44 @@ mod backend {
         }
     }
 
+    /// Stop ends a compaction: the session is as it was, and takes the next message. One that runs
+    /// to its end says when it began and ended.
+    #[test]
+    fn a_compaction_shows_and_stops() {
+        if !enabled("a_compaction_shows_and_stops") {
+            return;
+        }
+        let mut a = agent("backend-compact-stop");
+        let sid = a.session(ApprovalMode::Turbo);
+        for words in ["Thanks, first question SLOWSUMMARY", "Thanks, second question"] {
+            a.say_to(&sid, words);
+            a.turn_done(&sid, 60);
+        }
+        let is = |s: &'static str| move |e: &Ev| matches!(e, Ev::SessionStatus { status, .. } if status == s);
+        a.send(Cmd::Compact { session_id: sid.clone() });
+        a.until(30, is("summarizing"));
+        a.send(Cmd::Cancel { session_id: sid.clone() });
+        let Ev::Compacted { message, .. } = a.until(20, |e| matches!(e, Ev::Compacted { .. })) else { unreachable!() };
+        assert_eq!(llm_panel_engine::code_state::compact_refusal(&message).as_deref(), Some("Compaction cancelled."), "{message}");
+        let history = |a: &mut Agent| {
+            a.send(Cmd::GetHistory { session_id: sid.clone() });
+            let Ev::History { messages, .. } = a.until(30, |e| matches!(e, Ev::History { .. })) else { unreachable!() };
+            messages
+        };
+        let h = history(&mut a);
+        assert_eq!(typed(&h).len(), 2);
+        assert!(!h.iter().any(|m| m.role == "system"), "{h:#?}");
+        // whose words they are
+        assert!(h.iter().filter(|m| m.role == "assistant").all(|m| m.model.as_ref().is_some_and(|(n, _)| !n.is_empty())), "{h:#?}");
+        a.say_to(&sid, "Thanks, third question");
+        a.turn_done(&sid, 60);
+        a.send(Cmd::Compact { session_id: sid.clone() });
+        a.until(30, is("summarizing"));
+        a.until(60, is("summarized"));
+        let h = history(&mut a);
+        assert!(h.iter().any(|m| m.role == "system" && m.content.starts_with(llm_panel_engine::dsh::conv::COMPACTED)), "{h:#?}");
+    }
+
     /// A step whose command goes on in the background is marked with its Running-list row, and
     /// when the command ends the step says how and after how long: an exit with its code, and a
     /// server ended by the row's Stop. The history keeps both.

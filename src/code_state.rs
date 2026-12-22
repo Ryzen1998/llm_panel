@@ -457,7 +457,8 @@ pub fn kind_of(name: &str) -> Kind {
 }
 
 pub enum Item {
-    User { text: String, pics: Vec<Pic>, steer: bool, queued: bool },
+    /// `by`: the model that answered it, by name (`None`: nobody can say, or none did yet).
+    User { text: String, pics: Vec<Pic>, steer: bool, queued: bool, by: Option<String> },
     Thinking { text: String, secs: Option<f64>, live: bool, t0: Instant, open: bool },
     Text { text: String, id: Option<String> },
     Step(Box<Step>),
@@ -636,7 +637,11 @@ pub struct CodeState {
     pub stuck: Option<(String, u32)>,
     /// When that was: web calls begun before it were made together with it.
     pub stuck_at: Option<Instant>,
+    /// A compaction the user asked for is on its way: nothing is sent until it's over.
     pub compacting: bool,
+    /// The older messages are being summed up, by hand or by itself in a task: since when, in ms
+    /// since 1970.
+    pub summing: Option<i64>,
     pub phase: String,
     pub ctx_used: Option<u64>,
     /// The session was compacted since `ctx_used` was measured: its new size is known after the
@@ -1098,6 +1103,7 @@ impl CodeState {
             stuck: None,
             stuck_at: None,
             compacting: false,
+            summing: None,
             phase: String::new(),
             ctx_used: None,
             ctx_stale: false,
@@ -1437,7 +1443,7 @@ impl CodeState {
         self.items.clear();
         self.running = false;
         (self.review.helper, self.review.asked) = (false, None);
-        self.compacting = false;
+        self.compacted();
         self.title = None;
         // the next session's level is never assumed: its first message carries the Think level
         self.effort = None;
@@ -1750,6 +1756,11 @@ impl CodeState {
         self.loading.is_some_and(|t| t.elapsed() < LOAD_WAIT) && self.hist.iter().any(|h| matches!(h, Hist::Rebuild | Hist::Rewind))
     }
 
+    /// The name of the model that works in the mode there is.
+    fn worker(&self, env: &Env) -> String {
+        self.models.of(self.mode()).map_or_else(|| env.model_name.clone(), |m| m.name.clone())
+    }
+
     pub fn send(&mut self, env: &Env) {
         let text = self.input.trim().to_string();
         // a question or a plan waits: what's typed answers it (an answer is text: pictures stay for
@@ -1780,12 +1791,12 @@ impl CodeState {
             if let Some(sid) = &self.session {
                 let images = pics.iter().map(Pic::image).collect();
                 self.send_cmd(Cmd::SoftInterrupt { session_id: sid.clone(), content: said, images, urgent: false });
-                self.items.push(Item::User { text, pics, steer: true, queued: true });
+                self.items.push(Item::User { text, pics, steer: true, queued: true, by: Some(self.worker(env)) });
             }
             return;
         }
         let at = self.items.len();
-        self.items.push(Item::User { text: text.clone(), pics: pics.clone(), steer: false, queued: false });
+        self.items.push(Item::User { text: text.clone(), pics: pics.clone(), steer: false, queued: false, by: Some(self.worker(env)) });
         // the agent hears which of its changes the user put back
         let rejected = std::mem::take(&mut self.review.rejected);
         let mut content = said;
@@ -1848,6 +1859,10 @@ impl CodeState {
 
     pub fn cancel(&mut self) {
         if !self.running {
+            if let (true, Some(sid)) = (self.compacting && !self.stopping, self.session.clone()) {
+                self.stopping = true;
+                self.send_cmd(Cmd::Cancel { session_id: sid });
+            }
             return;
         }
         // an open question or plan goes at once (LLM Panel tells the agent the task was stopped)
@@ -2046,9 +2061,19 @@ impl CodeState {
         self.scroll_bottom = true;
     }
 
+    /// The compaction asked for is over, however it went.
+    fn compacted(&mut self) {
+        if self.compacting && !self.running {
+            self.stopping = false;
+        }
+        self.compacting = false;
+        self.summing = None;
+    }
+
     pub fn compact(&mut self) {
         if let (Some(sid), false) = (&self.session, self.running) {
             self.compacting = true;
+            self.summing = Some(now_ms());
             self.send_cmd(Cmd::Compact { session_id: sid.clone() });
         }
     }
@@ -2774,7 +2799,7 @@ impl CodeState {
                     return;
                 }
                 if let Some(why) = compact_refusal(message).filter(|_| self.compacting) {
-                    self.compacting = false;
+                    self.compacted();
                     self.note(Glyph::Compact, why, Tone::Faint);
                     return;
                 }
@@ -2786,7 +2811,7 @@ impl CodeState {
                 if !self.visible {
                     self.out.push(Out::ToastErr(format!("Coding agent: {message}")));
                 }
-                self.compacting = false;
+                self.compacted();
                 return;
             }
             _ => {}
@@ -2828,12 +2853,12 @@ impl CodeState {
                         let Some(c) = &self.compaction else { return };
                         if self.compact_mark != c.mark {
                             self.compaction = None;
-                            self.compacting = false;
+                            self.compacted();
                             self.ctx_stale = self.ctx_used.is_some();
                             self.note(Glyph::Compact, "Compacted: older messages are now a short summary, so there is more room for the task.", Tone::Faint);
                         } else if c.t0.elapsed() > COMPACT_WAIT {
                             self.compaction = None;
-                            self.compacting = false;
+                            self.compacted();
                             self.note(Glyph::Compact, "Compacting is taking long. It finishes in the background; you can carry on.", Tone::Faint);
                         }
                     }
@@ -2861,7 +2886,8 @@ impl CodeState {
             Ev::Compacted { message, .. } => {
                 // accepted, or refused with the reason
                 if let Some(why) = compact_refusal(&message) {
-                    self.compacting = false;
+                    let why = if self.stopping || why.starts_with("Compaction cancelled") { "Compacting stopped. Nothing was changed.".into() } else { why };
+                    self.compacted();
                     self.note(Glyph::Compact, why, Tone::Faint);
                 } else if self.compacting {
                     let now = Instant::now();
@@ -3162,6 +3188,9 @@ impl CodeState {
                 }
                 self.running = false;
                 self.stopping = false;
+                if !self.compacting {
+                    self.summing = None;
+                }
                 self.stuck = None;
                 self.phase.clear();
                 self.focus_input = true;
@@ -3204,10 +3233,16 @@ impl CodeState {
                 self.answer_snapshot(true);
             }
             Ev::SessionStatus { status, .. } => {
-                if status == "compacting" {
-                    self.compacting = true;
-                } else if status == "idle" && self.compaction.is_none() {
-                    self.compacting = false;
+                match status.as_str() {
+                    "compacting" => {
+                        self.compacting = true;
+                        self.summing.get_or_insert_with(now_ms);
+                    }
+                    "summarizing" => _ = self.summing.get_or_insert_with(now_ms),
+                    // (one asked for by hand is over once its answer is here)
+                    "summarized" if !self.compacting => self.summing = None,
+                    "idle" if self.compaction.is_none() => self.compacted(),
+                    _ => {}
                 }
             }
             Ev::ConnectionPhase { phase, .. } => self.phase = phase,
@@ -3366,10 +3401,28 @@ impl CodeState {
         );
     }
 
+    /// A row read back was written by this model: the message it answers says so, or, where the model
+    /// changed within a turn, a row of its own.
+    fn wrote(&mut self, name: String, goes_to: Option<String>) {
+        let at = self.items.iter().rposition(|it| matches!(it, Item::User { .. } | Item::Model { .. }));
+        match at.map(|i| &self.items[i]) {
+            Some(Item::User { by: None, .. }) => {
+                if let Some(Item::User { by, .. }) = at.and_then(|i| self.items.get_mut(i)) {
+                    *by = Some(name);
+                }
+            }
+            Some(Item::User { by: Some(n), .. } | Item::Model { name: n, .. }) if *n == name => {}
+            _ => self.items.push(Item::Model { name, goes_to }),
+        }
+    }
+
     pub fn rebuild(&mut self, messages: Vec<HistoryMessage>) {
         let project = self.project.clone();
         self.items.clear();
         for m in messages {
+            if let Some((name, goes_to)) = m.model.clone() {
+                self.wrote(name, goes_to);
+            }
             match m.role.as_str() {
                 "user" if !m.content.trim().is_empty() || !m.images.is_empty() => {
                     let pics: Vec<Pic> = m.images.into_iter().map(|(mime, data)| Pic::new(mime, data)).collect();
@@ -3377,12 +3430,12 @@ impl CodeState {
                     match split_rejected(content) {
                         Some((text, files)) => {
                             let text = typed_with_pics(text, pics.len()).to_string();
-                            self.items.push(Item::User { text, pics, steer: false, queued: false });
+                            self.items.push(Item::User { text, pics, steer: false, queued: false, by: None });
                             self.note(Glyph::Undo, told_rejected(&files), Tone::Faint);
                         }
                         None => {
                             let text = typed_with_pics(content, pics.len()).to_string();
-                            self.items.push(Item::User { text, pics, steer: false, queued: false });
+                            self.items.push(Item::User { text, pics, steer: false, queued: false, by: None });
                         }
                     }
                 }
@@ -4024,6 +4077,10 @@ pub fn compact_refusal(message: &str) -> Option<String> {
         return Some(format!("Nothing to compact yet: the session uses only {pct} of the context."));
     }
     Some(reason.trim().to_string())
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
 
 /// What the agent is told of a call the user said no to (`dsh::backend`).
@@ -5122,7 +5179,7 @@ pub(crate) mod tests {
         let mut c = screen();
         c.session = Some("s".into());
         c.running = true;
-        c.items.push(Item::User { text: "go".into(), pics: vec![], steer: false, queued: false });
+        c.items.push(Item::User { text: "go".into(), pics: vec![], steer: false, queued: false, by: None });
         let done = |c: &mut CodeState, id: &str, error: Option<&str>| {
             c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: "todo".into() });
             c.on_event(Ev::ToolDone { session_id: "s".into(), call_id: id.into(), name: "todo".into(), output: String::new(), error: error.map(String::from) });
@@ -5174,6 +5231,24 @@ pub(crate) mod tests {
         assert!(matches!(c.items.last(), Some(Item::Note { text, .. }) if text.starts_with("Compacted")));
         c.on_event(Ev::TokenUsage { session_id: "s".into(), input: 0, output: 9, prompt_tokens: Some(5_942), cache_read_input: None, effective_budget: None });
         assert!(!c.ctx_stale);
+        assert!(c.summing.is_none());
+        // Stop ends one, and it's said as that
+        c.compact();
+        assert!(c.summing.is_some());
+        c.cancel();
+        c.cancel();
+        assert_eq!(sent(&log, 9).iter().filter(|x| matches!(x, Cmd::Cancel { .. })).count(), 1);
+        assert!(c.stopping && c.compacting, "until the engine says it has");
+        c.on_event(Ev::Compacted { session_id: "s".into(), message: "Cannot compact: Compaction cancelled.".into() });
+        assert!(!c.compacting && !c.stopping && c.summing.is_none());
+        assert!(matches!(c.items.last(), Some(Item::Note { text, .. }) if text.starts_with("Compacting stopped")));
+        // one by itself, in a task: shown until it's done, and what's sent still steers
+        c.running = true;
+        c.on_event(Ev::SessionStatus { session_id: "s".into(), status: "summarizing".into() });
+        assert!(c.summing.is_some() && !c.compacting);
+        c.on_event(Ev::SessionStatus { session_id: "s".into(), status: "summarized".into() });
+        assert!(c.summing.is_none());
+        c.running = false;
         // refused: said plainly, nothing left waiting
         c.compact();
         c.on_event(Ev::Compacted { session_id: "s".into(), message: "⚠ **Cannot compact:** Context usage too low (9.6%) - nothing to compact".into() });
@@ -5195,7 +5270,7 @@ pub(crate) mod tests {
         let notes = c.items.iter().filter(|it| matches!(it, Item::Note { text, .. } if text.contains("compacted"))).count();
         assert_eq!(notes, 1);
         // after a turn: above its footer
-        c.items = vec![Item::User { text: "go".into(), pics: vec![], steer: false, queued: false }, Item::End { secs: 1.0, ok: true, steps: 1 }].into();
+        c.items = vec![Item::User { text: "go".into(), pics: vec![], steer: false, queued: false, by: None }, Item::End { secs: 1.0, ok: true, steps: 1 }].into();
         c.hist.push_back(Hist::Count);
         c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("system", &note.replace('4', "9")), msg("user", "a")] });
         assert!(matches!(&c.items[1], Item::Note { .. }) && matches!(&c.items[2], Item::End { .. }));
@@ -5370,7 +5445,7 @@ pub(crate) mod tests {
             Ev::History { session_id: "s".into(), messages: h }
         };
         c.session = Some("s".into());
-        c.items.push(Item::User { text: "look it up".into(), pics: vec![], steer: false, queued: false });
+        c.items.push(Item::User { text: "look it up".into(), pics: vec![], steer: false, queued: false, by: None });
         c.items.push(Item::Thinking { text: "hm".into(), secs: Some(2.0), live: false, t0: Instant::now(), open: false });
         let mut s = Step::new("w".into(), "web_search".into());
         (s.input, s.output, s.state, s.secs, s.open) = (json!({"query": "q"}), "found".into(), StepState::Done, Some(1.4), true);
@@ -5809,7 +5884,7 @@ pub(crate) mod tests {
         let (mut c, log) = recorded();
         c.session = Some("s".into());
         c.running = true;
-        c.items.push(Item::User { text: "go".into(), pics: vec![], steer: false, queued: false });
+        c.items.push(Item::User { text: "go".into(), pics: vec![], steer: false, queued: false, by: None });
         let call = |c: &mut CodeState, id: &str, name: &str, input: Value, error: Option<&str>| {
             c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: name.into() });
             c.on_event(Ev::ToolCall { session_id: "s".into(), call_id: id.into(), name: name.into(), input });
@@ -6003,7 +6078,7 @@ pub(crate) mod tests {
         c.project = Some("/p".into());
         c.session = Some("s".into());
         c.title = Some("Fix the tset".into());
-        c.items.push(Item::User { text: "Fix the tset".into(), pics: vec![], steer: false, queued: false });
+        c.items.push(Item::User { text: "Fix the tset".into(), pics: vec![], steer: false, queued: false, by: None });
         c.hist.push_back(Hist::Rewind);
         let png = png_b64(4, 4);
         // its only message (the turn was stopped before any answer)

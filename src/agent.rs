@@ -95,12 +95,16 @@ pub struct HistoryMessage {
     /// [`server_frame`] puts each on its row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Image>,
+    /// On the agent's rows: the model that wrote it, by name, and who got what it read (`None`: this
+    /// computer). From dsh's log its provider and id, until the backend puts the name there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<(String, Option<String>)>,
 }
 
 impl HistoryMessage {
     /// A row without pictures.
     pub fn new(role: &str, content: impl Into<String>, tool: Option<HistoryTool>) -> Self {
-        HistoryMessage { role: role.into(), content: content.into(), tool, images: vec![] }
+        HistoryMessage { role: role.into(), content: content.into(), tool, images: vec![], model: None }
     }
 
     /// A message the user sent: a `user` row, but not one that only labels a tool's picture. jcode
@@ -1335,6 +1339,7 @@ impl Mock {
                         content: numbered(BUCKET_RS),
                         tool: Some(HistoryTool { id: format!("call-seed{i}"), name: "read".into(), input: json!({"file_path": "src/bucket.rs"}), background: None }),
                         images: vec![],
+                        model: None,
                     },
                     HistoryMessage::new("assistant", a, None),
                 ],
@@ -1647,6 +1652,7 @@ impl Mock {
                         content: msg.into(),
                         tool: Some(HistoryTool { id: call_id.clone(), name: name.into(), input, background: None }),
                         images: vec![],
+                        model: None,
                     });
                     self.emit(link, Ev::ToolDone { session_id: sid, call_id, name: name.into(), output: String::new(), error: Some(msg.into()) })?;
                     return Ok(false);
@@ -1680,6 +1686,7 @@ impl Mock {
             content: full,
             tool: Some(HistoryTool { id: call_id.clone(), name: name.into(), input, background: None }),
             images: vec![],
+            model: None,
         });
         self.emit(link, Ev::ToolDone { session_id: sid, call_id, name: name.into(), output: String::new(), error: error.map(String::from) })?;
         self.status(link, "generating")?;

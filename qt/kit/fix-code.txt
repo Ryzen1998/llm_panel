@@ -1,0 +1,52 @@
+# The Code screen while a compaction runs (its row, the status bar, Stop, a message that waits), after Stop, and the
+# session list with a long title. Run with code-run.sh (THEME; CODE_ENV="QT_SCALE_FACTOR=1.5" for the other scale).
+start
+mark loaded
+app setting:theme="THEME"
+app wait:500
+app resize:1240x820
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"turbo"}
+app codesend:Thanks, a first question SLOWSUMMARY LONGTITLE with $\frac{1}{2}$
+app codewait:sent
+app codewait:idle
+app codesend:Thanks, a second question
+app codewait:sent
+app codewait:idle
+app wait:800
+mark gaps
+do codegap
+says codegap ok
+do setting:text_size=18.125
+do resize:1640x1000
+app wait:400
+do codegap
+says codegap ok
+app shot:SHOTS/THEME-list-125.png
+do setting:text_size=14.5
+do resize:1240x820
+app wait:300
+mark compacting
+app codeact:compact
+app wait:1800
+app shot:SHOTS/THEME-compacting.png
+app codesend:And this one waits
+app wait:400
+app shot:SHOTS/THEME-compacting-waits.png
+app codeact:unsend
+app wait:200
+app codetype:
+do rect:code-stop
+app codeact:stop
+app codewait:nosum
+app wait:300
+app shot:SHOTS/THEME-stopped.png
+app codeact:compact
+app codewait:sum
+app codewait:nosum
+app wait:600
+app shot:SHOTS/THEME-compacted.png
+mark end
+quit

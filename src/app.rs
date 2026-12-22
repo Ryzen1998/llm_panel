@@ -1565,7 +1565,7 @@ impl App {
         let c = &self.chats[i];
         let mut md = format!("# {}\n\n", c.title);
         for m in &c.messages {
-            md.push_str(if m.role == "user" { "## You\n\n" } else { "## Assistant\n\n" });
+            md.push_str(&format!("## {}\n\n", if m.role == "user" { "You" } else { m.by() }));
             for a in &m.attachments {
                 md.push_str(&format!("*Attached: {}*\n\n", a.name));
             }

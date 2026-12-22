@@ -116,7 +116,8 @@ project; ignore it here.
   One in use asks first (`Ev::AskSwitch`, `Cmd::SwitchModel`). Plan on one local model and Build on the other isn't offered (`code_models::why_not`).
   One picked in the list is Chat's from then on, also when Chat was with a company's model and Code's local one ran (`Swap::pick`).
 - **In use** (idle stop, the question): its open connections and the last request in its log (`glimmer::usage`).
-- **Think:** Off and Low are `low` (Chat's Off also caps the thought at 0 tokens; dsh can't), High `high`, Max `xhigh`. LocalLM sends no sampling of its own.
+- **Think:** Off and Low are `low` (Chat's Off also caps the thought at 0 tokens; dsh can't), High `high`, Max `xhigh`. With Off, Chat keeps the scrap it
+  thinks all the same to itself (`Live::hushed` in `core.rs`): never shown, stored or timed, unless it's all that came (`ONLY_THOUGHT`). Code's chip says Low there. LocalLM sends no sampling of its own.
 - **Setup** (`setup/glimmer.rs`, the wizard's second page, `locallm setup glimmer`): what's needed with the command for it (never `sudo`), then the engine at a pinned
   commit, PyTorch for the toolkit there is (cu130 for 13, cu128 for 12.8), the build, model and drafter at pinned revisions with SHA-256 (`glimmer-files.txt`). Cancel and
   carry on. `.locallm-setup.json` marks a folder setup made; any other is only looked at. Run with stand-ins only, never whole for real.
@@ -314,6 +315,15 @@ project; ignore it here.
   counts in the context meter leave the thinking out (Anthropic doesn't say how much it was: a guess by the answer).
 - Check: `api::tests::a_summary_starts_with_the_last_replys_whole_prompt` renders both prompts as Qwen4's template does
   (15 cases); with `LP_PROMPT_BODIES=<dir>` it also writes the bodies, for Basalt's own encoder.
+
+- **Code's** compaction is dsh's own request, which names no Think level, so our provider entry's (`high`) stood in and, at any other level, nothing came from
+  the model's cache. `gate.mjs` gives it the session's (`sameLevel`).
+
+## Who wrote a reply
+- Chat: `Message::model` is the name of the profile that wrote it (a version its own; left out of the file when empty). `Message::by` is what a head and an
+  export say: the short name, or "Assistant" for a reply from before. Never the model in use.
+- Code: dsh's log says which model wrote each message (`HistoryMessage::model`, named through `models::named`); `Item::User::by` heads the turn that answers
+  it, an `Item::Model` row a change within a turn, "Agent" where nobody can say.
 
 ## Old artifacts (Chat)
 - Artifacts (pages, small apps and charts in a viewer window of their own) were removed on 2026-12-21 (`4313c0a`): the
@@ -864,6 +874,9 @@ dsh starts only when the Code screen opens.
     - A list goes to its end by `Prose.toEnd`: `positionViewAtEnd` alone drops every row and makes them again.
     - The tests compare the rows with a full rebuild after each kind of change (add new kinds there) and count the rows
       and bytes a streamed word makes.
+  - **A compaction shows** (`CodeState::summing`, since when): a row at the transcript's foot, the composer and the status bar, by hand or by itself (dsh's
+    `compaction/start` and `/end` → `SessionStatus` "summarizing", "summarized"). Stop ends one asked for by hand (`Cmd::Cancel`; dsh then changes nothing),
+    and a message sent meanwhile waits for it; during a task it's a steer as ever, and Stop ends the task.
   - The tools the gate always refuses (`policy::REFUSED`: `plugin_manager`, `plugin_market`, `cordis_inspect`,
     `schedule_create`, `schedule_edit`) aren't offered to the model: `gate.mjs` calls dsh's `tools.restrict({deny})` on
     each agent as it's created (`agent/created`; subagents and resumed sessions too), with the list from the patch's
@@ -943,7 +956,7 @@ dsh starts only when the Code screen opens.
   thread and its messages), `session.rs` (`Session`: the core, per-window views, the status, the tools opened), `mcp_page.rs` (`Mcp`: the MCP page), `setup_page.rs` (`Setup`: the setup wizard), `tools.rs` (Tools: what each
 tool runs, what quitting lists and stops), `rows.rs` (a message's
   rows), `markdown.rs` (Markdown → Qt rich text, one row per top-level block;
-  code coloured by syntect), `fake_server.rs` (scripted OpenAI stream on 127.0.0.1:0), `demo.rs`, `artifacts.rs`
+  code coloured by syntect), `formula.rs` (formulas as text, below), `fake_server.rs` (scripted OpenAI stream on 127.0.0.1:0), `demo.rs`, `artifacts.rs`
   (the pages from memory, the URL rule, the dead proxy, Chromium's flags), `pages.rs` (a page per kind), `assets.rs`
   (the built-in libraries in `vendor/`, see its README, and the fonts), `helper.js` and `react-boot.js` (scripts those
   pages run), `artifact-frame.html` (the page around an artifact); `cpp/` (`app.cpp`: start-up, the PNG-only image
@@ -1212,6 +1225,10 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     app's window and storage, Internet off and on against local canaries with a hosts file for rebinding,
     Remove from the window and from Settings); `apps_gallery.py` draws the screens from `qt/qml`;
     `apps/compare.py` puts the two side by side; `net_check.py` (curl) and `net_canary.py` check the proxy.
+- **Formulas** (`formula.rs`; Chat's replies and Code's): `$…$`, `$$…$$`, `\(…\)` and `\[…\]` become Unicode text before Markdown is read (`lift`), display ones
+  on lines of their own. Only what's drawn changes: Copy, the file and the model have the LaTeX. All or nothing: one command it doesn't know leaves the formula
+  as written. A `$` counts only if what's between two reads as a formula (`dollar`): prices, `$HOME` and code never do. While a reply streams an unfinished
+  formula is held back, an unfinished `aligned` shows its finished lines. New cases go in the tables of `formula/tests.rs`.
 - Shared look (polish, 2026-12-22; SPEC sections 3, 5 and 7):
   - A message's words are drawn by shared parts: `MessageBody` (a whole message from `Backend.blocks(text, look)` or the
     Code rows' `blocks` role; one `ListModel` entry a block, as a Repeater given a number makes every block again when
@@ -1323,6 +1340,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     `polish-rail.txt` (Start and Stop from the rail). Steps: `toast:!TEXT` (an error), `toast:!!TEXT` (stays),
     `manymodels:N`, `calm:1`. `key` goes to the window with the focus and doesn't wait for `app` steps: put a `mark`
     before it, and run scenarios with keys one at a time on a display.
+  - `fix-chat.txt` (formulas, old replies' names) and `fix-code.txt` (with `code-run.sh`: a compaction, its Stop, a message that waits, the list's gap: step
+    `codegap`): pictures; the second fails by itself when a title touches its time.
   - Parity scenarios: `parity-temp.txt` (temporary chats, instructions, presets, Compact's menu), `parity-chat.txt` (on
     a home seeded by `parity-seed.py`, run with `design/qt/drive.py`: edit, Get a reply, files and summary in full,
     folders, text size, Esc, artifacts saved), `parity-code.txt` (with `code-run.sh`: the Code screen's keys).
@@ -1385,6 +1404,10 @@ Windows PC).
 
 ## Recent changes
 `main` is `07f1481` (installed on the user's PC 2026-12-22, 09:23). What comes next is gathered on `claude/combine`.
+- **2026-12-22, small faults from the last check** (branch `claude/fix-chat`, from `claude/combine`; not merged): replies keep the name of the model that wrote them;
+  formulas read as text; a compaction in Code shows and can be stopped, and its request comes from the cache at every Think level; Think Off on Glimmer hides
+  the scrap of a thought; a gap between a session's title and its time. See "Who wrote a reply", "Formulas", "A compaction shows", "Compaction" and "Glimmer".
+  FIXCHATNUMBERS
 - **2026-12-22, Glimmer** (branch `claude/glimmer`, in `claude/combine`, not in `main` yet): a second local model with its own engine, and its setup (see "Glimmer").
   Run for real: each preset, Chat with code, a picture and an artifact, Plan with a question, Build with tests, Stop, the idle stop, the share switch on loopback, a card too full before
   and during the load. 97 to 99 % of a Code step's prompt came from its cache. Not tried: a whole real install, a swap between both real models, another device, Windows.
