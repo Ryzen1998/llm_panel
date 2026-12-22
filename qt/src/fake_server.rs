@@ -6,7 +6,10 @@
 //! The last user message can ask for something on purpose: `[[think]]` thinks first,
 //! `[[short]]` is answered in one line, `[[slow]]` sends a piece every 120 ms, `[[error]]` gets an
 //! HTTP 500, `[[drop]]` loses the connection halfway, and `[[artifact]]` is answered with a small
-//! page in an artifact block (the same id each time: each is a new version of it). Every request is kept (`requests()`).
+//! page in an artifact block (the same id each time: each is a new version of it). `[[code]]`, `[[page]]`
+//! and `[[table]]` are answered with nothing before the code block, the artifact or the table, and
+//! `[[say]]WORDS` with WORDS themselves ("\\n" is a new line); these go with `[[think]]`, `[[slow]]` and
+//! `[[drop]]`. Every request is kept (`requests()`).
 //!
 //! It also stands in for a local model server, as a process of its own (`serve_as_model`): under
 //! test, Start runs it from launchers in the fake home (`install_launchers`), never a real server.
@@ -288,8 +291,9 @@ fn chat(mut s: TcpStream, body: &[u8]) {
     if s.write_all(head.as_bytes()).is_err() {
         return;
     }
-    let reply = if ask.contains("[[artifact]]") {
-        ARTIFACT
+    let named = named_reply(&ask);
+    let reply = if let Some(r) = &named {
+        r
     } else if ask.contains("[[short]]") || ask.contains("[[think]]") || ask.contains("[[drop]]") || ask.contains("[[slow]]") {
         SHORT
     } else {
@@ -389,6 +393,15 @@ fn read_request(s: &TcpStream) -> std::io::Result<(String, Vec<u8>)> {
     Ok((path, body))
 }
 
+/// The reply a message asks for by its marker.
+pub fn named_reply(ask: &str) -> Option<String> {
+    if let Some((_, words)) = ask.split_once("[[say]]") {
+        return Some(words.trim_start().replace("\\n", "\n"));
+    }
+    let replies = [("[[artifact]]", ARTIFACT), ("[[code]]", CODE), ("[[page]]", ARTIFACT.split_once("\n\n").unwrap_or_default().1), ("[[table]]", TABLE)];
+    replies.into_iter().find(|(m, _)| ask.contains(m)).map(|(_, r)| r.to_string())
+}
+
 /// Token-sized pieces: up to four characters, ending after a space when there is one.
 pub fn pieces_of(text: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -411,6 +424,12 @@ const SHORT: &str = "Here is a short scripted reply, written in a few small piec
 
 /// `[[artifact]]`: a page in an artifact block, between two lines of text.
 const ARTIFACT: &str = "Here it is: a timer you can keep open.\n\n<artifact id=\"pomodoro-timer\" type=\"html\" title=\"Pomodoro timer\">\n<!DOCTYPE html>\n<html>\n<body style=\"font-family: sans-serif\">\n<h1 id=\"t\">25:00</h1>\n<button onclick=\"start()\">Start</button>\n<script>\nlet left = 25 * 60;\nfunction start() {\n  setInterval(() => {\n    left -= 1;\n    document.getElementById('t').textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');\n  }, 1000);\n}\n</script>\n</body>\n</html>\n</artifact>\n\nSpace starts it.";
+
+/// `[[code]]`: a code block and nothing else.
+const CODE: &str = "```python\nimport time\n\nfor left in range(10, 0, -1):\n    print(left)\n    time.sleep(1)\nprint(\"Go\")\n```";
+
+/// `[[table]]`: a table and nothing else.
+const TABLE: &str = "| Planet | Moons | Day |\n|:--|--:|--:|\n| Mars | 2 | 24.6 h |\n| Jupiter | 97 | 9.9 h |\n| Saturn | 274 | 10.7 h |\n";
 
 const REPLIES: &[&str] = &[
     r#"## Reading a file line by line in Rust
@@ -463,10 +482,8 @@ A few things worth knowing:
 
 See the [`BufRead` docs](https://doc.rust-lang.org/std/io/trait.BufRead.html) for the rest.
 "#,
-    r#"Here's a small Python script that watches a folder and prints new files as they appear.
-It only uses the standard library, so there's nothing to install:
-
-```python
+    // (starts with its code: a reply's first row changes its kind as it streams)
+    r#"```python
 import os
 import time
 from pathlib import Path
@@ -489,6 +506,8 @@ if __name__ == "__main__":
 ```
 
 ### How it works
+
+It watches a folder and prints new files as they appear, with the standard library only.
 
 - It keeps the set of names it has **already seen**, and every second compares it with what's
   in the folder now.

@@ -4,7 +4,8 @@
 //! in it, `ROWS[+PICTURES]` separated by commas ("30,300,1200,300+5"), each that many rows long: a
 //! message, a file written, a few words, again and again. A message "words N MS" gets N words, one
 //! each MS ms ("code", "table", "chips" and "think": N lines, rows, chips or words of a thought);
-//! "edits N" writes N more files; "fails" is an edit that fails; anything else gets a word. No model, no process.
+//! "edits N" writes N more files; "fails" is an edit that fails; `[[code]]`, `[[table]]` and
+//! `[[say]]WORDS` are answered as the scripted server answers them; anything else gets a word. No model, no process.
 use llm_panel_engine::agent::{Backend, Cmd, Ev, HistoryMessage, HistoryTool, Link, SessionInfo, TodoSnapshot};
 use serde_json::json;
 use std::collections::HashMap;
@@ -113,8 +114,11 @@ impl Backend for Scripted {
                     let kind = words.first().copied().unwrap_or_default().to_string();
                     let (n, ms) = if ["words", "code", "table", "chips", "think"].contains(&kind.as_str()) { (num(1, 100), num(2, 5)) } else { (1, 0) };
                     let mut said = String::new();
+                    let named = crate::fake_server::named_reply(&content).map(|r| crate::fake_server::pieces_of(&r));
+                    let (n, ms) = named.as_ref().map_or((n, ms), |p| (p.len() as u64, 14));
                     for k in 0..n {
                         let w = match kind.as_str() {
+                            _ if named.is_some() => named.as_ref().map(|p| p[k as usize].clone()).unwrap_or_default(),
                             "code" if k == 0 => "Here it is:\n\n```rust\n".to_string(),
                             "code" => format!("    let value_{k} = compute({k}, \"text\"); // a line of the file\n"),
                             "table" if k == 0 => "| name | what it does | size | `where` |\n|---|---|---|---|\n".to_string(),

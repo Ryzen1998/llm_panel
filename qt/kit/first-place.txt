@@ -1,0 +1,57 @@
+# Rows that change their kind while a reply streams leave the list where it was: at the end while it follows,
+# and where the user scrolled to. (In the long demo chat, so there's something to scroll.)
+start
+mark loaded
+app open:Fix the borrow checker error
+app send:[[code]] One
+app wait:300
+app waitreply
+app send:[[code]] Two
+app wait:300
+app waitreply
+app wait:400
+mark end
+app atend
+says chat at its end true
+drawn code
+# scrolled up while the reply has yet to say anything, through a text, a code block and an artifact
+app send:[[slow]] [[say]]A line\n\n```py\nx = 1\n```\n\n<artifact id="a" type="html" title="A page">\n<p>x</p>\n</artifact>\n\n```sh\nls\n```
+app wait:200
+app scrollup:100:300
+app wait:300
+do place:keep
+app wait:400
+app waitreply
+app wait:300
+mark up
+app place:check
+says place moved 0.
+app atend
+says chat at its end false
+app end
+app wait:300
+mark back
+drawn text,code,artifact,code
+app atend
+says chat at its end true
+# the rows that change are in view, with the list a little above its end
+app newchat
+app resize:1100x640
+app send:[[code]] One
+app wait:300
+app waitreply
+app send:[[code]] Two
+app wait:300
+app waitreply
+app send:[[slow]] [[say]]<artifact id="a" type="html" title="A page">\n<p>x</p>\n</artifact>\n\nDone.
+app wait:300
+app scrollup:50:20
+app wait:100
+do place:keep
+app waitreply
+app wait:300
+mark near
+app place:check
+says place moved 0.
+drawn artifact,text
+quit

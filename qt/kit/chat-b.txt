@@ -63,7 +63,7 @@ app wait:400
 app shot:SHOTS/b13-new-chat.png
 app send:[[artifact]] A timer, please
 app waitreply
-app send:[[artifact]] Make it a second version
+app send:[[page]] Make it a second version
 app waitreply
 app wait:400
 app art:1

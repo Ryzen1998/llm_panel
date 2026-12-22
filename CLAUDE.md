@@ -1174,6 +1174,12 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, last fixes before the install** (branch `claude/last-fixes`, from `claude/speed-fixes`; not merged into main):
+  - A reply that starts with code or an artifact showed as empty until its chat was opened again: its first row began as
+    an empty text, and a `DelegateChooser` never chooses again for a row it has. A row whose kind changes is taken out
+    and put in again (`rows::change`; the Code screen's list did so already). Kit: `first-rows.txt`, `first-place.txt`,
+    `code-first.txt`, with drive.py's `drawn` and `codedrawn`, which look at the pixels; markers `[[code]]`, `[[page]]`,
+    `[[table]]`, `[[say]]WORDS`.
 - **2026-12-22, speed and small fixes after the audit** (branch `claude/speed-fixes`, from `claude/final-merge`; not merged
   into main):
   - Compacting a company's chat asks at the last reply's thinking level, so its cache holds. Made-up servers only.

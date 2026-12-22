@@ -14,6 +14,8 @@ Scenario lines (# comments):
   app STEP                 a step for the app (TestSteps.qml)
   do STEP                  the same, and wait until it's done
   mark NAME                wait until the app has done every step before it
+  drawn KINDS | codedrawn KINDS   the last reply in Chat (Code) is made of these parts (text,code,artifact) and
+                           each one in view has something drawn where it is, else the run fails
   waitfor TEXT [S]         wait for a line containing TEXT
   says TEXT                a line since the last mark must contain TEXT (5 s), else the run fails
   locate [X Y]             click inside the window to learn where it is ("@" points are then relative to it)
@@ -265,6 +267,25 @@ def region(path, name):
     return Image.open(path).convert("RGB").crop((x, y, x + w, y + h))
 
 
+def ink(path, rect, view):
+    """How wide and tall what is drawn in RECT (cut to VIEW) is: all that isn't its commonest colour.
+    (0, None) when it's outside the view; a part with no item or no room has no ink."""
+    from PIL import Image, ImageChops
+    if rect == "none":
+        return 0, 0
+    x, y, w, h = map(int, rect.split(","))
+    vx, vy, vw, vh = map(int, view.split(","))
+    top, foot = max(y, vy), min(y + h, vy + vh)
+    if h > 0 and foot - top < min(h, 12):
+        return 0, None
+    if w <= 0 or foot <= top:
+        return 0, 0
+    a = Image.open(path).convert("RGB").crop((x, top, x + w, foot))
+    ground = max(a.getcolors(a.width * a.height))[1]
+    box = ImageChops.difference(a, Image.new("RGB", a.size, ground)).convert("L").point(lambda v: 255 if v > 12 else 0).getbbox()
+    return (box[2] - box[0], box[3] - box[1]) if box else (0, 0)
+
+
 def shift(a, b):
     """How far the page moved up from A to B, by matching rows of pixels; (dy, share of rows that match)."""
     ra = [a.crop((0, i, a.width, i + 1)).tobytes() for i in range(a.height)]
@@ -383,6 +404,24 @@ def run(step):
         # the app logs these words since the last mark, or the run fails
         if not waitfor(step[5:], 5, marked):
             sys.exit("the app didn't say %r" % step[5:])
+    elif cmd in ("drawn", "codedrawn"):
+        line = ask(cmd, "qt: drawn view:")
+        path = grab("drawn-%d" % len(seen))
+        if not line or not path:
+            sys.exit("no answer to " + cmd)
+        view, *found = [p.split(":") for p in line.split("drawn ")[1].split()]
+        kinds = ",".join(k for k, _ in found)
+        if kinds != args[0]:
+            sys.exit("the reply is made of %r, not %r" % (kinds, args[0]))
+        bad, looked = [], 0
+        for n, (kind, r) in enumerate(found):
+            wide, tall = ink(path, r, view[1])
+            looked += tall is not None
+            log("DRAWN %s part %d %s at %s: ink %s wide, %s tall" % (cmd, n, kind, r, wide, tall))
+            if tall is not None and (wide < 20 or tall < 6):
+                bad.append("part %d (%s)" % (n, kind))
+        if bad or not looked:
+            sys.exit("nothing drawn: " + (", ".join(bad) or "no part in view"))
     elif cmd == "waitfor":
         waitfor(args[0], float(args[1]) if len(args) > 1 else 20)
     elif cmd == "locate":

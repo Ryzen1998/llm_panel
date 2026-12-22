@@ -62,6 +62,8 @@ import LlmPanel
 //   file, large; -1 the composer's)  summary  foldermenu:NAME  views (logs which view is open)
 //   zoom (logs the text size)  savepage:N:PATH (artifact N saved there)  outside (the pane's
 //   question)  outsidego (its button)
+//   drawn  codedrawn (what the last message is made of and where each part is drawn: drive.py's drawn)
+//   atend (is the chat at its end)  place:keep  place:check (has what the view shows moved since)
 // spin:1 keeps the window drawing every frame (a tiny spinner in the corner), so a frame that
 // comes late is a real drop and not a frame there was nothing new to draw.
 Item {
@@ -91,6 +93,8 @@ Item {
     required property var statusBar
     property var steps: []
     property int at: 0
+    // what place:keep saw
+    property var kept: null
     property bool firstFrame: false
     // when a step that waits for something began (0: none is waiting)
     property double waitingSince: 0
@@ -111,6 +115,15 @@ Item {
                 return found;
         }
         return null;
+    }
+
+    // every item under `item` with this objectName
+    function all(item, name, out) {
+        if (item && item.objectName === name)
+            out.push(item);
+        for (let i = 0; item && i < item.children.length; i++)
+            all(item.children[i], name, out);
+        return out;
     }
 
     // every button under `item` that is on screen and named `text`, in the order they are drawn
@@ -208,6 +221,48 @@ Item {
                 log("code at its end " + (under <= 0) + ", " + under + " px under it, follow " + l.follow + ", height " + Math.round(l.height));
             }
             break;
+        case "atend":
+            {
+                const l = t.chatView;
+                const under = Math.round(l.originY + l.contentHeight - l.contentY - l.height);
+                log("chat at its end " + (under <= 0) + ", " + under + " px under it, follow " + l.follow);
+                break;
+            }
+        case "place":
+            {
+                // the topmost row that's wholly in view, and where it is
+                const l = t.chatView;
+                if (arg === "keep") {
+                    let r = l.indexAt(l.width / 2, l.contentY) + 1;
+                    kept = {"row": r, "y": l.itemAtIndex(r).y - l.contentY};
+                    log("place row " + r + " at " + Math.round(kept.y));
+                } else {
+                    const it = l.itemAtIndex(kept.row);
+                    log("place moved " + (it ? Math.round(it.y - l.contentY - kept.y) : "away") + ".");
+                }
+                break;
+            }
+        case "drawn":
+            {
+                const m = t.win.messages;
+                const parts = [];
+                for (let r = m.firstRow(m.lastReply()); r < t.chatView.count; r++)
+                    parts.push(m.data(m.index(r, 0), 256) + ":" + rect(named(t.chatView.itemAtIndex(r), "words")));
+                log("drawn view:" + rect(t.chatView) + " " + parts.join(" "));
+                break;
+            }
+        case "codedrawn":
+            {
+                const l = t.win.code.transcript;
+                // the last row with words (a turn's end is a row too)
+                let r = l.count - 1;
+                while (r > 0 && l.model.data(l.model.index(r, 0), 256) !== "text")
+                    r--;
+                const kinds = JSON.parse(l.model.data(l.model.index(r, 0), 261) || "[]").map(b => b.k || "text");
+                const items = all(l.itemAtIndex(r), "words", []);
+                log("drawn view:" + rect(l) + " " + kinds.map((k, i) => k + ":" + rect(items[i])).join(" "));
+                break;
+            }
         case "frames":
             Tools.resetFrames();
             break;

@@ -409,6 +409,7 @@ Item {
     Item {
         id: slot
 
+        objectName: "words"
         x: frame.columnX + frame.gutter
         y: (frame.first ? frame.headBottom + (frame.lead ? leadBox.height + Theme.space8 : 0) : 0) + frame.above
         width: frame.columnWidth - frame.gutter

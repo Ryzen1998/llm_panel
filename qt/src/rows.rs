@@ -22,6 +22,16 @@ impl RowKind {
         matches!(self, RowKind::UserCode | RowKind::Block(Kind::Code))
     }
 
+    /// The row's `kind` in QML: which delegate draws it.
+    pub fn delegate(self) -> &'static str {
+        match self {
+            RowKind::User => "user",
+            RowKind::Block(Kind::Text) => "text",
+            RowKind::UserCode | RowKind::Block(Kind::Code) => "code",
+            RowKind::Block(Kind::Artifact) => "artifact",
+        }
+    }
+
     /// A row of the user's message.
     pub fn is_user(self) -> bool {
         matches!(self, RowKind::User | RowKind::UserCode)
@@ -87,6 +97,35 @@ impl Row {
             *mine = old.code_html.take();
         }
     }
+}
+
+/// How the rows at the end of a list become others.
+pub struct Change {
+    /// Rows that stay and show something else now, from the first to the last of them.
+    pub set: Vec<(usize, Row)>,
+    /// The rows from here on go,
+    pub keep: usize,
+    /// and these come in their place.
+    pub insert: Vec<Row>,
+}
+
+/// What makes `rows[start..]` into `new`. A row changes in place only while its delegate stays the
+/// same: a list never chooses another for a row it has (Qt's DelegateChooser), so the first that
+/// needs another goes, with all after it, and new ones come. A reply's first row does that
+/// whenever the reply starts with code or an artifact: it began as an empty text.
+pub fn change(rows: &[Row], start: usize, new: Vec<Row>) -> Change {
+    let start = start.min(rows.len());
+    let old = &rows[start..];
+    for (o, n) in old.iter().zip(&new) {
+        if !o.same(n) {
+            n.keep_colours(o);
+        }
+    }
+    let stay = old.iter().zip(&new).take_while(|(o, n)| o.kind.delegate() == n.kind.delegate()).count();
+    let mut new = new;
+    let insert = new.split_off(stay);
+    let set = new.into_iter().enumerate().filter(|(i, n)| !old[*i].same(n)).map(|(i, n)| (start + i, n)).collect();
+    Change { set, keep: start + stay, insert }
 }
 
 fn head_of(m: &Message, streaming: bool, compacted: bool) -> Head {
@@ -400,6 +439,89 @@ mod tests {
             assert!(!new[0].same(&old[0]));
             assert_eq!(new[0].code_html.borrow().as_deref(), want);
         }
+    }
+
+    /// A list as Qt's: a row keeps the delegate it was given when it came.
+    #[derive(Default)]
+    struct List(Vec<(&'static str, Row)>);
+
+    impl List {
+        /// Takes the rows from `start` on; returns how many came new.
+        fn take(&mut self, start: usize, new: Vec<Row>) -> usize {
+            let had: Vec<Row> = self.0.iter().map(|(_, r)| r.clone()).collect();
+            let c = change(&had, start, new);
+            for (i, r) in c.set {
+                self.0[i].1 = r;
+            }
+            self.0.truncate(c.keep);
+            let came = c.insert.len();
+            self.0.extend(c.insert.into_iter().map(|r| (r.kind.delegate(), r)));
+            came
+        }
+
+        fn check(&self, want: &[Row], what: &str) {
+            assert_eq!(self.0.len(), want.len(), "{what}");
+            for (i, ((drawn, r), w)) in self.0.iter().zip(want).enumerate() {
+                assert_eq!(*drawn, w.kind.delegate(), "{what}: row {i} is drawn as another kind");
+                assert!(r.same(w), "{what}: row {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_that_changes_its_kind_gets_another_delegate() {
+        let look = Look::default();
+        let art = "<artifact id=\"a\" type=\"html\" title=\"A\">\n<p>x</p>\n</artifact>";
+        let replies = [
+            "```python\nprint(1)\n```".to_string(),
+            format!("{art}\n\nSpace starts it."),
+            format!("```html\n{art}\n```"),
+            "| a | b |\n|---|---|\n| 1 | 2 |\n".to_string(),
+            format!("Look:\n\n```py\nx\n```\nand\n\n~~~\nls\n~~~\n\n{art}\n\n- a\n- b\n\n    code"),
+        ];
+        for text in &replies {
+            for thought in ["", "Hm."] {
+                let at = |n: usize, streaming: bool| {
+                    let m = Message { reasoning: thought.into(), ..reply(&text[..n]) };
+                    rows_of(&m, 1, streaming, false, &look)
+                };
+                let mut list = List::default();
+                let yours = rows_of(&Message::user("Go".into(), vec![]), 0, false, false, &look);
+                let n = yours.len();
+                list.take(0, yours);
+                let (mut came, mut most) = (0, 0);
+                for cut in (0..=text.len()).filter(|c| text.is_char_boundary(*c)) {
+                    let new = at(cut, true);
+                    most = most.max(new.len());
+                    came += list.take(n, new.clone());
+                    list.check(&[list.0[0].1.clone()].into_iter().chain(new).collect::<Vec<_>>(), &text[..cut]);
+                }
+                // (the rest change in place: a row isn't made again for a word)
+                assert!(came <= 3 * most, "{came} rows made for {most}: {text}");
+                // it ends, then Try again: an empty reply in its place
+                list.take(n, at(text.len(), false));
+                list.take(n, at(0, true));
+                list.check(&[list.0[0].1.clone()].into_iter().chain(at(0, true)).collect::<Vec<_>>(), "again");
+            }
+        }
+        // a message of yours that is only code after an edit, and words again
+        let mut list = List::default();
+        for text in ["words", "```\ncode\n```", "words"] {
+            let new = rows_of(&Message::user(text.into(), vec![]), 0, false, false, &look);
+            list.take(0, new.clone());
+            list.check(&new, text);
+        }
+    }
+
+    #[test]
+    fn rows_that_come_again_keep_their_colours() {
+        let look = Look::default();
+        let made = |t: &str| rows_of(&reply(t), 0, true, false, &look);
+        let old = made("One\n\nTwo\n\n```rs\nx\n```");
+        *old[2].code_html.borrow_mut() = Some("colours".into());
+        let c = change(&old, 0, made("One\n\n```\ny\n```\n\n```rs\nx\n```\n\nEnd"));
+        assert_eq!((c.keep, c.insert.len()), (1, 3));
+        assert_eq!(c.insert[1].code_html.borrow().as_deref(), Some("colours"));
     }
 
     /// Too long to colour: plain from there on, whichever way it came.

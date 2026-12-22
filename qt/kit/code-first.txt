@@ -1,0 +1,38 @@
+# The agent's words on the Code screen when they start with a code block or a table, or turn into one further
+# down: each part is drawn (its pixels are looked at). Run like code-long.txt, with a script of 30 rows; no dsh
+# and no model.
+start LLM_PANEL_QT_CODE_SCRIPT=30 LLM_PANEL_QT_CODE_SCRIPT_DIR=HOMEDIR/proj/long
+mark loaded
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/long"}
+app codewait:ready
+app coderesume:0
+app wait:800
+app codesend:[[code]] Only a code block
+app wait:300
+app codewait:idle
+app wait:300
+mark one
+codedrawn code
+app codesend:[[table]] Only a table
+app wait:300
+app codewait:idle
+app wait:300
+mark two
+codedrawn text
+app codesend:[[say]]Look:\n\n```py\nx = 1\n```\n\nand\n\n~~~sh\nls\n~~~\n\nDone.
+app wait:300
+app codewait:idle
+app wait:300
+mark three
+codedrawn text,code,text,code,text
+app codesend:[[say]]```py\nx = 1\n```\nThen words.
+app wait:300
+app codewait:idle
+app wait:300
+mark four
+codedrawn code,text
+app shot:SHOTS/first-code-screen.png
+mark done
+quit

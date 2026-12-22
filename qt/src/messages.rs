@@ -9,7 +9,7 @@
 //! own, it lays out only the last paragraph each time.
 use crate::hub::{self, Msg, hub};
 use crate::markdown::{self, Kind, Look};
-use crate::rows::{Row, RowKind};
+use crate::rows::{self, Row, RowKind};
 use crate::session::{Act, ViewUpdate};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QList, QModelIndex, QString, QVariant};
@@ -393,12 +393,7 @@ impl qobject::MessageModel {
         let s = |v: &str| QVariant::from(&QString::from(v));
         let h = &r.head;
         match role {
-            KIND => s(match r.kind {
-                RowKind::User => "user",
-                RowKind::Block(Kind::Text) => "text",
-                RowKind::UserCode | RowKind::Block(Kind::Code) => "code",
-                RowKind::Block(Kind::Artifact) => "artifact",
-            }),
+            KIND => s(r.kind.delegate()),
             HTML => s(&r.block.html),
             CODE => s(&r.block.code),
             CODE_HTML => {
@@ -980,35 +975,25 @@ impl qobject::MessageModel {
         self.as_mut().end_insert_rows();
     }
 
-    /// Rows `start..` become `new`: changed rows in place, then any added or removed at the end.
+    /// Rows `start..` become `new` (`rows::change`): changed rows in place, then those that go and
+    /// those that come. The list lays itself out once, after all of it.
     fn replace_from(mut self: Pin<&mut Self>, start: usize, new: Vec<Row>) {
-        let start = start.min(self.rows.len());
-        let old = self.rows.len() - start;
-        let common = old.min(new.len());
-        let mut new = new.into_iter();
-        let (mut lo, mut hi) = (usize::MAX, 0usize);
-        for i in 0..common {
-            let row = new.next().unwrap();
-            if !self.rows[start + i].same(&row) {
-                row.keep_colours(&self.rows[start + i]);
-                self.as_mut().rust_mut().rows[start + i] = row;
-                lo = lo.min(start + i);
-                hi = start + i;
+        let c = rows::change(&self.rows, start, new);
+        if let (Some((lo, _)), Some((hi, _))) = (c.set.first(), c.set.last()) {
+            let a = self.index(*lo as i32, 0, &QModelIndex::default());
+            let b = self.index(*hi as i32, 0, &QModelIndex::default());
+            for (i, row) in c.set {
+                self.as_mut().rust_mut().rows[i] = row;
             }
-        }
-        if lo != usize::MAX {
-            let a = self.index(lo as i32, 0, &QModelIndex::default());
-            let b = self.index(hi as i32, 0, &QModelIndex::default());
             self.as_mut().data_changed(&a, &b, &QList::<i32>::default());
         }
-        if old > common {
-            let (first, last) = ((start + common) as i32, (start + old - 1) as i32);
+        if self.rows.len() > c.keep {
+            let (first, last) = (c.keep as i32, self.rows.len() as i32 - 1);
             self.as_mut().begin_remove_rows(&QModelIndex::default(), first, last);
-            self.as_mut().rust_mut().rows.truncate(start + common);
+            self.as_mut().rust_mut().rows.truncate(c.keep);
             self.as_mut().end_remove_rows();
         }
-        let rest: Vec<Row> = new.collect();
-        self.as_mut().insert_rows(rest);
+        self.as_mut().insert_rows(c.insert);
     }
 
     fn put_attachments(mut self: Pin<&mut Self>) {

@@ -1,0 +1,112 @@
+# A reply whose first row changes its kind as it streams is drawn: one that starts with a code block, an
+# artifact, a thought and then an artifact, a table; then the same in the middle of a reply, after a thought,
+# Try again, Stop, a lost connection, an edited message and a chat left while it streams. `drawn` looks at the
+# pixels, and fails the run.
+start
+mark loaded
+app newchat
+app send:[[code]] Reply with only a python code block
+app wait:300
+app waitreply
+app wait:300
+mark one
+drawn code
+app shot:SHOTS/first-1-code.png
+app newchat
+app send:[[page]] Make me a small timer page
+app wait:300
+app waitreply
+app wait:300
+mark two
+drawn artifact,text
+app shot:SHOTS/first-2-artifact.png
+app newchat
+app send:[[think]] [[page]] Make me a small timer page
+app wait:300
+app waitreply
+app wait:300
+mark three
+drawn artifact,text
+app shot:SHOTS/first-3-thought.png
+app newchat
+app send:[[table]] Three planets in a table
+app wait:300
+app waitreply
+app wait:300
+mark four
+drawn text
+app shot:SHOTS/first-4-table.png
+# a line that turns into a fence further down, an artifact in a fence, two code blocks
+app newchat
+app send:[[say]]Look:\n\n```py\nx = 1\n```\n\nand\n\n~~~sh\nls\n~~~\n\nDone.
+app wait:300
+app waitreply
+app wait:300
+mark five
+drawn text,code,text,code,text
+app newchat
+app send:[[say]]```html\n<artifact id="a" type="html" title="A page">\n<p>hello</p>\n</artifact>\n```
+app wait:300
+app waitreply
+app wait:300
+mark six
+drawn artifact
+app newchat
+app send:[[think]] [[code]] Think first
+app wait:300
+app waitreply
+app wait:300
+mark seven
+drawn code
+# Try again
+app retry:1
+app wait:300
+app waitreply
+app wait:300
+mark eight
+drawn code
+# while it's written, then Stop
+app newchat
+app send:[[slow]] [[code]] Slowly
+app wait:1500
+mark writing
+drawn code
+app stop
+app waitreply
+app wait:300
+mark stopped
+drawn code
+# the connection is lost halfway
+app newchat
+app send:[[drop]] [[code]] Halfway
+app wait:300
+app waitreply
+app wait:300
+mark dropped
+drawn code
+# a message edited, and one made only of code
+app edit:0
+app submit:[[code]] ```\nlet mine = 1;\n```
+app wait:300
+app waitreply
+app wait:300
+mark edited
+drawn code
+app shot:SHOTS/first-5-edited.png
+# left while it streams, and back
+app newchat
+app send:[[slow]] [[page]] A page, slowly
+app wait:600
+app open:Weekend hiking plan
+app wait:500
+app open:[[slow]] [[page]] A page, slowly
+app wait:1200
+mark back
+drawn artifact
+app stop
+app waitreply
+app wait:300
+mark back-stopped
+drawn artifact
+mark done
+quit

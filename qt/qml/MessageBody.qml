@@ -36,6 +36,7 @@ Column {
         Item {
             id: one
 
+            objectName: "words"
             required property int index
             readonly property var block: m.list[index] || ({})
             readonly property bool code: block.k === "code"
