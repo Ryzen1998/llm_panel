@@ -16,6 +16,7 @@ use crate::running::qobject::ProcessListModel;
 use crate::session::{ServerAct, Status as Shown};
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant};
+use llm_panel_engine::review::Doubt;
 use llm_panel_engine::agent_use::AgentUse;
 use llm_panel_engine::agent::{self, AlwaysRule, ApprovalMode, DownReason, PermissionDecision, QuestionKind};
 use llm_panel_engine::code_state::{self as cs, Act, CodeState, Env, Item, Kind, Out};
@@ -425,6 +426,8 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
                 crate::terminal::shutdown();
                 st.shutdown();
                 watch.quit(Duration::from_secs(20));
+                // (nothing of the agent's writes any more: what its task changed can be listed)
+                st.end_review(Duration::from_secs(4));
                 let _ = done.send(());
                 return;
             }
@@ -886,9 +889,12 @@ impl Pace {
 /// Review's files as the window has them. The window's JSON is made from this and nothing else, so
 /// comparing it with the state (no text is made or copied for that) says whether the window's is old.
 struct Reviewed {
-    rows: Vec<(llm_panel_engine::review::ChangeKind, String, bool, Option<Arc<cs::Diff>>, bool, bool, bool)>,
+    rows: Vec<(llm_panel_engine::review::ChangeKind, String, bool, Option<Arc<cs::Diff>>, bool, bool, bool, Option<Doubt>)>,
     collapsed: bool,
     confirm: Option<String>,
+    /// What the user is asked about it, and the line over the list (made from the rows).
+    question: Option<String>,
+    banner: String,
     idle: bool,
     term_used: bool,
 }
@@ -897,9 +903,11 @@ impl Reviewed {
     fn of(st: &CodeState) -> Reviewed {
         let r = &st.review;
         Reviewed {
-            rows: r.rows.iter().map(|r| (r.change.kind, r.change.path.clone(), r.change.can_reject, r.diff.clone(), r.open, r.all, r.yours)).collect(),
+            rows: r.rows.iter().map(|r| (r.change.kind, r.change.path.clone(), r.change.can_reject, r.diff.clone(), r.open, r.all, r.yours, r.change.doubt)).collect(),
             collapsed: r.collapsed,
             confirm: r.confirm_reject.clone(),
+            question: r.question(),
+            banner: r.banner(),
             idle: st.review_idle(),
             term_used: r.term_used,
         }
@@ -913,8 +921,8 @@ impl Reviewed {
         };
         (self.collapsed, &self.confirm, self.idle, self.term_used) == (r.collapsed, &r.confirm_reject, st.review_idle(), r.term_used)
             && self.rows.len() == r.rows.len()
-            && self.rows.iter().zip(&r.rows).all(|((kind, path, can, diff, open, all, yours), r)| {
-                (kind, path, *can, *open, *all, *yours) == (&r.change.kind, &r.change.path, r.change.can_reject, r.open, r.all, r.yours) && same_diff(diff, &r.diff)
+            && self.rows.iter().zip(&r.rows).all(|((kind, path, can, diff, open, all, yours, doubt), r)| {
+                (kind, path, *can, *open, *all, *yours, *doubt) == (&r.change.kind, &r.change.path, r.change.can_reject, r.open, r.all, r.yours, r.change.doubt) && same_diff(diff, &r.diff)
             })
     }
 
@@ -924,19 +932,19 @@ impl Reviewed {
             .rows
             .iter()
             .enumerate()
-            .map(|(i, (kind, path, can_reject, diff, open, all, yours))| {
+            .map(|(i, (kind, path, can_reject, diff, open, all, yours, doubt))| {
                 json!({
                     "i": i, "path": path,
                     "kind": match kind { ChangeKind::Added => "added", ChangeKind::Modified => "modified", ChangeKind::Deleted => "deleted" },
                     "added": diff.as_ref().map(|d| d.added).unwrap_or(0),
                     "removed": diff.as_ref().map(|d| d.removed).unwrap_or(0),
-                    "canReject": can_reject, "yours": yours, "open": open,
+                    "canReject": can_reject, "yours": yours, "tag": doubt.map(Doubt::tag), "open": open,
                     "diff": if *open { diff.as_ref().map(|d| rows::diff_value(d, *all)) } else { None },
                     "binary": diff.is_none(),
                 })
             })
             .collect();
-        json!({"rows": rows, "collapsed": self.collapsed, "confirm": self.confirm, "idle": self.idle, "termUsed": self.term_used})
+        json!({"rows": rows, "collapsed": self.collapsed, "confirm": self.confirm, "question": self.question, "banner": self.banner, "idle": self.idle, "termUsed": self.term_used})
     }
 }
 
@@ -1496,12 +1504,13 @@ pub(crate) mod tests {
     fn reviews_files_are_sent_when_they_change() {
         use llm_panel_engine::review::{Change, ChangeKind, Content};
         let mut st = state();
-        let row = |p: &str| cs::Row::new(Change { path: p.into(), kind: ChangeKind::Modified, before: Content::Text("a\n".into()), after: Content::Text("b\n".repeat(200)), can_reject: true });
+        let row = |p: &str| cs::Row::new(Change { path: p.into(), kind: ChangeKind::Modified, before: Content::Text("a\n".into()), after: Content::Text("b\n".repeat(200)), can_reject: true, doubt: None, mark: None, by: None });
         let mut seen = Reviewed::of(&st);
-        let steps: [(&str, fn(&mut CodeState)); 8] = [
+        let steps: [(&str, fn(&mut CodeState)); 9] = [
             ("opened", |st| st.review.rows[0].open = true),
             ("all of it", |st| st.review.rows[0].all = true),
             ("the user's", |st| st.review.rows[0].yours = true),
+            ("why it may be", |st| st.review.rows[0].change.doubt = Some(Doubt::Aside)),
             ("folded", |st| st.review.collapsed = !st.review.collapsed),
             ("asks", |st| st.review.confirm_reject = Some("a".into())),
             ("the terminal", |st| st.review.term_used = true),

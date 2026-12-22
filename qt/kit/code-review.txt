@@ -1,0 +1,102 @@
+# Review and the user's own work (run with code-run.sh; `mine` is the user in an editor, `holds`
+# fails the run when a file isn't as it must be). Quit in the middle of a task: what the user does
+# afterwards isn't listed, and Reject all puts back only the agent's. A crash in the middle: what
+# nobody can vouch for is marked, left by Reject all and asked about. A file changed after it was
+# listed: Reject asks instead of writing.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do codeact:mode:{"mode":"review"}
+do codeact:newSession
+do codesend:Write a greeting program, please
+do codewait:steps=9
+do codestate
+mark midtask
+app close
+app wait:800
+app quitchoice:stop
+waitexit 40
+holds HOMEDIR/proj/tollbooth/hello.py def greet
+mine HOMEDIR/proj/tollbooth/notes.txt the user's notes
+mine HOMEDIR/proj/tollbooth/mine.txt a new file of the user's
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do codewait:review
+do codepane:changes
+do wait:500
+do codestate
+do shot:SHOTS/review/after-quit.png
+do codeact:rejectAll
+do codewait:noreview
+do wait:300
+do shot:SHOTS/review/rejected-all.png
+holds HOMEDIR/proj/tollbooth/hello.py gone
+holds HOMEDIR/proj/tollbooth/notes.txt the user's notes
+holds HOMEDIR/proj/tollbooth/mine.txt a new file
+# a crash in the middle
+do codeact:newSession
+do codesend:Write a greeting program, please
+do codewait:steps=9
+do wait:300
+mark midtask2
+killapp
+mine HOMEDIR/proj/tollbooth/notes.txt more of the user's
+mine HOMEDIR/proj/tollbooth/README.md the user's line
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do codewait:review
+do codepane:changes
+do wait:500
+do codestate
+do shot:SHOTS/review/after-crash.png
+do codeact:rejectAll
+do wait:1500
+holds HOMEDIR/proj/tollbooth/hello.py gone
+holds HOMEDIR/proj/tollbooth/notes.txt more of the user's
+holds HOMEDIR/proj/tollbooth/README.md the user's line
+do codeact:rejectAsk:{"file":"notes.txt"}
+do wait:600
+do shot:SHOTS/review/asks.png
+do codeact:rejectCancel:{}
+do wait:400
+do codeact:acceptAll
+do codewait:noreview
+# a file changed after it was listed
+do codeact:newSession
+do codesend:Write a greeting program, please
+do codewait:idle
+do codewait:review
+do wait:500
+mine HOMEDIR/proj/tollbooth/hello.py an hour of the user's
+do codeact:reject:{"files":["hello.py"]}
+do wait:900
+do codestate
+holds HOMEDIR/proj/tollbooth/hello.py an hour of the user's
+do shot:SHOTS/review/changed-since.png
+# yes, with the dialog's own button, by the keyboard: it goes, and what was there is kept
+key tab
+key space
+do wait:1500
+do codestate
+holds HOMEDIR/proj/tollbooth/hello.py gone
+do shot:SHOTS/review/kept.png
+do codeact:acceptAll
+do codewait:noreview
+do codesend:go on
+do wait:1500
+do codestate
+quit

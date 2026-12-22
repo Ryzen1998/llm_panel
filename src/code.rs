@@ -229,6 +229,7 @@ impl CodeScreen {
     pub fn shutdown(&mut self) {
         self.st.shutdown();
         self.term.shutdown();
+        self.st.end_review(Duration::from_secs(4));
     }
 
     /// Starts the engine the first time the screen is shown (see [`CodeState::ensure_engine`]).
@@ -1988,6 +1989,7 @@ impl CodeScreen {
         let project = self.st.project.clone().unwrap_or_default();
         let rows = &self.st.review.rows;
         let confirm = self.st.review.confirm_reject.clone();
+        let question = self.st.review.question();
         let yours = rows.iter().filter(|r| r.yours).count();
         let acts = &mut self.acts;
         Frame::new()
@@ -2022,7 +2024,7 @@ impl CodeScreen {
                         let rejectable: Vec<String> = rows.iter().filter(|r| r.change.can_reject && !r.yours).map(|r| r.change.path.clone()).collect();
                         let tip = match yours {
                             0 => "Put every file back as it was before the agent changed it".to_string(),
-                            n => format!("Put back the files the agent changed. The {n} changed while you used the terminal stay: reject {} one by one.", if n == 1 { "it" } else { "them" }),
+                            n => format!("Put back the files the agent changed. The {n} that may be your own work stay: reject {} one by one.", if n == 1 { "it" } else { "them" }),
                         };
                         let rj = review_btn(ui, ic::UNDO, "Reject all", None, !busy && !rejectable.is_empty(), small);
                         let rj = if rejectable.is_empty() { rj.on_disabled_hover_text(tip) } else { rj.on_hover_text(tip) };
@@ -2035,13 +2037,7 @@ impl CodeScreen {
                     return;
                 }
                 if yours > 0 {
-                    let text = format!(
-                        "{}  {} changed while you used the terminal, so {} may hold your own changes. Reject all leaves {}, and rejecting one asks first.",
-                        icon::TERMINAL,
-                        if yours == 1 { "1 file".to_string() } else { format!("{yours} files") },
-                        if yours == 1 { "it" } else { "they" },
-                        if yours == 1 { "it" } else { "them" }
-                    );
+                    let text = format!("{}  {}", icon::WARNING, self.st.review.banner());
                     ui.add_space(2.0);
                     ui.add(Label::new(RichText::new(text).size(small).color(theme::WARN)).wrap().selectable(false));
                     ui.add_space(4.0);
@@ -2057,7 +2053,7 @@ impl CodeScreen {
                 egui::ScrollArea::vertical().max_height(max_h).min_scrolled_height(want.min(max_h)).id_salt("code-review-rows").auto_shrink([false, true]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     for (i, row) in rows.iter().enumerate() {
-                        review_row(ui, i, row, busy, confirm.as_deref() == Some(row.change.path.as_str()), (ui_sz, small), acts);
+                        review_row(ui, i, row, busy, question.as_deref().filter(|_| confirm.as_deref() == Some(row.change.path.as_str())), (ui_sz, small), acts);
                     }
                 });
             });
@@ -2086,7 +2082,7 @@ fn review_btn(ui: &mut Ui, glyph: &str, label: &str, tint: Option<Color32>, enab
 
 /// One changed file: what happened to it, its size of change, Accept and Reject, and its diff
 /// when opened.
-fn review_row(ui: &mut Ui, i: usize, row: &Row, busy: bool, confirm: bool, sizes: (f32, f32), acts: &mut Vec<Act>) {
+fn review_row(ui: &mut Ui, i: usize, row: &Row, busy: bool, question: Option<&str>, sizes: (f32, f32), acts: &mut Vec<Act>) {
     let (ui_sz, small) = sizes;
     let c = &row.change;
     let (glyph, col, tag) = match c.kind {
@@ -2111,11 +2107,11 @@ fn review_row(ui: &mut Ui, i: usize, row: &Row, busy: bool, confirm: bool, sizes
     }
     let reject_tip = match c.kind {
         _ if !c.can_reject => "This file was too big to keep a copy of, so it can't be put back",
-        _ if row.yours => "Put this file back as it was before the task. It changed while you used the terminal: you'll be asked first.",
+        _ if row.yours => "This file may hold your own work: you'll be asked first.",
         review::ChangeKind::Added => "Remove this file the agent made",
         _ => "Put this file back as it was before the agent changed it",
     };
-    let rj = btn(ui, ic::UNDO, "Reject", None, !busy && c.can_reject && !confirm);
+    let rj = btn(ui, ic::UNDO, "Reject", None, !busy && c.can_reject && question.is_none());
     let rj = if c.can_reject { rj.on_hover_text(reject_tip) } else { rj.on_disabled_hover_text(reject_tip) };
     if rj.clicked() {
         acts.push(if row.yours { Act::RejectAsk(c.path.clone()) } else { Act::Reject(vec![c.path.clone()]) });
@@ -2153,8 +2149,8 @@ fn review_row(ui: &mut Ui, i: usize, row: &Row, busy: bool, confirm: bool, sizes
     if !tag.is_empty() {
         put(tag.into(), FontId::proportional(small), theme::mix(theme::FAINT, col, 0.45), 10.0);
     }
-    if row.yours {
-        put(format!("{}  terminal", icon::TERMINAL), FontId::proportional(small), theme::mix(theme::FAINT, theme::WARN, 0.7), 10.0);
+    if let Some(d) = c.doubt {
+        put(d.tag().into(), FontId::proportional(small), theme::mix(theme::FAINT, theme::WARN, 0.7), 10.0);
     }
     // the path: its folder quiet, its name bright
     let x0 = rect.left() + 26.0;
@@ -2172,11 +2168,7 @@ fn review_row(ui: &mut Ui, i: usize, row: &Row, busy: bool, confirm: bool, sizes
     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         acts.push(Act::ReviewToggle(i));
     }
-    if confirm {
-        let what = match c.kind {
-            review::ChangeKind::Added => "removes it",
-            _ => "puts back the version from before the task",
-        };
+    if let Some(question) = question {
         Frame::new()
             .fill(theme::mix(theme::SURFACE, theme::WARN, 0.07))
             .stroke(Stroke::new(1.0, theme::mix(theme::BORDER, theme::WARN, 0.45)))
@@ -2187,7 +2179,7 @@ fn review_row(ui: &mut Ui, i: usize, row: &Row, busy: bool, confirm: bool, sizes
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 6.0;
                 ui.add(
-                    Label::new(RichText::new(format!("{}  This file changed while you used the terminal, so it may hold your own changes. Rejecting it {what}, which undoes those too.", icon::WARNING)).size(small).color(theme::WARN))
+                    Label::new(RichText::new(format!("{}  {question}", icon::WARNING)).size(small).color(theme::WARN))
                         .wrap()
                         .selectable(false),
                 );
