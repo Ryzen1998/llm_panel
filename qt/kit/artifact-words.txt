@@ -1,0 +1,112 @@
+# What a component's error says (in the page, the pane's line and Ask for a fix), and pictures and fonts from the internet, which are no error.
+# Seed the home first: art-seed.py HOME "Words" err-part.jsx err-hook.jsx err-new.jsx err-guard.jsx err-object.jsx err-loop.jsx err-own.jsx soft-picture.html soft-font.html soft-and-error.html soft-data.html
+# (THEME in the environment)
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app setting:theme="THEME"
+app resize:1442x902
+app wait:300
+hoverlocate
+app open:Words
+app wait:600
+mark at-part
+app art:0
+says "Reflector\" isn't in the built-in @react-three/drei. Close to it there: MeshReflectorMaterial.
+says "where":"component Floor"
+app wait:300
+app shot:SHOTS/err-part-THEME.png
+mark at-hook
+app art:1
+says "useMotionThing\" isn't in the built-in framer-motion.
+says "where":"component App"
+app wait:300
+app shot:SHOTS/err-hook-THEME.png
+mark at-new
+app art:2
+says "Geometry\" isn't in the built-in three. Close to it there: BoxGeometry
+app wait:300
+app shot:SHOTS/err-new-THEME.png
+mark at-guard
+app art:3
+says CHECK guard drew 1
+app wait:300
+app shot:SHOTS/err-guard-THEME.png
+mark at-object
+app art:4
+says Objects are not valid as a React child (found: object with keys {name, age}).
+says "where":"component Card"
+app wait:300
+app shot:SHOTS/err-object-THEME.png
+mark at-loop
+app art:5
+says Too many re-renders.
+says "where":"component Counter"
+app wait:300
+app shot:SHOTS/err-loop-THEME.png
+mark at-own
+app art:6
+says but got: undefined. A component used here isn't defined.
+says "where":"component Panel"
+app wait:300
+app shot:SHOTS/err-own-THEME.png
+never Minified React
+never Sparkline
+never Gauge
+mark ask
+app art:0
+says "where":"component Floor"
+app wait:300
+find askFix
+click %askFix
+app wait:300
+app composer
+says "Reflector\" isn't in the built-in @react-three/drei. Close to it there: MeshReflectorMaterial.\nAt: component Floor
+app type:
+# ---- a picture and fonts: calm, once each
+mark at-picture
+app art:7
+says "soft":"picture"
+app wait:500
+app artbanners
+says banners problem= | absent=2 A picture on this page
+app shot:SHOTS/soft-picture-THEME.png
+find askWithout
+click %askWithout
+app wait:300
+app composer
+says Please change the artifact
+says https://i.pravatar.cc/80
+app shot:SHOTS/soft-asked-THEME.png
+app type:
+mark at-font
+app art:8
+says "soft":"font"
+app wait:500
+app artbanners
+says banners problem= | absent=1 This page wants a font
+app shot:SHOTS/soft-font-THEME.png
+# ---- pictures before and after a real error: the error stands, then the quiet line
+mark at-both
+app art:9
+says pravatar.cc/82
+app wait:300
+app artbanners
+says problem=Uncaught ReferenceError: totl is not defined (line 6) | absent=3 (waits)
+app shot:SHOTS/soft-and-error-THEME.png
+mark put-away
+find Dismiss
+click %Dismiss
+app wait:300
+app artbanners
+says banners problem= | absent=3 3 pictures on this page
+app shot:SHOTS/soft-after-THEME.png
+# ---- data stays an error
+mark at-data
+app art:10
+says "soft":""
+app wait:500
+app artbanners
+says problem=The artifact tried to load https://api.open-meteo.com
+app shot:SHOTS/soft-data-THEME.png
+never .qml:
+quit

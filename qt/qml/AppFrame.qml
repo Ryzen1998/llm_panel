@@ -41,6 +41,8 @@ Rectangle {
     // online, as this computer or the local network
     property string blocked
     property bool blockedLocal: false
+    // pictures, fonts or sounds from the internet stay out: the app works without them
+    property bool absent: false
     readonly property bool maximized: window.visibility === Window.Maximized || window.visibility === Window.FullScreen
     readonly property alias menu: appMenu
     readonly property alias aboutDialog: about
@@ -52,6 +54,7 @@ Rectangle {
     signal dismissNote
     signal stopPage
     signal dismissProblem
+    signal dismissAbsent
     signal removeApp
     signal showFolder
     signal setInternet(bool on)
@@ -170,6 +173,22 @@ Rectangle {
                     onClicked: f.dismissProblem()
                 }
             ]
+        }
+
+        ArtifactBanner {
+            objectName: "appAbsent"
+            width: parent.width
+            visible: f.absent && f.blocked === ""
+            tone: "info"
+            text: qsTr("Pictures, fonts or sounds of this app are on the internet, and it has no internet access. It runs without them.")
+            closable: true
+            onClosed: f.dismissAbsent()
+            buttons: PushButton {
+                size: "sm"
+                visible: !f.internet
+                text: qsTr("Turn on internet")
+                onClicked: f.setInternet(true)
+            }
         }
 
         ArtifactBanner {

@@ -23,7 +23,8 @@ Rectangle {
     readonly property string kind: mcp ? "mcp" : card ? card.kind : ""
     readonly property bool amber: kind === "approval" || kind === "mcp"
     readonly property color edge: amber ? Theme.warn : Theme.accent
-    property string buildPick: card && card.build ? card.build : "ask"
+    // the engine's own pick, which is what Build it goes by: never a copy that could differ from it
+    readonly property string buildPick: card && card.build ? card.build : "ask"
 
     // who builds the plan (code_models.rs, `build_json`), and whether the plan waits for it
     readonly property var maker: kind === "plan" && card.with ? card.with : null
@@ -75,8 +76,7 @@ Rectangle {
         } else if (kind === "plan") {
             const n = k - Qt.Key_1;
             if (n >= 0 && n < 3) {
-                c.buildPick = ["ask", "review", "turbo"][n];
-                act("buildIn", {"mode": c.buildPick});
+                act("buildIn", {"mode": ["ask", "review", "turbo"][n]});
                 return true;
             }
             if (k === Qt.Key_Y) {
@@ -465,10 +465,7 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         options: [qsTr("Ask  1"), qsTr("Review  2"), qsTr("Turbo  3")]
                         current: ["ask", "review", "turbo"].indexOf(c.buildPick)
-                        onPicked: i => {
-                            c.buildPick = ["ask", "review", "turbo"][i];
-                            c.act("buildIn", {"mode": c.buildPick});
-                        }
+                        onPicked: i => c.act("buildIn", {"mode": ["ask", "review", "turbo"][i]})
                     }
                 }
 

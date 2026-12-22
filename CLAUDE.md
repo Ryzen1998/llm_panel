@@ -652,10 +652,10 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/combine`: 931 passed, 16 ignored: 33 unit tests in the egui
+  (as of 2026-12-22, `claude/combine`: 932 passed, 16 ignored: 33 unit tests in the egui
   app, one ignored (the terminal's memory use, run by hand); 505 in the engine, five ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
-  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 169 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 170 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's), 3 in `cli/tests/command.rs` and 2 in `cli/tests/install.rs`; 40 in `tests/jcode_gate.rs`, 31 in
   `tests/plan_mcp.rs`, 41 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
@@ -1121,6 +1121,16 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     (`bootstrap4.js`, `.css`) and Font Awesome 4 and 5, and its "kit" scripts, work too. Beside Tailwind, Bootstrap and Font
     Awesome lie in a CSS layer under Tailwind's utilities (`assets::made`). One React always: what needs it takes the page's.
     Not here: jquery-ui, bootstrap-icons, react-icons, GSAP (its licence). Any other address is said to be blocked. A link to another file ("about.html") and a form nothing takes get a note, not an error page.
+- **A component's page** (`react_page`, `react-boot.js`), also saved and as an app:
+  - **Height:** `#root` fills the window and grows with a longer page (`ROOT_CSS`, a grid in the weakest layer, so a page's own CSS wins). What is drawn to the
+    size it finds (a canvas, a big chart, a list that scrolls by itself) would grow for ever or never shrink: `measure` tries another height, and if one of those
+    follows, sets `data-lp-fixed` (`html, body, #root` 100 %). A canvas put into `body` itself turns all this off.
+  - **Errors:** `explain` puts React's numbers into words (`REACT`; 18.3's codes) and names what a library doesn't have ("Reflector" isn't in the built-in
+    @react-three/drei…). `look` finds those names in the compiled code, so types and unused imports are gone; they're told of only when something fails.
+    `helper.js` sends every error through it. The page shows the message and its components, never a stack.
+  - **Not an error:** a picture, font or sound from the internet (`soft` in `helper.js`; the pane's `absent`, the app's too) is a calm line, shown only while no
+    error is; a script, stylesheet or data request stays red. "ResizeObserver loop" is dropped.
+- `Segmented` never sets its own `current`: `onPicked` must change what `current` is bound to, and that must be the real value, not a copy (the plan's card had one).
 - **The wider libraries** (`qt/src/libs.rs`, `qt/vendor/more/`, made by `qt/vendor/more-src/build.cjs`; 2026-12-22): Three's add-ons, React
   Three Fiber and drei, Pixi, Phaser, p5, ECharts, Plotly, Vue, Alpine, Markdown, office files and more (list: `qt/vendor/README.md`).
   - `more-src/libs.json` is the one table, for the script and for Rust: names, order, the global. A new library: its npm package there and in
@@ -1285,6 +1295,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     writes them, and two that aren't there), `artifact-saves.sh` (a quit, a crash, odd strings, 1 MB, clearing, a
     temporary and a deleted chat, and `saves-thief.html`, an artifact after another's data), `artifact-saves-block.txt` (a page opened from a code block), `saves-look.txt` (its pictures).
     A request's body is read in a loop (`takeBody` in `cpp/artifacts.cpp`): `readAll()` hangs the window from about 16 KB.
+    `artifact-fill.txt` (heights), `artifact-words.txt` (errors in words, the calm line), `artifact-toggle.txt` (what's lit in every row of choices; step `choices`),
+    `apps_drive.py fill`. A real pointer needs scale 1.
   - Code scenarios (`code-run.sh <scenario>`: the scripted model on its own port, a seeded project with git, the
     user's dsh with its own home in the fake one): `code-empty.txt` (`CODE_NO_DSH=1`), `code-task.txt`,
     `code-plan.txt`, `code-settings.txt`, `code-mcp.txt` (`CODE_MCP_ECHO=1`), `code-quit.txt`, `code-more.txt`,
@@ -1385,6 +1397,10 @@ Windows PC).
 
 ## Recent changes
 `main` is `07f1481` (installed on the user's PC 2026-12-22, 09:23). What comes next is gathered on `claude/combine`.
+- **2026-12-22, small artifact faults** (branch `claude/fix-artifacts`, from `claude/combine` `117e9e7`; not merged): a component 100 % high fills the pane, a saved page
+  and its app; Preview | Code always shows what is; React's errors say what's missing; a blocked picture or font isn't red (see "A component's page" under "Qt app").
+  The plan card could light another mode than Build it would use (after Keep planning). A real 3D scene was seen filling only in Firefox, saved. Not tried: a real model,
+  the real screen, Windows.
 - **2026-12-22, Glimmer** (branch `claude/glimmer`, in `claude/combine`, not in `main` yet): a second local model with its own engine, and its setup (see "Glimmer").
   Run for real: each preset, Chat with code, a picture and an artifact, Plan with a question, Build with tests, Stop, the idle stop, the share switch on loopback, a card too full before
   and during the load. 97 to 99 % of a Code step's prompt came from its cache. Not tried: a whole real install, a swap between both real models, another device, Windows.

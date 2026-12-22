@@ -4,7 +4,9 @@ import QtQuick.Controls.Basic
 import LlmPanel
 
 // Two to four choices side by side, one of them current: Preview | Code, the text size. Left and
-// Right move the choice while it has the keyboard.
+// Right move the choice while it has the keyboard. A pick is only told (`picked`): whoever holds the
+// choice changes it, and `current`, bound to that, shows it. Setting `current` here would end the
+// binding, and what's lit would no longer be what is.
 Rectangle {
     id: s
 
@@ -18,7 +20,6 @@ Rectangle {
     function pick(index: int) {
         if (index < 0 || index >= options.length || index === current)
             return;
-        current = index;
         picked(index);
     }
 
@@ -54,6 +55,7 @@ Rectangle {
                 readonly property bool on: index === s.current
                 readonly property real end: s.radius - 1
 
+                objectName: "choice-" + modelData.replace(/ /g, "-")
                 height: row.height
                 implicitWidth: label.implicitWidth + 2 * Math.round(9 * Theme.zoom)
                 hoverEnabled: true

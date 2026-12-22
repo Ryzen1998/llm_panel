@@ -29,6 +29,8 @@ ApplicationWindow {
     property string problem: unsafe
     // what a click in the page couldn't do, and why
     property string note: ""
+    // pictures, fonts or sounds the offline app may not load
+    property bool absent: false
     // the window closes for Remove or Restart now: nothing more to ask
     property bool leaving: false
 
@@ -57,6 +59,7 @@ ApplicationWindow {
         frameGone = false;
         link = "";
         note = "";
+        absent = false;
         problem = unsafe;
         AppHost.dismissProblem();
         pageZoom.reset();
@@ -131,6 +134,8 @@ ApplicationWindow {
             pageAsks.end();
             win.problem = qsTr("The page was stopped: it didn't answer any more. Reload starts it over.");
         }
+        absent: win.absent && !AppHost.internet
+        onDismissAbsent: win.absent = false
         onDismissProblem: AppHost.dismissProblem()
         onRemoveApp: win.leave("remove")
         onShowFolder: AppHost.showFolder()
@@ -227,6 +232,8 @@ ApplicationWindow {
                     win.note = qsTr("The form's answers went nowhere: the app has no code that takes them.");
                 else if (m.t === "link")
                     win.link = String(m.url);
+                else if (m.t === "blocked" && m.soft && !AppHost.online)
+                    win.absent = true;
                 else if (m.t === "blocked")
                     AppHost.pageBlocked(String(m.uri));
                 else if (m.t === "left") {
@@ -351,7 +358,7 @@ ApplicationWindow {
                 win.reload();
                 break;
             case "state":
-                log("state name=" + AppHost.name + " id=" + AppHost.appId + " internet=" + AppHost.internet + " online=" + AppHost.online + " blocked=" + AppHost.blocked + " local=" + AppHost.blockedLocal + " restartBanner=" + frame.restartToApply + " link=" + win.link + " title=" + win.title + " saved=" + AppHost.savedSize + " version=" + AppHost.version + " newVersion=" + AppHost.newVersion + " stuck=" + pageAsks.stuck + " problem=" + win.problem + " note=" + win.note);
+                log("state name=" + AppHost.name + " id=" + AppHost.appId + " internet=" + AppHost.internet + " online=" + AppHost.online + " blocked=" + AppHost.blocked + " local=" + AppHost.blockedLocal + " restartBanner=" + frame.restartToApply + " link=" + win.link + " title=" + win.title + " saved=" + AppHost.savedSize + " version=" + AppHost.version + " newVersion=" + AppHost.newVersion + " stuck=" + pageAsks.stuck + " problem=" + win.problem + " note=" + win.note + " absent=" + frame.absent);
                 break;
             case "zoom":
                 if (arg.startsWith("png") || arg === "svg")

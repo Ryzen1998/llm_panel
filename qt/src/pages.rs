@@ -752,6 +752,7 @@ pub fn react_page(title: &str, source: &str) -> String {
 <title>{title}</title>
 {HELPER}
 {import_map}
+{ROOT_CSS}
 {styles}{TAILWIND3}
 <script src="/lib/tailwind.js"></script>
 <script src="/lib/react.js"></script>
@@ -779,6 +780,18 @@ body {{ font-family: Inter, system-ui, sans-serif; }}
     );
     crate::libs::older(page, source)
 }
+
+/// The room a component's page gives it: `#root` fills the window, so `height: 100%` on the component's outer
+/// element is the window's height, and grows with a longer page, so nothing stops half way. `react-boot.js` sets
+/// `data-lp-fixed` where growing can't work (a scene drawn to the size it finds). A drawing the component puts into
+/// `body` itself comes right after the root, as without all this. In a layer under all others: whatever the
+/// page says about these elements counts.
+const ROOT_CSS: &str = "<style>@layer lp-root {
+html { height: 100%; background-color: var(--lp-back, transparent); }
+body:not(:has(> #root ~ :is(canvas, main, video, iframe))) { min-height: 100%; display: grid; grid-template: 1fr / minmax(0, 1fr);
+  & > #root { min-width: 0; width: 100%; width: -moz-available; width: -webkit-fill-available; width: stretch; }
+  html[data-lp-fixed] & { display: block; height: 100%; & > #root { height: 100%; } } }
+}</style>";
 
 /// shadcn/ui's colours, light and in a `dark` class, for `@/components/ui/…` and pages that name them.
 const UI_COLOURS: &str = "<style type=\"text/tailwindcss\">@custom-variant dark (&:is(.dark *));
@@ -1522,6 +1535,19 @@ import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.mi
         assert!(icons.find("\"/lib/react.js\"").unwrap() < icons.find("\"/lib/recharts.js\"").unwrap() && icons.contains("\"/lib/lucide-react.js\""));
         assert!(page.contains("<title>Demo &lt;1&gt;</title>"));
         assert!(page.find("/lib/react.js").unwrap() < page.find("/lib/babel.js").unwrap());
+    }
+
+    #[test]
+    fn a_components_root_fills_the_window_and_the_pages_own_rules_come_first() {
+        let page = react_page("T", "export default () => <div style={{height: '100%'}}/>");
+        let rule = page.find("@layer lp-root").expect("the root's height");
+        // (the first layer named is the weakest)
+        for later in ["@layer theme", "/lib/tailwind.js", "tailwind3.js"] {
+            assert!(page.find(later).is_none_or(|i| i > rule), "{later}");
+        }
+        let ui = react_page("T", "import { Button } from '@/components/ui/button'");
+        assert!(ui.find("@layer lp-root") < ui.find("@layer theme"));
+        assert!(!html_page("<div style='height:100%'>x</div>").contains("lp-root"), "a page's own fault stays its own");
     }
 
     #[test]

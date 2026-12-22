@@ -18,6 +18,7 @@ stdin (TestSteps.qml, AppMain.qml); every line they print is logged to $T/apps-r
             file where rebind.lp-test is 127.0.0.1), every row blocked, the listener hears nothing; on while
             running: the restart banner, Restart now; off while online: the proxy closes at once
   versions  updated while its window is open, a version written again, its chat deleted
+  fill      a component 100 % high in its app's window, and the calm line about a picture from the internet
   zoom      a diagram installed as an app: its size by the window's keys, and saved as PNG and SVG
   remove    Remove from the app's window; Remove from Settings while the app is open (it closes first);
             nothing left in the fake home's menu, icons, desktop or apps folder
@@ -708,7 +709,29 @@ def scenario_zoom():
     return m
 
 
-SCENARIOS = {"versions": scenario_versions, "zoom": scenario_zoom, "install": scenario_install, "storage": scenario_storage, "internet": scenario_internet, "remove": scenario_remove}
+def scenario_fill():
+    """A component that is 100 % high fills its app's window; a picture from the internet is told of calmly."""
+    pages = KIT / "artifact-pages"
+    words = "\n\n".join([artifact("fill", "react", "Fill", (pages / "fill-full.jsx").read_text()), artifact("team", "html", "Team", (pages / "soft-picture.html").read_text())])
+    home = make_home("fill", [{"role": "user", "content": "Two"}, {"role": "assistant", "content": words}])
+    m = Main(home)
+    m.step("open:Apps check")
+    ids = [install_from_pane(m, i, n, 0, 0) for i, n in enumerate(("Fill", "Team"))]
+    a = App(home, ids[0])
+    check(a.waitfor("CHECK full ok", 10, 0) is not None, "the component fills the app's window")
+    shot(a, "app-fill")
+    b = App(home, ids[1])
+    b.step("wait:1200")
+    b.step("state")
+    check("absent=true" in b.lines("app: state ")[-1] and "blocked= " in b.lines("app: state ")[-1], "the picture is told of calmly: " + b.lines("app: state ")[-1])
+    shot(b, "app-absent")
+    for p in (a, b, m):
+        p.send("quit")
+        p.wait_exit()
+    return m
+
+
+SCENARIOS = {"fill": scenario_fill, "versions": scenario_versions, "zoom": scenario_zoom, "install": scenario_install, "storage": scenario_storage, "internet": scenario_internet, "remove": scenario_remove}
 
 
 def main():
