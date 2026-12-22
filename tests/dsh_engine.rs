@@ -1308,7 +1308,11 @@ mod backend {
         let mut a = agent("backend-questions");
         let sid = a.session(ApprovalMode::Turbo);
         a.say_to(&sid, "Please run scenario:ask");
-        let Ev::Question { request_id, kind, options, text, .. } = a.until(120, |e| matches!(e, Ev::Question { .. })) else { unreachable!() };
+        let from = a.evs.len();
+        let Ev::Question { request_id, kind, options, text, call_id, .. } = a.until(120, |e| matches!(e, Ev::Question { .. })) else { unreachable!() };
+        // (it's of the call that asked, so the screen has one row for both)
+        let started = a.since(from).iter().find_map(|e| if let Ev::ToolCall { call_id, name, .. } = e && name == "ask_user_question" { Some(call_id.clone()) } else { None });
+        assert!(call_id.is_some() && (started.is_none() || started == call_id), "{call_id:?} {started:?}");
         assert_eq!((kind, options.as_slice()), (QuestionKind::Ask, ["Rose".to_string(), "Grey".to_string()].as_slice()), "{text}");
         a.send(Cmd::AnswerQuestion { session_id: sid.clone(), request_id, answer: plan::answered("Rose") });
         let from = a.evs.len();
@@ -1345,7 +1349,7 @@ mod backend {
         a.send(Cmd::AnswerQuestion { session_id: p2.clone(), request_id, answer: plan::keep(Some("Call it --who")) });
         a.turn_done(&p2, 60);
         let tools = tool_dones(a.since(from));
-        assert!(tools.iter().any(|t| t.0 == "exit_plan_mode" && t.1.as_deref().is_some_and(|e| e.contains("Call it --who"))), "{tools:?}");
+        assert!(tools.iter().any(|t| t.0 == "exit_plan_mode" && t.1.as_deref().is_some_and(|e| plan::dsh_sent_back(e) == Some(Some("Call it --who")))), "{tools:?}");
 
         // Stop while the plan waits: the card's call ends and so does the turn
         let p3 = a.session(ApprovalMode::Plan);
@@ -1377,6 +1381,17 @@ mod backend {
         a.turn_done(&sid, 60);
         let heard = said(a.since(from));
         assert!(heard.contains("Rose") && heard.contains("Large"), "{heard}");
+        // the screen reads both answers out of the call
+        let mut s = llm_panel_engine::code_state::Step::new("c".into(), "ask_user_question".into());
+        for e in a.since(from) {
+            match e {
+                Ev::ToolCall { name, input, .. } if name == "ask_user_question" => s.input = input.clone(),
+                Ev::ToolDone { name, output, .. } if name == "ask_user_question" => s.output = output.clone(),
+                _ => {}
+            }
+        }
+        let read = llm_panel_engine::code_state::questions(&s);
+        assert_eq!(read.iter().map(|q| q.1.as_deref()).collect::<Vec<_>>(), [Some("Rose"), Some("Large")], "{read:?} {}", s.output);
 
         // keep planning, nothing typed
         let p = a.session(ApprovalMode::Plan);
@@ -1388,6 +1403,8 @@ mod backend {
         let done = a.turn_done(&p, 60);
         say(&format!("kept planning: {done:?}"));
         assert!(!said(a.since(from)).contains("Plan approved"), "{}", said(a.since(from)));
+        let given = a.since(from).iter().find_map(|e| if let Ev::ToolDone { name, output, error, .. } = e && name == "exit_plan_mode" { Some(error.clone().unwrap_or_else(|| output.clone())) } else { None });
+        assert_eq!(given.as_deref().map(plan::dsh_sent_back), Some(Some(None)), "{given:?}");
         assert!(!a.since(from).iter().any(|e| matches!(e, Ev::Error { .. })), "{:#?}", a.since(from));
         // still planning: the next message gets a plan card again
         a.say_to(&p, "Please plan a --name option");

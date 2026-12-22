@@ -1250,7 +1250,7 @@ impl Worker {
             let blocks: Vec<Value> = open.iter().map(|t| json!({"type": "tool_use", "id": t.id, "name": t.name, "input": t.input})).collect();
             messages.push(json!({"role": "assistant", "content": blocks}));
         }
-        self.emit(Ev::RuntimeCommandResult { session_id: sid.to_string(), command: "context".into(), data: json!({"messages": messages}), message: String::new() });
+        self.emit(Ev::RuntimeCommandResult { session_id: sid.to_string(), command: "context".into(), data: json!({"messages": messages, "estimated": self.sessions.get(sid).is_some_and(|x| x.conv.estimated)}), message: String::new() });
     }
 
     fn set_mode(&mut self, sid: &str, mode: ApprovalMode) {

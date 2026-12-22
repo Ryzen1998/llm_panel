@@ -197,7 +197,8 @@ Item {
 
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: scr.amount(scr.st.ctxUsed || 0) + (scr.st.budget > 0 && head.width > Math.round(560 * Theme.zoom) ? " / " + scr.amount(scr.st.budget) : "")
+                    // (after Compact it's an estimate until the next reply)
+                    text: (scr.st.ctxAbout ? "~" : "") + scr.amount(scr.st.ctxUsed || 0) + (scr.st.budget > 0 && head.width > Math.round(560 * Theme.zoom) ? " / " + scr.amount(scr.st.budget) : "")
                     color: Theme.textDim
                     font.family: Theme.monoFamily
                     font.pixelSize: Theme.monoSizeSmall

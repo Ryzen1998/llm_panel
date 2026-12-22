@@ -127,8 +127,20 @@ export function apply(ctx, config) {
     }
   })
 
+  // ask_user_question doesn't say which of its calls a question is of: the calls that ran, until then.
+  const askers = [] // { agent, callId, first }
+  const firstOf = (questions) => String(questions?.[0]?.question ?? '')
+  const askerOf = (req) => {
+    const i = askers.findIndex((a) => a.agent === req.agent?.id && a.first === firstOf(req.questions))
+    return i < 0 ? undefined : askers.splice(i, 1)[0].callId
+  }
+
   // Every tool call, before it runs: allowed only on LLM Panel's yes.
   ctx.on('tools/pre-execute', async (exec, next) => {
+    if (exec.name === 'ask_user_question') {
+      askers.push({ agent: exec.agent?.id, callId: exec.callId, first: firstOf(exec.arguments?.questions) })
+      if (askers.length > 20) askers.shift()
+    }
     let answer
     try {
       answer = await ask({
@@ -352,7 +364,7 @@ export function apply(ctx, config) {
         type: 'question',
         questions: req.questions,
         // a plan review names its exit_plan_mode call in its intent
-        callId: req.wait?.callId ?? req.questions?.find((q) => q?.intent?.callId)?.intent?.callId,
+        callId: req.wait?.callId ?? req.questions?.find((q) => q?.intent?.callId)?.intent?.callId ?? askerOf(req),
         ...sessionOf(req.agent),
       }, req.signal)
     } catch {

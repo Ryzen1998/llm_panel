@@ -642,6 +642,8 @@ pub struct CodeState {
     /// The session was compacted since `ctx_used` was measured: its new size is known after the
     /// next reply.
     pub ctx_stale: bool,
+    /// `ctx_used` is an estimate, for the time from a compaction to the next reply.
+    pub ctx_about: bool,
     pub budget: Option<u64>,
     /// The session's "Always allow" rules.
     pub rules: Vec<AlwaysRule>,
@@ -703,6 +705,11 @@ pub struct CodeState {
     pub unsent: Option<Held>,
     /// After Try again: the session to put back on once the new engine is up.
     pub reattach: Option<String>,
+    /// The engine went because the screen was left (`reattach` comes back with it): what the
+    /// transcript shows is still right, and stays.
+    pub parked: bool,
+    /// The rows on show are from before the screen was left: the history is put against them.
+    returning: bool,
     /// Offers "Undo rewind" after a rewind, until the next message.
     pub undo: Option<Undo>,
     pub rewinding: Option<Rewinding>,
@@ -1094,6 +1101,9 @@ impl CodeState {
             phase: String::new(),
             ctx_used: None,
             ctx_stale: false,
+            ctx_about: false,
+            parked: false,
+            returning: false,
             budget: None,
             rules: vec![],
             show_rules: false,
@@ -1432,7 +1442,8 @@ impl CodeState {
         // the next session's level is never assumed: its first message carries the Think level
         self.effort = None;
         self.ctx_used = None;
-        self.ctx_stale = false;
+        (self.ctx_stale, self.ctx_about) = (false, false);
+        (self.parked, self.returning) = (false, false);
         self.rules.clear();
         self.unfinished.clear();
         self.ctx_query = None;
@@ -2603,9 +2614,15 @@ impl CodeState {
                     self.keep_rejected(&id);
                     // (a message sent meanwhile waits for this session)
                     let waits = self.waits.take();
+                    let shown = std::mem::take(&mut self.parked).then(|| (std::mem::take(&mut self.items), self.ctx_used, self.ctx_stale, self.ctx_about));
                     self.resume(id.clone());
                     if self.session.as_deref() != Some(id.as_str()) {
                         self.leave_session();
+                    } else if let Some((items, used, stale, about)) = shown {
+                        // (they stay on the screen until the history is there)
+                        self.items = items;
+                        self.returning = true;
+                        (self.ctx_used, self.ctx_stale, self.ctx_about) = (used, stale, about);
                     }
                     self.waits = waits;
                 }
@@ -2792,7 +2809,11 @@ impl CodeState {
                     Some(Hist::Rebuild) => {
                         // (a rewind is over once its transcript is back)
                         self.rewinding = None;
-                        self.rebuild(messages);
+                        if std::mem::take(&mut self.returning) {
+                            self.come_back(messages);
+                        } else {
+                            self.rebuild(messages);
+                        }
                     }
                     Some(Hist::Rewind) => self.rewind_with(messages),
                     // after a turn: jcode compacts by itself when the context runs full
@@ -2826,6 +2847,7 @@ impl CodeState {
                     let c = agent::read_context(&data);
                     if self.ctx_used.is_none() {
                         self.ctx_used = c.used;
+                        self.ctx_about = c.estimated;
                     }
                     self.unfinished = c.unfinished;
                     self.add_unfinished();
@@ -2946,6 +2968,12 @@ impl CodeState {
                 let mut failed = None;
                 let mut web_since = None;
                 if let Some(s) = self.step_mut(&call_id) {
+                    // (dsh ends a plan's call with an error when the user sends the plan back)
+                    let (output, error) = match &error {
+                        Some(e) if sent_back(s, e) => (String::new(), None),
+                        None if sent_back(s, &output) => (String::new(), None),
+                        _ => (output, error),
+                    };
                     // jcode ends a command it was told to stop as if it had finished
                     let cut_short = stopping && error.is_none() && s.state == StepState::Running;
                     s.settle_input(project.as_deref());
@@ -3051,7 +3079,11 @@ impl CodeState {
                 let at = call_id
                     .as_ref()
                     .and_then(|c| self.items.iter().position(|it| matches!(it, Item::Step(s) if &s.call_id == c)))
-                    .or_else(|| self.items.iter().rposition(|it| matches!(it, Item::Step(s) if !s.finished() && s.ask.is_none() && panel_kind(s) == Some(kind))));
+                    .or_else(|| {
+                        let open = |it: &Item| matches!(it, Item::Step(s) if !s.finished() && s.ask.is_none() && panel_kind(s) == Some(kind));
+                        let its = |it: &Item| matches!(it, Item::Step(s) if questions(s).iter().any(|(q, _)| !q.is_empty() && text.starts_with(q.as_str())));
+                        self.items.iter().rposition(|it| open(it) && its(it)).or_else(|| self.items.iter().rposition(open))
+                    });
                 let i = match at {
                     Some(i) => i,
                     None => {
@@ -3089,9 +3121,13 @@ impl CodeState {
                     self.out.push(Out::Toast(what.into()));
                 }
             }
+            Ev::ContextEstimate { tokens, .. } => {
+                self.ctx_used = Some(tokens);
+                self.ctx_about = true;
+            }
             Ev::TokenUsage { input, output, prompt_tokens, effective_budget, .. } => {
                 self.ctx_used = Some(prompt_tokens.unwrap_or(input) + output);
-                self.ctx_stale = false;
+                (self.ctx_stale, self.ctx_about) = (false, false);
                 if let Some(b) = effective_budget {
                     self.budget = Some(b as u64);
                 }
@@ -3286,6 +3322,50 @@ impl CodeState {
         self.cancel();
     }
 
+    /// The session shown is back on after the screen was left: the rows stay as they are (what's open,
+    /// the thoughts, the times), as long as the history tells the same. Else the history is shown,
+    /// with the steps both have as they were.
+    fn come_back(&mut self, messages: Vec<HistoryMessage>) {
+        let mut shown = std::mem::take(&mut self.items);
+        self.rebuild(messages);
+        // (the history has no thoughts, times or notes)
+        fn told(items: &[Item]) -> Vec<(char, &str)> {
+            let one = |it| match it {
+                &Item::User { ref text, .. } => Some(('u', text.trim())),
+                &Item::Text { ref text, .. } => Some(('t', text.trim())).filter(|t| !t.1.is_empty()),
+                &Item::Step(ref s) => Some(('s', s.call_id.as_str())),
+                _ => None,
+            };
+            items.iter().filter_map(one).collect()
+        }
+        let old: HashMap<String, usize> = shown.iter().enumerate().filter_map(|(i, it)| if let Item::Step(s) = it { Some((s.call_id.clone(), i)) } else { None }).collect();
+        if told(&shown) == told(&self.items) {
+            // what ended in the background meanwhile is the one thing that may be new
+            for it in self.items.iter() {
+                if let Item::Step(now) = it
+                    && let Some(i) = old.get(&now.call_id)
+                    && matches!(&shown[*i], Item::Step(s) if s.background != now.background)
+                    && let Some(Item::Step(s)) = shown.get_mut(*i)
+                {
+                    s.background = now.background.clone();
+                }
+            }
+            self.items = shown;
+            return;
+        }
+        let was = |id: &str| old.get(id).and_then(|i| if let Item::Step(s) = &shown[*i] { Some((s.open, s.all, s.secs)) } else { None });
+        self.items.change(
+            |_, it| matches!(it, Item::Step(s) if was(&s.call_id).is_some()),
+            |_, it| {
+                if let Item::Step(s) = it
+                    && let Some(w) = was(&s.call_id)
+                {
+                    (s.open, s.all, s.secs) = w;
+                }
+            },
+        );
+    }
+
     pub fn rebuild(&mut self, messages: Vec<HistoryMessage>) {
         let project = self.project.clone();
         self.items.clear();
@@ -3315,6 +3395,14 @@ impl CodeState {
                     s.settle_input(project.as_deref());
                     s.push_output(&m.content);
                     s.state = StepState::Done;
+                    if sent_back(&mut s, m.content.trim_start_matches("Error: ")) {
+                        self.items.push(Item::Step(Box::new(s)));
+                        continue;
+                    }
+                    if s.name == "exit_plan_mode" && m.content.starts_with(plan::DSH_APPROVED) {
+                        s.reply = Some(plan::APPROVED.into());
+                        s.output.clear();
+                    }
                     // what jcode stores for a call its gate refused, or a tool that failed
                     if let Some(why) = m.content.strip_prefix("Error: Tool call blocked by pre_tool hook:") {
                         s.state = StepState::Denied;
@@ -4151,11 +4239,52 @@ pub fn panel_tool(s: &Step) -> Option<&str> {
 
 /// Which of LLM Panel's questions a call is, if it is one.
 pub fn panel_kind(s: &Step) -> Option<QuestionKind> {
+    match s.name.as_str() {
+        // dsh's own two
+        "ask_user_question" => return Some(QuestionKind::Ask),
+        "exit_plan_mode" => return Some(QuestionKind::Plan),
+        _ => {}
+    }
     match panel_tool(s)? {
         plan::ASK_TOOL => Some(QuestionKind::Ask),
         plan::PLAN_TOOL => Some(QuestionKind::Plan),
         _ => None,
     }
+}
+
+/// The questions a call asks, each with what the user answered (dsh asks several in one call; its
+/// result has the answers).
+pub fn questions(s: &Step) -> Vec<(String, Option<String>)> {
+    let args = call_args(s);
+    let Some(asked) = args["questions"].as_array() else {
+        let q = args["question"].as_str().unwrap_or_default().trim().to_string();
+        let a = plan::answer_in(told(s)).map(str::to_string);
+        return if q.is_empty() && a.is_none() { vec![] } else { vec![(q, a)] };
+    };
+    let result: Value = serde_json::from_str(s.output.trim()).unwrap_or_default();
+    let answers = result["answers"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let said = |i: usize, q: &Value| {
+        let a = answers.iter().find(|a| a["id"].is_string() && a["id"] == q["id"]).or_else(|| answers.get(i))?;
+        let picked = a["selected"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let words: Vec<&str> = picked.chain(a["custom"].as_str()).map(str::trim).filter(|w| !w.is_empty()).collect();
+        (!words.is_empty()).then(|| words.join(", "))
+    };
+    let mut all: Vec<_> = asked.iter().enumerate().map(|(i, q)| (q["question"].as_str().unwrap_or_default().trim().to_string(), said(i, q))).collect();
+    // (the only one's answer, while it's on its way)
+    if let [(_, a @ None)] = all.as_mut_slice() {
+        *a = s.reply.as_deref().and_then(plan::answer_in).map(str::to_string);
+    }
+    all
+}
+
+/// Takes a plan the user sent back for what it is: an answer, not a failure of the call. `result` is
+/// what dsh gave; whether it was that.
+fn sent_back(s: &mut Step, result: &str) -> bool {
+    let Some(words) = plan::dsh_sent_back(result).filter(|_| s.name == "exit_plan_mode") else { return false };
+    s.reply = Some(plan::keep(words));
+    s.output.clear();
+    s.error = None;
+    true
 }
 
 /// A call's own arguments (jcode's `mcp` tool carries them in `arguments`).
@@ -5223,6 +5352,74 @@ pub(crate) mod tests {
         assert!(content.starts_with("next") && content.contains("b.txt, c.txt"), "{content}");
         assert!(matches!(c.items.last(), Some(Item::Note { text, .. }) if text == "Told the agent you rejected its changes to b.txt and c.txt."));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Chat and back to Code: the engine went and came again, and the transcript is as it was left, with
+    /// what's open, the thoughts and the context's size. What the history has new is shown.
+    #[test]
+    fn coming_back_to_the_screen_keeps_the_transcript() {
+        let (mut c, _) = recorded();
+        let parked = |c: &mut CodeState| {
+            c.reattach = c.session.take();
+            c.parked = true;
+            c.on_event(Ev::HelloOk { version: 1, server: "x".into(), capabilities: vec![] });
+        };
+        let history = |more: &[&str]| {
+            let mut h = vec![msg("user", "look it up"), tool_msg("w", "web_search", json!({"query": "q"}), "found"), msg("assistant", "Here it is.")];
+            h.extend(more.iter().map(|m| msg("assistant", m)));
+            Ev::History { session_id: "s".into(), messages: h }
+        };
+        c.session = Some("s".into());
+        c.items.push(Item::User { text: "look it up".into(), pics: vec![], steer: false, queued: false });
+        c.items.push(Item::Thinking { text: "hm".into(), secs: Some(2.0), live: false, t0: Instant::now(), open: false });
+        let mut s = Step::new("w".into(), "web_search".into());
+        (s.input, s.output, s.state, s.secs, s.open) = (json!({"query": "q"}), "found".into(), StepState::Done, Some(1.4), true);
+        c.items.push(Item::Step(Box::new(s)));
+        c.items.push(Item::Text { text: "Here it is.".into(), id: None });
+        c.items.push(Item::End { secs: 3.0, ok: true, steps: 1 });
+        (c.ctx_used, c.ctx_about) = (Some(9_000), true);
+        let marks = c.items.marks().to_vec();
+        parked(&mut c);
+        assert_eq!((c.session.as_deref(), c.items.len()), (Some("s"), 5), "the rows stay on while it comes back");
+        c.on_event(history(&[]));
+        assert_eq!(c.items.marks(), marks, "nothing is made again");
+        assert_eq!((c.ctx_used, c.ctx_about), (Some(9_000), true));
+        // the history went on without the screen: it counts, and what was open stays open
+        parked(&mut c);
+        c.on_event(history(&["And more."]));
+        assert!(matches!(c.items.last(), Some(Item::Text { text, .. }) if text == "And more."));
+        assert!(steps(&c)[0].open && steps(&c)[0].secs == Some(1.4));
+        // opening another session is a fresh start
+        c.resume("t".into());
+        assert!(c.items.is_empty() && !c.parked && !c.returning);
+    }
+
+    /// dsh's question goes onto the row of the call that asks it, also when it comes without the
+    /// call's id; the plan sent back three times over is no loop.
+    #[test]
+    fn dshs_question_and_plan_keep_to_their_row() {
+        let (mut c, _) = recorded();
+        c.session = Some("s".into());
+        c.running = true;
+        let sid = || "s".to_string();
+        let call = |c: &mut CodeState, id: &str, name: &str, input: Value| {
+            c.on_event(Ev::ToolStart { session_id: sid(), call_id: id.into(), name: name.into() });
+            c.on_event(Ev::ToolCall { session_id: sid(), call_id: id.into(), name: name.into(), input });
+        };
+        let ask = |c: &mut CodeState, id: &str, text: &str| c.on_event(Ev::Question { session_id: sid(), request_id: id.into(), call_id: None, kind: QuestionKind::Ask, text: text.into(), options: vec![] });
+        call(&mut c, "a", "ask_user_question", json!({"questions": [{"id": "1", "question": "Which store?"}]}));
+        call(&mut c, "b", "ask_user_question", json!({"questions": [{"id": "1", "question": "Which colour?"}]}));
+        ask(&mut c, "q", "Which store?");
+        assert_eq!((c.items.len(), c.open_question()), (2, Some((0, QuestionKind::Ask))));
+        c.answer_question(0, "SQLite");
+        c.on_event(Ev::ToolDone { session_id: sid(), call_id: "a".into(), name: "ask_user_question".into(), output: r#"{"answers":[{"id":"1","selected":["SQLite"]}]}"#.into(), error: None });
+        assert!(matches!(&c.items[0], Item::Step(s) if s.state == StepState::Done && questions(s) == [("Which store?".to_string(), Some("SQLite".to_string()))]));
+        for i in 0..4 {
+            let id = format!("p{i}");
+            call(&mut c, &id, "exit_plan_mode", json!({"plan": "Do it"}));
+            c.on_event(Ev::ToolDone { session_id: sid(), call_id: id, name: "exit_plan_mode".into(), output: String::new(), error: Some("The user chose to keep planning; revise the plan and present it again.".into()) });
+        }
+        assert!(c.stuck.is_none() && !c.stopping && c.items.len() == 6);
     }
 
     #[test]
