@@ -97,7 +97,7 @@ AbstractButton {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: r.meta !== "" && r.tailIcon === ""
                 text: r.meta
-                color: Theme.textFaint
+                color: Theme.textMuted
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.monoSizeSmall
             }

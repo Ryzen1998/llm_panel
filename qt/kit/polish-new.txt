@@ -1,0 +1,41 @@
+# A new chat: the composer in the middle under the greeting, at three sizes and with a long draft;
+# the first message sends it to the foot; then the messages over the composer: a word, errors that
+# don't make way for it, one that stays.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app newchat
+app wait:400
+app shot:SHOTS/polish/new-chat.png
+app type:One\nTwo\nThree\nFour\nFive\nSix
+app wait:300
+app shot:SHOTS/polish/new-draft.png
+app type:
+app theme:zoom=1.25
+app wait:400
+app shot:SHOTS/polish/new-chat-125.png
+app theme:zoom=1
+app resize:760x520
+app wait:400
+app shot:SHOTS/polish/new-chat-small.png
+app resize:1442x902
+app wait:300
+app send:[[short]] hello there
+app wait:80
+app shot:SHOTS/polish/new-moving.png
+app wait:1500
+app shot:SHOTS/polish/new-sent.png
+app toast:Copied the last reply
+app wait:300
+app shot:SHOTS/polish/toast-word.png
+app toast:!Couldn't write the file: the disk is full. Free some room, then press Try again under the reply.
+app toast:!!Couldn't read /home/someone/local-llm/panel-state.json (expected `,` or `}` at line 12 column 3); using default settings — nothing you change is saved until the file is mended.
+app toast:Conversation compacted
+app wait:300
+app shot:SHOTS/polish/toast-errors.png
+app wait:14000
+app shot:SHOTS/polish/toast-later.png
+app log:SCENARIODONE
+waitfor SCENARIODONE 60
+quit

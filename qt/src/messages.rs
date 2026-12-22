@@ -159,8 +159,8 @@ pub mod qobject {
         /// data URL, a file's text.
         #[qinvokable]
         fn attachment_content(self: &MessageModel, msg: i32, index: i32) -> QString;
-        /// The summary that stands for the older messages, as JSON `[{"kind", "html"}]`: its
-        /// blocks as rich text.
+        /// The summary that stands for the older messages, as `MessageBody` takes it
+        /// (`markdown::blocks_json`).
         #[qinvokable]
         fn summary(self: &MessageModel) -> QString;
         /// The summary as the model wrote it, to copy.
@@ -266,6 +266,7 @@ const ART_ID: i32 = 280;
 const DRAFT_CHARS: usize = 280;
 const ART_VERSION: i32 = 281;
 const ART_VERSIONS: i32 = 282;
+const MINE: i32 = 283;
 
 pub struct MessageRust {
     title: QString,
@@ -395,13 +396,13 @@ impl qobject::MessageModel {
             KIND => s(match r.kind {
                 RowKind::User => "user",
                 RowKind::Block(Kind::Text) => "text",
-                RowKind::Block(Kind::Code) => "code",
+                RowKind::UserCode | RowKind::Block(Kind::Code) => "code",
                 RowKind::Block(Kind::Artifact) => "artifact",
             }),
             HTML => s(&r.block.html),
             CODE => s(&r.block.code),
             CODE_HTML => {
-                if r.kind != RowKind::Block(Kind::Code) {
+                if !r.kind.is_code() {
                     return s("");
                 }
                 let mut c = r.code_html.borrow_mut();
@@ -415,6 +416,7 @@ impl qobject::MessageModel {
             MSG => QVariant::from(&(r.msg as i32)),
             TITLE => s(&r.block.title),
             STATE => s(r.block.state),
+            MINE => QVariant::from(&r.kind.is_user()),
             LINES => QVariant::from(&(r.block.code.lines().count() as i32)),
             REASONING => s(&h.reasoning),
             THINK_SECS => QVariant::from(&h.think_secs.unwrap_or(-1.0)),
@@ -449,6 +451,7 @@ impl qobject::MessageModel {
             (TITLE, "title"),
             (STATE, "artState"),
             (LINES, "lines"),
+            (MINE, "mine"),
             (REASONING, "reasoning"),
             (THINK_SECS, "thinkSecs"),
             (THINKING, "thinking"),
@@ -588,14 +591,8 @@ impl qobject::MessageModel {
 
     fn summary(&self) -> QString {
         let text = self.summary_text().to_string();
-        let blocks: Vec<_> = markdown::blocks(&text, false, &self.look)
-            .into_iter()
-            .map(|b| match b.kind {
-                Kind::Text => json!({"kind": "text", "html": b.html}),
-                _ => json!({"kind": "code", "html": markdown::highlight(&b.code, &b.lang, &self.look)}),
-            })
-            .collect();
-        QString::from(json!(blocks).to_string().as_str())
+        let blocks = markdown::blocks(&text, false, &self.look);
+        QString::from(markdown::blocks_json(&blocks, false, |b| markdown::highlight(&b.code, &b.lang, &self.look)).as_str())
     }
 
     fn edit(self: Pin<&mut Self>, msg: i32, text: &QString) {
@@ -669,11 +666,11 @@ impl qobject::MessageModel {
     }
 
     fn last_reply(&self) -> i32 {
-        self.rows.iter().rev().find(|r| r.kind != RowKind::User).map(|r| r.msg as i32).unwrap_or(-1)
+        self.rows.iter().rev().find(|r| !r.kind.is_user()).map(|r| r.msg as i32).unwrap_or(-1)
     }
 
     fn last_sent(&self) -> i32 {
-        self.rows.iter().rev().find(|r| r.kind == RowKind::User).map(|r| r.msg as i32).unwrap_or(-1)
+        self.rows.iter().rev().find(|r| r.kind.is_user()).map(|r| r.msg as i32).unwrap_or(-1)
     }
 
     fn first_row(&self, msg: i32) -> i32 {
@@ -1104,7 +1101,7 @@ fn find_rows(rows: &[Row], text: &str) -> Vec<usize> {
         .filter(|(_, r)| {
             let words = match r.kind {
                 RowKind::User | RowKind::Block(Kind::Text) => plain(&r.block.html),
-                RowKind::Block(Kind::Code) => r.block.code.clone(),
+                RowKind::UserCode | RowKind::Block(Kind::Code) => r.block.code.clone(),
                 RowKind::Block(Kind::Artifact) => r.block.title.clone(),
             };
             words.to_lowercase().contains(&want)
@@ -1137,6 +1134,8 @@ fn prose(html: &str) -> String {
     const BLOCK: &[&str] = &[
         "p", "br", "li", "ul", "ol", "td", "th", "tr", "table", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "div", "pre", "hr",
     ];
+    // (inline code's padding)
+    let html = html.replace("&nbsp;<code", "<code").replace("</code>&nbsp;", "</code>");
     let mut out = String::with_capacity(html.len());
     let mut tag: Option<String> = None;
     for c in html.chars() {

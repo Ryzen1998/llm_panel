@@ -3,18 +3,36 @@ import QtQuick
 import QtQuick.Controls.Basic
 import LlmPanel
 
-// A new chat with nothing sent yet: what the model is doing (`line`, from the window), and four
-// ways to start. A starter only puts words in the composer.
+// A new chat with nothing sent yet, around the composer (the window's own, which stands at
+// `composerY`): over it the greeting and what the model is doing (`line`), under it four ways to
+// start and three keys. A starter only puts words in the composer. In a short window the keys go
+// first, then the starters.
 Item {
     id: empty
 
     property string line
+    property real composerHeight: 0
+    // the composer's box, which the starters line up with
+    property real boxWidth: 0
+    // an empty composer's height: what is typed grows it downwards, over the starters' place
+    readonly property int composerRest: Math.round(100 * Theme.zoom)
+    readonly property int full: greeting.height + composerRest + starters.height
+    readonly property bool hasKeys: full + keys.height + 2 * Theme.space16 <= height
+    readonly property bool hasStarters: full + 2 * Theme.space16 <= height
+    readonly property int over: Math.max(Theme.space8, Math.round((height - greeting.height - composerRest - (hasStarters ? starters.height : 0) - (hasKeys ? keys.height : 0)) / 2))
+    readonly property int composerY: Math.max(0, Math.min(over + greeting.height, height - composerHeight))
 
     signal picked(string words)
 
     Column {
-        anchors.centerIn: parent
+        id: greeting
+
+        // (what is typed has pushed the composer up to it: the words under it win)
+        opacity: y + height <= empty.composerY + 1 ? 1 : 0
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: empty.over
         width: Math.min(Math.round(560 * Theme.zoom), empty.width - 2 * Theme.pagePadding)
+        bottomPadding: Theme.space8
 
         Mark {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -51,13 +69,15 @@ Item {
             font.pixelSize: Theme.fontSize
         }
 
-        Item {
-            width: 1
-            height: Math.round(22 * Theme.zoom) - 2
-        }
+    }
 
         Grid {
-            width: parent.width
+            id: starters
+
+            visible: empty.hasStarters && y + height <= empty.height
+            x: Math.round((empty.width - width) / 2)
+            y: empty.composerY + Math.max(empty.composerHeight, empty.composerRest)
+            width: empty.boxWidth
             columns: 2
             spacing: Theme.space8
 
@@ -154,13 +174,14 @@ Item {
             }
         }
 
-        Item {
-            width: 1
-            height: Math.round(22 * Theme.zoom)
-        }
-
         Row {
+            id: keys
+
+            visible: empty.hasKeys && y + height <= empty.height
+            height: implicitHeight + Theme.space20
+            topPadding: Theme.space20
             anchors.horizontalCenter: parent.horizontalCenter
+            y: starters.y + starters.height
             spacing: Math.round(18 * Theme.zoom)
 
             Repeater {
@@ -200,5 +221,4 @@ Item {
                 }
             }
         }
-    }
 }

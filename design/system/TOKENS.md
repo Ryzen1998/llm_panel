@@ -48,8 +48,8 @@ Laid over whatever is underneath, so one value works on every surface.
 | `textProse` | `#dcdde1` | the words of a message |
 | `textCode` | `#d5d7dc` | code that has no colour of its own |
 | `textDim` | `#a4a8b0` | secondary: unselected rows, descriptions' lead words |
-| `textMuted` | `#7b808a` | metadata, placeholders, descriptions (4.5:1 on bg1) |
-| `textFaint` | `#5c616b` | disabled text, line numbers, group headers (3:1) |
+| `textMuted` | `#8a8f99` | metadata, placeholders, descriptions, group headings (4.5:1 or better up to bg4) |
+| `textFaint` | `#5c616b` | disabled text, line numbers, decoration: never words to read (3:1) |
 
 ## Accent
 
@@ -114,7 +114,7 @@ Also written out as graphite.tmTheme for syntect.
 | `synType` | `#e0b673` | types, classes, constants |
 | `synNumber` | `#f0a26b` | numbers, booleans |
 | `synString` | `#9ad18b` | strings |
-| `synComment` | `#6b707b` | comments (upright: no italic face is bundled) |
+| `synComment` | `#7a7f8a` | comments, 4.5:1 on inset (upright: no italic face is bundled) |
 
 ## Terminal colours
 
@@ -163,8 +163,8 @@ Whole pixels only (QML's font.pixelSize is an integer).
 | `fontSizeTitle` | 15 px | a section's heading |
 | `fontSizeDisplay` | 20 px | the one big line of an empty screen or the setup |
 | `monoSize` | 12 px | code, diffs, the terminal, paths |
-| `monoSizeSmall` | 11 px | metadata: times, counts, speeds, the status bar |
-| `monoSizeCaps` | 10 px | small caps labels: PINNED, READ, APPROVAL NEEDED |
+| `monoSizeSmall` | 12 px | metadata: times, counts, speeds, the status bar |
+| `monoSizeCaps` | 11 px | small caps labels: PINNED, READ, APPROVAL NEEDED |
 | `lineHeightProse` | 22 px | a message's line |
 | `lineHeightCode` | 19 px | a line of code or of a diff |
 | `capsTracking` | 0.9 px | letter spacing of small caps labels (font.letterSpacing) |
@@ -196,6 +196,7 @@ Whole pixels only (QML's font.pixelSize is an integer).
 | `iconLg` | 16 px | an icon standing alone: the rail, an empty state |
 | `avatar` | 22 px | the square beside a message |
 | `blockGap` | 10 px | between two blocks of one message |
+| `verbWidth` | 58 px | a step's verb column on the Code screen (the longest is CREATE) |
 | `messageGap` | 13 px | above and below a message; a hairline sits between two |
 | `focusWidth` | 2 px | the focus ring |
 

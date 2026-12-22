@@ -128,7 +128,7 @@ Item {
         x: Theme.space12
         y: fresh.y + fresh.height + Theme.space12
         text: qsTr("Sessions")
-        color: Theme.textFaint
+        color: Theme.textMuted
         font.family: Theme.monoFamily
         font.pixelSize: Theme.monoSizeCaps
         font.capitalization: Font.AllUppercase
@@ -196,7 +196,7 @@ Item {
                     anchors.rightMargin: Theme.space10
                     anchors.verticalCenter: parent.verticalCenter
                     text: s.modelData.when
-                    color: Theme.textFaint
+                    color: Theme.textMuted
                     font.family: Theme.monoFamily
                     font.pixelSize: Theme.monoSizeSmall
                 }

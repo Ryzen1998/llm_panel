@@ -176,8 +176,10 @@ Rectangle {
         Item {
             id: tool
 
+            // (nothing to count yet: the words under it say what comes here)
+            visible: (pane.review ? pane.rows.length : pane.changes.n) > 0
             width: parent.width
-            height: Theme.barHeight
+            height: visible ? Theme.barHeight : 0
 
             Row {
                 x: Theme.space12

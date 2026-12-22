@@ -1,0 +1,28 @@
+# The model from the rail (a narrow window has no model card): the stopped model's note says where
+# to start it, the dot's menu starts and stops it, from the keyboard. The scripted local server only.
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_LOAD_MS=1500
+mark loaded
+hoverlocate
+key shift
+app theme:zoom=1.25
+app resize:950x650
+app wait:600
+app shot:SHOTS/polish/rail-stopped.png
+app modelmenu
+app wait:300
+app shot:SHOTS/polish/rail-menu.png
+mark k1
+key up
+key enter
+wait 0.3
+app wait:4000
+app modelmenu
+app wait:300
+app shot:SHOTS/polish/rail-running.png
+mark k2
+key up
+key enter
+wait 0.3
+app wait:2500
+app shot:SHOTS/polish/rail-stopped-again.png
+quit

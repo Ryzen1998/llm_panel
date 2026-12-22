@@ -51,8 +51,8 @@ All values: [TOKENS.md](TOKENS.md). The rules:
   | `textProse` | the words of a message | 13.8 : 1 |
   | `textCode` | code with no colour of its own | 13.0 : 1 |
   | `textDim` | secondary: unselected rows, a button's icon | 7.9 : 1 |
-  | `textMuted` | metadata, placeholders, descriptions | 4.7 : 1 |
-  | `textFaint` | disabled text, line numbers, group headers | 3.0 : 1 |
+  | `textMuted` | metadata, placeholders, descriptions, group headers | 5.8 : 1 |
+  | `textFaint` | disabled text, line numbers, decoration | 3.0 : 1 |
 
   Nothing a person must read is below `textMuted`.
 - **Accent** `accent` (`accentHover`, `accentPressed`, `textOnAccent` on it). `accentSoft` is its quiet
@@ -61,8 +61,8 @@ All values: [TOKENS.md](TOKENS.md). The rules:
 - **Meaning**: `ok` done, added, running; `warn` needs you, loading, take care; `bad` failed, removed,
   destructive. Each has a `…Soft` background and a `…Line` outline.
 - **Modes**: Ask `modeAsk` (neutral: the safe default), Review `modeReview` (teal), Turbo `modeTurbo`
-  (amber), Plan `modePlan` (accent). The colour is on the mode's icon in the composer chip and the
-  status bar, and on Plan's cards.
+  (amber), Plan `modePlan` (accent). The colour is on the mode's icon in the composer chip and on
+  Plan's cards.
 - **Code**: seven `syn…` colours on `inset`, also written out as `graphite.tmTheme` for syntect.
   Comments are upright and grey. The terminal has its own 16 `term…` colours from the same family.
 - A one-off opacity is `Theme.tint(colour, alpha)`, never a new literal.
@@ -81,12 +81,16 @@ Two families, both bundled, so Linux and Windows draw the same words: **Inter** 
 | `fontSize` | 13 / 18 | Inter 400, 600 | the interface: rows, labels, menus, titles in bars |
 | `fontSizeSmall` | 12 / 17 | Inter 400 (600 on a filled button) | buttons, chips, fields, descriptions |
 | `monoSize` | 12 / 19 | Adwaita Mono | code, diffs, the terminal, paths, commands |
-| `monoSizeSmall` | 11 / 14 | Adwaita Mono, word spacing −2.4 | metadata: times, counts, speeds, the status bar |
-| `monoSizeCaps` | 10 / 14 | Adwaita Mono, caps, tracking 0.9 | small caps labels: PINNED, READ, APPROVAL NEEDED |
+| `monoSizeSmall` | 12 / 15 | Adwaita Mono, word spacing −2.4 | metadata: times, counts, speeds, the status bar |
+| `monoSizeCaps` | 11 / 14 | Adwaita Mono, caps, tracking 0.9 | small caps labels: PINNED, READ, APPROVAL NEEDED |
 
 Sizes are whole pixels (QML's `font.pixelSize` is an integer). Names that can be long (a chat, a
 file) are cut with "…" at the end and shown whole in a tooltip; paths are cut in the middle. Numbers
 that change (speed, tokens, time) are in the mono face, so they don't jiggle.
+
+**Contrast.** Words a person needs are `textMuted` or lighter: 4.5 : 1 or better on every background it
+is used on (`bg0` to `bg3`). `textFaint` is about 3 : 1: only for what is disabled, decoration (a slash,
+a chevron) and line numbers.
 
 ## 4. Space, size, corners, shadows, motion
 
@@ -164,7 +168,8 @@ Sizes are in pixels at `Theme.zoom` 1. Each is drawn with all its states on the 
 
 ### Menus and overlays (`components/overlays.png`)
 
-- **Menu**: `bg2`, radius 8, 4 px padding, popup shadow; rows 26 high with radius 5, 13 px text; the
+- **Menu**: `bg2`, radius 8, 4 px padding, popup shadow; 440 wide at most (a longer name ends in
+  "…"), always inside the window, where it scrolls if it is taller; rows 26 high with radius 5, 13 px text; the
   row under the pointer or the arrow keys has the select tint; a tick marks the current choice; a key
   hint sits at the right; a destructive row is red and last, after a separator. A row may have a
   second line that explains it (the approval modes).
@@ -172,8 +177,11 @@ Sizes are in pixels at `Theme.zoom` 1. Each is drawn with all its states on the 
 - **Dialog**: 440–540 wide, `bg2`, radius 8, dialog shadow, over a `scrim`. A 40 px header (title 600,
   close at the right), the body in `textDim`, then the buttons at the right with the main one last.
   When the main action destroys something, focus starts on the safe button ("Keep it").
-- **Toast**: `bg3`, radius 8, 36 high, popup shadow; bottom centre, above the composer, 4 s, at most
-  one action ("Undo"). Never the only place an error is said.
+- **Toast**: `bg3`, radius 8, 36 high at least, popup shadow; bottom centre, above the composer. Good
+  news stays 4 s and gives its place to the next. An error is red-outlined with a × and stays 7 s, or
+  longer when it is long (3 s and 70 ms a character, 30 s at most); one about the settings file stays
+  until it is closed. The time runs only while the window is in front and drawn, and stops under the
+  pointer. Up to three show, one over the other: a new one never replaces an error.
 - **Banner** (under a pane's header): one line in amber or red about the whole pane.
 - **Popover**: a small panel hanging from the control that opened it (the rules under the shield).
 - **Command palette**: 560 wide, from the title bar's field or Ctrl+K. Type to search chats (matching
@@ -198,9 +206,10 @@ Sizes are in pixels at `Theme.zoom` 1. Each is drawn with all its states on the 
   spinner with words.
 - **Scrollbar**: 6 px, over the content, only while scrolling or under the pointer. **Splitter**: the
   1 px line between panes; under the pointer it becomes a 3 px accent line.
-- **Status bar**: 24 high on `bg0`, 11 px mono: at the left the model and server, at the right what is
-  happening ("generating 71 tok/s", "thinking 4 s", then "last reply 74 tok/s") and the state of
-  Think, memory, and on the Code screen the branch, the mode and the agent ("agent stopped" in red).
+- **Status bar**: 24 high on `bg0`, 12 px mono, only what shows nowhere else. Left: the model and its
+  state while the sidebar is a rail (else its card says it); on the Code screen the git branch, and
+  "agent stopped" in red. Right: how the last reply went (red if it failed), its speed ("last reply
+  74 tok/s"), a composer switch that had no room ("artifacts on"), and what the agent left running.
 
 ### Messages (`components/messages.png`)
 
@@ -208,7 +217,13 @@ Sizes are in pixels at `Theme.zoom` 1. Each is drawn with all its states on the 
   head: who (600), the time in mono, and for a reply "Thought 6 s" (click to read it), the speed, and
   on hover Copy, Remember this, Try again. A hairline parts two messages; 13 px above and below.
 - **Prose**: 14 / 22 in `textProse`, strong words in `text`, links accent and underlined, inline code
-  12 px mono on `bg3`, lists with faint markers, tables with a caps header row.
+  12 px mono on a quiet `bg3` chip, lists with quiet markers. A table has a caps header row, a hairline
+  under each row and none between columns, 6 px around the words; one wider than the column
+  scrolls sideways, and words are never broken.
+- **Your message**: the words as typed; only a fence that closes is a code block and `words` in
+  backticks are code.
+- **A thought**: in the head ("Thought 6 s") when it starts the turn, else at the right of the step
+  after it; a click opens its words. One with no words that took under a second isn't shown.
 - **While it answers**: "Thinking 4 s" with a breathing dot, then the text with the accent caret at its
   end. Nothing fades or types itself out.
 - **Code block**: radius 6 on `inset`; a 28 px header on `bg2` with the language in caps, then Wrap and
@@ -221,7 +236,7 @@ Sizes are in pixels at `Theme.zoom` 1. Each is drawn with all its states on the 
 - **Errors**: a red-outlined row under what failed, with what happened, why, and the way out as a
   button ("The model didn't start. … Open the log · Start again").
 - **The agent's steps** (Code): one 25 px row per tool call beside a thin rail: the verb in small caps
-  (READ, EDIT, RUN, ASK), what, and the result at the right (+12 −6, exit 0, 3.4 s). A failed step is
+  (READ, EDIT, RUN, ASK) in a column of `verbWidth`, wide enough for CREATE, what, and the result at the right (+12 −6, exit 0, 3.4 s). A failed step is
   red; the plan is a checklist under the steps. The turn ends with one line: what was done, in how long.
 
 ### Approvals and cards (`components/gates.png`)
@@ -250,10 +265,14 @@ Sizes are in pixels at `Theme.zoom` 1. Each is drawn with all its states on the 
 - **Title bar**: 36 high on `bg0`: the mark and "LLM Panel", the search-and-commands field in the
   middle (400 wide), the window buttons at the right. An inactive window dims the mark, the name and
   the buttons.
+- **Narrow**: nothing is ever drawn over anything else. What has no room gives up, in this order, its
+  hint, its word (an icon is left), itself; the title of the chat or session, the mode and every
+  button that answers stay.
 - **Sidebar**: 252 wide on `bg0`: the Chat ⇄ Code tabs, New chat (or the project and New session), the
   list in groups with caps headers, the model card, and a foot row with Settings, Tools (the buttons
   that start OpenCode and the like) and the server's log. It folds to a 44 px rail of icons (Ctrl+B,
-  or by itself under 1,000 px of width).
+  or by itself under 1,000 px of width); the rail's status dot opens the model menu, with Start and
+  Stop in it.
 - **Model card**: status dot, the model's name (a menu when there are several profiles), Start or Stop
   beside it; under it the state in caps and the context size (a menu); then RAM and video memory as
   meters. The name has priority over the Start button's label.
@@ -393,7 +412,7 @@ All 53 are on `screens/overview.png`. 1440 × 900 unless said.
 | File | What it shows |
 |---|---|
 | `chat` | a finished reply with code blocks, its artifact open in the docked pane |
-| `chat-empty` | a new chat: the big line, the model's state, four starters |
+| `chat-empty` | a new chat: the big line, the model's state, four starters (since 2026-12-22 the composer sits under the line until the first message, then glides to the foot; at once with less motion asked for) |
 | `chat-thinking`, `chat-streaming` | the model thinking; the reply and an artifact being written |
 | `chat-versions` | an older version of an artifact, with the way back to the latest |
 | `chat-artifact-notices` | the artifact's page asks to open a link; a load it may not make was refused |
@@ -432,8 +451,8 @@ Choices made in these screens that the egui app doesn't have, for the owner to a
 - **Settings is a page**, not a dialog, with sections General, Chat, Model, Code agent, MCP servers,
   Memory, Shortcuts, About. The MCP page is its "MCP servers" section.
 - **Search and commands share one field** in the title bar (Ctrl+K). Today Ctrl+K searches chats only.
-- **A status bar**, which today's app doesn't have: the server, the speed, and the state of Think,
-  memory and the mode.
+- **A status bar**, which today's app doesn't have. (The pictures still show the server, Think, memory
+  and the mode in it; since 2026-12-22 it says only what shows nowhere else, see "Status bar".)
 - **The approval is docked above the composer** instead of sitting in the transcript; the transcript
   keeps a one-line record.
 - **Starters** on the empty chat only put words in the composer. Leave them out if unwanted.
@@ -601,9 +620,11 @@ Graphite is in the Qt app (`qt/`, the program `llm-panel-qt`). The kit that Step
 | `MenuRow`, `ListRow`, `Tip`, `Kbd`, `Tag`, `StatusDot`, `Meter`, `Spinner`, `FocusRing`, `Mark`, `Scroller` | small parts |
 | `Main`, `TitleBar`, `WindowButton`, `ResizeEdges` | the window: frame, title bar with the search field, the edges that resize |
 | `Sidebar`, `SidebarTabs`, `ChatList`, `ModelCard` | the sidebar (252 px, or a 44 px rail), Chat ⇄ Code, the chats, the model |
-| `StatusBar`, `Toast` | the line at the bottom, and the message that rises over the composer |
+| `StatusBar`, `Toast` | the line at the bottom, and the messages over the composer |
 | `ChatHeader`, `ChatView`, `EmptyChat` | a chat's bar, its messages, and a new chat's starters |
 | `BlockFrame`, `UserBlock`, `TextBlock`, `CodeBlock`, `ArtifactCard` | a message's parts (one list row each, as the foundation built them) |
+| `MessageBody`, `ProseText`, `CodeBox` | a whole message's words: text (with its tables and code chips) and code blocks, for the Code transcript, plans and summaries; the chat's blocks use the last two |
+| `Avatar`, `ThoughtPill`, `ThoughtText` | who speaks, "Thought 6 s", and the thought opened |
 | `Composer` | the input with its chips, Send and Stop |
 | `ArtifactPane` | the artifact beside the chat (only in a build with Qt WebEngine) |
 | `RunningWatch`, `RunningRow`, `RunningList`, `RunningStop`, `CountPill` | the Running list's parts: its counts and clock, a row, the rows, Stop, a count on a tab |

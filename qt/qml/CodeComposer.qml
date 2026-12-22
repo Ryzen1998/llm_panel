@@ -207,12 +207,21 @@ Rectangle {
             }
         }
 
-        // the controls
+        // the controls. With little room the chips give up their words one after the other (their
+        // menus say them), and what the agent is doing shows only where it fits.
         Item {
+            id: bar
+
+            readonly property real units: width / Theme.zoom
+            readonly property bool narrow: units < 400
+            readonly property bool tiny: units < (c.models ? 330 : 270)
+
             width: parent.width
             height: Math.round(40 * Theme.zoom)
 
             Row {
+                id: chips
+
                 x: Theme.space8
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Theme.space6
@@ -230,8 +239,11 @@ Rectangle {
 
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "lightbulb"
-                    text: qsTr("Think")
-                    value: {
+                    text: bar.narrow ? "" : qsTr("Think")
+                    Accessible.name: qsTr("Think: %1").arg(level)
+                    value: bar.tiny ? "" : level
+
+                    readonly property string level: {
                         // (the level the model at work has, nearest to the one picked)
                         const t = (c.models ? c.models.think : c.st.think) || "high";
                         return t === "off" ? qsTr("Off") : t === "low" ? qsTr("Low") : t === "max" ? qsTr("Max") : qsTr("High");
@@ -247,7 +259,8 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: c.st.mode === "plan" ? "list-checks" : c.st.mode === "turbo" ? "zap" : c.st.mode === "review" ? "git-compare" : "shield"
                     iconColor: c.modeColor(c.st.mode || "ask")
-                    text: c.modeName(c.st.mode || "ask")
+                    text: bar.tiny ? "" : c.modeName(c.st.mode || "ask")
+                    Accessible.name: qsTr("Approval mode: %1").arg(c.modeName(c.st.mode || "ask"))
                     menu: true
                     enabled: !!c.st.project
                     onClicked: c.modeMenuRequested()
@@ -284,13 +297,17 @@ Rectangle {
             }
 
             Row {
+                id: ends
+
                 anchors.right: parent.right
                 anchors.rightMargin: Theme.space8
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Theme.space10
 
                 Row {
-                    visible: c.running || c.card !== null
+                    id: doing
+
+                    visible: (c.running || c.card !== null) && bar.width - chips.x - chips.width - 3 * Theme.space10 - Theme.space8 - (c.running ? stopButton.width : sendButton.width) >= implicitWidth
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: Theme.space6
 
@@ -318,19 +335,23 @@ Rectangle {
                 }
 
                 PushButton {
+                    id: stopButton
+
                     visible: c.running
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "octagon-pause"
                     text: qsTr("Stop")
-                    hint: "Esc"
+                    hint: bar.units < 330 ? "" : "Esc"
                     onClicked: c.act("stop", {})
                 }
 
                 PushButton {
+                    id: sendButton
+
                     visible: !c.running
                     anchors.verticalCenter: parent.verticalCenter
                     kind: "primary"
-                    iconName: "arrow-up"
+                    iconName: bar.units < 330 ? "" : "arrow-up"
                     text: c.card && c.card.kind === "question" ? qsTr("Answer") : c.card && c.card.kind === "plan" ? qsTr("Keep planning") : qsTr("Send")
                     enabled: c.st.canSend === true && (input.text.trim() !== "" || c.pics.length > 0)
                     onClicked: c.submit()

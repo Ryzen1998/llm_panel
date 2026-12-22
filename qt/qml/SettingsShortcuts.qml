@@ -3,7 +3,7 @@ import QtQuick
 import LlmPanel
 
 // Settings › Shortcuts (design/screens/settings-shortcuts.png): every key LLM Panel answers to, in
-// two columns of groups. The terminal's are what TermView keeps for itself (qt/cpp/terminal.cpp).
+// two columns of groups (one where there is less room). The terminal's are what TermView keeps for itself (qt/cpp/terminal.cpp).
 SettingsSheet {
     id: pg
 
@@ -51,7 +51,7 @@ SettingsSheet {
             topPadding: Math.round(14 * Theme.zoom)
             bottomPadding: Theme.space8
             text: group.modelData.group
-            color: Theme.textFaint
+            color: Theme.textMuted
             font.family: Theme.monoFamily
             font.pixelSize: Theme.monoSizeCaps
             font.capitalization: Font.AllUppercase
@@ -127,16 +127,17 @@ SettingsSheet {
         caption: qsTr("every key LocalLM answers to")
         first: true
 
-        Row {
-            id: columns
+        Grid {
+            id: both
 
-            readonly property int cell: (width - spacing) / 2
+            readonly property int cell: (width - (columns - 1) * columnSpacing) / columns
 
             width: parent ? parent.width : 0
-            spacing: Math.round(40 * Theme.zoom)
+            columns: width < Math.round(560 * Theme.zoom) ? 1 : 2
+            columnSpacing: Math.round(40 * Theme.zoom)
 
             Column {
-                width: columns.cell
+                width: both.cell
 
                 Repeater {
                     model: pg.leftGroups
@@ -146,7 +147,7 @@ SettingsSheet {
             }
 
             Column {
-                width: columns.cell
+                width: both.cell
 
                 Repeater {
                     model: pg.rightGroups

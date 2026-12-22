@@ -1,0 +1,37 @@
+# The Chat screen's look (run with design/qt/drive.py): a new chat, tables, inline code, your own
+# code block, toasts, the status bar with and without the sidebar; small, and at 125 %.
+start
+mark loaded
+app wait:500
+app resize:1442x902
+app newchat
+app wait:500
+app shot:SHOTS/polish/chat-new.png
+app resize:760x520
+app wait:400
+app shot:SHOTS/polish/chat-new-small.png
+app resize:1442x902
+app send:Hello there
+app waitreply
+app wait:500
+app shot:SHOTS/polish/chat-first.png
+app open:Explain TCP slow start
+app wait:500
+app shot:SHOTS/polish/chat-table.png
+app open:Fix the borrow checker error
+app wait:500
+app shot:SHOTS/polish/chat-fence.png
+app fold:1
+app wait:400
+app shot:SHOTS/polish/chat-folded.png
+app fold:0
+app toast:Couldn't save the settings: the disk is full. Free some room, then change the setting again.
+app wait:300
+app shot:SHOTS/polish/chat-toast.png
+app theme:zoom=1.25
+app wait:500
+app open:Explain TCP slow start
+app wait:500
+app shot:SHOTS/polish/chat-125.png
+mark done
+quit

@@ -3,8 +3,9 @@
 //! remembers which version of which item each row was made from ([`Mark`]), so when it's woken it
 //! makes only the rows that aren't of that version any more, and sends the window those ([`Op`]).
 //!
-//! What a row is made from is its item, whether the agent's name heads it, the project's folder and,
-//! for an item that [`ticks`], the time. The first three are compared for every row at every look;
+//! What a row is made from is its item, where it stands ([`Place`]: whether the agent's name heads
+//! it, the kind of row over it, the thought it carries), the project's folder and, for an item that
+//! [`ticks`], the time. The first three are compared for every row at every look;
 //! a row that ticks is made again at every look and compared. So no change can be missed, whatever
 //! made it.
 use llm_panel_engine::agent::{PermissionDecision, QuestionKind};
@@ -12,6 +13,7 @@ use llm_panel_engine::code_state::{self as cs, Item, Kind, Pic, Step, StepState}
 use llm_panel_engine::plan;
 use llm_panel_engine::transcript::{Items, Mark};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -32,6 +34,8 @@ pub struct Row {
     pub pics: Vec<Pic>,
     /// A diff to show, and how many of its lines.
     pub diff: Option<(Arc<cs::Diff>, usize)>,
+    /// `text` as the window draws it, once a row on the screen asked (`CodeItems::blocks`).
+    pub blocks: RefCell<Option<String>>,
 }
 
 /// Which parts of a row differ from another's.
@@ -95,14 +99,108 @@ pub struct Made {
     pub bytes: usize,
 }
 
-/// The agent's name over a row, if it heads one: the model's that wrote it, or "" where only one
-/// ever worked (the window has that name).
-type Head = Option<Rc<str>>;
+/// What a row shows that isn't its item's own: where it stands among the others.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Place {
+    /// The agent's name over it, if it heads the agent's turn: the model's that wrote it, or ""
+    /// where only one ever worked (the window has that name).
+    head: Option<Rc<str>>,
+    /// The kind of the row shown over it ("" for the first): how much room to leave (`CodeRow.gap`).
+    /// "head" is a turn's first thought, folded: only the head shows.
+    over: &'static str,
+    /// It takes no room: a thought with nothing to read in it, or folded into the step after it.
+    hidden: bool,
+    /// A thought whose chip the step after it has.
+    carried: bool,
+    /// The thought just before a step, whose chip the step has.
+    thought: Option<Thought>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Thought {
+    /// How many rows up it is.
+    back: usize,
+    secs: u64,
+    open: bool,
+}
+
+/// A thought with nothing to show: it's over, took under a second and has no words.
+fn is_blank(it: &Item) -> bool {
+    matches!(it, Item::Thinking { text, secs: Some(s), .. } if *s < 1.0 && text.trim().is_empty())
+}
+
+/// Where each row stands. `many`: more than one model works here, so each turn says whose it is.
+fn places(items: &Items, many: bool) -> Vec<Place> {
+    let mut out: Vec<Place> = Vec::with_capacity(items.len());
+    // the agent's name heads its first item after each message of yours, and after a change of
+    // model (`Item::Model`), whose name it is from there on
+    let mut need_head = false;
+    let mut who: Rc<str> = if many { "Agent" } else { "" }.into();
+    let mut over = "";
+    // a thought that can go into the step after it
+    let mut thought: Option<usize> = None;
+    for (i, it) in items.iter().enumerate() {
+        let mut p = Place { over, ..Place::default() };
+        // (while it's the turn's last, a blank thought at the turn's start still holds the head)
+        if is_blank(it) && !(need_head && i + 1 == items.len()) {
+            p.hidden = true;
+            out.push(p);
+            continue;
+        }
+        let kind = kind_of(it);
+        match it {
+            Item::User { .. } => need_head = true,
+            Item::Model { name, .. } => {
+                need_head = true;
+                who = name.as_str().into();
+            }
+            Item::Thinking { .. } | Item::Text { .. } | Item::Step(_) => p.head = std::mem::take(&mut need_head).then(|| who.clone()),
+            _ => {}
+        }
+        over = kind;
+        let before = thought.take();
+        match it {
+            // the head has its chip
+            Item::Thinking { open, .. } if p.head.is_some() => over = if *open { "think" } else { "head" },
+            Item::Thinking { secs: Some(_), .. } => thought = Some(i),
+            Item::Step(_) => {
+                if let Some((t, Item::Thinking { secs, open, .. })) = before.map(|t| (t, &items[t])) {
+                    p.thought = Some(Thought { back: i - t, secs: thought_secs(secs.unwrap_or_default()), open: *open });
+                    out[t].carried = true;
+                    out[t].hidden = !open;
+                    if !open {
+                        p.over = out[t].over;
+                    }
+                }
+            }
+            _ => {}
+        }
+        out.push(p);
+    }
+    out
+}
+
+/// A thought's seconds as they're written: 1 at least, as Chat has it.
+fn thought_secs(s: f64) -> u64 {
+    (s.round() as u64).max(1)
+}
+
+fn kind_of(it: &Item) -> &'static str {
+    match it {
+        Item::User { .. } => "user",
+        Item::Thinking { .. } => "think",
+        Item::Text { .. } => "text",
+        Item::Note { .. } => "note",
+        Item::Model { .. } => "model",
+        Item::End { .. } => "end",
+        Item::Step(_) => "step",
+    }
+}
 
 /// What a row in the window was made from.
 struct Seen {
     mark: Mark,
-    head: Head,
+    place: Place,
     /// Its short parts when it was made, for a row that ticks.
     ticking: Option<String>,
 }
@@ -124,39 +222,16 @@ impl List {
     /// The transcript: what changed since the last time. `picked`: the user picked models for the
     /// Code screen, so what no row names (a session from before) isn't put under today's name.
     pub fn transcript(&mut self, items: &Items, project: Option<&str>, picked: bool) -> Vec<Op> {
-        // the agent's name heads its first item after each message of yours, and after a change of
-        // model (`Item::Model`), whose name it is from there on
-        let mut need_head = false;
         let many = picked || items.iter().any(|it| matches!(it, Item::Model { .. }));
-        let mut who: Rc<str> = if many { "Agent" } else { "" }.into();
-        let want = items
-            .iter()
-            .zip(items.marks())
-            .map(|(it, mark)| {
-                let head = match it {
-                    Item::User { .. } => {
-                        need_head = true;
-                        None
-                    }
-                    Item::Model { name, .. } => {
-                        need_head = true;
-                        who = name.as_str().into();
-                        None
-                    }
-                    Item::Thinking { .. } | Item::Text { .. } | Item::Step(_) => std::mem::take(&mut need_head).then(|| who.clone()),
-                    _ => None,
-                };
-                (*mark, head)
-            })
-            .collect();
-        self.sync(want, project, &|i, head| short(&items[i], head, project), &|i, short| full(&items[i], short), &|i| ticks(&items[i]))
+        let want = items.marks().iter().copied().zip(places(items, many)).collect();
+        self.sync(want, project, &|i, place| short(&items[i], place, project), &|i, short| full(&items[i], short), &|i| ticks(&items[i]))
     }
 
     /// The changes of this session's steps, newest first.
     pub fn changes(&mut self, items: &Items, project: Option<&str>) -> Vec<Op> {
         let steps: Vec<(usize, &Step, &Arc<cs::Diff>)> = changed(items).collect();
-        let want = steps.iter().map(|(i, ..)| (items.marks()[*i], None)).collect();
-        let short = |n: usize, _: &Head| {
+        let want = steps.iter().map(|(i, ..)| (items.marks()[*i], Place::default())).collect();
+        let short = |n: usize, _: &Place| {
             let (_, s, d) = steps[n];
             let shown = d.lines.len().min(DIFF_LINES);
             json!({"path": cs::step_label(s, project).2, "added": d.added, "removed": d.removed, "lines": shown, "more": d.lines.len() - shown}).to_string()
@@ -165,9 +240,9 @@ impl List {
         self.sync(want, project, &short, &full, &|_| false)
     }
 
-    /// Brings the list to `want` (each row's item and head), making only the rows it must.
+    /// Brings the list to `want` (each row's item and place), making only the rows it must.
     /// `short` makes a row's short parts, `full` the row around them.
-    fn sync(&mut self, want: Vec<(Mark, Head)>, project: Option<&str>, short: &dyn Fn(usize, &Head) -> String, full: &dyn Fn(usize, String) -> Row, ticks: &dyn Fn(usize) -> bool) -> Vec<Op> {
+    fn sync(&mut self, want: Vec<(Mark, Place)>, project: Option<&str>, short: &dyn Fn(usize, &Place) -> String, full: &dyn Fn(usize, String) -> Row, ticks: &dyn Fn(usize) -> bool) -> Vec<Op> {
         if self.project.as_deref() != project {
             // paths are shown from the project's folder: every row is another
             self.project = project.map(String::from);
@@ -176,8 +251,8 @@ impl List {
             }
         }
         let mut old = std::mem::take(&mut self.seen);
-        let mut now: Vec<Seen> = want.into_iter().map(|(mark, head)| Seen { mark, head, ticking: None }).collect();
-        let same = |a: &Seen, b: &Seen| a.mark == b.mark && a.head == b.head;
+        let mut now: Vec<Seen> = want.into_iter().map(|(mark, place)| Seen { mark, place, ticking: None }).collect();
+        let same = |a: &Seen, b: &Seen| a.mark == b.mark && a.place == b.place;
         let start = old.iter().zip(&now).take_while(|(a, b)| same(a, b)).count();
         let end = old[start..].iter().rev().zip(now[start..].iter().rev()).take_while(|(a, b)| same(a, b)).count();
         let (old_end, now_end) = (old.len() - end, now.len() - end);
@@ -185,7 +260,7 @@ impl List {
         let mut ops = Vec::new();
         let mut made = self.made;
         let mut make = |s: &mut Seen, i: usize| {
-            let row = full(i, short(i, &s.head));
+            let row = full(i, short(i, &s.place));
             made.rows += 1;
             made.bytes += row.row.len() + row.text.len();
             s.ticking = ticks(i).then(|| row.row.clone());
@@ -195,7 +270,7 @@ impl List {
         let mut clocks = Vec::new();
         let mut keep = |s: &mut Seen, n: usize, was: Option<String>| {
             let Some(was) = was else { return };
-            let row = short(n, &s.head);
+            let row = short(n, &s.place);
             if row != was {
                 clocks.push(Op::Short(n, row.clone()));
             }
@@ -260,18 +335,22 @@ pub fn changed(items: &Items) -> impl Iterator<Item = (usize, &Step, &Arc<cs::Di
     })
 }
 
-/// A row's short parts. `head`: the agent's name is over it.
-fn short(it: &Item, head: &Head, project: Option<&str>) -> String {
+/// A row's short parts.
+fn short(it: &Item, place: &Place, project: Option<&str>) -> String {
     let mut r = match it {
         Item::User { steer, queued, .. } => json!({"steer": steer, "queued": queued}),
-        Item::Thinking { secs, live, t0, open, .. } => json!({"live": live, "open": open, "secs": secs.unwrap_or_else(|| t0.elapsed().as_secs_f64()).round() as u64}),
+        Item::Thinking { secs, live, t0, open, .. } => json!({"live": live, "open": open, "blank": is_blank(it), "hidden": place.hidden, "carried": place.carried, "secs": secs.map_or_else(|| t0.elapsed().as_secs(), thought_secs)}),
         Item::Text { .. } => json!({}),
         Item::Note { icon, tone, .. } => json!({"icon": icon.key(), "tone": tone.key()}),
-        Item::End { .. } => json!({}),
+        Item::End { ok, .. } => json!({"ok": ok}),
         Item::Model { name, goes_to } => json!({"name": name, "goesTo": goes_to}),
         Item::Step(s) => step_json(s, project),
     };
-    if let Some(who) = head {
+    r["over"] = json!(place.over);
+    if let Some(t) = &place.thought {
+        r["thought"] = json!({"back": t.back, "secs": t.secs, "open": t.open});
+    }
+    if let Some(who) = &place.head {
         r["head"] = json!(true);
         if !who.is_empty() {
             r["who"] = json!(who.as_ref());
@@ -388,6 +467,12 @@ fn diff_json(d: &cs::Diff, cap: usize) -> Value {
     json!({"lines": lines, "added": d.added, "removed": d.removed, "created": d.created, "more": d.lines.len().saturating_sub(lines.len())})
 }
 
+/// How a command ended: dsh gives a failed one as a result like any other, with the code in its
+/// last line.
+fn exit_code(output: &str) -> i32 {
+    output.trim_end().rsplit('\n').next().and_then(|l| l.strip_prefix("[exit code: ")?.strip_suffix(']')?.parse().ok()).unwrap_or(0)
+}
+
 fn step_json(s: &Step, project: Option<&str>) -> Value {
     let (_, label, mut target) = cs::step_label(s, project);
     if s.name == "exit_plan_mode" {
@@ -440,7 +525,11 @@ fn step_json(s: &Step, project: Option<&str>) -> Value {
                 }
                 Kind::Run => {
                     if s.background.is_none() {
-                        parts.push("exit 0".into());
+                        let code = exit_code(&s.output);
+                        if code != 0 {
+                            tone = "err";
+                        }
+                        parts.push(format!("exit {code}"));
                     }
                 }
                 _ => {}
@@ -796,6 +885,47 @@ mod tests {
         }
         let target = row(&s)["target"].as_str().unwrap().to_string();
         assert!(!target.contains('#') && !target.contains('`'), "{target}");
+    }
+
+    /// Where rows stand: a thought with nothing in it takes no room, one before a step folds into
+    /// it, one at the turn's start into the head; and each row knows what's over it.
+    #[test]
+    fn thoughts_fold_into_the_head_or_the_step_after_them() {
+        let think = |text: &str, secs: f64, open: bool| Item::Thinking { text: text.into(), secs: Some(secs), live: false, t0: std::time::Instant::now(), open };
+        let user = || Item::User { text: "go".into(), pics: vec![], steer: false, queued: false };
+        let words = || Item::Text { text: "Here.".into(), id: None };
+        let step = || Item::Step(Box::new(Step::new("c".into(), "bash".into())));
+        let at = |items: Vec<Item>| places(&items.into(), false);
+        // the turn's first thought: its chip is the head's
+        let p = at(vec![user(), think("Hm.", 2.0, false), words(), think("", 0.2, false), step(), think("So.", 0.4, false), step(), words()]);
+        assert!(p[1].head.is_some() && !p[1].hidden && p[2].head.is_none());
+        assert_eq!(p.iter().map(|p| p.over).collect::<Vec<_>>(), ["", "user", "head", "text", "text", "step", "step", "step"]);
+        // under a second and wordless: gone; under a second with words: in the step after it
+        assert!(p[3].hidden && !p[3].carried && p[4].thought.is_none());
+        assert!(p[5].hidden && p[5].carried);
+        assert_eq!(p[6].thought, Some(Thought { back: 1, secs: 1, open: false }));
+        // opened, its words show over the step
+        let p = at(vec![user(), words(), think("So.", 3.0, true), step()]);
+        assert!(!p[2].hidden && p[2].carried);
+        assert_eq!((p[3].over, p[3].thought.clone()), ("think", Some(Thought { back: 1, secs: 3, open: true })));
+        // a blank thought that is all there is yet still holds the head; then the next row has it
+        let p = at(vec![user(), think("", 0.1, false)]);
+        assert!(p[1].head.is_some() && !p[1].hidden);
+        let p = at(vec![user(), think("", 0.1, false), words()]);
+        assert!(p[1].hidden && p[1].head.is_none() && p[2].head.is_some());
+    }
+
+    /// A command's exit code is read from the last line dsh adds.
+    #[test]
+    fn a_failed_commands_exit_code_shows() {
+        let mut s = Step::new("c".into(), "bash".into());
+        s.input = json!({"command": "false"});
+        s.state = StepState::Done;
+        for (out, right, tone) in [("one\n[exit code: 1]", "exit 1", "err"), ("[exit code: 3]\nmore", "exit 0", ""), ("one", "exit 0", "")] {
+            s.output = out.into();
+            let row = step_json(&s, None);
+            assert_eq!((row["right"].as_str(), row["tone"].as_str()), (Some(right), Some(tone)), "{out}");
+        }
     }
 
     /// A streamed word makes one row of one list, and as many bytes in a session of 1,200 rows

@@ -1,0 +1,41 @@
+# The model menu with many models and long names (it scrolls, names end in "…"), over the card and
+# from the rail; then a new chat's first message with less motion asked for (the composer is at the
+# foot at once).
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+hoverlocate
+key shift
+app wait:600
+app resize:1442x902
+app manymodels:40
+app modelmenu
+app wait:300
+app shot:SHOTS/polish/models-many.png
+mark k1
+key up
+key up
+wait 0.3
+app wait:200
+app shot:SHOTS/polish/models-many-end.png
+mark k2
+key esc
+wait 0.3
+app theme:zoom=1.25
+app resize:950x650
+app wait:300
+app modelmenu
+app wait:300
+app shot:SHOTS/polish/models-many-small.png
+mark k3
+key esc
+wait 0.3
+app theme:zoom=1
+app resize:1442x902
+app newchat
+app wait:300
+app calm:1
+app send:[[short]] hello
+app wait:60
+app shot:SHOTS/polish/calm-sent.png
+app wait:800
+quit

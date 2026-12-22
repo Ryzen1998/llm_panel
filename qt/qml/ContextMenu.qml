@@ -17,7 +17,7 @@ PopupMenu {
         topPadding: Theme.space4
         bottomPadding: Theme.space4
         text: menu.running ? qsTr("Context · reloads the model") : qsTr("Context · for the next start")
-        color: Theme.textFaint
+        color: Theme.textMuted
         font.family: Theme.monoFamily
         font.pixelSize: Theme.monoSizeCaps
         font.capitalization: Font.AllUppercase

@@ -174,7 +174,7 @@ Popup {
     component Caps: Text {
         width: parent ? parent.width : implicitWidth
         topPadding: Theme.space2
-        color: Theme.textFaint
+        color: Theme.textMuted
         textFormat: Text.PlainText
         font.family: Theme.monoFamily
         font.pixelSize: Theme.monoSizeCaps

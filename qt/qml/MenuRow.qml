@@ -21,7 +21,11 @@ AbstractButton {
     readonly property color ink: !enabled ? Theme.textFaint : danger ? Theme.bad : lit ? Theme.text : Theme.textDim
 
     implicitHeight: Math.round(26 * Theme.zoom)
-    implicitWidth: row.implicitWidth + 2 * Theme.space8 + (hint !== "" ? key.implicitWidth + Theme.space16 : 0) + (note !== "" ? noteText.implicitWidth + Theme.space20 : 0)
+    readonly property real lead: (ticked || tickSpace ? Math.round(13 * Theme.zoom) + Theme.space8 : 0) + (iconName !== "" ? Math.round(13 * Theme.zoom) + Theme.space8 : 0)
+    // what stands at the right: the note, the keys
+    readonly property real tail: (hint !== "" ? key.implicitWidth + Theme.space16 : 0) + (note !== "" ? noteText.implicitWidth + Theme.space20 : 0)
+
+    implicitWidth: Math.ceil(lead + label.implicitWidth) + 2 * Theme.space8 + tail
     hoverEnabled: true
 
     background: Rectangle {
@@ -61,7 +65,11 @@ AbstractButton {
             }
 
             Text {
+                id: label
+
                 anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, Math.min(Math.ceil(implicitWidth), r.width - r.lead - r.tail - 2 * Theme.space8))
+                elide: Text.ElideRight
                 text: r.text
                 color: r.ink
                 font.family: Theme.fontFamily
@@ -77,7 +85,7 @@ AbstractButton {
             anchors.verticalCenter: parent.verticalCenter
             visible: r.note !== ""
             text: r.note
-            color: r.enabled ? Theme.textMuted : Theme.textFaint
+            color: Theme.textMuted
             font.family: Theme.monoFamily
             font.pixelSize: Theme.monoSizeSmall
             font.wordSpacing: Theme.monoWordSpacing

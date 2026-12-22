@@ -184,7 +184,7 @@ SettingsSheet {
         visible: shown && (SettingsSearch.active || pg.tab === "general")
         title: qsTr("Code agent")
         caption: qsTr("the agent on the Code screen")
-        first: true
+        first: SettingsSearch.active
 
         SettingRow {
             label: qsTr("Engine")

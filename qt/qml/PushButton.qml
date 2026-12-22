@@ -102,6 +102,7 @@ AbstractButton {
 
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                visible: b.text !== ""
                 text: b.text
                 color: b.ink
                 font.family: Theme.fontFamily

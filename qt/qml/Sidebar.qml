@@ -39,6 +39,13 @@ Rectangle {
     signal toolsClicked(Item button)
     signal logClicked
 
+    function openModelMenu() {
+        if (folded)
+            modelMenu.openOver(railModel);
+        else
+            modelMenu.openUnder(card.nameItem);
+    }
+
     implicitWidth: folded ? Theme.railWidth : Theme.sidebarWidth
     color: Theme.bg0
 
@@ -168,7 +175,7 @@ Rectangle {
                 else
                     Backend.startModel();
             }
-            onNameClicked: modelMenu.openUnder(card.nameItem)
+            onNameClicked: side.openModelMenu()
             onContextClicked: contextMenu.openUnder(card.contextItem)
             onLogClicked: side.logClicked()
         }
@@ -284,9 +291,15 @@ Rectangle {
         width: side.width - 1
         spacing: Theme.space2
 
-        Item {
-            width: parent.width
-            height: Math.round(23 * Theme.zoom)
+        // the model's state; its menu starts and stops the model here, where its card has no room
+        IconButton {
+            id: railModel
+
+            objectName: "rail-model"
+            anchors.horizontalCenter: parent.horizontalCenter
+            size: "lg"
+            text: qsTr("Model: %1").arg(Backend.modelName !== "" ? Backend.modelName : Backend.modelId)
+            onClicked: side.openModelMenu()
 
             StatusDot {
                 anchors.centerIn: parent
@@ -357,6 +370,30 @@ Rectangle {
 
         minWidth: Math.round(240 * Theme.zoom)
         startAtTicked: true
+
+        // (the sidebar's card has these as its button)
+        MenuRow {
+            readonly property string at: Backend.remote ? Backend.sideState : Backend.serverState
+            readonly property bool runs: at === "ready" || at === "loading" || at === "stopping"
+            readonly property string who: Backend.remote ? Backend.sideName : Backend.modelName
+
+            objectName: "rail-power"
+            visible: side.folded && (!Backend.remote || Backend.sideName !== "")
+            enabled: at !== "stopping"
+            iconName: runs ? "octagon-pause" : "play"
+            text: at === "stopping" ? qsTr("Stopping…") : runs ? qsTr("Stop %1").arg(who) : qsTr("Start %1").arg(who)
+            onClicked: {
+                modelMenu.close();
+                if (runs)
+                    Backend.stopModel();
+                else
+                    Backend.startModel();
+            }
+        }
+
+        MenuRule {
+            visible: side.folded && (!Backend.remote || Backend.sideName !== "")
+        }
 
         Repeater {
             model: side.profiles

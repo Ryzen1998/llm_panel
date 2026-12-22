@@ -11,7 +11,7 @@ import LlmPanel
 //   artlink:URL  artproblem:TEXT (the pane's two banners, as if its page had reported them)
 //   focus (which item has the keyboard focus)  hover (where the pointer is, found without a click)
 //   resize:WxH (not under the smallest size)  newchat  type:TEXT (composer text, not sent)
-//   fold:1|0 (the sidebar)  code:N (artifact N's source)  wide:1|0 (the pane)  toast:TEXT
+//   fold:1|0 (the sidebar)  code:N (artifact N's source)  wide:1|0 (the pane)  toast:TEXT (!TEXT an error, !!TEXT one that stays)
 //   theme:NAME=VALUE (a Theme value, e.g. zoom=1.25)
 //   rect:TEXT[:N] (where the Nth button named TEXT is: a button's name is its text or tooltip)
 //   submit:TEXT (typed and sent from the composer)  held (the message waiting for the reply)
@@ -275,7 +275,8 @@ Item {
             t.win.paneWide = arg === "1";
             break;
         case "toast":
-            t.toast.show(arg);
+            // "!" first: an error; "!!": one that stays until it is closed
+            t.toast.show(arg.replace(/^!+/, ""), arg.startsWith("!"), arg.startsWith("!!"));
             break;
         case "theme":
             {
@@ -414,13 +415,31 @@ Item {
             waitingSince = 0;
             break;
         case "modelmenu":
-            t.sidebar.modelMenu.openUnder(t.sidebar.modelCard.nameItem);
+            t.sidebar.openModelMenu();
             break;
         case "ctxmenu":
             t.sidebar.contextMenu.openUnder(t.sidebar.modelCard.contextItem);
             break;
         case "ctx":
             Backend.setContext(parseInt(arg));
+            break;
+        // manymodels:N  so many more profiles, with long names, elsewhere (nothing answers there)
+        case "manymodels": {
+            const seen = Backend.profileList();
+            const d = JSON.parse(seen);
+            const list = d.profiles;
+            for (let i = 1; i <= parseInt(arg); i++)
+                list.push(Object.assign({}, list[list.length - 1], {
+                    "name": i % 3 === 0 ? "Model " + i : "Qwen4 235B-A22B Thinking 2607 Unbound NVFP4 long context, build " + i,
+                    "base_url": "http://127.0.0.1:9/v1"
+                }));
+            Backend.saveProfiles(JSON.stringify(list), d.active, seen);
+            wait = 300;
+            break;
+        }
+        // calm:1  as if the system asked for less motion
+        case "calm":
+            t.win.calm = arg === "1";
             break;
         case "profile":
             Backend.selectProfile(parseInt(arg));
@@ -1007,7 +1026,7 @@ Item {
             else if (arg === "model")
                 t.win.code.modelMenu.openOver(t.win.code.composer.modelChip);
             else if (arg === "more")
-                t.win.code.moreMenu.open();
+                t.win.code.moreMenu.openUnder(t.win.code.moreButton, true);
             else if (arg === "rules")
                 t.win.code.rulesMenu.open();
             else if (arg === "project")

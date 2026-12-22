@@ -20,7 +20,7 @@ PopupMenu {
         leftPadding: Theme.space8
         topPadding: Theme.space4
         bottomPadding: Theme.space4
-        color: Theme.textFaint
+        color: Theme.textMuted
         font.family: Theme.monoFamily
         font.pixelSize: Theme.monoSizeCaps
         font.capitalization: Font.AllUppercase

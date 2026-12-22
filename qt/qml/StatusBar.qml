@@ -1,41 +1,41 @@
 import QtQuick
 import LlmPanel
 
-// The status bar: at the left the model and its server; at the right how the last reply went, the
-// Think level and whether memory is on. On the Code screen: the approval mode, the Think level and
-// the coding agent. Last, on every screen, what the coding agent left running (RunningChip).
+// The status bar: only what shows nowhere else on the screen.
+//   left   the model and its state while the sidebar is a rail (else its card says it); on the Code
+//          screen the project's git branch, and in red that the coding agent stopped
+//   right  how the last reply went and its speed; a switch the narrow composer had no room for;
+//          last, on every screen, what the coding agent left running (RunningChip)
 Rectangle {
     id: bar
 
+    // the sidebar's model card isn't on screen
+    property bool showModel: false
     property string model
-    // "ready" | "loading" | "stopped" | "failed"
+    // "ready" | "loading" | "stopping" | "stopped" | "failed"
     property string server: "stopped"
-    property string address
-    property string engine
     property bool streaming: false
-    // what the reply's end said: "Done in 3.2 s", "Stopped", or what went wrong
+    // what the reply's end said: "Done in 3.2 s", "Stopped", or what went wrong (`failed`)
     property string status
+    property bool failed: false
     property string speed
     // how long the model has been thinking, in seconds (-1 when it isn't)
     property int thinkSecs: -1
-    property string think
-    property bool memory: true
+    // the composer's switches it has no room to show, as words: "memory on"
+    property string switches
     // "chat" | "code"
     property string screen: "chat"
-    // the Code screen's approval mode and its agent ("DeepSeek Harness")
-    property string mode
-    property string agent
-    // the Code screen's agent stopped (it says so in red in place of its name)
+    // the project's git branch
+    property string branch
     property bool agentStopped: false
     property RunningWatch watch: null
     readonly property alias runningChip: chip
 
     signal runningClicked(Item chip)
-    // the right side's items drop from the left as the bar gets short
-    readonly property bool tight: width < Math.round(620 * Theme.zoom)
 
     component Dim: Text {
         anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+        textFormat: Text.PlainText
         color: Theme.textMuted
         font.family: Theme.monoFamily
         font.pixelSize: Theme.monoSizeSmall
@@ -56,12 +56,15 @@ Rectangle {
     }
 
     Row {
+        id: left
+
         x: Theme.space12
         y: 1
         height: parent.height - 1
         spacing: Theme.space16
 
         Row {
+            visible: bar.showModel
             height: parent.height
             spacing: Theme.space6
 
@@ -71,28 +74,46 @@ Rectangle {
             }
 
             Lit {
+                width: Math.min(implicitWidth, Math.round(260 * Theme.zoom))
+                elide: Text.ElideRight
                 text: bar.model
+            }
+
+            Dim {
+                text: bar.server === "ready" ? qsTr("ready") : bar.server === "loading" ? qsTr("loading") : bar.server === "stopping" ? qsTr("stopping") : bar.server === "failed" ? qsTr("didn't start") : qsTr("stopped")
+                color: bar.server === "loading" || bar.server === "stopping" ? Theme.warn : bar.server === "failed" ? Theme.bad : Theme.textMuted
+            }
+        }
+
+        Row {
+            visible: bar.screen === "code" && bar.branch !== ""
+            height: parent.height
+            spacing: Theme.space6
+
+            Icon {
+                anchors.verticalCenter: parent.verticalCenter
+                name: "git-branch"
+                size: Theme.iconSm
+                color: Theme.textMuted
+            }
+
+            Lit {
+                width: Math.min(implicitWidth, Math.round(260 * Theme.zoom))
+                elide: Text.ElideMiddle
+                text: bar.branch
             }
         }
 
         Dim {
-            visible: bar.server === "ready"
-            text: bar.address
-        }
-
-        Dim {
-            visible: bar.server === "ready" && !bar.tight
-            text: bar.engine
-        }
-
-        Dim {
-            visible: bar.server !== "ready"
-            text: bar.server === "loading" ? qsTr("loading") : bar.server === "stopping" ? qsTr("stopping") : bar.server === "failed" ? qsTr("didn't start") : qsTr("stopped")
-            color: bar.server === "loading" || bar.server === "stopping" ? Theme.warn : bar.server === "failed" ? Theme.bad : Theme.textMuted
+            visible: bar.screen === "code" && bar.agentStopped
+            text: qsTr("agent stopped")
+            color: Theme.bad
         }
     }
 
     Row {
+        id: right
+
         anchors.right: parent.right
         anchors.rightMargin: Theme.space12
         y: 1
@@ -100,11 +121,19 @@ Rectangle {
         spacing: Theme.space16
 
         Dim {
-            visible: bar.screen === "chat" && !bar.streaming && bar.status !== "" && !bar.tight
-            text: bar.status.charAt(0).toLowerCase() + bar.status.slice(1)
+            // what went wrong takes the room there is; the reply says it in full
+            readonly property real room: bar.width - left.width - 2 * Theme.space12 - Theme.space16 - (speedRow.visible ? speedRow.width + Theme.space16 : 0) - (switchText.visible ? switchText.width + Theme.space16 : 0) - (chip.visible ? chip.width + Theme.space16 : 0)
+
+            visible: bar.screen === "chat" && !bar.streaming && bar.status !== "" && room > Math.round(60 * Theme.zoom)
+            width: Math.min(implicitWidth, Math.max(0, room))
+            elide: Text.ElideRight
+            text: bar.failed ? bar.status : bar.status.charAt(0).toLowerCase() + bar.status.slice(1)
+            color: bar.failed ? Theme.bad : Theme.textMuted
         }
 
         Row {
+            id: speedRow
+
             visible: bar.screen === "chat" && (bar.thinkSecs >= 0 || bar.speed !== "")
             height: parent.height
             spacing: Theme.space6
@@ -118,52 +147,11 @@ Rectangle {
             }
         }
 
-        Row {
-            visible: bar.screen === "code" && bar.mode !== ""
-            height: parent.height
-            spacing: Theme.space6
-
-            Dim {
-                text: qsTr("mode")
-            }
-
-            Lit {
-                text: bar.mode
-                color: bar.mode === "review" ? Theme.modeReview : bar.mode === "turbo" ? Theme.modeTurbo : bar.mode === "plan" ? Theme.modePlan : Theme.textDim
-            }
-        }
-
-        Row {
-            height: parent.height
-            spacing: Theme.space6
-
-            Dim {
-                text: qsTr("think")
-            }
-
-            Lit {
-                text: bar.think.toLowerCase()
-            }
-        }
-
-        Row {
-            visible: !bar.tight && bar.screen === "chat"
-            height: parent.height
-            spacing: Theme.space6
-
-            Dim {
-                text: qsTr("memory")
-            }
-
-            Lit {
-                text: bar.memory ? qsTr("on") : qsTr("off")
-            }
-        }
-
         Dim {
-            visible: bar.screen === "code" && (bar.agent !== "" || bar.agentStopped) && !bar.tight
-            text: bar.agentStopped ? qsTr("agent stopped") : bar.agent
-            color: bar.agentStopped ? Theme.bad : Theme.textMuted
+            id: switchText
+
+            visible: bar.screen === "chat" && bar.switches !== ""
+            text: bar.switches
         }
 
         RunningChip {

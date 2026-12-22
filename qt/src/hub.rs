@@ -317,7 +317,7 @@ impl Qt {
             Msg::Running(reply) => {
                 let _ = reply.send(s.running());
             }
-            Msg::Toast(text, err) => self.dispatch_outs(vec![Out::Toast { text, err }], s),
+            Msg::Toast(text, err) => self.dispatch_outs(vec![Out::Toast { text, err, stay: false }], s),
             Msg::ListNow(reply) => {
                 let _ = reply.send(s.list());
             }
@@ -364,9 +364,9 @@ impl Qt {
                         }
                     }
                 }
-                Out::Toast { text, err } => {
+                Out::Toast { text, err, stay } => {
                     if let Some(t) = &self.backend {
-                        let _ = t.queue(move |b| b.show_toast(text, err));
+                        let _ = t.queue(move |b| b.show_toast(text, err, stay));
                     }
                 }
                 Out::Rejected { view, text, atts, edit, reason } => {

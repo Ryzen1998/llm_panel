@@ -52,7 +52,7 @@ Item {
     implicitHeight: body.y + body.height + Theme.space10
 
     component Caps: Text {
-        color: Theme.textFaint
+        color: Theme.textMuted
         font.family: Theme.monoFamily
         font.pixelSize: Theme.monoSizeCaps
         font.capitalization: Font.AllUppercase

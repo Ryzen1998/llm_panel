@@ -19,7 +19,7 @@ QtObject {
         // a quote
         "dim": Theme.textDim.toString(),
         "link": Theme.accent.toString(),
-        // behind inline code and a table's head row
+        // a table's head row
         "codeBg": Theme.bg3.toString(),
         // inline code
         "codeFg": Theme.text.toString(),
@@ -51,7 +51,7 @@ QtObject {
         r.push("i,em{font-style:normal; " + text + "}");
         r.push("code{font-size:" + Theme.monoSize + "px}");
         // an item's colour is its marker's; list() gives the item's words the text's colour back
-        r.push("li{color:" + Theme.textFaint + "}");
+        r.push("li{color:" + Theme.textMuted + "}");
         r.push("ul{list-style-type:square; -qt-list-indent:0; margin-left:" + Math.round(18 * Theme.zoom) + "px}");
         r.push("ol{-qt-list-indent:0; margin-left:" + Math.round(20 * Theme.zoom) + "px}");
         r.push("td{font-size:" + Theme.fontSize + "px; " + lines(Math.round(18 * Theme.zoom)) + "}");
@@ -64,7 +64,7 @@ QtObject {
     // more room under it and TextBlock lays the lines over the text there (rowEnds says where). It
     // all goes the day the Rust side writes the table this way.
     function table(html: string): string {
-        const pad = "padding:" + Theme.space6 + "px " + Math.round(14 * Theme.zoom) + "px " + (Theme.space6 + 1) + "px 0px; ";
+        const pad = "padding:" + Theme.space6 + "px " + Theme.space20 + "px " + (Theme.space6 + 1) + "px 0px; ";
         const head = pad + "font-family:'" + Theme.monoFamily + "'; font-size:" + Theme.monoSizeCaps + "px; font-weight:400; text-transform:uppercase; letter-spacing:" + Theme.capsTracking + "px; color:" + Theme.textMuted;
         return html.replace(/<table [^>]*>/, "<table border=\"0\" cellspacing=\"0\" cellpadding=\"0\">").replace(/<th align="(\w+)"[^>]*>/g, (all, side) => "<th align=\"" + side + "\" style=\"" + head + "\">").replace(/<td align="(\w+)">/g, (all, side) => "<td align=\"" + side + "\" style=\"" + pad + "\">");
     }
@@ -93,6 +93,44 @@ QtObject {
         for (let i = 0; i + columns <= ends.length; i += columns)
             rows.push(Math.round(Math.max(...ends.slice(i, i + columns))) + Theme.space6);
         return rows;
+    }
+
+    // Where inline code stands in `edit`, a rectangle for each line it takes. The Rust side puts a
+    // no-break space on each side of it (markdown.rs, `inline_code`) and nowhere else: they are the
+    // chip's padding, and how it's found here.
+    function chips(edit: TextEdit): list<rect> {
+        const out = [];
+        const text = edit.getText(0, edit.length);
+        const tall = Math.round(17 * Theme.zoom);
+        const add = (a, right) => {
+            if (right > a.x)
+                out.push(Qt.rect(Math.round(a.x), Math.round(a.y + (a.height - tall) / 2) + 1, Math.round(right - a.x), tall));
+        };
+        let from = text.indexOf("\u00a0");
+        while (from >= 0) {
+            const to = text.indexOf("\u00a0", from + 1);
+            if (to < 0)
+                break;
+            const end = edit.positionToRectangle(to + 1);
+            let start = edit.positionToRectangle(from);
+            if (Math.abs(end.y - start.y) < 1) {
+                add(start, end.x);
+            } else {
+                // it wraps: line by line
+                let last = start;
+                for (let i = from + 1; i <= to + 1; i++) {
+                    const at = i <= to ? edit.positionToRectangle(i) : end;
+                    if (at.y - start.y >= 1) {
+                        add(start, last.x + Theme.space6);
+                        start = at;
+                    }
+                    last = at;
+                }
+                add(start, end.x);
+            }
+            from = text.indexOf("\u00a0", to + 1);
+        }
+        return out;
     }
 
     // Stopgap: Qt paints a list's marker in its item's colour, and the design's markers are

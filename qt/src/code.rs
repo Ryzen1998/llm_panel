@@ -12,6 +12,8 @@
 //! session shown back on.
 use crate::code_rows::{self as rows, List, Op, Row};
 use crate::hub;
+use crate::markdown::{self, Look};
+use crate::rows::Colours;
 use crate::running::qobject::ProcessListModel;
 use crate::session::{ServerAct, Status as Shown};
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
@@ -26,6 +28,7 @@ use llm_panel_engine::repaint::Repaint;
 use llm_panel_engine::server::Status;
 use llm_panel_engine::store::{self, ModelProfile, Settings};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -90,6 +93,9 @@ pub mod qobject {
         /// Fills this list from now on: "transcript", or "changes" (the Changes tab's).
         #[qinvokable]
         fn show(self: Pin<&mut CodeItems>, list: &QString);
+        /// The colours and fonts of the words' rich text (`Prose.look`), before `show`.
+        #[qinvokable]
+        fn set_look(self: Pin<&mut CodeItems>, json: &QString);
         /// What the composer holds now.
         #[qinvokable]
         fn set_input(self: Pin<&mut Code>, text: &QString);
@@ -351,6 +357,10 @@ fn make_agent(repaint: Repaint) -> Agent {
 /// What the screen's composer remembers between frames on its own (the egui view's part).
 #[derive(Default)]
 struct View {
+    /// The project's git branch, for which project, and when it was read.
+    branch: Option<String>,
+    branch_of: Option<String>,
+    branch_at: Option<Instant>,
     code: Option<CxxQtThread<qobject::Code>>,
     items: Option<CxxQtThread<qobject::CodeItems>>,
     changes: Option<CxxQtThread<qobject::CodeItems>>,
@@ -433,6 +443,11 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
             }
             now |= !matches!(m, Msg::Wake);
             handle(&mut st, &mut v, &watch, &env, m);
+        }
+        if v.open && (v.branch_of != st.project || v.branch_at.is_none_or(|t| t.elapsed() > Duration::from_secs(2))) {
+            v.branch = st.project.as_deref().and_then(|p| git_branch(std::path::Path::new(p)));
+            v.branch_of = st.project.clone();
+            v.branch_at = Some(Instant::now());
         }
         v.term = crate::terminal::sync(st.project.as_deref(), st.run_command());
         st.term = cs::TermInfo { activity: v.term.activity, busy: v.term.busy };
@@ -668,6 +683,24 @@ fn starts_local(st: &CodeState, a: &Act, env: &Env) -> bool {
     match (st.models.of(mode), &st.models.local) {
         (Some(m), local) => m.ours && local.as_ref().is_some_and(|l| l.id == m.id && l.status == Status::Ready),
         (None, _) => !env.remote && env.status == Status::Ready,
+    }
+}
+
+/// The git branch the project is on (a detached one: the commit's first seven), read from the
+/// repository's own HEAD: no git is run. The project may be a folder inside the repository.
+fn git_branch(project: &std::path::Path) -> Option<String> {
+    let small = |p: std::path::PathBuf| std::fs::metadata(&p).ok().filter(|m| m.is_file() && m.len() < 4096).and_then(|_| std::fs::read_to_string(&p).ok());
+    let dot = project.ancestors().map(|d| d.join(".git")).find(|g| g.exists())?;
+    // a worktree's or a submodule's .git is a file that names the real one
+    let dir = match small(dot.clone()) {
+        Some(f) => dot.parent()?.join(f.trim().strip_prefix("gitdir:")?.trim()),
+        None => dot,
+    };
+    let head = small(dir.join("HEAD"))?;
+    let head = head.trim();
+    match head.strip_prefix("ref:") {
+        Some(r) => Some(r.trim().trim_start_matches("refs/heads/").to_string()),
+        None => (head.len() >= 7 && head.is_ascii()).then(|| head[..7].to_string()),
     }
 }
 
@@ -1155,6 +1188,7 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "project": st.project,
         "projectName": st.project.as_deref().map(name),
         "projectShort": st.project.as_deref().map(short),
+        "branch": v.branch,
         "projects": st.projects.iter().map(|p| json!({"dir": p, "name": name(p), "short": short(p), "detail": st.project_detail(p)})).collect::<Vec<_>>(),
         "sessions": sessions,
         "session": st.session,
@@ -1325,6 +1359,10 @@ impl qobject::Code {
 pub struct CodeItemsRust {
     count: i32,
     rows: Vec<Row>,
+    look: Look,
+    /// The colours of the code in the row asked for last: a message that streams code gets only
+    /// its new lines coloured.
+    colours: RefCell<(usize, Colours)>,
 }
 
 const KIND: i32 = 256;
@@ -1332,6 +1370,7 @@ const ROW: i32 = 257;
 const TEXT: i32 = 258;
 const PICS: i32 = 259;
 const DIFF: i32 = 260;
+const BLOCKS: i32 = 261;
 
 impl qobject::CodeItems {
     fn show(self: Pin<&mut Self>, list: &QString) {
@@ -1347,13 +1386,42 @@ impl qobject::CodeItems {
             TEXT => text(&r.text),
             PICS => text(&r.pics_json()),
             DIFF => text(&r.diff_json()),
+            BLOCKS => text(&self.blocks(index.row() as usize, r)),
             _ => QVariant::default(),
         }
     }
 
+    /// A message's words as the blocks `MessageBody` draws ("" for any other row): made when a row
+    /// on the screen asks, and kept until its words change.
+    fn blocks(&self, i: usize, r: &Row) -> String {
+        let mine = r.kind == "user";
+        if !(mine || r.kind == "text") || r.text.is_empty() {
+            return String::new();
+        }
+        r.blocks
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let mut kept = self.colours.borrow_mut();
+                if kept.0 != i {
+                    *kept = (i, Colours::default());
+                }
+                let mut n = 0;
+                let blocks = if mine { markdown::user_blocks(&r.text, &self.look) } else { markdown::prose_blocks(&r.text, &self.look) };
+                markdown::blocks_json(&blocks, mine, |b| {
+                    n += 1;
+                    kept.1.of(n - 1, b, &self.look)
+                })
+            })
+            .clone()
+    }
+
+    fn set_look(mut self: Pin<&mut Self>, json: &QString) {
+        self.as_mut().rust_mut().look = Look::from_json(&json.to_string());
+    }
+
     fn role_names(&self) -> QHash<QHashPair_i32_QByteArray> {
         let mut h = QHash::<QHashPair_i32_QByteArray>::default();
-        for (role, name) in [(KIND, "kind"), (ROW, "row"), (TEXT, "text"), (PICS, "pics"), (DIFF, "diff")] {
+        for (role, name) in [(KIND, "kind"), (ROW, "row"), (TEXT, "text"), (PICS, "pics"), (DIFF, "diff"), (BLOCKS, "blocks")] {
             h.insert(role, QByteArray::from(name));
         }
         h
@@ -1395,7 +1463,7 @@ impl qobject::CodeItems {
         let differs = self.rows[i].differs(&row);
         self.as_mut().rust_mut().rows[i] = row;
         let mut roles = cxx_qt_lib::QList::<i32>::default();
-        for (role, _) in [(ROW, differs.row), (TEXT, differs.text), (PICS, differs.pics), (DIFF, differs.diff)].into_iter().filter(|(_, d)| *d) {
+        for (role, _) in [(ROW, differs.row), (TEXT, differs.text), (BLOCKS, differs.text), (PICS, differs.pics), (DIFF, differs.diff)].into_iter().filter(|(_, d)| *d) {
             roles.append(role);
         }
         if differs.any() {
@@ -1474,6 +1542,29 @@ pub(crate) mod tests {
 
     fn word(st: &mut CodeState) {
         st.on_event(agent::Ev::TextDelta { session_id: "s".into(), text: "word ".into(), message_id: None });
+    }
+
+    /// The branch from HEAD alone: in the repository, in a folder of it, in a worktree, detached.
+    #[test]
+    fn the_git_branch_is_read_from_head() {
+        let dir = std::env::temp_dir().join(format!("lp-branch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let put = |p: &str, t: &str| {
+            let p = dir.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, t).unwrap();
+        };
+        put("repo/.git/HEAD", "ref: refs/heads/claude/polish\n");
+        put("repo/src/a", "");
+        put("repo/.git/worktrees/w/HEAD", "0123456789abcdef0123456789abcdef01234567\n");
+        put("w/.git", "gitdir: ../repo/.git/worktrees/w\n");
+        put("bad/.git/HEAD", "x");
+        let at = |p: &str| git_branch(&dir.join(p));
+        assert_eq!(at("repo").as_deref(), Some("claude/polish"));
+        assert_eq!(at("repo/src").as_deref(), Some("claude/polish"));
+        assert_eq!(at("w").as_deref(), Some("0123456"));
+        assert_eq!(at("bad"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What the window is told beside its lists is as long for a long session as for a short one,

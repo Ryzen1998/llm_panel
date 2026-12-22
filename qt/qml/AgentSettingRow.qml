@@ -102,7 +102,7 @@ Item {
 
         Small {
             text: row.limit !== "" ? row.hint + " " + row.limit : row.hint
-            color: row.off ? Theme.textFaint : Theme.textMuted
+            color: Theme.textMuted
         }
 
         Item {

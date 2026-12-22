@@ -63,7 +63,7 @@ FormDialog {
                     selectionColor: Theme.selection
                     selectedTextColor: Theme.text
                     placeholderText: qsTr("How the model should answer here: a role, a tone, what to leave out")
-                    placeholderTextColor: Theme.textFaint
+                    placeholderTextColor: Theme.textMuted
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize
                     background: null

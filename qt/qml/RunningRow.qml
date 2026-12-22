@@ -343,7 +343,7 @@ Item {
             width: Math.max(implicitWidth, Math.round(50 * Theme.zoom))
             horizontalAlignment: Text.AlignRight
             text: row.watch.span((row.endedMs > 0 ? row.endedMs : row.watch.now) - row.startedMs)
-            color: row.alive ? Theme.textDim : Theme.textFaint
+            color: row.alive ? Theme.textDim : Theme.textMuted
 
             HoverHandler {
                 id: overTime

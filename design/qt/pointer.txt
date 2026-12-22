@@ -7,6 +7,8 @@ mark loaded
 app wait:1500
 app resize:1440x900
 app wait:700
+# (the window has its size and place once the app has caught up)
+mark sized
 hoverlocate
 app open:Pomodoro timer for deep work
 app wait:900
@@ -85,9 +87,11 @@ key ctrl+2
 wait 0.6
 app shot:SHOTS/p10b-ctrl-2.png
 mark p10b
+key ctrl+1
+wait 0.4
 key ctrl+n
 wait 0.5
-click @705 @448
+click @640 @538
 wait 0.5
 app shot:SHOTS/p11-starter.png
 mark p11
@@ -96,8 +100,7 @@ app type:
 # --- a row, typing, Enter, Stop, Esc, Send by a click, Tab
 click @125 @184
 wait 0.6
-key h
-key i
+text hi [[slow]]
 key enter
 wait 1.0
 find stop Stop

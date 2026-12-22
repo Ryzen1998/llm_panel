@@ -84,7 +84,7 @@ FormDialog {
                     selectionColor: Theme.selection
                     selectedTextColor: Theme.text
                     placeholderText: qsTr("What a chat should be told, in a few lines")
-                    placeholderTextColor: Theme.textFaint
+                    placeholderTextColor: Theme.textMuted
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize
                     background: null

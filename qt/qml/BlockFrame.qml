@@ -119,7 +119,7 @@ Item {
 
                 anchors.centerIn: parent
                 text: frame.msg === 1 ? qsTr("1 earlier message summarised") : qsTr("%1 earlier messages summarised").arg(frame.msg)
-                color: markButton.hovered || markButton.visualFocus ? Theme.accent : Theme.textFaint
+                color: markButton.hovered || markButton.visualFocus ? Theme.accent : Theme.textMuted
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.monoSizeCaps
                 font.capitalization: Font.AllUppercase
@@ -153,21 +153,11 @@ Item {
         }
     }
 
-    Rectangle {
+    Avatar {
         visible: frame.first
         x: frame.columnX
         y: frame.headTop
-        width: Theme.avatar
-        height: Theme.avatar
-        radius: Theme.radius
-        color: frame.user ? Theme.bg4 : Theme.accentSoft
-
-        Icon {
-            anchors.centerIn: parent
-            name: frame.user ? "user" : "sparkles"
-            size: Math.round(13 * Theme.zoom)
-            color: frame.user ? Theme.textDim : Theme.accent
-        }
+        user: frame.user
     }
 
     Row {
@@ -192,61 +182,12 @@ Item {
             active: !frame.user && (frame.thinking || frame.reasoning !== "")
             visible: active
 
-            sourceComponent: AbstractButton {
-                id: pill
-
+            sourceComponent: ThoughtPill {
+                thinking: frame.thinking
+                open: frame.thoughtOpen
                 // a finished thought is at least 1 s, as the terminal UI writes it (-1: no time kept)
-                readonly property int secs: frame.thinking ? Math.max(0, Backend.thinkSecs) : frame.thinkSecs < 0 ? -1 : Math.max(1, Math.round(frame.thinkSecs))
-
-                implicitHeight: Math.round(18 * Theme.zoom)
-                implicitWidth: pillRow.implicitWidth + 2 * Theme.space6
-                hoverEnabled: true
-                focusPolicy: Qt.TabFocus
-                Accessible.name: frame.thoughtOpen ? qsTr("Hide the reasoning") : qsTr("Show the reasoning")
+                secs: frame.thinking ? Math.max(0, Backend.thinkSecs) : frame.thinkSecs < 0 ? -1 : Math.max(1, Math.round(frame.thinkSecs))
                 onClicked: frame.view.toggleThought(frame.msg, frame.thinking)
-
-                background: Rectangle {
-                    radius: Theme.radiusSm
-                    color: frame.thinking ? Theme.accentSoft : pill.hovered ? Theme.bg4 : Theme.bg3
-
-                    FocusRing {
-                        visible: pill.visualFocus
-                    }
-                }
-
-                contentItem: Item {
-                    Row {
-                        id: pillRow
-
-                        anchors.centerIn: parent
-                        spacing: Theme.space4
-
-                        Spinner {
-                            visible: frame.thinking
-                            anchors.verticalCenter: parent.verticalCenter
-                            size: Math.round(10 * Theme.zoom)
-                            color: Theme.accent
-                            track: Theme.accentLine
-                        }
-
-                        Icon {
-                            visible: !frame.thinking
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: frame.thoughtOpen ? "chevron-down" : "chevron-right"
-                            size: Math.round(10 * Theme.zoom)
-                            color: Theme.textFaint
-                        }
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: frame.thinking ? qsTr("Thinking %1 s").arg(pill.secs) : pill.secs >= 0 ? qsTr("Thought %1 s").arg(pill.secs) : qsTr("Thought")
-                            color: frame.thinking ? Theme.accent : pill.hovered ? Theme.textDim : Theme.textMuted
-                            font.family: Theme.monoFamily
-                            font.pixelSize: Theme.monoSizeSmall
-                            font.wordSpacing: Theme.monoWordSpacing
-                        }
-                    }
-                }
             }
         }
 
@@ -376,31 +317,9 @@ Item {
     Component {
         id: thoughtView
 
-        Item {
-            implicitHeight: thought.height
-
-            Rectangle {
-                width: 2
-                height: thought.height
-                radius: 1
-                color: Theme.lineStrong
-            }
-
-            Text {
-                id: thought
-
-                x: Theme.space12
-                width: parent.width - x
-                // while it thinks, its last words: the rest is there once it has answered
-                text: frame.thinking && frame.reasoning.length > 1500 ? "…" + frame.reasoning.slice(-1500) : frame.reasoning
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                color: Theme.textMuted
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSize
-                lineHeight: Math.round(19 * Theme.zoom)
-                lineHeightMode: Text.FixedHeight
-            }
+        ThoughtText {
+            // while it thinks, its last words: the rest is there once it has answered
+            text: frame.thinking && frame.reasoning.length > 1500 ? "…" + frame.reasoning.slice(-1500) : frame.reasoning
         }
     }
 

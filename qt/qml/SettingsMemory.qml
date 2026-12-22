@@ -179,7 +179,7 @@ SettingsSheet {
                     width: Math.round(4 * Theme.zoom)
                     height: width
                     radius: 1
-                    color: fact.modelData.out ? Theme.textFaint : Theme.textMuted
+                    color: Theme.textMuted
                 }
 
                 Text {
@@ -190,7 +190,7 @@ SettingsSheet {
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
                     text: fact.modelData.text
-                    color: fact.modelData.out ? Theme.textFaint : Theme.text
+                    color: fact.modelData.out ? Theme.textMuted : Theme.text
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize
                 }
@@ -350,7 +350,7 @@ SettingsSheet {
                         selectionColor: Theme.selection
                         selectedTextColor: Theme.text
                         placeholderText: qsTr("- One fact a line, like this")
-                        placeholderTextColor: Theme.textFaint
+                        placeholderTextColor: Theme.textMuted
                         font.family: Theme.monoFamily
                         font.pixelSize: Theme.monoSize
                         background: null

@@ -545,7 +545,7 @@ FormDialog {
                 topPadding: Theme.space4
                 bottomPadding: Theme.space4
                 text: ed.listed !== null ? qsTr("%1's list").arg(ed.company ? ed.company.name : "") : qsTr("Models LocalLM knows")
-                color: Theme.textFaint
+                color: Theme.textMuted
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.monoSizeCaps
                 font.capitalization: Font.AllUppercase

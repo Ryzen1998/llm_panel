@@ -12,7 +12,20 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
     User,
+    /// A code block in the user's message.
+    UserCode,
     Block(Kind),
+}
+
+impl RowKind {
+    pub fn is_code(self) -> bool {
+        matches!(self, RowKind::UserCode | RowKind::Block(Kind::Code))
+    }
+
+    /// A row of the user's message.
+    pub fn is_user(self) -> bool {
+        matches!(self, RowKind::User | RowKind::UserCode)
+    }
 }
 
 /// What every row of a message knows about the message.
@@ -132,8 +145,12 @@ pub fn rows_of(m: &Message, msg: usize, streaming: bool, compacted: bool, look: 
     };
     let empty = || Block { kind: Kind::Text, html: String::new(), code: String::new(), lang: String::new(), title: String::new(), id: String::new(), state: "" };
     let mut rows: Vec<Row> = if m.role == "user" {
-        let html = markdown::plain_html(&m.content);
-        vec![row(RowKind::User, Block { html, ..empty() })]
+        let mut rows: Vec<Row> = markdown::user_blocks(&m.content, look).into_iter().map(|b| row(if b.kind == Kind::Code { RowKind::UserCode } else { RowKind::User }, b)).collect();
+        if rows.is_empty() {
+            // files or pictures alone
+            rows.push(row(RowKind::User, empty()));
+        }
+        rows
     } else {
         markdown::blocks(&m.content, streaming, look).into_iter().map(|b| row(RowKind::Block(b.kind), b)).collect()
     };
@@ -162,21 +179,26 @@ struct Coloured {
 impl Colours {
     pub fn fill(&mut self, rows: &[Row], look: &Look) {
         let mut n = 0;
-        for r in rows.iter().filter(|r| r.kind == RowKind::Block(Kind::Code)) {
-            let (lang, code) = (&r.block.lang, &r.block.code);
-            if self.0.get(n).is_none_or(|c| c.by.lang() != lang) {
-                self.0.truncate(n);
-                self.0.push(Coloured { by: Highlighter::new(lang), code: String::new(), html: String::new() });
-            }
-            let c = &mut self.0[n];
-            if c.html.is_empty() || c.code != *code {
-                c.html = c.by.html(code, look);
-                c.code.clone_from(code);
-            }
-            *r.code_html.borrow_mut() = Some(c.html.clone());
+        for r in rows.iter().filter(|r| r.kind.is_code()) {
+            *r.code_html.borrow_mut() = Some(self.of(n, &r.block, look));
             n += 1;
         }
         self.0.truncate(n);
+    }
+
+    /// The colours of code block `n` of the message; those before it were asked for first.
+    pub fn of(&mut self, n: usize, block: &Block, look: &Look) -> String {
+        let (lang, code) = (&block.lang, &block.code);
+        if self.0.get(n).is_none_or(|c| c.by.lang() != lang) {
+            self.0.truncate(n);
+            self.0.push(Coloured { by: Highlighter::new(lang), code: String::new(), html: String::new() });
+        }
+        let c = &mut self.0[n];
+        if c.html.is_empty() || c.code != *code {
+            c.html = c.by.html(code, look);
+            c.code.clone_from(code);
+        }
+        c.html.clone()
     }
 
     pub fn clear(&mut self) {

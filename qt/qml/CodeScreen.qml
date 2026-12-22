@@ -25,6 +25,7 @@ Item {
     // what the model of this mode still needs: "" | start | loading | pick | restart
     readonly property string need: st.models ? st.models.need : ""
     readonly property alias moreMenu: moreMenu
+    readonly property alias moreButton: moreButton
     readonly property alias rulesMenu: rulesMenu
     readonly property alias card: card
     readonly property bool hasProject: !!st.project
@@ -86,7 +87,10 @@ Item {
     CodeItems {
         id: items
 
-        Component.onCompleted: show("transcript")
+        Component.onCompleted: {
+            setLook(Prose.look);
+            show("transcript");
+        }
     }
 
     Connections {
@@ -105,6 +109,11 @@ Item {
     Rectangle {
         id: head
 
+        // little room (the pane is open in a small window): the session's title, the amount used
+        // and the buttons stay; the project (the sidebar names it),
+        // the meter's cells and counts of nothing go
+        readonly property bool tight: width < Math.round(420 * Theme.zoom)
+
         width: parent.width
         height: Theme.barHeight
         color: Theme.bg1
@@ -120,7 +129,7 @@ Item {
                 id: crumbProject
 
                 anchors.verticalCenter: parent.verticalCenter
-                visible: scr.hasProject
+                visible: scr.hasProject && !head.tight
                 text: scr.st.projectName || ""
                 color: Theme.textMuted
                 font.family: Theme.fontFamily
@@ -131,7 +140,7 @@ Item {
                 id: crumbSlash
 
                 anchors.verticalCenter: parent.verticalCenter
-                visible: scr.hasProject
+                visible: crumbProject.visible
                 text: "/"
                 color: Theme.textFaint
                 font.family: Theme.fontFamily
@@ -165,6 +174,7 @@ Item {
                 spacing: Theme.space6
 
                 Meter {
+                    visible: !head.tight
                     anchors.verticalCenter: parent.verticalCenter
                     value: scr.st.budget > 0 ? scr.st.ctxUsed / scr.st.budget : 0
                     tone: scr.st.budget > 0 && scr.st.ctxUsed / scr.st.budget > 0.85 ? "warn" : ""
@@ -182,7 +192,7 @@ Item {
             AbstractButton {
                 id: rulesButton
 
-                visible: scr.hasProject
+                visible: scr.hasProject && (!head.tight || (scr.st.rules || []).length > 0)
                 anchors.verticalCenter: parent.verticalCenter
                 width: rulesRow.implicitWidth + Theme.space8
                 height: Math.round(24 * Theme.zoom)
@@ -195,10 +205,12 @@ Item {
                     color: rulesButton.hovered ? Theme.bg3 : "transparent"
                 }
 
+                leftPadding: Theme.space4
+                rightPadding: Theme.space4
+
                 contentItem: Row {
                     id: rulesRow
 
-                    x: Theme.space4
                     spacing: Theme.space4
 
                     Icon {
@@ -220,7 +232,7 @@ Item {
             AbstractButton {
                 id: mcpButton
 
-                visible: scr.hasProject
+                visible: scr.hasProject && (!head.tight || scr.st.mcpBroken === true || mcpCount.text !== "0")
                 anchors.verticalCenter: parent.verticalCenter
                 width: mcpRow.implicitWidth + Theme.space8
                 height: Math.round(24 * Theme.zoom)
@@ -233,10 +245,12 @@ Item {
                     color: mcpButton.hovered ? Theme.bg3 : "transparent"
                 }
 
+                leftPadding: Theme.space4
+                rightPadding: Theme.space4
+
                 contentItem: Row {
                     id: mcpRow
 
-                    x: Theme.space4
                     spacing: Theme.space4
 
                     Icon {
@@ -247,6 +261,8 @@ Item {
                     }
 
                     Text {
+                        id: mcpCount
+
                         anchors.verticalCenter: parent.verticalCenter
                         text: scr.st.mcpOn ? scr.st.mcpOn[0] + scr.st.mcpOn[1] : 0
                         color: Theme.textMuted
@@ -346,7 +362,7 @@ Item {
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: qsTr("or drop a folder on the window")
-            color: Theme.textFaint
+            color: Theme.textMuted
             font.family: Theme.monoFamily
             font.pixelSize: Theme.monoSizeSmall
         }
@@ -367,7 +383,7 @@ Item {
                 leftPadding: Theme.space4
                 verticalAlignment: Text.AlignVCenter
                 text: qsTr("Recent projects")
-                color: Theme.textFaint
+                color: Theme.textMuted
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.monoSizeCaps
                 font.capitalization: Font.AllUppercase
@@ -398,8 +414,9 @@ Item {
                         }
                     }
 
+                    leftPadding: Theme.space4
+
                     contentItem: Row {
-                        x: Theme.space4
                         spacing: Theme.space8
 
                         Icon {
@@ -436,7 +453,7 @@ Item {
                         anchors.rightMargin: Theme.space4
                         anchors.verticalCenter: parent.verticalCenter
                         text: proj.modelData.detail || ""
-                        color: Theme.textFaint
+                        color: Theme.textMuted
                         font.family: Theme.monoFamily
                         font.pixelSize: Theme.monoSizeSmall
                     }
@@ -508,7 +525,6 @@ Item {
         model: items
         spacing: 0
         boundsBehavior: Flickable.StopAtBounds
-        topMargin: Theme.space16
         bottomMargin: Theme.space16
         property bool follow: true
         onMovementEnded: follow = atYEnd
@@ -520,6 +536,7 @@ Item {
         ScrollBar.vertical: Scroller {}
 
         delegate: CodeRow {
+            writing: scr.st.running === true && index === list.count - 1
             agent: scr.st.modelName ? scr.st.modelName.split(" ")[0] : qsTr("Agent")
             onAct: (name, args) => scr.act(name, args)
         }
@@ -542,7 +559,7 @@ Item {
         id: dock
 
         visible: scr.hasProject && (!scr.st.down || scr.stoppedHere)
-        width: Math.max(200, Math.min(Theme.contentWidth, parent.width - 2 * Theme.space16))
+        width: Math.max(200, Math.min(Theme.contentWidth, parent.width - 2 * Theme.pagePadding))
         x: Math.round((parent.width - width) / 2)
         y: parent.height - height - Theme.space12
         spacing: Theme.space8
@@ -672,6 +689,7 @@ Item {
             mcp: scr.st.mcpAsk || null
             mode: scr.st.mode || "ask"
             typed: composer.text
+            room: scr.height - head.height - composer.height - Theme.space32
             onAct: (name, args) => {
                 scr.act(name, args);
                 if (name === "keepPlanning")
@@ -755,7 +773,7 @@ Item {
             topPadding: Theme.space4
             bottomPadding: Theme.space4
             text: qsTr("Approval mode · this project")
-            color: Theme.textFaint
+            color: Theme.textMuted
             font.family: Theme.monoFamily
             font.pixelSize: Theme.monoSizeCaps
             font.capitalization: Font.AllUppercase
@@ -853,7 +871,7 @@ Item {
             topPadding: Theme.space4
             bottomPadding: Theme.space4
             text: (scr.st.rules || []).length > 0 ? qsTr("Always allowed in this session") : qsTr("Nothing is always allowed in this session")
-            color: Theme.textFaint
+            color: Theme.textMuted
             font.family: Theme.monoFamily
             font.pixelSize: Theme.monoSizeCaps
             font.capitalization: Font.AllUppercase

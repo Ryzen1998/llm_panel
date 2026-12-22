@@ -1016,6 +1016,23 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     app's window and storage, Internet off and on against local canaries with a hosts file for rebinding,
     Remove from the window and from Settings); `apps_gallery.py` draws the screens from `qt/qml`;
     `apps/compare.py` puts the two side by side; `net_check.py` (curl) and `net_canary.py` check the proxy.
+- Shared look (polish, 2026-12-22; SPEC sections 3, 5 and 7):
+  - A message's words are drawn by shared parts: `MessageBody` (a whole message from `Backend.blocks(text, look)` or the
+    Code rows' `blocks` role; one `ListModel` entry a block, as a Repeater given a number makes every block again when
+    it changes), `ProseText` (rich text, tables that scroll sideways, code chips), `CodeBox`; `Avatar`,
+    `ThoughtPill`, `ThoughtText`. A user's message (`markdown::user_blocks`) stays as typed but for closed fences and
+    backticks. Inline code has a no-break space at each end, by which `Prose.chips` finds it: no `white-space:nowrap` there.
+  - `code_rows::places` works out what a row shows of its neighbours (`Place`: the head, the gap over it, a thought folded
+    into the head or the step after it, a blank one hidden), compared in `List::sync`.
+  - `Toast` is a stack: `show(words, bad, stay)`. Errors stay by their length with a ×; `stay` (the core's
+    `load_error`, sent through `Out::Toast`) until closed; the time runs only while the window is active and drawn.
+  - `StatusBar` says only what shows nowhere else; the git branch is read from `.git/HEAD` (`code::git_branch`, every 2 s
+    at most while the Code screen is open).
+  - A new chat's composer sits in the middle (`EmptyChat.composerY`, `Main.qml`'s `settle`), at the foot at once when the
+    system asks for less motion (`win.calm`).
+  - Narrow windows: hints, then words, then the thing itself go (`head.tight`, `bar.narrow` / `tiny`); a plan's card
+    scrolls in the `room` left. The rail's dot opens the model menu with Start and Stop, and `win.note` says so.
+  - Words are `textMuted` or lighter; `textFaint` is for disabled, decoration and line numbers.
 - Tests and test windows: a fake HOME always. `LLM_PANEL_QT_DEMO=1 HOME=<fake> locallm-app --demo-data` writes 12
   made-up chats (one of 500 messages, one with an artifact of each kind) and settings that name no model server; it
   refuses the real home or a folder with chats. `LLM_PANEL_QT_STEPS` (`;`-separated, then more on stdin) drives the
@@ -1035,7 +1052,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (108): `standalone.rs`'s 5, `code.rs`'s 7 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 5, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 4 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 2 (steps on the
+  - Unit tests (108, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 5, `code.rs`'s 7 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 5, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 4 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 2 (steps on the
     design's rows, times and sizes); `rows.rs`'s 6 (streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 31 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
@@ -1074,6 +1091,11 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   - Company models: `CODE_VENDORS=PORT code-run.sh` starts `fake_vendors.py` too and turns the choice of models on
     (`LLM_PANEL_QT_CODE_VENDORS`): `profiles.txt` (the editor), `keynote.txt` (what protects the key, at 125 %), `code-models.txt`, `code-models-more.txt`. Steps:
     `editor:ACT[=VALUE]`, `codemenu:model`, `codewait:server|waits|need`. Without it Code uses one scripted model.
+  - Polish scenarios: `polish-code.txt` (the transcript's rhythm, tables, plan; with `code-run.sh`), `polish-chat.txt`,
+    `polish-new.txt` (a new chat, the messages over the composer), `polish-models.txt` (40 models, less motion) and
+    `polish-rail.txt` (Start and Stop from the rail). Steps: `toast:!TEXT` (an error), `toast:!!TEXT` (stays),
+    `manymodels:N`, `calm:1`. `key` goes to the window with the focus and doesn't wait for `app` steps: put a `mark`
+    before it, and run scenarios with keys one at a time on a display.
   - Parity scenarios: `parity-temp.txt` (temporary chats, instructions, presets, Compact's menu), `parity-chat.txt` (on
     a home seeded by `parity-seed.py`, run with `design/qt/drive.py`: edit, Get a reply, files and summary in full,
     folders, text size, Esc, artifacts saved), `parity-code.txt` (with `code-run.sh`: the Code screen's keys).
@@ -1132,38 +1154,37 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
-- **2026-12-22, safety fixes** (branch `claude/safety-fixes`, cut from `claude/model-vendors`, not merged): the words
-  could go to another model than the screen named; a mode set in Settings didn't reach the gate; a step prepared as the
-  model changed ended the turn; a plan whose model was refused left the agent waiting; memory turned off still went out
-  in new Code sessions; a file taken off an edited message was sent; the local model never unloaded after dsh died with a
-  plan waiting; Esc didn't close the Code pane. See "Models from companies" and the Code screen's notes. New kit
-  scenarios: `code-models-follow.txt`, `code-modes.txt`, `code-memory.txt`. 701 workspace tests, 53 jail tests and all
-  45 kit scenarios pass, with scripted models only.
-- **2026-12-22, the guard and the API keys** (branch `claude/guard-fixes`, not merged): from a safety audit. The agent
-  could read the keys' file (`xargs`, `git diff --no-index`, a failed `cd`, any script): it's in a folder of its own now,
-  hidden by a namespace (see "The wall"). In Turbo and Review a keyword (`if …; then rm -rf ../x; fi`), a failed `cd` or
-  `find -exec sh -c` ran without the card: the guard has a shell reader now. "Always allow" for a command held in any
-  folder. 702 workspace tests; jail 50 with a key and without (but for the race named under "Build, test, install");
-  the same wall test in systemd scopes. Tried on this kernel (ptrace_scope 1) only; Windows compiled only.
-- **2026-12-22, Review and the user's own work** (branch `claude/review-fixes`, not merged): Review could undo or delete
-  what the user did. After a quit or crash in the middle of a task, everything changed since was listed as the agent's;
-  Reject wrote over edits made after the list; the agent didn't hear of rejected files once the screen was left; a
-  failed snapshot dropped what was typed since. Found on the way: Reject wrote through a folder replaced by a link,
-  turned links into files, and deleted a file over 8 MiB the agent had only moved (its only copy). See "Review" under
-  "Approval modes". Limits: what the user changes while an agent's command or subagent runs, or before an edit of the
-  agent's to the same file, still counts as the agent's (what Reject takes out is kept). There's no Undo for a Reject
-  in the window. Tried on private displays and in the jail only; Windows compiled only.
-- **2026-12-22, small fixes 3** (branch `claude/small-fixes-3`, not merged): the smaller findings of the safety audit.
-  A summary cut at its limit no longer replaces the chat; cut replies say so; thinking isn't in the context meter. A
-  chat whose save failed is saved again at quit (`Core::unsaved`, told on the desktop if it still can't be), and nothing
-  is said to be saved, moved or deleted that isn't. The install script's undo (see "Install on this computer") and the
-  profiles after it; an endpoint's key stays with its server. Save as and Export ask about a file the dialog didn't
-  (the ending added after it). The MCP page's project is the Code screen's. An early edit in a full chat doesn't
-  compact it; a refused edit comes back as that edit, what was typed since waits. SIGTERM (a logout) saves the reply so far
-  and closes with no quit prompt (the chat thread sees `stop_requested`). Kit: `chat-term.txt`, `chat-refused-edit.txt`,
-  `save-asks.txt`, and drive.py's `termapp`. No real key or company was used. Test servers bind port 0 themselves and say which
-  they got (`fake_vendors.py 0`): a port picked, freed and bound later could be another test's (`tests/vendors.rs` failed
-  1 run in 20; 80 of 80 pass now). `fake_server::free_port` stays below the ports the system hands out.
+- **2026-12-22, tonight's five branches in one** (branch `claude/final-merge`, not merged into main: `claude/safety-fixes`,
+  `claude/guard-fixes`, `claude/review-fixes`, `claude/small-fixes-3`, `claude/qt-polish`, all from `a58c1b3`). Scripted models and
+  made-up keys only, private displays and the jail only, this kernel (ptrace_scope 1) only; Windows not looked at.
+  - **Which model, which mode:** the words could go to another model than the screen named; a mode set in Settings didn't
+    reach the gate; a step prepared as the model changed ended the turn; a plan whose model was refused left the agent
+    waiting; memory turned off still went out in new Code sessions; a file taken off an edited message was sent; the local
+    model never unloaded after dsh died with a plan waiting; Esc didn't close the Code pane.
+  - **The guard and the API keys:** the agent could read the keys' file (`xargs`, `git diff --no-index`, a failed `cd`, any
+    script): it's in a folder of its own, hidden by a namespace (see "The wall"). In Turbo and Review a keyword
+    (`if …; then rm -rf ../x; fi`), a failed `cd` or `find -exec sh -c` ran without the card: the guard has a shell
+    reader. "Always allow" for a command held in any folder.
+  - **Review and the user's own work:** after a quit or crash in a task, everything changed since was listed as the
+    agent's; Reject wrote over edits made after the list, wrote through a folder replaced by a link, turned links into
+    files, and deleted a file over 8 MiB the agent had only moved; the agent didn't hear of rejected files once the screen
+    was left; a failed snapshot dropped what was typed since. See "Review" under "Approval modes". Limits: what the user
+    changes while an agent's command or subagent runs, or before an edit of the agent's to the same file, still counts as
+    the agent's (what Reject takes out is kept). There's no Undo for a Reject in the window.
+  - **Small fixes:** a summary cut at its limit no longer replaces the chat; cut replies say so; thinking isn't in the
+    context meter. A chat whose save failed is saved again at quit (`Core::unsaved`, told on the desktop if it still
+    can't be), and nothing is said to be saved, moved or deleted that isn't. The install script's undo and the profiles
+    after it; an endpoint's key stays with its server. Save as and Export ask about a file the dialog didn't. The MCP
+    page's project is the Code screen's. An early edit in a full chat doesn't compact it; a refused edit comes back as
+    that edit. SIGTERM (a logout) saves the reply so far and closes with no quit prompt (the chat thread sees
+    `stop_requested`). Test servers bind port 0 themselves and say which they got.
+  - **Polish:** the Code transcript has Chat's rhythm and drawing, blank thoughts are gone and others fold into the head or
+    a step, tables and inline code follow the design, small text is 12 px at 4.5 : 1 or better, the status bar repeats
+    nothing and has the git branch, a new chat's composer starts in the middle, errors stay until they can be read, menus
+    stay in the window and scroll. In small windows nothing draws over itself, and the model can be started from the rail
+    (there was no way before). See "Shared look" under "Qt app".
+  - **Found while joining them:** a plan built in Review during a task that had its snapshot took a second one, so what
+    the agent changed before was no longer listed (`CodeState::build`).
 - **2026-12-22, models from companies** (branch `claude/model-vendors`, not merged into main; it has `claude/qt-combine`
   `129971c` in it): DeepSeek, OpenAI and Anthropic with the user's own keys in Chat and Code, a key file, and a model for
   Plan and one for Build (see "Models from companies"). A plan's row now says "you approved it". 688 workspace tests, 46
