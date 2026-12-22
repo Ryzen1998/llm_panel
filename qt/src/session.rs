@@ -203,7 +203,8 @@ pub enum Out {
     List(Vec<ChatItem>, Vec<String>),
     View(u64, ViewUpdate),
     Status(Status),
-    Toast { text: String, err: bool },
+    /// `stay`: until the person closes it.
+    Toast { text: String, err: bool, stay: bool },
     /// A send that didn't reach the chat, given back to the view that sent it. `edit`: it was to
     /// take the place of this message of this chat.
     Rejected { view: u64, text: String, atts: Vec<Attachment>, edit: Option<(String, usize)>, reason: String },
@@ -755,7 +756,7 @@ impl Session {
             d => d.strip_prefix("~/").map(|r| home.join(r).to_string_lossy().into_owned()).unwrap_or_else(|| d.to_string()),
         };
         if !Path::new(&dir).is_dir() {
-            self.out.push(Out::Toast { text: "That folder no longer exists".into(), err: true });
+            self.out.push(Out::Toast { text: "That folder no longer exists".into(), err: true, stay: false });
             self.core.forget_project(&dir);
             return;
         }
@@ -763,17 +764,17 @@ impl Session {
         let launch = match tools::plan(tool, &dir, &self.profile(), self.tool_ctx()) {
             Ok(l) => l,
             Err(e) => {
-                self.out.push(Out::Toast { text: e, err: true });
+                self.out.push(Out::Toast { text: e, err: true, stay: false });
                 return;
             }
         };
         if let Some(w) = &launch.warning {
-            self.out.push(Out::Toast { text: w.clone(), err: true });
+            self.out.push(Out::Toast { text: w.clone(), err: true, stay: false });
         }
         match (self.launcher)(&launch) {
             Ok(child) => self.opened.push((launch.label(), child)),
             Err(e) => {
-                self.out.push(Out::Toast { text: e, err: true });
+                self.out.push(Out::Toast { text: e, err: true, stay: false });
                 return;
             }
         }
@@ -787,7 +788,7 @@ impl Session {
         } else {
             format!("{name} opened")
         };
-        self.out.push(Out::Toast { text, err: false });
+        self.out.push(Out::Toast { text, err: false, stay: false });
         if tool.per_project() {
             self.core.remember_project(&dir);
         }
@@ -824,7 +825,7 @@ impl Session {
                 } else if st.is_some_and(|s| s.ctx_sel != ctx) && self.core.agent.task() {
                     // (egui has the model stopped first; here the reload would end the task)
                     let text = "The coding agent is using the model. Change the context size when its task ends, or stop the task first.".into();
-                    self.out.push(Out::Toast { text, err: true });
+                    self.out.push(Out::Toast { text, err: true, stay: false });
                 } else if st.is_some_and(|s| s.ctx_sel != ctx) {
                     self.reload = Some(ctx);
                     self.core.handle(SELF, Cmd::StopModel);
@@ -954,7 +955,7 @@ impl Session {
                     match r {
                         Ok(fact) => self.out.push(Out::Fact { view: f.view, msg: f.msg, fact }),
                         Err(e) if e == api::CANCELLED => {}
-                        Err(e) => self.out.push(Out::Toast { text: format!("Couldn't suggest a fact: {e}"), err: true }),
+                        Err(e) => self.out.push(Out::Toast { text: format!("Couldn't suggest a fact: {e}"), err: true, stay: false }),
                     }
                 }
                 Err(TryRecvError::Empty) => i += 1,
@@ -1011,7 +1012,9 @@ impl Session {
                         v.status_err = err;
                         v.touched = true;
                     }
-                    self.out.push(Out::Toast { text, err });
+                    // the settings couldn't be read: the only word on it, so it waits to be closed
+                    let stay = err && self.core.load_error() == Some(text.as_str());
+                    self.out.push(Out::Toast { text, err, stay });
                 }
                 Ev::SendRejected { chat_id, text, attachments, edit, reason, .. } => {
                     // refused because the model isn't running: say what to do
@@ -1037,7 +1040,7 @@ impl Session {
                         }
                     }
                 }
-                Ev::ExportExists { path, .. } => self.out.push(Out::Toast { text: format!("{path} already exists"), err: true }),
+                Ev::ExportExists { path, .. } => self.out.push(Out::Toast { text: format!("{path} already exists"), err: true, stay: false }),
                 Ev::Found { query, hits } => self.out.push(Out::Found { query, hits }),
                 Ev::Log { .. } | Ev::Bye => {}
             }
@@ -1942,7 +1945,7 @@ mod tests {
             t.until("it to stay folded", |t| t.s.collapsed() == ["Projects"]);
             // not onto another folder's name, and not to nothing
             t.act(Act::Core(Cmd::RenameFolder { name: "Projects".into(), to: "Home".into() }));
-            assert!(t.other.iter().any(|o| matches!(o, Out::Toast { text, err: true } if text.contains("already a folder named Home"))));
+            assert!(t.other.iter().any(|o| matches!(o, Out::Toast { text, err: true, .. } if text.contains("already a folder named Home"))));
             t.act(Act::Core(Cmd::RenameFolder { name: "Projects".into(), to: "  ".into() }));
             assert_eq!(t.saved().folder.as_deref(), Some("Projects"));
             // deleted: the chat is still there, on disk and in the list, out of the folder
@@ -2247,7 +2250,7 @@ mod tests {
             // another context size would stop the model under the task
             t.s.server(ServerAct::Context(65536));
             stays(&mut t, 100, "a context size picked during a task");
-            assert!(t.other.iter().any(|o| matches!(o, Out::Toast { text, err: true } if text.contains("coding agent is using the model"))));
+            assert!(t.other.iter().any(|o| matches!(o, Out::Toast { text, err: true, .. } if text.contains("coding agent is using the model"))));
             // a card waits for the user: the time counts from then
             agent.set(true, false);
             stays(&mut t, 350, "the time counts from the card");

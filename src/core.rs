@@ -406,6 +406,10 @@ impl Core {
     pub fn take_out(&mut self) -> Vec<(Option<u64>, Ev)> {
         std::mem::take(&mut self.out)
     }
+    /// Why the settings couldn't be read, while the defaults are in use (`hello` tells it).
+    pub fn load_error(&self) -> Option<&str> {
+        self.s.load_error.as_deref()
+    }
     /// True while text is streaming or attachments are loading, so the daemon loop should poll quickly.
     pub fn streaming(&self) -> bool {
         self.live.is_some() || self.loading.is_some()

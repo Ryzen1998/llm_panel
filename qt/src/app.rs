@@ -240,9 +240,10 @@ pub mod qobject {
         /// The quit prompt's "Quit and stop them": quitting stops what `running` names.
         #[qinvokable]
         fn stop_all_on_quit(self: &Backend);
-        /// Something to tell the user for a moment ("Conversation compacted", an error).
+        /// Something to tell the user for a moment ("Conversation compacted", an error). `stay`:
+        /// until they close it.
         #[qsignal]
-        fn toast(self: Pin<&mut Backend>, text: QString, error: bool);
+        fn toast(self: Pin<&mut Backend>, text: QString, error: bool, stay: bool);
     }
 }
 
@@ -718,11 +719,11 @@ impl qobject::Backend {
     }
 
     /// From the chat thread: a toast.
-    pub fn show_toast(self: Pin<&mut Self>, text: String, err: bool) {
+    pub fn show_toast(self: Pin<&mut Self>, text: String, err: bool, stay: bool) {
         if self.testing {
             println!("toast: {}{text}", if err { "error: " } else { "" });
         }
-        self.toast(QString::from(text.as_str()), err);
+        self.toast(QString::from(text.as_str()), err, stay);
     }
 
     fn blocks(&self, text: &QString, look: &QString) -> QString {
