@@ -37,6 +37,9 @@ public:
     // An area as tall as what it holds (it scrolls or clips sideways only): what's in view below it
     // is then told from the list around it, so `show` draws the lines on the screen, not all.
     Q_INVOKABLE void sideways(QQuickItem *area);
+    // The pointer over a TextEdit means the line nearest to it (aim.h). For every text that can be
+    // selected.
+    Q_INVOKABLE void aim(QQuickItem *edit);
     // Milliseconds on a steady clock since the app started.
     Q_INVOKABLE double now() const;
     // Records the time of every frame the window shows (from Qt's render thread).

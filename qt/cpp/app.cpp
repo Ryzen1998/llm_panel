@@ -58,6 +58,8 @@ namespace {
     return QString::fromUtf8(s.data(), qsizetype(s.size()));
 }
 
+} // namespace
+
 // What both windows share: the style, the bundled fonts, the text as the system draws it.
 void setLook()
 {
@@ -75,8 +77,6 @@ void setLook()
     QGuiApplication::setFont(font);
     QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);
 }
-
-} // namespace
 
 std::int32_t run()
 {

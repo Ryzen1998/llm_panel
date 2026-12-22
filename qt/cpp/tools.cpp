@@ -1,4 +1,5 @@
 #include "tools.h"
+#include "aim.h"
 #include "richtext.h"
 
 #include <QClipboard>
@@ -48,6 +49,12 @@ void Tools::sideways(QQuickItem *area)
         area->setFlag(QQuickItem::ItemIsViewport, false);
 }
 
+void Tools::aim(QQuickItem *edit)
+{
+    if (edit)
+        edit->installEventFilter(this);
+}
+
 double Tools::now() const
 {
     return double(m_clock.nsecsElapsed()) / 1e6;
@@ -67,8 +74,9 @@ bool Tools::eventFilter(QObject *of, QEvent *event)
             m_exposed = now;
             emit exposedChanged();
         }
+        return false;
     }
-    return false;
+    return !of->isWindowType() && lp::aimEvent(of, event);
 }
 
 void Tools::watchFrames(QQuickWindow *window)

@@ -343,6 +343,90 @@ mod tests {
         }
     }
 
+    /// Every kind of text that can be selected (`cpp/aim.cpp`): a double click takes the word under
+    /// the pointer at each row of pixels, down to halfway to the next line, and a link is found there
+    /// too. In a process of its own, since it needs Qt's application object.
+    #[test]
+    fn the_pointer_takes_the_line_it_is_on() {
+        const MARK: &str = "LP_TEST_AIM";
+        if std::env::var_os(MARK).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "rows::tests::the_pointer_takes_the_line_it_is_on", "--nocapture"])
+                .env(MARK, "1")
+                .env("QT_QPA_PLATFORM", "offscreen")
+                .env("QT_QUICK_BACKEND", "software")
+                .output()
+                .unwrap();
+            // `cargo test the_pointer -- --nocapture` shows the table, without the fix and with it
+            println!("{}", String::from_utf8_lossy(&out.stdout));
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let look = Look { syntax: "graphite".into(), ..Default::default() };
+        let long = "Alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango uniform victor whiskey";
+        let linked = "Alpha bravo [charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo](https://example.com) sierra";
+        let code = "fn alpha() {\n    let bravo = charlie(delta);\n\n    echo(foxtrot, golf);\n}\n";
+        let text = |md: &str| {
+            let b = markdown::blocks(md, false, &look);
+            assert_eq!(b.len(), 1, "{md}");
+            // (a table with room for its columns: a wider one scrolls, its end out of the pointer's reach)
+            serde_json::json!({"html": b[0].html, "width": if md.starts_with('|') { 460 } else { 330 }})
+        };
+        let coloured = |wrap: bool| serde_json::json!({"code": code.repeat(3), "codeHtml": markdown::highlight(&code.repeat(3), "rust", &look), "lang": "rust", "wrap": wrap, "width": 220});
+        let mine = |t: &str| serde_json::json!({"html": markdown::user_blocks(t, &look)[0].html, "plain": true, "width": 330});
+        let whole = markdown::blocks_json(&markdown::prose_blocks(&format!("{long}\n\n```rust\n{code}```\n\n- {long}"), &look), false, |b| markdown::highlight(&b.code, &b.lang, &look));
+        let kinds = [
+            ("paragraph", "ProseText", text(long)),
+            ("heading 1", "ProseText", text(&format!("# {long}"))),
+            ("heading 2", "ProseText", text(&format!("## {long}"))),
+            ("heading 3", "ProseText", text(&format!("### {long}"))),
+            ("list", "ProseText", text(&format!("- {long}\n- short words\n  - {long}\n- last words"))),
+            ("numbered list", "ProseText", text(&format!("1. {long}\n2. short words"))),
+            ("quote", "ProseText", text(&format!("> {long}"))),
+            ("table", "ProseText", text(&format!("| first head | second head |\n|---|--:|\n| {long} | short words |\n| next words | {long} |"))),
+            ("inline code", "ProseText", text(&long.replace("delta echo", "`delta echo`").replace("papa", "`papa`"))),
+            ("bold", "ProseText", text(&long.replace("kilo lima", "**kilo lima**"))),
+            ("link", "ProseText", text(linked)),
+            ("link in a table", "ProseText", text("| first head | second head |\n|---|---|\n| [alpha bravo](https://example.com) | short words |")),
+            ("your message", "ProseText", mine(&format!("{long}\nsecond line\n\nfourth line"))),
+            ("code", "CodeBox", coloured(false)),
+            ("code, wrapped", "CodeBox", coloured(true)),
+            ("a whole message", "MessageBody", serde_json::json!({"blocks": whole, "width": 330})),
+        ];
+        let items: Vec<String> = kinds.iter().map(|(name, qml, props)| format!("{name}\u{1}{qml}\u{1}{props}")).collect();
+        let mut bad = String::new();
+        for zoom in [0.9, 1.0, 1.1, 1.25] {
+            let of = |with: bool| crate::start::ffi::rows_picked(&items.join("\0"), zoom, with);
+            let (before, after) = (of(false), of(true));
+            assert_eq!(after.lines().count(), kinds.len());
+            println!("text size {zoom}: kind, line height, rows tried, rows that took another word: without the fix, with it");
+            for (b, a) in before.lines().zip(after.lines()) {
+                let (b, a): (Vec<&str>, Vec<&str>) = (b.split('\t').collect(), a.split('\t').collect());
+                println!("  {:<18}{:>4}{:>6}{:>6}{:>6}  {}", a[0], a[1], a[2], b[3], a[3], b[4]);
+                if a[2] == "0" || a[3] != "0" {
+                    bad += &format!("size {zoom}: {}\n", a.join(", "));
+                }
+            }
+        }
+        assert_eq!(bad, "");
+    }
+
+    /// Every text the user can select has the filter that test tries: a new one mustn't miss it.
+    #[test]
+    fn every_text_that_can_be_selected_has_the_pointer_right() {
+        let (mut edits, mut bad) = (0, Vec::new());
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/qml")).unwrap() {
+            let f = f.unwrap().path();
+            let text = std::fs::read_to_string(&f).unwrap();
+            let n = text.lines().filter(|l| l.trim() == "TextEdit {").count();
+            edits += n;
+            if n != text.matches("Tools.aim(").count() {
+                bad.push(f);
+            }
+        }
+        assert!(edits >= 5 && bad.is_empty(), "{edits} texts; without Tools.aim: {bad:?}");
+    }
+
     /// The window adds a streaming block's new lines to what it shows (`cpp/richtext.cpp`): the
     /// text, colours and formats of every line come out as if the block had been set whole.
     /// In a process of its own, since it needs Qt's application object.

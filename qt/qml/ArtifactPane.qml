@@ -609,6 +609,8 @@ Rectangle {
                 TextEdit {
                     id: code
 
+                    Component.onCompleted: Tools.aim(code)
+
                     x: Math.round(52 * Theme.zoom)
                     // Qt sets a fixed line's text a pixel lower than the design's pictures do
                     y: Theme.space8 - 1

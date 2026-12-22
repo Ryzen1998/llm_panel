@@ -12,6 +12,8 @@ QtObject {
     }
     function sideways(area) {
     }
+    function aim(edit) {
+    }
     function copy(text: string) {
     }
 }

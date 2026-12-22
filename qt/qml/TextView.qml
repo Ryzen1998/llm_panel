@@ -150,6 +150,10 @@ Popup {
                     spacing: Theme.space8
 
                     TextEdit {
+                        id: plain
+
+                        Component.onCompleted: Tools.aim(plain)
+
                         visible: d.blocks === ""
                         width: col.width - 2 * col.padding
                         readOnly: true
