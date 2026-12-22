@@ -721,6 +721,23 @@ impl Core {
         Ok(())
     }
 
+    /// Setup has put Glimmer in its folder: it joins the list, and is the one in use when there's no
+    /// other model on this computer to start.
+    pub fn glimmer_installed(&mut self) {
+        let before = self.s.profile().clone();
+        let at = self.s.active_profile;
+        crate::setup::glimmer::installed(&mut self.s);
+        if self.server.info().status.running() {
+            self.s.active_profile = at;
+        }
+        crate::keys::settle(&mut self.s);
+        if *self.s.profile() != before {
+            self.server.set_profile(self.s.profile().clone());
+        }
+        self.sync_side();
+        self.save_settings();
+    }
+
     /// A client that shows artifacts gives its rule for the model here; replies get it while the
     /// `artifacts` setting is on (after the memory block, as the egui app had it).
     pub fn set_artifacts_rule(&mut self, rule: Option<String>) {

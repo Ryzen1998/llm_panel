@@ -18,6 +18,7 @@ locallm status           show what the daemon and model are doing
 locallm stop             stop the daemon and the model  (--keep-model leaves the model loaded)
 locallm install-service  write a systemd user unit that starts the daemon at login
 locallm setup            first-time install in the terminal  (--ctx N, --no-opencode, --force)
+locallm setup glimmer    Muse Glimmer 1.5 30B, a second model: what it needs, then asks  (--yes)
 locallm --version        print the version";
 
 fn main() {

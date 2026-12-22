@@ -3,6 +3,8 @@
 //! CUDA 13 cuBLAS (no sudo needed), Qwen4-35B-A3B-Unbound-NVFP4.basalt (~34.4 GB),
 //! and OpenCode wired directly to Basalt. The wizard's state and the install are here; the egui
 //! app draws it (`setup_ui.rs`).
+pub mod glimmer;
+
 use crate::programs::{self, CLI};
 use crate::platform::{self, Sig};
 use crate::repaint::Repaint;
@@ -65,7 +67,8 @@ pub fn place_setup_profile(profiles: &mut Vec<ModelProfile>, new: ModelProfile) 
 }
 
 pub fn needs_setup() -> bool {
-    !(server::has_basalt() && has_basalt_model() && start_script().is_file())
+    // (one local model is enough: Glimmer whole in its folder counts)
+    !(server::has_basalt() && has_basalt_model() && start_script().is_file()) && !crate::glimmer::missing(&crate::glimmer::folder()).is_empty()
 }
 
 /// The script that starts the bundled model by hand: `start-server.sh`, or `start-server.cmd` on
@@ -1083,6 +1086,9 @@ pub fn download_detail(cur: u64, expected: u64, mbps: f64) -> String {
 
 /// `llm-panel setup`: the same install as the GUI wizard, with progress printed to the terminal.
 pub fn run_cli(args: &[String]) -> Result<(), String> {
+    if args.first().is_some_and(|a| a == "glimmer") {
+        return glimmer::run_cli(&args[1..]);
+    }
     // the GUI and the daemon keep settings in memory and would overwrite what setup saves
     let _lock = crate::daemon::take_lock().ok_or_else(|| {
         format!("LocalLM is running (the window or the daemon) — close the window or run `{CLI} stop` first, then run setup again")

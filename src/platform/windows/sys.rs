@@ -86,6 +86,11 @@ fn exe_extensions() -> Vec<String> {
     pathext.split(';').filter(|e| e.starts_with('.')).map(|e| e.to_ascii_lowercase()).collect()
 }
 
+/// The Linux distribution: none here.
+pub fn distro() -> String {
+    String::new()
+}
+
 /// The first `name` in the folders of `PATH` (with the extensions of `PATHEXT` unless the name has
 /// one), as `where` finds it.
 pub fn which(name: &str) -> Option<PathBuf> {
