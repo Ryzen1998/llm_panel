@@ -943,6 +943,13 @@ ApplicationWindow {
                 height: parent.height - statusBar.height
                 paneOpen: win.codePane
                 onPaneToggled: win.codePane = !win.codePane
+                // (a pane that is open already stays on its tab: Review's count is on it)
+                onReviewReady: {
+                    if (win.codePane)
+                        return;
+                    codePane.tab = "changes";
+                    win.codePane = true;
+                }
                 onMcpRequested: win.openSettings("mcp")
                 onMemoryRequested: win.openSettings("memory")
                 onModelsRequested: win.openSettings("model")

@@ -1026,6 +1026,9 @@ Item {
             t.win.code.composer.submit();
             t.win.code.composer.text += arg.split("|")[1];
             break;
+        case "panestate":
+            log("pane " + (t.win.codePane ? t.codePane.tab : "closed") + " files " + t.win.code.toReview + " keys " + (t.win.code.composer.field.activeFocus ? "composer" : "elsewhere"));
+            break;
         case "codebox":
             {
                 // the composer's words, what they wait for, the user's messages in the transcript

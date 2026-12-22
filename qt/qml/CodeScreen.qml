@@ -33,6 +33,9 @@ Item {
     // (design/screens/code-error.png); with nothing to show, the error takes the screen
     readonly property bool stoppedHere: !!st.down && st.down.reason !== "notInstalled" && hasProject && items.count > 0
     property bool paneOpen: false
+    // Review's files that wait for a yes or no
+    readonly property int toReview: st.review ? st.review.rows.length : 0
+    property int reviewEnds: 0
 
     // A card's key (Y, A, N, 1 to 9) while the keyboard is somewhere else on the screen: as in the
     // composer, only while nothing is typed there.
@@ -42,6 +45,8 @@ Item {
     }
 
     signal paneToggled
+    // a task in Review mode has ended with files to look at
+    signal reviewReady
     signal mcpRequested
     signal memoryRequested
     signal modelsRequested
@@ -72,6 +77,10 @@ Item {
     }
 
     onSaidChanged: {
+        if ((said.reviewEnds || 0) > reviewEnds) {
+            reviewEnds = said.reviewEnds;
+            reviewReady();
+        }
         if (said.focus)
             composer.focusInput();
         if (said.scrollEnd)
@@ -273,7 +282,7 @@ Item {
             IconButton {
                 anchors.verticalCenter: parent.verticalCenter
                 iconName: "square-terminal"
-                text: scr.paneOpen ? qsTr("Hide the pane") : qsTr("Show the pane: changes, terminal, running")
+                text: scr.paneOpen ? qsTr("Hide the pane") : scr.toReview > 0 ? (scr.toReview === 1 ? qsTr("Show the pane: 1 file to review") : qsTr("Show the pane: %1 files to review").arg(scr.toReview)) : qsTr("Show the pane: changes, terminal, running")
                 hint: "Ctrl `"
                 checkable: true
                 checked: scr.paneOpen
@@ -284,8 +293,19 @@ Item {
                 StatusDot {
                     visible: !scr.paneOpen && !!scr.st.term && scr.st.term.busy
                     x: parent.width - width - 2
-                    y: 2
+                    y: scr.toReview > 0 ? parent.height - height - 2 : 2
                     tone: "ok"
+                }
+
+                CountPill {
+                    objectName: "code-to-review"
+                    visible: !scr.paneOpen && scr.toReview > 0
+                    x: parent.width - Math.round(width / 2) - Theme.space4
+                    y: -Theme.space4
+                    text: scr.toReview > 99 ? "99+" : scr.toReview
+                    // (over the icon: a colour of its own under the words)
+                    color: Theme.accent
+                    ink: Theme.bg0
                 }
             }
 

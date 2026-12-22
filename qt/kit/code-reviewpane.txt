@@ -1,0 +1,68 @@
+# A task in Review mode that ends with files to look at opens the pane on them, once; closed, its button has
+# their count; open on another tab, it stays there. Not in Turbo, not when a project with waiting files is
+# opened. Run with code-run.sh.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do codeact:mode:{"mode":"turbo"}
+do codefocus
+do codesend:Write a greeting program, please
+do codewait:sent
+do wait:800
+do panestate
+says pane closed files 0 keys composer
+mark review
+do codeact:mode:{"mode":"review"}
+do codeact:newSession
+do codesend:Please run scenario:patchin
+do codewait:sent
+do codewait:review
+do wait:500
+do panestate
+says pane changes files 1 keys composer
+do shot:SHOTS/review-opens.png
+mark closed
+do codepane:
+do wait:300
+do panestate
+says pane closed files 1
+do shot:SHOTS/review-count.png
+# a message that changes nothing is a task too: its end shows what still waits
+do codefocus
+do codesend:Say hello
+do codewait:sent
+do wait:800
+do panestate
+says pane changes files 1 keys composer
+mark other
+do codepane:running
+do codesend:Write a greeting program, please
+do codewait:sent
+do wait:1200
+do panestate
+says pane running files 2
+# another project and back: the count only
+do codepane:
+do codeact:openProject:{"dir":"HOMEDIR/proj/withmcp"}
+do wait:800
+do codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:review
+do wait:800
+mark back
+do panestate
+says pane closed files 2
+# a small window
+do codepane:
+do resize:900x640
+do codesend:Say hello
+do codewait:sent
+do wait:800
+do panestate
+says pane changes files 2
+do shot:SHOTS/review-small.png
+mark done
+quit

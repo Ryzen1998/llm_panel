@@ -1278,6 +1278,7 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "down": down,
         "card": card_json(st),
         // the message in the composer waits for this ("" when none does)
+        "reviewEnds": st.review_ends,
         "waits": st.waits.as_ref().map_or("", |w| w.why),
         "focus": st.focus_input,
         "scrollEnd": st.scroll_bottom,

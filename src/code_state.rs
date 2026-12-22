@@ -662,6 +662,8 @@ pub struct CodeState {
     pub send_after_pics: bool,
     /// What the user sent and the agent can't take yet ([`CodeState::submit`]).
     pub waits: Option<Waits>,
+    /// How many reviewed tasks have ended with files listed: the view shows them at each.
+    pub review_ends: u64,
     /// The message that starts a turn, until the agent has taken it: given back if it never does.
     pub on_way: Option<Held>,
     pub focus_input: bool,
@@ -832,6 +834,8 @@ pub struct Review {
     pub rows: Vec<Row>,
     pub jobs: VecDeque<Job>,
     pub running: Option<(Job, Receiver<JobDone>)>,
+    /// A task has just ended, and its files aren't listed yet.
+    ended: bool,
     /// The turn in flight is reviewed when it ends.
     pub armed: bool,
     /// The turn in flight isn't the screen's: a subagent works on after its turn. Reviewed when the
@@ -1089,6 +1093,7 @@ impl CodeState {
             pics_on_way: 0,
             send_after_pics: false,
             waits: None,
+            review_ends: 0,
             on_way: None,
             focus_input: true,
             blur_input: false,
@@ -2331,6 +2336,9 @@ impl CodeState {
         if matches!(job, Job::Finish { .. } | Job::Load) && !self.review.rows.is_empty() {
             self.review.collapsed = false;
         }
+        if matches!(job, Job::Finish { more: false, .. }) && std::mem::take(&mut self.review.ended) && !self.review.rows.is_empty() {
+            self.review_ends += 1;
+        }
         let noted = matches!(job, Job::Prepare(_)).then_some(done.result.is_ok());
         match (job, done.result) {
             (Job::Prepare(Then::Send(id)), Ok(())) => match self.held.take_if(|h| h.id == id) {
@@ -2488,6 +2496,7 @@ impl CodeState {
 
     fn end_reviewed_task(&mut self) {
         self.review.armed = false;
+        self.review.ended = true;
         self.review.last_end = Some(Instant::now());
         self.list_changes(false);
     }
@@ -4360,12 +4369,18 @@ pub(crate) mod tests {
             settle(c);
         };
 
+        // a task that changes nothing has nothing to show; one that does is shown once
+        task(&mut c, &|_| {});
+        assert_eq!(c.review_ends, 0);
         // a task without the terminal: nothing is marked
         task(&mut c, &|c| {
             agent_writes(c, "w1", &path("src/a.rs"), "b\n");
             command(c, "b1", || std::fs::write(path("made.txt"), "b\n").unwrap());
         });
-        assert_eq!(c.review.rows.len(), 2);
+        assert_eq!((c.review.rows.len(), c.review_ends), (2, 1));
+        c.queue_job(Job::List);
+        settle(&mut c);
+        assert_eq!(c.review_ends, 1);
         assert!(yours(&c).is_empty(), "{:?}", yours(&c));
         assert_eq!(c.review.banner(), "");
 
@@ -4394,6 +4409,7 @@ pub(crate) mod tests {
         c.open_project(dir.clone());
         settle(&mut c);
         assert_eq!(yours(&c), ["denied.rs", "notes.txt"]);
+        assert_eq!(c.review_ends, 0, "files that waited since an earlier start open nothing");
         c.job_done(Job::List, JobDone { result: Ok(()), done: vec![], changed: vec![], kept: None, rows: vec![] });
         assert_eq!(c.review.confirm_reject, None);
         let _ = std::fs::remove_dir_all(dir);

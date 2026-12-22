@@ -1186,6 +1186,8 @@ Windows PC).
     send yet" takes it back), the rest stays with a toast that says why. What the agent never read comes back too: refused
     by the engine (`agent::NOT_SENT`), lost with a crash, or steered in just before Stop, which empties dsh's inbox. The
     engine's changes to the composer reach the window as `Code.words(was, now)`, so words typed since stay. Kit: `code-enter.txt`.
+  - A task in Review mode that ends with files listed opens the pane on them (`CodeState::review_ends`), once per end; a
+    pane that's open already keeps its tab. Closed, its button carries the count of files that wait. Kit: `code-reviewpane.txt`.
 - **2026-12-22, speed and small fixes after the audit** (branch `claude/speed-fixes`, from `claude/final-merge`; not merged
   into main):
   - Compacting a company's chat asks at the last reply's thinking level, so its cache holds. Made-up servers only.

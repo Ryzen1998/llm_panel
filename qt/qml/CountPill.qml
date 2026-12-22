@@ -7,6 +7,7 @@ Rectangle {
 
     property string text
     property string tone: ""
+    property color ink: tone === "accent" ? Theme.accent : tone === "warn" ? Theme.warn : tone === "ok" ? Theme.ok : tone === "bad" ? Theme.bad : Theme.textDim
 
     implicitHeight: Math.round(15 * Theme.zoom)
     implicitWidth: Math.max(implicitHeight, label.implicitWidth + 2 * Math.round(5 * Theme.zoom))
@@ -18,7 +19,7 @@ Rectangle {
 
         anchors.centerIn: parent
         text: pill.text
-        color: pill.tone === "accent" ? Theme.accent : pill.tone === "warn" ? Theme.warn : pill.tone === "ok" ? Theme.ok : pill.tone === "bad" ? Theme.bad : Theme.textDim
+        color: pill.ink
         font.family: Theme.monoFamily
         font.pixelSize: Theme.monoSizeCaps
     }
