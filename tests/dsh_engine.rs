@@ -83,6 +83,23 @@ fn rig(name: &str) -> Rig {
     rig_with(name, |_| {})
 }
 
+/// `LLM_PANEL_DSH_TEST_KEY=1`: every test runs with an API key saved, so with dsh behind the wall
+/// that hides the keys' folder.
+fn save_a_key() {
+    if std::env::var_os("LLM_PANEL_DSH_TEST_KEY").is_none() {
+        return;
+    }
+    let file = llm_panel_engine::keys::path();
+    assert!(file.to_string_lossy().contains("/target/"), "a fake HOME only");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"version":1,"refs":{"TEST_KEY":"sk-test-secret-suite"}}"#).unwrap();
+}
+
+/// dsh runs behind the wall if a key is saved, and only then.
+fn walled_as_it_should(walled: bool) {
+    assert_eq!(walled, llm_panel_engine::keys::any());
+}
+
 /// The same, with `tweak` applied to dsh's launch.
 fn rig_with(name: &str, tweak: fn(&mut Config)) -> Rig {
     say(&format!("{name}: {}", if scope_mode() { "scope mode (the real user manager)" } else { "in the jail (process groups)" }));
@@ -91,11 +108,13 @@ fn rig_with(name: &str, tweak: fn(&mut Config)) -> Rig {
     let project = dir.join("project");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("README.md"), "# demo\n").unwrap();
+    save_a_key();
     let engine = engine_at_with(&dir, tweak);
     engine.open();
     let ready = wait(60, || matches!(engine.view().dsh, DshState::Ready | DshState::Failed(_)));
     let view = engine.view();
     assert!(ready && view.dsh == DshState::Ready, "dsh didn't start: {:?}", view.dsh);
+    walled_as_it_should(view.walled);
     let client = engine.client().expect("a client");
     let workspace = client.workspace(&project).expect("workspace");
     say(&format!("{name}: dsh ready on port {}", view.port));
@@ -980,6 +999,7 @@ mod backend {
     /// The same, with `tweak` applied to dsh's launch.
     pub fn start_with(name: &str, after_patch: fn(&Path), remote: bool, tweak: fn(&mut Config)) -> Agent {
         say(&format!("{name}: the backend, {}", if scope_mode() { "scope mode" } else { "in the jail" }));
+        crate::save_a_key();
         let dir = base().join(name);
         let home = dir.join("dsh-code");
         let project = dir.join("project");

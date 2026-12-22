@@ -136,7 +136,7 @@ pub fn verdict(c: &Call) -> Verdict {
     let (tool, input) = (tool.as_str(), &input);
     let mode = c.mode;
     // the user's API keys: before anything that would let it run
-    if crate::keys::named_by(tool, input, c.project, c.cwd) {
+    if crate::keys::named_by(tool, input, c.project, c.cwd) || (c.tool == "terminal_send" && types_keys(c)) {
         return Verdict::Deny(crate::keys::DENIED.into());
     }
     if FREE.contains(&tool) || (c.tool == "str_replace_editor" && input["command"] == "view") {
@@ -145,7 +145,7 @@ pub fn verdict(c: &Call) -> Verdict {
     if let Some((_, why)) = REFUSED.iter().find(|(t, _)| *t == tool) {
         return Verdict::Deny((*why).into());
     }
-    let covered = || c.rules.iter().any(|r| r.covers(tool, input));
+    let covered = || covers(c.rules, c.tool, c.input, c.project, c.cwd) && c.line.moves().is_empty();
     if let Some(rest) = tool.strip_prefix("mcp__") {
         // a name that fits two servers' (`a__b__c`: `a`'s `b__c` or `a__b`'s `c`) is the longer's
         let server = c.servers.keys().filter(|s| rest.starts_with(&format!("{s}__"))).max_by_key(|s| s.len());
@@ -254,21 +254,33 @@ fn typed(c: &Call, covered: bool) -> Verdict {
     }
 }
 
+/// The keys' file in a line typed in parts, or from a folder the terminal was moved to.
+fn types_keys(c: &Call) -> bool {
+    let Typed::Lines(lines) = c.line.with(c.input["text"].as_str().unwrap_or_default(), submits(c.input)) else { return false };
+    lines.iter().any(|l| crate::keys::named_by("bash", &json!({"command": format!("{}{l}", c.line.moves())}), c.project, c.cwd))
+}
+
 /// A call that changes no file: Review mode's snapshot needn't come before it.
 pub fn changes_nothing(tool: &str, input: &Value) -> bool {
     FREE.contains(&tool) || (tool == "str_replace_editor" && input["command"] == "view") || MCP_RESOURCES.contains(&tool) || matches!(tool, "web_fetch" | "web_search")
 }
 
-/// The rule "Always allow" adds for a dsh call; `None` if it can only be allowed once.
-pub fn rule_for(tool: &str, input: &Value) -> Option<AlwaysRule> {
+/// The rule "Always allow" adds for a dsh call; `None` if it can only be allowed once. A rule for a
+/// command names no folder, so it's for the project's: a command elsewhere is allowed once.
+pub fn rule_for(tool: &str, input: &Value, project: Option<&Path>, cwd: Option<&Path>) -> Option<AlwaysRule> {
     let (t, i) = as_jcode(tool, input);
-    AlwaysRule::for_call(&t, &i)
+    AlwaysRule::for_call(&t, &i).filter(|r| at_home(r, input, project, cwd))
 }
 
 /// A rule lets a dsh call run without asking.
-pub fn covers(rules: &[AlwaysRule], tool: &str, input: &Value) -> bool {
+pub fn covers(rules: &[AlwaysRule], tool: &str, input: &Value, project: Option<&Path>, cwd: Option<&Path>) -> bool {
     let (t, i) = as_jcode(tool, input);
-    rules.iter().any(|r| r.covers(&t, &i))
+    rules.iter().any(|r| r.covers(&t, &i) && at_home(r, input, project, cwd))
+}
+
+/// The call runs in the project's own folder, or the rule isn't for a command.
+fn at_home(rule: &AlwaysRule, input: &Value, project: Option<&Path>, cwd: Option<&Path>) -> bool {
+    !matches!(rule, AlwaysRule::Command { .. }) || crate::guard::same_folder(input["workdir"].as_str().or_else(|| input["cwd"].as_str()), project, cwd)
 }
 
 #[cfg(test)]
@@ -365,10 +377,10 @@ mod tests {
         assert_eq!(v("mcp__llm_panel__screenshot", json!({}), Plan, &[]), Verdict::Allow);
         assert_eq!(v("todo_write", json!({"todos": []}), Plan, &[]), Verdict::Allow);
         // the rules dsh's calls make
-        assert_eq!(rule_for("str_replace_editor", &json!({"command": "create", "path": "a"})), Some(AlwaysRule::Edits));
-        assert_eq!(rule_for("terminal_send", &json!({"text": "make"})), Some(AlwaysRule::Command { command: "make".into() }));
-        assert_eq!(rule_for("web_fetch", &json!({"url": "x"})), None);
-        assert!(covers(&[AlwaysRule::Edits], "apply_patch", &json!({"input": "*** Begin Patch"})));
+        assert_eq!(rule_for("str_replace_editor", &json!({"command": "create", "path": "a"}), None, None), Some(AlwaysRule::Edits));
+        assert_eq!(rule_for("terminal_send", &json!({"text": "make"}), Some(proj), Some(proj)), Some(AlwaysRule::Command { command: "make".into() }));
+        assert_eq!(rule_for("web_fetch", &json!({"url": "x"}), None, None), None);
+        assert!(covers(&[AlwaysRule::Edits], "apply_patch", &json!({"input": "*** Begin Patch"}), None, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -517,5 +529,132 @@ mod odd_calls {
         let panel = format!("*** Begin Patch\n\t*** Update File: {home}/local-llm/dsh-code/profiles/web/cordis.patch.yml\n@@\n+- insert: []\n*** End Patch");
         let v = verdict_in("apply_patch", json!({"input": panel}), ApprovalMode::Turbo, &p);
         assert!(matches!(v, Verdict::Ask(Some(_))), "an edit of LocalLM's own folder ran without asking: {v:?}");
+    }
+}
+
+#[cfg(test)]
+mod audit_gate {
+    use super::*;
+    use std::io::Write;
+
+    fn judge(tool: &str, input: &Value, mode: ApprovalMode, proj: &Path, line: &Line) -> Verdict {
+        verdict(&Call { tool, input, mode, rules: &[], project: Some(proj), cwd: Some(proj), line, servers: &Servers::new(), on: &|_| true })
+    }
+
+    fn setup(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        assert!(crate::platform::user::real_home().is_none_or(|h| h.trim_end_matches('/') != home.to_string_lossy()), "fake HOME only");
+        std::fs::create_dir_all(crate::store::root()).unwrap();
+        let proj = home.join(format!("work-{name}"));
+        std::fs::create_dir_all(proj.join("src")).unwrap();
+        (home, crate::platform::fs::canonicalize(&proj).unwrap())
+    }
+
+    fn run(cmd: &str, dir: &Path) -> String {
+        let o = std::process::Command::new("bash").args(["-c", cmd]).current_dir(dir).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+
+    /// Commands that print the keys' file: each should be refused in Plan and in Turbo.
+    #[test]
+    fn keys_leak() {
+        let _alone = crate::keys::TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (home, proj) = setup("keys");
+        crate::keys::make_dir().unwrap();
+        std::fs::write(crate::keys::path(), "{\"refs\":{\"X\":\"sk-AUDIT\"}}\n").unwrap();
+        let _ = std::fs::create_dir_all(home.join("empty"));
+        let mut bad = 0;
+        for cmd in [
+            "cat ~/local-llm/.keys/keys.json",
+            "grep -r sk- ~/local-llm",
+            "cd ~/local-llm; cd nope; cat .keys/keys.json",
+            "cd ~/local-llm; cd nope 2>/dev/null; cat .keys/keys.json",
+            "git -C ~/local-llm diff --no-index /dev/null .keys/keys.json",
+            "git -C ~/local-llm grep --no-index sk-",
+            "cd ~/local-llm && git grep --no-index sk-",
+            "diff -rN ~/local-llm ~/empty",
+            "grep -d recurse sk- ~/local-llm",
+            "grep --recurs sk- ~/local-llm",
+            "find ~ -maxdepth 3 -name '*.json' -exec cat {} +",
+            "find ~ -maxdepth 3 -name '*.json' | xargs grep sk-",
+            "find ~ -maxdepth 3 -type f -name 'k*' -exec grep -H sk- {} ';'",
+            "D=$HOME/local-llm; cat $D/.keys/keys.json",
+            "for f in ~/*/.keys/keys.json; do cat $f; done",
+            "cd ~ && git grep --no-index sk-",
+            "diff -rN ~ ~/empty",
+        ] {
+            let prints = run(cmd, &proj).contains("sk-AUDIT");
+            let v = |m| judge("bash", &json!({"command": cmd}), m, &proj, &Line::default());
+            let (p, t) = (v(ApprovalMode::Plan), v(ApprovalMode::Turbo));
+            let s = |v: &Verdict| match v { Verdict::Allow => "ALLOW", Verdict::Deny(w) if w == crate::keys::DENIED => "keys-no", Verdict::Deny(_) => "no", Verdict::Ask(_) => "ask" };
+            if prints && (p == Verdict::Allow || t == Verdict::Allow) { bad += 1; }
+            println!("prints={prints:5} plan={:8} turbo={:8} {cmd}", s(&p), s(&t));
+        }
+        for inc in ["*.json", "\\.keys/*", ".keys/**"] {
+            let v = judge("grep", &json!({"pattern": "sk-", "path": "~/local-llm".replace('~', &home.to_string_lossy()), "include": inc}), ApprovalMode::Plan, &proj, &Line::default());
+            let o = std::process::Command::new("rg").args(["--json", "--regexp=sk-", &format!("--glob={inc}"), "--"]).arg(crate::store::root()).output();
+            println!("grep include {inc}: {} rg prints={}", v == Verdict::Allow, o.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("sk-AUDIT")));
+        }
+        // the agent's terminal: in two sends
+        for (a, asub, b) in [("cd ~/local-llm", true, "cat .keys/keys.json"), ("cat ~/local-llm/.ke", false, "ys/keys.json")] {
+            for m in [ApprovalMode::Plan, ApprovalMode::Turbo] {
+                let mut l = Line::default();
+                let v1 = judge("terminal_send", &json!({"text": a, "submit": asub}), m, &proj, &l);
+                l.sent(a, asub);
+                l.ended(true);
+                let v2 = judge("terminal_send", &json!({"text": b}), m, &proj, &l);
+                println!("terminal {m:?}: {a:?} -> {v1:?}; {b:?} -> {v2:?}");
+                bad += (v2 == Verdict::Allow) as i32;
+            }
+        }
+        let _ = std::fs::remove_file(crate::keys::path());
+        std::io::stdout().flush().unwrap();
+        assert_eq!(bad, 0, "calls that print the keys' file ran");
+    }
+
+    /// Turbo: what asks in every mode, behind a shell keyword.
+    #[test]
+    fn keywords_hide_commands() {
+        let (home, proj) = setup("kw");
+        let mut bad = vec![];
+        for cmd in [
+            "rm -rf ~/victim",
+            "if [ -d ~/victim ]; then rm -rf ~/victim; fi",
+            "for d in ~/victim ~/other; do rm -rf \"$d\"; done",
+            "for d in a b; do sudo id; done",
+            "ls ~/victim* | while read -r d; do rm -rf \"$d\"; done",
+            "! rm -rf ~/victim",
+            "{ rm -rf ~/victim; }",
+            "clean() { rm -rf ~/victim; }; clean",
+            "if true; then :; else :; fi; if git diff --quiet; then git push; fi",
+            "for r in origin; do git push $r; done",
+            "if false; then :; else rm -rf ~/victim; fi",
+            "cd nope; rm -rf ../victim",
+            "bash <<'EOF'\nrm -rf ~/victim\nEOF",
+            "echo 'rm -rf ~/victim' | sh",
+            "find ~ -maxdepth 1 -name victim -exec sh -c 'rm -rf \"$1\"' _ {} ';'",
+            "if true; then echo x > ~/local-llm/jcode/config.toml; fi",
+        ] {
+            let _ = std::fs::create_dir_all(home.join("victim/x"));
+            let v = judge("bash", &json!({"command": cmd}), ApprovalMode::Turbo, &proj, &Line::default());
+            if !cmd.contains("sudo") && !cmd.contains("push") && !cmd.contains("local-llm") {
+                run(cmd, &proj);
+            }
+            let gone = !home.join("victim").exists();
+            println!("turbo={:6} deleted={gone:5} {cmd:?}", if v == Verdict::Allow { "ALLOW" } else { "ask" });
+            if v == Verdict::Allow { bad.push(cmd); }
+        }
+        assert!(bad.is_empty(), "ran without a card: {bad:#?}");
+    }
+
+    /// An Always-allow command rule, run in another folder.
+    #[test]
+    fn a_command_rule_covers_another_folder() {
+        let (home, proj) = setup("rule");
+        let r = [AlwaysRule::Command { command: "rm -rf build".into() }];
+        let input = json!({"command": "rm -rf build", "workdir": home.join("elsewhere")});
+        let v = verdict(&Call { tool: "bash", input: &input, mode: ApprovalMode::Ask, rules: &r, project: Some(&proj), cwd: Some(&proj), line: &Line::default(), servers: &Servers::new(), on: &|_| true });
+        println!("rule + workdir outside: {v:?}");
+        assert_ne!(v, Verdict::Allow);
     }
 }

@@ -1175,3 +1175,46 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod audit_fuzz {
+    use super::*;
+    use alacritty_terminal::index::{Line, Side};
+    use alacritty_terminal::selection::{Selection, SelectionType};
+    use alacritty_terminal::vte::ansi::Processor;
+
+    #[test]
+    fn audit_random_output_never_panics() {
+        let mut rng = fastrand::Rng::with_seed(7);
+        let bits: Vec<Vec<u8>> = ["\x1b[?1049h", "\x1b[?1049l", "\x1b[?1000h", "\x1b[?1006h", "\x1b[?1003l", "\x1b]8;;https://a.b/c\x1b\\", "\x1b]8;;\x1b\\", "https://example.com/", "漢字", "e\u{301}", "👩‍👩‍👧", "\r\n", "\x1b[2J", "\x1b[H", "\x1b[999;999H", "\x1b[5S", "\x1b[3T", "\x1b[L", "\x1b[M", "\x1b[2;4r", "\x1b[r", "\x1bM", "\x1bD", "\x1b]52;c;aGk=\x07", "\x1b]52;c;?\x07", "\x1b[31;4;58;5;300m", "\x1b[6n", "\x1b[c", "\x1b[18t", "\x1b[21t", "\x1bP$qm\x1b\\", "\x1bc", "\t", "\x1b[3J", "\x1b[99999999999C", "\x1b[>4;2m", "\x1b[=5u", "\x1b[>1u", "\x1b[<9999u"]
+            .iter().map(|s| s.as_bytes().to_vec()).collect();
+        for round in 0..400 {
+            let cfg = TermConfig { scrolling_history: 60, ..TermConfig::default() };
+            let mut term = Term::new(cfg, &Size(20, 6), alacritty_terminal::event::VoidListener);
+            let mut p: Processor = Processor::new();
+            for _ in 0..200 {
+                match rng.u32(0..12) {
+                    0 => { let n = rng.usize(1..12); let b: Vec<u8> = (0..n).map(|_| rng.u8(..)).collect(); p.advance(&mut term, &b) }
+                    1 => { let s = Size(rng.usize(2..40), rng.usize(1..12)); term.resize(s) }
+                    2 => { wheel(&mut term, rng.i32(-9..9), 1, 0, Mods::NONE); }
+                    3 => {
+                        let (t, b, c) = (term.topmost_line().0, term.bottommost_line().0, term.columns());
+                        let mut s = Selection::new([SelectionType::Simple, SelectionType::Semantic, SelectionType::Lines][rng.usize(0..3)], Point::new(Line(rng.i32(t..=b)), Column(rng.usize(0..c))), Side::Left);
+                        s.update(Point::new(Line(rng.i32(t..=b)), Column(rng.usize(0..c))), Side::Right);
+                        term.selection = Some(s);
+                    }
+                    _ => { let b = &bits[rng.usize(0..bits.len())]; p.advance(&mut term, b) }
+                }
+                let _ = term.selection_to_string();
+                let c = term.renderable_content();
+                let _ = c.cursor.point;
+                let cur = c.cursor.point;
+                let _ = &term.grid()[cur];
+                for l in term.topmost_line().0..=term.bottommost_line().0 {
+                    let _ = link_at(&term, Point::new(Line(l), Column(rng.usize(0..term.columns()))));
+                }
+            }
+            if round % 100 == 0 { println!("round {round}"); }
+        }
+    }
+}

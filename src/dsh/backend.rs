@@ -270,6 +270,13 @@ struct Waiting {
     req: Value,
 }
 
+impl Waiting {
+    /// The folder its session works in.
+    fn cwd(&self) -> Option<&Path> {
+        self.req["cwd"].as_str().map(Path::new).filter(|d| d.is_absolute())
+    }
+}
+
 /// A call that waits for Review mode's snapshot.
 struct Early {
     gate: u64,
@@ -1808,7 +1815,7 @@ impl Worker {
             }
             PermissionDecision::AllowAlways => {
                 allow(&w, &self.gate);
-                let Some(rule) = policy::rule_for(&w.tool, &w.input) else { return };
+                let Some(rule) = policy::rule_for(&w.tool, &w.input, self.project_of(&w), w.cwd()) else { return };
                 if self.rules.add(&w.session, rule) {
                     self.save_rules();
                     let rules = self.rules.rules(&w.session);
@@ -1819,7 +1826,7 @@ impl Worker {
                 let covered: Vec<String> = self
                     .waiting
                     .iter()
-                    .filter(|(_, x)| x.session == w.session && x.reason.is_none() && !x.escalation && policy::covers(&rules, &x.tool, &x.input))
+                    .filter(|(_, x)| x.session == w.session && x.reason.is_none() && !x.escalation && policy::covers(&rules, &x.tool, &x.input, self.project_of(x), x.cwd()))
                     .map(|(k, _)| k.clone())
                     .collect();
                 for k in covered {
@@ -1830,6 +1837,10 @@ impl Worker {
                 }
             }
         }
+    }
+
+    fn project_of(&self, w: &Waiting) -> Option<&Path> {
+        self.sessions.get(&w.session)?.project.as_deref()
     }
 
     fn save_rules(&self) {
