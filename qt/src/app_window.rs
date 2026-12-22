@@ -192,6 +192,7 @@ pub fn ask(id: &str, line: &str) -> Option<String> {
 /// `locallm-app --app <id>`: the app's window, until it closes; the exit code.
 pub fn run(id: &str) -> i32 {
     platform::user::init_home();
+    platform::direct::init();
     let fail = |msg: &str| {
         eprintln!("locallm-app --app {id}: {msg}");
         platform::desktop::alert("The app didn't open", msg);

@@ -837,6 +837,51 @@ mod tests {
 
     /// Out of sight the server's state is looked at every 10 s, one that starts or stops as closely
     /// as ever, and coming back ends the rest at once.
+    /// With a proxy set, the model server on this computer is asked directly and others through the
+    /// proxy (in a child process, whose environment has one).
+    #[test]
+    fn this_computer_is_asked_without_the_proxy() {
+        use std::io::{Read, Write};
+        const ROLE: &str = "LLM_PANEL_TEST_PROXY_CHILD";
+        if let Ok(port) = std::env::var(ROLE) {
+            platform::direct::init();
+            assert_eq!(http_get(port.parse().unwrap(), "/health"), Some((200, "direct".into())));
+            for host in ["localhost", "LOCALHOST"] {
+                let mut r = ureq::get(format!("http://{host}:{port}/")).call().unwrap();
+                assert_eq!(r.body_mut().read_to_string().unwrap(), "direct");
+            }
+            // (a name that isn't there: only the proxy can answer for it)
+            let mut r = ureq::get("http://model.invalid/").call().unwrap();
+            assert_eq!(r.body_mut().read_to_string().unwrap(), "proxy");
+            return;
+        }
+        let answers = |words: &'static str| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                for mut s in l.incoming().flatten() {
+                    let mut b = [0; 2048];
+                    // (a proxy is asked for a tunnel first)
+                    while let Ok(n @ 1..) = s.read(&mut b) {
+                        let tunnel = b[..n].starts_with(b"CONNECT");
+                        let body = if tunnel { "" } else { words };
+                        let length = if tunnel { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
+                        let _ = write!(s, "HTTP/1.1 200 OK\r\n{length}\r\n{body}");
+                    }
+                }
+            });
+            port
+        };
+        let (here, proxy) = (answers("direct"), format!("http://127.0.0.1:{}", answers("proxy")));
+        let mut child = platform::command(std::env::current_exe().unwrap());
+        child.args(["--exact", "server::tests::this_computer_is_asked_without_the_proxy", "--nocapture"]);
+        for k in ["ALL_PROXY", "all_proxy", "https_proxy", "http_proxy", "NO_PROXY", "no_proxy"] {
+            child.env_remove(k);
+        }
+        let out = child.env("HTTP_PROXY", &proxy).env("HTTPS_PROXY", &proxy).env(ROLE, here.to_string()).output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
+
     #[test]
     fn a_hidden_window_looks_less_often() {
         let ms = |seen, status| rest(seen, status).as_millis();

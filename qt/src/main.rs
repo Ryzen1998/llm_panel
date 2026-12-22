@@ -54,6 +54,7 @@ fn main() {
     }
     // the data folder is `$HOME/local-llm` (on Windows `HOME` becomes `%USERPROFILE%` if unset)
     platform::user::init_home();
+    platform::direct::init();
     // under test, Start runs this program as the scripted model server (`fake_server.rs`)
     if std::env::var_os("LLM_PANEL_QT_SERVE").is_some() {
         if std::env::var_os("LLM_PANEL_QT_FAKE").is_none() || demo::not_real_home().is_err() {

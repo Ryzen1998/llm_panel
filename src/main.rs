@@ -83,6 +83,7 @@ fn main() -> eframe::Result {
     platform::run_helper_if_asked(&args);
     // the data folder is `$HOME/local-llm` (on Windows `HOME` becomes `%USERPROFILE%` if unset)
     platform::user::init_home();
+    platform::direct::init();
     if let Some(res) = cli(&args) {
         if let Err(e) = res {
             eprintln!("llm-panel: {e}");

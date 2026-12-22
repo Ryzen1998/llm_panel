@@ -35,6 +35,7 @@ fn main() {
     }
     // the data folder is `$HOME/local-llm` (on Windows `HOME` becomes `%USERPROFILE%` if unset)
     platform::user::init_home();
+    platform::direct::init();
     if let Err(e) = cli(&args) {
         eprintln!("locallm: {e}");
         std::process::exit(1);

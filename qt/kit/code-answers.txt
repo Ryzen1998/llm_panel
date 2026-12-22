@@ -1,0 +1,42 @@
+# What the user's own answers and a coming back look like (run with CODE_SEARCH=18095 code-run.sh, and
+# CODE_ENV="HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9": the window's own requests
+# to this computer must not go there): a question on one row with its answer, two in one call, a plan
+# sent back with words and without, a page's size, then Chat and back with a row open, and Compact.
+start
+mark loaded
+app wait:600
+app resize:1440x1000
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"turbo"}
+app codesend:Please run scenario:ask
+app codewait:question
+app wait:300
+app shot:SHOTS/question-open.png
+app codeact:choose:{"n":0}
+app codewait:idle
+app codesend:Please run scenario:asktwo
+app codewait:question
+app codeact:choose:{"n":0}
+app wait:900
+app codewait:question
+app codeact:choose:{"n":1}
+app codewait:idle
+app codestate
+app shot:SHOTS/question-answered.png
+app codesend:Please run scenario:lookup for tomato pests; url http://example.com/tomatoes
+app codewait:text=The page said
+app codewait:idle
+app codestate
+app shot:SHOTS/web-row.png
+app codeact:mode:{"mode":"plan"}
+app codesend:Please plan this first
+app codewait:plan
+app codeact:keepPlanning
+app codewait:idle
+app codestate
+app shot:SHOTS/plan-sent-back.png
+app log:SCENARIODONE
+waitfor SCENARIODONE 120
+quit
