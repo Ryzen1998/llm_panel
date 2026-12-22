@@ -20,18 +20,27 @@ do wait:300
 mark one
 do shot:SHOTS/mcp-page/found-one-added.png
 holds HOMEDIR/local-llm/mcp.json "BLENDER_PORT": "9876"
-# the next Add is where it was
+# the others stay under it, the next Add where it was: three clicks in a row, all three land
+find mcp-offer
 find mcp-add-pixellab
 click %mcp-add-pixellab
 do wait:300
 holds HOMEDIR/local-llm/mcp.json "Authorization": "Bearer made-up-test-key"
+find mcp-add-godot
+click %mcp-add-godot
+do wait:300
+do shot:SHOTS/mcp-page/found-all-added.png
+holds HOMEDIR/local-llm/mcp.json "blender": {
+holds HOMEDIR/local-llm/mcp.json "pixellab": {
+holds HOMEDIR/local-llm/mcp.json "godot": {
+# none left: that part is gone
+find mcp-offer
 find mcp-tab-machine
 click %mcp-tab-machine
 do wait:300
 do shot:SHOTS/mcp-page/found-machine.png
-find mcp-add-blender
-find mcp-add-godot
-# opened again, with servers in the list: the tab's number is enough
+# opened again with servers in the list, one of the three not among them: the tab's number is enough
+app mcpremove:godot
 app settingsclose
 do wait:200
 app mcp
