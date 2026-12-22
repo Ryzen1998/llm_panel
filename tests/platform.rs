@@ -499,3 +499,108 @@ fn screenshot_of_the_display_the_environment_names() {
         std::thread::sleep(std::time::Duration::from_secs_f64(secs));
     }
 }
+
+/// A program behind the wall can't reach the folder in any of the ways out of a namespace, this
+/// process still sees what it needs of the program, and ssh still works there.
+#[cfg(unix)]
+#[test]
+fn a_folder_is_hidden_from_a_program_and_all_it_starts() {
+    use std::io::Read;
+    let base = std::env::temp_dir().join(format!("lp-wall-{}", std::process::id()));
+    let dir = base.join("home/.keys");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(base.join("at")).unwrap();
+    std::fs::write(dir.join("k.json"), "SECRET-KEY").unwrap();
+    std::fs::write(base.join("home/other"), "seen").unwrap();
+    if !std::process::Command::new("unshare").args(["-Um", "true"]).status().is_ok_and(|s| s.success()) {
+        eprintln!("left out: this computer has no namespaces for users");
+        return;
+    }
+    platform::wall::works(&dir).unwrap();
+    let me = std::process::id();
+    let run = |script: &str, stop: bool| {
+        let mut c = std::process::Command::new("/bin/sh");
+        c.args(["-c", script, "sh"]).arg(&dir).arg(base.join("home")).arg(base.join("at")).arg(me.to_string());
+        c.env("WALL_TEST", "yes").current_dir(&base).stdin(if stop { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+        platform::wall::spawn_owned_without(&mut c, &dir).unwrap()
+    };
+    let out = |script: &str| {
+        let o = run(script, false).wait_with_output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    assert_eq!(out("ls -A \"$1\"; cat \"$2/other\""), "seen");
+    for way in [
+        "cat \"$1/k.json\"",
+        "grep -r SECRET \"$2\"",
+        "cat /proc/$4/root\"$1\"/k.json",
+        "cd /proc/$4/cwd && cat \"$1/k.json\"",
+        "umount \"$1\"; umount -l \"$1\"; cat \"$1/k.json\"",
+        "unshare -Urm sh -c 'umount \"$1\"; umount -l \"$1\"; cat \"$1/k.json\"' sh \"$1\"",
+        "unshare -Urm sh -c 'mount --bind \"$2\" \"$3\"; cat \"$3/.keys/k.json\"; mount --rbind \"$2\" \"$3\"; umount \"$3/.keys\"; cat \"$3/.keys/k.json\"' sh \"$1\" \"$2\" \"$3\"",
+        "nsenter -t $4 -m cat \"$1/k.json\"; nsenter -t $4 -U -m cat \"$1/k.json\"; nsenter -t $4 -U cat \"$1/k.json\"",
+        "bwrap --dev-bind / / cat \"$1/k.json\"",
+        "setsid sh -c 'cat \"$1/k.json\"' sh \"$1\"",
+    ] {
+        let o = out(way);
+        assert!(!o.contains("SECRET-KEY"), "{way}: {o}");
+    }
+    // nothing of this process's own
+    let o = out("for f in environ maps mem; do head -c1 /proc/$4/$f >/dev/null 2>&1 && echo GOT $f; done; for f in /proc/$4/fd/*; do readlink $f; head -c1 $f 2>/dev/null; done; readlink /proc/$4/cwd /proc/$4/root");
+    assert_eq!(o, "", "of LocalLM's process");
+    // nothing of the program that started it either: not its memory, and no core dump of it
+    if platform::wall::memory_guarded() {
+        assert_eq!(out("sh -c 'head -c1 /proc/$PPID/mem >/dev/null 2>&1 && echo GOT; :'; :"), "");
+    }
+    assert_eq!(out("ulimit -Sc; ulimit -Hc; ulimit -c 100 2>/dev/null && echo RAISED").trim(), "0\n0");
+    assert!(out("echo x > \"$1/new\"").contains("Read-only"), "{}", out("echo x > \"$1/new\""));
+    for f in ["/usr/lib/systemd/ssh_config.d/20-systemd-ssh-proxy.conf"].iter().filter(|f| std::path::Path::new(f).exists()) {
+        assert!(out(&format!("cat {f}; echo x >> {f}")).contains("Read-only"), "the copies can't be changed");
+    }
+    // ssh takes the system's settings, whose files are root's
+    if std::path::Path::new("/usr/bin/ssh").exists() {
+        let plain = std::process::Command::new("/usr/bin/ssh").args(["-F", "/etc/ssh/ssh_config", "-G", "localhost"]).output().unwrap();
+        let o = out("/usr/bin/ssh -F /etc/ssh/ssh_config -G localhost");
+        assert!(!plain.status.success() || o.contains("hostname localhost"), "{o}");
+    }
+    // the folder is as it was outside, and stays so when its file is replaced
+    let mut c = run("read x; cat \"$1/k.json\"; echo x > \"$1/k.json\"", true);
+    let pid = c.id() as i32;
+    std::fs::write(dir.join("new"), "SECRET-KEY 2").unwrap();
+    std::fs::rename(dir.join("new"), dir.join("k.json")).unwrap();
+    // what the Running list reads of a program
+    assert_eq!(platform::proc::env_value(pid, "WALL_TEST").as_deref(), Some("yes"));
+    assert_eq!(platform::proc::cwd(pid), Some(std::fs::canonicalize(&base).unwrap()));
+    assert!(std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap().count() >= 3);
+    assert_eq!(platform::proc::facts_of(pid).map(|f| (f.ppid, f.pgid)), Some((me as i32, pid)));
+    drop(c.stdin.take());
+    let mut text = String::new();
+    c.stdout.take().unwrap().read_to_string(&mut text).unwrap();
+    c.wait().unwrap();
+    assert_eq!((text.as_str(), std::fs::read_to_string(dir.join("k.json")).unwrap().as_str()), ("", "SECRET-KEY 2"));
+    // it ends with a signal, group and all
+    let mut c = run("sleep 60 & wait", true);
+    platform::proc::signal_group(c.id() as i32, Sig::Term);
+    assert!(!c.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A program behind the wall ends when the thread that started it does, as without one.
+#[cfg(unix)]
+#[test]
+fn a_program_behind_the_wall_ends_with_its_owner() {
+    let dir = std::env::temp_dir().join(format!("lp-wall-owner-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    if !std::process::Command::new("unshare").args(["-Um", "true"]).status().is_ok_and(|s| s.success()) {
+        return;
+    }
+    let at = dir.clone();
+    let mut c = std::thread::spawn(move || {
+        let mut c = std::process::Command::new("/bin/sleep");
+        platform::wall::spawn_owned_without(c.arg("60"), &at).unwrap()
+    })
+    .join()
+    .unwrap();
+    let t0 = std::time::Instant::now();
+    assert!(!c.wait().unwrap().success() && t0.elapsed() < Duration::from_secs(5));
+    let _ = std::fs::remove_dir_all(&dir);
+}

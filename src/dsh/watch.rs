@@ -70,8 +70,18 @@ pub struct View {
     pub pid: i32,
     /// The models it was given ([`Config::routes`]).
     pub routes: Vec<super::models::Route>,
+    /// It was started with the API keys' folder hidden from it ([`super::run::Instance::walled`]).
+    pub walled: bool,
     /// Grows at each change.
     pub seq: u64,
+}
+
+impl View {
+    /// dsh runs where it could open the API keys' file, and needn't: a key was saved since it
+    /// started. A new start hides it.
+    pub fn exposed(&self) -> bool {
+        self.dsh == DshState::Ready && !self.walled && crate::keys::any() && crate::keys::walls()
+    }
 }
 
 /// The list's counts, as the design's `RunningWatch` has them.
@@ -717,8 +727,8 @@ impl Worker {
         };
         match Instance::start(&cfg, &self.quitting) {
             Ok(inst) => {
-                let routes = cfg.routes.clone();
-                self.set_view(|v| v.routes = routes);
+                let (routes, walled) = (cfg.routes.clone(), inst.walled);
+                self.set_view(|v| (v.routes, v.walled) = (routes, walled));
                 let mux = inst.client.mux().ok();
                 let cgroup = platform::proc::cgroup(inst.pid);
                 self.dsh_ms = inst.started_ms;

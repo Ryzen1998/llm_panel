@@ -1062,9 +1062,9 @@ fn card_json(st: &CodeState) -> Value {
             let always = if s.reason.is_some() {
                 None
             } else {
-                AlwaysRule::for_call(&s.name, &s.input).map(|r| match r {
+                llm_panel_engine::dsh::policy::rule_for(&s.name, &s.input, st.project.as_deref().map(std::path::Path::new), None).map(|r| match r {
                     AlwaysRule::Edits => "Covers edits in this project, in this session.".to_string(),
-                    AlwaysRule::Command { .. } => "Covers this exact command.".into(),
+                    AlwaysRule::Command { .. } => "Covers this exact command, in the project's folder.".into(),
                     AlwaysRule::McpTool { tool } => format!("Covers {tool}, in this session."),
                 })
             };

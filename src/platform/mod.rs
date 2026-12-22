@@ -28,6 +28,7 @@
 //! - `launcher`: shortcuts and app ids for artifacts installed as apps (Windows; Linux needs none).
 //! - `net`: this computer's own addresses and the networks it reaches directly (an app's internet
 //!   stays off them).
+//! - `wall`: starting a program that can't see one folder (Linux's namespaces).
 
 #[cfg_attr(windows, path = "windows/ipc.rs")]
 #[cfg_attr(not(windows), path = "linux/ipc.rs")]
@@ -72,6 +73,10 @@ pub mod launcher;
 #[cfg_attr(windows, path = "windows/net.rs")]
 #[cfg_attr(not(windows), path = "linux/net.rs")]
 pub mod net;
+
+#[cfg_attr(windows, path = "windows/wall.rs")]
+#[cfg_attr(not(windows), path = "linux/wall.rs")]
+pub mod wall;
 
 /// A screenshot of every monitor, as one picture laid out like the desktop.
 pub struct Shot {

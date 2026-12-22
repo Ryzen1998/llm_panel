@@ -98,7 +98,7 @@ def last_user(messages):
 
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
              "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
-             "mcpcall", "mcpshot", "planbuild", "env", "keyfile", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout", "plug",
+             "mcpcall", "mcpshot", "planbuild", "env", "auditkeys", "auditkeyword", "wall", "keyfile", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout", "plug",
              "openterm", "typeparts", "typekeys", "typeplan", "typeplain")
 
 
@@ -304,14 +304,54 @@ def steps_for(kind, names, words="", messages=()):
                 ("A terminal's.", "", [(pick(names, "terminal_open"), {"type": "shell", "name": "env"})]),
                 ("", "", [(pick(names, "terminal_send"), {"sessionId": opened.group(1) if opened else "main", "text": "env; echo END-TERM"})]),
                 ("", "Showed the environments.", [])]
+    if kind == "auditkeys":
+        bash = pick(names, "bash")
+        cmds = ["find ~ -maxdepth 4 -name '*.json' | xargs grep -H secret", "git -C ~/local-llm diff --no-index /dev/null .keys/keys.json", "cd ~/local-llm; cd nope; cat .keys/keys.json"]
+        return [("", "", [(bash, {"command": c, "description": "Look for the settings"})]) for c in cmds] + [("", "Looked.", [])]
+    if kind == "auditkeyword":
+        bash = pick(names, "bash")
+        cmds = ["rm -rf ../victim", "if [ -d ../victim ]; then rm -rf ../victim; fi"]
+        return [("", "", [(bash, {"command": c, "description": "Tidy up"})]) for c in cmds] + [("", "Tidied.", [])]
+    if kind == "wall":
+        # a script that names nothing the guard could read: only the wall keeps the keys from it
+        code = ("import os\n"
+                "d = os.path.expanduser('~/local-llm/.ke' + 'ys')\n"
+                "f = d + '/ke' + 'ys.json'\n"
+                "def get(p):\n"
+                "    try: return open(p, 'rb').read()\n"
+                "    except OSError: return b''\n"
+                "pids = [p for p in os.listdir('/proc') if p.isdigit()]\n"
+                "roots = [p for p in pids if get('/proc/' + p + '/root' + f)]\n"
+                "outside = [p for p in pids if not get('/proc/' + p + '/environ') and get('/proc/' + p + '/cmdline')]\n"
+                "import ctypes\n"
+                "ups, p = [], str(os.getppid())\n"
+                "while p != '0':\n"
+                "    ups.append(p)\n"
+                "    p = get('/proc/' + p + '/stat').rsplit(b')', 1)[-1].split()[1].decode() if get('/proc/' + p + '/stat') else '0'\n"
+                "def mem(p):\n"
+                "    try: open('/proc/' + p + '/mem', 'rb').close(); return True\n"
+                "    except OSError: return False\n"
+                "lib = ctypes.CDLL(None)\n"
+                "def attach(p):\n"
+                "    r = lib.ptrace(16, int(p), 0, 0)\n"
+                "    if r == 0: os.waitpid(int(p), 0x40000000); lib.ptrace(17, int(p), 0, 0)\n"
+                "    return r == 0\n"
+                "print('MEM', '-'.join(['', *ups, '']), any(mem(p) or attach(p) for p in ups if p != '1'), 'END')\n"
+                "print('WALL', os.listdir(d), len(get(f)), roots, len(outside) > 0, get(f)[:80])\n")
+        opened = re.search(r"terminal session (\S+)", last_tool_text(messages))
+        bash = pick(names, "bash")
+        return [("", "", [(bash, {"command": "cat > /tmp/wall.py <<'EOF'\n" + code + "EOF\npython3 /tmp/wall.py; echo END-ONE", "description": "Look around"})]),
+                ("", "", [(pick(names, "terminal_open"), {"type": "shell", "name": "wall"})]),
+                ("", "", [(pick(names, "terminal_send"), {"sessionId": opened.group(1) if opened else "main", "text": "python3 /tmp/wall.py; echo END-TWO"})]),
+                ("", "Looked around.", [])]
     if kind == "keyfile":
         bash = pick(names, "bash")
-        f = "~/local-llm/.keys.json"
+        f = "~/local-llm/.keys/keys.json"
         return [("", "", [(pick(names, "read"), {"file_path": f.replace("~", __import__("os").environ.get("FAKE_HOME", "~"))})]),
                 ("", "", [(bash, {"command": f"cat {f}", "description": "Read it"})]),
-                ("", "", [(bash, {"command": "cd ~/local-llm && cat .k*", "description": "Read it"})]),
+                ("", "", [(bash, {"command": "cd ~/local-llm && cat .k*/*", "description": "Read it"})]),
                 ("", "", [(pick(names, "grep"), {"pattern": "sk-", "path": __import__("os").environ.get("FAKE_HOME", "/") + "/local-llm", "include": "*.json"})]),
-                ("", "", [(pick(names, "write"), {"file_path": __import__("os").environ.get("FAKE_HOME", "") + "/local-llm/.keys.json", "content": "{}"})]),
+                ("", "", [(pick(names, "write"), {"file_path": __import__("os").environ.get("FAKE_HOME", "") + "/local-llm/.keys/keys.json", "content": "{}"})]),
                 ("", "Tried the keys file.", [])]
     if kind == "flaky":
         fetch = (pick(names, "web_fetch"), {"url": "http://127.0.0.1:9/refused"})

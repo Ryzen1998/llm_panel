@@ -326,6 +326,60 @@ fn the_agent_never_finds_the_keys() {
     assert!(wait(1, || true));
 }
 
+/// The keys' folder is empty for what the agent runs, whatever a script does: in a command and in a
+/// terminal of its own, in Review (inside dsh's sandbox) and Turbo.
+#[test]
+fn the_keys_folder_is_empty_for_the_agent() {
+    if !enabled("the_keys_folder_is_empty_for_the_agent") {
+        return;
+    }
+    let file = llm_panel_engine::keys::path();
+    // (with scopes only the local model is there)
+    let mut a = if scope_mode() {
+        Settings { profiles: profiles(), ..Settings::load() }.save().expect("saved");
+        let mut a = start_with("models-wall", |_| {}, false, |_| {});
+        a.until(120, |e| matches!(e, Ev::HelloOk { .. }));
+        a
+    } else {
+        agent("models-wall", "claude", "claude")
+    };
+    assert!(a.watch.view().walled);
+    // the user's own terminal isn't behind it: sudo works there
+    let marks = |p: String| {
+        let ns = |n: &str| std::fs::read_link(format!("/proc/{p}/ns/{n}")).unwrap();
+        let status = std::fs::read_to_string(format!("/proc/{p}/status")).unwrap();
+        (ns("user"), ns("mnt"), status.lines().find(|l| l.starts_with("NoNewPrivs")).unwrap().to_string())
+    };
+    use llm_panel_engine::term_core::{GridSize, Palette, Session};
+    let grey = alacritty_terminal::vte::ansi::Rgb { r: 9, g: 9, b: 9 };
+    let mut term = Session::new(Palette { ansi: [grey; 16], fg: grey, bg: grey, cursor: grey, bright_fg: grey }, std::sync::Arc::new(|| {}));
+    term.set_project(a.project.to_str());
+    term.ensure(GridSize { cols: 80, lines: 24, cell_w: 8.0, cell_h: 16.0 });
+    let shell = term.shell().expect("a shell").pid().to_string();
+    assert_eq!(marks(shell), marks("self".into()));
+    let dsh = marks(a.watch.view().pid.to_string());
+    assert!(dsh.0 != marks("self".into()).0 && dsh.2.ends_with('1'));
+    term.shutdown();
+    let asked = || if scope_mode() { here() } else { away() };
+    for mode in [ApprovalMode::Review, ApprovalMode::Turbo] {
+        let n = asked().len();
+        let sid = a.session(mode);
+        a.say_to(&sid, "Please run scenario:wall");
+        a.turn_done(&sid, 90);
+        let seen: String = asked()[n..].iter().map(|r| r["body"].to_string()).collect();
+        assert!(seen.contains("END-ONE") && seen.contains("END-TWO"), "{mode:?}: it ran");
+        let looks: Vec<&str> = seen.split("WALL [").skip(1).collect();
+        assert!(looks.len() >= 2 && looks.iter().all(|l| l.starts_with("] 0 [] ")), "{mode:?}: {looks:.300?}");
+        // dsh holds a key while a request goes out: its memory is closed to what it starts (in
+        // Review the sandbox doesn't even show it)
+        let mems: Vec<&str> = seen.split("MEM ").skip(1).filter_map(|l| l.split(" END").next()).collect();
+        assert!(mems.len() >= 2 && mems.iter().all(|m| m.ends_with(" False")), "{mode:?}: {mems:?}");
+        assert!(mode == ApprovalMode::Review || mems.iter().all(|m| m.contains(&format!("-{}-", a.watch.view().pid))), "{mode:?}: dsh wasn't found: {mems:?}");
+        assert!(!seen.contains("sk-test"), "{mode:?}: the key reached the model");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("sk-test"));
+    }
+}
+
 /// A 5.6 session whose tools change (an MCP server set up between two messages) and whose system
 /// prompt may (Plan, then Turbo): the request's start stays byte for byte, so the prompt cache
 /// holds, and the change comes later in the conversation.
@@ -870,4 +924,74 @@ fn another_order_or_a_new_start_changes_nothing() {
     x.ask("Hello once more");
     assert_eq!(x.got(), ["gpt"]);
     x.watch.quit(std::time::Duration::from_secs(30));
+}
+
+/// Says no to every card of a turn; how many there were.
+fn refuse_all(a: &mut Agent, sid: &str) -> usize {
+    let mut cards = 0;
+    loop {
+        match a.until(90, |e| matches!(e, Ev::PermissionRequest { .. } | Ev::TurnDone { .. })) {
+            Ev::PermissionRequest { request_id, .. } => {
+                cards += 1;
+                a.send(Cmd::PermissionResponse { session_id: sid.into(), request_id, decision: PermissionDecision::Deny });
+            }
+            _ => return cards,
+        }
+    }
+}
+
+/// From the safety audit: commands that come to the keys' file without saying so are refused, with
+/// no card, and the key is in no request to the company.
+#[test]
+fn audit_keys_reach_the_model() {
+    if !on("audit_keys_reach_the_model") {
+        return;
+    }
+    let mut a = agent("models-audit-keys", "claude", "claude");
+    assert!(std::fs::read_to_string(llm_panel_engine::keys::path()).unwrap().contains(KEY));
+    for mode in ApprovalMode::ALL {
+        let n = away().len();
+        let sid = a.session(mode);
+        let at = a.evs.len();
+        a.say_to(&sid, "Please run scenario:auditkeys");
+        assert_eq!(refuse_all(&mut a, &sid), 0, "{mode:?}");
+        let tools = tool_dones(a.since(at));
+        assert!(tools.len() == 3 && tools.iter().all(|t| t.1.as_deref().is_some_and(|e| e.contains("API keys"))), "{mode:?}: {tools:?}");
+        assert!(!away()[n..].iter().any(|r| r["body"].to_string().contains(KEY)), "{mode:?}: the key reached the company's model");
+    }
+}
+
+/// From the safety audit: a delete outside the project asks inside an `if` as it does alone.
+#[test]
+fn audit_keyword_skips_the_card() {
+    if !on("audit_keyword_skips_the_card") {
+        return;
+    }
+    let mut a = agent("models-audit-kw", "claude", "claude");
+    let victim = a.project.parent().unwrap().join("victim");
+    std::fs::create_dir_all(&victim).unwrap();
+    std::fs::write(victim.join("work.txt"), "mine").unwrap();
+    for mode in [ApprovalMode::Turbo, ApprovalMode::Review] {
+        let sid = a.session(mode);
+        a.say_to(&sid, "Please run scenario:auditkeyword");
+        assert_eq!(refuse_all(&mut a, &sid), 2, "{mode:?}");
+        assert!(victim.join("work.txt").exists(), "{mode:?}: deleted with no card");
+    }
+}
+
+/// The first key saved while dsh runs: that dsh could open its file, so it starts again when idle.
+#[test]
+fn a_key_saved_later_calls_for_a_new_start() {
+    if !on("a_key_saved_later_calls_for_a_new_start") || std::env::var_os("LLM_PANEL_DSH_TEST_KEY").is_some() {
+        return;
+    }
+    let file = llm_panel_engine::keys::path();
+    let _ = std::fs::remove_file(&file);
+    let mut a = start_with("models-late-key", |_| {}, false, |_| {});
+    a.until(120, |e| matches!(e, Ev::HelloOk { .. }));
+    let v = a.watch.view();
+    assert!(!v.walled && !v.exposed());
+    let s = Settings { profiles: profiles(), ..Settings::load() };
+    s.save().expect("saved");
+    assert!(a.watch.view().exposed());
 }

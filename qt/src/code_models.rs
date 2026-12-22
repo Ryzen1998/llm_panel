@@ -56,6 +56,10 @@ pub fn stale(st: &CodeState, s: &Settings, shown: Option<&Shown>, view: &watch::
     if !choice() || shown.is_none() || !st.may_restart(view) {
         return false;
     }
+    // (dsh was started without the wall, and a key has been saved since)
+    if view.exposed() {
+        return true;
+    }
     st.models_stale(&as_given(s), view)
 }
 

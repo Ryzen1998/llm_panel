@@ -3,6 +3,7 @@
 # (tests/dsh_engine.rs), inside the network jail with the scripted model on 127.0.0.1:18080, under
 # a fake HOME in target/dsh-engine-test/. dsh's install is mounted read-only. The jail has no user
 # systemd manager, so dsh runs its commands in process groups (its fallback), not scopes.
+# LLM_PANEL_DSH_TEST_KEY=1 runs every test with an API key saved, so with dsh behind the wall.
 set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 DSH=${LLM_PANEL_DSH_PROGRAM:-$HOME/local-llm/dsh/node_modules/.bin/dsh}
@@ -31,7 +32,7 @@ if [ "${1:-}" = --scopes ]; then
   env -i HOME="$OUT/home" PATH=/usr/bin:/bin LANG=C.UTF-8 XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
     DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}" \
     LLM_PANEL_DSH_TEST_PROXY=http://127.0.0.1:9 \
-    LLM_PANEL_DSH_ENGINE_TEST=1 LLM_PANEL_DSH_LOG="${LLM_PANEL_DSH_LOG:-0}" LLM_PANEL_DSH_TEST_EVENTS="${LLM_PANEL_DSH_TEST_EVENTS:-0}" LLM_PANEL_DSH_PROGRAM="$DSH" LLM_PANEL_DSH_LLM_LOG="$OUT/llm.jsonl" \
+    LLM_PANEL_DSH_ENGINE_TEST=1 ${LLM_PANEL_DSH_TEST_KEY:+LLM_PANEL_DSH_TEST_KEY=1} LLM_PANEL_DSH_LOG="${LLM_PANEL_DSH_LOG:-0}" LLM_PANEL_DSH_TEST_EVENTS="${LLM_PANEL_DSH_TEST_EVENTS:-0}" LLM_PANEL_DSH_PROGRAM="$DSH" LLM_PANEL_DSH_LLM_LOG="$OUT/llm.jsonl" \
     "$BIN" --test-threads=1 --nocapture "$@"
   exit
 fi
@@ -40,5 +41,5 @@ OUT=${LLM_PANEL_DSH_TEST_OUT:-$OUT}
 rm -rf "$OUT"; mkdir -p "$OUT/home" "$OUT/run"; chmod 700 "$OUT/run"
 FAKE_HOME="$OUT/home" python3 -I "$REPO/tests/dsh/netjail.py" "$OUT/jail" --fake-llm 18080 --fake-vendors 18081 --ro "$HOME/local-llm/dsh" -- \
   env -i HOME="$OUT/home" PATH=/usr/bin:/bin LANG=C.UTF-8 XDG_RUNTIME_DIR="$OUT/run" \
-  LLM_PANEL_DSH_ENGINE_TEST=1 LLM_PANEL_DSH_LOG="${LLM_PANEL_DSH_LOG:-0}" LLM_PANEL_DSH_TEST_EVENTS="${LLM_PANEL_DSH_TEST_EVENTS:-0}" LLM_PANEL_DSH_PROGRAM="$DSH" LLM_PANEL_DSH_LLM_LOG="$OUT/jail/llm.jsonl" LLM_PANEL_DSH_VENDOR_LOG="$OUT/jail/vendors.jsonl" \
+  LLM_PANEL_DSH_ENGINE_TEST=1 ${LLM_PANEL_DSH_TEST_KEY:+LLM_PANEL_DSH_TEST_KEY=1} LLM_PANEL_DSH_LOG="${LLM_PANEL_DSH_LOG:-0}" LLM_PANEL_DSH_TEST_EVENTS="${LLM_PANEL_DSH_TEST_EVENTS:-0}" LLM_PANEL_DSH_PROGRAM="$DSH" LLM_PANEL_DSH_LLM_LOG="$OUT/jail/llm.jsonl" LLM_PANEL_DSH_VENDOR_LOG="$OUT/jail/vendors.jsonl" \
   "$BIN" --test-threads=1 --nocapture "$@"

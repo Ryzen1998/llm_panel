@@ -63,7 +63,7 @@ project; ignore it here.
 | `store.rs` | Settings, chats, attachments (JSON, backward compatible). |
 | `server.rs` | Finds the model server through `/proc` (`-m serve.server`), starts it detached, stops it with signals, polls its state. A profile's own server (Start's "already running", Stop's target, the status) is the one whose command line names the profile's port, `--port N` or `--port=N` (`profile_server_pid`); the whole model file name decides only for a server that names no port. `find_pid` (port or model file) is setup's "any server running". |
 | `setup.rs` | First-run installer: uv, Basalt, CUDA 13 cuBLAS, the model, OpenCode, the desktop entry. `setup_ui.rs`: the wizard's drawing. |
-| `keys.rs` | API keys: `~/local-llm/.keys.json`, apart from the settings (see "Models from companies"). |
+| `keys.rs` | API keys: `~/local-llm/.keys/keys.json`, apart from the settings (see "Models from companies"), and the check that no call names them. |
 | `vendor.rs`, `vendor/api.rs`, `vendor/models.txt` | DeepSeek, OpenAI and Anthropic: their models' facts (one table), and Chat's requests in each one's own protocol, the list, Check, errors in plain words. |
 | `code_models.rs` | The Code screen's model for Plan and for Build: the picks, what a mode needs before it can work, a plan that waits for its builder. `dsh/models.rs`: the same for dsh (routes, the provider patch, which request may go out). |
 | `core.rs`, `daemon.rs`, `proto.rs` | Headless core, the daemon on a Unix socket, its line-JSON protocol. |
@@ -81,7 +81,7 @@ project; ignore it here.
 | `mcp_page.rs` | The MCP page: Installed / On this machine / Catalog, the editor, Paste JSON, Check, Install. |
 | `agent.rs` | Engine interface (`Backend`, `Cmd` / `Ev`, messages' pictures) and a scripted mock engine. |
 | `jcode.rs` | jcode client: install (LLM Panel's build first), config, system prompt, memory overlay, approval gate, modes and MCP policy, reaper, Always-allow rules. |
-| `guard.rs` | What still asks in Review and Turbo mode (see "Approval modes"). A safety net, not a sandbox. `guard/read_only.rs`: the commands Plan mode lets run. |
+| `guard.rs` | What still asks in Review and Turbo mode (see "Approval modes"). A safety net, not a sandbox. `guard/shell.rs`: the shell reader behind it (see "How a line is read"). `guard/read_only.rs`: the commands Plan mode lets run. |
 | `plan.rs` | Plan mode apart from the gate: LLM Panel's own MCP server (`ask_user`, `present_plan`, `screenshot`), the texts the agent gets back, the note on messages sent in Plan mode. |
 | `shot.rs` | The Code agent's `screenshot` tool: the delay, taking it (`platform::screen`), saving the full size and a small copy, the texts the agent gets back. |
 | `review.rs` | Review mode's snapshot store: the snapshot before a task, the changed files, Accept / Reject, recovery. |
@@ -137,11 +137,25 @@ project; ignore it here.
 ## Models from companies (Qt app; Chat and Code)
 - **Profiles:** `ModelProfile::vendor` is DeepSeek, OpenAI, Anthropic or Other (any OpenAI-style address, as before). For
   a company the address, protocol, context size, Think levels and pictures come from `vendor/models.txt`.
-- **Keys** (`keys.rs`): `~/local-llm/.keys.json`, 0600 from the moment it's made, renamed into place, under a lock. One
+- **Keys** (`keys.rs`): `~/local-llm/.keys/keys.json` (folder 0700; `.keys.json`, its first place, is moved in at the
+  first load), 0600 from the moment it's made, renamed into place, under a lock. One
   key per company, one per Other profile. An old `api_key` moves out of `panel-state.json` at the first load, after the
   new file was read back. `Settings::save` writes keys first and nothing at all if that fails; `keep_file` still wins. The window never
   gets a key (`vendors::for_window`; the editor sends `keys::Edit`s, and its `seen` is compared in that form).
-  Any tool call that names the file is refused in every mode (`keys::named_by`, words only).
+- **The wall** (`platform::wall`, Linux): while a key is saved, dsh starts in a user and mount namespace of its own,
+  where `.keys/` is an empty read-only tmpfs, so nothing it runs can open the file, whatever a script does. Made in
+  `pre_exec` (`Instance::start`), so dsh's pid stays our child's. Pids, network, sockets and other files are as before.
+  - Costs, so only while a key is saved: `sudo`, `pkexec`, `fusermount` and rootless podman can't work for the agent
+    (a card for `sudo` says so: `policy::behind_wall`), and root's files show as `nobody`'s (OpenSSH's system includes
+    are covered with copies for it). No core dumps inside. The user's own terminal is outside it.
+  - The first key saved while dsh runs: dsh starts again once idle (`View::exposed`); until then only words protect.
+  - dsh holds a key during a request. Its children can't read its memory while `kernel.yama.ptrace_scope` isn't 0
+    (`wall::memory_guarded`); `gate.mjs` takes SIGUSR1, which would open node's debugger.
+  - No namespaces, or Windows: words only. `keys::protection()`, shown under the key in the profile editor, says
+    which of these holds here.
+  - The words (`keys::named_by`, every mode): a call that names the file or its folder is refused, or one that reads
+    the folder it lies in (`grep -r`, a glob, `find -exec`, a `cd` that may fail).
+  - Outside the wall: what the agent asks other programs to start (`systemd-run --user`, D-Bus, `gio open`).
 - **Chat** (`vendor/api.rs`): Anthropic messages with prompt caching, OpenAI responses, DeepSeek chat completions; no
   temperature or top_p where the model refuses them; only the levels a model has are offered.
 - **Editor:** nothing is sent until Get the list or Check is pressed. Check sends one tiny message.
@@ -260,7 +274,8 @@ project; ignore it here.
 - **Approval modes:** a chip next to Think picks one per project folder (`Settings::code_modes`; Ask when unset). A
   change applies from the next tool call. Read-only tools never ask, in any mode.
   - **Ask** (default): bash, edit, write, apply_patch, MCP tools and unknown tools ask.
-    - "Always allow" covers edits in the project, one exact command, or one MCP tool. It's kept per jcode session in
+    - "Always allow" covers edits in the project, one exact command (in dsh: in the project's own folder only,
+      `policy::at_home`), or one MCP tool. It's kept per jcode session in
       `~/local-llm/jcode/approvals.json`, which is ignored if others could write it.
     - An edit outside the project or in LLM Panel's own folder asks with its reason (`guard::still_asks`) and no Always
       allow, and Always allow on another card doesn't let it, or any waiting call that asked with a reason, through.
@@ -362,7 +377,15 @@ project; ignore it here.
       (`~/local-llm/panel-rs`) is the user's, but not one under `~/local-llm/jcode`. Words only: code inside
       `python -c`, `node -e` or a script the agent wrote isn't read (the backstop covers the gate, not jcode's
       `config.toml`);
+    - what runs a command outside the agent (`systemd-run`, `flatpak-spawn`);
+    - a command the guard can't read (a program or script only the shell will know);
     - any tool that isn't jcode's own file or command tool and isn't an MCP tool (MCP has its own policy, below).
+  - **How a line is read** (`guard/shell.rs`, not cmd.exe's): keywords, blocks, functions, `case`, `$( )`, here-documents
+    fed to a shell, `sh -c`, `eval`, `find -exec`, `xargs` and the like, down to each program. It keeps every folder the
+    line may be in (a `cd` may fail) and every value a variable may have. `See` is what looks at the programs: `Risk`
+    (what asks) and `Reach` (the keys). A new shape goes into `no_shape_of_a_line_hides_what_asks`; an everyday line
+    that asked wrongly into `everyday_lines_dont_ask`.
+  - Not on the list: `git clean` and `rsync --delete` outside the project, script files, other languages' code.
 - **Clean-up:** `llm-panel jcode-reaper` kills the instance's processes when the panel quits or dies. jcode's daemon also
   exits ~2 s after the panel dies, because it runs in temporary-server mode with the panel as its owner.
   - Apps the desktop's launcher started for the agent (GLib's, behind `xdg-open` and `gio open`; it sets
@@ -497,17 +520,19 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/model-vendors` with qt-combine merged: 688 passed, 10 ignored: 33 unit tests in the egui
-  app, one ignored (the terminal's memory use, run by hand); 376 in the engine, three ignored (among them
+  (as of 2026-12-22, `claude/guard-fixes`: 702 passed, 10 ignored: 33 unit tests in the egui
+  app, one ignored (the terminal's memory use, run by hand); 384 in the engine, three ignored (among them
   `dsh::tests::write_a_launch`, under Platform); 104 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's) and 3 in `cli/tests/command.rs`; 39 in `tests/jcode_gate.rs`, 30 in
-  `tests/plan_mcp.rs`, 38 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
-  `tests/platform_boundary.rs`, 6 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 46 in
+  `tests/plan_mcp.rs`, 40 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
+  `tests/platform_boundary.rs`, 6 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 50 in
   `tests/dsh_engine.rs` (two ignored; the real dsh, run in the jail by `tests/dsh/run-engine-tests.sh`; without the jail
   they pass without doing anything). `LLM_PANEL_DSH_TEST_OUT=<repo>/target/dsh-engine-test-<n>` gives a part of the jail
   suite a folder of its own, so parts run side by side (keep that name: some tests check it); run
-  `leaving_with_nothing_running…` alone). Without `--workspace` the engine's and the Qt app's don't run.
+  `leaving_with_nothing_running…` alone). `LLM_PANEL_DSH_TEST_KEY=1` runs them with a key saved, so behind the wall:
+  run both ways after a change to how dsh starts. `each_model_takes_over_from_each` fails often when parts run side by
+  side (a race in the model switch, there before the wall). Without `--workspace` the engine's and the Qt app's don't run.
   Keep `XDG_RUNTIME_DIR` short (the Qt app's session tests put sockets under it, and a socket's path is limited to
   about 100 bytes: under a worktree's `target/` the window test fails with "the first window opens"). The
   platform layer's own tests run in each test program that includes it. The Qt app needs Qt 6's development files
@@ -1002,7 +1027,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     keyboard in the terminal the app's shortcuts, a waiting card's keys and Esc go to the shell); `code-run.sh` writes the test home's `.zshrc`; drive.py's `do` waits for a step,
     `find`, `cpu`, `threads` (each of the app's threads), `procs`, `hold`, `mclick` and `tplclick` help; `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`. `code-long.txt` measures a session of any length (drive.py alone, with the scripted agent of `code_script.rs`; its header says how). `code-plan.txt` needs a picture at `HOMEDIR/shot.png` and port 18093 free.
   - Company models: `CODE_VENDORS=PORT code-run.sh` starts `fake_vendors.py` too and turns the choice of models on
-    (`LLM_PANEL_QT_CODE_VENDORS`): `profiles.txt` (the editor), `code-models.txt`, `code-models-more.txt`. Steps:
+    (`LLM_PANEL_QT_CODE_VENDORS`): `profiles.txt` (the editor), `keynote.txt` (what protects the key, at 125 %), `code-models.txt`, `code-models-more.txt`. Steps:
     `editor:ACT[=VALUE]`, `codemenu:model`, `codewait:server|waits|need`. Without it Code uses one scripted model.
   - Parity scenarios: `parity-temp.txt` (temporary chats, instructions, presets, Compact's menu), `parity-chat.txt` (on
     a home seeded by `parity-seed.py`, run with `design/qt/drive.py`: edit, Get a reply, files and summary in full,
@@ -1062,6 +1087,12 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, the guard and the API keys** (branch `claude/guard-fixes`, not merged): from a safety audit. The agent
+  could read the keys' file (`xargs`, `git diff --no-index`, a failed `cd`, any script): it's in a folder of its own now,
+  hidden by a namespace (see "The wall"). In Turbo and Review a keyword (`if …; then rm -rf ../x; fi`), a failed `cd` or
+  `find -exec sh -c` ran without the card: the guard has a shell reader now. "Always allow" for a command held in any
+  folder. 702 workspace tests; jail 50 with a key and without (but for the race named under "Build, test, install");
+  the same wall test in systemd scopes. Tried on this kernel (ptrace_scope 1) only; Windows compiled only.
 - **2026-12-22, models from companies** (branch `claude/model-vendors`, not merged into main; it has `claude/qt-combine`
   `129971c` in it): DeepSeek, OpenAI and Anthropic with the user's own keys in Chat and Code, a key file, and a model for
   Plan and one for Build (see "Models from companies"). A plan's row now says "you approved it". 688 workspace tests, 46
