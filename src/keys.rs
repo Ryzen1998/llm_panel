@@ -126,18 +126,68 @@ fn change(changes: &[(String, Option<String>)]) -> Result<(), String> {
     Ok(())
 }
 
+fn new_id(p: &ModelProfile, n: u32) -> String {
+    let h = crate::store::hash_str(&format!("{}\n{}\n{}\n{}\n{n}", p.name, p.model, p.base_url, p.is_remote));
+    format!("p{:010x}", h & 0xff_ffff_ffff)
+}
+
 /// Every profile gets an `id` (kept from then on) that no other has.
 pub fn ensure_ids(profiles: &mut [ModelProfile]) {
     let mut seen = std::collections::BTreeSet::new();
     for i in 0..profiles.len() {
         let mut n = 0u32;
         while profiles[i].id.is_empty() || seen.contains(&profiles[i].id) {
-            let p = &profiles[i];
-            let h = crate::store::hash_str(&format!("{}\n{}\n{}\n{}\n{n}", p.name, p.model, p.base_url, p.is_remote));
-            profiles[i].id = format!("p{:010x}", h & 0xff_ffff_ffff);
+            profiles[i].id = new_id(&profiles[i], n);
             n += 1;
         }
         seen.insert(profiles[i].id.clone());
+    }
+}
+
+/// Profiles LLM Panel saved come without `id`, `vendor` and `listed`, which it doesn't know. They get
+/// them back from the copy of the settings that `install-local.sh --undo` kept (the newest one that
+/// has any), where a profile there is still the same: its name, address and model. A key belongs to
+/// an address, so nothing less will do. Any other gets an `id` no saved key is under.
+fn undo_copies(profiles: &mut [ModelProfile], dir: &Path) {
+    if profiles.iter().all(|p| !p.id.is_empty()) {
+        return;
+    }
+    let mut copies: Vec<PathBuf> = std::fs::read_dir(dir.join("backup"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("switch-"))
+        .map(|e| e.path().join("panel-state.json"))
+        .collect();
+    copies.sort();
+    let had = |f: &PathBuf| -> Option<Vec<ModelProfile>> {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok()?;
+        let mut all: Vec<ModelProfile> = v["profiles"].as_array()?.iter().filter_map(|p| serde_json::from_value(p.clone()).ok()).collect();
+        all.retain(|p| !p.id.is_empty());
+        (!all.is_empty()).then_some(all)
+    };
+    let mut had = copies.iter().rev().find_map(had).unwrap_or_default();
+    had.retain(|h| profiles.iter().all(|p| p.id != h.id));
+    let where_to = |p: &ModelProfile| if p.is_remote { p.base_url.trim().to_string() } else { p.port.to_string() };
+    for p in profiles.iter_mut().filter(|p| p.id.is_empty()) {
+        let same = |h: &ModelProfile| h.name == p.name && h.is_remote == p.is_remote && h.model == p.model && where_to(h) == where_to(p);
+        if let Some(i) = had.iter().position(same) {
+            let h = had.remove(i);
+            (p.id, p.vendor, p.listed) = (h.id, h.vendor, h.listed);
+        }
+    }
+    let keys = load().unwrap_or_default();
+    for i in 0..profiles.len() {
+        let mut n = 0;
+        // (one that still holds a key brings it along: `migrate`)
+        while profiles[i].id.is_empty() && profiles[i].api_key.trim().is_empty() {
+            let mut p = profiles[i].clone();
+            p.id = new_id(&p, n);
+            n += 1;
+            if !keys.contains_key(&name_of(&p)) && profiles.iter().chain(&had).all(|q| q.id != p.id) {
+                profiles[i].id = p.id;
+            }
+        }
     }
 }
 
@@ -160,6 +210,7 @@ impl std::fmt::Debug for Seen {
 
 /// After the settings were read from `file`: moves keys still in them over, then gives each profile its key.
 pub fn fill(s: &mut Settings, file: &Path) {
+    undo_copies(&mut s.profiles, file.parent().unwrap_or(Path::new("")));
     ensure_ids(&mut s.profiles);
     if s.profiles.iter().any(|p| !p.api_key.trim().is_empty())
         && let Err(e) = migrate(s, file)
@@ -186,7 +237,8 @@ pub fn fill(s: &mut Settings, file: &Path) {
 }
 
 /// Writes the keys found in `file` (`panel-state.json`) to the keys' file (which checks it reads back), then
-/// takes them out of the settings file: only `api_key` and `id` change there.
+/// takes them out of the settings file: only `api_key` changes there, and what a profile without an
+/// `id` was given ([`undo_copies`], [`ensure_ids`]).
 fn migrate(s: &Settings, file: &Path) -> Result<(), String> {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let found: Vec<(String, Option<String>)> =
@@ -205,7 +257,14 @@ fn migrate(s: &Settings, file: &Path) -> Result<(), String> {
         if safe {
             o.remove("api_key");
             if let Some(q) = s.profiles.get(i) {
-                o.entry("id").or_insert_with(|| json!(q.id));
+                if o.get("id").and_then(Value::as_str).is_none_or(str::is_empty) {
+                    let q = json!(q);
+                    for k in ["id", "vendor", "listed"] {
+                        if let Some(x) = q.get(k) {
+                            o.insert(k.into(), x.clone());
+                        }
+                    }
+                }
             }
         }
     }
@@ -276,14 +335,36 @@ pub enum Edit {
     Remove,
 }
 
+/// Whether two addresses are one server: the scheme, host and port (the path may differ).
+pub fn same_server(a: &str, b: &str) -> bool {
+    let server = |u: &str| {
+        let u = u.trim().to_ascii_lowercase();
+        let (scheme, rest) = u.split_once("://").unwrap_or(("", &u));
+        let host = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+        let host = host.rsplit('@').next().unwrap_or_default();
+        let port = match scheme {
+            "https" => ":443",
+            _ => ":80",
+        };
+        (scheme.to_string(), host.strip_suffix(port).unwrap_or(host).trim_end_matches(':').to_string())
+    };
+    server(a) == server(b)
+}
+
 /// Gives edited profiles their keys: `had` are the profiles as they are, `edits` what was asked for
 /// each of `profiles`. One key serves all of a company's models, so a new one takes the key saved.
+/// A key kept for another endpoint goes only to the server it was saved for ([`same_server`]).
 pub fn edited(profiles: &mut [ModelProfile], edits: &[Edit], had: &[ModelProfile]) -> Result<(), String> {
     ensure_ids(profiles);
     let mut keys: Keys = had.iter().filter(|p| !p.api_key.trim().is_empty()).map(|p| (name_of(p), p.api_key.clone())).collect();
     for (p, e) in profiles.iter().zip(edits) {
         match e {
-            Edit::Keep => {}
+            Edit::Keep => {
+                let was = had.iter().find(|h| name_of(h) == name_of(p));
+                if p.vendor.is_other() && was.is_some_and(|h| h.is_remote && !(p.is_remote && same_server(&h.base_url, &p.base_url))) {
+                    keys.remove(&name_of(p));
+                }
+            }
             Edit::Set(k) => drop(keys.insert(name_of(p), clean(k)?)),
             Edit::Remove => drop(keys.remove(&name_of(p))),
         }
@@ -296,6 +377,10 @@ pub fn edited(profiles: &mut [ModelProfile], edits: &[Edit], had: &[ModelProfile
 
 /// Whether `p` (real: links followed) is the keys' file, its lock, or a copy being written.
 pub fn is_ours(p: &Path) -> bool {
+    // (a copy of settings that couldn't be read may be from when they held the keys)
+    if p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with("panel-state.json.corrupt-")) {
+        return true;
+    }
     let mine = path();
     let dir = mine.parent().map(|d| platform::fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf()));
     p.parent().map(Path::to_path_buf) == dir && p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with(".keys."))
@@ -436,6 +521,101 @@ mod tests {
             assert_eq!(mode(&path()), 0o600);
         }
         clear();
+    }
+
+    /// LLM Panel (after `install-local.sh --undo`) saves profiles without `id` and `vendor`; back in
+    /// LocalLM each gets them from the copy the undo kept, and no key goes to another address.
+    #[test]
+    fn profiles_come_back_after_an_undo() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        if home.is_empty() || platform::user::real_home().is_some_and(|h| h.trim_end_matches('/') == home.trim_end_matches('/')) {
+            eprintln!("skipped: HOME is the real home folder; run the tests under a fake HOME");
+            return;
+        }
+        let _alone = TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        clear();
+        std::fs::create_dir_all(root()).unwrap();
+        let far = |name: &str, url: &str| ModelProfile { name: name.into(), is_remote: true, base_url: url.into(), model: "m".into(), ..Default::default() };
+        let mut s = Settings { profiles: vec![far("Moved", "http://one/v1"), far("Same", "http://two/v1"), ModelProfile { vendor: Vendor::Anthropic, model: "claude-opus-5-6".into(), ..far("Claude", "") }, ModelProfile::default()], ..Default::default() };
+        ensure_ids(&mut s.profiles);
+        // (saved first at one address, then moved: its id is still the first address's)
+        s.profiles[0].base_url = "http://elsewhere/v1".into();
+        for (p, k) in s.profiles.iter_mut().zip(["sk-moved", "sk-same", "sk-claude"]) {
+            p.api_key = k.into();
+        }
+        s.save().unwrap();
+        let ids: Vec<String> = s.profiles.iter().map(|p| p.id.clone()).collect();
+        let was = state();
+        let copy = |at: &str, text: &str| {
+            let d = root().join("backup").join(at);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("panel-state.json"), text).unwrap();
+        };
+        // what the old app makes of it
+        let old = |change: &dyn Fn(&mut Value)| {
+            let mut v: Value = serde_json::from_str(&was).unwrap();
+            change(&mut v);
+            for p in v["profiles"].as_array_mut().unwrap() {
+                let o = p.as_object_mut().unwrap();
+                for k in ["id", "vendor", "listed"] {
+                    o.remove(k);
+                }
+                o.entry("api_key").or_insert(json!(""));
+            }
+            serde_json::to_string(&v).unwrap()
+        };
+        copy("switch-20261221-090000", &was.replace("Same", "Older name"));
+        copy("switch-20261222-090000", &was);
+        // (undone twice: the second copy is the old app's own)
+        copy("switch-20261222-100000", &old(&|_| {}));
+        let keys = |s: &Settings| s.profiles.iter().map(|p| p.api_key.clone()).collect::<Vec<_>>();
+        std::fs::write(Settings::path(), old(&|_| {})).unwrap();
+        let s = Settings::load();
+        assert_eq!(keys(&s), ["sk-moved", "sk-same", "sk-claude", ""]);
+        assert_eq!((s.profiles.iter().map(|p| p.id.clone()).collect::<Vec<_>>(), s.profiles[2].vendor), (ids.clone(), Vendor::Anthropic));
+
+        // a profile changed in the old app isn't the one the key was saved for, not even back at the
+        // address its id came from; the others are found wherever they are in the list now
+        std::fs::write(Settings::path(), old(&|v| {
+            v["profiles"][0]["base_url"] = json!("http://one/v1");
+            v["profiles"][2]["model"] = json!("other");
+            v["profiles"].as_array_mut().unwrap().swap(1, 3);
+        })).unwrap();
+        let s = Settings::load();
+        assert_eq!(keys(&s), ["", "", "", "sk-same"]);
+        assert!(!ids.contains(&s.profiles[0].id) && s.profiles[2].vendor == Vendor::Other && s.profiles[3].id == ids[1]);
+        // the keys no profile has now are kept
+        s.save().unwrap();
+        assert_eq!(load().unwrap().len(), 3);
+
+        // a key typed in the old app is moved over, and what came back is written with it
+        std::fs::write(Settings::path(), old(&|v| v["profiles"][1]["api_key"] = json!("sk-typed"))).unwrap();
+        assert_eq!(keys(&Settings::load()), ["sk-moved", "sk-typed", "sk-claude", ""]);
+        let s: Value = serde_json::from_str(&state()).unwrap();
+        assert!(s["profiles"][2]["vendor"] == "anthropic" && s["profiles"][2]["id"] == ids[2] && !state().contains("sk-"), "{s}");
+        std::fs::remove_dir_all(root().join("backup")).unwrap();
+        clear();
+    }
+
+    /// A key goes to the server it was saved for: the same scheme, host and port.
+    #[test]
+    fn a_kept_key_doesnt_follow_a_new_address() {
+        let had = [ModelProfile { id: "far".into(), is_remote: true, base_url: "https://Box.example/v1".into(), model: "m".into(), api_key: "sk-box".into(), ..Default::default() }];
+        let key = |change: &dyn Fn(&mut ModelProfile)| {
+            let mut p = [ModelProfile { api_key: String::new(), ..had[0].clone() }];
+            change(&mut p[0]);
+            edited(&mut p, &[Edit::Keep], &had).unwrap();
+            p[0].api_key.clone()
+        };
+        for same in ["https://box.example/v1", "https://box.example:443/other/v2", " https://BOX.example"] {
+            assert_eq!(key(&|p| p.base_url = same.into()), "sk-box", "{same}");
+        }
+        for other in ["https://evil.example/v1", "http://box.example/v1", "https://box.example:8443/v1", "https://box.example@evil.example/v1", "https://box.example.evil.example/v1", "box.example/v1", ""] {
+            assert_eq!(key(&|p| p.base_url = other.into()), "", "{other}");
+        }
+        // nor to the server on this computer
+        assert_eq!(key(&|p| p.is_remote = false), "");
+        assert_eq!(key(&|p| p.name = "Renamed".into()), "sk-box");
     }
 
     #[test]

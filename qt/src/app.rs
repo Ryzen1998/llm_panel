@@ -176,6 +176,9 @@ pub mod qobject {
         /// profiles aren't those any more, nothing is saved.
         #[qinvokable]
         fn save_profiles(self: &Backend, profiles: &QString, active: i32, seen: &QString) -> QString;
+        /// Whether two addresses are the same server (a saved key goes only to its own).
+        #[qinvokable]
+        fn same_server(self: &Backend, a: &QString, b: &QString) -> bool;
         /// Asks the company of the profile being edited (JSON, as it would be saved) for its models
         /// ("list") or for the smallest reply ("check"); `companyAnswered` brings the answer.
         #[qinvokable]
@@ -552,6 +555,10 @@ impl qobject::Backend {
             Some(Err(e)) => e,
             None => "The chat thread didn't answer".into(),
         }.as_str())
+    }
+
+    fn same_server(&self, a: &QString, b: &QString) -> bool {
+        llm_panel_engine::keys::same_server(&a.to_string(), &b.to_string())
     }
 
     fn memory_text(&self) -> QString {

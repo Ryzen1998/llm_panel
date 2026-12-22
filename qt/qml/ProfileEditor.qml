@@ -35,7 +35,10 @@ FormDialog {
     // the key: saved (`hasKey`), being typed, or to be removed when the profile is saved
     property bool replacing: false
     property bool dropping: false
-    readonly property bool hasKey: !dropping && !replacing && (company ? company.keySet : index >= 0 && profiles[index].is_remote && profiles[index].vendor === "other" && profiles[index].keySet)
+    readonly property bool ownKey: !company && index >= 0 && index < profiles.length && profiles[index].is_remote && profiles[index].vendor === "other" && profiles[index].keySet
+    // the address was changed to another server: the key saved for the old one doesn't go there
+    readonly property bool moved: ownKey && !Backend.sameServer(profiles[index].base_url, baseField.text)
+    readonly property bool hasKey: !dropping && !replacing && (company ? company.keySet : ownKey && !moved)
     // what was asked and is on its way ("" | "list" | "check"), and what came back
     property string asking: ""
     property int ticket: 0
@@ -109,6 +112,8 @@ FormDialog {
             keyField.text = value;
         else if (what === "model")
             modelField.text = value;
+        else if (what === "base")
+            baseField.text = value;
         else if (what === "name") {
             nameField.text = value;
             ownName = true;
@@ -127,7 +132,7 @@ FormDialog {
     }
 
     function told(): var {
-        return {"open": visible, "vendor": vendor, "name": nameField.text, "model": modelField.text, "hasKey": hasKey, "models": models.length, "answer": answer, "ok": answerOk, "error": error, "can": actionEnabled};
+        return {"open": visible, "vendor": vendor, "name": nameField.text, "model": modelField.text, "hasKey": hasKey, "moved": moved, "models": models.length, "answer": answer, "ok": answerOk, "error": error, "can": actionEnabled};
     }
 
     // the list and the answers belong to one company and one key
@@ -298,7 +303,7 @@ FormDialog {
     FormRow {
         visible: ed.remote
         label: qsTr("API key")
-        note: ed.dropping ? qsTr("Removed when you save.") : ed.company && ed.hasKey ? qsTr("Used for all your %1 models.").arg(ed.company.name) : ed.company ? qsTr("From your account on %1's site. Kept in a file only you can read.").arg(ed.company.name) : ""
+        note: ed.moved ? qsTr("The saved key was for the old address, so it isn't sent to this one. Type the key again if this server needs it.") : ed.dropping ? qsTr("Removed when you save.") : ed.company && ed.hasKey ? qsTr("Used for all your %1 models.").arg(ed.company.name) : ed.company ? qsTr("From your account on %1's site. Kept in a file only you can read.").arg(ed.company.name) : ""
 
         Field {
             id: keyField
@@ -315,7 +320,7 @@ FormDialog {
             id: keep
 
             anchors.right: parent.right
-            visible: ed.replacing || ed.dropping
+            visible: (ed.replacing || ed.dropping) && !ed.moved
             text: qsTr("Keep the old one")
             onClicked: {
                 ed.replacing = false;
