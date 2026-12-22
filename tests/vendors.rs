@@ -5,15 +5,15 @@
 use llm_panel_engine::api::{self, Event, Sampling};
 use llm_panel_engine::effort::Effort;
 use llm_panel_engine::repaint::Repaint;
-use llm_panel_engine::store::{ModelProfile, Settings};
+use llm_panel_engine::store::{Chat, Message, ModelProfile, Settings};
 use llm_panel_engine::vendor::api::{Trouble, check, list};
 use llm_panel_engine::vendor::{Think, Vendor};
 use serde_json::{Value, json};
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const COMPANIES: [Vendor; 3] = Vendor::COMPANIES;
@@ -262,13 +262,13 @@ fn a_broken_or_refused_reply_is_an_error() {
 }
 
 /// A server on a port of its own that answers each request with the next of `answers`, in the pieces
-/// given (the last one from then on), and closes. Counts the requests.
-fn raw(kind: &'static str, answers: Vec<Vec<Vec<u8>>>) -> (u16, Arc<AtomicUsize>) {
+/// given (the last one from then on), and closes. Keeps the requests' bodies.
+fn raw(kind: &'static str, answers: Vec<Vec<Vec<u8>>>) -> (u16, Arc<Mutex<Vec<Value>>>) {
     use std::io::{BufRead, BufReader, Read, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
-    let asked = Arc::new(AtomicUsize::new(0));
-    let count = asked.clone();
+    let asked = Arc::new(Mutex::new(vec![]));
+    let bodies = asked.clone();
     std::thread::spawn(move || {
         for mut s in l.incoming().flatten() {
             let mut r = BufReader::new(s.try_clone().unwrap());
@@ -282,8 +282,13 @@ fn raw(kind: &'static str, answers: Vec<Vec<Vec<u8>>>) -> (u16, Arc<AtomicUsize>
                     len = n.trim().parse().unwrap_or(0);
                 }
             }
-            let _ = r.read_exact(&mut vec![0; len]);
-            let n = count.fetch_add(1, Ordering::Relaxed);
+            let mut body = vec![0; len];
+            let _ = r.read_exact(&mut body);
+            let n = {
+                let mut b = bodies.lock().unwrap();
+                b.push(serde_json::from_slice(&body).unwrap_or_default());
+                b.len() - 1
+            };
             let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nConnection: close\r\n\r\n");
             for p in &answers[n.min(answers.len() - 1)] {
                 let _ = s.write_all(p).and_then(|()| s.flush());
@@ -394,7 +399,7 @@ fn a_summary_cut_short_isnt_taken_for_whole() {
         let run = |answers: Vec<&String>| {
             let (port, asked) = raw("application/json", answers.into_iter().map(|s| vec![s.as_bytes().to_vec()]).collect());
             let r = api::compact(at(v, port), user("hi").into(), Arc::new(AtomicBool::new(false)), Repaint::default()).recv_timeout(Duration::from_secs(20)).unwrap();
-            (r, asked.load(Ordering::Relaxed))
+            (r, asked.lock().unwrap().len())
         };
         let (r, n) = run(vec![&cut]);
         assert!(r.as_ref().is_err_and(|e| e.contains("cut off")) && n == 2, "{v:?}: {r:?} after {n}");
@@ -402,5 +407,106 @@ fn a_summary_cut_short_isnt_taken_for_whole() {
         assert!(r.is_ok_and(|(t, _)| t == "1. The user wants") && n == 2, "{v:?}");
         let (r, n) = run(vec![&refused, &whole]);
         assert!(r.is_err() && n == 1, "{v:?}: {r:?} after {n}");
+    }
+}
+
+/// What a company's prompt cache goes by, apart from the messages: Anthropic's page lists the
+/// thinking settings and the effort beside the system prompt and tools, OpenAI's the effort.
+/// DeepSeek's says nothing of its thinking, so that has to stay too.
+const KEYED: [&str; 9] = ["model", "system", "instructions", "tools", "thinking", "output_config", "reasoning", "reasoning_effort", "cache_control"];
+
+/// A request's conversation, whichever protocol it is in.
+fn turns(b: &Value) -> &Vec<Value> {
+    b["messages"].as_array().or(b["input"].as_array()).unwrap()
+}
+
+/// `next` starts with everything the cache kept of `before`.
+fn goes_on(before: &Value, next: &Value, what: &str) {
+    for k in KEYED {
+        assert_eq!(before[k], next[k], "{what}: {k}");
+    }
+    let (b, n) = (turns(before), turns(next));
+    assert!(n.len() > b.len() && n[..b.len()] == b[..], "{what}: the messages before it changed");
+}
+
+/// Compacting a long chat costs about what its next message would, not the whole chat again: the
+/// summary's request is the last reply's with more at its end, at every level, and so is the second
+/// try's after a summary that was cut. After it the chat goes on from the summary the same way.
+#[test]
+fn a_summary_is_asked_for_as_the_reply_before_it_was() {
+    let models = [
+        (Vendor::Anthropic, "claude-opus-5-6"),
+        (Vendor::Anthropic, "claude-sonnet-5"),
+        (Vendor::Anthropic, "claude-opus-4-6"),
+        (Vendor::Anthropic, "claude-haiku-4-5"),
+        (Vendor::OpenAI, "gpt-6.1-terra"),
+        (Vendor::DeepSeek, "deepseek-flash"),
+    ];
+    std::thread::scope(|s| {
+        for (v, model) in models {
+            s.spawn(move || summary_after_a_reply(v, model));
+        }
+    });
+}
+
+fn summary_after_a_reply(v: Vendor, model: &str) {
+    let fake = Fake::start(&format!("cache-{model}"));
+    let wait = Duration::from_secs(20);
+    let off = || Arc::new(AtomicBool::new(false));
+    let msg = |role: &str, text: &str| Message { role: role.into(), content: text.into(), ..Default::default() };
+    for e in Effort::ALL {
+        let what = format!("{model} at {e:?}");
+        let p = fake.profile(v, model, "good-key-1");
+        let mut s = Settings { system: "You help.".into(), think_effort: e, thinking: e.thinks(), ..Default::default() };
+        s.profiles = vec![p.clone()];
+        s.active_profile = 0;
+        let mut chat = Chat { messages: vec![msg("user", "one"), msg("assistant", "1"), msg("user", "two")], ..Default::default() };
+        let note = Some("Memory: likes tea");
+        let send = |s: &Settings, chat: &Chat| {
+            let from = chat.compact.as_ref().map_or(0, |c| c.upto);
+            let msgs = api::api_messages(s, chat, &chat.messages[from..], note);
+            let sampling = Sampling::from_settings(s);
+            let asked = api::Asked::new(s.profile(), chat, &msgs, &sampling);
+            assert_eq!(reply(s.profile().clone(), msgs, sampling).end, Ok(()), "{what}");
+            asked
+        };
+        let asked = send(&s, &chat);
+        chat.messages.push(msg("assistant", "2"));
+        // the level picked since is for the next message
+        s.think_effort = if e == Effort::Low { Effort::High } else { Effort::Low };
+        s.thinking = true;
+        let ask = || api::summary_ask(&s, &chat, &chat.messages, note, Some(&asked));
+        let (summary, _) = api::compact(p.clone(), ask(), off(), Repaint::default()).recv_timeout(wait).unwrap().unwrap();
+        let (b, refused) = fake.seen();
+        assert!(refused.is_empty(), "{what}: {refused:?}");
+        let (first, sum) = (&b[b.len() - 2], &b[b.len() - 1]);
+        goes_on(first, sum, &what);
+        assert_eq!(turns(sum).len(), turns(first).len() + 2, "{what}: the answer and the question for the summary");
+
+        // cut, then whole
+        let cut = match v {
+            Vendor::Anthropic => r#"{"type":"message","content":[{"type":"text","text":"1. The"}],"stop_reason":"max_tokens"}"#,
+            Vendor::OpenAI => r#"{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","content":[{"type":"output_text","text":"1. The"}]}]}"#,
+            _ => r#"{"choices":[{"message":{"content":"1. The"},"finish_reason":"length"}]}"#,
+        };
+        let (port, took) = raw("application/json", vec![vec![cut.as_bytes().to_vec()]]);
+        let at = ModelProfile { base_url: format!("http://127.0.0.1:{port}"), ..p.clone() };
+        assert!(api::compact(at, ask(), off(), Repaint::default()).recv_timeout(wait).unwrap().is_err());
+        let tries = took.lock().unwrap().clone();
+        assert_eq!(tries.len(), 2);
+        for t in &tries {
+            goes_on(first, t, &what);
+        }
+        let n = turns(&tries[0]).len();
+        assert!(turns(&tries[1]).len() == n && turns(&tries[1])[..n - 1] == turns(&tries[0])[..n - 1], "{what}: only the question differs");
+
+        // the messages after it start a prompt of their own, and the second reads the first's
+        chat.compact = Some(llm_panel_engine::store::Compact { upto: chat.messages.len(), summary });
+        chat.messages.push(msg("user", "three"));
+        send(&s, &chat);
+        chat.messages.extend([msg("assistant", "3"), msg("user", "four")]);
+        send(&s, &chat);
+        let (b, _) = fake.seen();
+        goes_on(&b[b.len() - 2], &b[b.len() - 1], &format!("{what}, after the summary"));
     }
 }

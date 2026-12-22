@@ -237,16 +237,21 @@ impl From<Vec<Value>> for SummaryAsk {
 /// did (the same system message, thinking level and messages), so a server that kept that prompt
 /// reads only what is new. `extra` is what a reply gets now (the memory note and the like). `last`
 /// is how the last reply was asked for: the instructions, the note and the level may have changed
-/// since, and the local server still has the prompt as it was. (A remote one gets what is set now.)
+/// since, and the local server still has the prompt as it was. (A remote one gets the words set now,
+/// so nothing turned off since; a company's, the level of then: its cache goes by it.)
 pub fn summary_ask(s: &Settings, chat: &Chat, msgs: &[Message], extra: Option<&str>, last: Option<&Asked>) -> SummaryAsk {
     let mut ask = SummaryAsk {
         messages: api_messages(s, chat, msgs, extra),
         effort: Effort::effective(s.thinking, s.think_effort),
         plain_system: system_of(&api_messages(s, chat, &[], None)),
     };
-    if let Some(a) = last.filter(|a| !a.profile.is_remote && a.profile == *s.profile() && a.compact == chat.compact) {
-        set_system(&mut ask.messages, a.system.as_deref());
-        ask.effort = a.effort;
+    if let Some(a) = last.filter(|a| a.profile == *s.profile() && a.compact == chat.compact) {
+        if !a.profile.is_remote {
+            set_system(&mut ask.messages, a.system.as_deref());
+        }
+        if !a.profile.is_remote || a.profile.company().is_some() {
+            ask.effort = a.effort;
+        }
     }
     ask
 }
@@ -560,7 +565,11 @@ fn read_events(mut reader: impl BufRead, cancel: &AtomicBool, mut each: impl FnM
 
 /// A short answer from a company's model: its text, its tokens and how it ended.
 fn company_short(v: Vendor, p: &ModelProfile, messages: &Value, max: u64, agent: &ureq::Agent) -> Result<(String, Option<u64>, End), String> {
-    let call = company::short(v, p, messages.as_array().map(Vec::as_slice).unwrap_or_default(), max)?;
+    company_whole(v, p, company::short(v, p, messages.as_array().map(Vec::as_slice).unwrap_or_default(), max)?, agent)
+}
+
+/// A company's whole answer to a call: its text, tokens and end.
+fn company_whole(v: Vendor, p: &ModelProfile, call: company::Call, agent: &ureq::Agent) -> Result<(String, Option<u64>, End), String> {
     let a = company::ask(agent, v, p, &call).map_err(|(_, e)| e)?;
     Ok(company::whole(v, &a))
 }
@@ -694,7 +703,7 @@ pub fn compact(
                 let agent = CancelAgent::with(agent_for_companies(), &c2);
                 let mut room = SUMMARY_TOKENS as u64;
                 let (text, toks) = loop {
-                    match company_short(v, &profile, &json!(messages), room, &agent.agent)? {
+                    match company_whole(v, &profile, company::summary(v, &profile, &messages, effort, room)?, &agent.agent)? {
                         (text, toks, End::Whole) => break (text, toks),
                         (_, _, End::Cut) if room == SUMMARY_TOKENS as u64 && !c2.load(Ordering::Relaxed) => {
                             room *= 4;
@@ -1181,6 +1190,11 @@ mod tests {
         s.profiles[s.active_profile].is_remote = true;
         let a = asked(&s, &chat);
         assert!(system(&s, &chat, &a).0.starts_with("Now."), "remote");
+        // a company: the words of now, the level its cache goes by
+        s.profiles[s.active_profile].vendor = crate::vendor::Vendor::Anthropic;
+        let a = asked(&s, &chat);
+        let (sys, effort) = system(&s, &chat, &a);
+        assert!(sys.starts_with("Now.") && effort == Effort::Max, "{sys} {effort:?}");
     }
 
     /// Runs a summary against `answers`: how it ended, and the requests it took.

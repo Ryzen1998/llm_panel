@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// What a reply may take when the user set no limit (Anthropic wants one in every request).
 const REPLY: u64 = 64_000;
-/// Room for a short thought before a title, a fact or a summary, on a model that always thinks.
+/// Room for a short thought before a title or a fact, on a model that always thinks.
 const THOUGHT: u64 = 4_000;
 
 /// A request, ready to send.
@@ -30,6 +30,8 @@ struct Ask {
     sampling: Option<(f32, f32)>,
     seed: Option<i64>,
     stream: bool,
+    /// The words of the thinking come with it, where a model has to be asked for them.
+    shown: bool,
 }
 
 fn headers(v: Vendor, key: &str) -> Vec<(&'static str, String)> {
@@ -62,16 +64,28 @@ pub fn reply(v: Vendor, p: &ModelProfile, messages: &[Value], s: &Sampling) -> R
         sampling: Some((s.temperature, s.top_p)),
         seed: s.seed,
         stream: true,
+        shown: true,
     };
     call(v, p, &m, messages, &ask)
 }
 
-/// A short question of LocalLM's own (a title, a fact, a summary): as little thinking as the model
+/// A short question of LocalLM's own (a title, a fact): as little thinking as the model
 /// allows, at most `max` tokens of answer.
 pub fn short(v: Vendor, p: &ModelProfile, messages: &[Value], max: u64) -> Result<Call, String> {
     let m = v.model(&p.model, p.listed.as_ref());
     let thinks = m.level(Effort::Off).is_some_and(Effort::thinks);
-    call(v, p, &m, messages, &Ask { effort: Effort::Off, max: max + if thinks { THOUGHT } else { 0 }, sampling: None, seed: None, stream: false })
+    call(v, p, &m, messages, &Ask { effort: Effort::Off, max: max + if thinks { THOUGHT } else { 0 }, sampling: None, seed: None, stream: false, shown: false })
+}
+
+/// The request for a chat's summary, of at most `max` tokens. It is the chat's last reply's with more
+/// messages at its end, and all else a company's prompt cache goes by as it was: a cached prompt
+/// costs a tenth or less, and another level or thinking off would have the whole chat read again
+/// at the full price (Anthropic's and OpenAI's pages on prompt caching; DeepSeek's doesn't say). The
+/// thinking gets room of its own, which isn't part of the prompt.
+pub fn summary(v: Vendor, p: &ModelProfile, messages: &[Value], effort: Effort, max: u64) -> Result<Call, String> {
+    let m = v.model(&p.model, p.listed.as_ref());
+    let room = if m.level(effort).is_some_and(Effort::thinks) { max * 5 } else { max };
+    call(v, p, &m, messages, &Ask { effort, max: room, sampling: None, seed: None, stream: false, shown: true })
 }
 
 fn call(v: Vendor, p: &ModelProfile, m: &Model, messages: &[Value], ask: &Ask) -> Result<Call, String> {
@@ -204,7 +218,7 @@ fn openai(m: &Model, messages: &[Value], ask: &Ask) -> Value {
     }
     if let Some(l) = m.level(ask.effort) {
         let mut r = json!({"effort": if l == Effort::Off { "none" } else { m.wire(l) }});
-        if l.thinks() && ask.stream {
+        if l.thinks() && ask.shown {
             r["summary"] = json!("auto");
         }
         o.insert("reasoning".into(), r);
