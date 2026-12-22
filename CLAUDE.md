@@ -614,14 +614,14 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/web-search`: 796 passed, 11 ignored: 33 unit tests in the egui
-  app, one ignored (the terminal's memory use, run by hand); 446 in the engine, four ignored (among them
+  (as of 2026-12-22, `claude/share-model`: 824 passed, 11 ignored: 33 unit tests in the egui
+  app, one ignored (the terminal's memory use, run by hand); 468 in the engine, four ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
-  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 119 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 124 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's), 3 in `cli/tests/command.rs` and 2 in `cli/tests/install.rs`; 39 in `tests/jcode_gate.rs`, 30 in
   `tests/plan_mcp.rs`, 40 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
-  `tests/platform_boundary.rs`, 11 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 60 in
+  `tests/platform_boundary.rs`, 11 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 61 in
   `tests/dsh_engine.rs` (two ignored; the real dsh, run in the jail by `tests/dsh/run-engine-tests.sh`; without the jail
   they pass without doing anything). `LLM_PANEL_DSH_TEST_OUT=<repo>/target/dsh-engine-test-<n>` gives a part of the jail
   suite a folder of its own, so parts run side by side (keep that name: some tests check it); run
@@ -1146,8 +1146,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (119, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 3 (a full disk, steps on the
-    design's rows, times and sizes); `rows.rs`'s 7 (code that grows on screen against code set whole, in a child process with an offscreen window; streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 35 run each in a child process with its own home (`target/qt-test/session/`) and
+  - Unit tests (124, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 3 (a full disk, steps on the
+    design's rows, times and sizes); `rows.rs`'s 7 (code that grows on screen against code set whole, in a child process with an offscreen window; streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 36 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
     send while busy, a 400-message chat streaming only its last rows, one window at a time; the scripted model

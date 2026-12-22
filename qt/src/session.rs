@@ -2484,7 +2484,7 @@ mod tests {
             assert!(toasts(&t).last().is_some_and(|m| m.starts_with("OpenCode opened")), "{:?}", toasts(&t));
             let recent = t.s.tools()["recent"].clone();
             assert_eq!(recent, json!([{"label": "~/proj", "path": proj.canonicalize().unwrap().to_string_lossy()}]));
-            assert_eq!(t.s.running(), json!({"items": ["OpenCode — proj"], "generating": false, "replyChat": ""}));
+            assert_eq!(t.s.running(), json!({"items": ["OpenCode — proj"], "generating": false, "replyChat": "", "devices": []}));
             let pid = t.s.opened[0].1.id() as i32;
 
             // a project whose folder is gone: said, and dropped from the list
