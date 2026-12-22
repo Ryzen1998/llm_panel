@@ -71,7 +71,14 @@ static void keepFile(QWebEngineUrlRequestJob *job)
     const auto read = [job, body, data, over, size] {
         if (*over)
             return;
-        data->append(body->readAll());
+        // (never readAll, nor more than is left: past the first 16 KB the device then gives bytes that
+        // aren't there, without an end, and the window hangs)
+        while (data->size() < size) {
+            const QByteArray more = body->read(size - data->size());
+            if (more.isEmpty())
+                break;
+            data->append(more);
+        }
         if (data->size() < size)
             return;
         *over = true;
