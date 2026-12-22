@@ -89,7 +89,7 @@ Item {
     function webWords(facts: var): string {
         const said = [];
         if (facts.hasFetch)
-            said.push(facts.fetch === "http" ? qsTr("Web pages are fetched directly from this computer.") : facts.fetch ? qsTr("Web pages are fetched through %1.").arg(facts.fetch) : qsTr("The agent can't fetch web pages."));
+            said.push(facts.fetch === "http" || facts.fetch === "locallm" ? qsTr("Web pages are fetched directly from this computer.") : facts.fetch ? qsTr("Web pages are fetched through %1.").arg(facts.fetch) : qsTr("The agent can't fetch web pages."));
         if (facts.hasSearch)
             said.push(facts.search === "" || facts.search === "locallm" ? qsTr("Web searches go through LocalLM, to the service set up under General.") : qsTr("Web search uses %1.").arg(facts.search));
         return said.join(" ");

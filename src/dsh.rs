@@ -20,6 +20,7 @@ pub mod home;
 pub mod mcp;
 pub mod models;
 pub mod opened;
+pub mod page;
 pub mod policy;
 pub mod procs;
 pub mod run;

@@ -169,7 +169,7 @@ pub const FIELDS: &[Field] = &[
         section: Section::Web,
         key: "fetchProvider",
         label: "Fetch provider",
-        hint: "What fetches a web page for the agent. Direct fetch (http) is the only one here: DeepSeek's are off.",
+        hint: "What fetches a web page for the agent. It's always LocalLM, directly from this computer, with long pages in parts. DeepSeek's are off.",
         kind: Kind::Provider(Capability::Fetch),
         unit: None,
     },

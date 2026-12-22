@@ -1724,6 +1724,7 @@ impl Worker {
                     Some("approval") => self.escalation(no, &v),
                     Some("model") => self.model_request(no, &v),
                     Some("search") => self.search(no, &v),
+                    Some("page") => self.page(no, v),
                     Some("question") => self.question(no, &v),
                     Some("cancel") => {
                         let id = s(&v, "id");
@@ -1773,6 +1774,20 @@ impl Worker {
             let _ = tx.send(In::Done(Box::new(move |w| {
                 w.searches.remove(&id);
             })));
+        });
+    }
+
+    /// A page dsh's `web_fetch` got, before the model sees it ([`super::page`]).
+    fn page(&self, no: u64, v: Value) {
+        let gate = self.gate.clone();
+        std::thread::spawn(move || {
+            let shown = || super::page::shown(v["url"].as_str()?, v["html"] == true, v["content"].as_str()?, v["cut"] == true);
+            // (whatever a page does to it, dsh gets an answer: the page as it is)
+            let answer = match std::panic::catch_unwind(shown).ok().flatten() {
+                Some(s) => json!({"id": v["id"], "content": s.content, "cut": s.cut, "parts": s.parts}),
+                None => json!({"id": v["id"]}),
+            };
+            gate.send(no, &answer);
         });
     }
 

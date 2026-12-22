@@ -81,6 +81,10 @@ class Handler(BaseHTTPRequestHandler):
         self.note(service="page", at=self.path, host=self.headers.get("Host"))
         if u.path == "/missing":
             return self.give(404, "text/html", b"<h1>Not here</h1>")
+        if u.path == "/long":
+            menu = "".join(f'<li><a href="/menu/{i}">Menu entry {i}</a></li>' for i in range(1500))
+            text = "".join(f'<h2 id="c{i}">Chapter {i}</h2><p>Start{i}. {"Words of the chapter. " * 100}End{i}.</p>' for i in range(1, 41))
+            return self.give(200, "text/html", f"<html><head><title>Long</title></head><body><nav><ul>{menu}</ul></nav><main><h1>Long</h1>{text}</main></body></html>".encode())
         self.give(200, "text/html", b"<html><head><title>A page</title></head><body><h1>Growing tomatoes</h1><p>The page's own words: water them in the morning.</p></body></html>")
 
     def do_POST(self):

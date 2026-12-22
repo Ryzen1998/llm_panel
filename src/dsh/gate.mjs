@@ -3,7 +3,8 @@
 // question to the user and every sandbox escalation goes to LLM Panel over its socket, and a call
 // runs only on its explicit yes. Fails closed: no LLM Panel, a closed socket, an unreadable
 // answer, or any error is a no. Only node: builtins (bare imports don't resolve outside dsh's own
-// profile folder). It also gives dsh its web search, which LocalLM does.
+// profile folder). It also gives dsh its web search, which LocalLM does, and has LocalLM shorten the
+// long web pages dsh fetches.
 import { createConnection } from 'node:net'
 import { randomUUID } from 'node:crypto'
 
@@ -266,7 +267,56 @@ export function apply(ctx, config) {
     e.code = answer?.cancelled ? 'WEB_ABORTED' : 'WEB_PROVIDER_ERROR'
     throw e
   }
+
+  // Web pages: dsh's own fetcher gets them, with its checks and limits, but isn't let cut the HTML at
+  // 100,000 characters, which left only the menus of many pages. LocalLM then leaves out what isn't
+  // content and gives a long page in parts (src/dsh/page.rs), and dsh makes Markdown of it under its
+  // notice, as ever. Without an answer it's the page as dsh gives it. A page LocalLM leaves alone too.
+  const PAGE_CHARS = 3e6
+  const PART = /#(?:whole-page-)?part-\d+$/
+  const KEPT = 5 * 60 * 1000
+  const pages = [] // the last few long ones, for their next parts: { url, result, at }
+  const fetchPage = async (web, request, signal) => {
+    const http = web.fetchProviders.get('http')
+    if (!http) {
+      const e = new Error('dsh has no fetcher for web pages')
+      e.name = 'WebError'
+      e.code = 'WEB_PROVIDER_UNAVAILABLE'
+      throw e
+    }
+    const own = http.limits?.maxBodyChars
+    if (!(own > 0)) return http.fetch(request, signal)
+    const asked = String(request.url)
+    const url = asked.split('#')[0]
+    let result = PART.test(asked) ? pages.find((p) => p.url === url && Date.now() - p.at < KEPT)?.result : undefined
+    if (!result) {
+      const wide = Object.create(http, { limits: { value: { ...http.limits, maxBodyChars: Math.max(own, PAGE_CHARS) } } })
+      result = await wide.fetch(request, signal)
+    }
+    const { kind, content } = result.body
+    let answer = null
+    try {
+      answer = await ask({ type: 'page', url: asked, html: kind === 'html', content, cut: result.truncated === true }, signal)
+    } catch {}
+    if (typeof answer?.content === 'string') {
+      if (answer.parts > 1 && !pages.some((p) => p.result === result)) {
+        const old = pages.findIndex((p) => p.url === url)
+        if (old >= 0) pages.splice(old, 1)
+        pages.push({ url, result, at: Date.now() })
+        if (pages.length > 3) pages.shift()
+      }
+      return { ...result, body: { kind, content: answer.content }, truncated: answer.cut === true }
+    }
+    return content.length > own ? { ...result, body: { kind, content: content.slice(0, own) }, truncated: true } : result
+  }
   ctx.inject(['web'], (scope) => {
+    scope.web.registerFetchProvider({
+      id: String(config.search),
+      title: 'LocalLM, directly',
+      description: 'From this computer, with dsh\'s own fetcher. Long pages come in parts.',
+      available: () => true,
+      fetch: (request, signal) => fetchPage(scope.web, request, signal),
+    })
     scope.web.registerSearchProvider({
       id: String(config.search),
       title: 'LocalLM web search',

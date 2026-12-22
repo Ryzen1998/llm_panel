@@ -722,6 +722,11 @@ fn unescape(s: &str) -> String {
     out
 }
 
+/// `%C3%A9` as the letter it stands for.
+pub(crate) fn decoded(s: &str) -> String {
+    percent_decode(&s.replace('+', "%2B"))
+}
+
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());

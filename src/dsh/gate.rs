@@ -186,11 +186,12 @@ impl Gate {
         }
         let text = format!(
             "- insert:\n    - id: {ROW}\n      name: {}\n      config:\n        socket: {}\n        nonce: {}\n        hide: [{}]\n        search: {}\n\
-             # the search provider the plugin adds, whatever was picked on dsh's own page\n# (a config here takes the whole one's place, so the fetcher is named again)\n- id: web\n  config:\n    searchProvider: {}\n    fetchProvider: http\n",
+             # the providers the plugin adds, whatever was picked on dsh's own page\n- id: web\n  config:\n    searchProvider: {}\n    fetchProvider: {}\n",
             super::yaml_str(&plugin.to_string_lossy()),
             super::yaml_str(&self.address()),
             super::yaml_str(&n),
             super::policy::hidden().map(super::yaml_str).collect::<Vec<_>>().join(", "),
+            super::yaml_str(SEARCH),
             super::yaml_str(SEARCH),
             super::yaml_str(SEARCH),
         );
@@ -341,6 +342,8 @@ pub fn refusal(req: &Value, why: &str) -> Option<Value> {
     Some(match req["type"].as_str() {
         Some("question") => json!({"id": id, "dismissed": true}),
         Some("search") => json!({"id": id, "error": why}),
+        // (the page as dsh gives it)
+        Some("page") => json!({"id": id}),
         Some("pre_tool" | "approval" | "model") => json!({"id": id, "allow": false, "reason": why}),
         _ => return None,
     })
@@ -366,7 +369,7 @@ mod tests {
         let (_, patch) = gate.patch().unwrap();
         let nonce = patch.lines().find_map(|l| l.trim().strip_prefix("nonce: ")).unwrap().trim_matches('"').to_string();
         assert!(home.join("llm-panel-gate/llm-panel-gate.mjs").is_file());
-        assert!(patch.contains("        search: \"locallm\"\n") && patch.ends_with("\n- id: web\n  config:\n    searchProvider: \"locallm\"\n    fetchProvider: http\n"), "{patch}");
+        assert!(patch.contains("        search: \"locallm\"\n") && patch.ends_with("\n- id: web\n  config:\n    searchProvider: \"locallm\"\n    fetchProvider: \"locallm\"\n"), "{patch}");
         assert!(patch.contains("        hide: [\"plugin_manager\", \"plugin_market\", \"cordis_inspect\", \"schedule_create\", \"schedule_edit\"]\n"), "{patch}");
         let connect = |n: &str| {
             let c = Stream::connect(PathBuf::from(gate.address().as_str())).unwrap();
