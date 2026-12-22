@@ -619,7 +619,7 @@ Rectangle {
                     color: Theme.textFaint
                     font.family: Theme.monoFamily
                     font.pixelSize: Theme.monoSizeSmall
-                    text: pane.showCode && pane.artifact ? Prose.numbers(pane.artifact.source.split("\n").length) : ""
+                    text: pane.showCode && pane.artifact ? Prose.numbers(1, pane.artifact.source.split("\n").length) : ""
                 }
             }
         }

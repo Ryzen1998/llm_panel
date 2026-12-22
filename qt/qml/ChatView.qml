@@ -73,7 +73,7 @@ ListView {
     // The end, if the view still follows it when this runs (it is queued: a jump may come first).
     function stick() {
         if (follow && jumpRow < 0)
-            positionViewAtEnd();
+            Prose.toEnd(view);
     }
 
     function hover(msg: int, inside: bool) {

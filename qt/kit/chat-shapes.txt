@@ -1,0 +1,37 @@
+# The same in Chat (chat-shapes): a code block of 600 lines, a table of 120 rows, 500 chips, from the scripted
+# server. Run with drive.py.
+start
+app newchat
+app wait:300
+app spin:1
+app frames
+threads ready
+app send:code 600 5
+app wait:300
+app waitreply
+app stats
+mark M-code
+threads chat-code600
+app newchat
+app wait:200
+app spin:1
+app frames
+app send:table 120 25
+app wait:300
+app waitreply
+app stats
+mark M-table
+threads chat-table120
+app newchat
+app wait:200
+app spin:1
+app frames
+app send:chips 500 6
+app wait:300
+app waitreply
+app stats
+mark M-chips
+threads chat-chips500
+app shot:SHOTS/chatshapes.png
+mark M-end
+quit

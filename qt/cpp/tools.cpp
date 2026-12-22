@@ -1,4 +1,5 @@
 #include "tools.h"
+#include "richtext.h"
 
 #include <QClipboard>
 #include <QCoreApplication>
@@ -24,6 +25,22 @@ bool Tools::grab(QQuickWindow *window, const QString &path)
 void Tools::copy(const QString &text)
 {
     QGuiApplication::clipboard()->setText(text);
+}
+
+void Tools::show(QQuickItem *edit, QQuickTextDocument *doc, const QString &html)
+{
+    if (!edit || !doc || !doc->textDocument())
+        return;
+    // as TextEdit does for a long `text`: only the lines in view are drawn
+    edit->setFlag(QQuickItem::ItemObservesViewport, html.size() > 10000);
+    doc->textDocument()->setUndoRedoEnabled(false);
+    lp::showRich(doc->textDocument(), html);
+}
+
+void Tools::sideways(QQuickItem *area)
+{
+    if (area)
+        area->setFlag(QQuickItem::ItemIsViewport, false);
 }
 
 double Tools::now() const

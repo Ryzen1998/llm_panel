@@ -13,6 +13,7 @@ Rectangle {
     property string lang
     property bool wrap: false
     property bool copied: false
+    readonly property int lines: code.split("\n").length
     readonly property int codeX: Math.round(46 * Theme.zoom)
     readonly property int padTop: Theme.space8
     readonly property int padBottom: Math.round(9 * Theme.zoom)
@@ -33,6 +34,17 @@ Rectangle {
         }
         return Prose.numbered(out);
     }
+
+    // the code goes in by Tools.show: while it streams only its new lines are laid out
+    property bool made: false
+    readonly property string rich: Prose.codeSheet + codeHtml
+
+    function show() {
+        Tools.show(body, body.textDocument, rich);
+    }
+
+    onRichChanged: if (made)
+        show()
 
     implicitHeight: 2 + head.height + area.height
     radius: Theme.radius
@@ -134,25 +146,36 @@ Rectangle {
         width: parent.width - 2
         height: b.padTop + body.height + b.padBottom
 
-        Text {
-            // Qt sets a fixed line's text a pixel lower than the design's pictures do
-            y: b.padTop - 1
-            width: Math.round(30 * Theme.zoom)
-            textFormat: Text.RichText
-            color: Theme.textFaint
-            font.family: Theme.monoFamily
-            font.pixelSize: Theme.monoSizeSmall
-            text: {
-                if (!b.wrap)
-                    return Prose.numbers(b.code.split("\n").length);
-                body.width;
-                body.contentHeight;
-                return b.wrappedNumbers();
+        // The line numbers, a hundred to a Text, so a line more makes only the last ones again. With
+        // Wrap on they are one, spaced as the lines are.
+        Repeater {
+            model: b.wrap ? 1 : Math.ceil(b.lines / 100)
+
+            Text {
+                required property int index
+                readonly property int from: index * 100 + 1
+
+                // Qt sets a fixed line's text a pixel lower than the design's pictures do
+                y: b.padTop - 1 + index * 100 * Theme.lineHeightCode
+                width: Math.round(30 * Theme.zoom)
+                textFormat: Text.RichText
+                color: Theme.textFaint
+                font.family: Theme.monoFamily
+                font.pixelSize: Theme.monoSizeSmall
+                text: {
+                    if (!b.wrap)
+                        return Prose.numbers(from, Math.min(from + 99, b.lines));
+                    body.width;
+                    body.contentHeight;
+                    return b.wrappedNumbers();
+                }
             }
         }
 
         Flickable {
             id: flick
+
+            Component.onCompleted: Tools.sideways(flick)
 
             x: b.codeX
             width: parent.width - b.codeX
@@ -169,7 +192,8 @@ Rectangle {
                 id: body
 
                 y: b.padTop - 1
-                width: b.wrap ? flick.width - Theme.space12 : implicitWidth
+                // (its own width while nothing wraps: given one, Qt lays all of it out twice)
+                width: b.wrap ? flick.width - Theme.space12 : undefined
                 readOnly: true
                 selectByMouse: true
                 textFormat: TextEdit.RichText
@@ -179,7 +203,10 @@ Rectangle {
                 selectedTextColor: Theme.text
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.monoSize
-                text: Prose.codeSheet + b.codeHtml
+                Component.onCompleted: {
+                    b.made = true;
+                    b.show();
+                }
             }
 
             ScrollBar.horizontal: Scroller {}

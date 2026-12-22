@@ -527,11 +527,16 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         bottomMargin: Theme.space16
         property bool follow: true
+
+        function stick() {
+            Prose.toEnd(list);
+        }
+
         onMovementEnded: follow = atYEnd
         onCountChanged: if (follow)
-            Qt.callLater(positionViewAtEnd)
+            Qt.callLater(stick)
         onContentHeightChanged: if (follow && !moving)
-            Qt.callLater(positionViewAtEnd)
+            Qt.callLater(stick)
 
         ScrollBar.vertical: Scroller {}
 

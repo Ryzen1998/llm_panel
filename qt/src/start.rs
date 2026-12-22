@@ -37,5 +37,11 @@ pub mod ffi {
         fn open_local(path: &str) -> bool;
         /// The version of Qt the app runs on ("6.12.1").
         fn qt_version() -> String;
+
+        include!("llm-panel-qt/cpp/richtext.h");
+        /// Tests: shows one document each of `texts` (apart by NUL) and compares it with one given
+        /// the text whole: how they differ, "" if they don't. `grown`: how often it only grew.
+        #[allow(dead_code)]
+        fn compare_grown(texts: &str, grown: &mut i32) -> String;
     }
 }

@@ -297,6 +297,32 @@ fn chat(mut s: TcpStream, body: &[u8]) {
         REPLIES[N.fetch_add(1, Ordering::Relaxed) % REPLIES.len()]
     };
     let pace = if ask.contains("[[slow]]") { 120 } else { pace() };
+    // "code N MS", "table N MS", "chips N MS", "words N MS": a long answer of one kind, N pieces MS ms
+    // apart (qt/kit/chat-shapes.txt)
+    let w: Vec<&str> = ask.split_whitespace().collect();
+    if let [kind @ ("code" | "table" | "chips" | "words"), n, ms] = w[..]
+        && let (Ok(n), Ok(ms)) = (n.parse::<usize>(), ms.parse())
+    {
+        for k in 0..n {
+            let piece = match kind {
+                "code" if k == 0 => "Here it is:\n\n```rust\n".to_string(),
+                "code" => format!("    let value_{k} = compute({k}, \"text\"); // a line of the file\n"),
+                "table" if k == 0 => "| name | what it does | size | `where` |\n|---|---|---|---|\n".to_string(),
+                "table" => format!("| item {k} | does the `thing_{k}` well | {k} KB | `src/file_{k}.rs` |\n"),
+                "chips" => format!("the `value_{k}` goes to `fn_{k}()` and{}", if k % 12 == 11 { ".\n\n" } else { " " }),
+                _ if k % 12 == 11 => "word.\n\n".to_string(),
+                _ => "word ".to_string(),
+            };
+            let chunk = json!({"choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": null}]});
+            if s.write_all(format!("data: {chunk}\n\n").as_bytes()).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+        let last = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 512, "completion_tokens": n}});
+        let _ = s.write_all(format!("data: {last}\n\ndata: [DONE]\n\n").as_bytes());
+        return;
+    }
     let mut pieces = 0u64;
     let thoughts = if ask.contains("[[think]]") { pieces_of(THOUGHTS) } else { vec![] };
     let words = pieces_of(reply);

@@ -15,7 +15,7 @@ use crate::hub;
 use crate::markdown::{self, Look};
 use crate::rows::Colours;
 use crate::running::qobject::ProcessListModel;
-use crate::session::{ServerAct, Status as Shown};
+use crate::session::{ServerAct, Status as Shown, rest};
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant};
 use llm_panel_engine::review::Doubt;
@@ -33,8 +33,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 #[cxx_qt::bridge]
@@ -165,6 +165,7 @@ pub enum Msg {
     /// A list of the window's: the transcript, or (true) the changes.
     Items(bool, CxxQtThread<qobject::CodeItems>),
     Procs(CxxQtThread<ProcessListModel>),
+    Look(Look),
     Open,
     Left,
     Act(String, Value),
@@ -377,6 +378,11 @@ struct View {
     /// The project's guessed Run command, and when it was looked for.
     guess: Option<(String, Instant, String)>,
     pace: Pace,
+    /// [`pressing`] as the window last had it.
+    pressing: (bool, bool, bool),
+    /// For `with_blocks`: the window's look, once it said it, and the growing message's colours.
+    look: Option<Look>,
+    colours: (usize, Colours),
     /// The composer's text as the window last had it, and as this thread last told it.
     input_seen: String,
     input_seq: u64,
@@ -478,7 +484,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
         // the next time the state wants a look (taken, so an old one never spins the loop)
         wake_at = st.take_wake().or(wake_at.filter(|t| *t > Instant::now()));
         outs(&mut st, &mut v);
-        match v.pace.wait().filter(|_| !now) {
+        match v.pace.wait().filter(|_| !now && v.pressing == pressing(&st)) {
             Some(at) => wake_at = Some(wake_at.map_or(at, |t| t.min(at))),
             None => {
                 publish(&mut st, &mut v, &env);
@@ -604,6 +610,10 @@ fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &En
                 v.transcript.forget();
                 v.items = Some(t);
             }
+        }
+        Msg::Look(look) => {
+            v.look = Some(look);
+            v.colours = Default::default();
         }
         Msg::Procs(t) => {
             v.procs_seq = u64::MAX;
@@ -885,6 +895,8 @@ struct Pace {
     /// IDLE, SENT (an update the window hasn't taken yet), or AWAITED (and this thread wants to
     /// hear when it has).
     sent: Arc<AtomicU8>,
+    /// How long the window took over it (µs).
+    cost: Arc<AtomicU32>,
 }
 
 const IDLE: u8 = 0;
@@ -901,17 +913,29 @@ impl Pace {
         let last = self.last?;
         // (an update is held back only for a moment: past it, `None` whatever the window does)
         let taken = self.sent.compare_exchange(SENT, AWAITED, Ordering::AcqRel, Ordering::Acquire) == Err(IDLE);
-        let at = last + if taken { FRAME } else { TAKES };
+        let at = last + if taken { FRAME.max(rest(self.cost.load(Ordering::Relaxed))) } else { TAKES };
         (Instant::now() < at).then_some(at)
     }
 
+    /// An update is about to go to the window: its clock starts when the window gets to it.
+    fn goes(&self, code: Option<&CxxQtThread<qobject::Code>>) -> Arc<Mutex<Option<Instant>>> {
+        let begun = Arc::new(Mutex::new(None));
+        if let Some(code) = code {
+            let b = begun.clone();
+            let _ = code.queue(move |_| *b.lock().unwrap() = Some(Instant::now()));
+        }
+        begun
+    }
+
     /// An update went to the window: `code` says when it's taken.
-    fn went(&mut self, code: Option<&CxxQtThread<qobject::Code>>) {
+    fn went(&mut self, code: Option<&CxxQtThread<qobject::Code>>, begun: Arc<Mutex<Option<Instant>>>) {
         self.last = Some(Instant::now());
         let Some(code) = code else { return };
         self.sent.store(SENT, Ordering::Release);
-        let sent = self.sent.clone();
+        let (sent, cost) = (self.sent.clone(), self.cost.clone());
         let _ = code.queue(move |_| {
+            let us = begun.lock().unwrap().map_or(0, |t| t.elapsed().as_micros().min(u32::MAX as u128) as u32);
+            cost.store(us, Ordering::Relaxed);
             if sent.swap(IDLE, Ordering::AcqRel) == AWAITED {
                 send(Msg::Wake);
             }
@@ -982,20 +1006,32 @@ impl Reviewed {
 }
 
 /// Sends what changed to the window.
+/// What the user waits for shows at once: the agent's start and end, a card.
+fn pressing(st: &CodeState) -> (bool, bool, bool) {
+    (st.running, st.waiting().is_some(), st.open_question().is_some())
+}
+
 fn publish(st: &mut CodeState, v: &mut View, env: &Env) {
     let mut went = false;
+    let mut begun = None;
+    v.pressing = pressing(st);
     let picked = st.models.plan.is_some() || st.models.build.is_some();
-    for (list, to, ops) in [
-        (0, &v.items, v.transcript.transcript(&st.items, st.project.as_deref(), picked)),
-        (1, &v.changes, v.changed.changes(&st.items, st.project.as_deref())),
+    let (items, changes) = (v.items.clone(), v.changes.clone());
+    for (list, to, mut ops) in [
+        (0, items, v.transcript.transcript(&st.items, st.project.as_deref(), picked)),
+        (1, changes, v.changed.changes(&st.items, st.project.as_deref())),
     ] {
         if ops.is_empty() {
             continue;
+        }
+        if list == 0 {
+            with_blocks(&mut ops, v);
         }
         if debug() {
             eprintln!("[code] list {list}: {} changes", ops.len());
         }
         if let Some(t) = to {
+            begun.get_or_insert_with(|| v.pace.goes(v.code.as_ref()));
             let _ = t.queue(move |m| m.update(ops));
             went = true;
         }
@@ -1041,7 +1077,7 @@ fn publish(st: &mut CodeState, v: &mut View, env: &Env) {
         v.state = state;
     }
     if went {
-        v.pace.went(v.code.as_ref());
+        v.pace.went(v.code.as_ref(), begun.unwrap_or_default());
     }
     st.focus_input = false;
     st.blur_input = false;
@@ -1394,29 +1430,16 @@ impl qobject::CodeItems {
     /// A message's words as the blocks `MessageBody` draws ("" for any other row): made when a row
     /// on the screen asks, and kept until its words change.
     fn blocks(&self, i: usize, r: &Row) -> String {
-        let mine = r.kind == "user";
-        if !(mine || r.kind == "text") || r.text.is_empty() {
+        if !matches!(r.kind, "user" | "text") || r.text.is_empty() {
             return String::new();
         }
-        r.blocks
-            .borrow_mut()
-            .get_or_insert_with(|| {
-                let mut kept = self.colours.borrow_mut();
-                if kept.0 != i {
-                    *kept = (i, Colours::default());
-                }
-                let mut n = 0;
-                let blocks = if mine { markdown::user_blocks(&r.text, &self.look) } else { markdown::prose_blocks(&r.text, &self.look) };
-                markdown::blocks_json(&blocks, mine, |b| {
-                    n += 1;
-                    kept.1.of(n - 1, b, &self.look)
-                })
-            })
-            .clone()
+        r.blocks.borrow_mut().get_or_insert_with(|| blocks_of(i, r, &mut self.colours.borrow_mut(), &self.look)).clone()
     }
 
     fn set_look(mut self: Pin<&mut Self>, json: &QString) {
-        self.as_mut().rust_mut().look = Look::from_json(&json.to_string());
+        let look = Look::from_json(&json.to_string());
+        self.as_mut().rust_mut().look = look.clone();
+        send(Msg::Look(look));
     }
 
     fn role_names(&self) -> QHash<QHashPair_i32_QByteArray> {
@@ -1492,6 +1515,35 @@ impl qobject::CodeItems {
             }
         }
         self.as_mut().set_count_now();
+    }
+}
+
+/// A message's words (row `i`) as the blocks `MessageBody` draws. `kept`: the colours of the row
+/// this was asked for last, so a message that grows gets only its new lines coloured.
+fn blocks_of(i: usize, r: &Row, kept: &mut (usize, Colours), look: &Look) -> String {
+    if kept.0 != i {
+        *kept = (i, Colours::default());
+    }
+    let mine = r.kind == "user";
+    let blocks = if mine { markdown::user_blocks(&r.text, look) } else { markdown::prose_blocks(&r.text, look) };
+    let mut n = 0;
+    markdown::blocks_json(&blocks, mine, |b| {
+        n += 1;
+        kept.1.of(n - 1, b, look)
+    })
+}
+
+/// The message that grows goes to the window with its blocks made, so the window doesn't stop to
+/// colour code. Others' are made when they're shown (`CodeItems::blocks`): most never are.
+fn with_blocks(ops: &mut [Op], v: &mut View) {
+    let Some(look) = &v.look else { return };
+    let mut grown = ops.iter_mut().filter_map(|op| match op {
+        Op::Set(i, row) if row.kind == "text" && !row.text.is_empty() => Some((*i, row)),
+        _ => None,
+    });
+    if let (Some((i, row)), None) = (grown.next(), grown.next()) {
+        let made = blocks_of(i, row, &mut v.colours, look);
+        row.blocks = RefCell::new(Some(made));
     }
 }
 
@@ -1633,6 +1685,13 @@ pub(crate) mod tests {
         assert!(p.wait().is_some_and(|at| at > Instant::now() + FRAME));
         assert_eq!(p.sent.load(Ordering::Acquire), AWAITED, "the window's answer wakes this thread");
         assert!(p.wait().is_some(), "still");
+        // one that took the window long gives it time for the rest
+        p.sent.store(IDLE, Ordering::Release);
+        p.last = Some(Instant::now());
+        p.cost.store(40_000, Ordering::Relaxed);
+        assert!(p.wait().is_some_and(|at| at > Instant::now() + Duration::from_millis(150) && at <= Instant::now() + Duration::from_millis(200)));
+        p.cost.store(10_000_000, Ordering::Relaxed);
+        assert!(p.wait().is_some_and(|at| at <= Instant::now() + Duration::from_millis(500)), "never long");
         p.last = Some(Instant::now() - TAKES);
         assert!(p.wait().is_none());
     }

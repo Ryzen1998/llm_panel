@@ -1,0 +1,67 @@
+# How a streamed answer costs the Code screen as it grows: a code block of 600 and of 1,500 lines, tables of
+# 120 and 300 rows, 500 chips, words, a long thought; frame times (spin:1: every frame is asked for) and
+# processor time of each. No dsh and no model; run like code-long.txt, with a script of 30 rows.
+start
+mark loaded
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/long"}
+app codewait:ready
+app coderesume:0
+app wait:800
+app spin:1
+mark M-start
+threads ready
+app frames
+app codesend:code 600 5
+app codewait:running
+app codewait:idle
+app stats
+mark M-code
+threads code600
+app frames
+app codesend:table 120 25
+app codewait:running
+app codewait:idle
+app stats
+mark M-table
+threads table120
+app frames
+app codesend:chips 500 6
+app codewait:running
+app codewait:idle
+app stats
+mark M-chips
+threads chips500
+app frames
+app codesend:words 1500 2
+app codewait:running
+app codewait:idle
+app stats
+mark M-words
+threads words1500
+app frames
+app codesend:think 1500 2
+app codewait:running
+app codewait:idle
+app stats
+mark M-think
+threads think1500
+app shot:SHOTS/shapes.png
+mark M-end
+app frames
+app codesend:code 1500 3
+app codewait:running
+app codewait:idle
+app stats
+mark M-code
+threads code1500
+app frames
+app codesend:table 300 12
+app codewait:running
+app codewait:idle
+app stats
+mark M-table
+threads table300
+app frames
+quit

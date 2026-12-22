@@ -304,6 +304,48 @@ mod tests {
         }
     }
 
+    /// The window adds a streaming block's new lines to what it shows (`cpp/richtext.cpp`): the
+    /// text, colours and formats of every line come out as if the block had been set whole.
+    /// In a process of its own, since it needs Qt's application object.
+    #[test]
+    fn code_that_grows_on_screen_looks_as_if_set_whole() {
+        const MARK: &str = "LP_TEST_GROWN";
+        if std::env::var_os(MARK).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "rows::tests::code_that_grows_on_screen_looks_as_if_set_whole", "--nocapture"])
+                .env(MARK, "1")
+                .env("QT_QPA_PLATFORM", "offscreen")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let mut rng = fastrand::Rng::with_seed(5);
+        let look = Look { syntax: "graphite".into(), ..Default::default() };
+        let (mut texts, mut added) = (0, 0);
+        for sheet in ["", "<style>pre{line-height:19px; -qt-line-height-type:fixed;}</style>"] {
+            for (lang, code) in SAMPLES {
+                for code in [code.to_string(), code.replace('\n', "\n\n"), format!("{code}\n\n{code}"), code.repeat(4)] {
+                    let mut c = Colours::default();
+                    let mut cuts: Vec<usize> = (0..12).map(|_| code.floor_char_boundary(rng.usize(..=code.len()))).collect();
+                    cuts.sort();
+                    // then all of it, and other, shorter code in the same place
+                    cuts.extend([code.len(), code.floor_char_boundary(code.len() / 2)]);
+                    let shown: Vec<String> = cuts.iter().map(|n| format!("{sheet}{}", c.of(0, &block(&code[..*n], lang), &look)).replace('\0', "")).collect();
+                    let mut grown = 0;
+                    let why = crate::start::ffi::compare_grown(&shown.join("\0"), &mut grown);
+                    assert_eq!(why, "", "{lang}: {code:?}");
+                    (texts, added) = (texts + shown.len() as i32, added + grown);
+                }
+            }
+        }
+        assert!(added * 2 > texts, "{added} of {texts} were added to what was there");
+    }
+
+    fn block(code: &str, lang: &str) -> Block {
+        rows_of(&reply(&format!("~~~~~~{lang}\n{code}")), 0, true, false, &Look::default()).remove(0).block
+    }
+
     #[test]
     fn odd_code_blocks_are_coloured_as_from_the_start() {
         let mut rng = fastrand::Rng::with_seed(11);

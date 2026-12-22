@@ -78,6 +78,7 @@ fn main() {
         .cpp_file("cpp/tools.h")
         .cpp_file("cpp/tools.cpp")
         .cpp_file("cpp/app.cpp")
+        .cpp_file("cpp/richtext.cpp")
         .cpp_file("cpp/desktop.cpp")
         // the Code screen's terminal (TermView)
         .cpp_file("cpp/terminal.h")

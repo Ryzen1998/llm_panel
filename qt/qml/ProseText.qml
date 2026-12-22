@@ -28,25 +28,16 @@ Item {
     readonly property int lastBelow: table ? Theme.blockGap + 1 : 0
     // where the lines under a table's rows go (Prose.table says why they are laid over the text)
     readonly property int columns: table ? (html.match(/<th /g) || []).length : 0
-    // (`length` tells of new words as `text` does; reading `text` would have Qt write the whole
-    // block out as HTML again at each one)
-    readonly property var rowEnds: {
-        if (!table)
-            return [];
-        body.length;
-        body.width;
-        body.contentHeight;
-        return Prose.rowEnds(body, columns);
-    }
-    // where inline code stands, for the chips behind it
-    readonly property var chips: {
-        if (!html.includes("&nbsp;<code"))
-            return [];
-        body.length;
-        body.width;
-        body.contentHeight;
-        return Prose.chips(body);
-    }
+    // where inline code stands, for the chips behind it. Both are looked up once the words are laid
+    // out (`place`), and only the marks that moved are touched: a long table has hundreds
+    property var rowEnds: []
+    property var chips: []
+    // the words as Qt shows them; they go in by Tools.show, which doesn't have Qt write out the
+    // block it has to compare it
+    readonly property string rich: html === "" ? "" : plain ? Prose.plain(html) : Prose.sheet + (table ? Prose.table(html) : list ? Prose.list(html) : html)
+    property bool made: false
+    // while the words go in, the table's width follows and lays them out again: `place` waits
+    property bool laying: false
     // a table takes the width its words ask for, up to its place; past that each column keeps
     // enough for a few words and for its longest one, and the table scrolls. (`natural` and
     // `least` are set from the text's layout, not bound to it: the width it gets depends on them)
@@ -60,8 +51,55 @@ Item {
             least = Math.ceil(body.contentWidth);
     }
 
+    function show() {
+        laying = true;
+        Tools.show(body, body.textDocument, rich);
+        laying = false;
+        place();
+    }
+
+    function place() {
+        if (laying || !made)
+            return;
+        const ends = table ? Prose.rowEnds(body, columns) : [];
+        fit(lines, ends.length);
+        for (let i = 0; i < ends.length; i++)
+            if (ends[i] !== rowEnds[i])
+                rows.itemAt(i).y = ends[i];
+        rowEnds = ends;
+        const now = html.includes("&nbsp;<code") ? Prose.chips(body) : [];
+        fit(marks, now.length);
+        for (let i = 0; i < now.length; i++)
+            if (i >= chips.length || now[i] !== chips[i]) {
+                const chip = back.itemAt(i);
+                chip.x = now[i].x;
+                chip.y = now[i].y;
+                chip.width = now[i].width;
+                chip.height = now[i].height;
+            }
+        chips = now;
+    }
+
+    // one entry a mark, so that only those that come or go are made or dropped
+    function fit(model: ListModel, n: int) {
+        if (model.count > n)
+            model.remove(n, model.count - n);
+        while (model.count < n)
+            model.append({});
+    }
+
+    ListModel {
+        id: lines
+    }
+
+    ListModel {
+        id: marks
+    }
+
     onHtmlChanged: if (least > 0)
         least = 0
+    onRichChanged: if (made)
+        show()
     onWidthChanged: if (table) {
         least = 0;
         Qt.callLater(measure);
@@ -85,9 +123,12 @@ Item {
     }
 
     Item {
+        id: view
+
         width: parent.width
         height: parent.height
         clip: b.wide
+        onClipChanged: Tools.sideways(view)
 
         Item {
             x: sideways.item ? -Math.round(sideways.item.position * b.tableWidth) : 0
@@ -96,15 +137,11 @@ Item {
             width: b.table ? b.tableWidth : parent.width
 
             Repeater {
-                model: b.chips
+                id: back
+
+                model: marks
 
                 Rectangle {
-                    required property rect modelData
-
-                    x: modelData.x
-                    y: modelData.y
-                    width: modelData.width
-                    height: modelData.height
                     radius: Theme.radiusXs
                     color: Theme.bg3
                     border.color: Theme.line
@@ -125,7 +162,12 @@ Item {
                 selectedTextColor: Theme.text
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeProse
-                text: b.html === "" ? "" : b.plain ? Prose.plain(b.html) : Prose.sheet + (b.table ? Prose.table(b.html) : b.list ? Prose.list(b.html) : b.html)
+                Component.onCompleted: {
+                    b.made = true;
+                    b.show();
+                }
+                onWidthChanged: b.place()
+                onContentHeightChanged: b.place()
                 onImplicitWidthChanged: if (b.table)
                     b.natural = implicitWidth
                 onContentWidthChanged: b.measure()
@@ -137,13 +179,13 @@ Item {
             }
 
             Repeater {
-                model: b.rowEnds
+                id: rows
+
+                model: lines
 
                 Rectangle {
-                    required property real modelData
                     required property int index
 
-                    y: modelData
                     width: Math.min(body.contentWidth, body.width)
                     height: 1
                     color: index === 0 ? Theme.lineStrong : Theme.line

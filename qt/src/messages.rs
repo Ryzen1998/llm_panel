@@ -873,8 +873,9 @@ impl qobject::MessageModel {
 
     /// From the chat thread: the chat as it changed.
     pub fn apply(mut self: Pin<&mut Self>, u: ViewUpdate) {
-        let ack = u.ack.clone();
+        let (ack, cost, t) = (u.ack.clone(), u.cost.clone(), Instant::now());
         self.as_mut().take_in(u);
+        cost.store(t.elapsed().as_micros().min(u32::MAX as u128) as u32, Ordering::Relaxed);
         ack.store(true, Ordering::Release);
     }
 

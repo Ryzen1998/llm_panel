@@ -66,7 +66,7 @@ QtObject {
     function table(html: string): string {
         const pad = "padding:" + Theme.space6 + "px " + Theme.space20 + "px " + (Theme.space6 + 1) + "px 0px; ";
         const head = pad + "font-family:'" + Theme.monoFamily + "'; font-size:" + Theme.monoSizeCaps + "px; font-weight:400; text-transform:uppercase; letter-spacing:" + Theme.capsTracking + "px; color:" + Theme.textMuted;
-        return html.replace(/<table [^>]*>/, "<table border=\"0\" cellspacing=\"0\" cellpadding=\"0\">").replace(/<th align="(\w+)"[^>]*>/g, (all, side) => "<th align=\"" + side + "\" style=\"" + head + "\">").replace(/<td align="(\w+)">/g, (all, side) => "<td align=\"" + side + "\" style=\"" + pad + "\">");
+        return html.replace(/<table [^>]*>/, "<table border=\"0\" cellspacing=\"0\" cellpadding=\"0\">").replace(/<th align="(\w+)"[^>]*>/g, "<th align=\"$1\" style=\"" + head + "\">").replace(/<td align="(\w+)">/g, "<td align=\"$1\" style=\"" + pad + "\">");
     }
 
     // Where each row of the table in `edit` ends: the y of its last pixel, for the line under it.
@@ -182,10 +182,29 @@ QtObject {
         return sheet + "<p style=\"margin:0; white-space:pre-wrap\">" + html + "</p>";
     }
 
-    // Line numbers for code: "1" to `count`, one per line, set like the code beside them.
-    function numbers(count: int): string {
-        let s = "1";
-        for (let i = 2; i <= count; i++)
+    // The end of a list. Asked for a row it hasn't made, a ListView drops all the rows it shows and
+    // makes them again, which takes a while for a long one: so it goes to the end of the last row
+    // it has first, where it makes the next.
+    function toEnd(list: ListView) {
+        list.forceLayout();
+        for (let i = list.count - 1; i >= 0 && i > list.count - 9; i--) {
+            const row = list.itemAtIndex(i);
+            if (!row)
+                continue;
+            const y = row.y + row.height - list.height;
+            if (i < list.count - 1 && y > list.contentY) {
+                list.contentY = y;
+                list.forceLayout();
+            }
+            break;
+        }
+        list.positionViewAtEnd();
+    }
+
+    // Line numbers for code: `first` to `last`, one per line, set like the code beside them.
+    function numbers(first: int, last: int): string {
+        let s = String(first);
+        for (let i = first + 1; i <= last; i++)
             s += "\n" + i;
         return numbered(s);
     }

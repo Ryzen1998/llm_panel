@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QQmlEngine>
+#include <QQuickTextDocument>
 #include <QQuickWindow>
 #include <QString>
 #include <vector>
@@ -22,6 +23,12 @@ public:
     // Saves what the window shows to an image file (PNG by the name).
     Q_INVOKABLE bool grab(QQuickWindow *window, const QString &path);
     Q_INVOKABLE void copy(const QString &text);
+    // Shows rich text in a TextEdit (richtext.h): use it in place of `text`, never both. Setting
+    // `text` has Qt write the old words out as HTML to compare, then lay all the new ones out.
+    Q_INVOKABLE void show(QQuickItem *edit, QQuickTextDocument *doc, const QString &html);
+    // An area as tall as what it holds (it scrolls or clips sideways only): what's in view below it
+    // is then told from the list around it, so `show` draws the lines on the screen, not all.
+    Q_INVOKABLE void sideways(QQuickItem *area);
     // Milliseconds on a steady clock since the app started.
     Q_INVOKABLE double now() const;
     // Records the time of every frame the window shows (from Qt's render thread).

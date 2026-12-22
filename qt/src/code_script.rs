@@ -3,7 +3,8 @@
 //! `LLM_PANEL_QT_FAKE`) it takes DeepSeek Harness's place: every project lists the sessions named
 //! in it, `ROWS[+PICTURES]` separated by commas ("30,300,1200,300+5"), each that many rows long: a
 //! message, a file written, a few words, again and again. A message "words N MS" gets N words, one
-//! each MS ms; "edits N" writes N more files; anything else gets a word. No model, no process.
+//! each MS ms ("code", "table", "chips" and "think": N lines, rows, chips or words of a thought);
+//! "edits N" writes N more files; anything else gets a word. No model, no process.
 use llm_panel_engine::agent::{Backend, Cmd, Ev, HistoryMessage, HistoryTool, Link, SessionInfo, TodoSnapshot};
 use serde_json::json;
 use std::collections::HashMap;
@@ -101,12 +102,26 @@ impl Backend for Scripted {
                             std::thread::sleep(Duration::from_millis(50));
                         }
                     }
-                    let (n, ms) = if words.first() == Some(&"words") { (num(1, 100), num(2, 5)) } else { (1, 0) };
+                    let kind = words.first().copied().unwrap_or_default().to_string();
+                    let (n, ms) = if ["words", "code", "table", "chips", "think"].contains(&kind.as_str()) { (num(1, 100), num(2, 5)) } else { (1, 0) };
                     let mut said = String::new();
                     for k in 0..n {
-                        let w = if k % 12 == 11 { "word.\n\n" } else { "word " };
+                        let w = match kind.as_str() {
+                            "code" if k == 0 => "Here it is:\n\n```rust\n".to_string(),
+                            "code" => format!("    let value_{k} = compute({k}, \"text\"); // a line of the file\n"),
+                            "table" if k == 0 => "| name | what it does | size | `where` |\n|---|---|---|---|\n".to_string(),
+                            "table" => format!("| item {k} | does the `thing_{k}` well | {k} KB | `src/file_{k}.rs` |\n"),
+                            "chips" => format!("the `value_{k}` goes to `fn_{k}()` and{}", if k % 12 == 11 { ".\n\n" } else { " " }),
+                            _ if k % 12 == 11 => "word.\n\n".to_string(),
+                            _ => "word ".to_string(),
+                        };
+                        let w = w.as_str();
                         said.push_str(w);
-                        link.emit(Ev::TextDelta { session_id: session_id.clone(), text: w.into(), message_id: None });
+                        if kind == "think" {
+                            link.emit(Ev::ReasoningDelta { session_id: session_id.clone(), text: w.into() });
+                        } else {
+                            link.emit(Ev::TextDelta { session_id: session_id.clone(), text: w.into(), message_id: None });
+                        }
                         match link.try_recv() {
                             Ok(Some(Cmd::Cancel { .. })) => break,
                             Err(_) => return,

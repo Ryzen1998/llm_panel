@@ -25,12 +25,18 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Child;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// How often a streaming reply is rendered again, at most.
 pub const TICK: Duration = Duration::from_millis(33);
+
+/// The least time from one update of something that streams to the next, when the last took the
+/// window `us` µs: it has most of its time for the rest (a long table is laid out whole at each).
+pub fn rest(us: u32) -> Duration {
+    Duration::from_micros(us as u64 * 5).min(Duration::from_millis(500))
+}
 
 /// How long a streaming reply waits for the window to take in its last update before it goes on.
 const GIVE_UP: Duration = Duration::from_secs(1);
@@ -198,6 +204,8 @@ pub struct ViewUpdate {
     pub done: Option<String>,
     /// The window sets it once it has taken this update in; a streaming reply waits for it.
     pub ack: Arc<AtomicBool>,
+    /// How long that took it (µs): the next one waits the longer for it ([`rest`]).
+    pub cost: Arc<AtomicU32>,
 }
 
 pub enum Out {
@@ -317,6 +325,8 @@ struct View {
     last_render: Option<Instant>,
     /// The window took in the last update.
     shown: Arc<AtomicBool>,
+    /// ... and how long that took it (µs).
+    cost: Arc<AtomicU32>,
     busy_since: Option<Instant>,
     busy: Busy,
     /// What the status line says when nothing is on its way ("" for the server's note), and
@@ -347,6 +357,7 @@ impl View {
             touched: true,
             last_render: None,
             shown: Arc::new(AtomicBool::new(true)),
+            cost: Arc::default(),
             busy_since: None,
             busy: Busy::Waiting,
             status: String::new(),
@@ -981,7 +992,7 @@ impl Session {
         for v in self.views.values_mut() {
             let since = v.last_render.map(|t| t.elapsed());
             let shown = v.shown.load(Ordering::Acquire) || since.is_some_and(|t| t >= GIVE_UP);
-            if v.dirty && shown && since.is_none_or(|t| t >= TICK) {
+            if v.dirty && shown && since.is_none_or(|t| t >= TICK.max(rest(v.cost.load(Ordering::Relaxed)))) {
                 v.touched = true;
             }
         }
@@ -1316,6 +1327,7 @@ impl Session {
             held: meta.held,
             done,
             ack: v.shown.clone(),
+            cost: v.cost.clone(),
         })
     }
 
