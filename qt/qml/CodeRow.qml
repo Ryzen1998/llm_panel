@@ -405,6 +405,9 @@ Item {
                                 }
 
                                 Text {
+                                    // (an error's words leave room for the file's name)
+                                    width: Math.min(implicitWidth, Math.round(stepHead.width * 0.42))
+                                    elide: Text.ElideRight
                                     text: r.d.right || ""
                                     color: r.d.tone === "err" ? Theme.bad : r.d.tone === "warn" ? Theme.warn : stepHead.working ? Theme.accent : Theme.textMuted
                                     font.family: Theme.monoFamily
