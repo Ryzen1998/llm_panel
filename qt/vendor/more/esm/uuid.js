@@ -1,0 +1,17 @@
+if (!globalThis.uuid) await __lpScript("/lib/uuid.js");
+const lib = globalThis.uuid;
+export default lib.default === undefined ? lib : lib.default;
+export const MAX = lib.MAX;
+export const NIL = lib.NIL;
+export const parse = lib.parse;
+export const stringify = lib.stringify;
+export const v1 = lib.v1;
+export const v1ToV6 = lib.v1ToV6;
+export const v3 = lib.v3;
+export const v4 = lib.v4;
+export const v5 = lib.v5;
+export const v6 = lib.v6;
+export const v6ToV1 = lib.v6ToV1;
+export const v7 = lib.v7;
+export const validate = lib.validate;
+export const version = lib.version;

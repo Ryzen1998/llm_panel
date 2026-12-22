@@ -628,10 +628,10 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/artifact-pages`: 888 passed, 12 ignored: 33 unit tests in the egui
+  (as of 2026-12-22, `claude/artifact-pages`: 895 passed, 12 ignored: 33 unit tests in the egui
   app, one ignored (the terminal's memory use, run by hand); 491 in the engine, five ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
-  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 161 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 168 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's), 3 in `cli/tests/command.rs` and 2 in `cli/tests/install.rs`; 40 in `tests/jcode_gate.rs`, 31 in
   `tests/plan_mcp.rs`, 41 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
@@ -1096,7 +1096,18 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     Mermaid, Tailwind, Three and two of its controls, jQuery, Bootstrap 5 and Font Awesome 6. Pages for Bootstrap 3 and 4
     (`bootstrap4.js`, `.css`) and Font Awesome 4 and 5, and its "kit" scripts, work too. Beside Tailwind, Bootstrap and Font
     Awesome lie in a CSS layer under Tailwind's utilities (`assets::made`). One React always: what needs it takes the page's.
-    Not here: jquery-ui, bootstrap-icons, react-icons. Any other address is said to be blocked. A link to another file ("about.html") and a form nothing takes get a note, not an error page.
+    Not here: jquery-ui, bootstrap-icons, react-icons, GSAP (its licence). Any other address is said to be blocked. A link to another file ("about.html") and a form nothing takes get a note, not an error page.
+- **The wider libraries** (`qt/src/libs.rs`, `qt/vendor/more/`, made by `qt/vendor/more-src/build.cjs`; 2026-12-22): Three's add-ons, React
+  Three Fiber and drei, Pixi, Phaser, p5, ECharts, Plotly, Vue, Alpine, Markdown, office files and more (list: `qt/vendor/README.md`).
+  - `more-src/libs.json` is the one table, for the script and for Rust: names, order, the global. A new library: its npm package there and in
+    `package.json`, a line in `build.cjs`, a line in the prompt's rule (`session::ARTIFACT_RULE`) and in About, a test page.
+  - `build.rs` packs them (4 MB in the program for 14 MB of scripts); unpacked at each request, never kept. A page's import map and
+    scripts name only what its source names, so other pages stay as they were.
+  - Most set their name only as an ordinary script: their modules (`/lib/esm/…`) load it with `__lpScript` (`helper.js`), never `import`.
+  - Pages for Pixi 7 and anime.js 3 get those (`libs::older`). shadcn's `@/components/ui/*` are our own (`ui.jsx`).
+  - What isn't here is told with the nearest there is (`NEAR` in `helper.js`; also on the blocked line).
+  - A saved page has each library once, as a script before its modules (`standalone::scripts`).
+  - Our own documents (type markdown) colour code and set `$x$` and `$$x$$`, in the theme's colours, loading only when they have some.
 - **What a page asks its window for** (`PageAsks.qml`, for the pane and the apps; `artifacts.rs`, `cpp/artifacts.cpp`):
   - alert, confirm and prompt in our own `AskDialog`, plain text; the third in a run can end them. Copy, and a file to save,
     only after a click in the page: the page around it looks at its own `userActivation`, not at what the artifact says.
@@ -1227,7 +1238,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (161, among them `saved.rs`'s 10, the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 3 (a full disk, steps on the
+  - Unit tests (168, among them `saved.rs`'s 10, the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 3 (a full disk, steps on the
     design's rows, times and sizes); `rows.rs`'s 7 (code that grows on screen against code set whole, in a child process with an offscreen window; streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 37 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
@@ -1246,7 +1257,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   - Artifact checks in drive.py: `wheelcheck` (one wheel notch, grabs before and after), `sandbox` (each Chromium
     process's seccomp, no_new_privs and namespaces), `canary` / `canaryreport` (`qt/kit/canary.html` tries every way
     out to a local listener, which must see nothing). The window's `card`, `where`, `hover` and `focus` steps help.
-  - Artifact scenarios (each header says what to seed): `artifact-libs.txt` (every built-in library in pages as a small model
+  - Artifact scenarios (each header says what to seed): `more-libs-*.txt` (the wider libraries, four that run side by side), `artifact-libs.txt` (every built-in library in pages as a small model
     writes them, and two that aren't there), `artifact-saves.sh` (a quit, a crash, odd strings, 1 MB, clearing, a
     temporary and a deleted chat, and `saves-thief.html`, an artifact after another's data), `artifact-saves-block.txt` (a page opened from a code block), `saves-look.txt` (its pictures).
     A request's body is read in a loop (`takeBody` in `cpp/artifacts.cpp`): `readAll()` hangs the window from about 16 KB.
@@ -1354,6 +1365,10 @@ Windows PC).
   own SearXNG): nothing that would hold up an install. A search takes 1.6 to 3.7 s; Plan searched, opened pages and planned with no card;
   an address of this computer asked first; an MCP server added while a session was open was used 2.6 s later. 804 workspace
   tests and 61 jail tests (with and without a saved key) pass. What it found is fixed on `claude/small-fixes-4`.
+- **2026-12-22, the wider libraries** (branch `claude/artifact-pages`; not merged): some 50 more libraries for artifacts, and code colours and
+  formulas in documents (see "The wider libraries" under "Qt app"). The program goes from 46.5 to 50.5 MB; start, memory and how fast a page
+  opens stay the same. 3D pages were seen drawing only as saved pages in Firefox with software drawing: the private display's web engine has no
+  WebGL. Kit: `more-libs-3d.txt`, `-play`, `-react`, `-docs`. Not tried: a real model, the real screen, sound, Windows.
 - **2026-12-22, more for artifacts** (branch `claude/artifact-pages`, from `claude/combine`; not merged): Recharts, Lucide, jQuery,
   Bootstrap and Font Awesome are built in (2.4 MB; the program goes from 43.7 to 46.5 MB), and what an artifact saves is
   there after a quit (see "What models really write" and "Saved data" under "Qt app"). Start, memory and how fast a page

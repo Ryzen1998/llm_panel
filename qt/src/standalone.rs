@@ -47,28 +47,89 @@ fn data(mime: &str, bytes: &[u8]) -> String {
 
 /// The library at `path` (under `/lib/`) as an address, with the modules it imports by path in it.
 fn lib(path: &str, source: &str) -> Option<String> {
-    if path.starts_with("three/classic/") {
-        return assets::lib(path).map(|a| data(a.mime, a.bytes));
-    }
-    let name = assets::canonical_lib(path.split(['?', '#']).next().unwrap_or(path))?;
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    let name = assets::canonical_lib(path).unwrap_or(path);
     let a = assets::lib(name)?;
     if name.starts_with("fa/css/") {
-        return Some(data(a.mime, pack_fonts(&String::from_utf8_lossy(a.bytes), source).as_bytes()));
+        return Some(data(a.mime, pack_fonts(&String::from_utf8_lossy(&a.bytes), source).as_bytes()));
     }
-    if !name.starts_with("esm/") {
-        return Some(data(a.mime, a.bytes));
+    if name == "katex/katex.css" {
+        let css = String::from_utf8_lossy(&a.bytes);
+        let mut parts = css.split("url(fonts/");
+        let mut out = parts.next()?.to_string();
+        for p in parts {
+            let (font, rest) = p.split_once(')')?;
+            let font = assets::lib(&format!("katex/fonts/{font}"))?;
+            out.push_str(&format!("url({}){rest}", data(font.mime, &font.bytes)));
+        }
+        return Some(data(a.mime, out.as_bytes()));
+    }
+    if !is_module(name) {
+        return Some(data(a.mime, &a.bytes));
     }
     // `await import("../three.js")`, `import React from "./react.js"`: at the top of the generated modules
-    let mut js = String::from_utf8_lossy(a.bytes).into_owned();
-    for (from, dir) in [("\"../", ""), ("\"./", "esm/")] {
-        if let Some(i) = js.find(from).filter(|&i| ["import", "import(", "from"].iter().any(|w| js[..i].trim_end().ends_with(w))) {
-            let start = i + from.len();
-            let end = start + js[start..].find('"')?;
-            let url = lib(&format!("{dir}{}", &js[start..end]), source)?;
-            js.replace_range(i + 1..end, &url);
-        }
+    let mut js = String::from_utf8_lossy(&a.bytes).into_owned();
+    for (at, path) in imported(&js).into_iter().rev() {
+        // the library itself is a script of the page's (`scripts`), once for all the modules that want it
+        let url = if is_module(&path) { lib(&path, source)? } else { "data:text/javascript,".into() };
+        js.replace_range(at, &url);
     }
     Some(data(a.mime, js.as_bytes()))
+}
+
+/// A module of ours that imports others by their paths.
+fn is_module(name: &str) -> bool {
+    name.starts_with("esm/") || (name.starts_with("three/addons/") && name.ends_with(".js"))
+}
+
+/// What one of our modules imports: where its address stands, and its path under `/lib/`.
+fn imported(js: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    let mut out = Vec::new();
+    for (from, dir) in [("\"/lib/", ""), ("\"../", ""), ("\"./", "esm/")] {
+        for (i, _) in js.match_indices(from).filter(|&(i, _)| ["import", "import(", "from", "__lpScript("].iter().any(|w| js[..i].trim_end().ends_with(w))) {
+            let start = i + from.len();
+            if let Some(len) = js[start..].find('"') {
+                out.push((i + 1..start + len, format!("{dir}{}", &js[start..start + len])));
+            }
+        }
+    }
+    out.sort_by_key(|(at, _)| at.start);
+    out
+}
+
+/// The scripts under the modules a page names, each once and after what it needs. Its modules find them there.
+fn scripts(doc: &str, source: &str) -> String {
+    fn walk(path: &str, seen: &mut Vec<String>, out: &mut Vec<String>) {
+        if seen.iter().any(|s| s == path) {
+            return;
+        }
+        seen.push(path.to_string());
+        if !is_module(path) {
+            out.push(path.to_string());
+        } else if let Some(a) = assets::lib(path) {
+            for (_, p) in imported(&String::from_utf8_lossy(&a.bytes)) {
+                walk(&p, seen, out);
+            }
+        }
+    }
+    let (mut seen, mut out) = (Vec::new(), Vec::new());
+    for quote in ['"', '\''] {
+        for (i, open) in doc.match_indices(&format!("{quote}/lib/")) {
+            let rest = &doc[i + open.len()..];
+            let path = &rest[..rest.find(quote).unwrap_or(0)];
+            let named = |k: &str| ['"', '\'', '`'].iter().any(|q| source.contains(&format!("{q}{k}{q}")));
+            // in the page's code, or in its import map under a name the page uses
+            let key = doc[..i].trim_end().strip_suffix(':').and_then(|d| d.trim_end().strip_suffix('"')).and_then(|d| d.rsplit('"').next());
+            if path == "three/addons/" {
+                for a in assets::addons().filter(|a| source.contains(&format!("three/addons/{a}")) || source.contains(&format!("three/examples/jsm/{a}"))) {
+                    walk(&format!("three/addons/{a}.js"), &mut seen, &mut out);
+                }
+            } else if is_module(path) && key.is_none_or(named) {
+                walk(path, &mut seen, &mut out);
+            }
+        }
+    }
+    out.iter().filter(|p| !doc.contains(&format!("src=\"/lib/{p}\""))).map(|p| format!("<script src=\"/lib/{p}\"></script>\n")).collect()
 }
 
 /// Font Awesome's stylesheet with its fonts in it: once, under its own names. The names of versions
@@ -86,13 +147,10 @@ fn pack_fonts(css: &str, source: &str) -> String {
         let Some(font) = assets::lib(&format!("fa/webfonts/{name}")) else { continue };
         let head = &face[..face.find("src:").unwrap_or(0)];
         let range = face.find("unicode-range:").map_or("", |i| face[i..].trim_end_matches('}'));
-        out.push_str(&format!("{head}src:url({}) format(\"woff2\");{range}}}", data(font.mime, font.bytes)));
+        out.push_str(&format!("{head}src:url({}) format(\"woff2\");{range}}}", data(font.mime, &font.bytes)));
     }
     out + rest
 }
-
-/// The three add-ons built in, by their name under `three/addons/`.
-const ADDONS: &[&str] = &["controls/OrbitControls", "controls/PointerLockControls"];
 
 /// The page's import map with only the modules `source` names, each as an address.
 fn pack_import_map(doc: &str, source: &str) -> String {
@@ -106,7 +164,7 @@ fn pack_import_map(doc: &str, source: &str) -> String {
         match v.as_str().and_then(|p| p.strip_prefix("/lib/")) {
             // a folder: the add-ons in it that are named
             Some(dir) if k.ends_with('/') => {
-                for a in ADDONS.iter().filter(|a| source.contains(&format!("{k}{a}"))) {
+                for a in assets::addons().filter(|a| source.contains(&format!("{k}{a}"))) {
                     if let Some(url) = lib(&format!("{dir}{a}.js"), source) {
                         out.insert(format!("{k}{a}.js"), json!(url));
                         out.insert(format!("{k}{a}"), json!(url));
@@ -142,7 +200,7 @@ fn pack_paths(doc: &str, source: &str) -> String {
         let url = if quoted && rest.starts_with("/lib/") {
             lib(&rest[5..end()], source)
         } else if rest.starts_with("/fonts/") {
-            assets::font(&rest[7..end()]).map(|f| data(f.mime, f.bytes))
+            assets::font(&rest[7..end()]).map(|f| data(f.mime, &f.bytes))
         } else {
             None
         };
@@ -161,7 +219,10 @@ fn inner(v: &Version) -> String {
     let mut doc = pages::page(v);
     // what the pane serves beside the page
     let file = v.kind.source_file();
-    let source = data(v.kind.source_mime(), v.file_source().as_bytes());
+    let text = v.file_source();
+    // (a component's own addresses of what is here: three's letters)
+    let text = if v.kind == Kind::React { pack_paths(&text, &text) } else { text };
+    let source = data(v.kind.source_mime(), text.as_bytes());
     match v.kind {
         // (its page has no words: no fonts to bring)
         Kind::Svg => {
@@ -175,11 +236,15 @@ fn inner(v: &Version) -> String {
     if v.kind == Kind::React {
         // the add-ons its boot script loads by name
         let used: Map<String, Value> =
-            ADDONS.iter().filter(|a| v.source.contains(*a)).filter_map(|a| Some((a.to_string(), json!(lib(&format!("three/addons/{a}.js"), &v.source)?)))).collect();
+            assets::addons().filter(|a| v.source.contains(*a)).filter_map(|a| Some((a.to_string(), json!(lib(&format!("three/addons/{a}.js"), &v.source)?)))).collect();
+        if !used.is_empty() {
+            doc = doc.replacen("<script src=\"/lib/three.js\"></script>\n", "<script src=\"/lib/three.js\"></script>\n<script src=\"/lib/three-addons.js\"></script>\n", 1);
+        }
         doc = doc.replacen("import(\"/lib/three/addons/\" + addon[1] + \".js\")", &format!("import(({})[addon[1]])", Value::Object(used)), 1);
     }
     if matches!(v.kind, Kind::Html | Kind::React) {
-        doc = pack_import_map(&doc, &v.source);
+        let first = scripts(&doc, &v.source);
+        doc = pages::inject_head(&pack_import_map(&doc, &v.source), &first);
     }
     pages::inject_head(&pack_paths(&doc, &v.source), FIRST)
 }
@@ -363,7 +428,7 @@ mod tests {
     /// Icons in a saved page have their fonts, each once.
     #[test]
     fn font_awesomes_fonts_are_in_the_file_once() {
-        let css = String::from_utf8_lossy(assets::lib("fa/css/all.css").unwrap().bytes).into_owned();
+        let css = String::from_utf8_lossy(assets::lib("fa/css/all.css").unwrap().bytes.to_vec().as_slice()).into_owned();
         let packed = pack_fonts(&css, "<i class=\"fas fa-star\">");
         assert_eq!(packed.matches("data:font/woff2;base64,").count(), 3, "solid, regular, brands");
         assert!(!packed.contains("../webfonts") && packed.contains(".fa-star{"));
@@ -412,5 +477,19 @@ mod tests {
         let (Ok(out), Ok(port)) = (std::env::var("STANDALONE_OUT"), std::env::var("STANDALONE_PORT")) else { return };
         let page = include_str!("../kit/canary.html").replace("PORT", &port);
         std::fs::write(out, file(&v(Kind::Html, &page))).unwrap();
+    }
+
+    #[test]
+    fn a_saved_page_carries_a_shared_library_once() {
+        let v = Version { kind: Kind::Html, title: "t".into(), source: "<script type=\"module\">import * as THREE from 'three'; import { OBJLoader } from 'three/addons/loaders/OBJLoader.js'; import { STLLoader } from 'three/addons/loaders/STLLoader.js';</script>".into() };
+        let page = inner(&v);
+        let b64 = |n: &str| data("text/javascript; charset=utf-8", &assets::lib(n).unwrap().bytes);
+        for n in ["three.js", "three-addons.js"] {
+            assert_eq!(page.matches(&b64(n)).count(), 1, "{n}");
+        }
+        assert!(page.find(&b64("three.js")) < page.find(&b64("three-addons.js")));
+        assert!(!page.contains("\"/lib/") && !file(&v).contains("zustand"));
+        let math = inner(&Version { kind: Kind::Markdown, title: "t".into(), source: "$x$".into() });
+        assert!(!math.contains("/lib/"), "nothing is left to fetch");
     }
 }

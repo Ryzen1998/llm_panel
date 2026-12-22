@@ -1,9 +1,11 @@
 //! Files built into the Qt app for artifacts: the libraries artifacts may use (see `../vendor/README.md`)
 //! and the app's fonts. Nothing is fetched: an artifact gets these from the app (`artifacts.rs`), offline.
 
+use std::borrow::Cow;
+
 pub struct Asset {
     pub mime: &'static str,
-    pub bytes: &'static [u8],
+    pub bytes: Cow<'static, [u8]>,
 }
 
 const JS: &str = "text/javascript; charset=utf-8";
@@ -13,6 +15,8 @@ fn mime(name: &str) -> &'static str {
     match name.rsplit('.').next() {
         Some("css") => CSS,
         Some("woff2") => "font/woff2",
+        Some("json") => "application/json",
+        Some("png") => "image/png",
         _ => JS,
     }
 }
@@ -61,6 +65,38 @@ const LIBS: &[(&str, &[u8])] = &[
     ("esm/bootstrap.js", include_bytes!("../vendor/esm/bootstrap.js")),
 ];
 
+/// The libraries of `vendor/more/`, packed (`build.rs`): unpacked each time a page asks for one, and not kept.
+const MORE: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/more.rs"));
+
+fn more(name: &str) -> Option<Vec<u8>> {
+    let (_, packed) = MORE.iter().find(|(n, _)| *n == name)?;
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(*packed), &mut out).ok()?;
+    Some(out)
+}
+
+/// Three's add-ons, by their name under `three/addons/` ("controls/OrbitControls").
+pub fn addons() -> impl Iterator<Item = &'static str> {
+    LIBS.iter().chain(MORE).filter_map(|(n, _)| n.strip_prefix("three/addons/")?.strip_suffix(".js"))
+}
+
+/// `/lib/esm/lodash/debounce.js`: a part of a library by its path in the package.
+fn part(path: &str) -> Option<String> {
+    let (name, sub) = path.strip_prefix("esm/")?.strip_suffix(".js")?.split_once('/')?;
+    let global = &crate::libs::LIBS.get(name)?.global;
+    if !sub.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.')) {
+        return None;
+    }
+    let last = sub.rsplit('/').next()?;
+    let it = match name {
+        "dayjs" => format!("globalThis[\"dayjs_plugin_{last}\"]"),
+        "hljs" => format!("() => lib.getLanguage(\"{last}\")"),
+        "date-fns" => format!("lib[\"{last}\"] ?? lib.locale[\"{}\"]", last.replace('-', "")),
+        _ => format!("globalThis.{global}[\"{last}\"]"),
+    };
+    Some(format!("export * from \"/lib/esm/{name}.js\";\nimport lib from \"/lib/esm/{name}.js\";\nconst it = {it};\nexport default it === undefined ? lib : it;\n"))
+}
+
 /// The stylesheets made from those in [`LIBS`] ([`made`]).
 const MADE: &[&str] = &["bootstrap.layer.css", "fa/css/all.layer.css"];
 
@@ -108,25 +144,39 @@ pub fn lib(path: &str) -> Option<Asset> {
     if let Some(js) = path.strip_prefix("three/classic/").and_then(classic) {
         return Some(Asset { mime: JS, bytes: js });
     }
-    let name = canonical_lib(path)?;
-    Some(Asset { mime: mime(name), bytes: made(name, raw(&name.replace(".layer.css", ".css"))?)? })
+    let Some(name) = canonical_lib(path) else { return part(path).map(|js| Asset { mime: JS, bytes: js.into_bytes().into() }) };
+    if let Some(bytes) = more(name) {
+        return Some(Asset { mime: mime(name), bytes: bytes.into() });
+    }
+    Some(Asset { mime: mime(name), bytes: made(name, raw(&name.replace(".layer.css", ".css"))?)?.into() })
 }
 
 /// Three's add-ons as the plain scripts older pages load (`examples/js/`, gone from three since
 /// r148): the module, put on `THREE`.
-fn classic(name: &str) -> Option<&'static [u8]> {
+fn classic(name: &str) -> Option<Cow<'static, [u8]>> {
     static MADE: std::sync::LazyLock<Vec<(String, Vec<u8>)>> = std::sync::LazyLock::new(|| {
         ["OrbitControls", "PointerLockControls"]
             .iter()
             .filter_map(|n| {
-                let js = std::str::from_utf8(lib(&format!("three/addons/controls/{n}.js"))?.bytes).ok()?;
+                let js = std::str::from_utf8(raw(&format!("three/addons/controls/{n}.js"))?).ok()?;
                 let (names, body) = js.split_once("import {")?.1.split_once("} from 'three';")?;
                 let body = body.replace(&format!("export {{ {n} }};"), "");
                 Some((format!("{n}.js"), format!("(function () {{\nconst {{{names}}} = THREE;{body}\nTHREE.{n} = {n};\n}})();\n").into_bytes()))
             })
             .collect()
     });
-    MADE.iter().find(|(n, _)| n == name).map(|(_, js)| js.as_slice())
+    if let Some((_, js)) = MADE.iter().find(|(n, _)| n == name) {
+        return Some(js.as_slice().into());
+    }
+    let name = name.strip_suffix(".js")?.trim_end_matches(".min");
+    let name = match name {
+        "stats" => "stats.module",
+        "lil-gui" | "dat.gui" => "lil-gui.module.min",
+        n => n,
+    };
+    let path = addons().find(|a| a.rsplit('/').next() == Some(name))?;
+    let all = String::from_utf8(more("three-addons.js")?).ok()?;
+    Some(format!("if (!globalThis.lpThreeAddons) {{\n{all}}}\n(function (p) {{ for (const k in p) if (k !== \"default\") THREE[k] = p[k]; }})(lpThreeAddons[\"{path}\"]);\n").into_bytes().into())
 }
 
 /// The file a library path means, if any.
@@ -137,11 +187,25 @@ pub fn canonical_lib(path: &str) -> Option<&'static str> {
     if let Some(n) = MADE.iter().find(|n| **n == path) {
         return Some(n);
     }
+    if let Some((n, _)) = MORE.iter().find(|(n, _)| *n == path) {
+        return Some(n);
+    }
     // three's add-ons by their other folder name, with or without ".js"
     for prefix in ["three/addons/", "three/examples/jsm/", "addons/", "examples/jsm/"] {
         if let Some(rest) = path.strip_prefix(prefix) {
             let want = format!("three/addons/{}", if rest.ends_with(".js") { rest.to_string() } else { format!("{rest}.js") });
-            return LIBS.iter().find(|(n, _)| *n == want).map(|(n, _)| *n);
+            return LIBS.iter().chain(MORE).find(|(n, _)| *n == want).map(|(n, _)| *n);
+        }
+    }
+    if !path.contains('/') {
+        // `lib/vue.global.js`, `lib/highlight.min.js`: by its package's name
+        let base = path.trim_end_matches(".js").trim_end_matches(".min").trim_end_matches(".umd").trim_end_matches(".prod").trim_end_matches(".global");
+        if let Some(s) = crate::libs::spec(base).filter(|s| s.sub.is_empty() && s.member.is_none()) {
+            let want = format!("{}.js", s.name);
+            return MORE.iter().find(|(n, _)| *n == want).map(|(n, _)| *n);
+        }
+        if let Some(css) = path.strip_suffix(".css").map(|b| b.trim_end_matches(".min")).and_then(|b| crate::libs::css(b, path)) {
+            return MORE.iter().find(|(n, _)| *n == css).map(|(n, _)| *n);
         }
     }
     let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
@@ -198,7 +262,18 @@ pub fn canonical_lib(path: &str) -> Option<&'static str> {
 }
 
 pub fn font(name: &str) -> Option<Asset> {
-    FONTS.iter().find(|(n, _)| *n == name).map(|(_, bytes)| Asset { mime: "font/ttf", bytes })
+    // three's letters, where its examples have them ("/fonts/helvetiker_regular.typeface.json")
+    if name.ends_with(".typeface.json") {
+        return lib(&three_font(name)?["/lib/".len()..]);
+    }
+    FONTS.iter().find(|(n, _)| *n == name).map(|(_, bytes)| Asset { mime: "font/ttf", bytes: Cow::Borrowed(*bytes) })
+}
+
+/// Three's letters by any address of theirs; the other faces it has examples of are drawn with these.
+pub fn three_font(address: &str) -> Option<String> {
+    let file = address.rsplit('/').next()?.strip_suffix(".typeface.json")?;
+    let known = ["helvetiker", "optimer", "gentilis", "droid_sans", "droid_serif"].iter().any(|f| file.starts_with(f));
+    known.then(|| format!("/lib/three/fonts/helvetiker_{}.typeface.json", if file.ends_with("bold") { "bold" } else { "regular" }))
 }
 
 #[cfg(test)]
@@ -223,8 +298,12 @@ mod tests {
             ("babel.min.js", Some("babel.js")),
             ("three/addons/controls/OrbitControls.js", Some("three/addons/controls/OrbitControls.js")),
             ("three/examples/jsm/controls/OrbitControls", Some("three/addons/controls/OrbitControls.js")),
-            ("three/addons/loaders/GLTFLoader.js", None),
-            ("lodash.min.js", None),
+            ("three/addons/loaders/GLTFLoader.js", Some("three/addons/loaders/GLTFLoader.js")),
+            ("three/addons/loaders/NoSuchLoader.js", None),
+            ("lodash.min.js", Some("lodash.js")),
+            ("vue.global.js", Some("vue.js")),
+            ("katex.min.css", Some("katex/katex.css")),
+            ("gsap.min.js", None),
             ("client.js", None),
             ("umd/Recharts.min.js", Some("recharts.js")),
             ("prop-types.min.js", Some("prop-types.js")),
@@ -246,7 +325,10 @@ mod tests {
             let js = String::from_utf8(lib(&format!("three/classic/{n}.js")).unwrap().bytes.to_vec()).unwrap();
             assert!(js.contains("} = THREE;") && js.contains(&format!("THREE.{n} = {n};")) && !js.contains("\nexport") && !js.contains("\nimport"), "{n}");
         }
-        assert!(lib("three/classic/GLTFLoader.js").is_none());
+        let gltf = String::from_utf8(lib("three/classic/GLTFLoader.js").unwrap().bytes.to_vec()).unwrap();
+        assert!(gltf.ends_with("(lpThreeAddons[\"loaders/GLTFLoader\"]);\n"));
+        assert!(lib("three/classic/NoSuchLoader.js").is_none());
+        assert!(font("helvetiker_bold.typeface.json").is_some_and(|f| f.mime == "application/json"));
         // what stands beside Tailwind lies in a layer; a stylesheet, a font and a script are served as what they are
         for (path, mime, starts) in [
             ("bootstrap.css", CSS, "@charset"),
@@ -258,7 +340,7 @@ mod tests {
             let a = lib(path).unwrap();
             assert!(a.mime == mime && a.bytes.starts_with(starts.as_bytes()), "{path}: {} {:?}", a.mime, String::from_utf8_lossy(&a.bytes[..24]));
         }
-        let recharts = String::from_utf8_lossy(lib("recharts.js").unwrap().bytes).into_owned();
+        let recharts = String::from_utf8_lossy(&lib("recharts.js").unwrap().bytes).into_owned();
         assert!(recharts.find("PropTypes=").unwrap() < recharts.find("Recharts=e(t.React,t.PropTypes)").unwrap());
         assert!(font("Inter-Regular.ttf").is_some_and(|f| f.bytes.len() > 100_000));
     }

@@ -42,13 +42,13 @@ mark at-other
 app art:7
 app wait:900
 app artbanners
-says vue
+says Built in instead: anime.js
 app shot:SHOTS/lib-other.png
 mark at-other-jsx
 app art:8
 app wait:900
 app artbanners
-says framer-motion
+says Built in instead: Tailwind
 app shot:SHOTS/lib-other-react.jsx.png
 mark at-small
 app art:9

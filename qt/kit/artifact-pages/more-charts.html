@@ -1,0 +1,7 @@
+<!DOCTYPE html><html><head><title>Charts</title><script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script><script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script><script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns"></script><script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2"></script></head><body><div id="e" style="width:600px;height:220px"></div><div id="p" style="width:600px;height:260px"></div><div style="width:600px;height:220px"><canvas id="c"></canvas></div><script>
+echarts.init(e).setOption({ xAxis: { data: ['A', 'B', 'C'] }, yAxis: {}, series: [{ type: 'bar', data: [5, 20, 36] }] });
+Plotly.newPlot('p', [{ x: [1, 2, 3], y: [2, 6, 3], type: 'scatter' }], { title: 'Plotly' });
+Chart.register(ChartDataLabels); const chart = new Chart(c, { type: 'line', data: { datasets: [{ label: 'Visits', data: [{ x: '2026-01-01', y: 3 }, { x: '2026-02-01', y: 8 }, { x: '2026-03-01', y: 5 }] }] }, options: { maintainAspectRatio: false, scales: { x: { type: 'time', time: { unit: 'month' } } } } });
+setTimeout(() => __lpReport(`CHECK charts echarts ${!!e.querySelector('canvas')} plotly ${p.querySelectorAll('.scatterlayer .trace').length} dates ${chart.scales.x.ticks[0].label}`), 1500);
+</script></body></html>

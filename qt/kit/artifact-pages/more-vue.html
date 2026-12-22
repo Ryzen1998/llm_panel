@@ -1,0 +1,4 @@
+<!DOCTYPE html><html><head><title>Vue</title><script src="https://unpkg.com/vue@3/dist/vue.global.js"></script></head><body><div id="app"><h2>{{ title }}</h2><button @click="n++">Clicked {{ n }}</button><li v-for="t in todos" :key="t">{{ t }}</li></div><div id="old">{{ word }}</div><script>
+const { createApp, ref } = Vue; createApp({ setup() { const n = ref(0); return { n, title: 'Vue 3', todos: ['a', 'b'] }; } }).mount('#app'); new Vue({ el: '#old', data: { word: 'Vue 2 way' } });
+document.querySelector('button').click(); setTimeout(() => __lpReport(`CHECK vue ${document.querySelector('button').textContent} items ${document.querySelectorAll('li').length} ${old.textContent}`), 500);
+</script></body></html>

@@ -1,0 +1,32 @@
+# The wider libraries in pages as a small model writes them: shadcn's names, a React app of many libraries, react-markdown, modules from a CDN, a package that isn't there.
+# Seed the home first: art-seed.py HOME "More" more-ui.jsx more-app.jsx more-markdown.jsx more-modules.html more-missing.jsx
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app setting:theme="THEME"
+app resize:1442x902
+hoverlocate
+app open:More
+app wait:600
+mark at-more-ui
+app art:0
+says CHECK ui options 3 dialog true select Team switch false tab Bill12 primary rgb(24, 24, 27) cn p-4
+app shot:SHOTS/more-ui.png
+mark at-more-app
+app art:1
+says CHECK app n 2 2. März, 
+app shot:SHOTS/more-app.png
+mark at-more-markdown
+app art:2
+says CHECK reactmd table 2 tasks 2 math 2 hl 1 del 1
+app shot:SHOTS/more-markdown.png
+mark at-more-modules
+app art:3
+says CHECK manymodules n 5 function 2026 36 <p><strong>x</strong></p> true true function 8 function a few seconds ago function function function function
+app shot:SHOTS/more-modules.png
+mark at-more-missing-react
+app art:4
+says isn't built in. Built in instead: the components of @/components/ui
+wait 0.6
+app shot:SHOTS/more-missing-react.png
+never .qml:
+quit

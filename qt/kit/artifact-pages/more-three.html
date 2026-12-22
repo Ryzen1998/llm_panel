@@ -1,0 +1,40 @@
+<!DOCTYPE html><html><head><title>Neon</title><style>body{margin:0;overflow:hidden;background:#000}.tag{color:#fff;font:12px sans-serif}</style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script></head><body>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { FontLoader } from 'three/addons/loaders/FontLoader.js';
+import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import Stats from 'three/addons/libs/stats.module.js';
+import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 1, 7);
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(innerWidth, innerHeight); document.body.appendChild(renderer.domElement);
+const pm = new THREE.PMREMGenerator(renderer); scene.environment = pm.fromScene(new RoomEnvironment(renderer), 0.04).texture;
+const controls = new OrbitControls(camera, renderer.domElement);
+const box = new THREE.Mesh(new RoundedBoxGeometry(1.6, 1.6, 1.6, 5, 0.2), new THREE.MeshStandardMaterial({ color: 0x44aaff, metalness: 0.6, roughness: 0.2 }));
+box.position.y = -1; scene.add(box);
+const labels = new CSS2DRenderer(); labels.setSize(innerWidth, innerHeight); labels.domElement.style.cssText = 'position:absolute;top:0;pointer-events:none'; document.body.appendChild(labels.domElement);
+const div = document.createElement('div'); div.className = 'tag'; div.textContent = 'a label'; const tag = new CSS2DObject(div); tag.position.set(1.4, 0, 0); box.add(tag);
+let text;
+new FontLoader().load('https://threejs.org/examples/fonts/helvetiker_bold.typeface.json', font => {
+  const g = new TextGeometry('NEON', { font, size: 1, height: 0.2, bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.02 }); g.center();
+  text = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xff2288, emissive: 0xff2288, emissiveIntensity: 1.5 })); text.position.y = 1.2; scene.add(text);
+});
+const composer = new EffectComposer(renderer); composer.addPass(new RenderPass(scene, camera)); composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.6, 0.4, 0.6)); composer.addPass(new OutputPass());
+const stats = new Stats(); document.body.appendChild(stats.dom); const gui = new GUI(); gui.add(box.rotation, 'y', 0, 6);
+let frames = 0;
+(function loop() { requestAnimationFrame(loop); box.rotation.y += 0.01; controls.update(); composer.render(); labels.render(scene, camera); stats.update(); frames++; })();
+setTimeout(() => { const c = document.createElement('canvas'); c.width = innerWidth; c.height = innerHeight; const x = c.getContext('2d'); x.drawImage(renderer.domElement, 0, 0, c.width, c.height);
+  const d = x.getImageData(0, 0, c.width, c.height).data; let pink = 0, blue = 0; for (let i = 0; i < d.length; i += 4) { if (d[i] > 150 && d[i + 1] < 140) pink++; if (d[i + 2] > 100 && d[i] < 90) blue++; }
+  __lpReport(`CHECK three text ${!!text} pink ${pink > 500} blue ${blue > 500} label ${document.querySelectorAll('.tag').length} gui ${document.querySelectorAll('.lil-gui').length > 0} loader ${typeof GLTFLoader} moves ${frames > 2}`); }, 3000);
+</script></body></html>

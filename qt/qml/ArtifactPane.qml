@@ -803,9 +803,9 @@ Rectangle {
                 else if (m.t === "form")
                     pane.note = qsTr("The form's answers went nowhere: the page has no code that takes them, and artifacts can't reach a server.");
                 else if (m.t === "blocked")
-                    pane.wentWrong(qsTr("The artifact tried to load %1, which artifacts can't: they have no access to the internet.").arg(m.uri), {
+                    pane.wentWrong(qsTr("The artifact tried to load %1, which artifacts can't: they have no access to the internet.").arg(m.uri) + (m.near ? " " + m.near : ""), {
                         what: "blocked",
-                        words: String(m.uri)
+                        words: String(m.uri) + (m.near ? " " + m.near : "")
                     });
                 else if (m.t === "left") {
                     pane.frameGone = true;

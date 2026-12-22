@@ -1,0 +1,11 @@
+<!DOCTYPE html><html><head><title>Physics</title><script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script></head><body style="margin:0"><script>
+const { Engine, Render, Runner, Bodies, Composite } = Matter; const engine = Engine.create();
+const render = Render.create({ element: document.body, engine, options: { width: 560, height: 380, wireframes: false } });
+const boxes = [...Array(12)].map((_, i) => Bodies.rectangle(200 + i * 14, 40 - i * 40, 40, 40)); Composite.add(engine.world, [...boxes, Bodies.rectangle(280, 370, 560, 30, { isStatic: true })]);
+Render.run(render); Runner.run(Runner.create(), engine);
+</script><script type="module">
+import * as CANNON from 'https://esm.sh/cannon-es@0.20.0';
+const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) }); const s = new CANNON.Body({ mass: 1, shape: new CANNON.Sphere(1), position: new CANNON.Vec3(0, 10, 0) }); world.addBody(s);
+for (let i = 0; i < 60; i++) world.step(1 / 60);
+setTimeout(() => __lpReport(`CHECK physics matter ${boxes[0].position.y > 100} cannon ${s.position.y < 6}`), 1800);
+</script></body></html>

@@ -2,7 +2,35 @@
 //! QObjects the Rust side gives QML (cxx-qt), and the C++ start (`cpp/`), and links Qt.
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
+/// The libraries of `vendor/more/`, compressed, as a table for `src/assets.rs`.
+fn pack_libraries() {
+    use std::io::Write;
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+            if e.is_dir() { walk(&e, out) } else { out.push(e) }
+        }
+    }
+    println!("cargo::rerun-if-changed=vendor/more");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let root = std::path::Path::new("vendor/more");
+    let mut files = Vec::new();
+    walk(root, &mut files);
+    files.sort();
+    let mut table = String::from("&[\n");
+    for (i, f) in files.iter().enumerate() {
+        let name = f.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+        let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        z.write_all(&std::fs::read(f).unwrap()).unwrap();
+        let to = out.join(format!("lib-{i}.gz"));
+        std::fs::write(&to, z.finish().unwrap()).unwrap();
+        table.push_str(&format!("({name:?}, include_bytes!({to:?}) as &[u8]),\n"));
+    }
+    table.push(']');
+    std::fs::write(out.join("more.rs"), table).unwrap();
+}
+
 fn main() {
+    pack_libraries();
     let webengine = std::env::var_os("CARGO_FEATURE_WEBENGINE").is_some();
 
     // Singletons: the design's tokens and icons (both written by design/src), how the Rust side's

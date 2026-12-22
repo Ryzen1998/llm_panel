@@ -71,7 +71,11 @@ pub struct Version {
 impl Version {
     /// The source as the file beside the page has it.
     pub fn file_source(&self) -> String {
-        if self.kind == Kind::Svg { svg_source(&self.source) } else { self.source.clone() }
+        match self.kind {
+            Kind::Svg => svg_source(&self.source),
+            Kind::React => own_addresses(&self.source),
+            _ => self.source.clone(),
+        }
     }
 
     /// Names the version's page and source (stable across runs, for the same text).
@@ -126,8 +130,37 @@ const FONT_AWESOME_4: &str = "<link rel=\"stylesheet\" href=\"/lib/fa/css/v4-shi
 /// Version 3's and 4's ways for the built-in Bootstrap 5.
 const BOOTSTRAP4: &str = "<link rel=\"stylesheet\" href=\"/lib/lp/bootstrap4.css\"><script src=\"/lib/lp/bootstrap4.js\"></script>";
 
-fn import_map() -> String {
-    let imports: Map<String, Value> = IMPORTS.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+/// The built-in modules a page can import by name: the first ones always, the others where `source` names them.
+fn import_names(source: &str) -> Map<String, Value> {
+    let mut all: Map<String, Value> = IMPORTS.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+    for name in imports(source) {
+        if let Some(s) = crate::libs::spec(&name) {
+            all.insert(name, json!(format!("/lib/{}", s.module())));
+        }
+    }
+    all
+}
+
+/// Tells of the packages the page's modules import that aren't here: the browser's own words for it ("Failed to resolve
+/// module specifier") say neither that nor what to use.
+fn missing_imports(doc: &str) -> String {
+    if !doc.contains("type=\"module\"") && !doc.contains("type='module'") {
+        return String::new();
+    }
+    let known = import_names(doc);
+    let addon = |n: &str| n.strip_prefix("three/addons/").or_else(|| n.strip_prefix("three/examples/jsm/")).map(|a| crate::assets::addons().any(|x| x == a.trim_end_matches(".js")));
+    let missing: Vec<String> = imports(doc)
+        .into_iter()
+        .filter(|n| n.starts_with(|c: char| c.is_ascii_lowercase() || c == '@') && !n.contains(':') && !n.contains(' '))
+        .filter(|n| addon(n).map_or(!known.contains_key(n), |here| !here))
+        // (its own import map may name it)
+        .filter(|n| !doc.contains(&format!("\"{n}\":")))
+        .collect();
+    if missing.is_empty() { String::new() } else { format!("<script>window.__lpMissing({})</script>", json!(missing).to_string().replace('<', "\\u003c")) }
+}
+
+fn import_map(source: &str) -> String {
+    let imports = import_names(source);
     format!("<script type=\"importmap\">{}</script>", json!({ "imports": imports }))
 }
 
@@ -172,7 +205,7 @@ html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.
 );
 
 /// The CSS variables of the pages made here, and the tokens they are.
-const VARS: [(&str, &str); 14] = [
+const VARS: [(&str, &str); 20] = [
     ("--bg", "bg1"),
     ("--surface", "bg2"),
     ("--raised", "bg3"),
@@ -187,6 +220,12 @@ const VARS: [(&str, &str); 14] = [
     ("--err", "bad"),
     ("--err-line", "badLine"),
     ("--err-soft", "badSoft"),
+    ("--keyword", "synKeyword"),
+    ("--function", "synFunction"),
+    ("--type", "synType"),
+    ("--number", "synNumber"),
+    ("--string", "synString"),
+    ("--comment", "synComment"),
 ];
 
 fn scheme(t: &Theme) -> &'static str {
@@ -234,8 +273,9 @@ pub fn html_page(source: &str) -> String {
     let mut head = format!("<style>{}</style>{HELPER}", SCROLLBAR_CSS.replace('\n', " "));
     match merge_import_map(&doc) {
         Some(merged) => doc = merged,
-        None => head.push_str(&import_map()),
+        None => head.push_str(&import_map(&doc)),
     }
+    head.push_str(&missing_imports(&doc));
     let css = wants_tailwind_css(source) && !doc.contains("/lib/tailwind.js");
     // a page that names version 4 is written for it
     if (css || doc.contains("/lib/tailwind.js")) && !source.contains("@tailwindcss/browser") && !source.contains("@import \"tailwindcss\"") {
@@ -261,7 +301,11 @@ pub fn html_page(source: &str) -> String {
     if doc.contains("/lib/tailwind.js") && (doc.contains("/lib/bootstrap.css") || doc.contains("/lib/fa/css/all.css")) {
         doc = inject_head(&under_tailwind(&doc), LAYERS);
     }
-    doc
+    // the editor's buttons are Font Awesome's; it would fetch them itself
+    if doc.contains("/lib/easymde.js") && !doc.contains("/lib/fa/css/all") {
+        doc = inject_head(&doc, &format!("{FONT_AWESOME}{FONT_AWESOME_4}"));
+    }
+    crate::libs::older(doc, source)
 }
 
 /// Bootstrap's and Font Awesome's stylesheets in the layer they have beside Tailwind.
@@ -348,8 +392,8 @@ fn merge_import_map(doc: &str) -> Option<String> {
             let mut map: Value = serde_json::from_str(doc[open_end..close].trim()).ok()?;
             let imports = map.as_object_mut()?.entry("imports").or_insert_with(|| json!({}));
             let imports = imports.as_object_mut()?;
-            for (k, v) in IMPORTS {
-                imports.entry(k.to_string()).or_insert_with(|| json!(v));
+            for (k, v) in import_names(doc) {
+                imports.entry(k).or_insert(v);
             }
             return Some(format!("{}{}{}", &doc[..open_end], map, &doc[close..]));
         }
@@ -399,8 +443,8 @@ pub fn rewrite_urls(src: &str) -> String {
             })
         } else if in_link(src, i) {
             None
-        } else if is_popper(url) && src.contains("bootstrap") {
-            // Bootstrap's built-in script brings it
+        } else if is_popper(url) && src.contains("bootstrap") || is_unused_p5_sound(url, src) {
+            // Bootstrap's built-in script brings it; p5's sound part is in most pages' heads and in few of their sketches
             Some("data:text/javascript,".into())
         } else {
             local_for(url, || in_module(src, i))
@@ -482,7 +526,18 @@ fn package_of(url: &str) -> Option<(String, String)> {
     };
     match host.as_str() {
         "unpkg.com" | "esm.sh" | "cdn.skypack.dev" | "esm.run" => npm(path),
-        "cdn.jsdelivr.net" | "fastly.jsdelivr.net" => npm(path.strip_prefix("npm/")?),
+        "cdn.jsdelivr.net" | "fastly.jsdelivr.net" => match path.strip_prefix("gh/") {
+            // a repository: "gh/highlightjs/cdn-release@11/build/highlight.min.js"
+            Some(repo) => {
+                let mut parts = repo.splitn(3, '/');
+                let name = format!("gh:{}/{}", parts.next()?, strip_version(parts.next()?)).to_lowercase();
+                Some((name, parts.next().unwrap_or("").to_string()))
+            }
+            None => npm(path.strip_prefix("npm/")?),
+        },
+        "cdn.plot.ly" => Some(("plotly.js".into(), path.to_string())),
+        "cdn.sheetjs.com" => path.starts_with("xlsx").then(|| ("xlsx".into(), path.split_once('/').map_or("", |(_, f)| f).to_string())),
+        "pixijs.download" => Some(("pixi.js".into(), path.to_string())),
         "ga.jspm.io" | "jspm.dev" => npm(path.strip_prefix("npm:").unwrap_or(path)),
         "code.jquery.com" => (path.starts_with("jquery-") && crate::assets::canonical_lib(path).is_some()).then(|| ("jquery".into(), path.to_string())),
         "stackpath.bootstrapcdn.com" | "maxcdn.bootstrapcdn.com" | "netdna.bootstrapcdn.com" => {
@@ -504,6 +559,10 @@ fn package_of(url: &str) -> Option<(String, String)> {
     }
 }
 
+fn is_unused_p5_sound(url: &str, src: &str) -> bool {
+    url.contains("p5.sound") && !["loadSound", "createAudio", "p5.Osc", "p5.Env", "p5.FFT", "p5.Amp", "p5.Sound", "p5.AudioIn", "p5.Noise", "p5.PolySynth", "p5.MonoSynth"].iter().any(|w| src.contains(w))
+}
+
 fn is_popper(url: &str) -> bool {
     package_of(url).is_some_and(|(p, _)| matches!(p.as_str(), "popper.js" | "popper" | "@popperjs/core"))
 }
@@ -517,6 +576,9 @@ fn local_for(url: &str, in_module: impl Fn() -> bool) -> Option<String> {
     }
     if lower.contains("fonts.gstatic.com/") {
         return Some("data:,".into());
+    }
+    if let Some(font) = crate::assets::three_font(url) {
+        return Some(font);
     }
     let (pkg, sub) = package_of(url)?;
     let sub_lower = sub.to_ascii_lowercase();
@@ -539,7 +601,10 @@ fn local_for(url: &str, in_module: impl Fn() -> bool) -> Option<String> {
             }
             for marker in ["examples/jsm/", "addons/"] {
                 if let Some(i) = sub.find(marker) {
-                    return Some(format!("/lib/three/addons/{}", &sub[i + marker.len()..]));
+                    let addon = &sub[i + marker.len()..];
+                    // (a folder is an import map's; one that isn't here stays as it is, to be told of)
+                    let here = addon.is_empty() || crate::assets::canonical_lib(&format!("three/addons/{addon}")).is_some();
+                    return here.then(|| format!("/lib/three/addons/{addon}"));
                 }
             }
             "three"
@@ -573,11 +638,15 @@ fn local_for(url: &str, in_module: impl Fn() -> bool) -> Option<String> {
             let file = if sub.is_empty() { "all.css" } else { sub.as_str() };
             return crate::assets::canonical_lib(file).filter(|n| n.starts_with("fa/")).map(|n| format!("/lib/{n}"));
         }
-        _ => return None,
+        _ => "",
     };
     // a module build by its name, even outside module code
     let module = sub_lower.contains(".module.") || sub_lower.ends_with(".mjs") || sub_lower.contains("+esm") || sub_lower.contains("/esm");
     let module = module || url.contains("esm.sh/") || url.contains("skypack.dev/") || url.contains("esm.run/") || url.contains("jspm");
+    if lib.is_empty() {
+        let module = module || sub_lower.contains(".esm.") || sub_lower.contains(".esm-browser");
+        return crate::libs::address(&pkg, &sub, module || in_module());
+    }
     // the libraries' own sites have pages too: only a script is one
     if (lower.contains("//d3js.org") || lower.contains("//threejs.org")) && !sub_lower.ends_with("js") {
         return None;
@@ -632,9 +701,39 @@ pub fn react_page(title: &str, source: &str) -> String {
             libs.push_str(&format!("<script src=\"/lib/{file}.js\"></script>\n"));
         }
     }
+    let more: Vec<(String, crate::libs::Spec)> = wanted.iter().filter_map(|w| Some((w.clone(), crate::libs::spec(w)?))).collect();
+    let mut have = vec!["react", "react-dom"];
+    have.extend(["three", "chart"].iter().filter(|n| libs.contains(&format!("/lib/{n}.js"))));
+    for name in crate::libs::in_order(&more.iter().map(|(_, s)| s.name).collect::<Vec<_>>(), &have) {
+        libs.push_str(&format!("<script src=\"/lib/{name}.js\"></script>\n"));
+    }
+    if wanted.iter().any(|w| w.starts_with("three/")) && !libs.contains("\"/lib/three.js\"") {
+        libs.push_str("<script src=\"/lib/three.js\"></script>\n");
+    }
+    if !more.is_empty() {
+        let table: Map<String, Value> = more.iter().map(|(w, s)| (w.clone(), json!([crate::libs::LIBS[s.name].global, s.sub, s.member, s.name]))).collect();
+        libs.push_str(&format!("<script>window.__lpLibs = {};</script>\n", json!(table).to_string().replace('<', "\\u003c")));
+    }
     // stylesheets it imports, or icons it takes for granted (a component has no head to name them in)
     let css = |name: &str| wanted.iter().any(|w| w.starts_with(name) && w.ends_with(".css"));
     let mut styles = String::new();
+    for w in wanted.iter().filter(|w| w.ends_with(".css")) {
+        let parts = if w.starts_with('@') { 2 } else { 1 };
+        let pkg = w.split('/').take(parts).collect::<Vec<_>>().join("/");
+        if let Some(c) = crate::libs::css(&pkg, w) {
+            styles.push_str(&format!("<link rel=\"stylesheet\" href=\"/lib/{c}\">\n"));
+        }
+    }
+    // (most forget it, and the formulas come twice without it)
+    if more.iter().any(|(w, _)| w == "rehype-katex") && !styles.contains("katex") {
+        styles.push_str("<link rel=\"stylesheet\" href=\"/lib/katex/katex.css\">\n");
+    }
+    if more.iter().any(|(w, _)| w == "rehype-highlight") && !styles.contains("/lib/hljs/") {
+        styles.push_str("<link rel=\"stylesheet\" href=\"/lib/hljs/github.css\">\n");
+    }
+    if more.iter().any(|(_, s)| s.name == "ui") {
+        styles.push_str(UI_COLOURS);
+    }
     if css("bootstrap/") {
         styles.push_str("<link rel=\"stylesheet\" href=\"/lib/bootstrap.layer.css\">\n");
     }
@@ -644,7 +743,7 @@ pub fn react_page(title: &str, source: &str) -> String {
     if !styles.is_empty() {
         styles = format!("{LAYERS}\n{styles}");
     }
-    format!(
+    let page = format!(
         r#"<!DOCTYPE html>
 <html>
 <head>
@@ -676,8 +775,35 @@ body {{ font-family: Inter, system-ui, sans-serif; }}
 </html>
 "#,
         title = esc(title),
-        import_map = import_map(),
-    )
+        import_map = import_map(""),
+    );
+    crate::libs::older(page, source)
+}
+
+/// shadcn/ui's colours, light and in a `dark` class, for `@/components/ui/…` and pages that name them.
+const UI_COLOURS: &str = "<style type=\"text/tailwindcss\">@custom-variant dark (&:is(.dark *));
+@theme inline { --color-background: var(--ui-bg); --color-foreground: var(--ui-fg); --color-card: var(--ui-bg); --color-card-foreground: var(--ui-fg); \
+--color-popover: var(--ui-bg); --color-popover-foreground: var(--ui-fg); --color-primary: var(--ui-primary); --color-primary-foreground: var(--ui-on-primary); \
+--color-secondary: var(--ui-soft); --color-secondary-foreground: var(--ui-fg); --color-muted: var(--ui-soft); --color-muted-foreground: var(--ui-muted); \
+--color-accent: var(--ui-soft); --color-accent-foreground: var(--ui-fg); --color-destructive: var(--ui-bad); --color-destructive-foreground: #fff; \
+--color-border: var(--ui-line); --color-input: var(--ui-line); --color-ring: var(--ui-ring); }
+@layer base { :root { --ui-bg: #fff; --ui-fg: #09090b; --ui-primary: #18181b; --ui-on-primary: #fafafa; --ui-soft: #f4f4f5; --ui-muted: #71717a; --ui-bad: #dc2626; --ui-line: #e4e4e7; --ui-ring: #a1a1aa; }
+.dark { --ui-bg: #09090b; --ui-fg: #fafafa; --ui-primary: #fafafa; --ui-on-primary: #18181b; --ui-soft: #27272a; --ui-muted: #a1a1aa; --ui-bad: #b91c1c; --ui-line: #27272a; --ui-ring: #71717a; }
+*, ::before, ::after { border-color: var(--ui-line); } body { background: var(--ui-bg); color: var(--ui-fg); } }</style>\n";
+
+/// A component's addresses of what is here (three's letters, a map's marker) at their copies; no line moves.
+fn own_addresses(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(i) = rest.find("https://") {
+        let end = rest[i..].find(['"', '\'', '`', ' ', '\n', ')', '<']).map_or(rest.len(), |j| i + j);
+        let url = &rest[i..end];
+        let local = crate::assets::three_font(url).or_else(|| package_of(url).filter(|(p, s)| p == "leaflet" && s.ends_with(".png")).and_then(|(p, s)| crate::libs::address(&p, &s, false)));
+        out.push_str(&rest[..i]);
+        out.push_str(local.as_deref().unwrap_or(url));
+        rest = &rest[end..];
+    }
+    out + rest
 }
 
 // ------------------------------------------------------------------ svg
@@ -1103,8 +1229,16 @@ pub fn markdown_html(source: &str) -> String {
     opts.insert(Options::ENABLE_STRIKETHROUGH);
     opts.insert(Options::ENABLE_TASKLISTS);
     opts.insert(Options::ENABLE_FOOTNOTES);
+    opts.insert(Options::ENABLE_MATH);
     let mut body = String::new();
-    let mut events: Vec<Event> = Parser::new_ext(source, opts).collect();
+    let mut events: Vec<Event> = Parser::new_ext(source, opts)
+        .into_offset_iter()
+        .map(|(e, at)| match e {
+            // "$5-$10": prices, not a formula (GitHub's rule: no digit right after the closing sign)
+            Event::InlineMath(_) if source[at.end..].starts_with(|c: char| c.is_ascii_digit()) => Event::Text(source[at].to_string().into()),
+            e => e,
+        })
+        .collect();
     name_headings(&mut events);
     html::push_html(&mut body, events.into_iter());
     // ```mermaid blocks become diagrams
@@ -1126,6 +1260,22 @@ window.lpDraw = (vars) => {
 };
 "#;
 
+/// Colours a document's code where highlight.js knows the language; a class each, so the theme's change reaches them.
+const COLOUR_CODE: &str = r#"<script src="/lib/hljs.js"></script>
+<script>for (const el of document.querySelectorAll("pre code[class*=language-]")) {
+  const name = el.className.replace("language-", "");
+  if (hljs.getLanguage(name)) el.innerHTML = hljs.highlight(el.textContent, { language: name, ignoreIllegals: true }).value;
+}</script>
+"#;
+
+/// Sets a document's formulas; one that can't be read stays as it was written.
+const DRAW_MATH: &str = r#"<script src="/lib/katex.js"></script>
+<script>for (const el of document.querySelectorAll(".math")) {
+  const words = el.textContent, display = el.classList.contains("math-display");
+  try { katex.render(words, el, { displayMode: display }); } catch (e) { el.textContent = display ? "$$" + words + "$$" : "$" + words + "$"; }
+}</script>
+"#;
+
 pub fn markdown_page(title: &str, source: &str) -> String {
     let body = markdown_html(source);
     let mermaid = if body.contains("<pre class=\"mermaid\">") {
@@ -1133,6 +1283,9 @@ pub fn markdown_page(title: &str, source: &str) -> String {
     } else {
         String::new()
     };
+    // code colours and formulas, only where the document has them
+    let colours = if body.contains("<code class=\"language-") { COLOUR_CODE } else { "" };
+    let (math_css, math) = if body.contains("class=\"math math-") { ("<link rel=\"stylesheet\" href=\"/lib/katex/katex.css\">\n", DRAW_MATH) } else { ("", "") };
     format!(
         r#"<!DOCTYPE html>
 <html>
@@ -1142,7 +1295,7 @@ pub fn markdown_page(title: &str, source: &str) -> String {
 <title>{title}</title>
 {HELPER}
 {FOLLOW}
-<style>
+{math_css}<style>
 {vars}{BASE_CSS}
 main {{ max-width: 760px; margin: 0 auto; padding: 40px 32px 80px; }}
 h1, h2, h3, h4, h5, h6 {{ color: var(--strong); font-weight: 600; line-height: 1.3; margin: 1.6em 0 0.6em; }}
@@ -1165,12 +1318,20 @@ hr {{ border: none; border-top: 1px solid var(--border); margin: 2em 0; }}
 img {{ max-width: 100%; }}
 li {{ margin: 0.2em 0; }}
 input[type=checkbox] {{ accent-color: var(--accent); }}
+.math-display {{ display: block; margin: 1em 0; overflow: auto hidden; text-align: center; }}
+.hljs-keyword, .hljs-meta, .hljs-selector-tag, .hljs-name, .hljs-literal {{ color: var(--keyword); }}
+.hljs-title, .hljs-section, .hljs-attr {{ color: var(--function); }}
+.hljs-type, .hljs-built_in, .hljs-class .hljs-title, .hljs-variable.language_ {{ color: var(--type); }}
+.hljs-number, .hljs-symbol {{ color: var(--number); }}
+.hljs-string, .hljs-regexp, .hljs-addition {{ color: var(--string); }}
+.hljs-comment, .hljs-quote {{ color: var(--comment); }}
+.hljs-deletion {{ color: var(--err); }}
 </style>
 </head>
 <body>
 <main>
 {body}</main>
-{mermaid}</body>
+{colours}{math}{mermaid}</body>
 </html>
 "#,
         title = esc(title),
@@ -1394,7 +1555,7 @@ import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.mi
         let old = r#"<script src="https://cdn.jsdelivr.net/npm/three@0.128/examples/js/controls/OrbitControls.js"></script>"#;
         assert_eq!(rewrite_urls(old), r#"<script src="/lib/three/classic/OrbitControls.js"></script>"#);
         // one that isn't built in is left, to be told of, and never three a second time
-        let other = old.replace("controls/OrbitControls", "loaders/GLTFLoader");
+        let other = old.replace("controls/OrbitControls", "loaders/NoSuchLoader");
         assert_eq!(rewrite_urls(&other), other);
     }
 
@@ -1452,5 +1613,56 @@ import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.mi
         svg.kind = Kind::Svg;
         assert_ne!(svg.hash(), v("a").hash());
         assert_eq!(v("a").hash().len(), 16);
+    }
+
+    #[test]
+    fn the_wider_libraries_from_where_pages_take_them() {
+        for (url, module, to) in [
+            ("https://cdn.jsdelivr.net/npm/three@0.128/examples/js/loaders/GLTFLoader.js", false, "/lib/three/classic/GLTFLoader.js"),
+            ("https://unpkg.com/three@0.160.0/examples/jsm/loaders/FontLoader.js", true, "/lib/three/addons/loaders/FontLoader.js"),
+            ("https://threejs.org/examples/fonts/optimer_bold.typeface.json", false, "/lib/three/fonts/helvetiker_bold.typeface.json"),
+            ("https://cdnjs.cloudflare.com/ajax/libs/lodash.js/4.17.21/lodash.min.js", false, "/lib/lodash.js"),
+            ("https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.9.0/build/highlight.min.js", false, "/lib/hljs.js"),
+            ("https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css", false, "/lib/hljs/atom-one-dark.css"),
+            ("https://cdn.plot.ly/plotly-2.27.0.min.js", false, "/lib/plotly.js"),
+            ("https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js", false, "/lib/xlsx.js"),
+            ("https://unpkg.com/vue@3/dist/vue.esm-browser.js", false, "/lib/esm/vue.js"),
+            ("https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png", false, "/lib/leaflet/marker-icon.png"),
+            ("https://esm.sh/zustand@4/middleware", true, "/lib/esm/zustand/middleware.js"),
+            ("https://cdn.jsdelivr.net/npm/dayjs@1/plugin/utc.js", false, "data:text/javascript,"),
+        ] {
+            let page = if module { format!("<script type=\"module\">import x from \"{url}\"</script>") } else { format!("<script src=\"{url}\"></script>") };
+            let made = html_page(&page);
+            assert!(made.contains(&format!("\"{to}\"")), "{url}: {made}");
+        }
+        // what isn't here stays an address that is blocked, and told of
+        for url in ["https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js", "https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js", "https://cdn.jsdelivr.net/npm/dayjs@1/locale/de.js"] {
+            assert!(html_page(&format!("<script src=\"{url}\"></script>")).contains(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_page_gets_only_what_it_names() {
+        let plain = html_page("<html><head></head><body>hi</body></html>");
+        assert!(!["zustand", "pixi", "lodash", "__lpMissing"].iter().any(|n| plain.contains(n)));
+        let named = html_page("<script type=\"module\">import { create } from 'zustand'; import gsap from 'gsap'; import { SVGLoader } from 'three/addons/loaders/SVGLoader.js'; import { X } from 'three/addons/x/X.js';</script>");
+        assert!(named.contains("\"zustand\":\"/lib/esm/zustand.js\""), "{named}");
+        assert!(named.contains("__lpMissing([\"gsap\",\"three/addons/x/X.js\"])"), "{named}");
+        // an import map of the page's own names it itself
+        assert!(!html_page("<script type=\"importmap\">{\"imports\":{\"thing\":\"data:text/javascript,\"}}</script><script type=\"module\">import 'thing'</script>").contains("__lpMissing("));
+        let react = react_page("t", "import { Canvas } from '@react-three/fiber';\nimport { Text } from '@react-three/drei';\nexport default () => null;");
+        let at = |n: &str| react.find(&format!("src=\"/lib/{n}.js\"")).unwrap_or_else(|| panic!("{n}: {react}"));
+        assert!(at("react") < at("three") && at("three") < at("fiber") && at("fiber") < at("drei"));
+        assert_eq!(react.matches("src=\"/lib/three.js\"").count(), 1);
+        assert!(!react.contains("--ui-bg") && react_page("t", "import { Button } from '@/components/ui/button'").contains("--ui-bg"));
+    }
+
+    #[test]
+    fn a_documents_formulas_and_code_load_only_with_them() {
+        let plain = markdown_page("t", "# Hi\n\nCosts $5-$10, or $20 and $30.\n\n```\nplain\n```");
+        assert!(plain.contains("Costs $5-$10, or $20 and $30.") && !plain.contains("katex") && !plain.contains("hljs.js"), "{plain}");
+        let full = markdown_page("t", "$E = mc^2$\n\n$$x < y$$\n\n```rust\nfn main() {}\n```");
+        assert!(full.contains("<span class=\"math math-inline\">E = mc^2</span>") && full.contains("x &lt; y</span>"), "{full}");
+        assert!(full.contains("/lib/katex/katex.css") && full.contains("/lib/katex.js") && full.contains("/lib/hljs.js"));
     }
 }

@@ -1,0 +1,7 @@
+<!DOCTYPE html><html><head><title>Phaser</title><script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script></head><body style="margin:0"><script>
+let ball, score = 0;
+new Phaser.Game({ type: Phaser.AUTO, width: 560, height: 400, backgroundColor: '#2d2d44', physics: { default: 'arcade', arcade: { gravity: { y: 300 } } }, scene: {
+  create() { ball = this.add.circle(280, 40, 24, 0xffcc00); this.physics.add.existing(ball); ball.body.setCollideWorldBounds(true).setBounce(0.7);
+    const g = this.add.rectangle(280, 380, 560, 40, 0x44aa66); this.physics.add.existing(g, true); this.physics.add.collider(ball, g); this.add.text(16, 16, 'Score 0', { fontSize: '24px' }); } } });
+setTimeout(() => __lpReport(`CHECK phaser fell ${ball.y > 60} canvas ${document.querySelectorAll('canvas').length}`), 2500);
+</script></body></html>

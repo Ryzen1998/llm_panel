@@ -1,0 +1,3 @@
+<!DOCTYPE html><html><head><title>Markdown editor</title><link rel="stylesheet" href="https://unpkg.com/easymde/dist/easymde.min.css"><script src="https://unpkg.com/easymde/dist/easymde.min.js"></script></head><body><textarea id="t"></textarea><script>
+const mde = new EasyMDE({ element: document.getElementById('t'), spellChecker: false, initialValue: '# Title\n\n- **bold** item' }); mde.toggleSideBySide(); setTimeout(() => __lpReport(`CHECK editor ${mde.value().length} buttons ${document.querySelectorAll('.editor-toolbar button').length > 8} preview ${document.querySelector('.editor-preview-side h1')?.textContent}`), 900);
+</script></body></html>

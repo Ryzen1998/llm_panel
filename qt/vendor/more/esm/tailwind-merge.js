@@ -1,0 +1,11 @@
+if (!globalThis.lpTwMerge) await __lpScript("/lib/tailwind-merge.js");
+const lib = globalThis.lpTwMerge;
+export default lib.default === undefined ? lib : lib.default;
+export const createTailwindMerge = lib.createTailwindMerge;
+export const extendTailwindMerge = lib.extendTailwindMerge;
+export const fromTheme = lib.fromTheme;
+export const getDefaultConfig = lib.getDefaultConfig;
+export const mergeConfigs = lib.mergeConfigs;
+export const twJoin = lib.twJoin;
+export const twMerge = lib.twMerge;
+export const validators = lib.validators;

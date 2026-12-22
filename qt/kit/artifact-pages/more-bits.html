@@ -1,0 +1,5 @@
+<!DOCTYPE html><html><head><title>Bits</title><script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script><script src="https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js"></script><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script></head><body><div id="q"></div><ul id="s"><li>one<li>two</ul><div id="map" style="height:240px"></div><script>
+new QRCode(document.getElementById('q'), { text: 'hello', width: 128, height: 128 }); const s2 = new Sortable(document.getElementById('s'), { animation: 150 });
+const map = L.map('map').setView([48.2, 16.37], 12); L.marker([48.2, 16.37]).addTo(map).bindPopup('Here').openPopup(); L.circle([48.21, 16.36], { radius: 900 }).addTo(map);
+setTimeout(() => __lpReport(`CHECK bits qr ${document.querySelector('#q canvas').width} sort ${typeof s2.option} marker ${document.querySelector('.leaflet-marker-icon').naturalWidth} popup ${!!document.querySelector('.leaflet-popup')}`), 900);
+</script></body></html>

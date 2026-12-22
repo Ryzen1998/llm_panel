@@ -15,14 +15,62 @@
     post({ t: "error", message: String(message).slice(0, 2000), where: where || "" });
   };
   window.__lpReport = report;
+
+  // a library's script for its module (`/lib/esm/…`): most of them set their name only as an ordinary script
+  var scripts = {};
+  window.__lpScript = function (path) {
+    return scripts[path] || (scripts[path] = new Promise(function (done, failed) {
+      var s = document.createElement("script");
+      s.src = path;
+      s.onload = done;
+      s.onerror = function () { failed(new Error(path + " didn't load")); };
+      document.head.appendChild(s);
+    }));
+  };
+
+  // ---- a library that isn't here: which of those that are does the same
+  var NEAR = [
+    [/gsap|velocity|popmotion|react-spring|auto-animate|aos\b|lottie/, "anime.js or Motion (framer-motion)"],
+    [/axios|superagent|^ky$|node-fetch|react-query|\bswr\b/, "the browser's own fetch (with no internet here), or data in the page"],
+    [/styled-components|emotion|stitches|bulma|materialize|foundation|semantic-ui|uikit|daisyui|picocss|pico\b/, "Tailwind classes or Bootstrap 5"],
+    [/@mui|material-ui|@radix|@headlessui|antd|@chakra|@mantine|primereact|react-bootstrap|flowbite|vaul|cmdk|sonner/, "the components of @/components/ui (shadcn's names)"],
+    [/react-icons|heroicons|tabler|phosphor|feather|bootstrap-icons|material-icons|iconify|ionicons/, "lucide-react, or Font Awesome's classes"],
+    [/apexcharts|highcharts|nivo|visx|victory|amcharts|canvasjs|frappe|billboard|\bc3\b|vega|morris|react-plotly/, "Recharts, Chart.js, ECharts or Plotly"],
+    [/underscore|ramda/, "lodash"], [/luxon|date-and-time|spacetime/, "dayjs or date-fns"],
+    [/babylon|playcanvas|aframe|ogl\b|regl/, "Three.js"], [/ammo|rapier|oimo|box2d|planck|use-cannon/, "cannon-es (3D) or Matter.js (2D)"],
+    [/fabric|konva|paper\b|two\.js|kaboom|kaplay|excalibur|melonjs/, "Pixi.js, Phaser or p5.js"],
+    [/redux|mobx|jotai|recoil|valtio|xstate|immer/, "zustand or React's own state"], [/react-hook-form|formik|\byup\b|\bzod\b/, "plain form code with React's state"],
+    [/showdown|remarkable|commonmark|snarkdown|mdx/, "marked, markdown-it or react-markdown"], [/prism|shiki|codemirror|monaco|ace-builds/, "highlight.js"],
+    [/mathjax|temml/, "KaTeX"], [/exceljs|handsontable|ag-grid|tabulator|datatables|react-table/, "SheetJS (xlsx) for files and a plain table on the page"],
+    [/pdf-lib|pdfmake|html2pdf|react-pdf|pdf\.?js/, "jsPDF with html2canvas"], [/quill|tinymce|ckeditor|tiptap|slate|lexical|draft-js/, "EasyMDE"],
+    [/dnd|draggable|dragula|interact/, "SortableJS"], [/mapbox|maplibre|openlayers|google.*maps|cesium/, "Leaflet (without map pictures)"],
+    [/svelte|solid-js|preact|angular|lit\b|stimulus|htmx/, "React, Vue 3 or Alpine.js"], [/tone|pizzicato|wavesurfer|soundjs/, "Howler or Tone.js"],
+    [/swiper|slick|splide|glide|embla|keen-slider/, "a few lines of CSS with scroll-snap"], [/nanoid/, "uuid or crypto.randomUUID()"],
+    [/three/, "Three.js with its usual add-ons"], [/crypto-js|bcrypt|jsencrypt/, "the browser's own crypto.subtle"],
+  ];
+  var near = window.__lpNear = function (name) {
+    name = String(name).toLowerCase();
+    for (var i = 0; i < NEAR.length; i++) if (NEAR[i][0].test(name)) return "Built in instead: " + NEAR[i][1] + ".";
+    return "";
+  };
+  var told = false;
+  window.__lpMissing = function (names) {
+    told = true;
+    names.forEach(function (n) { report("\"" + n + "\" isn't built in. " + near(n)); });
+  };
   addEventListener("error", function (e) {
     // a failed <img>/<script> load has no message; the CSP report below covers blocked ones
     if (!(e instanceof ErrorEvent)) return;
+    // the browser's words for an import that has been told of already
+    if (told && /^Uncaught TypeError: Failed to resolve module specifier/.test(e.message)) return;
     // the line of the artifact's source; another file's (a library's) by its name
     var file = String(e.filename || "").split(/[?#]/)[0];
     var own = !file || file === location.href.split(/[?#]/)[0];
     var where = !e.lineno ? "" : own ? "line " + e.lineno : /^data:/.test(file) ? "" : file.split("/").pop();
-    report(e.message || String(e.error), where);
+    // a library's name that isn't there: said with what is
+    var name = /\b(\w+) is not defined/.exec(e.message || "");
+    var other = name && near(name[1]);
+    report((e.message || String(e.error)) + (other ? ". " + other : ""), where);
   }, true);
   addEventListener("unhandledrejection", function (e) {
     var r = e.reason;
@@ -32,7 +80,7 @@
     var directive = e.effectiveDirective || e.violatedDirective || "";
     // a form with nothing in the page to take its answers
     if (directive === "form-action") post({ t: "form" });
-    else post({ t: "blocked", uri: e.blockedURI || "", directive: directive });
+    else post({ t: "blocked", uri: e.blockedURI || "", directive: directive, near: /^(script|style)/.test(directive) ? near(e.blockedURI) : "" });
   });
 
   // ---- links

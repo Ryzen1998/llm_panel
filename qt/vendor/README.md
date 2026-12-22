@@ -60,6 +60,87 @@ node qt/vendor/gen-esm.cjs
 `gen-esm.cjs` evaluates each build in a sandbox to learn its exports' names. Run it after changing a
 library, then check the export lists in `esm/` before committing.
 
+## `more/`: the wider libraries (2026-12-22)
+
+Three.js add-ons, React Three Fiber and drei, Pixi, Phaser, p5, charts, Vue, Markdown, office files and the rest. They're made
+by `more-src/build.cjs` from the npm packages pinned in `more-src/package.json` and `package-lock.json` (each checked against
+the registry's sha512 as it came). `qt/build.rs` packs each file into the program, and it's unpacked each time a page asks for it.
+
+- `more-src/libs.json` says which package names mean which library, what each needs first, and the name it sets. The app
+  (`src/libs.rs`) and the script read the same table.
+- Copied as their projects build them where there is such a build; the others are joined by the script with this folder's
+  Babel, no package's own script is run. React and three always come from the page: one of each.
+- Ours, under the names pages use: `ui.jsx` (shadcn/ui's components, no Radix), `syntax-highlighter.jsx` (on highlight.js),
+  `router.js` (every router keeps its place in memory), `qrcode.js` (qrcodejs's way and node-qrcode's), drei's `Text` (drawn on
+  a canvas) and `Environment` (three's lit room for every preset): drei's own fetch from a CDN.
+- `pixi7.js` and `anime3.js` serve pages written the older way (`libs::older`).
+- Left out: GSAP (its licence says nothing that allows shipping it inside a program), what needs three-mesh-bvh in drei
+  (0.7.8 is marked as not matching three 0.159), Plotly's 3D and maps (the basic build), p5.sound.
+- p5.js is LGPL 2.1: the file is the project's own build, unchanged; its source is github.com/processing/p5.js, tag v1.11.13.
+- Licences: `licenses/more.txt`, written by the script.
+
+```bash
+node qt/vendor/more-src/build.cjs FOLDER   # FOLDER has node_modules, from `npm ci --ignore-scripts` with the two files
+```
+
+- @highlightjs/cdn-assets 11.13.0
+- @react-three/drei 9.122.0
+- @react-three/fiber 8.18.0
+- alpinejs 3.17.6
+- anime3 npm:animejs@3.2.2
+- animejs 4.5.0
+- cannon-es 0.20.0
+- canvas-confetti 1.9.4
+- chart.js 4.6.3
+- chartjs-adapter-date-fns 3.0.0
+- chartjs-plugin-datalabels 2.2.0
+- class-variance-authority 0.7.1
+- clsx 2.1.1
+- date-fns 3.6.0
+- dayjs 1.11.23
+- dompurify 3.5.2
+- easymde 2.20.0
+- echarts 5.6.0
+- file-saver 2.0.5
+- framer-motion 12.43.0
+- github-markdown-css 5.8.1
+- howler 2.2.4
+- html2canvas 1.4.1
+- jspdf 2.5.2
+- jspdf-autotable 3.8.4
+- jszip 3.10.2
+- katex 0.16.47
+- leaflet 1.9.4
+- lodash 4.18.1
+- markdown-it 14.1.0
+- marked 15.0.12
+- mathjs 13.2.3
+- matter-js 0.20.0
+- moment 2.31.0
+- p5 1.11.13
+- papaparse 5.7.2
+- phaser 3.90.0
+- pixi.js 8.24.0
+- pixi7 npm:pixi.js@7.4.3
+- plotly.js-basic-dist-min 2.35.3
+- qrcode 1.5.4
+- react 18.3.1
+- react-chartjs-2 5.3.1
+- react-dom 18.3.1
+- react-markdown 9.0.3
+- react-router-dom 6.30.6
+- rehype-katex 7.0.1
+- remark-gfm 4.0.1
+- remark-math 6.0.0
+- sortablejs 1.15.7
+- tailwind-merge 2.6.2
+- three 0.159.0
+- tone 15.5.87
+- uuid 11.1.1
+- vue 3.5.48
+- xlsx 0.18.5
+- zustand 4.5.7
+
 ## Updating a library
 
 1. Download the package's `.tgz` from the npm registry (ask first: it's a new download) and check its licence.

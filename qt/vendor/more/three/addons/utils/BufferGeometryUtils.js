@@ -1,0 +1,18 @@
+import "/lib/esm/three.js";
+if (!globalThis.lpThreeAddons) await __lpScript("/lib/three-addons.js");
+const lib = globalThis.lpThreeAddons["utils/BufferGeometryUtils"];
+export const computeMikkTSpaceTangents = lib.computeMikkTSpaceTangents;
+export const mergeGeometries = lib.mergeGeometries;
+export const mergeBufferGeometries = lib.mergeBufferGeometries;
+export const mergeAttributes = lib.mergeAttributes;
+export const mergeBufferAttributes = lib.mergeBufferAttributes;
+export const interleaveAttributes = lib.interleaveAttributes;
+export const estimateBytesUsed = lib.estimateBytesUsed;
+export const mergeVertices = lib.mergeVertices;
+export const toTrianglesDrawMode = lib.toTrianglesDrawMode;
+export const computeMorphedAttributes = lib.computeMorphedAttributes;
+export const mergeGroups = lib.mergeGroups;
+export const toCreasedNormals = lib.toCreasedNormals;
+export const deepCloneAttribute = lib.deepCloneAttribute;
+export const deinterleaveAttribute = lib.deinterleaveAttribute;
+export const deinterleaveGeometry = lib.deinterleaveGeometry;

@@ -58,7 +58,31 @@
   if (window.lucide) modules["lucide"] = mod(window.lucide);
   if (window.jQuery) modules["jquery"] = mod(window.jQuery, { $: window.jQuery, jQuery: window.jQuery });
   if (window.bootstrap) modules["bootstrap"] = mod(window.bootstrap);
-  var builtIn = "React, ReactDOM, Recharts, lucide-react, Chart.js, D3, Three.js, Mermaid, jQuery, Bootstrap, Font Awesome's CSS and Tailwind classes";
+  // the later libraries (libs.rs): [global, path in the package, member, name] for each the component imports
+  var more = window.__lpLibs || {};
+  var part = function (lib, l) {
+    var last = l[1].replace(/\.m?js$/, "").split("/").pop();
+    if (l[2]) return mod(lib[l[2]], (function (o) { o[l[2]] = lib[l[2]]; return o; })({}));
+    if (l[3] === "dayjs" && /^plugin\//.test(l[1])) return mod(window["dayjs_plugin_" + last]);
+    if (l[3] === "hljs" && last) return mod(function () { return lib.getLanguage(last); });
+    if (l[3] === "syntax-highlighter" && /styles/.test(l[1])) return /styles\/(prism|hljs)$/.test(l[1]) ? lib.styles : mod({ lpName: last });
+    if (l[3] === "date-fns" && /^locale/.test(l[1])) return last === "locale" ? mod(lib.locale) : mod(lib.locale[last.replace("-", "")]);
+    // `import debounce from "lodash/debounce"`; the rest of the library by its names too
+    if (last && lib[last] !== undefined && l[3] !== "ui") return mod(lib[last], lib);
+    return null;
+  };
+  for (var spec in more) {
+    var l = more[spec], lib = window[l[0]];
+    if (lib === undefined) continue;
+    var own = {};
+    // a library that is one function goes by its name too: `import { saveAs }`, `import { marked }`, `import { Howl }`
+    own[l[0]] = lib;
+    if (l[3] === "howler") own.Howler = window.Howler;
+    if (l[3] === "katex") own.renderMathInElement = window.renderMathInElement;
+    if (l[3] === "clsx") own.classNames = lib;
+    modules[spec] = part(lib, l) || (lib.__esModule ? mod(lib.default === undefined ? lib : lib.default, Object.assign({}, lib, own)) : mod(lib, own));
+  }
+  var builtIn = "React, Recharts, lucide-react, @/components/ui, framer-motion, zustand, Chart.js, D3, Three.js with @react-three/fiber and drei, lodash, date-fns, react-markdown and Tailwind classes, among others";
   try {
     var source = await (await fetch("source.jsx")).text();
     // a component never exported: the last one named at the start of a line, or App
@@ -86,13 +110,13 @@
       var addon = s.match(/^three\/(?:examples\/jsm|addons)\/(.+?)(?:\.js)?$/);
       if (addon) {
         try { modules[s] = await import("/lib/three/addons/" + addon[1] + ".js"); }
-        catch (e) { throw new Error("\"" + s + "\" isn't built in. Built in: " + builtIn + ", and three's OrbitControls and PointerLockControls."); }
+        catch (e) { throw new Error("\"" + s + "\" isn't built in. Three's usual controls, loaders, geometries and passes are."); }
       }
     }
     var require = function (name) {
       if (modules[name]) return modules[name];
-      if (/^[.@~]?\.?\//.test(name)) throw new Error("\"" + name + "\" is another file, and an artifact is one file: its parts belong in it.");
-      throw new Error("\"" + name + "\" isn't available offline. Built in: " + builtIn + ".");
+      if (/^(\.{0,2}|@|~|src)\//.test(name)) throw new Error("\"" + name + "\" is another file, and an artifact is one file: its parts belong in it.");
+      throw new Error("\"" + name + "\" isn't built in. " + (window.__lpNear && __lpNear(name) || "Built in: " + builtIn + "."));
     };
     var module = { exports: {} };
     // hooks used without an import: there under their names, unless the component has its own

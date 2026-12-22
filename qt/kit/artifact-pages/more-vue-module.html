@@ -1,0 +1,3 @@
+<!DOCTYPE html><html><head><title>Vue module</title><script type="importmap">{"imports":{"vue":"https://unpkg.com/vue@3/dist/vue.esm-browser.js"}}</script></head><body><div id="app"></div><script type="module">
+import { createApp, reactive } from 'vue'; createApp({ setup: () => ({ s: reactive({ n: 7 }) }), template: '<b>{{ s.n * 6 }}</b>' }).mount('#app'); setTimeout(() => __lpReport('CHECK vuemodule ' + app.textContent), 400);
+</script></body></html>

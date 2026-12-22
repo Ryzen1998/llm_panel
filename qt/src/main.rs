@@ -10,6 +10,8 @@ mod apps;
 mod artifacts;
 #[cfg(any(feature = "webengine", test))]
 mod assets;
+#[cfg_attr(not(feature = "webengine"), allow(dead_code))]
+mod libs;
 mod chats;
 mod code;
 mod code_models;

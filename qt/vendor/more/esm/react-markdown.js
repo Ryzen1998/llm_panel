@@ -1,0 +1,13 @@
+import "/lib/esm/react.js";
+import "/lib/esm/katex.js";
+import "/lib/esm/hljs.js";
+if (!globalThis.lpMarkdown) await __lpScript("/lib/react-markdown.js");
+const lib = globalThis.lpMarkdown;
+export default lib.default === undefined ? lib : lib.default;
+export const Markdown = lib.Markdown;
+export const defaultUrlTransform = lib.defaultUrlTransform;
+export const rehypeHighlight = lib.rehypeHighlight;
+export const rehypeKatex = lib.rehypeKatex;
+export const rehypeRaw = lib.rehypeRaw;
+export const remarkGfm = lib.remarkGfm;
+export const remarkMath = lib.remarkMath;

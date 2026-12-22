@@ -1,0 +1,17 @@
+if (!globalThis.katex) await __lpScript("/lib/katex.js");
+const lib = globalThis.katex;
+export default lib.default === undefined ? lib : lib.default;
+export const version = lib.version;
+export const render = lib.render;
+export const renderToString = lib.renderToString;
+export const ParseError = lib.ParseError;
+export const SETTINGS_SCHEMA = lib.SETTINGS_SCHEMA;
+export const __parse = lib.__parse;
+export const __renderToDomTree = lib.__renderToDomTree;
+export const __renderToHTMLTree = lib.__renderToHTMLTree;
+export const __setFontMetrics = lib.__setFontMetrics;
+export const __defineSymbol = lib.__defineSymbol;
+export const __defineFunction = lib.__defineFunction;
+export const __defineMacro = lib.__defineMacro;
+export const __domTree = lib.__domTree;
+export const renderMathInElement = globalThis.renderMathInElement;

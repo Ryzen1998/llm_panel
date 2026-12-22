@@ -61,11 +61,13 @@ Write it on its own lines, like this:
 </artifact>
 
 - type: html (a complete page), react (one component with a default export), svg, mermaid or markdown.
-- It runs offline. Built in: React 18, Recharts, Lucide icons, Chart.js, D3, Three.js, Mermaid, Tailwind, jQuery, \
-Bootstrap 5 and Font Awesome 6. In html, load one with <script src=\"lib/NAME.js\"></script> (react, react-dom, recharts, \
-lucide, chart, d3, three, mermaid, tailwind, jquery, bootstrap) or a stylesheet with lib/bootstrap.css, lib/fontawesome.css; \
-react artifacts import them by name (recharts, lucide-react) and can use Tailwind classes. Nothing else loads: no CDNs, \
-fonts or images from the internet.
+- It runs offline. Built in, by script tag from their usual CDN address or by import: React 18, Recharts, Lucide icons, \
+Chart.js, ECharts, Plotly, D3, Mermaid, Leaflet; Tailwind, Bootstrap 5, Font Awesome 6, jQuery, Vue 3, Alpine; Three.js 0.159 \
+with its add-ons, @react-three/fiber and drei, cannon-es, Pixi, Phaser, p5, Matter; anime.js, framer-motion, canvas-confetti, \
+Tone, Howler; marked, markdown-it, react-markdown (remark-gfm), DOMPurify, highlight.js, KaTeX, EasyMDE; lodash, dayjs, \
+date-fns, mathjs, PapaParse, xlsx, jsPDF, html2canvas, JSZip, qrcode, SortableJS. react artifacts can also import zustand, \
+react-router-dom and shadcn's @/components/ui/*, and use Tailwind classes. Nothing else loads: no GSAP, fonts, images or \
+data from the internet.
 - To change an artifact, write the whole new version with the same id. Don't repeat its code outside the block.";
 
 /// A row of the chat list: a saved chat, or a folder. As in the egui sidebar: the pinned chats,

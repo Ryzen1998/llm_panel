@@ -1,0 +1,36 @@
+# The wider libraries in pages as a small model writes them: Three.js with its add-ons (new and old ways), fiber and drei, physics, Pixi 8 and 7.
+# (A private display has no WebGL: here the 3D pages get as far as asking for it. How they draw is looked at in a browser, saved.)
+# Seed the home first: art-seed.py HOME "More" more-three.html more-three-old.html more-fiber.jsx more-physics.html more-pixi.html more-pixi7.html
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app setting:theme="THEME"
+app resize:1442x902
+hoverlocate
+app open:More
+app wait:600
+mark at-more-three
+app art:0
+says creating WebGL context
+app shot:SHOTS/more-three.png
+mark at-more-three-old
+app art:1
+says creating WebGL context
+app shot:SHOTS/more-three-old.png
+mark at-more-fiber
+app art:2
+says creating WebGL context
+app shot:SHOTS/more-fiber.png
+mark at-more-physics
+app art:3
+says CHECK physics matter true cannon true
+app shot:SHOTS/more-physics.png
+mark at-more-pixi
+app art:4
+wait 1.5
+app shot:SHOTS/more-pixi.png
+mark at-more-pixi7
+app art:5
+wait 1.5
+app shot:SHOTS/more-pixi7.png
+never .qml:
+quit
