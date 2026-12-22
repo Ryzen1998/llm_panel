@@ -5,6 +5,7 @@ use crate::api::{self, Event, Sampling, Stream};
 use crate::api::estimate_chat_tokens;
 use crate::apps::{aider_pids, dsh_pids, hermes_in_use, notify_desktop, opencode_pids};
 use crate::repaint::Repaint;
+use crate::share::{self, Share};
 use crate::proto::{ChatMeta, Cmd, Ev, FoundChat, LocalView, StateView};
 use crate::{memory, search};
 use crate::server::{self, CTX_CHOICES, Server, Status};
@@ -53,7 +54,7 @@ struct PendingSend {
 }
 
 /// Settings a client may change with `Cmd::SetSetting`.
-const SETTABLE: [&str; 30] = [
+const SETTABLE: [&str; 31] = [
     "memory",
     "temperature",
     "top_p",
@@ -70,6 +71,7 @@ const SETTABLE: [&str; 30] = [
     "notify_done",
     "auto_start",
     "idle_unload_mins",
+    "share",
     "auto_title",
     "artifacts",
     // the sidebar's folded folders (the egui app saves them itself)
@@ -113,6 +115,12 @@ pub struct Core {
     was_ready: bool,
     /// What the Code screen's agent does with the model (the Qt app's; nothing for the daemon).
     pub agent: crate::agent_use::AgentUse,
+    /// The model opened to the user's other devices (`share`, a setting).
+    share: Share,
+    /// A device's request asked for the model to be started: since when it's being tried.
+    share_start: Option<Instant>,
+    /// What other programs on this computer do with the model: asked of its server now and then.
+    others: Others,
     /// A minute of the idle time (tests: less).
     pub idle_minute: Duration,
     /// A send waiting for the model to become ready, and when it was queued.
@@ -135,6 +143,73 @@ pub struct Core {
     /// The artifact rule of a client that shows artifacts (the Qt app), for replies while the
     /// Artifacts setting is on. `None` (the daemon): replies never get one.
     artifacts_rule: Option<String>,
+}
+
+/// Whether other programs on this computer use the model, as its own server tells
+/// ([`server::usage`]): any of them, not only those LocalLM knows by name. Asked on a thread, once
+/// an idle minute and right before an unload.
+#[derive(Default)]
+struct Others {
+    asking: Option<Receiver<Option<server::Usage>>>,
+    /// The last answer, and when it came (`None`: a server that doesn't tell).
+    answer: Option<(Instant, Option<server::Usage>)>,
+    used: Option<Instant>,
+}
+
+/// An answer this fresh still holds when the model is about to be unloaded.
+const FRESH: Duration = Duration::from_secs(2);
+
+impl Others {
+    fn ask(&mut self, port: u16) {
+        if self.asking.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(server::usage(port)));
+            self.asking = Some(rx);
+        }
+    }
+
+    fn ask_now_and_then(&mut self, port: u16, every: Duration) {
+        self.take();
+        if self.answer.as_ref().is_none_or(|(t, _)| t.elapsed() >= every) {
+            self.ask(port);
+        }
+    }
+
+    fn take(&mut self) {
+        let Some(rx) = &self.asking else { return };
+        let u = match rx.try_recv() {
+            Ok(u) => u,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        };
+        self.asking = None;
+        let now = Instant::now();
+        if let Some(u) = &u {
+            let before = self.answer.as_ref().and_then(|(_, a)| a.as_ref());
+            let at = match u.ended {
+                _ if u.busy => Some(now),
+                Some(ago) => now.checked_sub(ago),
+                // it tells only which request was the last: another one than before
+                None => before.is_some_and(|b| b.mark != u.mark).then_some(now),
+            };
+            self.used = self.used.max(at);
+        }
+        self.answer = Some((now, u));
+    }
+
+    fn last_used(&self) -> Option<Instant> {
+        self.used
+    }
+
+    /// Whether the server said just now that nobody uses the model, or can't say; else it's asked.
+    fn sure_idle(&mut self, port: Option<u16>) -> bool {
+        let Some(port) = port else { return true };
+        if self.answer.as_ref().is_some_and(|(t, u)| t.elapsed() < FRESH && !u.as_ref().is_some_and(|u| u.busy)) {
+            return true;
+        }
+        self.ask(port);
+        false
+    }
 }
 
 fn strip(m: &mut Message) {
@@ -168,7 +243,7 @@ impl Core {
             server,
             side: None,
             own_only: false,
-            ctx,
+            ctx: ctx.clone(),
             ctx_sel,
             live: None,
             compacting: None,
@@ -178,6 +253,9 @@ impl Core {
             last_activity: Instant::now(),
             was_ready: false,
             agent: Default::default(),
+            share: Share::new(ctx),
+            share_start: None,
+            others: Others::default(),
             idle_minute: Duration::from_secs(60),
             queued: None,
             loading: None,
@@ -193,7 +271,60 @@ impl Core {
             artifacts_rule: None,
         };
         core.sync_side();
+        // (`share` hears of the setting at the first tick, not here: a test's stand-in for the
+        // Tailscale address is set in between)
         core
+    }
+
+    /// What the forwarder for other devices has to know: the setting, and the model as it is.
+    fn tell_share(&self) {
+        let p = self.s.profile();
+        if !p.is_remote {
+            self.share.set_model(share::Model { port: p.port, id: p.api_model_id().to_string(), status: self.server.info().status, auto_start: self.s.auto_start });
+        }
+        self.share.set_on(self.s.share, p.is_remote);
+    }
+
+    /// The key other devices send, for the user to copy; `new` makes another.
+    pub fn share_key(&self, new: bool) -> Result<String, String> {
+        if new { self.share.new_key() } else { self.share.key() }
+    }
+
+    /// Under test: where the model is opened instead of the real Tailscale address
+    /// ([`Share::stand_in`]).
+    pub fn share_stand_in(&self, addr: Option<std::net::IpAddr>, status: Option<std::path::PathBuf>) {
+        self.share.stand_in(addr, status);
+    }
+
+    /// The devices whose requests are on their way now.
+    pub fn share_active(&self) -> Vec<String> {
+        self.share.active()
+    }
+
+    /// Starts the model for a request from another device, which waits for it.
+    fn start_for_share(&mut self) {
+        if self.share.take_wanted() && self.share_start.is_none() {
+            self.share_start = Some(Instant::now());
+        }
+        let Some(since) = self.share_start else { return };
+        let status = self.server.info().status;
+        if status == Status::Ready || self.s.profile().is_remote {
+            self.share_start = None;
+        } else if matches!(status, Status::Stopped | Status::Crashed) {
+            match self.server.start(self.ctx_sel) {
+                Ok(()) => {
+                    self.last_activity = Instant::now();
+                    self.share_start = Some(Instant::now());
+                }
+                Err(e) if already_starting(&e) && since.elapsed() < START_GRACE => {}
+                // (the one before is still on its way out)
+                Err(e) if e.contains("still shutting down") && since.elapsed() < Duration::from_secs(60) => {}
+                Err(e) => {
+                    self.share_start = None;
+                    self.share.start_failed(&format!("The model didn't start: {e}"));
+                }
+            }
+        }
     }
 
     /// The Code screen's local model gets a server of its own while the profile in use is
@@ -226,6 +357,12 @@ impl Core {
     /// The local model's server: the profile in use's, or the Code screen's beside it.
     fn local_server(&self) -> Option<&Server> {
         if self.s.profile().is_remote { self.side.as_ref().map(|(_, s)| s) } else { Some(&self.server) }
+    }
+
+    fn local_port(&self) -> Option<u16> {
+        let id = self.side.as_ref().map(|(id, _)| id);
+        let p = if self.s.profile().is_remote { self.s.profiles.iter().find(|p| Some(&p.id) == id)? } else { self.s.profile() };
+        Some(p.port)
     }
 
     fn local_view(&self) -> Option<LocalView> {
@@ -293,6 +430,7 @@ impl Core {
     /// never one found by its port or model file (`Server::own_only`).
     pub fn own_server_only(&mut self) {
         self.own_only = true;
+        self.share.stand_in(None, None);
         self.server.own_only();
         if let Some((_, s)) = &self.side {
             s.own_only();
@@ -562,6 +700,7 @@ impl Core {
             compacting: self.compacting.as_ref().map(|c| c.chat_id.clone()),
             queued: self.queued.is_some() || self.loading.is_some(),
             settings,
+            share: self.share.view(),
             clients: self.connected.len(),
         }
     }
@@ -951,6 +1090,8 @@ impl Core {
                     l.stream.cancel.store(true, Ordering::Relaxed);
                 }
                 self.cancel_compact();
+                self.share_start = None;
+                self.share.stopped_by_user();
                 self.server.stop();
             }
             Cmd::SetCtx { ctx } => {
@@ -993,6 +1134,7 @@ impl Core {
                         s.keep_file = self.s.keep_file;
                         self.s = s;
                         self.sync_side();
+                        self.tell_share();
                         self.save_settings();
                     }
                     Err(e) => self.err(client, format!("Invalid value for {key}: {e}")),
@@ -1062,6 +1204,7 @@ impl Core {
         if self.quit {
             return;
         }
+        self.share.shut();
         self.drop_pending("The daemon is shutting down — message not sent");
         self.cancel_compact();
         if let Some(l) = &self.live {
@@ -1503,6 +1646,9 @@ impl Core {
             }
         }
 
+        self.tell_share();
+        self.start_for_share();
+
         // the idle time counts from when the model is ready, however long it took to load
         let ready = self.local_server().is_some_and(|s| s.info().status == Status::Ready);
         // (kept apart from `last_state`, which can have it ready first: the server changes meanwhile)
@@ -1514,6 +1660,17 @@ impl Core {
         // unload the local model after the idle timeout, unless an external agent is using it or it
         // was started some other way (it may be serving other clients)
         let limit = self.idle_minute * self.s.idle_unload_mins;
+        if self.s.idle_unload_mins > 0 && ready {
+            if let Some(port) = self.local_port() {
+                self.others.ask_now_and_then(port, self.idle_minute);
+            }
+            // a device's last request, and other programs' on this computer, count as the app's own do
+            for used in [self.share.last_used(), self.others.last_used()].into_iter().flatten() {
+                self.last_activity = self.last_activity.max(used);
+            }
+        } else {
+            self.others = Others::default();
+        }
         if self.s.idle_unload_mins > 0
             && !self.busy()
             && ready
@@ -1527,10 +1684,14 @@ impl Core {
                 || !aider_pids().is_empty();
             if external {
                 self.last_activity = Instant::now();
-            } else if self.agent.unload(limit, || {
-                if let Some(s) = self.local_server() {
-                    s.stop();
-                }
+            } else if !self.others.sure_idle(self.local_port()) {
+                // asked just now: the next look has the answer
+            } else if self.share.unload(limit, || {
+                self.agent.unload(limit, || {
+                    if let Some(s) = self.local_server() {
+                        s.stop();
+                    }
+                })
             }) {
                 self.last_activity = Instant::now();
                 self.toast(format!("Model unloaded after {} min idle", self.s.idle_unload_mins));

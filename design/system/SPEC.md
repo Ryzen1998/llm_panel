@@ -352,7 +352,8 @@ Section 7 says where it shows and why.
 - **Quit prompt** (`QuitPrompt`; `screens/quit-*.png`, `system/quit.png`): one dialog for the whole
   window, 460 wide. What quitting would end is listed in two wells, plain rows with nothing to
   press, each under a small-caps label:
-  - **"Stops when LLM Panel quits"**: a reply on its way, the coding agent's task, its processes
+  - **"Stops when LLM Panel quits"**: a reply on its way, one to another device of the user's
+    ("Reply to laptop"), the coding agent's task, its processes
     (the Running list's rows, plain: address, kind, project, time; "From last time" on a row from
     last time) and one row for its MCP servers. Four processes are named, then "and 3 more".
   - **"Can keep running"**: the local model server and the tools LLM Panel launched. Four named,
@@ -933,6 +934,7 @@ followed while it is open; `ask(r)` sets them all from one object, any key missi
 | `servers` | array of strings | the MCP servers dsh runs, by name (`Row::mcp_server()` of the live `mcp:` rows) |
 | `task`, `taskTitle`, `taskProject` | bool, string, string | a Code session is working (`View::task_running`); its title ("" when it has none yet) and its project's folder |
 | `generating`, `replyChat` | bool, string | a Chat reply is on its way; the chat's title ("" if not known) |
+| `devices` | array of strings | the user's other devices with a reply on its way (Settings › Model, "Use from my other devices"), by name |
 | `keeps` | array | what can keep running: the local model and the tools. A string each (`Backend.running()`'s `items` work as they are), or `{label, detail}`: `{label: "Qwen4 35B Unbound", detail: "local model · localhost:8080"}`, `{label: "OpenCode", detail: "tool · fieldnotes"}` |
 | `watch` | `RunningWatch` | the window's, for the processes' clock. Without one the prompt keeps its own |
 | `named` | int | how many rows each group names before "and N more"; 4 |

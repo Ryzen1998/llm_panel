@@ -1,0 +1,80 @@
+# "Use from my other devices" (Settings, Model) with the scripted local model, opened on 127.0.0.5 in
+# place of the Tailscale address (never the real one); share_client.py is the other device. The idle
+# "minute" is 3 s. The home needs HOMEDIR/ts.json, what `tailscale status --json` would say:
+#   {"Self":{"DNSName":"desk.tail1234.ts.net."},"Peer":{"a":{"DNSName":"laptop.tail1234.ts.net.","TailscaleIPs":["127.0.0.1"]}}}
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_LOAD_MS=1500 LLM_PANEL_QT_SHARE_ADDR=127.0.0.5 LLM_PANEL_QT_SHARE_STATUS=HOMEDIR/ts.json LLM_PANEL_QT_IDLE_MS=3000
+mark loaded
+app wait:800
+app resize:1442x1002
+app setting:theme="THEME"
+app setting:idle_unload_mins=20
+app settings:model
+app wait:600
+app shot:SHOTS/share/THEME-off.png
+app setting:share=true
+app wait:1200
+app shot:SHOTS/share/THEME-on.png
+mark on
+run share_client.py HOMEDIR 127.0.0.5 nokey
+run share_client.py HOMEDIR 127.0.0.5 wrongkey
+run share_client.py HOMEDIR 127.0.0.5 admin
+run share_client.py HOMEDIR 127.0.0.5 models
+run share_client.py HOMEDIR 127.0.0.5 code=503
+# with "Start the model when you send" on it starts for a device, and answers
+app setting:auto_start=true
+mark auto
+run share_client.py HOMEDIR 127.0.0.5 openai [[short]] hi
+run share_client.py HOMEDIR 127.0.0.5 anthropic [[short]] hi
+run share_client.py HOMEDIR 127.0.0.5 image
+run share_client.py HOMEDIR 127.0.0.5 sdk
+run share_client.py HOMEDIR 127.0.0.5 leave [[slow]] hi
+# idle: 3 s; a slow reply takes about that and is let finish, then the model goes
+app setting:idle_unload_mins=1
+runbg share_client.py HOMEDIR 127.0.0.5 openai [[slow]] hi
+app wait:1200
+app shot:SHOTS/share/THEME-inuse.png
+mark inuse
+app close
+app wait:500
+app shot:SHOTS/share/THEME-quit.png
+app quitchoice:cancel
+mark cancelled
+ran
+app serverwait:stopped
+mark unloaded
+# a new key
+app sharenewkey
+app wait:400
+app shot:SHOTS/share/THEME-newkey.png
+do sharenewkey:yes
+run share_client.py HOMEDIR 127.0.0.5 models
+hoverlocate
+find Copy
+click %Copy
+app wait:300
+app shot:SHOTS/share/THEME-copied.png
+# a larger text, a narrow window
+app setting:text_size=18.125
+app resize:900x900
+app wait:500
+app shot:SHOTS/share/THEME-narrow.png
+app setting:text_size=14.5
+app resize:1442x1002
+# a remote profile: it doesn't apply
+app profile:1
+app wait:600
+app shot:SHOTS/share/THEME-remote.png
+says share: elsewhere  looks 0
+# the real Tailscale was never looked at, nor opened
+never share: on http://100.
+quit
+# started again it's on as before; here with no Tailscale
+start LLM_PANEL_QT_FAKE=local
+says share: no-tailscale  looks 0
+mark again
+app resize:1442x1002
+app settings:model
+app wait:1500
+app shot:SHOTS/share/THEME-notailscale.png
+never share: on
+quit

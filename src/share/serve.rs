@@ -1,0 +1,269 @@
+//! One connection from another device: its request read and checked, the model waited for, the
+//! request passed on and the answer passed back as it comes.
+use super::http::{self, Refusal};
+use super::{AFTER_STOP, Share, key};
+use crate::platform;
+use crate::server::Status;
+use serde_json::{Value, json};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+
+/// How long a client has to send its request's head.
+const HEAD_TIME: Duration = Duration::from_secs(10);
+/// A client that takes nothing for this long is given up.
+const SLOW: Duration = Duration::from_secs(30);
+/// How often a wait looks whether the client is still there.
+const BEAT: Duration = Duration::from_millis(250);
+/// The longest a request waits for the model to load.
+const LOAD: Duration = Duration::from_secs(600);
+
+/// The model API's paths that are passed on (POST), as the model server gets them: whatever a client
+/// writes, only one of these goes on.
+const PASSED: [&str; 7] = ["/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages", "/v1/messages/count_tokens", "/tokenize", "/detokenize"];
+
+#[derive(Debug, PartialEq)]
+enum Route {
+    /// The list of models, or one of them.
+    Models(Option<String>),
+    Pass(&'static str),
+}
+
+fn route(method: &str, path: &str) -> Result<Route, Refusal> {
+    // (Anthropic's clients add /v1 themselves, to an address that may end in it already)
+    let path = if path.starts_with("/v1/v1/") { &path[3..] } else { path };
+    let id = path.strip_prefix("/v1/models/").filter(|i| i.len() <= 200 && i.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b)));
+    let (r, wants) = if path == "/v1/models" {
+        (Route::Models(None), "GET")
+    } else if let Some(id) = id {
+        (Route::Models(Some(id.into())), "GET")
+    } else if let Some(p) = PASSED.iter().find(|p| **p == path) {
+        (Route::Pass(p), "POST")
+    } else {
+        return Err(Refusal(404, "LocalLM passes on only the model API. The address ends in /v1 for OpenAI's clients, and goes without it for Anthropic's.".into()));
+    };
+    if method == wants { Ok(r) } else { Err(Refusal(405, format!("{path} takes {wants}."))) }
+}
+
+/// Why a request ends without an answer from the model.
+enum End {
+    Refused(Refusal),
+    /// The client went, or was cut off: nobody to tell.
+    Gone,
+}
+
+impl From<Refusal> for End {
+    fn from(r: Refusal) -> End {
+        End::Refused(r)
+    }
+}
+
+impl From<std::io::Error> for End {
+    fn from(_: std::io::Error) -> End {
+        End::Gone
+    }
+}
+
+pub fn connection(share: &Share, id: u64, sock: &TcpStream, peer: IpAddr) {
+    let _ = sock.set_nodelay(true);
+    let _ = sock.set_write_timeout(Some(SLOW));
+    platform::net::watch_peer(sock);
+    let mut path = String::new();
+    if let Err(End::Refused(Refusal(status, why))) = request(share, id, sock, peer, &mut path) {
+        let _ = http::answer(sock, status, &http::error_body(&path, status, &why));
+    }
+    let _ = sock.shutdown(std::net::Shutdown::Both);
+}
+
+fn request(share: &Share, id: u64, sock: &TcpStream, peer: IpAddr, path: &mut String) -> Result<(), End> {
+    let mut r = http::Reader::new(sock, HEAD_TIME);
+    let Some(head) = r.head()? else { return Err(End::Gone) };
+    *path = head.path.strip_prefix("/v1").filter(|p| p.starts_with("/v1/")).unwrap_or(&head.path).to_string();
+    // the key first, whatever is asked for
+    let good = {
+        let s = share.state();
+        s.key.as_ref().is_some_and(|k| head.keys().fold(false, |ok, g| ok | key::matches(g, k)))
+    };
+    if !good {
+        return Err(Refusal(401, "The key is missing or wrong. It's in LocalLM on the computer with the model: Settings, Model, Use from my other devices.".into()).into());
+    }
+    let route = route(&head.method, path)?;
+    let (method, target) = match route {
+        Route::Models(which) => {
+            // asked for often and by themselves, by some programs: it neither starts the model nor
+            // counts as using it
+            let m = share.state().model.clone();
+            if m.status != Status::Ready {
+                let row = json!({"id": m.id, "object": "model", "created": 0, "owned_by": "local"});
+                let list: Value = match which {
+                    None => json!({"object": "list", "data": [row]}),
+                    Some(w) if w == m.id => row,
+                    Some(_) => return Err(Refusal(404, "There's no model of that name here.".into()).into()),
+                };
+                return Ok(http::answer(sock, 200, &list)?);
+            }
+            ("GET", which.map_or("/v1/models".into(), |w| format!("/v1/models/{w}")))
+        }
+        Route::Pass(p) => ("POST", p.to_string()),
+    };
+    let _using = match method {
+        "POST" => Some(share.begin(id, peer).ok_or(End::Gone)?),
+        _ => None,
+    };
+    let body = if method == "POST" { Some(r.body(&head)?) } else { None };
+    if let Some(b) = &body {
+        // (read here too, so nothing the server would read another way gets past the look)
+        let v: Value = serde_json::from_slice(&b.bytes).map_err(|_| Refusal(400, "The request isn't JSON.".into()))?;
+        if http::fetches(&v) {
+            return Err(Refusal(400, "Pictures and files must come in the request itself, as data: addresses. The computer with the model doesn't open addresses or paths for other devices.".into()).into());
+        }
+        wait_ready(share, id, sock)?;
+    }
+    let port = share.state().model.port;
+    let mut up = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(3)).map_err(|_| Refusal(502, "The model server didn't answer.".into()))?;
+    let _ = up.set_nodelay(true);
+    up.set_write_timeout(Some(Duration::from_secs(60)))?;
+    let version = if head.v11 { "1.1" } else { "1.0" };
+    // X-Forwarded-For also tells Basalt that this didn't come from a program of this computer, which
+    // it would trust with local files (its `security.remote_reason`)
+    let mut out = format!("{method} {target} HTTP/{version}\r\nHost: 127.0.0.1:{port}\r\nX-Forwarded-For: {peer}\r\nConnection: close\r\n");
+    for (n, v) in head.passed() {
+        out.push_str(&format!("{n}: {v}\r\n"));
+    }
+    if let Some(b) = &body {
+        out.push_str(&format!("Content-Length: {}\r\n", b.bytes.len()));
+    }
+    out.push_str("\r\n");
+    let lost = || Refusal(502, "The model server stopped before it answered.".into());
+    up.write_all(out.as_bytes()).map_err(|_| lost())?;
+    if let Some(b) = body {
+        up.write_all(&b.bytes).map_err(|_| lost())?;
+    }
+    relay(share, id, sock, &mut up, head.v11)
+}
+
+/// Passes the answer back, each piece as it comes. The model server's connection closes when this
+/// returns, whatever the reason, and with it the model stops writing.
+fn relay(share: &Share, id: u64, mut sock: &TcpStream, up: &mut TcpStream, v11: bool) -> Result<(), End> {
+    let lost = || Refusal(502, "The model server stopped before it answered.".into());
+    up.set_read_timeout(Some(BEAT))?;
+    let mut b = vec![0u8; 32 << 10];
+    let (mut early, mut reply): (Vec<u8>, Option<http::Reply>) = (Vec::new(), None);
+    let mut tail: Vec<u8> = Vec::new();
+    loop {
+        let n = match up.read(&mut b) {
+            Ok(n) => n,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                if http::gone(sock) || !share.open(id) {
+                    return Err(End::Gone);
+                }
+                continue;
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) if reply.is_none() => return Err(lost().into()),
+            // cut off: so is the client, without the mark of an end
+            Err(_) => return Err(End::Gone),
+        };
+        let mut out = Vec::new();
+        let mut piece = &b[..n];
+        if reply.is_none() {
+            early.extend_from_slice(piece);
+            let Some(r) = http::reply_head(&mut early, v11).map_err(|_| lost())? else {
+                if n == 0 {
+                    return Err(lost().into());
+                }
+                continue;
+            };
+            out.extend_from_slice(r.head.as_bytes());
+            reply = Some(r);
+            piece = &early;
+        }
+        let Some(r) = &reply else { continue };
+        if r.events {
+            tail.extend_from_slice(piece);
+            tail.drain(..tail.len().saturating_sub(4096));
+        }
+        if !r.chunk {
+            out.extend_from_slice(piece);
+        } else if !piece.is_empty() {
+            out.extend_from_slice(format!("{:x}\r\n", piece.len()).as_bytes());
+            out.extend_from_slice(piece);
+            out.extend_from_slice(b"\r\n");
+        }
+        if n == 0 && r.chunk && (!r.events || http::events_ended(&tail)) {
+            out.extend_from_slice(b"0\r\n\r\n");
+        }
+        sock.write_all(&out)?;
+        if n == 0 {
+            return Ok(());
+        }
+    }
+}
+
+/// Waits until the model can answer; starts it if that's what the user has set.
+fn wait_ready(share: &Share, id: u64, sock: &TcpStream) -> Result<(), End> {
+    let t0 = Instant::now();
+    let mut asked: Option<Instant> = None;
+    // since when it has been stopped by the user (a reload stops it for a moment too)
+    let mut still: Option<Instant> = None;
+    loop {
+        {
+            let mut s = share.state();
+            if !s.conns.contains_key(&id) {
+                return Err(End::Gone);
+            }
+            if let Some((_, why)) = s.failed.as_ref().filter(|(at, _)| asked.is_some_and(|a| *at >= a)) {
+                return Err(Refusal(503, why.clone()).into());
+            }
+            match s.model.status {
+                Status::Ready => return Ok(()),
+                Status::Loading | Status::Stopping => still = None,
+                Status::Stopped | Status::Crashed => {
+                    if s.user_stop.is_some_and(|t| t.elapsed() < AFTER_STOP) {
+                        if still.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(2) {
+                            return Err(Refusal(503, "The model was just stopped in LocalLM. Start it there, or try again in a minute.".into()).into());
+                        }
+                    } else if !s.model.auto_start {
+                        return Err(Refusal(503, "The model isn't running. Start it in LocalLM, or turn on \"Start the model when you send\" there.".into()).into());
+                    } else if asked.is_none() {
+                        asked = Some(Instant::now());
+                        s.wanted = true;
+                        share.0.repaint.request_repaint();
+                    }
+                }
+            }
+            if t0.elapsed() > LOAD {
+                return Err(Refusal(503, "The model is taking too long to load.".into()).into());
+            }
+            let _ = share.0.changed.wait_timeout(s, BEAT);
+        }
+        if http::gone(sock) {
+            return Err(End::Gone);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_model_api_passes() {
+        for (m, p, want) in [
+            ("POST", "/v1/chat/completions", Ok(Route::Pass("/v1/chat/completions"))),
+            ("POST", "/v1/v1/messages", Ok(Route::Pass("/v1/messages"))),
+            ("GET", "/v1/models", Ok(Route::Models(None))),
+            ("GET", "/v1/models/qwen4-unbound", Ok(Route::Models(Some("qwen4-unbound".into())))),
+            ("GET", "/v1/chat/completions", Err(405)),
+            ("OPTIONS", "/v1/chat/completions", Err(405)),
+            ("POST", "/v1/models", Err(405)),
+        ] {
+            assert_eq!(route(m, p).map_err(|r| r.0), want, "{m} {p}");
+        }
+        for p in ["", "/", "/api-monitor", "/status", "/metrics", "/health", "/props", "/slots", "/unload", "/load", "/sleep", "/v1/unload", "/v1/load", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/status", "/v1/answer_now", "/api/logs", "/api/monitor", "/web/app.js", "/v1/models/../unload", "/v1/models/..%2funload", "/v1//chat/completions", "/v1/chat/completions/../../unload", "/V1/chat/completions", "/models/load", "/lora-adapters", "/v1/files"] {
+            for m in ["GET", "POST"] {
+                assert_eq!(route(m, p).unwrap_err().0, 404, "{m} {p}");
+            }
+        }
+    }
+}

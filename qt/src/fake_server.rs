@@ -219,13 +219,55 @@ fn serve_model(mut s: TcpStream, ready_at: Instant, ctx: u64) {
         "/health" if ready => reply(&mut s, "200 OK", json!({"status": "ok", "max_context": ctx})),
         "/props" => reply(&mut s, "200 OK", json!({"default_generation_settings": {"n_ctx": ctx}})),
         "/v1/models" => reply(&mut s, "200 OK", json!({"data": [{"id": "scripted-model"}]})),
-        p if p.ends_with("/chat/completions") && ready => {
-            say("POST /v1/chat/completions");
-            chat(s, &body);
+        "/metrics" => {
+            let u = USE.lock().unwrap();
+            let last: Vec<Value> = u.1.iter().map(|(at, took)| json!({"time": at, "duration_s": took})).collect();
+            let state = if !ready { "loading" } else if u.0 > 0 { "generating" } else { "idle" };
+            reply(&mut s, "200 OK", json!({"live": {"state": state, "queued": 0}, "requests": last}));
+        }
+        p if (p.ends_with("/chat/completions") || p == "/v1/messages") && ready => {
+            say(&format!("POST {}", if p == "/v1/messages" { p } else { "/v1/chat/completions" }));
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+            USE.lock().unwrap().0 += 1;
+            let t0 = Instant::now();
+            if p == "/v1/messages" { messages(s, &body) } else { chat(s, &body) }
+            let mut u = USE.lock().unwrap();
+            u.0 -= 1;
+            u.1 = Some((at, t0.elapsed().as_secs_f64()));
+            say("the reply's end");
         }
         _ if !ready => reply(&mut s, "503 Service Unavailable", loading),
         _ => reply(&mut s, "404 Not Found", json!({"error": {"code": 404, "message": "Not found"}})),
     }
+}
+
+/// Requests answered now, and the last one's start and length: what Basalt's `/metrics` tells.
+static USE: Mutex<(usize, Option<(f64, f64)>)> = Mutex::new((0, None));
+
+/// A request in Anthropic's form, streamed or not: one short reply.
+fn messages(mut s: TcpStream, body: &[u8]) {
+    let req: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let usage = json!({"input_tokens": 100, "output_tokens": 12});
+    if req["stream"] != json!(true) {
+        let body = json!({"id": "msg_1", "type": "message", "role": "assistant", "model": "scripted-model", "content": [{"type": "text", "text": SHORT}], "stop_reason": "end_turn", "usage": usage}).to_string();
+        let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        return;
+    }
+    let _ = s.write_all(b"HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\n");
+    let mut event = |v: Value| write!(s, "event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap_or_default()).is_ok();
+    let start = json!({"id": "msg_1", "type": "message", "role": "assistant", "model": "scripted-model", "content": [], "stop_reason": null, "usage": usage});
+    let _ = event(json!({"type": "message_start", "message": start}));
+    let _ = event(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}));
+    let pace = if last_user_text(&req).contains("[[slow]]") { 120 } else { pace() };
+    for p in pieces_of(SHORT) {
+        if !event(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": p}})) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(pace));
+    }
+    let _ = event(json!({"type": "content_block_stop", "index": 0}));
+    let _ = event(json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": usage}));
+    let _ = event(json!({"type": "message_stop"}));
 }
 
 /// The bodies of the requests so far, oldest first.

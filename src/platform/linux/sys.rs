@@ -44,6 +44,24 @@ pub fn disk_free(path: &Path) -> Option<u64> {
 }
 
 /// Running under Wine (only Windows builds can be). For tests/platform.rs.
+/// Fills `buf` with random bytes good enough for a key (the kernel's).
+pub fn random(buf: &mut [u8]) -> std::io::Result<()> {
+    let mut at = 0;
+    while at < buf.len() {
+        // SAFETY: the pointer and the length are of the rest of `buf`
+        let n = unsafe { libc::getrandom(buf[at..].as_mut_ptr().cast(), buf.len() - at, 0) };
+        if n > 0 {
+            at += n as usize;
+        } else {
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(dead_code)]
 pub fn under_wine() -> bool {

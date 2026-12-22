@@ -52,6 +52,18 @@ pub fn disk_free(path: &Path) -> Option<u64> {
 
 /// Running under Wine, not Windows: tests leave out what Wine does differently (tests/platform.rs:
 /// ACLs a Unix mode can't hold).
+/// Fills `buf` with random bytes good enough for a key (Windows' own generator).
+pub fn random(buf: &mut [u8]) -> std::io::Result<()> {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        // RtlGenRandom, under the name it's exported by
+        #[link_name = "SystemFunction036"]
+        fn rtl_gen_random(buf: *mut u8, len: u32) -> u8;
+    }
+    // SAFETY: the pointer and the length are `buf`'s
+    if unsafe { rtl_gen_random(buf.as_mut_ptr(), buf.len() as u32) } != 0 { Ok(()) } else { Err(std::io::Error::other("no random numbers")) }
+}
+
 #[cfg(test)]
 #[allow(dead_code)]
 pub fn under_wine() -> bool {

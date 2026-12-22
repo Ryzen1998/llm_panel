@@ -345,10 +345,11 @@ ApplicationWindow {
             taskProject: st.project || "",
             generating: r.generating === true,
             replyChat: r.replyChat || "",
+            devices: r.devices || [],
             keeps: r.items || []
         };
         // MCP servers alone don't ask: they end with the agent, as they would anyway
-        if (ask.processes.length === 0 && !ask.task && !ask.generating && ask.keeps.length === 0)
+        if (ask.processes.length === 0 && !ask.task && !ask.generating && ask.devices.length === 0 && ask.keeps.length === 0)
             return;
         close.accepted = false;
         quitPrompt.ask(ask);

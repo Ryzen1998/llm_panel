@@ -81,6 +81,8 @@ pub mod qobject {
         #[qproperty(i32, context_choice, READ, NOTIFY)]
         // The settings (not the profiles), as JSON.
         #[qproperty(QString, settings, READ, NOTIFY)]
+        // The model opened to the user's other devices, as JSON (`share::ShareView`; no key).
+        #[qproperty(QString, share, READ, NOTIFY)]
         type Backend = super::BackendRust;
     }
 
@@ -161,6 +163,10 @@ pub mod qobject {
         /// The context sizes: JSON `[{tokens, label, hint}]`, largest first.
         #[qinvokable]
         fn context_choices(self: &Backend) -> QString;
+        /// The key other devices use the model with, only asked for to copy it, or a new one in its
+        /// place; "" and a toast when that fails.
+        #[qinvokable]
+        fn share_key(self: Pin<&mut Backend>, make_new: bool) -> QString;
         /// The end of the model server's log.
         #[qinvokable]
         fn server_log(self: &Backend) -> QString;
@@ -297,6 +303,7 @@ pub struct BackendRust {
     profiles: QString,
     remote: bool,
     context_choice: i32,
+    share: QString,
     settings: QString,
 }
 
@@ -336,6 +343,7 @@ impl Default for BackendRust {
             profiles: QString::from("[]"),
             remote: false,
             context_choice: 0,
+            share: QString::from("{}"),
             settings: QString::from("{}"),
         }
     }
@@ -523,6 +531,17 @@ impl qobject::Backend {
     fn context_choices(&self) -> QString {
         let list: Vec<Value> = server::CTX_CHOICES.iter().rev().map(|&(tokens, label, hint)| json!({"tokens": tokens, "label": label, "hint": hint})).collect();
         QString::from(Value::Array(list).to_string().as_str())
+    }
+
+    fn share_key(self: Pin<&mut Self>, make_new: bool) -> QString {
+        match hub().ask(|tx| Msg::ShareKey(make_new, tx), Duration::from_secs(5)) {
+            Some(Ok(k)) => QString::from(k.as_str()),
+            r => {
+                let why = r.and_then(Result::err).unwrap_or_else(|| "The key couldn't be read just now. Try again.".into());
+                self.show_toast(why, true, false);
+                QString::default()
+            }
+        }
     }
 
     fn server_log(&self) -> QString {
@@ -727,6 +746,11 @@ impl qobject::Backend {
         if self.testing && (self.server_state.to_string() != st.server_state || self.server_note.to_string() != st.server_note) {
             println!("server: {} {}", st.server_state, st.server_note);
         }
+        if self.testing && self.share.to_string() != st.share {
+            let v: serde_json::Value = serde_json::from_str(&st.share).unwrap_or_default();
+            let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+            println!("share: {} {} looks {}", s("state"), s("url"), llm_panel_engine::share::real_looks());
+        }
         let q = |s: &str| QString::from(s);
         put!(self, server_state, server_state_changed, q(&st.server_state));
         put!(self, server_note, server_note_changed, q(&st.server_note));
@@ -760,6 +784,7 @@ impl qobject::Backend {
         put!(self, remote, remote_changed, st.remote);
         put!(self, context_choice, context_choice_changed, st.context_choice.min(i32::MAX as u64) as i32);
         put!(self, settings, settings_changed, q(&st.settings));
+        put!(self, share, share_changed, q(&st.share));
     }
 
     /// From the chat thread: a toast.
