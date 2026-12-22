@@ -50,6 +50,8 @@ mod ffi {
         fn save_file(path: &str) -> String;
         /// The name to offer for a file a page calls `name`.
         fn file_name(name: &str) -> String;
+        /// The path of a dialog's `file:` address.
+        fn plain_path(path: &str) -> String;
         /// `path` as a person writes it.
         fn short_path(path: &str) -> String;
         /// The file dialog's patterns for the types a page's `<input accept>` names.
@@ -121,6 +123,10 @@ fn save_file(path: &str) -> String {
         Ok(()) => String::new(),
         Err(e) => format!("Couldn't save {}: {e}", short_path(path)),
     }
+}
+
+fn plain_path(path: &str) -> String {
+    crate::messages::local_path(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn short_path(path: &str) -> String {

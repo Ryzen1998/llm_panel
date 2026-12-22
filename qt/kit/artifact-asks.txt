@@ -20,7 +20,7 @@ where
 mark save
 click %web:100:45
 says page saves report.csv
-app pagesave:HOMEDIR/saved.csv
+app pagesave:file://HOMEDIR/saved.csv
 mark saved
 holds HOMEDIR/saved.csv a,b
 mark copy
@@ -32,7 +32,7 @@ says CHECK copied new way
 mark open
 click %web:100:465
 says page opens a file *.csv *.txt
-app pagefile:HOMEDIR/saved.csv
+app pagefile:file://HOMEDIR/saved.csv
 says CHECK file saved.csv a,b
 click %web:100:535
 says {"t":"missing","uri":"about.html"}

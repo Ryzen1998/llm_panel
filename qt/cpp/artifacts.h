@@ -67,6 +67,7 @@ public:
     bool appProfileSafe() const { return m_appSafe; }
     // what a page asked for (qml/PageAsks.qml; Rust: src/artifacts.rs)
     Q_INVOKABLE QString fileName(const QString &name) const;
+    Q_INVOKABLE QString localPath(const QString &path) const;
     Q_INVOKABLE QString shortPath(const QString &path) const;
     Q_INVOKABLE QString saveFile(const QString &path) const;
     Q_INVOKABLE void dropFile() const;

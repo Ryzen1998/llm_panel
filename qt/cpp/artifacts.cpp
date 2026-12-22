@@ -191,6 +191,11 @@ QString ArtifactWeb::fileName(const QString &name) const
     return str(lp::file_name(str(name.toUtf8())));
 }
 
+QString ArtifactWeb::localPath(const QString &path) const
+{
+    return str(lp::plain_path(str(path.toUtf8())));
+}
+
 QString ArtifactWeb::shortPath(const QString &path) const
 {
     return str(lp::short_path(str(path.toUtf8())));

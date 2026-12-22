@@ -587,7 +587,8 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/web-search`: 796 passed, 11 ignored: 33 unit tests in the egui
+  (as of 2026-12-22, `claude/artifacts-check`: 823 passed, 11 ignored, 455 of them in the engine and 136 in the Qt app;
+  the parts below are `claude/web-search`'s 796: 33 unit tests in the egui
   app, one ignored (the terminal's memory use, run by hand); 446 in the engine, four ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
   disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 119 in the Qt app, three ignored (`standalone.rs` writes the canary page;

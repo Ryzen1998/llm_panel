@@ -296,7 +296,8 @@ Item {
         if (r === null)
             return;
         if (files.length > 0)
-            r.dialogAccept(files.map(f => f.toString()));
+            // (the dialog gives addresses, the page's engine takes paths)
+            r.dialogAccept(Array.from(files).map(f => ArtifactWeb.localPath(f.toString())));
         else
             r.dialogReject();
     }
