@@ -28,7 +28,10 @@
 //! - `launcher`: shortcuts and app ids for artifacts installed as apps (Windows; Linux needs none).
 //! - `net`: this computer's own addresses and the networks it reaches directly (an app's internet
 //!   stays off them).
+//! - `direct`: requests to this computer never go through the user's proxy.
 //! - `wall`: starting a program that can't see one folder (Linux's namespaces).
+
+pub mod direct;
 
 #[cfg_attr(windows, path = "windows/ipc.rs")]
 #[cfg_attr(not(windows), path = "linux/ipc.rs")]

@@ -383,8 +383,28 @@ fn full(it: &Item, row: String) -> Row {
     Row { row, ..made }
 }
 
+/// The questions of a step that asks the user, for its row: the first, and how many more.
+fn asked(s: &Step) -> String {
+    let all = cs::questions(s);
+    let first = all.first().map(|(q, _)| cs::first_line(q, 120)).unwrap_or_default();
+    if all.len() > 1 { format!("{first} and {} more", all.len() - 1) } else { first }
+}
+
 /// What a step shows when it's open: what the call gave.
 fn step_text(s: &Step) -> std::borrow::Cow<'_, str> {
+    if cs::panel_kind(s) == Some(QuestionKind::Ask) {
+        let one = |(q, a): (String, Option<String>)| format!("{q}\n→ {}", a.as_deref().unwrap_or("not answered"));
+        // (while it's asked, its card shows it)
+        return if s.ask.is_some() { "".into() } else { cs::questions(s).into_iter().map(one).collect::<Vec<_>>().join("\n\n").into() };
+    }
+    if is_plan(s) && s.error.is_none() {
+        let plan = cs::call_args(s)["plan"].as_str().unwrap_or_default().trim();
+        return match answer(s) {
+            _ if s.ask.is_some() => "".into(),
+            Some(a) => format!("{plan}\n\n→ {a}").into(),
+            None => plan.into(),
+        };
+    }
     if s.kind() != Kind::Web {
         return s.output.as_str().into();
     }
@@ -460,13 +480,16 @@ fn is_plan(s: &Step) -> bool {
 
 /// A step's line on what the user answered: theirs, never the text meant for the model.
 fn answer(s: &Step) -> Option<String> {
-    let said = s.reply.as_deref().filter(|r| !r.is_empty())?;
+    if cs::panel_kind(s) == Some(QuestionKind::Ask) {
+        let said: Vec<String> = cs::questions(s).into_iter().filter_map(|(_, a)| a).collect();
+        return (!said.is_empty()).then(|| format!("you:  {}", said.join(" · ")));
+    }
+    let said = s.reply.as_deref().filter(|r| !r.is_empty() && is_plan(s))?;
     Some(match said {
-        _ if !is_plan(s) => format!("you:  {said}"),
         r if r.starts_with(plan::APPROVED) => "you approved it".into(),
         r => match plan::feedback_in(r) {
-            Some(f) => format!("you asked for changes:  {f}"),
-            None => "you asked for changes".into(),
+            Some(f) => format!("you sent it back:  {f}"),
+            None => "you sent it back".into(),
         },
     })
 }
@@ -545,6 +568,10 @@ fn step_json(s: &Step, project: Option<&str>) -> Value {
     if s.name == "exit_plan_mode" {
         target = cs::plan_gist(s.input["plan"].as_str().unwrap_or_default());
     }
+    let asks = cs::panel_kind(s) == Some(QuestionKind::Ask);
+    if asks {
+        target = asked(s);
+    }
     let mut right = String::new();
     let mut tone = "";
     match s.state {
@@ -608,6 +635,10 @@ fn step_json(s: &Step, project: Option<&str>) -> Value {
                         parts.push(format!("HTTP {code}"));
                         tone = "err";
                     }
+                    // (what the agent got of the page: a long one comes in parts)
+                    if !s.output.trim().is_empty() {
+                        parts.push(crate::app_window::size_words(s.output.len() as u64));
+                    }
                 }
                 Kind::Run => {
                     if s.background.is_none() {
@@ -620,7 +651,8 @@ fn step_json(s: &Step, project: Option<&str>) -> Value {
                 }
                 _ => {}
             }
-            if let Some(secs) = s.secs.filter(|v| *v >= 1.0) {
+            // (how long the user took to answer isn't the call's time)
+            if let Some(secs) = s.secs.filter(|v| *v >= 1.0 && cs::panel_kind(s).is_none()) {
                 parts.push(secs_label(secs));
             }
             right = parts.join(" · ");
@@ -637,7 +669,7 @@ fn step_json(s: &Step, project: Option<&str>) -> Value {
         "tone": tone,
         "open": s.open,
         "all": s.all,
-        "details": cs::has_details(s) && s.state != StepState::Waiting,
+        "details": cs::has_details(s) && s.state != StepState::Waiting && (!asks || cs::questions(s).len() > 1 || target.ends_with('…') || s.error.is_some()),
         "added": diff.map(|d| d.added).unwrap_or(0),
         "removed": diff.map(|d| d.removed).unwrap_or(0),
         "dropped": s.dropped,
@@ -964,14 +996,66 @@ mod tests {
         let row = |s: &Step| step_json(s, None);
         for (told, shown) in [
             (plan::approved(llm_panel_engine::agent::ApprovalMode::Turbo), "you approved it"),
-            (plan::keep(None), "you asked for changes"),
-            (plan::keep(Some("Use a HashMap")), "you asked for changes:  Use a HashMap"),
+            (plan::keep(None), "you sent it back"),
+            (plan::keep(Some("Use a HashMap")), "you sent it back:  Use a HashMap"),
         ] {
             s.reply = Some(told);
             assert_eq!((row(&s)["verb"].as_str(), row(&s)["reply"].as_str()), (Some("plan"), Some(shown)));
         }
         let target = row(&s)["target"].as_str().unwrap().to_string();
         assert!(!target.contains('#') && !target.contains('`'), "{target}");
+    }
+
+    /// A question is one row with the question and the answer, dsh's as it runs and as it's read back,
+    /// one question or several; a plan sent back is calm, a plan's real failure isn't.
+    #[test]
+    fn a_question_and_a_plan_sent_back_are_ordinary_rows() {
+        let q = json!({"questions": [{"id": "c", "question": "Which colour should it be?", "options": [{"label": "Rose"}]}]});
+        let done = |name: &str, input: &Value, output: &str, error: Option<&str>, reply: Option<String>| {
+            let mut st = state();
+            st.session = Some(sid());
+            st.on_event(Ev::ToolStart { session_id: sid(), call_id: "c".into(), name: name.into() });
+            st.on_event(Ev::ToolCall { session_id: sid(), call_id: "c".into(), name: name.into(), input: input.clone() });
+            if let Some(Item::Step(s)) = st.items.get_mut(0) {
+                s.reply = reply;
+            }
+            st.on_event(Ev::ToolDone { session_id: sid(), call_id: "c".into(), name: name.into(), output: output.into(), error: error.map(String::from) });
+            // the same call in a session opened again
+            let content = error.map_or(output.to_string(), |e| format!("Error: {e}"));
+            let mut again = state();
+            again.rebuild(vec![HistoryMessage::new("tool", content, Some(HistoryTool { id: "c".into(), name: name.into(), input: input.clone(), background: None }))]);
+            [st, again].map(|st| {
+                assert_eq!(st.items.len(), 1);
+                let Some(Item::Step(s)) = st.items.get(0) else { panic!() };
+                (step_json(s, None), step_text(s).into_owned())
+            })
+        };
+        for (r, _) in done("ask_user_question", &q, r#"{"answers":[{"id":"c","selected":["Rose"]}]}"#, None, Some(plan::answered("Rose"))) {
+            assert_eq!((r["verb"].as_str(), r["target"].as_str(), r["reply"].as_str(), r["state"].as_str()), (Some("ask"), Some("Which colour should it be?"), Some("you:  Rose"), Some("done")), "{r}");
+            assert_eq!((r["details"].as_bool(), r["right"].as_str()), (Some(false), Some("")));
+        }
+        let two = json!({"questions": [{"id": "c", "question": "Which colour?"}, {"id": "s", "question": "How big?"}]});
+        for (r, text) in done("ask_user_question", &two, r#"{"answers":[{"id":"c","selected":[],"custom":"Lilac"},{"id":"s","selected":["Large"]}]}"#, None, Some(plan::answered("Large"))) {
+            assert_eq!((r["target"].as_str(), r["reply"].as_str(), r["details"].as_bool()), (Some("Which colour? and 1 more"), Some("you:  Lilac · Large"), Some(true)), "{r}");
+            assert_eq!(text, "Which colour?\n→ Lilac\n\nHow big?\n→ Large");
+        }
+        let p = json!({"plan": "Add a flag"});
+        for (output, error, said) in [
+            ("", Some("The user chose to keep planning; their feedback: Call it --who"), "you sent it back:  Call it --who"),
+            ("", Some("The user chose to keep planning; revise the plan and present it again."), "you sent it back"),
+            ("The user dismissed the plan review to reply in their own words; plan mode remains active.", None, "you sent it back"),
+        ] {
+            for (r, text) in done("exit_plan_mode", &p, output, error, None) {
+                assert_eq!((r["state"].as_str(), r["tone"].as_str(), r["right"].as_str(), r["reply"].as_str(), r["error"].is_null()), (Some("done"), Some(""), Some(""), Some(said), true), "{r}");
+                assert_eq!(text, format!("Add a flag\n\n→ {said}"));
+            }
+        }
+        for (r, _) in done("exit_plan_mode", &p, "Plan approved — plan mode exited; carry out the plan starting with your next step.", None, None).into_iter().skip(1) {
+            assert_eq!(r["reply"], "you approved it");
+        }
+        for (r, _) in done("exit_plan_mode", &p, "", Some("exit_plan_mode is only available in plan mode"), None) {
+            assert_eq!((r["state"].as_str(), r["tone"].as_str(), r["reply"].is_null()), (Some("failed"), Some("err"), true), "{r}");
+        }
     }
 
     /// Where rows stand: a thought with nothing in it takes no room, one before a step folds into
@@ -1076,9 +1160,13 @@ mod tests {
         assert_eq!((d["error"].as_str(), d["tone"].as_str()), (Some("DuckDuckGo blocked the search as automated."), Some("err")));
         let page = |code: u16| step("web_fetch", json!({"url": "https://a.example/p"}), &format!("Fetched https://a.example/p (HTTP {code})\n\n{TOP}\n\nHello"), None);
         let (d, text) = page(200);
-        assert_eq!((d["verb"].as_str(), d["target"].as_str(), d["right"].as_str()), (Some("web"), Some("https://a.example/p"), Some("")));
+        assert_eq!((d["verb"].as_str(), d["target"].as_str(), d["right"].as_str()), (Some("web"), Some("https://a.example/p"), Some("122 bytes")));
         assert_eq!(text, "Fetched https://a.example/p (HTTP 200)\n\nHello");
-        assert_eq!((page(404).0["right"].as_str(), page(404).0["tone"].as_str()), (Some("HTTP 404"), Some("err")));
+        assert_eq!((page(404).0["right"].as_str(), page(404).0["tone"].as_str()), (Some("HTTP 404 · 122 bytes"), Some("err")));
+        // a big one that took a while, as a search says it
+        let mut s = Step::new("c".into(), "web_fetch".into());
+        (s.output, s.secs, s.state) = ("x".repeat(12_000), Some(2.04), StepState::Done);
+        assert_eq!(step_json(&s, None)["right"], "12 KB · 2.0 s");
     }
 
     /// Pictures and diffs are the item's own in the window's rows, not copies.

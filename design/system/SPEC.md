@@ -276,7 +276,9 @@ Sizes are in pixels at `Theme.zoom` 1. Each is drawn with all its states on the 
 - **A project's own MCP servers**: an amber card listing each server and the command it runs, with
   **Allow it** and **Don't allow**.
 - After the answer the card leaves and a step row stays in the transcript ("ASK … you: Take none and
-  return false"), so the record is complete.
+  return false"), so the record is complete. Several questions in one call are one row ("… and 1 more", the
+  answers joined with "·"). A plan sent back is an answer too, in the same quiet colour ("PLAN … you sent it back:
+  Call it --who"); only a real failure is red.
 - Rejecting a file that may hold the user's own work asks first, in a dialog whose focus is on
   **Keep it**.
 

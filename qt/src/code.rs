@@ -568,6 +568,7 @@ fn env_now(v: &View, _st: &CodeState) -> Env {
 fn park(st: &mut CodeState) {
     if let Some(sid) = st.session.take() {
         st.reattach = Some(sid);
+        st.parked = true;
     }
     st.engine = None;
     st.server = None;
@@ -1289,6 +1290,7 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         // when the turn started, in ms since 1970 (the composer counts from it)
         "turnAt": v.turn.map(|(_, at)| at),
         "ctxUsed": st.ctx_used.unwrap_or(0),
+        "ctxAbout": st.ctx_about,
         "budget": st.budget.or(st.models.of(st.mode()).map(|m| m.context)).or(Some(env.n_ctx)).unwrap_or(0),
         "mode": mode_key(st.mode()),
         "buildMode": mode_key(st.build_mode()),

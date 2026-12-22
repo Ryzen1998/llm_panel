@@ -119,6 +119,18 @@ pub fn feedback_in(result: &str) -> Option<&str> {
     Some(rest.split_once("\n\nYou are still in Plan mode").map_or(rest, |(f, _)| f).trim())
 }
 
+/// What dsh says when the user sent its plan back (its `exit_plan_mode` ends as an error then, though
+/// nothing failed): what they said, or `None` within.
+pub fn dsh_sent_back(result: &str) -> Option<Option<&str>> {
+    if let Some((_, rest)) = result.split_once("The user chose to keep planning; ") {
+        return Some(rest.strip_prefix("their feedback: ").map(str::trim).filter(|f| !f.is_empty()));
+    }
+    result.contains("The user dismissed the plan review to reply in their own words").then_some(None)
+}
+
+/// How dsh's `exit_plan_mode` answers once the user approved.
+pub const DSH_APPROVED: &str = "Plan approved";
+
 /// `present_plan` outside Plan mode.
 pub const NOT_PLANNING: &str = "LocalLM is not in Plan mode, so the plan needs no approval: carry on with the task.";
 /// The user stopped the task while the question was open.

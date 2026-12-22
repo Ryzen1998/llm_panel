@@ -1,0 +1,69 @@
+# What the user's own answers and a coming back look like (run with CODE_SEARCH=18095 code-run.sh, and
+# CODE_ENV="HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9": the window's own requests
+# to this computer must not go there): a question on one row with its answer, two in one call, a plan
+# sent back with words and without, a page's size, then Chat and back with a row open, and Compact.
+start
+mark loaded
+app wait:600
+app resize:1440x1000
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"turbo"}
+app codesend:Please run scenario:ask
+app codewait:question
+app wait:300
+app shot:SHOTS/question-open.png
+app codeact:choose:{"n":0}
+app codewait:idle
+app codesend:Please run scenario:asktwo
+app codewait:question
+app codeact:choose:{"n":0}
+app wait:900
+app codewait:question
+app codeact:choose:{"n":1}
+app codewait:idle
+app codestate
+app shot:SHOTS/question-answered.png
+app codesend:Please run scenario:lookup for tomato pests; url http://example.com/tomatoes
+app codewait:text=The page said
+app codewait:idle
+app codestate
+app shot:SHOTS/web-row.png
+# a row opened, then Chat until the engine is gone, and back
+app codeact:toggle:{"i":13}
+app wait:400
+app shot:SHOTS/before-chat.png
+app screen:chat
+app wait:3000
+app screen:code
+app codewait:ready
+app wait:1500
+app codestate
+app shot:SHOTS/after-chat.png
+app codeact:compact
+app codewait:text=Compacted
+app wait:1200
+app shot:SHOTS/after-compact.png
+app codeact:mode:{"mode":"plan"}
+app codesend:Please plan this first
+app codewait:plan
+app codesend:Call it --who
+app codewait:idle
+app codesend:Please plan this first
+app codewait:plan
+app codesend:
+app codewait:idle
+app codestate
+app shot:SHOTS/plan-sent-back.png
+# the same session opened again
+app codeact:newSession
+app wait:300
+app coderesume:0
+app codewait:text=you sent it back
+app wait:800
+app codestate
+app shot:SHOTS/plan-resumed.png
+app log:SCENARIODONE
+waitfor SCENARIODONE 120
+quit

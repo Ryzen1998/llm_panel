@@ -1250,7 +1250,7 @@ impl Worker {
             let blocks: Vec<Value> = open.iter().map(|t| json!({"type": "tool_use", "id": t.id, "name": t.name, "input": t.input})).collect();
             messages.push(json!({"role": "assistant", "content": blocks}));
         }
-        self.emit(Ev::RuntimeCommandResult { session_id: sid.to_string(), command: "context".into(), data: json!({"messages": messages}), message: String::new() });
+        self.emit(Ev::RuntimeCommandResult { session_id: sid.to_string(), command: "context".into(), data: json!({"messages": messages, "estimated": self.sessions.get(sid).is_some_and(|x| x.conv.estimated)}), message: String::new() });
     }
 
     fn set_mode(&mut self, sid: &str, mode: ApprovalMode) {
@@ -1724,6 +1724,7 @@ impl Worker {
                     Some("approval") => self.escalation(no, &v),
                     Some("model") => self.model_request(no, &v),
                     Some("search") => self.search(no, &v),
+                    Some("page") => self.page(no, v),
                     Some("question") => self.question(no, &v),
                     Some("cancel") => {
                         let id = s(&v, "id");
@@ -1773,6 +1774,20 @@ impl Worker {
             let _ = tx.send(In::Done(Box::new(move |w| {
                 w.searches.remove(&id);
             })));
+        });
+    }
+
+    /// A page dsh's `web_fetch` got, before the model sees it ([`super::page`]).
+    fn page(&self, no: u64, v: Value) {
+        let gate = self.gate.clone();
+        std::thread::spawn(move || {
+            let shown = || super::page::shown(v["url"].as_str()?, v["html"] == true, v["content"].as_str()?, v["cut"] == true);
+            // (whatever a page does to it, dsh gets an answer: the page as it is)
+            let answer = match std::panic::catch_unwind(shown).ok().flatten() {
+                Some(s) => json!({"id": v["id"], "content": s.content, "cut": s.cut, "parts": s.parts}),
+                None => json!({"id": v["id"]}),
+            };
+            gate.send(no, &answer);
         });
     }
 

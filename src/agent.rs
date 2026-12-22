@@ -286,6 +286,8 @@ impl ApprovalMode {
 pub struct SessionContext {
     /// Context in use after the last model call (its prompt plus its reply), if there was one.
     pub used: Option<u64>,
+    /// `used` is an estimate: the session was compacted since the last reply.
+    pub estimated: bool,
     /// Tool calls that never got a result: the turn was stopped, or jcode closed, while they ran.
     /// jcode's history leaves them out until the next message gives them a stand-in result.
     pub unfinished: Vec<HistoryTool>,
@@ -308,7 +310,7 @@ pub fn read_context(data: &Value) -> SessionContext {
             Some(HistoryTool { id: id.to_string(), name: b["name"].as_str().unwrap_or_default().to_string(), input: b["input"].clone(), background: None })
         })
         .collect();
-    SessionContext { used, unfinished }
+    SessionContext { used, estimated: data["estimated"] == true, unfinished }
 }
 
 /// A tool the model is offered.
@@ -572,6 +574,9 @@ pub enum Ev {
         reason: Option<String>,
     },
     /// Usage of the latest model call (not a running total).
+    /// About how much of the context is used, until the next reply's [`Ev::TokenUsage`] says: a
+    /// compaction made it smaller (dsh only).
+    ContextEstimate { session_id: String, tokens: u64 },
     TokenUsage {
         session_id: String,
         #[serde(alias = "input_tokens")]
@@ -692,6 +697,7 @@ impl Ev {
             | HelpersWork { session_id }
             | PermissionRequest { session_id, .. }
             | TokenUsage { session_id, .. }
+            | ContextEstimate { session_id, .. }
             | TurnStopped { session_id, .. }
             | TurnDone { session_id, .. }
             | SoftInterruptInjected { session_id, .. }
@@ -734,6 +740,7 @@ impl Ev {
             | HelpersWork { session_id }
             | PermissionRequest { session_id, .. }
             | TokenUsage { session_id, .. }
+            | ContextEstimate { session_id, .. }
             | TurnStopped { session_id, .. }
             | TurnDone { session_id, .. }
             | SoftInterruptInjected { session_id, .. }

@@ -18,3 +18,9 @@ pub fn id() -> u32 {
     // SAFETY: getuid can't fail
     unsafe { libc::getuid() }
 }
+
+/// The language of the desktop's words, as the environment names it: `de_AT.UTF-8`, `C`, or nothing.
+/// The first of these that says anything counts, even when it's `C`, as in every other program.
+pub fn locale() -> String {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.is_empty()).unwrap_or_default()
+}

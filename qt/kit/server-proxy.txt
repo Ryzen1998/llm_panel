@@ -1,0 +1,14 @@
+# A local model that starts while the desktop's environment has a proxy and no NO_PROXY: it's ready, not
+# "loading" for good (the window's own look at 127.0.0.1 went to the proxy; here nothing listens there)
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_LOAD_MS=1000 HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9
+mark loaded
+app wait:900
+app startmodel
+app serverwait:ready
+app wait:400
+app shot:SHOTS/server-proxy.png
+app stopmodel
+app serverwait:stopped
+app log:SCENARIODONE
+waitfor SCENARIODONE 90
+quit

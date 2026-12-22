@@ -176,6 +176,12 @@ pub struct Conv {
     pub window: Option<u64>,
     /// The prompt size of the last model call (input + cache reads) and its output.
     pub used: Option<(u64, u64)>,
+    /// `used` is an estimate: a compaction made the context smaller, and no reply came since.
+    pub estimated: bool,
+    /// The smallest prompt seen: about what stays whatever is compacted (dsh's own words, the tools).
+    least: Option<u64>,
+    /// What the compaction being written takes out, as dsh counts it.
+    freed: Option<u64>,
     /// The agent's latest todo list.
     pub todos: Option<TodoSnapshot>,
     /// A turn is open (`turn/start` seen, `turn/end` not yet).
@@ -493,6 +499,16 @@ impl Conv {
                     self.route = Some((p.to_string(), m.to_string()));
                 }
             }
+            Some("compaction/summary") => self.freed = d["shadowedTokenCount"].as_u64(),
+            // the summary takes the place of what it sums up: the new size, until a reply tells it
+            Some("user/message") if is_checkpoint(e) => {
+                if let (Some(freed), Some((prompt, output))) = (self.freed.take(), self.used) {
+                    let was = prompt + output;
+                    let summary = text_of(&d["content"]).chars().count() as u64 / 4;
+                    self.used = Some(((was.saturating_sub(freed).max(self.least.unwrap_or(0)) + summary).min(was), 0));
+                    self.estimated = true;
+                }
+            }
             Some("todo/write") => self.todos = Some(todos_of(d)),
             Some("session/title") => self.title = d["title"].as_str().map(str::to_string).or(self.title.take()),
             Some("model/selection") => {
@@ -513,6 +529,8 @@ impl Conv {
                 if let Some(u) = d.get("usage").filter(|u| u.is_object()) {
                     let input = u["inputTokens"].as_u64().unwrap_or(0) + u["cacheReadTokens"].as_u64().unwrap_or(0) + u["cacheWriteTokens"].as_u64().unwrap_or(0);
                     self.used = Some((input, u["outputTokens"].as_u64().unwrap_or(0)));
+                    self.estimated = false;
+                    self.least = Some(self.least.map_or(input, |l| l.min(input))).filter(|l| *l > 0);
                 }
             }
             _ => {}
@@ -698,6 +716,11 @@ impl Conv {
                 }
             }
             Some("compaction/summary") => noted.compacted = true,
+            Some("user/message") if is_checkpoint(e) => {
+                if let Some((tokens, _)) = self.used.filter(|_| self.estimated) {
+                    out.push(Ev::ContextEstimate { session_id: sid.into(), tokens });
+                }
+            }
             _ => {}
         }
         for (call_id, background) in std::mem::take(&mut self.job_news) {
@@ -739,6 +762,11 @@ fn expand(rec: &Value) -> Vec<Value> {
 /// A user message the person typed (not one of dsh's notes to the model).
 pub fn typed(msg: &Value) -> bool {
     msg.pointer("/source/kind").and_then(Value::as_str) == Some("user")
+}
+
+/// Whether an event is a compaction's summary taking the place of the messages before it.
+fn is_checkpoint(e: &Value) -> bool {
+    e["surfaceOp"].get("op").and_then(Value::as_str) == Some("replace") && e.pointer("/data/source/kind").and_then(Value::as_str) == Some("compact-checkpoint")
 }
 
 /// How the transcript's note on a compaction starts (the screen looks for it, as for jcode's).
@@ -786,7 +814,7 @@ pub fn history(records: &[Value], images: &HashMap<String, Image>) -> Vec<Row> {
                 content = content.trim_end().to_string();
                 rows.push((HistoryMessage { role: "user".into(), content, tool: None, images: pics }, seq));
             }
-            Some("user/message") if replace && d.pointer("/source/kind").and_then(Value::as_str) == Some("compact-checkpoint") => {
+            Some("user/message") if is_checkpoint(e) => {
                 rows.push((HistoryMessage::new("system", format!("{COMPACTED} (at event {seq}): the messages before this were summarized for the model."), None), seq));
             }
             Some("assistant/message") => {
@@ -893,6 +921,36 @@ mod tests {
     /// for the call cut off in its step (TOOL_OUTCOME_UNKNOWN) doesn't put the step in the
     /// background, and a command that was in the background ends at `session/end-seed`, where
     /// the later dsh took the session over. Streamed or read back, the same.
+    /// After a compaction the context's size is an estimate, live and read back, until a reply says.
+    #[test]
+    fn a_compaction_gives_an_estimate_of_the_context() {
+        let reply = |seq: u64, input: u64| json!({"seq": seq, "type": "assistant/message", "data": {"message": {"content": [{"type": "text", "text": "ok"}]}, "usage": {"inputTokens": input, "outputTokens": 100}}});
+        let events = [
+            reply(1, 20_000),
+            reply(2, 50_000),
+            json!({"seq": 3, "type": "compaction/summary", "data": {"shadowedTokenCount": 25_000}}),
+            json!({"seq": 4, "type": "user/message", "surfaceOp": {"op": "replace", "startSeq": 1, "endSeq": 2}, "data": {"source": {"kind": "compact-checkpoint"}, "content": [{"type": "text", "text": "x".repeat(4_000)}]}}),
+        ];
+        let mut c = Conv::default();
+        let mut out = vec![];
+        for e in &events {
+            c.event("s", e, &mut out);
+        }
+        assert!(matches!(out.last(), Some(Ev::ContextEstimate { tokens: 26_100, .. })), "{out:?}");
+        // the same from the stored events
+        let mut again = Conv::default();
+        events.iter().for_each(|e| again.quiet(e));
+        assert_eq!((again.used, again.estimated), (Some((26_100, 0)), true));
+        // never under what was there with nothing said, nor over what it was
+        let mut c = Conv::default();
+        for e in [reply(1, 20_000), json!({"seq": 2, "type": "compaction/summary", "data": {"shadowedTokenCount": 900_000}}), events[3].clone()] {
+            c.quiet(&e);
+        }
+        assert_eq!(c.used, Some((20_100, 0)));
+        c.event("s", &reply(5, 27_000), &mut out);
+        assert_eq!((c.used, c.estimated), (Some((27_000, 100)), false));
+    }
+
     #[test]
     fn commands_of_a_dsh_that_died_end_with_it() {
         let reg = |seq, job: &str, call: &str| ev(seq, "job/registered", json!({"jobId": job, "owner": "s", "kind": "bash", "label": "x", "startedAt": 1_000, "toolCall": {"callId": call}}));

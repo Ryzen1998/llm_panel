@@ -71,7 +71,9 @@ pub type Answer = Result<Vec<Source>, Fail>;
 /// What every failure starts with; the reason follows.
 pub const FAILED: &str = "Web search isn't available right now: ";
 /// What the model should do then; the screen leaves it out ([`reason_of`]).
-const INSTEAD: &str = " Don't search again for now: go on with what you know, or open a page whose address you know with web_fetch.";
+const INSTEAD: &str = " Don't search again for now, and don't open a search engine's own page instead (DuckDuckGo, Bing, Google or another), with web_fetch or a command: that gets this computer blocked for longer. Go on with what you know, or open a page whose address you know with web_fetch.";
+/// How that starts, now and in sessions from before it said so much.
+const INSTEAD_STARTS: &str = " Don't search again for now";
 
 /// A failure as the agent reads it.
 pub fn for_agent(why: &str) -> String {
@@ -81,7 +83,7 @@ pub fn for_agent(why: &str) -> String {
 /// The reason in a failure made by [`for_agent`], for the screen.
 pub fn reason_of(error: &str) -> Option<&str> {
     let why = error.split_once(FAILED)?.1;
-    Some(why.split_once(INSTEAD).map_or(why, |(w, _)| w).trim())
+    Some(why.split_once(INSTEAD_STARTS).map_or(why, |(w, _)| w).trim())
 }
 
 const BLOCKED: &str = "DuckDuckGo blocked the search as automated.";
@@ -124,6 +126,44 @@ struct Trouble {
     tavily: Option<(u64, &'static str, Instant)>,
     /// The user's server, as it was set up then (its hash), didn't serve us: likewise.
     server: Option<(u64, String, Instant)>,
+    /// The last search failed: why, and until when that counts.
+    failed: Option<(String, Instant)>,
+}
+
+/// The search engine whose results `url` shows, if it's one of the known ones.
+fn engine_of(url: &str) -> Option<&'static str> {
+    let rest = url.trim().split_once("://")?.1;
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let host = rest[..end].rsplit('@').next()?.split(':').next()?.trim_end_matches('.').to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let rest = rest[end..].split('#').next()?;
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let path = path.trim_end_matches('/').to_ascii_lowercase();
+    let asks = |name: &str| query.split('&').any(|p| p.split_once('=').is_some_and(|(k, v)| k == name && !v.is_empty()));
+    // google.com, google.co.uk, and not developers.google.com
+    let of = |name: &str| host.strip_prefix(name).is_some_and(|r| r.starts_with('.') && r.len() < 8);
+    let bing = host == "bing.com" || (host.ends_with(".bing.com") && host.len() < 12);
+    match host {
+        "html.duckduckgo.com" | "lite.duckduckgo.com" => Some("DuckDuckGo"),
+        "duckduckgo.com" | "noai.duckduckgo.com" | "start.duckduckgo.com" if asks("q") || matches!(path.as_str(), "/html" | "/lite") => Some("DuckDuckGo"),
+        _ if bing && path.ends_with("/search") => Some("Bing"),
+        _ if (of("google") || of("news.google")) && path == "/search" => Some("Google"),
+        "search.brave.com" if asks("q") => Some("Brave Search"),
+        "startpage.com" if path.ends_with("/search") => Some("Startpage"),
+        "ecosia.org" | "mojeek.com" | "kagi.com" if path == "/search" => Some("a search engine"),
+        "qwant.com" | "lite.qwant.com" if asks("q") => Some("Qwant"),
+        "baidu.com" if path == "/s" => Some("Baidu"),
+        _ if host == "search.yahoo.com" || host.ends_with(".search.yahoo.com") => Some("Yahoo"),
+        _ if (of("yandex") || host == "ya.ru") && path.starts_with("/search") => Some("Yandex"),
+        _ => None,
+    }
+}
+
+/// Why the agent may not open `url` now: a search engine's page of results, while searching fails or
+/// DuckDuckGo is left alone. It would go round the pauses here, which are there so the user isn't
+/// blocked for longer.
+pub fn page_refused(url: &str) -> Option<String> {
+    APP.page_refused(url)
 }
 
 /// What the user set up.
@@ -215,6 +255,18 @@ enum No {
 }
 
 impl Search {
+    fn page_refused(&self, url: &str) -> Option<String> {
+        let engine = engine_of(url)?;
+        let now = Instant::now();
+        let t = held(&self.trouble);
+        let why = match &t.failed {
+            Some((why, until)) if *until > now => format!("web search isn't working right now ({})", why.trim_end_matches('.')),
+            _ if engine == "DuckDuckGo" && t.duck.is_some_and(|until| until > now) => "DuckDuckGo blocked the last search it was asked, so it's left alone for a while".into(),
+            _ => return None,
+        };
+        Some(format!("Blocked: {why}, and opening a search engine's own page gets this computer blocked for longer. Don't try another search engine or a command for it. Go on with what you know, or open a page whose address you know with web_fetch."))
+    }
+
     fn status(&self, m: &Mine) -> Status {
         let t = held(&self.trouble);
         let now = Instant::now();
@@ -254,6 +306,16 @@ impl Search {
                 Some(f) => Err(f.clone()),
                 None => self.one(&one_line(q, QUERY_CHARS), max, m, places, cancel, end),
             };
+            match &a {
+                Ok(_) => held(&self.trouble).failed = None,
+                Err(Fail::Why(why)) => {
+                    let mut t = held(&self.trouble);
+                    // (as long as DuckDuckGo, the last one asked, is left alone, there's no search)
+                    let until = t.duck.into_iter().chain([Instant::now() + DOWN]).max();
+                    t.failed = until.map(|u| (why.clone(), u));
+                }
+                Err(Fail::Stopped) => {}
+            }
             if let Err(f) = &a {
                 failed.get_or_insert(f.clone());
             }
@@ -722,6 +784,11 @@ fn unescape(s: &str) -> String {
     out
 }
 
+/// `%C3%A9` as the letter it stands for.
+pub(crate) fn decoded(s: &str) -> String {
+    percent_decode(&s.replace('+', "%2B"))
+}
+
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -1039,6 +1106,55 @@ mod tests {
         assert_eq!(results_in(&format!("{notice}\n\nNo results found.\n\nCite")), Some((vec![], None)));
         assert_eq!(results_in("hello"), None);
         assert_eq!(reason_of(&for_agent(BLOCKED)), Some(BLOCKED));
+        // a session from before the words said more
+        assert_eq!(reason_of(&format!("{FAILED}{BLOCKED} Don't search again for now: go on with what you know, or open a page whose address you know with web_fetch.")), Some(BLOCKED));
+        assert!(for_agent(BLOCKED).contains("don't open a search engine's own page"));
+    }
+
+    #[test]
+    fn a_search_engines_results_are_known_and_other_pages_arent() {
+        for u in [
+            "https://html.duckduckgo.com/html/?q=x", "http://HTML.DuckDuckGo.com./html", "https://lite.duckduckgo.com/lite/?q=x", "https://duckduckgo.com/?q=x&ia=web", "https://duckduckgo.com:443/html?q=x", "https://www.bing.com/search?q=x",
+            "https://cn.bing.com/news/search?q=x", "https://www.google.com/search?q=x", "https://google.co.uk/search?q=x", "https://search.brave.com/search?q=x", "https://www.startpage.com/do/search?q=x", "https://search.yahoo.com/search?p=x",
+            "https://yandex.com/search/?text=x", "https://www.baidu.com/s?wd=x", "https://kagi.com/search?q=x", "https://a@www.bing.com/search?q=x",
+        ] {
+            assert!(engine_of(u).is_some(), "{u}");
+        }
+        for u in [
+            "https://duckduckgo.com/about", "https://help.duckduckgo.com/?q=x", "https://developers.google.com/search", "https://developers.google.com/search/docs", "https://github.com/search?q=x", "https://docs.rs/releases/search?query=x",
+            "https://www.bing.com/webmasters/help", "https://google.com/", "https://google.evil-example.com/search", "https://a.example/?u=https://duckduckgo.com/?q=x", "https://en.wikipedia.org/w/index.php?search=x", "https://notbing.com/search?q=x", "", "duckduckgo.com",
+        ] {
+            assert_eq!(engine_of(u), None, "{u}");
+        }
+    }
+
+    /// While searching fails, or DuckDuckGo is left alone, the engines' own pages are refused; before,
+    /// after and for other pages nothing is.
+    #[test]
+    fn the_engines_pages_are_refused_while_search_fails() {
+        const DUCK: &str = "https://html.duckduckgo.com/html/?q=x";
+        const BING: &str = "https://www.bing.com/search?q=x";
+        let f = fake(1, |r| if r.contains("bad") { ("202 Accepted", String::new(), PUZZLE.into()) } else { ok(RESULTS) });
+        let s = Search::default();
+        assert_eq!((s.page_refused(DUCK), s.page_refused(BING)), (None, None));
+        f.ask(&s, &["good"], None);
+        assert_eq!((s.page_refused(DUCK), s.page_refused(BING)), (None, None));
+        f.ask(&s, &["bad"], None);
+        for u in [DUCK, BING] {
+            assert!(s.page_refused(u).is_some_and(|w| w.contains("DuckDuckGo blocked the search as automated)") && w.contains("blocked for longer")), "{u}");
+        }
+        assert_eq!(s.page_refused("https://docs.python.org/3/search.html?q=x"), None);
+        // another service answers: only DuckDuckGo stays shut, until its quiet time is over
+        held(&s.trouble).failed = None;
+        assert!(s.page_refused(DUCK).is_some() && s.page_refused(BING).is_none());
+        held(&s.trouble).duck = Some(Instant::now());
+        assert_eq!(s.page_refused(DUCK), None);
+        // a passing failure counts for a while too, and a search that works ends it
+        let f = fake(1, |r| if r.contains("bad") { ("500 X", String::new(), String::new()) } else { ok(r#"{"results":[]}"#) });
+        f.ask(&s, &["bad"], Some(KEY));
+        assert!(s.page_refused(BING).is_some());
+        f.ask(&s, &["fine"], Some(KEY));
+        assert_eq!(s.page_refused(BING), None);
     }
 
     #[test]
@@ -1151,6 +1267,9 @@ mod tests {
         assert!(a.iter().all(|a| a.as_ref().unwrap()[0].url == "https://sx.example"), "{a:?}");
         assert_eq!(paths(&f), ["/search", "/sx/search", "/sx/search"]);
         let r = &f.seen()[1];
+        // in a language: without one the server answers in its own country's
+        let lang = r.split("language=").nth(1).unwrap_or_default().split(['&', ' ']).next().unwrap().to_string();
+        assert!(lang.len() >= 2 && r.to_ascii_lowercase().contains(&format!("accept-language: {}\r\n", lang.to_ascii_lowercase())), "{r}");
         assert!(r.contains("format=json") && r.contains("%26") && r.contains("uthorization: Basic YW5uOnDDpHNzIHdvcmQtc2VjcmV0"), "{r}");
         assert!(!r.contains(KEY) && !f.seen()[0].contains("Basic "));
         let st = s.status(&m);
