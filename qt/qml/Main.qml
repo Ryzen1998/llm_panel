@@ -26,9 +26,8 @@ ApplicationWindow {
     property bool codePane: false
     readonly property alias code: codeScreen
     readonly property alias instructionsDialog: instructionsDialog
-    // why nothing can be sent; it names the button that starts the model, which is in the rail's menu
-    // while the sidebar is folded
-    readonly property string note: sidebarFolded || narrow ? Backend.serverNote.replace("press Start, under the chats", "click the dot at the left to start it") : Backend.serverNote
+    // why nothing can be sent
+    readonly property string note: placed(Backend.serverNote)
     // the system asks for less motion: nothing glides
     property bool calm: Application.styleHints.accessibility.motionPreference === Qt.MotionPreference.ReducedMotion
     readonly property bool narrow: width <= Math.round(1000 * Theme.zoom)
@@ -329,6 +328,12 @@ ApplicationWindow {
         quitPrompt.ask(ask);
     }
 
+    // Words that name the button that starts the model, for the window as it is: with the sidebar
+    // folded that button is in the rail's menu. Whatever shows the core's words goes through here.
+    function placed(words: string): string {
+        return sidebarFolded || narrow ? words.replace("press Start, under the chats", "click the dot at the left to start it") : words;
+    }
+
     function inside(item, of): bool {
         for (let i = item; i; i = i.parent)
             if (i === of)
@@ -413,7 +418,7 @@ ApplicationWindow {
             else
                 composer.restore(text);
             if (reason !== "")
-                toast.show(reason, true);
+                toast.show(win.placed(reason), true);
         }
 
         function onFactSuggested(msg, fact) {
@@ -448,7 +453,7 @@ ApplicationWindow {
 
     Connections {
         function onToast(text, error, stay) {
-            toast.show(text, error, stay);
+            toast.show(win.placed(text), error, stay);
         }
 
         target: Backend
@@ -999,7 +1004,7 @@ ApplicationWindow {
                 server: !worker ? Backend.serverState : worker.off !== "" ? "stopped" : worker.ours ? Backend.sideState || "stopped" : "ready"
                 streaming: win.messages.streaming
                 // (what the composer says already isn't said twice)
-                status: Backend.canSend || win.messages.status.toLowerCase() !== Backend.serverNote.toLowerCase() ? win.messages.status : ""
+                status: Backend.canSend || win.messages.status.toLowerCase() !== Backend.serverNote.toLowerCase() ? win.placed(win.messages.status) : ""
                 speed: win.messages.streaming ? Backend.liveSpeed : win.messages.messages > 0 ? Backend.lastSpeed : ""
                 thinkSecs: Backend.thinkSecs
                 switches: composer.hiddenSwitches
