@@ -35,6 +35,8 @@ pub struct CodeModel {
     pub context: u64,
     /// LocalLM starts and stops its server.
     pub ours: bool,
+    /// Glimmer: Think's Off is the same as Low (dsh can't cut a thought short, as Chat does).
+    pub glimmer: bool,
     /// Why it can't be used now ("" when it can).
     pub off: String,
 }
@@ -155,6 +157,7 @@ pub fn list(s: &Settings) -> Vec<CodeModel> {
             levels: p.levels(),
             context: if p.is_remote { p.far_context() } else { p.default_ctx },
             ours: !p.is_remote,
+            glimmer: p.is_glimmer(),
             off: why_not(p, local),
         })
         .collect()

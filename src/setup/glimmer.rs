@@ -269,7 +269,7 @@ pub fn needs(m: &Machine) -> Vec<Need> {
         Some(c) => format!("16 GB needed. Found: {c}."),
         None => "An NVIDIA card with 16 GB is needed. None was found.".into(),
     }));
-    let mut cuda = need("cuda", "CUDA toolkit", m.cuda.is_some(), &m.cuda.as_ref().map(|(d, v)| format!("{}.{} in {}", v.0, v.1, d.display())).unwrap_or_default(), "NVIDIA's compiler for the card, a few GB.");
+    let mut cuda = need("cuda", "CUDA toolkit", m.cuda.is_some(), &m.cuda.as_ref().map(|(d, v)| format!("{}.{} in {}", v.0, v.1, d.display())).unwrap_or_default(), "Missing. NVIDIA's compiler for the card, a few GB.");
     if let (Some(_), true, Err(e)) = (&m.cuda, out[0].state == "ok", &plan) {
         cuda = Need { state: "missing", detail: e.clone(), fix: String::new(), ..cuda };
     }
@@ -281,10 +281,10 @@ pub fn needs(m: &Machine) -> Vec<Need> {
         }
     }
     out.push(cuda);
-    out.push(need("compiler", "C++ compiler", m.compiler, "Installed", "Builds the engine."));
-    out.push(need("git", "Git", m.git, "Installed", "Fetches the engine."));
+    out.push(need("compiler", "C++ compiler", m.compiler, "Installed", "Missing. It builds the engine."));
+    out.push(need("git", "Git", m.git, "Installed", "Missing. It fetches the engine."));
     if !m.curl {
-        out.push(need("curl", "curl", false, "", "Downloads the model."));
+        out.push(need("curl", "curl", false, "", "Missing. It downloads the model."));
     }
     let uv = need("uv", "uv", m.uv, "Installed", "Setup installs it, for your user only.");
     out.push(Need { state: if m.uv { "ok" } else { "later" }, ..uv });

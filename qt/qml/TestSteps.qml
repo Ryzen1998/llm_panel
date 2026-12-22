@@ -46,6 +46,7 @@ import LlmPanel
 //   mcpinstalladd  mcpon:NAME=1|0  mcpanswer:NAME=1|0  mcpremove:NAME  mcpstate (logs the lists)
 //   setup (the wizard, from Settings)  setupbegin  setupinstall (the button)  setupwait:PHASE (up to 60 s)  setupfrac:PERCENT
 //   (until the model's download is that far)  setupcancel
+//   glimmersetup (its second page)  glimmerbegin  glimmercancel  glimmerwait:PHASE|PERCENT  glimmerstate
 //   setupctx:TOKENS  setupopencode:1|0  setupfinish  setupremote (Use a model on another computer…)  setupclose  setupstate (logs what it shows)
 //   The Code screen: screen:chat|code  codeact:NAME[:JSON] (Code.act)  coderesume:N (the N-th session listed)  codetype:TEXT (the composer)
 //   codesend:TEXT (typed, then Enter)  codewait:COND (up to 90 s, the terminal's 15 s: ready, idle, running, card,
@@ -541,8 +542,8 @@ Item {
         case "ctxmenu":
             t.sidebar.contextMenu.openUnder(t.sidebar.modelCard.contextItem);
             break;
-        // preset:KEY  Glimmer's ("auto" for Automatic); switch:yes|no  the question before a change of models
-        case "preset":
+        // glimmerpreset:KEY  Glimmer's ("auto" for Automatic); switch:yes|no  the question before a change of models
+        case "glimmerpreset":
             Backend.setPreset(arg === "auto" ? "" : arg);
             break;
         case "switch":
@@ -877,6 +878,34 @@ Item {
             break;
         case "setup":
             t.win.openSetup(false);
+            break;
+        case "glimmersetup":
+            t.win.openGlimmerSetup();
+            break;
+        case "glimmerbegin":
+            GlimmerSetup.begin();
+            break;
+        case "glimmercancel":
+            GlimmerSetup.cancel();
+            break;
+        case "glimmerwait":
+            // PHASE, or a percentage of the model's download; up to 60 s
+            {
+                const p = t.setupPage.glimmerPage;
+                const there = isNaN(arg) ? p.phase === arg : p.phase !== "running" || p.v.rows[3].frac * 100 >= Number(arg);
+                if (!there && Date.now() - (waitingSince || Date.now()) < 60000) {
+                    if (!waitingSince)
+                        waitingSince = Date.now();
+                    at--;
+                    wait = 50;
+                    break;
+                }
+                log("glimmer setup " + p.phase + (there ? "" : " (waited for " + arg + ")"));
+                waitingSince = 0;
+                break;
+            }
+        case "glimmerstate":
+            log("glimmer view " + GlimmerSetup.view);
             break;
         case "setupinstall":
             // as the button does it: a full disk is asked about first

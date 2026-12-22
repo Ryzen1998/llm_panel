@@ -55,6 +55,7 @@ SettingsSheet {
     readonly property alias contextMenu: ctxMenu
 
     signal logAsked
+    signal glimmerAsked
 
     // Copy, and that it was: `source` gives the text when it's pressed ("" copies nothing)
     component CopyButton: PushButton {
@@ -138,6 +139,14 @@ SettingsSheet {
         caption: (pg.profiles.length === 1 ? qsTr("1 profile") : qsTr("%1 profiles").arg(pg.profiles.length)) + (pg.running ? qsTr(" · switching stops the one that runs") : "")
         first: true
         tools: [
+            // the second model, while it isn't in the list
+            PushButton {
+                objectName: "model-glimmer"
+                visible: GlimmerSetup.offered && !pg.profiles.some(p => p.glimmer)
+                iconName: "download"
+                text: qsTr("Set up Glimmer…")
+                onClicked: pg.glimmerAsked()
+            },
             PushButton {
                 iconName: "plus"
                 text: qsTr("Add a profile")

@@ -17,6 +17,9 @@ Rectangle {
     readonly property bool gpuOk: !!v.gpu && v.gpu.ok
     property int ctx: 0
     property bool opencode: true
+    // the second model's page (GlimmerSetupPage) in place of the first's
+    property bool glimmer: false
+    readonly property alias glimmerPage: glimmerPart
 
     readonly property alias asking: fullDialog.opened
 
@@ -25,9 +28,11 @@ Rectangle {
     signal remoteAsked
     signal toast(string words, bool bad)
 
-    function show() {
+    function show(second: bool) {
+        glimmer = second && GlimmerSetup.offered;
         visible = true;
         Setup.look();
+        GlimmerSetup.look();
         Qt.callLater(() => page.forceActiveFocus(Qt.OtherFocusReason));
     }
 
@@ -55,8 +60,12 @@ Rectangle {
             ctx = 0;
     }
     Keys.onReturnPressed: {
-        if (phase === "done")
+        if (glimmer) {
+            if (glimmerPart.phase === "done")
+                closed();
+        } else if (phase === "done") {
             finish();
+        }
     }
     Keys.onEscapePressed: back()
     // (from the page itself, which has the keys when it opens)
@@ -65,7 +74,7 @@ Rectangle {
 
     // Esc: closes, but for the first run and while it works
     function back() {
-        if (phase !== "running" && phase !== "done" && !firstRun)
+        if (phase !== "running" && !glimmerPart.busy && (glimmer || phase !== "done") && !firstRun)
             closed();
     }
 
@@ -81,45 +90,6 @@ Rectangle {
         }
 
         target: Setup
-    }
-
-    // the mark of a row: an empty ring, a tick on green, a cross on red, a spinner, or the check box
-    component StepMark: Item {
-        id: mk
-
-        property string state
-
-        width: Math.round(16 * Theme.zoom)
-        height: width
-
-        Rectangle {
-            anchors.fill: parent
-            visible: mk.state === "todo" || mk.state === "waiting" || mk.state === "off"
-            radius: width / 2
-            color: "transparent"
-            border.width: 1
-            border.color: Theme.textFaint
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            visible: mk.state === "done" || mk.state === "already" || mk.state === "failed"
-            radius: width / 2
-            color: mk.state === "failed" ? Theme.bad : Theme.ok
-
-            Icon {
-                anchors.centerIn: parent
-                name: mk.state === "failed" ? "x" : "check"
-                size: Math.round(10 * Theme.zoom)
-                color: mk.state === "failed" ? Theme.textOnBad : Theme.textOnOk
-            }
-        }
-
-        Spinner {
-            anchors.centerIn: parent
-            visible: mk.state === "running"
-            size: parent.width
-        }
     }
 
     // a mono line: the sizes, the times, the foot
@@ -168,7 +138,7 @@ Rectangle {
                     spacing: Theme.space4
 
                     Text {
-                        text: page.phase === "done" ? qsTr("LocalLM is ready") : qsTr("Set up LocalLM")
+                        text: page.glimmer ? qsTr("Set up Glimmer") : page.phase === "done" ? qsTr("LocalLM is ready") : qsTr("Set up LocalLM")
                         color: Theme.text
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSizeDisplay
@@ -180,7 +150,7 @@ Rectangle {
                         wrapMode: Text.Wrap
                         textFormat: Text.RichText
                         lineHeight: 1.2
-                        text: page.phase === "done" ? qsTr("The model is on this computer and starts with one click. Nothing you write leaves it.") : qsTr("A private model on your own graphics card. Setup fetches four things into %1 and needs no administrator rights.").arg("<span style=\"font-family: '" + Theme.monoFamily + "'; font-size: " + Theme.monoSizeSmall + "px\">" + (page.v.home || "~/local-llm") + "</span>")
+                        text: page.glimmer ? qsTr("A second model for this computer, with its own engine. It takes turns with Qwen4: the card holds one at a time.") : page.phase === "done" ? qsTr("The model is on this computer and starts with one click. Nothing you write leaves it.") : qsTr("A private model on your own graphics card. Setup fetches four things into %1 and needs no administrator rights.").arg("<span style=\"font-family: '" + Theme.monoFamily + "'; font-size: " + Theme.monoSizeSmall + "px\">" + (page.v.home || "~/local-llm") + "</span>")
                         color: Theme.textDim
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSize
@@ -193,9 +163,34 @@ Rectangle {
                 height: Theme.space20
             }
 
+            // which model
+            Segmented {
+                objectName: "setup-which"
+                visible: GlimmerSetup.offered
+                enabled: page.phase !== "running" && !glimmerPart.busy
+                size: "lg"
+                options: [qsTr("Qwen4 35B"), qsTr("Muse Glimmer 1.5 30B")]
+                current: page.glimmer ? 1 : 0
+                onPicked: i => page.glimmer = i === 1
+            }
+
+            Item {
+                visible: GlimmerSetup.offered
+                width: 1
+                height: Theme.space16
+            }
+
+            GlimmerSetupPage {
+                id: glimmerPart
+
+                visible: page.glimmer
+                width: parent.width
+                onClosed: page.closed()
+            }
+
             // still looking at the machine
             Row {
-                visible: page.phase === "looking"
+                visible: !page.glimmer && page.phase === "looking"
                 spacing: Theme.space8
 
                 Spinner {
@@ -212,7 +207,7 @@ Rectangle {
 
             // the graphics card
             Rectangle {
-                visible: page.phase !== "looking"
+                visible: !page.glimmer && page.phase !== "looking"
                 width: parent.width
                 height: Math.round(58 * Theme.zoom)
                 radius: Theme.radius
@@ -274,12 +269,13 @@ Rectangle {
             }
 
             Item {
+                visible: !page.glimmer
                 width: 1
                 height: Theme.space16
             }
 
             Rectangle {
-                visible: page.phase !== "looking"
+                visible: !page.glimmer && page.phase !== "looking"
                 width: parent.width
                 height: 1
                 color: Theme.line
@@ -287,7 +283,7 @@ Rectangle {
 
             // the four rows
             Repeater {
-                model: page.phase === "looking" ? [] : page.v.rows
+                model: page.glimmer || page.phase === "looking" ? [] : page.v.rows
 
                 Item {
                     id: row
@@ -305,7 +301,7 @@ Rectangle {
                     StepMark {
                         y: Math.round(18 * Theme.zoom)
                         visible: !row.choice
-                        state: row.modelData.state
+                        step: row.modelData.state
                     }
 
                     Check {
@@ -377,13 +373,14 @@ Rectangle {
             }
 
             Item {
+                visible: !page.glimmer
                 width: 1
                 height: Theme.space16
             }
 
             // what the install says, the last five lines
             Rectangle {
-                visible: page.phase === "running" && (page.v.log || []).length > 0
+                visible: !page.glimmer && page.phase === "running" && (page.v.log || []).length > 0
                 width: parent.width
                 height: logText.implicitHeight + 2 * Theme.space12
                 radius: Theme.radius
@@ -417,12 +414,12 @@ Rectangle {
             Item {
                 width: 1
                 height: Theme.space16
-                visible: page.phase === "running" && (page.v.log || []).length > 0
+                visible: !page.glimmer && page.phase === "running" && (page.v.log || []).length > 0
             }
 
             // the buttons
             Item {
-                visible: page.phase !== "looking"
+                visible: !page.glimmer && page.phase !== "looking"
                 width: parent.width
                 height: Theme.controlLg
 

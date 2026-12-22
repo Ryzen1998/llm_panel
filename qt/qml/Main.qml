@@ -64,7 +64,12 @@ ApplicationWindow {
     // the setup wizard (`firstRun`: its way out is Skip for now or Quit)
     function openSetup(firstRun: bool) {
         setupPage.firstRun = firstRun;
-        setupPage.show();
+        setupPage.show(false);
+    }
+
+    function openGlimmerSetup() {
+        setupPage.firstRun = false;
+        setupPage.show(true);
     }
 
     function closeSetup() {
@@ -1044,6 +1049,7 @@ ApplicationWindow {
                 onLogAsked: serverLog.show()
                 onToast: (words, bad) => toast.show(words, bad)
                 onSetupAsked: win.openSetup(false)
+                onGlimmerAsked: win.openGlimmerSetup()
             }
 
             // over whichever screen shows: above the chat's composer, however tall what is typed has

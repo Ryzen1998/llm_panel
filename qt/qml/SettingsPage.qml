@@ -72,6 +72,7 @@ Rectangle {
     signal logAsked
     signal toast(string words, bool bad)
     signal setupAsked
+    signal glimmerAsked
 
     // opens on a page ("" keeps the last one), with the search empty and the page at its top
     function show(which: string) {
@@ -358,6 +359,7 @@ Rectangle {
 
                 current: page.current
                 onLogAsked: page.logAsked()
+                onGlimmerAsked: page.glimmerAsked()
             }
 
             SettingsCode {

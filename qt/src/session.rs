@@ -749,6 +749,12 @@ impl Session {
         Ok(())
     }
 
+    /// Glimmer's setup is done (under test nothing is there, so the list stays as it is).
+    pub fn glimmer_installed(&mut self) {
+        self.core.glimmer_installed();
+        self.absorb();
+    }
+
     /// The Code screen's word on whether its agent uses the model.
     pub fn set_agent_use(&mut self, agent: AgentUse) {
         self.core.agent = agent;

@@ -27,6 +27,7 @@ mod running;
 mod agent_prefs;
 mod rows;
 mod session;
+mod glimmer_setup;
 mod setup_page;
 #[cfg(any(feature = "webengine", test))]
 mod standalone;

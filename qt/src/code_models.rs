@@ -64,7 +64,7 @@ pub fn stale(st: &CodeState, s: &Settings, shown: Option<&Shown>, view: &watch::
 }
 
 fn model_json(m: &CodeModel) -> Value {
-    json!({"id": m.id, "name": m.name, "goesTo": m.goes_to.clone().unwrap_or_default(), "ours": m.ours, "off": m.off, "levels": m.levels.iter().map(|l| l.key()).collect::<Vec<_>>()})
+    json!({"id": m.id, "name": m.name, "goesTo": m.goes_to.clone().unwrap_or_default(), "ours": m.ours, "glimmer": m.glimmer, "off": m.off, "levels": m.levels.iter().map(|l| l.key()).collect::<Vec<_>>()})
 }
 
 /// For the window: the choice, the model that works now and what it still needs.
