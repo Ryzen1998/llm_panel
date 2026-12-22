@@ -5602,7 +5602,7 @@ pub(crate) mod tests {
     /// Claude plans, the model here builds.
     fn two_models(c: &mut CodeState, status: Status) {
         use crate::code_models::{CodeModel, LocalServer};
-        let m = |id: &str, to: Option<&str>| CodeModel { id: id.into(), name: id.into(), goes_to: to.map(str::to_string), levels: Effort::ALL.to_vec(), context: 100_000, ours: to.is_none(), off: String::new() };
+        let m = |id: &str, to: Option<&str>| CodeModel { id: id.into(), name: id.into(), goes_to: to.map(str::to_string), levels: Effort::ALL.to_vec(), context: 100_000, ours: to.is_none(), glimmer: false, off: String::new() };
         c.models.list = vec![m("here", None), m("claude", Some("Anthropic"))];
         c.models.plan = Some("claude".into());
         c.models.build = Some("here".into());
@@ -7242,7 +7242,7 @@ mod review_safety {
     fn quitting_with_a_held_model_lists_the_changes() {
         use crate::code_models::CodeModel;
         let (mut c, log, d) = open("held-quit");
-        let m = |id: &str| CodeModel { id: id.into(), name: id.into(), goes_to: Some(id.into()), levels: vec![], context: 1000, ours: false, off: String::new() };
+        let m = |id: &str| CodeModel { id: id.into(), name: id.into(), goes_to: Some(id.into()), levels: vec![], context: 1000, ours: false, glimmer: false, off: String::new() };
         c.models.list = vec![m("one"), m("two")];
         c.input = "work".into();
         c.send(&env());

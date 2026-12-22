@@ -68,6 +68,16 @@ pub fn under_wine() -> bool {
     false
 }
 
+/// The Linux distribution and those it's like, in one line ("cachyos arch").
+pub fn distro() -> String {
+    distro_of(&std::fs::read_to_string("/etc/os-release").unwrap_or_default())
+}
+
+fn distro_of(os_release: &str) -> String {
+    let value = |name: &str| os_release.lines().find_map(|l| l.strip_prefix(name)).map(|v| v.trim().trim_matches(['"', '\'']).to_string()).unwrap_or_default();
+    format!("{} {}", value("ID="), value("ID_LIKE=")).trim().to_lowercase()
+}
+
 /// Where `name` is on the `PATH`, as `which` finds it.
 pub fn which(name: &str) -> Option<PathBuf> {
     let out = Command::new("which").arg(name).stderr(Stdio::null()).output().ok()?;

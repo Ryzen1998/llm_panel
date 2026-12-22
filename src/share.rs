@@ -72,6 +72,8 @@ pub struct Model {
     pub status: Status,
     /// A request may start it (the setting that starts it when a message is sent).
     pub auto_start: bool,
+    /// It's Glimmer: fewer of the API's paths, and a key of its own.
+    pub glimmer: bool,
 }
 
 struct State {
@@ -124,7 +126,7 @@ impl Share {
                 want: false,
                 on: false,
                 elsewhere: false,
-                model: Model { port: 0, id: String::new(), status: Status::Stopped, auto_start: false },
+                model: Model { port: 0, id: String::new(), status: Status::Stopped, auto_start: false, glimmer: false },
                 key: None,
                 key_error: String::new(),
                 listeners: BTreeMap::new(),

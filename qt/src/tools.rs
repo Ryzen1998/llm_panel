@@ -103,8 +103,8 @@ pub fn base_url(prof: &ModelProfile) -> String {
 }
 
 fn key_or(prof: &ModelProfile, none: &str) -> String {
-    let k = prof.api_key.trim();
-    if k.is_empty() { none.to_string() } else { k.to_string() }
+    let k = prof.request_key();
+    if k.is_empty() { none.to_string() } else { k }
 }
 
 /// What `tool` runs in `dir` for the model of `prof` with an `n_ctx`-token context. Writes the
@@ -118,18 +118,26 @@ pub fn plan(tool: Tool, dir: &str, prof: &ModelProfile, n_ctx: u64) -> Result<La
     let model_id = prof.api_model_id().to_string();
     let mut warning = None;
     let (args, env): (Vec<String>, Vec<(String, String)>) = match tool {
-        Tool::Hermes => (vec![], vec![("OPENAI_API_KEY".into(), "local".into())]),
+        Tool::Hermes => {
+            // it asks the address in its own settings, which may be another server: never Glimmer's key
+            if prof.is_glimmer() {
+                warning = Some("Hermes uses the model in its own settings, not Glimmer".into());
+            }
+            (vec![], vec![("OPENAI_API_KEY".into(), "local".into())])
+        }
         Tool::OpenCode => {
             let key = key_or(prof, "local");
-            if let Err(e) = setup::merge_opencode_config(&base_url(prof), &key, &model_id, &prof.name, n_ctx) {
+            if let Err(e) = setup::merge_opencode(setup::opencode_provider(prof), &base_url(prof), &key, &model_id, &prof.name, n_ctx) {
                 warning = Some(e);
             }
-            (vec![], vec![("OPENAI_API_KEY".into(), key)])
+            // (OpenCode's own default stays; Glimmer is named for this start)
+            let args = if prof.is_glimmer() { vec!["--model".into(), format!("glimmer/{model_id}")] } else { vec![] };
+            (args, vec![("OPENAI_API_KEY".into(), key)])
         }
         Tool::Dsh => {
             let patch = store::root().join("dsh-patch.yml");
             store::write_atomic(&patch, dsh::launch_patch(prof, n_ctx).as_bytes()).map_err(|e| format!("Couldn't write {}: {e}", patch.display()))?;
-            let env = dsh::launch_env(prof).into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let env = dsh::launch_env(prof).into_iter().map(|(k, v)| (k.to_string(), v)).collect();
             (vec!["web".into(), "--patch".into(), patch.to_string_lossy().into_owned()], env)
         }
         Tool::Aider => {
@@ -310,11 +318,27 @@ mod tests {
             let cfg = std::fs::read_to_string(home.join(".config/opencode/opencode.json")).unwrap();
             assert!(cfg.contains("http://127.0.0.1:11434/v1\"") && cfg.contains("qwen3:latest"), "{cfg}");
 
+            // Glimmer: an entry of its own, named for this start; its key only in the environment
+            let work = home.join("local-llm").join(llm_panel_engine::glimmer::FOLDER).join(".work/tabby");
+            std::fs::create_dir_all(&work).unwrap();
+            std::fs::write(work.join("api_tokens.yml"), r#"{"api_key":"g-secret","admin_key":"g-admin"}"#).unwrap();
+            let glimmer = llm_panel_engine::glimmer::profile();
+            let o = plan(Tool::OpenCode, &dir, &glimmer, 262_144).unwrap();
+            assert_eq!(o.args, ["--model", "glimmer/honkware-uncensored-sc"]);
+            assert_eq!(o.env, [("OPENAI_API_KEY".to_string(), "g-secret".to_string())]);
+            let cfg = std::fs::read_to_string(home.join(".config/opencode/opencode.json")).unwrap();
+            assert!(cfg.contains("127.0.0.1:8099/v1\"") && cfg.contains("127.0.0.1:11434/v1\"") && !cfg.contains("g-secret"), "both, and no key: {cfg}");
+            let h = plan(Tool::Hermes, &dir, &glimmer, 262_144).unwrap();
+            assert_eq!(h.env, [("OPENAI_API_KEY".to_string(), "local".to_string())]);
+            assert!(h.warning.is_some());
+            let a = plan(Tool::Aider, &dir, &glimmer, 262_144).unwrap();
+            assert!(!a.args.iter().any(|x| x.contains("g-secret")) && a.env[0].1 == "g-secret");
+
             let d = plan(Tool::Dsh, &dir, &local, 65536).unwrap();
             let patch = home.join("local-llm/dsh-patch.yml");
             assert_eq!(d.args, ["web", "--patch", &patch.to_string_lossy()]);
             assert_eq!(std::fs::read_to_string(&patch).unwrap(), dsh::launch_patch(&local, 65536), "the model, then the privacy layer");
-            let want: Vec<(String, String)> = dsh::launch_env(&local).into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let want: Vec<(String, String)> = dsh::launch_env(&local).into_iter().map(|(k, v)| (k.to_string(), v)).collect();
             assert_eq!(d.env, want);
 
             let a = plan(Tool::Aider, &dir, &local, 32768).unwrap();

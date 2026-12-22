@@ -55,6 +55,8 @@ pub enum Msg {
     /// Setup finished: its profile becomes the one in use (keeping the user's own fields of a
     /// profile of its name), with its context size.
     SetupDone { profile: ModelProfile, ctx: u64, reply: Sender<Result<(), String>> },
+    /// Glimmer's setup finished: it's in the list of models.
+    GlimmerDone,
     /// The Code screen's agent works, or not any more (its local model isn't idle).
     /// The models picked for the Code screen's Plan and Build (profile ids).
     CodeModels(Option<String>, Option<String>),
@@ -152,7 +154,18 @@ fn settings() -> Settings {
     let mut s = Settings::load();
     let test = match std::env::var("LLM_PANEL_QT_FAKE").as_deref() {
         Ok("1") => vec![fake_server::profile()],
-        Ok("local") => vec![fake_server::local_profile(), fake_server::profile()],
+        Ok("local") => {
+            let mut l = vec![fake_server::local_profile(), fake_server::profile()];
+            // a home with a stand-in Glimmer (tests/glimmer/stand_in.py --make): on a port of its own
+            // (a link leads to the real one: only to one that runs already, at the port named)
+            let dir = llm_panel_engine::glimmer::folder();
+            let real = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_symlink());
+            let port = crate::code_models::glimmer_port();
+            if llm_panel_engine::glimmer::missing(&dir).is_empty() && let Some(port) = port.or_else(|| (!real).then(fake_server::free_port)) {
+                l.insert(1, ModelProfile { port, ..llm_panel_engine::glimmer::profile() });
+            }
+            l
+        }
         Ok("down") => vec![ModelProfile {
             name: "Stopped model (test)".into(),
             model: "stopped-test".into(),
@@ -311,6 +324,7 @@ impl Qt {
             Msg::SetupDone { profile, ctx, reply } => {
                 let _ = reply.send(s.apply_setup(profile, ctx));
             }
+            Msg::GlimmerDone => s.glimmer_installed(),
             Msg::SetMemory(text) => s.set_memory_text(text),
             Msg::Active(on) => s.set_active(on),
             Msg::Tools(reply) => {
@@ -383,6 +397,11 @@ impl Qt {
                 Out::Fact { view, msg, fact } => {
                     if let Some(t) = self.views.get(&view) {
                         let _ = t.queue(move |m| m.fact(msg, fact));
+                    }
+                }
+                Out::AskSwitch { id, from, to, why } => {
+                    if let Some(t) = &self.backend {
+                        let _ = t.queue(move |b| b.ask_switch(id, from, to, why));
                     }
                 }
                 Out::Found { query, hits } => {

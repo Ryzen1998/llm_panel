@@ -63,6 +63,7 @@ project; ignore it here.
 | `old_artifacts.rs` | Artifact blocks: the parser (also while a block streams) and `to_markdown`. This app shows the blocks of chats from before artifacts were removed as titled code blocks (Chat, Copy, Export); the Qt app shows them as artifacts. |
 | `store.rs` | Settings, chats, attachments (JSON, backward compatible). |
 | `server.rs` | Finds the model server through `/proc` (`-m serve.server`), starts it detached, stops it with signals, polls its state: every 1.5 s, 5 s while the window hasn't the keyboard, 10 s while it's hidden, without `nvidia-smi` then (`Seen`, `set_seen`: the Qt window only; a server that loads or stops is always watched at 1.5 s, and coming back looks at once). A profile's own server (Start's "already running", Stop's target, the status) is the one whose command line names the profile's port, `--port N` or `--port=N` (`profile_server_pid`); the whole model file name decides only for a server that names no port. `find_pid` (port or model file) is setup's "any server running". |
+| `glimmer.rs` | Glimmer, the second local model: its folder, presets, key, what a failed load says, who uses it (see "Glimmer"). `setup/glimmer.rs`: its setup. |
 | `setup.rs` | First-run installer: uv, Basalt, CUDA 13 cuBLAS, the model, OpenCode, the desktop entry. `setup_ui.rs`: the wizard's drawing. |
 | `keys.rs` | API keys: `~/local-llm/.keys/keys.json`, apart from the settings (see "Models from companies"), and the check that no call names them. |
 | `vendor.rs`, `vendor/api.rs`, `vendor/models.txt` | DeepSeek, OpenAI and Anthropic: their models' facts (one table), and Chat's requests in each one's own protocol, the list, Check, errors in plain words. |
@@ -97,6 +98,29 @@ project; ignore it here.
 | `tests/plan_mcp.rs` | `llm-panel jcode-mcp` run as jcode runs it: a question reaches the panel and its answer comes back; no panel fails at once. |
 | `cli/tests/command.rs` | `locallm` run as a user runs it: help, the MCP server, the window started through a link, ended with the command, or missing. |
 | `tests/platform.rs`, `tests/platform_boundary.rs` | The platform layer on its own; no OS code outside `src/platform/`. |
+
+## Glimmer (the second local model; Linux)
+- **What:** Muse Glimmer 1.5 30B Uncensored on its own engine, `~/local-llm/glimmer-exl3-cpp` (another agent's work, described in
+  `~/local-llm/GLIMMER_INTEGRATION.md`; **never write in that folder**). Started by its `start-glimmer.sh`, port 8099, one process that leads its
+  group. Only `/health`, `/v1/models`, chat/completions and completions: no metrics, no props.
+- **Profile:** an ordinary local one whose `model` is `glimmer-exl3-cpp/models/honkware-uncensored-sc` (`is_glimmer`). `Settings::load` adds it when the
+  folder is whole (`glimmer::missing`), never as the one in use; taken out, it stays out (`glimmer_removed`).
+- **Presets** (`ModelProfile::preset`) stand where the context menu does: Automatic, Fast (256K), Low memory (256K, no drafter, a third of the speed),
+  Safe (32K). Automatic asks `nvidia-smi` first and tries Low memory once if Fast runs out while loading; never 32K by itself.
+- **Key:** read from `.work/tabby/api_tokens.yml` at each use (`request_key`). Never in settings, logs, words, a command line, nor to Hermes (which asks the
+  address in its own settings). It doesn't put the agent behind the wall.
+- **Ready** is `/v1/models` with the key. It answers nobody while it reads a long prompt, so a Glimmer that was ready stays "ready" until its process ends
+  (`Server::was_up`); taken for "loading", it ended the agent's task.
+- **One local model at a time** (`core.rs`, "one local model at a time"): picking or starting one stops the other, waits for the card and the port, then starts.
+  One in use asks first (`Ev::AskSwitch`, `Cmd::SwitchModel`). Plan on one local model and Build on the other isn't offered (`code_models::why_not`).
+  One picked in the list is Chat's from then on, also when Chat was with a company's model and Code's local one ran (`Swap::pick`).
+- **In use** (idle stop, the question): its open connections and the last request in its log (`glimmer::usage`).
+- **Think:** Off and Low are `low` (Chat's Off also caps the thought at 0 tokens; dsh can't), High `high`, Max `xhigh`. LocalLM sends no sampling of its own.
+- **Setup** (`setup/glimmer.rs`, the wizard's second page, `locallm setup glimmer`): what's needed with the command for it (never `sudo`), then the engine at a pinned
+  commit, PyTorch for the toolkit there is (cu130 for 13, cu128 for 12.8), the build, model and drafter at pinned revisions with SHA-256 (`glimmer-files.txt`). Cancel and
+  carry on. `.locallm-setup.json` marks a folder setup made; any other is only looked at. Run with stand-ins only, never whole for real.
+- **Tests:** `tests/glimmer.rs` (core, `tests/glimmer/stand_in.py`), `tests/glimmer_setup.rs` (`sources.py` for GitHub, the package index and Hugging Face; wants uv and Python 3.12),
+  `tests/glimmer_real.rs` (ignored: the real engine and card, by hand). Kit: `glimmer.txt`, `glimmer-setup.txt`, `glimmer-real.txt` (the window on one that runs; headers say how).
 
 ## Memory (Chat)
 - **The note:** `~/local-llm/memory.md`, plain Markdown, one fact per line as `- fact` (on reading, the marker is
@@ -627,8 +651,8 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/combine`: 874 passed, 12 ignored: 33 unit tests in the egui
-  app, one ignored (the terminal's memory use, run by hand); 491 in the engine, five ignored (among them
+  (as of 2026-12-22, `claude/combine`: @@PASSED@@: 33 unit tests in the egui
+  app, one ignored (the terminal's memory use, run by hand); @@ENGINE@@ in the engine, five ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
   disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 147 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
@@ -1329,6 +1353,10 @@ Windows PC).
 
 ## Recent changes
 `main` is `07f1481` (installed on the user's PC 2026-12-22, 09:23). What comes next is gathered on `claude/combine`.
+- **2026-12-22, Glimmer** (branch `claude/glimmer`, in `claude/combine`, not in `main` yet): a second local model with its own engine, and its setup (see "Glimmer").
+  Run for real: each preset, Chat with code, a picture and an artifact, Plan with a question, Build with tests, Stop, the idle stop, the share switch on loopback, a card too full before
+  and during the load. 97 to 99 % of a Code step's prompt came from its cache. Not tried: a whole real install, a swap between both real models, another device, Windows.
+  904 workspace tests, the jail suite with and without a key.
 - **2026-12-22, checked with the real model** (`87c2994`: search, MCP page and themes together; Basalt, a test home, the user's
   own SearXNG): nothing that would hold up an install. A search takes 1.6 to 3.7 s; Plan searched, opened pages and planned with no card;
   an address of this computer asked first; an MCP server added while a session was open was used 2.6 s later. 804 workspace

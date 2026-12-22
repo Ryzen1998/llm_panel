@@ -573,7 +573,7 @@ Item {
 
         delegate: CodeRow {
             writing: scr.st.running === true && index === list.count - 1
-            agent: scr.st.modelName ? scr.st.modelName.split(" ")[0] : qsTr("Agent")
+            agent: scr.st.modelShort || qsTr("Agent")
             onAct: (name, args) => scr.act(name, args)
         }
 
@@ -785,7 +785,7 @@ Item {
 
                 visible: !worker || worker.levels.length === 0 || worker.levels.indexOf(modelData.level) >= 0
                 enabled: !worker || worker.levels.length > 0
-                note: enabled ? modelData.note : qsTr("this model doesn't")
+                note: !enabled ? qsTr("this model doesn't") : worker && worker.glimmer && modelData.level === "off" ? qsTr("the same as Low") : modelData.note
                 ticked: ((scr.st.models ? scr.st.models.think : scr.st.think) || "high") === modelData.level
                 tickSpace: true
                 onClicked: {

@@ -87,11 +87,25 @@ impl Sampling {
 }
 
 /// A reply's thinking fields for the local server: the template's switch and the level (see `effort`).
-fn thinking_fields(effort: Effort) -> Map<String, Value> {
+/// Glimmer's levels are other words, it has no "off" (what comes nearest is the lowest, cut short) and
+/// its template takes no switch.
+fn thinking_fields(p: &ModelProfile, effort: Effort) -> Map<String, Value> {
     let mut m = Map::new();
+    if p.is_glimmer() {
+        m.insert("reasoning_effort".into(), json!(effort.glimmer()));
+        if !effort.thinks() {
+            m.insert("reasoning_budget_tokens".into(), json!(0));
+        }
+        return m;
+    }
     m.insert("chat_template_kwargs".into(), json!({"enable_thinking": effort.thinks()}));
     m.insert("reasoning_effort".into(), json!(effort.api()));
     m
+}
+
+/// No thinking for a title or a fact.
+fn short_answer(p: &ModelProfile) -> Map<String, Value> {
+    if p.is_glimmer() { thinking_fields(p, Effort::Off) } else { [("chat_template_kwargs".to_string(), json!({"enable_thinking": false}))].into_iter().collect() }
 }
 
 pub const COMPACT_PROMPT: &str = "Summarize our conversation so far as a briefing for yourself, so you can continue it \
@@ -265,7 +279,7 @@ fn summary_body(profile: &ModelProfile, messages: &[Value], effort: Effort, room
     obj.insert("temperature".into(), json!(0.3));
     let mut max = room;
     if !profile.is_remote {
-        obj.extend(thinking_fields(effort));
+        obj.extend(thinking_fields(profile, effort));
         if effort.thinks() {
             // a cap on the thinking changes nothing in the prompt; the summary keeps its own room
             // (and 64 for the words the server closes the thinking with)
@@ -424,6 +438,12 @@ pub(crate) fn unless_cancelled<T: Send + 'static>(cancel: &AtomicBool, work: imp
     }
 }
 
+/// The profile for one request, with the key as it is now (`ModelProfile::request_key`).
+fn keyed(mut p: ModelProfile) -> ModelProfile {
+    p.api_key = p.request_key();
+    p
+}
+
 fn post(agent: &ureq::Agent, url: &str, api_key: &str, body: &Value) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     let mut req = agent.post(url).header("Content-Type", "application/json");
     if !api_key.trim().is_empty() {
@@ -432,9 +452,19 @@ fn post(agent: &ureq::Agent, url: &str, api_key: &str, body: &Value) -> Result<u
     req.send(body.to_string())
 }
 
+/// What a refused request's answer says: OpenAI's form, or Glimmer's (`{"detail": …}`).
+fn said(v: &Value) -> Option<String> {
+    v["error"]["message"].as_str().or_else(|| v["detail"].as_str()).map(String::from).or_else(|| v["detail"][0]["msg"].as_str().map(String::from)).map(plain)
+}
+
+/// Glimmer's words for a full card, in the user's.
+fn plain(e: String) -> String {
+    if e.contains("CUDA out of memory") { "the graphics card's memory is full. Low memory leaves the model more room".into() } else { e }
+}
+
 /// Text of an OpenAI-style `error` value: `{"message": …}`, a bare string, or the raw JSON.
 fn error_text(e: &Value) -> String {
-    e["message"].as_str().map(String::from).or_else(|| e.as_str().map(String::from)).unwrap_or_else(|| e.to_string())
+    plain(e["message"].as_str().map(String::from).or_else(|| e.as_str().map(String::from)).unwrap_or_else(|| e.to_string()))
 }
 
 pub fn stream_reply(profile: ModelProfile, messages: Vec<Value>, sampling: Sampling, repaint: Repaint) -> Stream {
@@ -442,6 +472,7 @@ pub fn stream_reply(profile: ModelProfile, messages: Vec<Value>, sampling: Sampl
     let cancel = Arc::new(AtomicBool::new(false));
     let c2 = cancel.clone();
     std::thread::spawn(move || {
+        let profile = keyed(profile);
         if let Some(v) = profile.company() {
             let (tx2, c3, repaint2) = (tx.clone(), c2.clone(), repaint.clone());
             let r = unless_cancelled(&c2, move || company_stream(v, &profile, &messages, &sampling, &tx2, &c3, &repaint2));
@@ -458,18 +489,23 @@ pub fn stream_reply(profile: ModelProfile, messages: Vec<Value>, sampling: Sampl
         obj.insert("messages".into(), json!(messages));
         obj.insert("stream".into(), json!(true));
         obj.insert("stream_options".into(), json!({"include_usage": true}));
-        obj.insert("temperature".into(), json!(sampling.temperature));
-        if (sampling.top_p - 1.0).abs() > 0.001 {
+        // Glimmer brings its own sampling: only what the user set differs from it
+        let usual = Settings::default();
+        let set = |now: f32, usual: f32| !profile.is_glimmer() || (now - usual).abs() > 0.001;
+        if set(sampling.temperature, usual.temperature) {
+            obj.insert("temperature".into(), json!(sampling.temperature));
+        }
+        if set(sampling.top_p, usual.top_p) && (profile.is_glimmer() || (sampling.top_p - 1.0).abs() > 0.001) {
             obj.insert("top_p".into(), json!(sampling.top_p));
         }
         if !profile.is_remote {
-            if sampling.min_p > 0.0 {
+            if set(sampling.min_p, usual.min_p) && sampling.min_p > 0.0 {
                 obj.insert("min_p".into(), json!(sampling.min_p));
             }
             if (sampling.repeat_penalty - 1.0).abs() > 0.001 {
                 obj.insert("repeat_penalty".into(), json!(sampling.repeat_penalty));
             }
-            obj.extend(thinking_fields(Effort::effective(sampling.thinking, sampling.effort)));
+            obj.extend(thinking_fields(&profile, Effort::effective(sampling.thinking, sampling.effort)));
         }
         if sampling.max_tokens > 0 {
             obj.insert("max_tokens".into(), json!(sampling.max_tokens));
@@ -594,7 +630,7 @@ fn run_stream(
         let _ = std::io::Read::read_to_string(&mut reader, &mut s);
         let msg = serde_json::from_str::<Value>(&s)
             .ok()
-            .and_then(|v| v["error"]["message"].as_str().map(String::from))
+            .and_then(|v| said(&v))
             .unwrap_or(s);
         return Err(crate::keys::scrub(&format!("HTTP {code}: {}", msg.chars().take(300).collect::<String>()), api_key));
     }
@@ -692,6 +728,7 @@ pub fn compact(
 ) -> Receiver<Result<(String, u64), String>> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
+        let profile = keyed(profile);
         let SummaryAsk { mut messages, effort, plain_system } = ask;
         messages.push(json!({"role": "user", "content": COMPACT_PROMPT}));
         let url = profile.completions_url();
@@ -728,7 +765,7 @@ pub fn compact(
                 let v: Value = serde_json::from_str(&s)
                     .map_err(|_| (code == 400, format!("HTTP {code}: {}", s.chars().take(300).collect::<String>())))?;
                 if code != 200 {
-                    return Err((code == 400, format!("HTTP {code}: {}", v["error"]["message"].as_str().unwrap_or("error"))));
+                    return Err((code == 400, format!("HTTP {code}: {}", said(&v).unwrap_or("error".into()))));
                 }
                 if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
                     return Err((false, format!("the model reported an error: {}", error_text(e).chars().take(300).collect::<String>())));
@@ -779,6 +816,7 @@ pub fn one_line_fact(
 ) -> Receiver<Result<String, String>> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
+        let profile = keyed(profile);
         let text: String = text.chars().take(6000).collect();
         let ask = if from_user {
             format!("My message:\n\n{text}\n\nWrite the one fact about me in it that's worth remembering.")
@@ -798,7 +836,7 @@ pub fn one_line_fact(
         obj.insert("temperature".into(), json!(0.2));
         obj.insert("max_tokens".into(), json!(120));
         if !profile.is_remote {
-            obj.insert("chat_template_kwargs".into(), json!({"enable_thinking": false}));
+            obj.extend(short_answer(&profile));
         }
         let body = Value::Object(obj);
         let url = profile.completions_url();
@@ -815,7 +853,7 @@ pub fn one_line_fact(
             let s = resp.body_mut().read_to_string().map_err(|e| error_msg(&e))?;
             let v: Value = serde_json::from_str(&s).map_err(|_| format!("HTTP {code}: {}", s.chars().take(200).collect::<String>()))?;
             if code != 200 {
-                return Err(format!("HTTP {code}: {}", v["error"]["message"].as_str().unwrap_or("error")));
+                return Err(format!("HTTP {code}: {}", said(&v).unwrap_or("error".into())));
             }
             let raw = v["choices"][0]["message"]["content"].as_str().unwrap_or("");
             clean_fact(raw).ok_or_else(|| "the model returned nothing".to_string())
@@ -855,6 +893,7 @@ pub fn generate_title(
 ) -> Receiver<(String, Result<String, String>)> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
+        let profile = keyed(profile);
         let snippet = format!(
             "User: {}\n\nAssistant: {}",
             user_text.chars().take(400).collect::<String>(),
@@ -873,7 +912,7 @@ pub fn generate_title(
         obj.insert("temperature".into(), json!(0.3));
         obj.insert("max_tokens".into(), json!(40));
         if !profile.is_remote {
-            obj.insert("chat_template_kwargs".into(), json!({"enable_thinking": false}));
+            obj.extend(short_answer(&profile));
         }
         let body = Value::Object(obj);
         let url = profile.completions_url();
@@ -887,7 +926,7 @@ pub fn generate_title(
                 let v: Value = serde_json::from_str(&s)
                     .map_err(|_| format!("HTTP {code}: {}", s.chars().take(200).collect::<String>()))?;
                 if code != 200 {
-                    return Err(format!("HTTP {code}: {}", v["error"]["message"].as_str().unwrap_or("error")));
+                    return Err(format!("HTTP {code}: {}", said(&v).unwrap_or("error".into())));
                 }
                 v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string()
             };
@@ -1293,7 +1332,11 @@ mod tests {
         s.think_effort = Effort::Low;
         let sampling = Sampling::from_settings(&s);
         assert_eq!(Effort::effective(sampling.thinking, sampling.effort), Effort::Low);
-        assert_eq!(thinking_fields(Effort::Low)["reasoning_effort"], "low");
+        assert_eq!(thinking_fields(&ModelProfile::default(), Effort::Low)["reasoning_effort"], "low");
+        // Glimmer's words for them; its Off is the lowest, cut short
+        let g = |e| Value::Object(thinking_fields(&crate::glimmer::profile(), e));
+        assert_eq!((g(Effort::Low), g(Effort::High), g(Effort::Max)), (json!({"reasoning_effort": "low"}), json!({"reasoning_effort": "high"}), json!({"reasoning_effort": "xhigh"})));
+        assert_eq!(g(Effort::Off), json!({"reasoning_effort": "low", "reasoning_budget_tokens": 0}));
     }
 
     #[test]

@@ -1324,6 +1324,7 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "runGuess": st.project.as_ref().and(v.guess.as_ref()).map(|(_, _, c)| c.as_str()).unwrap_or_default(),
         "term": term_json(v),
         "modelName": st.models.of(st.mode()).map_or(env.model_name.clone(), |m| m.name.clone()),
+        "modelShort": llm_panel_engine::glimmer::short_name(st.models.of(st.mode()).map_or(&env.model_name, |m| &m.name)),
         "modelReady": env.status == Status::Ready || env.remote,
         "visible": st.visible,
     })

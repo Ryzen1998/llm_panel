@@ -1,11 +1,12 @@
 //! Starting/stopping llama-server (or using a remote OpenAI-compatible profile)
 //! and watching its state on a background thread (polled every 1.5 s, less often while the window isn't in use: `Seen`).
+use crate::glimmer::{self, Preset};
 use crate::platform::{self, Sig};
 use crate::repaint::Repaint;
 use crate::store::{ModelProfile, models_dir, root};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -55,7 +56,15 @@ pub struct Info {
     /// This machine's RAM, MiB in use and installed (shown beside the VRAM).
     pub ram: Option<(u64, u64)>,
     pub mtp: bool,
+    /// What it's waiting for while it loads, or why it didn't start ("": nothing to add).
+    pub note: String,
+    /// Glimmer: how it runs (`glimmer::Preset`'s name; "" while it doesn't).
+    pub preset: &'static str,
 }
+
+/// A start that isn't there yet: what it waits for is in `Info::note`. Its number tells the thread
+/// that waits whether it's still wanted.
+type Wait = Option<u64>;
 
 pub struct Server {
     pub info: Arc<Mutex<Info>>,
@@ -64,6 +73,9 @@ pub struct Server {
     stopping: Arc<Mutex<Option<Instant>>>,
     /// Cleared when `n_ctx`/`mtp` must be re-read from the running server (profile changed).
     ctx_known: Arc<AtomicBool>,
+    /// The Glimmer that has been ready (its pid, 0: none): it stays loaded until it ends, and can't
+    /// answer while it reads a long prompt.
+    was_up: Arc<AtomicI32>,
     /// Bumped (under the `info` lock) by `start`/`stop`/`set_profile`, so a poll that began before
     /// one of them doesn't overwrite the status it set with one computed from an older snapshot.
     epoch: Arc<AtomicU64>,
@@ -75,6 +87,13 @@ pub struct Server {
     stop_kids: Arc<Mutex<Vec<(i32, u64)>>>,
     /// See [`Server::own_only`].
     own_only: Arc<AtomicBool>,
+    /// The start under way before its process is there. A start and a stop hold the lock, so there's
+    /// never a second start beside one, nor one after its stop.
+    waiting: Arc<Mutex<Wait>>,
+    /// Glimmer: the preset picked, the one it was started with and the free memory then (MiB).
+    tried: Arc<Mutex<Option<(Preset, Preset, Option<u64>)>>>,
+    /// What the user should hear of a start (`take_said`).
+    said: Arc<Mutex<Vec<String>>>,
 }
 
 /// How much of the app the user can see: how often the model server and the card are looked at. One
@@ -118,6 +137,9 @@ fn rest(seen: Seen, status: Status) -> Duration {
     }
 }
 
+/// `Server::start` while one is under way.
+pub const ALREADY_STARTING: &str = "the model is already starting";
+
 /// How long a stop waits before escalating to SIGKILL.
 const KILL_AFTER: Duration = Duration::from_secs(10);
 
@@ -141,6 +163,11 @@ fn launched_by_panel(pid: i32) -> bool {
     let (Some(Some(rp)), Some(Some(rst))) = (it.next(), it.next()) else { return false };
     let rp = rp as i32;
     same_process(rp, rst) && descends_from(pid, rp)
+}
+
+/// The process `pid` is the one LocalLM launched, in a process group of its own.
+fn leads_group(pid: i32) -> bool {
+    launched_by_panel(pid) && std::fs::read_to_string(launch_record()).is_ok_and(|s| s.split_whitespace().next() == Some(&pid.to_string()))
 }
 
 /// Written into `basalt/` by setup once the engine is extracted and its Python env is synced.
@@ -264,6 +291,9 @@ pub fn engine_name(p: &ModelProfile) -> String {
     if p.is_remote {
         return "remote".into();
     }
+    if p.is_glimmer() {
+        return "Glimmer EXL3".into();
+    }
     if !p.use_script {
         return "llama.cpp".into();
     }
@@ -314,6 +344,23 @@ fn profile_server_pid(port: u16, model_file: &str) -> Option<i32> {
     })
 }
 
+/// The server of this profile, whichever engine it has, whoever started it.
+pub fn server_pid(p: &ModelProfile) -> Option<i32> {
+    if p.is_remote {
+        None
+    } else if p.is_glimmer() {
+        platform::proc::pids().into_iter().find(|&pid| glimmer_args(pid, |a| glimmer::is_server(a, p.port)) == Some(true))
+    } else {
+        profile_server_pid(p.port, &p.model)
+    }
+}
+
+/// What `f` makes of the command line of the process `pid`.
+fn glimmer_args<T>(pid: i32, f: impl FnOnce(&[&[u8]]) -> T) -> Option<T> {
+    let cmd = platform::proc::cmdline(pid)?;
+    Some(f(&cmd.split(|&b| b == 0).collect::<Vec<_>>()))
+}
+
 /// [`profile_server_pid`]'s test of one command line.
 fn is_profile_server(argv: &[&[u8]], port: &str, model_file: &[u8]) -> bool {
     let is_llama = argv.first().is_some_and(|a| a.ends_with(b"llama-server"));
@@ -335,12 +382,20 @@ fn names_file(arg: &[u8], file: &[u8]) -> bool {
 }
 
 fn http_get(port: u16, path: &str) -> Option<(u16, String)> {
+    http_get_with(port, path, None)
+}
+
+fn http_get_with(port: u16, path: &str, key: Option<&str>) -> Option<(u16, String)> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_millis(1200)))
         .http_status_as_error(false)
         .build()
         .into();
-    let mut r = agent.get(&format!("http://127.0.0.1:{port}{path}")).call().ok()?;
+    let mut req = agent.get(&format!("http://127.0.0.1:{port}{path}"));
+    if let Some(k) = key {
+        req = req.header("Authorization", &format!("Bearer {k}"));
+    }
+    let mut r = req.call().ok()?;
     let code = r.status().as_u16();
     let body = r.body_mut().read_to_string().unwrap_or_default();
     Some((code, body))
@@ -355,6 +410,11 @@ pub struct Usage {
     pub ended: Option<Duration>,
     /// Changes with each request, for a server that doesn't (llama.cpp).
     pub mark: u64,
+}
+
+/// [`usage`] of this profile's server, as its engine tells it.
+pub fn usage_of(p: &ModelProfile) -> Option<Usage> {
+    if p.is_glimmer() { Some(glimmer::usage(p.port)) } else { usage(p.port) }
 }
 
 /// Asks the server on `port` who uses it: Basalt's `/metrics`, llama.cpp's `/slots`. `None` when it
@@ -388,6 +448,48 @@ fn vram() -> Option<(u64, u64)> {
     Some((it.next()??, it.next()??))
 }
 
+/// The card's free memory, MiB.
+fn vram_free() -> Option<u64> {
+    let out = platform::command("nvidia-smi").args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"]).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).lines().next()?.trim().parse().ok()
+}
+
+/// The card's free memory once it has stopped growing: a model that just ended gives its own back
+/// over a moment. Takes 0.4 s at least, 10 s at most.
+pub fn settled_vram() -> Option<u64> {
+    let mut last = vram_free()?;
+    for _ in 0..25 {
+        std::thread::sleep(Duration::from_millis(400));
+        let now = vram_free()?;
+        if now <= last + 32 {
+            return Some(now);
+        }
+        last = now;
+    }
+    Some(last)
+}
+
+/// Longest wait for a port to be free again: the kernel keeps an ended server's connections for a
+/// minute, and Glimmer can't listen meanwhile.
+const PORT_WAIT: Duration = Duration::from_secs(75);
+
+enum Port {
+    Free,
+    /// Nothing listens, but it can't be had yet.
+    Lingers,
+    Taken,
+}
+
+fn port_state(port: u16) -> Port {
+    if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        Port::Free
+    } else if std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(500)).is_ok() {
+        Port::Taken
+    } else {
+        Port::Lingers
+    }
+}
+
 impl Server {
     pub fn new(ctx: Repaint, profile: ModelProfile, n_ctx: u64) -> Self {
         let is_remote = profile.is_remote;
@@ -399,24 +501,31 @@ impl Server {
                 vram: None,
                 ram: None,
                 mtp: !is_remote,
+                note: String::new(),
+                preset: "",
             })),
             profile: Arc::new(Mutex::new(profile)),
             child: Arc::new(Mutex::new(None)),
             stopping: Arc::new(Mutex::new(None)),
             ctx_known: Arc::new(AtomicBool::new(false)),
+            was_up: Arc::default(),
             epoch: Arc::new(AtomicU64::new(0)),
             by_panel: Arc::new(AtomicBool::new(false)),
             stop_kids: Arc::new(Mutex::new(Vec::new())),
             own_only: Arc::new(AtomicBool::new(false)),
+            waiting: Arc::default(),
+            tried: Arc::default(),
+            said: Arc::default(),
         };
         if !is_remote {
             let p = s.profile.lock().unwrap().clone();
-            let ours = profile_server_pid(p.port, &p.model).is_some_and(launched_by_panel);
+            let ours = server_pid(&p).is_some_and(launched_by_panel);
             s.by_panel.store(ours, Ordering::Relaxed);
         }
         let poller = s.share();
         std::thread::spawn(move || {
-            loop {
+            // (until nobody has the server any more)
+            while Arc::strong_count(&poller.info) > 1 {
                 let (seen, count) = *SEEN.0.lock().unwrap();
                 poller.poll(&ctx, seen);
                 let status = poller.info.lock().unwrap().status;
@@ -435,10 +544,14 @@ impl Server {
             child: self.child.clone(),
             stopping: self.stopping.clone(),
             ctx_known: self.ctx_known.clone(),
+            was_up: self.was_up.clone(),
             epoch: self.epoch.clone(),
             by_panel: self.by_panel.clone(),
             stop_kids: self.stop_kids.clone(),
             own_only: self.own_only.clone(),
+            waiting: self.waiting.clone(),
+            tried: self.tried.clone(),
+            said: self.said.clone(),
         }
     }
 
@@ -466,6 +579,7 @@ impl Server {
         let is_remote = p.is_remote;
         let def_ctx = p.far_context();
         let use_script = p.use_script;
+        let own_ctx = p.is_glimmer().then(|| p.preset().ctx());
         let was_remote = std::mem::replace(&mut *self.profile.lock().unwrap(), p).is_remote;
         let mut i = self.info.lock().unwrap();
         self.epoch.fetch_add(1, Ordering::SeqCst);
@@ -478,6 +592,9 @@ impl Server {
             i.mtp = false;
         } else {
             i.mtp = use_script;
+            if let Some(n) = own_ctx.filter(|_| !i.status.running()) {
+                i.n_ctx = n;
+            }
             if was_remote {
                 // "Ready" was the remote endpoint's; the next poll (≤ 1.5 s) finds any local server
                 i.status = Status::Stopped;
@@ -502,6 +619,147 @@ impl Server {
         self.info.lock().unwrap().clone()
     }
 
+    /// What the user should hear about a start, once.
+    pub fn take_said(&self) -> Vec<String> {
+        std::mem::take(&mut *self.said.lock().unwrap())
+    }
+
+    /// The profile this server runs.
+    pub fn profile(&self) -> ModelProfile {
+        self.profile.lock().unwrap().clone()
+    }
+
+    /// Shown as loading (`note`: what for) while the model before it stops; [`Server::start_held`]
+    /// goes on with it, and Stop takes it back.
+    pub fn hold(&self, note: &str) {
+        let mut w = self.waiting.lock().unwrap();
+        self.wait_on(&mut w, note);
+    }
+
+    /// The start that was held, or an error when it was taken back meanwhile.
+    pub fn start_held(&self, ctx_size: u64) -> Result<(), String> {
+        if self.waiting.lock().unwrap().take().is_none() {
+            return Err("the start was taken back".into());
+        }
+        let r = self.start(ctx_size);
+        if let Err(e) = &r {
+            self.settle(Status::Crashed, e);
+        }
+        r
+    }
+
+    /// Whether a start is held or waits for something before its process is there.
+    pub fn held(&self) -> bool {
+        self.waiting.lock().unwrap().is_some()
+    }
+
+    fn wait_on(&self, w: &mut Wait, note: &str) -> u64 {
+        let n = self.epoch.load(Ordering::SeqCst) + 1;
+        *w = Some(n);
+        *self.stopping.lock().unwrap() = None;
+        self.settle(Status::Loading, note);
+        n
+    }
+
+    /// The status and its note, as a start, a stop or a failure sets them.
+    fn settle(&self, status: Status, note: &str) {
+        let mut i = self.info.lock().unwrap();
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        i.status = status;
+        i.note = note.into();
+        drop(i);
+        look_now();
+    }
+
+    /// Starts Glimmer: what's missing is said at once; the port, the card's memory and the preset
+    /// are looked at on a thread, as they can take a while.
+    fn start_glimmer(&self, prof: &ModelProfile, again: Option<Preset>) -> Result<(), String> {
+        let lacks = glimmer::missing(&glimmer::folder());
+        if !lacks.is_empty() {
+            return Err(glimmer::missing_words(&lacks));
+        }
+        let mut w = self.waiting.lock().unwrap();
+        if w.is_some() {
+            return Err(ALREADY_STARTING.into());
+        }
+        let n = self.wait_on(&mut w, if again.is_some() { "starting again in Low memory" } else { "" });
+        drop(w);
+        self.info.lock().unwrap().n_ctx = prof.preset().ctx();
+        let (me, port, pick) = (self.share(), prof.port, prof.preset());
+        std::thread::spawn(move || {
+            if let Err(why) = me.launch_glimmer(n, port, pick, again) {
+                let mut w = me.waiting.lock().unwrap();
+                if *w == Some(n) {
+                    *w = None;
+                    me.settle(Status::Crashed, &why);
+                }
+            }
+        });
+        Ok(())
+    }
+
+    fn launch_glimmer(&self, n: u64, port: u16, pick: Preset, again: Option<Preset>) -> Result<(), String> {
+        let wanted = || *self.waiting.lock().unwrap() == Some(n);
+        let t0 = Instant::now();
+        loop {
+            match port_state(port) {
+                Port::Free => break,
+                Port::Taken => return Err(format!("Port {port} is taken by another program. Stop it, or give Glimmer another port in Settings.")),
+                Port::Lingers if t0.elapsed() > PORT_WAIT => return Err(format!("Port {port} isn't free yet. Try again in a minute.")),
+                Port::Lingers => {
+                    if !wanted() {
+                        return Ok(());
+                    }
+                    self.info.lock().unwrap().note = "waiting for its port to be free, up to a minute".into();
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
+        }
+        let free = settled_vram();
+        let preset = match again {
+            Some(p) => p,
+            None => glimmer::choose(pick, free)?,
+        };
+        let log = std::fs::File::create(log_file()).map_err(|e| e.to_string())?;
+        let log2 = log.try_clone().map_err(|e| e.to_string())?;
+        // (held until the child is known, so a Stop now either comes first or finds it)
+        let mut w = self.waiting.lock().unwrap();
+        if *w != Some(n) {
+            return Ok(());
+        }
+        let child = platform::proc::spawn_group(glimmer::command(preset, port).stdin(Stdio::null()).stdout(log).stderr(log2)).map_err(|e| format!("couldn't start Glimmer: {e}"))?;
+        *self.tried.lock().unwrap() = Some((pick, preset, free));
+        *w = None;
+        if pick == Preset::Auto && preset == Preset::Low && again.is_none() {
+            let had = free.map(|f| format!(": {:.1} GB of the card is free", f as f64 / 1024.0)).unwrap_or_default();
+            self.said.lock().unwrap().push(format!("Glimmer starts in Low memory{had}. It writes slower."));
+        }
+        self.launched(child, preset.ctx(), preset != Preset::Low);
+        Ok(())
+    }
+
+    /// A Glimmer this server started ended by itself: why, in words. One that ran out of memory while
+    /// it loaded is started once more in Low memory, if the user left the choice to LocalLM.
+    fn glimmer_ended(&self, prof: &ModelProfile, loading: bool) -> String {
+        let (pick, used, free) = self.tried.lock().unwrap().take().unwrap_or_default();
+        let fault = glimmer::fault(&tail_log(200));
+        if !loading {
+            return if fault == glimmer::Fault::NoRoom { "Glimmer ran out of memory on the graphics card. Low memory leaves it more room.".into() } else { String::new() };
+        }
+        match fault {
+            glimmer::Fault::NoRoom if pick == Preset::Auto && used == Preset::Fast => {
+                self.said.lock().unwrap().push("The card's memory was too full for Glimmer in Fast, so it starts in Low memory. It writes slower.".into());
+                match self.start_glimmer(prof, Some(Preset::Low)) {
+                    Ok(()) => String::new(),
+                    Err(e) => e,
+                }
+            }
+            glimmer::Fault::NoRoom => glimmer::no_room(used, free),
+            glimmer::Fault::Port => format!("Port {} is taken. Try again in a minute, or give Glimmer another port in Settings.", prof.port),
+            glimmer::Fault::Said(why) => why,
+        }
+    }
+
     /// Launches the local server (status becomes Loading). Refuses with `Err` while a previously
     /// launched process is still alive or a server is already running for this profile.
     pub fn start(&self, ctx_size: u64) -> Result<(), String> {
@@ -515,9 +773,12 @@ impl Server {
             return Ok(());
         }
         if self.child_alive().is_some() {
-            return Err("the model is already starting".into());
+            return Err(ALREADY_STARTING.into());
         }
-        if profile_server_pid(prof.port, &prof.model).is_some() {
+        if self.held() {
+            return Err(ALREADY_STARTING.into());
+        }
+        if server_pid(&prof).is_some() {
             return Err("the model server is already running".into());
         }
         {
@@ -527,6 +788,9 @@ impl Server {
             if !kids.is_empty() {
                 return Err("the previous model is still shutting down — try again in a few seconds".into());
             }
+        }
+        if prof.is_glimmer() {
+            return self.start_glimmer(&prof, None);
         }
         let log = std::fs::File::create(log_file()).map_err(|e| e.to_string())?;
         let log2 = log.try_clone().map_err(|e| e.to_string())?;
@@ -587,6 +851,12 @@ impl Server {
             }
             platform::proc::spawn_group(cmd.stdin(Stdio::null()).stdout(log).stderr(log2)).map_err(|e| format!("couldn't start llama-server: {e}"))?
         };
+        self.launched(child, ctx_size, prof.use_script);
+        Ok(())
+    }
+
+    /// The process is there: it's this server's from now on.
+    fn launched(&self, child: std::process::Child, ctx_size: u64, mtp: bool) {
         let pid = child.id() as i32;
         *self.child.lock().unwrap() = Some(child);
         *self.stopping.lock().unwrap() = None;
@@ -601,35 +871,43 @@ impl Server {
         self.by_panel.store(true, Ordering::Relaxed);
         i.status = Status::Loading;
         i.n_ctx = ctx_size;
-        i.mtp = prof.use_script;
+        i.mtp = mtp;
+        i.note.clear();
         drop(i);
         look_now();
-        Ok(())
     }
 
-    /// Asks the server to exit (SIGINT; SIGKILL after 10 s). While a launched process is still
+    /// Asks the server to exit (SIGINT, Glimmer SIGTERM; SIGKILL after 10 s). A start that still waits
+    /// for something is taken back. While a launched process is still
     /// starting up and no server is visible yet, its whole process group is signalled instead.
     pub fn stop(&self) {
         let prof = self.profile.lock().unwrap().clone();
         if prof.is_remote {
             return;
         }
-        let target = match profile_server_pid(prof.port, &prof.model).filter(|&pid| self.may_signal(pid)) {
-            Some(pid) => Some((pid, false)),
+        // (a start holds the lock until its child is known)
+        if self.waiting.lock().unwrap().take().is_some() {
+            self.settle(Status::Stopped, "");
+            return;
+        }
+        let target = match server_pid(&prof).filter(|&pid| self.may_signal(pid)) {
+            Some(pid) => Some((pid, prof.is_glimmer() && leads_group(pid))),
             // spawned with spawn_group, so its pid is the group id
             None => self.child_alive().map(|pid| (pid as i32, true)),
         };
         if let Some((pid, group)) = target {
             self.remember_kids(pid);
+            let sig = if prof.is_glimmer() { Sig::Term } else { Sig::Int };
             if group {
-                platform::proc::signal_group(pid, Sig::Int);
+                platform::proc::signal_group(pid, sig);
             } else {
-                platform::proc::signal(pid, Sig::Int);
+                platform::proc::signal(pid, sig);
             }
             *self.stopping.lock().unwrap() = Some(Instant::now());
             let mut i = self.info.lock().unwrap();
             self.epoch.fetch_add(1, Ordering::SeqCst);
             i.status = Status::Stopping;
+            i.note.clear();
             drop(i);
             look_now();
         }
@@ -716,6 +994,17 @@ impl Server {
     }
 
     fn poll_local(&self, prof: &ModelProfile, v: Option<(u64, u64)>, epoch: u64, ctx: &Repaint) {
+        if self.held() {
+            // nothing is there yet: only the card is shown
+            let mut i = self.info.lock().unwrap();
+            let changed = i.vram != v;
+            i.vram = v;
+            drop(i);
+            if changed {
+                ctx.request_repaint();
+            }
+            return;
+        }
         let mut crashed = false;
         let mut child_pid = None;
         let mut guard = self.child.lock().unwrap();
@@ -730,8 +1019,18 @@ impl Server {
             None => {}
         }
         drop(guard);
-        let pid = profile_server_pid(prof.port, &prof.model);
+        if crashed && prof.is_glimmer() {
+            let loading = self.info.lock().unwrap().status == Status::Loading;
+            let why = self.glimmer_ended(prof, loading);
+            if !self.held() {
+                self.settle(Status::Crashed, &why);
+            }
+            ctx.request_repaint();
+            return;
+        }
+        let pid = server_pid(prof);
         let since_stop = *self.stopping.lock().unwrap();
+        let mut glimmer_ctx = None;
         let status = match (pid, since_stop) {
             // launched but not a visible server yet (script / launcher still starting up)
             (None, Some(t)) if child_pid.is_some() => {
@@ -761,11 +1060,27 @@ impl Server {
                 if !self.may_signal(pid) {
                     // (under test: a server this one didn't launch is never signalled)
                 } else if t.elapsed() > KILL_AFTER {
-                    self.kill_tree(pid, false);
+                    self.kill_tree(pid, prof.is_glimmer() && leads_group(pid));
                 } else {
                     self.remember_kids(pid);
                 }
                 Status::Stopping
+            }
+            (Some(pid), None) if prof.is_glimmer() => {
+                let list = glimmer::key().and_then(|k| http_get_with(prof.port, "/v1/models", Some(&k)));
+                match list {
+                    Some((200, body)) => match glimmer::context_in(&body) {
+                        Some(n) => {
+                            glimmer_ctx = Some(n);
+                            self.was_up.store(pid, Ordering::Relaxed);
+                            Status::Ready
+                        }
+                        None => Status::Loading,
+                    },
+                    // busy, not loading: a task mustn't end over it
+                    _ if self.was_up.load(Ordering::Relaxed) == pid => Status::Ready,
+                    _ => Status::Loading,
+                }
             }
             (Some(_), None) => match http_get(prof.port, "/health") {
                 Some((200, ref body)) => {
@@ -786,7 +1101,12 @@ impl Server {
         let mut mtp = None;
         // the server answered the reads below, so n_ctx / mtp need not be read again
         let mut answered = false;
-        if status == Status::Ready && (self.info.lock().unwrap().status != Status::Ready || !self.ctx_known.load(Ordering::Relaxed)) {
+        let runs = pid.filter(|_| prof.is_glimmer()).and_then(|p| glimmer_args(p, Preset::of_args)).flatten();
+        if let Some(p) = runs {
+            n_ctx = glimmer_ctx.filter(|n| *n > 0).or(Some(p.ctx()));
+            mtp = Some(p != Preset::Low);
+            answered = true;
+        } else if status == Status::Ready && (self.info.lock().unwrap().status != Status::Ready || !self.ctx_known.load(Ordering::Relaxed)) {
             if let Some((200, body)) = http_get(prof.port, "/health") {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
                     answered = true;
@@ -824,6 +1144,10 @@ impl Server {
         if self.epoch.load(Ordering::SeqCst) == epoch {
             changed |= i.status != status;
             i.status = status;
+            i.preset = runs.map_or("", Preset::name);
+            if status != Status::Crashed {
+                i.note.clear();
+            }
             if let Some(n) = n_ctx {
                 i.n_ctx = n;
             }

@@ -44,7 +44,13 @@ pub enum Cmd {
     StartModel,
     StopModel,
     SetCtx { ctx: u64 },
+    /// Another profile comes into use. When both are this computer's and the one in use runs, it stops
+    /// and the other starts (`Ev::AskSwitch` first, if someone is using it).
     SelectProfile { idx: usize },
+    /// The answer to `Ev::AskSwitch`: do it, whoever is using the model that runs.
+    SwitchModel { id: String },
+    /// How Glimmer is started (`glimmer::Preset`'s key), for the profile `id`.
+    SetPreset { id: String, preset: String },
     SetSetting { key: String, value: Value },
     GetLog,
     Shutdown { stop_model: bool },
@@ -83,6 +89,9 @@ pub enum Ev {
         edit: Option<usize>,
         reason: String,
     },
+    /// The model `from` is in use (`why`), and it has to stop for `to` to start: `Cmd::SwitchModel`
+    /// with `id` does it.
+    AskSwitch { id: String, from: String, to: String, why: String },
     /// Sent only to the client that asked for a chat that does not exist (any command naming it).
     NoChat { id: String },
     /// Sent only to the client whose `Export` named an existing file without `overwrite`.
@@ -112,6 +121,15 @@ pub struct StateView {
     #[serde(default)]
     pub ram: Option<(u64, u64)>,
     pub mtp: bool,
+    /// What the model waits for while it loads, or why it didn't start.
+    #[serde(default)]
+    pub note: String,
+    /// The local model is Glimmer: its preset as picked (`glimmer::Preset`'s key), and the name of the
+    /// one it runs with ("" while it doesn't).
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub preset_now: String,
     pub profile: String,
     pub profiles: Vec<String>,
     pub active_profile: usize,
@@ -142,6 +160,8 @@ pub struct LocalView {
     pub name: String,
     pub status: Status,
     pub n_ctx: u64,
+    #[serde(default)]
+    pub note: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

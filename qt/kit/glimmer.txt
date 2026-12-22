@@ -1,0 +1,62 @@
+# Glimmer beside another local model, in the window: the list, its presets, Start, a reply, the change of models with and
+# without a reply on its way, Automatic with little room on the card. On a home made by tests/glimmer/stand_in.py --make
+# HOME, with DRIVE_ENV="PATH=HOME/bin:/usr/bin:/bin" (its nvidia-smi). Both engines are stand-ins on ports of their own.
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_LOAD_MS=500
+mark loaded
+app setting:theme="THEME"
+app setting:auto_start=true
+app resize:1240x860
+app newchat
+do serverwait:stopped
+do modelmenu
+app wait:400
+do shot:SHOTS/glimmer/THEME-models.png
+do closeall
+do profile:1
+app wait:600
+do ctxmenu
+app wait:400
+do shot:SHOTS/glimmer/THEME-presets.png
+do closeall
+do startmodel
+do serverwait:loading
+app wait:300
+do shot:SHOTS/glimmer/THEME-loading.png
+mark up
+do serverwait:ready
+says server ready
+do send:Hello there
+app wait:300
+do waitreply
+app wait:400
+do shot:SHOTS/glimmer/THEME-reply.png
+do settings:model
+app wait:400
+do shot:SHOTS/glimmer/THEME-settings.png
+do settingsclose
+# a reply on its way: the change asks, and No leaves it
+do send:[[slow]] tell me more
+app wait:900
+mark asks
+do profile:0
+app wait:900
+do shot:SHOTS/glimmer/THEME-asks.png
+do switch:no
+says switch Stop Muse Glimmer 1.5 30B?
+do waitreply
+do serverwait:ready
+# none on its way: it says so in a line, and they change places
+app wait:2600
+mark swap
+do profile:0
+app wait:500
+do shot:SHOTS/glimmer/THEME-swap.png
+app wait:1500
+do serverwait:ready
+says server ready
+app wait:300
+do shot:SHOTS/glimmer/THEME-other.png
+mark done
+do stopmodel
+do serverwait:stopped
+quit

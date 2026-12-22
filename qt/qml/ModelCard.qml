@@ -25,6 +25,10 @@ Item {
     readonly property bool running: server === "ready" || server === "loading" || server === "stopping"
     readonly property real ram: ramTotal > 0 ? ramUsed / ramTotal : 0
     readonly property real vram: vramTotal > 0 ? vramUsed / vramTotal : 0
+    // what it waits for while it loads, or why it didn't start
+    property string detail: ""
+    // Glimmer's preset it runs with
+    property string preset: ""
     // seconds the model has been loading
     property int loadSecs: 0
     // the name and Start with its word fit beside each other
@@ -240,7 +244,7 @@ Item {
             Caps {
                 anchors.verticalCenter: parent.verticalCenter
                 // (the context is known once the server says it)
-                text: card.server === "ready" ? (card.context !== "" ? qsTr("Ready · %1 context").arg(card.context) : qsTr("Ready")) : card.server === "loading" ? qsTr("Loading · %1 s").arg(card.loadSecs) : card.server === "stopping" ? qsTr("Stopping") : card.server === "failed" ? qsTr("Didn't start · see log") : card.context !== "" ? qsTr("Stopped · %1 context").arg(card.context) : qsTr("Stopped")
+                text: card.server === "ready" ? (card.context === "" ? qsTr("Ready") : card.preset !== "" ? qsTr("Ready · %1 · %2").arg(card.context).arg(card.preset) : qsTr("Ready · %1 context").arg(card.context)) : card.server === "loading" ? qsTr("Loading · %1 s").arg(card.loadSecs) : card.server === "stopping" ? qsTr("Stopping") : card.server === "failed" ? qsTr("Didn't start · see log") : card.context !== "" ? qsTr("Stopped · %1 context").arg(card.context) : qsTr("Stopped")
                 color: card.server === "loading" || card.server === "stopping" ? Theme.warn : card.server === "failed" ? Theme.bad : Theme.textMuted
             }
 
@@ -258,8 +262,20 @@ Item {
             }
 
             HoverHandler {
-                enabled: sub.opens
-                cursorShape: Qt.PointingHandCursor
+                id: subHover
+
+                cursorShape: sub.opens ? Qt.PointingHandCursor : Qt.ArrowCursor
+            }
+        }
+
+        // (the reason in full, where the card has room for a word only)
+        Loader {
+            anchors.fill: sub
+            active: subHover.hovered && card.detail !== "" && (card.server === "failed" || card.server === "loading")
+
+            sourceComponent: Tip {
+                text: card.detail
+                visible: true
             }
         }
 

@@ -55,6 +55,8 @@ FormDialog {
     readonly property bool running: Backend.serverState === "ready" || Backend.serverState === "loading" || Backend.serverState === "stopping"
     // the model running now is this profile's
     readonly property bool locked: running && !Backend.remote && index === active
+    // Glimmer's own start script knows its files and its port
+    readonly property bool glimmer: !remote && !script && index >= 0 && index < profiles.length && profiles[index].model === "glimmer-exl3-cpp/models/honkware-uncensored-sc"
 
     function edit(i: int) {
         seen = Backend.profileList();
@@ -276,6 +278,7 @@ FormDialog {
     }
 
     FormRow {
+        visible: !ed.glimmer
         label: qsTr("Runs")
         enabled: !ed.locked
         note: ed.locked ? qsTr("Stop the model to change how it starts.") : ""
@@ -385,7 +388,7 @@ FormDialog {
 
     FormRow {
         label: ed.company ? qsTr("Model") : ed.remote ? qsTr("Model ID") : qsTr("Model file")
-        enabled: !ed.locked
+        enabled: !ed.locked && !ed.glimmer
         note: {
             const m = ed.chosen;
             if (!ed.company)
@@ -471,7 +474,7 @@ FormDialog {
     }
 
     FormRow {
-        visible: !ed.remote
+        visible: !ed.remote && !ed.glimmer
         label: qsTr("Launch")
         enabled: !ed.locked
 
@@ -487,7 +490,7 @@ FormDialog {
     }
 
     FormRow {
-        visible: !ed.remote && !ed.script
+        visible: !ed.remote && !ed.script && !ed.glimmer
         label: qsTr("mmproj")
         enabled: !ed.locked
 
@@ -501,7 +504,7 @@ FormDialog {
     }
 
     FormRow {
-        visible: !ed.remote && !ed.script
+        visible: !ed.remote && !ed.script && !ed.glimmer
         label: qsTr("Extra args")
         enabled: !ed.locked
 

@@ -8,7 +8,7 @@
 mod tui;
 
 // the engine's modules under the names `tui.rs` uses (`crate::store` and so on)
-use llm_panel_engine::{daemon, md_parse as md, memory, plan, platform, programs, proto, server, setup, store};
+use llm_panel_engine::{daemon, glimmer, md_parse as md, memory, plan, platform, programs, proto, server, setup, store};
 
 const USAGE: &str = "\
 locallm                  open LocalLM's window
@@ -18,6 +18,7 @@ locallm status           show what the daemon and model are doing
 locallm stop             stop the daemon and the model  (--keep-model leaves the model loaded)
 locallm install-service  write a systemd user unit that starts the daemon at login
 locallm setup            first-time install in the terminal  (--ctx N, --no-opencode, --force)
+locallm setup glimmer    Muse Glimmer 1.5 30B, a second model: what it needs, then asks  (--yes)
 locallm --version        print the version";
 
 fn main() {

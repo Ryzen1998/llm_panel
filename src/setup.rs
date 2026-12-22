@@ -3,6 +3,8 @@
 //! CUDA 13 cuBLAS (no sudo needed), Qwen4-35B-A3B-Unbound-NVFP4.basalt (~34.4 GB),
 //! and OpenCode wired directly to Basalt. The wizard's state and the install are here; the egui
 //! app draws it (`setup_ui.rs`).
+pub mod glimmer;
+
 use crate::programs::{self, CLI};
 use crate::platform::{self, Sig};
 use crate::repaint::Repaint;
@@ -65,7 +67,8 @@ pub fn place_setup_profile(profiles: &mut Vec<ModelProfile>, new: ModelProfile) 
 }
 
 pub fn needs_setup() -> bool {
-    !(server::has_basalt() && has_basalt_model() && start_script().is_file())
+    // (one local model is enough: Glimmer whole in its folder counts)
+    !(server::has_basalt() && has_basalt_model() && start_script().is_file()) && !crate::glimmer::missing(&crate::glimmer::folder()).is_empty()
 }
 
 /// The script that starts the bundled model by hand: `start-server.sh`, or `start-server.cmd` on
@@ -765,11 +768,22 @@ fn write_basalt_configs(ctx_size: u64, ple_io: &str, ram_reserve_mib: u64, resid
     Ok(kept)
 }
 
-/// Adds/updates the `basalt` provider in `~/.config/opencode/opencode.json`, keeping everything else.
+/// OpenCode's entry for a model and its shown name: Glimmer has one of its own, so each local model's
+/// stays right while the other one is in use.
+pub fn opencode_provider(prof: &ModelProfile) -> (&'static str, &'static str) {
+    if prof.is_glimmer() { ("glimmer", "Glimmer (Local)") } else { ("basalt", "Basalt (Local)") }
+}
+
+/// Adds/updates a model's provider (`basalt`, or [`opencode_provider`]'s) in `~/.config/opencode/opencode.json`, keeping everything else.
 /// If the existing file can't be read as a JSON object (e.g. it has comments), it is left untouched
 /// and an error is returned — never replaced with a fresh config. A real key isn't written there:
 /// OpenCode reads it from the environment it's started with (`{env:…}` in its config).
 pub fn merge_opencode_config(base_url: &str, api_key: &str, model_id: &str, model_name: &str, ctx_size: u64) -> Result<(), String> {
+    merge_opencode(("basalt", "Basalt (Local)"), base_url, api_key, model_id, model_name, ctx_size)
+}
+
+/// [`merge_opencode_config`] under the provider `(id, name)`.
+pub fn merge_opencode((provider, provider_name): (&str, &str), base_url: &str, api_key: &str, model_id: &str, model_name: &str, ctx_size: u64) -> Result<(), String> {
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
     let cfg_dir = home.join(".config/opencode");
     let _ = std::fs::create_dir_all(&cfg_dir);
@@ -783,7 +797,7 @@ pub fn merge_opencode_config(base_url: &str, api_key: &str, model_id: &str, mode
             Ok(v) if v.is_object() => v,
             _ => {
                 return Err(format!(
-                    "{} isn't plain JSON (comments?) — left it untouched; add the Basalt provider there by hand",
+                    "{} isn't plain JSON (comments?) — left it untouched; add the model there by hand",
                     cfg_path.display()
                 ));
             }
@@ -797,7 +811,7 @@ pub fn merge_opencode_config(base_url: &str, api_key: &str, model_id: &str, mode
     obj.entry("$schema")
         .or_insert_with(|| serde_json::json!("https://opencode.ai/config.json"));
     obj.entry("model")
-        .or_insert_with(|| serde_json::json!(format!("basalt/{model_id}")));
+        .or_insert_with(|| serde_json::json!(format!("{provider}/{model_id}")));
 
     let providers = obj
         .entry("provider")
@@ -806,10 +820,10 @@ pub fn merge_opencode_config(base_url: &str, api_key: &str, model_id: &str, mode
         *providers = serde_json::json!({});
     }
     providers.as_object_mut().unwrap().insert(
-        "basalt".into(),
+        provider.into(),
         serde_json::json!({
             "npm": "@ai-sdk/openai-compatible",
-            "name": "Basalt (Local)",
+            "name": provider_name,
             "options": {
                 "baseURL": base_url,
                 "apiKey": api_key
@@ -1083,6 +1097,9 @@ pub fn download_detail(cur: u64, expected: u64, mbps: f64) -> String {
 
 /// `llm-panel setup`: the same install as the GUI wizard, with progress printed to the terminal.
 pub fn run_cli(args: &[String]) -> Result<(), String> {
+    if args.first().is_some_and(|a| a == "glimmer") {
+        return glimmer::run_cli(&args[1..]);
+    }
     // the GUI and the daemon keep settings in memory and would overwrite what setup saves
     let _lock = crate::daemon::take_lock().ok_or_else(|| {
         format!("LocalLM is running (the window or the daemon) — close the window or run `{CLI} stop` first, then run setup again")

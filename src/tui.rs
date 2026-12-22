@@ -5,6 +5,7 @@ use crate::daemon;
 use crate::memory;
 use crate::md::{self, Block as MdBlock};
 use crate::proto::{ChatMeta, Cmd, Ev, StateView};
+use crate::glimmer::Preset;
 use crate::server::{CTX_CHOICES, Status};
 use crate::store::{self, Chat, Message, fmt_k};
 use base64::Engine;
@@ -567,6 +568,11 @@ enum Act {
     StopModel,
     CtxMenu,
     SetCtx(u64),
+    /// How Glimmer runs, and one of its presets.
+    RunsMenu,
+    SetRuns(String),
+    /// One local model stops for this one.
+    Switch(String),
     ToggleThink,
     ToggleReasoning,
     Compact,
@@ -1108,6 +1114,9 @@ impl Tui {
                     self.pick(&format!("Chats matching “{query}”"), items);
                 }
             }
+            Ev::AskSwitch { id, from, to, why } => {
+                self.modal = Modal::Confirm { text: format!("{why} Stop {from} and start {to}?"), act: Act::Switch(id) };
+            }
             Ev::ExportExists { chat_id, path } => {
                 let name = PathBuf::from(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
                 self.modal = Modal::Confirm { text: format!("“{name}” already exists. Replace it?"), act: Act::ExportOverwrite(chat_id, path) };
@@ -1228,7 +1237,11 @@ impl Tui {
                 add("Stop model  (Ctrl+G)", Act::StopModel);
             } else {
                 add("Start model  (Ctrl+G)", Act::StartModel);
-                add("Context size…", Act::CtxMenu);
+                if st.is_some_and(|s| s.preset.is_some()) {
+                    add("How it runs…", Act::RunsMenu);
+                } else {
+                    add("Context size…", Act::CtxMenu);
+                }
             }
         }
         add(if self.flag("thinking") { "Thinking: turn off  (Ctrl+T)" } else { "Thinking: turn on  (Ctrl+T)" }, Act::ToggleThink);
@@ -1304,6 +1317,16 @@ impl Tui {
                 self.pick("Context size", items);
             }
             Act::SetCtx(v) => self.cmd(Cmd::SetCtx { ctx: v }),
+            Act::RunsMenu => {
+                let items = Preset::ALL.iter().map(|p| (format!("{} · {}", p.name(), p.hint()), Act::SetRuns(p.key().into()))).collect();
+                self.pick("How Glimmer runs", items);
+            }
+            Act::SetRuns(preset) => {
+                if let Some(id) = self.st.as_ref().and_then(|s| s.local.as_ref()).map(|l| l.id.clone()) {
+                    self.cmd(Cmd::SetPreset { id, preset });
+                }
+            }
+            Act::Switch(id) => self.cmd(Cmd::SwitchModel { id }),
             Act::ToggleThink => {
                 let on = !self.flag("thinking");
                 // set it locally too, so a second press before the daemon's echo flips it back
@@ -1505,11 +1528,13 @@ impl Tui {
     fn opencode_job(&mut self) -> Option<Job> {
         let bin = crate::setup::opencode_bin().unwrap_or_else(|| PathBuf::from("opencode"));
         let (prof, base, model) = self.profile_endpoint();
-        let key = if prof.api_key.trim().is_empty() { "local".to_string() } else { prof.api_key.trim().to_string() };
-        if let Err(e) = crate::setup::merge_opencode_config(&base, &key, &model, &prof.name, self.n_ctx()) {
+        let key = Some(prof.request_key()).filter(|k| !k.is_empty()).unwrap_or_else(|| "local".into());
+        if let Err(e) = crate::setup::merge_opencode(crate::setup::opencode_provider(&prof), &base, &key, &model, &prof.name, self.n_ctx()) {
             self.err(e);
         }
-        Some(Job { program: bin, args: vec![], env: ("OPENAI_API_KEY".into(), key), label: "OpenCode".into() })
+        // (OpenCode's own default stays; Glimmer is named for this start)
+        let args = if prof.is_glimmer() { vec!["--model".into(), format!("glimmer/{model}")] } else { vec![] };
+        Some(Job { program: bin, args, env: ("OPENAI_API_KEY".into(), key), label: "OpenCode".into() })
     }
 
     fn aider_job(&mut self) -> Option<Job> {
@@ -1525,7 +1550,7 @@ impl Tui {
                 "input_cost_per_token": 0, "output_cost_per_token": 0, "litellm_provider": "openai", "mode": "chat"}})
             .to_string(),
         );
-        let key = if prof.api_key.trim().is_empty() { "none".to_string() } else { prof.api_key.trim().to_string() };
+        let key = Some(prof.request_key()).filter(|k| !k.is_empty()).unwrap_or_else(|| "none".into());
         let args = ["--model", &key_name, "--openai-api-base", &base, "--edit-format", "diff", "--model-metadata-file", &meta.to_string_lossy(), "--analytics-disable", "--no-show-model-warnings", "--no-check-update"]
             .iter()
             .map(|s| s.to_string())

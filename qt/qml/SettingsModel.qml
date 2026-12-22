@@ -22,7 +22,13 @@ SettingsSheet {
     readonly property bool shared: !!active && (s.code_plan_model === active.id || s.code_build_model === active.id)
     readonly property bool running: !remote && (server === "ready" || server === "loading" || server === "stopping")
     readonly property var choices: JSON.parse(Backend.contextChoices())
+    readonly property bool glimmer: !remote && Backend.glimmer
     readonly property string contextText: {
+        if (glimmer) {
+            for (const p of JSON.parse(Backend.presetChoices()))
+                if (p.key === Backend.preset)
+                    return qsTr("%1 · %2 tokens").arg(p.label).arg(p.context);
+        }
         for (const c of choices)
             if (c.tokens === Backend.contextChoice)
                 return qsTr("%1 tokens").arg(c.label);
@@ -49,6 +55,7 @@ SettingsSheet {
     readonly property alias contextMenu: ctxMenu
 
     signal logAsked
+    signal glimmerAsked
 
     // Copy, and that it was: `source` gives the text when it's pressed ("" copies nothing)
     component CopyButton: PushButton {
@@ -129,9 +136,17 @@ SettingsSheet {
 
     SettingSection {
         title: qsTr("Models")
-        caption: (pg.profiles.length === 1 ? qsTr("1 profile") : qsTr("%1 profiles").arg(pg.profiles.length)) + (pg.running ? qsTr(" · stop the model to switch") : "")
+        caption: (pg.profiles.length === 1 ? qsTr("1 profile") : qsTr("%1 profiles").arg(pg.profiles.length)) + (pg.running ? qsTr(" · switching stops the one that runs") : "")
         first: true
         tools: [
+            // the second model, while it isn't in the list
+            PushButton {
+                objectName: "model-glimmer"
+                visible: GlimmerSetup.offered && !pg.profiles.some(p => p.glimmer)
+                iconName: "download"
+                text: qsTr("Set up Glimmer…")
+                onClicked: pg.glimmerAsked()
+            },
             PushButton {
                 iconName: "plus"
                 text: qsTr("Add a profile")
@@ -239,7 +254,8 @@ SettingsSheet {
                         visible: !prof.modelData.active
                         size: "sm"
                         text: qsTr("Use")
-                        enabled: !pg.running || (pg.shared && prof.modelData.remote)
+                        // (another one on this computer: the two change places)
+                        enabled: !pg.running || !prof.modelData.remote || pg.shared
                         onClicked: Backend.selectProfile(prof.index)
                     }
 
@@ -267,10 +283,10 @@ SettingsSheet {
         caption: pg.remote ? qsTr("a model elsewhere") : qsTr("the model on this computer")
 
         SettingRow {
-            label: qsTr("Context size")
-            desc: pg.remote ? "" : qsTr("How much of a conversation the model sees. Changing it while the model runs reloads it.")
+            label: pg.glimmer ? qsTr("How it runs") : qsTr("Context size")
+            desc: pg.remote ? "" : pg.glimmer ? (Backend.presetNow !== "" ? qsTr("Runs as %1 now. ").arg(Backend.presetNow) : "") + qsTr("Automatic looks at the card's free memory at each start: Fast if it fits, else Low memory. Changing it while the model runs reloads it.") : qsTr("How much of a conversation the model sees. Changing it while the model runs reloads it.")
             why: pg.remote ? qsTr("Set in the profile (the pencil above): the endpoint's model has its own.") : ""
-            words: qsTr("tokens ctx window")
+            words: qsTr("tokens ctx window context preset fast low memory safe")
 
             Dropdown {
                 id: ctxButton

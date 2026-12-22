@@ -128,6 +128,9 @@ pub struct ModelProfile {
     pub default_ctx: u64,
     /// Local only: extra CLI args passed to llama-server.
     pub extra_args: String,
+    /// Glimmer only: how it's started (`glimmer::Preset`'s key; none: Automatic).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub preset: String,
 }
 
 impl Default for ModelProfile {
@@ -146,6 +149,7 @@ impl Default for ModelProfile {
             api_key: String::new(),
             default_ctx: 131072,
             extra_args: String::new(),
+            preset: String::new(),
         }
     }
 }
@@ -189,6 +193,9 @@ impl ModelProfile {
             "qwen4-unbound"
         } else if self.model.is_empty() {
             "local-model"
+        } else if self.is_glimmer() {
+            // (its folder's name, as its server lists it)
+            self.model.rsplit('/').next().unwrap_or(&self.model)
         } else {
             &self.model
         }
@@ -268,6 +275,9 @@ pub struct Settings {
     /// egui app has no artifacts and leaves it alone; see `Core::set_artifacts_rule`).
     #[serde(default = "default_true")]
     pub artifacts: bool,
+    /// The user took Glimmer out of the list of models: it isn't put back (`glimmer::list_in`).
+    #[serde(skip_serializing_if = "is_false")]
+    pub glimmer_removed: bool,
     /// Set by [`Settings::load`] when `panel-state.json` exists but couldn't be read or parsed.
     /// Defaults are in use; the message says where the file was copied to, or that nothing is saved
     /// over it. Never serialized.
@@ -329,6 +339,7 @@ impl Default for Settings {
             term_height: default_term_height(),
             memory: true,
             artifacts: true,
+            glimmer_removed: false,
             load_error: None,
             keys_seen: Default::default(),
             keep_file: false,
@@ -346,7 +357,9 @@ impl Settings {
     /// `panel-state.json.corrupt-<timestamp>` first. One that can't be read (its permissions, a
     /// disk error) or copied is never saved over (`keep_file`): the next start may read it.
     pub fn load() -> Self {
-        Self::load_from(&Self::path())
+        let mut s = Self::load_from(&Self::path());
+        crate::glimmer::list_in(&mut s);
+        s
     }
     fn load_from(path: &Path) -> Self {
         let failed = |why: String, keep_file: bool, then: String| Self {

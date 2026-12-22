@@ -152,6 +152,13 @@ pub struct Status {
     pub local_name: String,
     pub local_state: String,
     pub local_ctx: u64,
+    /// What the model waits for while it loads, or why it didn't start ("" when there's nothing more
+    /// to say than its state).
+    pub server_detail: String,
+    /// The local model is Glimmer: its preset's key as picked, and the name of the one it runs with.
+    pub glimmer: bool,
+    pub preset: String,
+    pub preset_now: String,
     /// The Code screen's last write to the settings that `settings` holds (`hub::Msg::CodeWrote`).
     pub code_wrote: u64,
 }
@@ -167,7 +174,7 @@ fn state_name(s: Server) -> &'static str {
 }
 
 /// What the model card asks of the model server.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ServerAct {
     Start,
     Stop,
@@ -175,6 +182,16 @@ pub enum ServerAct {
     Profile(usize),
     /// This context size; picked while the local model runs, it stops and starts again with it.
     Context(u64),
+    /// Glimmer's preset, by its key; picked while it runs, it stops and starts again with it.
+    Preset(String),
+    /// The answer to `Out::AskSwitch`.
+    Switch(String),
+}
+
+/// What the model starts again with once it has stopped.
+enum Reload {
+    Context(u64),
+    Preset { id: String, preset: String },
 }
 
 /// A view's chat as it changed, for its `MessageModel`.
@@ -225,6 +242,8 @@ pub enum Out {
     /// Remember this: the fact the model suggests for a message.
     Fact { view: u64, msg: usize, fact: String },
     Found { query: String, hits: Vec<FoundChat> },
+    /// `from` is in use (`why`) and has to stop for `to`: the profile's id, for `ServerAct::Switch`.
+    AskSwitch { id: String, from: String, to: String, why: String },
     /// A reply ended while the window wasn't in front, and the user asked to be told.
     Notify { title: String, body: String },
 }
@@ -385,7 +404,7 @@ pub struct Session {
     /// Each profile's engine (`server::engine_name`), worked out when the profiles change.
     engines: Vec<String>,
     /// A context size picked while the model ran: once it has stopped, it starts with this.
-    reload: Option<u64>,
+    reload: Option<Reload>,
     /// Under test (`own_server_only`): no local profile may use the owner's server's port.
     test: bool,
     /// The window is in front (a reply that ends while it isn't may be told of).
@@ -730,6 +749,12 @@ impl Session {
         Ok(())
     }
 
+    /// Glimmer's setup is done (under test nothing is there, so the list stays as it is).
+    pub fn glimmer_installed(&mut self) {
+        self.core.glimmer_installed();
+        self.absorb();
+    }
+
     /// The Code screen's word on whether its agent uses the model.
     pub fn set_agent_use(&mut self, agent: AgentUse) {
         self.core.agent = agent;
@@ -858,6 +883,21 @@ impl Session {
                 self.core.handle(SELF, Cmd::StopModel);
             }
             ServerAct::Profile(idx) => self.core.handle(SELF, Cmd::SelectProfile { idx }),
+            ServerAct::Switch(id) => self.core.handle(SELF, Cmd::SwitchModel { id }),
+            ServerAct::Preset(preset) => {
+                let Some(st) = self.state.as_ref() else { return };
+                let Some(l) = st.local.as_ref().filter(|_| st.preset.as_ref().is_some_and(|p| *p != preset)) else { return };
+                let id = l.id.clone();
+                if !matches!(l.status, Server::Ready | Server::Loading) {
+                    self.core.handle(SELF, Cmd::SetPreset { id, preset });
+                } else if self.core.agent.task() {
+                    let text = "The coding agent is using the model. Change this when its task ends, or stop the task first.".into();
+                    self.out.push(Out::Toast { text, err: true, stay: false });
+                } else {
+                    self.reload = Some(Reload::Preset { id, preset });
+                    self.core.handle(SELF, Cmd::StopModel);
+                }
+            }
             ServerAct::Context(ctx) => {
                 let st = self.state.as_ref();
                 let up = st.and_then(|s| s.local.as_ref()).is_some_and(|l| matches!(l.status, Server::Ready | Server::Loading));
@@ -868,7 +908,7 @@ impl Session {
                     let text = "The coding agent is using the model. Change the context size when its task ends, or stop the task first.".into();
                     self.out.push(Out::Toast { text, err: true, stay: false });
                 } else if st.is_some_and(|s| s.ctx_sel != ctx) {
-                    self.reload = Some(ctx);
+                    self.reload = Some(Reload::Context(ctx));
                     self.core.handle(SELF, Cmd::StopModel);
                 }
             }
@@ -879,9 +919,11 @@ impl Session {
     /// A reload waiting for the model to stop: now that it has, it starts with the new size.
     fn reload_now(&mut self) -> bool {
         let stopped = self.state.as_ref().and_then(|s| s.local.as_ref()).is_some_and(|l| matches!(l.status, Server::Stopped | Server::Crashed));
-        let Some(ctx) = self.reload.filter(|_| stopped) else { return false };
-        self.reload = None;
-        self.core.handle(SELF, Cmd::SetCtx { ctx });
+        let Some(r) = self.reload.take_if(|_| stopped) else { return false };
+        self.core.handle(SELF, match r {
+            Reload::Context(ctx) => Cmd::SetCtx { ctx },
+            Reload::Preset { id, preset } => Cmd::SetPreset { id, preset },
+        });
         self.core.handle(SELF, Cmd::StartModel);
         true
     }
@@ -1087,6 +1129,7 @@ impl Session {
                     }
                 }
                 Ev::ExportExists { path, .. } => self.out.push(Out::Toast { text: format!("{path} already exists"), err: true, stay: false }),
+                Ev::AskSwitch { id, from, to, why } => self.out.push(Out::AskSwitch { id, from, to, why }),
                 Ev::Found { query, hits } => self.out.push(Out::Found { query, hits }),
                 Ev::Log { .. } | Ev::Bye => {}
             }
@@ -1405,7 +1448,7 @@ impl Session {
             server_state: state_name(st.status).into(),
             server_note: self.server_note(),
             model_name: st.profile.clone(),
-            model_short: st.profile.split_whitespace().next().unwrap_or_default().to_string(),
+            model_short: llm_panel_engine::glimmer::short_name(&st.profile).to_string(),
             model_id: profile.api_model_id().to_string(),
             server_address: address(&profile),
             context_tokens: st.n_ctx,
@@ -1454,6 +1497,10 @@ impl Session {
             local_name: st.local.as_ref().map(|l| l.name.clone()).unwrap_or_default(),
             local_state: st.local.as_ref().map(|l| state_name(l.status)).unwrap_or_default().into(),
             local_ctx: st.local.as_ref().map(|l| l.n_ctx).unwrap_or_default(),
+            server_detail: st.note.clone(),
+            glimmer: st.preset.is_some(),
+            preset: st.preset.clone().unwrap_or_default(),
+            preset_now: st.preset_now.clone(),
             code_wrote: self.code_wrote,
         }
     }
@@ -1476,6 +1523,7 @@ impl Session {
                     "company": p.company().map(|v| v.name()).unwrap_or_default(),
                     "noKey": p.company().is_some() && p.api_key.trim().is_empty(),
                     "levels": p.levels().iter().map(|l| l.key()).collect::<Vec<_>>(),
+                    "glimmer": p.is_glimmer(),
                     "model": p.api_model_id(),
                     "file": if p.is_remote { String::new() } else { p.model.clone() },
                     "engine": self.engines.get(i).cloned().unwrap_or_default(),
@@ -1523,8 +1571,11 @@ impl Session {
         let auto = st.settings.get("auto_start").and_then(Value::as_bool).unwrap_or(true);
         let (what, again) = match st.status {
             Server::Ready => return String::new(),
+            Server::Loading if !st.note.is_empty() => return format!("The model is loading: {}.", st.note.trim_end_matches('.')),
             Server::Loading => return "The model is loading…".into(),
             Server::Stopping => return "The model server is stopping…".into(),
+            // (its own words end with a full stop)
+            Server::Crashed if !st.note.is_empty() => (st.note.trim_end_matches('.'), " again"),
             Server::Crashed => ("The model server stopped unexpectedly (Ctrl+L shows its log)", " again"),
             Server::Stopped => ("The model server isn't running", ""),
         };

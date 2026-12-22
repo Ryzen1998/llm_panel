@@ -21,6 +21,7 @@ pub mod core;
 pub mod daemon;
 pub mod dsh;
 pub mod effort;
+pub mod glimmer;
 pub mod guard;
 pub mod jcode;
 pub mod keys;

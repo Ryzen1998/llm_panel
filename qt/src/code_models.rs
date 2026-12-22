@@ -19,7 +19,12 @@ pub fn vendors_port() -> Option<u16> {
 
 /// Whether the screen has a choice of models: not in a test with only the scripted coder.
 pub fn choice() -> bool {
-    !hub::testing() || vendors_port().is_some()
+    !hub::testing() || vendors_port().is_some() || glimmer_port().is_some()
+}
+
+/// Under test: the port of a Glimmer that runs already (`hub::settings`): the Code screen uses it as it is.
+pub fn glimmer_port() -> Option<u16> {
+    std::env::var("LLM_PANEL_QT_GLIMMER").ok().and_then(|p| p.parse().ok()).filter(|p| *p != 8080)
 }
 
 /// The settings as dsh is given them: under test the local model is the scripted coder.
@@ -27,7 +32,7 @@ pub fn as_given(s: &Settings) -> Settings {
     let mut s = s.clone();
     if hub::testing() {
         let port = std::env::var("LLM_PANEL_QT_CODE_LLM").ok().and_then(|p| p.parse().ok()).unwrap_or(9);
-        s.profiles.iter_mut().filter(|p| !p.is_remote).for_each(|p| p.port = port);
+        s.profiles.iter_mut().filter(|p| !p.is_remote && !(p.is_glimmer() && glimmer_port().is_some())).for_each(|p| p.port = port);
     }
     s
 }
@@ -41,7 +46,7 @@ fn local(shown: Option<&Shown>) -> Option<LocalServer> {
         "failed" => Status::Crashed,
         _ => Status::Stopped,
     };
-    Some(LocalServer { id: s.local_id.clone(), status, n_ctx: if hub::testing() { 0 } else { s.local_ctx } })
+    Some(LocalServer { id: s.local_id.clone(), status, n_ctx: if hub::testing() && glimmer_port().is_none() { 0 } else { s.local_ctx } })
 }
 
 /// Brings the state's models up to date (`CodeState::follow_models`).
@@ -64,7 +69,7 @@ pub fn stale(st: &CodeState, s: &Settings, shown: Option<&Shown>, view: &watch::
 }
 
 fn model_json(m: &CodeModel) -> Value {
-    json!({"id": m.id, "name": m.name, "goesTo": m.goes_to.clone().unwrap_or_default(), "ours": m.ours, "off": m.off, "levels": m.levels.iter().map(|l| l.key()).collect::<Vec<_>>()})
+    json!({"id": m.id, "name": m.name, "goesTo": m.goes_to.clone().unwrap_or_default(), "ours": m.ours, "glimmer": m.glimmer, "off": m.off, "levels": m.levels.iter().map(|l| l.key()).collect::<Vec<_>>()})
 }
 
 /// For the window: the choice, the model that works now and what it still needs.
