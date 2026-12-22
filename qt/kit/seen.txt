@@ -1,0 +1,19 @@
+# How often the model server and the card are looked at: a stand-in nvidia-smi in HOMEDIR/bin writes a
+# line into HOMEDIR/looks at each look. In use about every 1.5 s; minimised never; back at once.
+#   printf '#!/bin/sh\necho look >> %s/looks\necho 4000, 16000\n' $HOME > $HOME/bin/nvidia-smi (chmod 755)
+start LLM_PANEL_QT_FAKE=1 PATH=HOMEDIR/bin:/usr/bin:/bin
+mark loaded
+hoverlocate
+key shift
+count HOMEDIR/looks 6 3 9
+mark hides
+do min
+says seen hidden
+count HOMEDIR/looks 1 0 2
+count HOMEDIR/looks 11 0 0
+mark back
+key alt+tab
+says seen inUse
+count HOMEDIR/looks 0.8 1 2
+mark done
+quit

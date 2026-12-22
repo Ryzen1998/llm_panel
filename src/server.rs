@@ -1,12 +1,12 @@
 //! Starting/stopping llama-server (or using a remote OpenAI-compatible profile)
-//! and watching its state on a background thread (polled every 1.5 s).
+//! and watching its state on a background thread (polled every 1.5 s, less often while the window isn't in use: `Seen`).
 use crate::platform::{self, Sig};
 use crate::repaint::Repaint;
 use crate::store::{ModelProfile, models_dir, root};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 pub const PORT: u16 = 8080;
@@ -75,6 +75,47 @@ pub struct Server {
     stop_kids: Arc<Mutex<Vec<(i32, u64)>>>,
     /// See [`Server::own_only`].
     own_only: Arc<AtomicBool>,
+}
+
+/// How much of the app the user can see: how often the model server and the card are looked at. One
+/// for the whole program, as it has one window; the egui app and the daemon never change it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Seen {
+    /// Minimised, or no part of it on the screen: only the server's state is looked at, which the
+    /// idle unload and a reply on its way need, not the memory the model card shows.
+    Hidden,
+    /// On the screen, but another window has the keyboard.
+    Shown,
+    /// In use.
+    InUse,
+}
+
+/// What the user sees, and a count that ends every poller's rest when it changes.
+static SEEN: (Mutex<(Seen, u64)>, Condvar) = (Mutex::new((Seen::InUse, 0)), Condvar::new());
+
+/// What the user can see changed. When the window comes back, everything is looked at at once.
+pub fn set_seen(seen: Seen) {
+    let mut s = SEEN.0.lock().unwrap();
+    if seen > s.0 {
+        s.1 += 1;
+        SEEN.1.notify_all();
+    }
+    s.0 = seen;
+}
+
+/// Looks again now: a server was started or stopped, or another profile is in use.
+fn look_now() {
+    SEEN.0.lock().unwrap().1 += 1;
+    SEEN.1.notify_all();
+}
+
+/// How long a poller rests. A server on its way up or down is watched as closely as ever.
+fn rest(seen: Seen, status: Status) -> Duration {
+    match (seen, status) {
+        (_, Status::Loading | Status::Stopping) | (Seen::InUse, _) => Duration::from_millis(1500),
+        (Seen::Shown, _) => Duration::from_secs(5),
+        (Seen::Hidden, _) => Duration::from_secs(10),
+    }
 }
 
 /// How long a stop waits before escalating to SIGKILL.
@@ -344,8 +385,11 @@ impl Server {
         let poller = s.share();
         std::thread::spawn(move || {
             loop {
-                poller.poll(&ctx);
-                std::thread::sleep(Duration::from_millis(1500));
+                let (seen, count) = *SEEN.0.lock().unwrap();
+                poller.poll(&ctx, seen);
+                let status = poller.info.lock().unwrap().status;
+                let s = SEEN.0.lock().unwrap();
+                let _ = SEEN.1.wait_timeout_while(s, rest(seen, status), |s| s.1 == count);
             }
         });
         s
@@ -408,6 +452,8 @@ impl Server {
                 self.by_panel.store(false, Ordering::Relaxed);
             }
         }
+        drop(i);
+        look_now();
     }
 
     /// Whether the process launched by `start()` is still running (it may not be visible as a
@@ -524,6 +570,8 @@ impl Server {
         i.status = Status::Loading;
         i.n_ctx = ctx_size;
         i.mtp = prof.use_script;
+        drop(i);
+        look_now();
         Ok(())
     }
 
@@ -550,6 +598,8 @@ impl Server {
             let mut i = self.info.lock().unwrap();
             self.epoch.fetch_add(1, Ordering::SeqCst);
             i.status = Status::Stopping;
+            drop(i);
+            look_now();
         }
     }
 
@@ -588,11 +638,16 @@ impl Server {
         true
     }
 
-    fn poll(&self, ctx: &Repaint) {
+    fn poll(&self, ctx: &Repaint, seen: Seen) {
         let epoch = self.epoch.load(Ordering::SeqCst);
         let prof = self.profile.lock().unwrap().clone();
-        let v = vram();
-        let ram = platform::sys::ram_mib();
+        // (hidden, the card and the RAM aren't looked at: what was there stays until it's back)
+        let (v, ram) = if seen == Seen::Hidden {
+            let i = self.info.lock().unwrap();
+            (i.vram, i.ram)
+        } else {
+            (vram(), platform::sys::ram_mib())
+        };
         {
             // repainted only when the card's tenths of a GB change, not for every page the system touches
             let mut i = self.info.lock().unwrap();
@@ -779,6 +834,19 @@ pub fn tail_log(max_lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Out of sight the server's state is looked at every 10 s, one that starts or stops as closely
+    /// as ever, and coming back ends the rest at once.
+    #[test]
+    fn a_hidden_window_looks_less_often() {
+        let ms = |seen, status| rest(seen, status).as_millis();
+        for up in [Status::Stopped, Status::Ready, Status::Crashed] {
+            assert_eq!((ms(Seen::InUse, up), ms(Seen::Shown, up), ms(Seen::Hidden, up)), (1500, 5000, 10000));
+        }
+        for moving in [Status::Loading, Status::Stopping] {
+            assert_eq!((ms(Seen::Shown, moving), ms(Seen::Hidden, moving)), (1500, 1500));
+        }
+    }
 
     fn argv(args: &[&'static str]) -> Vec<&'static [u8]> {
         args.iter().map(|a| a.as_bytes()).collect()

@@ -48,6 +48,24 @@ double Tools::now() const
     return double(m_clock.nsecsElapsed()) / 1e6;
 }
 
+void Tools::watchExposed(QQuickWindow *window)
+{
+    if (window)
+        window->installEventFilter(this);
+}
+
+bool Tools::eventFilter(QObject *of, QEvent *event)
+{
+    if (event->type() == QEvent::Expose) {
+        const bool now = static_cast<QWindow *>(of)->isExposed();
+        if (now != m_exposed) {
+            m_exposed = now;
+            emit exposedChanged();
+        }
+    }
+    return false;
+}
+
 void Tools::watchFrames(QQuickWindow *window)
 {
     if (!window || m_watched == window)

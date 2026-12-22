@@ -199,6 +199,9 @@ pub mod qobject {
         /// Whether the window is in front (a reply that ends while it isn't may be told of).
         #[qinvokable]
         fn set_window_active(self: &Backend, active: bool);
+        /// How much of the window the user sees: "inUse", "shown" or "hidden".
+        #[qinvokable]
+        fn set_window_seen(self: &Backend, seen: &QString);
         /// Opens a folder in the file manager: "data" (~/local-llm), "chats", or the folder of the
         /// model file `file`. Under test it is only logged. False if it couldn't.
         #[qinvokable]
@@ -577,6 +580,16 @@ impl qobject::Backend {
 
     fn set_memory_text(&self, text: &QString) {
         hub().send(Msg::SetMemory(text.to_string()));
+    }
+
+    fn set_window_seen(&self, seen: &QString) {
+        use server::Seen;
+        let seen = match seen.to_string().as_str() {
+            "inUse" => Seen::InUse,
+            "shown" => Seen::Shown,
+            _ => Seen::Hidden,
+        };
+        server::set_seen(seen);
     }
 
     fn set_window_active(&self, active: bool) {

@@ -297,6 +297,12 @@ ApplicationWindow {
     onTextSizeChanged: Theme.zoom = zoomFor(textSize)
     // a reply that ends while the window isn't in front may be told of (Settings › General)
     onActiveChanged: Backend.setWindowActive(active)
+    // how much of the window the user sees: how often the model server and the card are looked at
+    readonly property string seen: !visible || visibility === Window.Minimized || !Tools.exposed ? "hidden" : active ? "inUse" : "shown"
+    onSeenChanged: {
+        Backend.setWindowSeen(seen);
+        Backend.log("qt: seen " + seen);
+    }
 
     // Quitting asks while something LLM Panel started runs, or a reply is on its way (QuitPrompt):
     // `quitting` once it was asked.
@@ -334,6 +340,7 @@ ApplicationWindow {
         return sidebarFolded || narrow ? words.replace("press Start, under the chats", "click the dot at the left to start it") : words;
     }
 
+    // whether an item is `of` or in it
     function inside(item, of): bool {
         for (let i = item; i; i = i.parent)
             if (i === of)
@@ -371,6 +378,7 @@ ApplicationWindow {
     Component.onCompleted: {
         Theme.zoom = zoomFor(textSize);
         messages.setLook(Prose.look);
+        Tools.watchExposed(win);
         chats.reload();
         // installed apps: what an earlier run left half done is finished, and the list read
         Apps.refresh();

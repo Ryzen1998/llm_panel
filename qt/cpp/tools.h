@@ -16,6 +16,9 @@ class Tools : public QObject
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON
+    // some of the watched window is on the screen: a compositor that hides a minimised or covered
+    // window says so this way, not by the window's state
+    Q_PROPERTY(bool exposed READ exposed NOTIFY exposedChanged)
 
 public:
     explicit Tools(QObject *parent = nullptr);
@@ -38,8 +41,15 @@ public:
     // and how many took longer than 25 ms and 50 ms.
     Q_INVOKABLE QString frameStats();
     Q_INVOKABLE void quit(int code);
+    bool exposed() const { return m_exposed; }
+    Q_INVOKABLE void watchExposed(QQuickWindow *window);
+    bool eventFilter(QObject *of, QEvent *event) override;
+
+signals:
+    void exposedChanged();
 
 private:
+    bool m_exposed = true;
     QElapsedTimer m_clock;
     QMutex m_lock;
     std::vector<double> m_frames;
