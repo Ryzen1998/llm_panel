@@ -2199,6 +2199,8 @@ impl CodeState {
             Ev::EngineDown { reason, message } => {
                 self.down = Some((*reason, message.clone()));
                 self.server = None;
+                // (an approval that waited for its model or its snapshot has nothing to go to)
+                (self.models.building, self.pending_build) = (None, None);
                 // the turn's calls won't finish: one that waited for a yes wasn't run, one that
                 // ran was cut short (code-error.png)
                 if self.running {
@@ -2612,14 +2614,21 @@ impl CodeState {
                         self.items.len() - 1
                     }
                 };
+                // (a plan approved that couldn't be built: its card is back, and nothing may change)
+                let back = kind == QuestionKind::Plan && matches!(self.items.get(i), Some(Item::Step(s)) if s.reply.is_some());
                 if let Item::Step(s) = &mut self.items[i] {
                     s.settle_input(project.as_deref());
+                    s.reply = None;
                     s.state = StepState::Running;
                     s.t0.get_or_insert_with(Instant::now);
                     s.open = true;
                     s.ask = Some(Ask { request_id, kind, text, options });
                 }
-                if kind == QuestionKind::Plan {
+                if back {
+                    let pick = self.mode();
+                    self.set_approval_mode(ApprovalMode::Plan);
+                    self.build_pick = Some(pick).filter(|m| *m != ApprovalMode::Plan);
+                } else if kind == QuestionKind::Plan {
                     self.build_pick = None;
                 }
                 // (the keys answer while the composer is empty)
@@ -4847,6 +4856,13 @@ pub(crate) mod tests {
         c.models.local.as_mut().unwrap().status = Status::Loading;
         c.pump_models();
         assert!(c.models.building.is_some() && c.concerns_local());
+        // (the agent dying then leaves nothing waiting, so the model may be unloaded for idleness)
+        let since = c.models.building;
+        let mut dead = recorded().0;
+        two_models(&mut dead, Status::Loading);
+        (dead.running, dead.models.building) = (true, since);
+        dead.on_event(Ev::EngineDown { reason: DownReason::Exited, message: String::new() });
+        assert!(dead.models.building.is_none() && !dead.running);
         assert_eq!((c.mode(), c.open_question()), (ApprovalMode::Plan, Some((0, QuestionKind::Plan))));
         std::thread::sleep(Duration::from_millis(50));
         let told = sent(&log, 0)[before..].to_vec();

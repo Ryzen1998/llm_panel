@@ -1937,11 +1937,11 @@ impl Worker {
                 // model at each step, so it must have it before the plan's call returns.
                 let sid = a.session.clone();
                 if let Err(why) = self.model_or_why(&sid) {
-                    // the card stays; the error says why
+                    // the card comes back (the screen took it as it was answered); the error says why
                     if let Some(w) = why {
                         self.error(w);
                     }
-                    return;
+                    return self.ask_next(&id);
                 }
                 self.agree(&sid);
                 json!({"id": qid, "selected": [q.pointer("/intent/approve").and_then(Value::as_str).unwrap_or("Approve")]})
@@ -2175,5 +2175,23 @@ mod tests {
         let got: Vec<Ev> = evs.try_iter().collect();
         let _ = std::fs::remove_dir_all(&home);
         assert!(got.iter().any(|e| matches!(e, Ev::TurnDone { .. })), "not sent, and the turn never ends: {got:?}");
+    }
+
+    /// A plan approved while dsh refuses the model that builds: the card comes back, and why.
+    #[test]
+    fn a_plan_whose_builder_is_refused_comes_back() {
+        let (mut w, evs, home) = worker_for("planback");
+        w.client = Some(refuses_models().0);
+        w.routes = models::routes(&[&crate::store::ModelProfile { id: "here".into(), model: "m".into(), ..Default::default() }], 1000);
+        w.set_mode("s", ApprovalMode::Turbo);
+        let q = json!({"id": "q", "question": "Build it?", "detail": "The plan"});
+        w.asking.insert("a".into(), Asking { gate: 1, id: "a".into(), session: "s".into(), call_id: Some("c1".into()), plan: true, questions: vec![q], answers: vec![] });
+        let _ = evs.try_iter().count();
+        w.answer("a#0", &plan::approved(ApprovalMode::Turbo));
+        let got: Vec<Ev> = evs.try_iter().collect();
+        let _ = std::fs::remove_dir_all(&home);
+        let at = |f: &dyn Fn(&Ev) -> bool| got.iter().position(f);
+        let (why, card) = (at(&|e| matches!(e, Ev::Error { .. })), at(&|e| matches!(e, Ev::Question { kind: QuestionKind::Plan, request_id, text, .. } if request_id == "a#0" && text == "The plan")));
+        assert!(why.is_some() && why < card && w.asking.contains_key("a"), "{got:?}");
     }
 }
