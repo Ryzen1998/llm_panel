@@ -665,7 +665,7 @@ project; ignore it here.
   (as of 2026-12-22, `claude/combine`: 943 passed, 16 ignored: 33 unit tests in the egui
   app, one ignored (the terminal's memory use, run by hand); 506 in the engine, five ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
-  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 175 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 176 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's), 3 in `cli/tests/command.rs` and 2 in `cli/tests/install.rs`; 40 in `tests/jcode_gate.rs`, 31 in
   `tests/plan_mcp.rs`, 41 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
@@ -1416,13 +1416,13 @@ Windows PC).
 
 ## Recent changes
 `main` is `07f1481` (installed on the user's PC 2026-12-22, 09:23). What comes next is gathered on `claude/combine`.
-- **2026-12-22, small faults from the last check** (branch `claude/fix-chat`, from `claude/combine`; not merged): replies keep the name of the model that wrote them;
+- **2026-12-22, small faults from the last check** (branch `claude/fix-chat`, in `claude/combine`, not in `main` yet): replies keep the name of the model that wrote them;
   formulas read as text; a compaction in Code shows and can be stopped, and its request comes from the cache at every Think level; Think Off on Glimmer hides
   the scrap of a thought; a gap between a session's title and its time. See "Who wrote a reply", "Formulas", "A compaction shows", "Compaction" and "Glimmer".
   Run once with the real Glimmer (Think Off with formulas; a Code session at Low: 97 % of the compaction's prompt from the cache, none before). 942 workspace
   tests, 64 jail tests with and without a key. Not tried: a real compaction that starts by itself (dsh sends the same events), the real Basalt, Windows.
   `code-plan.txt` waits 90 s for an approval that never comes, before this too; `parity-chat.txt`'s step `zoom:` now belongs to the artifact pane.
-- **2026-12-22, small artifact faults** (branch `claude/fix-artifacts`, from `claude/combine` `117e9e7`; not merged): a component 100 % high fills the pane, a saved page
+- **2026-12-22, small artifact faults** (branch `claude/fix-artifacts`, in `claude/combine`, not in `main` yet): a component 100 % high fills the pane, a saved page
   and its app; Preview | Code always shows what is; React's errors say what's missing; a blocked picture or font isn't red (see "A component's page" under "Qt app").
   The plan card could light another mode than Build it would use (after Keep planning). A real 3D scene was seen filling only in Firefox, saved. Not tried: a real model,
   the real screen, Windows.
