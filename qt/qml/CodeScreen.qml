@@ -537,6 +537,9 @@ Item {
             Qt.callLater(stick)
         onContentHeightChanged: if (follow && !moving)
             Qt.callLater(stick)
+        // (the composer grew, a card came, or the window got shorter)
+        onHeightChanged: if (follow && !moving)
+            Qt.callLater(stick)
 
         ScrollBar.vertical: Scroller {}
 
