@@ -109,6 +109,8 @@ pub struct Core {
     /// Title being generated, and the client that asked (`None` for an automatic title).
     title_rx: Option<(Receiver<(String, Result<String, String>)>, Option<u64>)>,
     last_activity: Instant,
+    /// The local model was ready at the last `tick`.
+    was_ready: bool,
     /// What the Code screen's agent does with the model (the Qt app's; nothing for the daemon).
     pub agent: crate::agent_use::AgentUse,
     /// A minute of the idle time (tests: less).
@@ -174,6 +176,7 @@ impl Core {
             unsaved: HashSet::new(),
             title_rx: None,
             last_activity: Instant::now(),
+            was_ready: false,
             agent: Default::default(),
             idle_minute: Duration::from_secs(60),
             queued: None,
@@ -1498,10 +1501,12 @@ impl Core {
 
         // the idle time counts from when the model is ready, however long it took to load
         let ready = self.local_server().is_some_and(|s| s.info().status == Status::Ready);
-        if ready && self.last_state.as_ref().is_some_and(|l| l.local.as_ref().is_none_or(|l| l.status != Status::Ready)) {
+        // (kept apart from `last_state`, which can have it ready first: the server changes meanwhile)
+        if ready && !self.was_ready {
             self.last_activity = Instant::now();
             self.agent.ready();
         }
+        self.was_ready = ready;
         // unload the local model after the idle timeout, unless an external agent is using it or it
         // was started some other way (it may be serving other clients)
         let limit = self.idle_minute * self.s.idle_unload_mins;

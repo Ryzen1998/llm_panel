@@ -1730,7 +1730,11 @@ mod tests {
                 if f(self) {
                     return;
                 }
-                assert!(t0.elapsed() < Duration::from_secs(20), "timed out waiting for {what}");
+                if t0.elapsed() > Duration::from_secs(20) {
+                    let said: Vec<&String> = self.other.iter().filter_map(|o| if let Out::Toast { text, .. } = o { Some(text) } else { None }).collect();
+                    let log = std::fs::read_to_string(server::log_file()).unwrap_or_default();
+                    panic!("timed out waiting for {what}; the server: {:?}; said: {said:?}; its log: {log}", self.status.last().map(|s| &s.server_state));
+                }
                 std::thread::sleep(Duration::from_millis(3));
             }
         }
