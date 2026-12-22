@@ -103,7 +103,7 @@ SettingsSheet {
 
         SettingRow {
             label: qsTr("Use memory")
-            desc: qsTr("Adds these facts to every chat. Only you save facts: nothing is added in the background.")
+            desc: qsTr("Adds these facts to every chat. Only you save facts: nothing is added in the background. Coding sessions that already have them keep them.")
             words: qsTr("facts remember")
 
             Toggle {

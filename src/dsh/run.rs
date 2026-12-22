@@ -120,6 +120,22 @@ pub const AGENTS_FILE: &str = "AGENTS.md";
 /// The folder `DSH_AGENTS_HOME` names (in `home`; LLM Panel puts nothing there).
 pub const AGENTS_HOME: &str = "agents";
 
+/// The memory note as `home`'s `AGENTS.md`, or no such file. dsh looks at it before each turn: a
+/// new session gets it whole, one that had another is told what changed (or that it's gone).
+pub fn write_note(home: &std::path::Path, text: Option<&str>) -> Result<(), String> {
+    let note = home.join(AGENTS_FILE);
+    match text {
+        Some(t) => {
+            let t = format!("{t}\n");
+            if std::fs::read_to_string(&note).is_ok_and(|is| is == t) { Ok(()) } else { crate::mcp::write_private(&note, t.as_bytes()) }
+        }
+        None => match std::fs::remove_file(&note) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Couldn't remove {}: {e}", note.display())),
+            _ => Ok(()),
+        },
+    }
+}
+
 /// Writes the patches and the memory note into `home`, and makes the `DSH_AGENTS_HOME` folder.
 fn write_patches(cfg: &Config) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(&cfg.home).map_err(|e| format!("Couldn't make {}: {e}", cfg.home.display()))?;
@@ -130,14 +146,7 @@ fn write_patches(cfg: &Config) -> Result<Vec<PathBuf>, String> {
         super::home::write(&p, text.as_bytes())?;
         out.push(p);
     }
-    let note = cfg.home.join(AGENTS_FILE);
-    match &cfg.agents {
-        Some(text) => crate::mcp::write_private(&note, format!("{text}\n").as_bytes())?,
-        None => match std::fs::remove_file(&note) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("Couldn't remove {}: {e}", note.display())),
-            _ => {}
-        },
-    }
+    write_note(&cfg.home, cfg.agents.as_deref())?;
     let agents = cfg.home.join(AGENTS_HOME);
     std::fs::create_dir_all(&agents).map_err(|e| format!("Couldn't make {}: {e}", agents.display()))?;
     let _ = platform::fs::set_mode(&agents, 0o700);

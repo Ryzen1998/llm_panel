@@ -1,0 +1,25 @@
+# Memory turned off while dsh runs: a new session's requests no longer hold the note. The home needs
+# local-llm/memory.md with "- BISCUIT-FACT the cat is called Biscuit". Run with code-run.sh; in
+# $T/llm.jsonl the requests with FIRST hold BISCUIT-FACT, those with SECOND don't.
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app wait:600
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codeact:mode:{"mode":"turbo"}
+app codewait:ready
+app codesend:FIRST please say hello
+app wait:500
+app codewait:idle
+app setting:memory=false
+app wait:1000
+app codeact:newSession
+app wait:300
+app codesend:SECOND please say hello
+app wait:500
+app codewait:idle
+app settings:memory
+app wait:500
+app shot:SHOTS/code-memory.png
+mark done
+quit

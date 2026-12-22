@@ -309,7 +309,7 @@ fn test_config(home: PathBuf) -> watch::Setup {
                     cfg.env.push((k.to_string(), "127.0.0.1,localhost,::1".into()));
                 }
             }
-            cfg.agents = None;
+            cfg.agents = llm_panel_engine::memory::for_prompt(&store::Settings::load());
             Ok(cfg)
         }),
         home,
@@ -434,6 +434,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
         v.term = crate::terminal::sync(st.project.as_deref(), st.run_command());
         st.term = cs::TermInfo { activity: v.term.activity, busy: v.term.busy };
         let env = env_now(&v, &st);
+        note(&st, &v, &watch);
         crate::code_models::sync(&mut st, &v.models, v.shown.as_ref(), &watch.view());
         if v.open && crate::code_models::stale(&st, &v.models, v.shown.as_ref(), &watch.view()) && v.renewed.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
             v.renewed = Some(Instant::now());
@@ -633,9 +634,24 @@ fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &En
                     }
                     return say(v, format!("The model has just unloaded after being idle. Start it, then {then}."), true);
                 }
+                if matches!(a, Act::Send) {
+                    note(st, v, watch);
+                }
                 st.act(a, env);
             }
         }
+    }
+}
+
+/// Gives dsh the memory note as it is now, for the next task: a fact edited or removed, or memory
+/// turned off, counts from there. A task under way keeps what it began with.
+fn note(st: &CodeState, v: &View, watch: &watch::Engine) {
+    if st.running || st.compacting || watch.view().tasks > 0 {
+        return;
+    }
+    let s = Settings { memory: v.shown.as_ref().map_or(v.settings.memory, |s| s.memory), ..Default::default() };
+    if let Err(e) = watch.set_note(llm_panel_engine::memory::for_prompt(&s).as_deref()) {
+        eprintln!("locallm: the memory note for the coding agent: {e}");
     }
 }
 

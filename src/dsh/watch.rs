@@ -317,6 +317,15 @@ impl Engine {
         Engine { tx, view, client, quitting, thread, home }
     }
 
+    /// The memory note as it is now (`None`: memory is off, or nothing to give), for the turns that
+    /// start from here on.
+    pub fn set_note(&self, text: Option<&str>) -> Result<(), String> {
+        if !self.home.is_dir() {
+            return Ok(());
+        }
+        super::run::write_note(&self.home, text)
+    }
+
     /// The Code screen opened: start dsh if it isn't running.
     pub fn open(&self) {
         let _ = self.tx.send(Msg::Open);

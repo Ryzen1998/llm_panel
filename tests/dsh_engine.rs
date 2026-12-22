@@ -1754,6 +1754,36 @@ mod backend {
     }
 
     /// A picture for a message, as the screen makes one (a JPEG of 1,280 px at most).
+    /// The note changed, or memory turned off, while dsh runs: what starts from there has it as it
+    /// is now.
+    #[test]
+    fn a_changed_memory_note_reaches_the_next_session() {
+        if !enabled("a_changed_memory_note_reaches_the_next_session") {
+            return;
+        }
+        let mut a = start_with("backend-note", |_| {}, false, |c| c.agents = Some("## Memory\n- The cat is called Biscuit".into()));
+        a.until(120, |e| matches!(e, Ev::HelloOk { .. }));
+        let ask = |a: &mut Agent, sid: &str| {
+            let from = requests_since(0).len();
+            a.say_to(sid, "Hello there");
+            a.turn_done(sid, 60);
+            requests_since(from).iter().map(|r| r["body"].to_string()).collect::<Vec<_>>().join("\n")
+        };
+        let old = a.session(ApprovalMode::Turbo);
+        assert!(ask(&mut a, &old).contains("Biscuit"));
+        a.watch.set_note(Some("## Memory\n- The dog is called Crumb")).unwrap();
+        let s = a.session(ApprovalMode::Turbo);
+        let got = ask(&mut a, &s);
+        assert!(got.contains("Crumb") && !got.contains("Biscuit"));
+        a.watch.set_note(None).unwrap();
+        let s = a.session(ApprovalMode::Turbo);
+        let got = ask(&mut a, &s);
+        assert!(!got.contains("Crumb") && !got.contains("Biscuit"));
+        // the old session keeps what it was given, and dsh goes on
+        assert!(ask(&mut a, &old).contains("Biscuit"));
+        assert!(a.until_or(1, |e| matches!(e, Ev::EngineDown { .. })).is_none());
+    }
+
     fn picture(w: u32, h: u32) -> agent::Image {
         let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / w) as u8, (y * 255 / h) as u8, 160]));
         let a = llm_panel_engine::store::image_attachment(image::DynamicImage::ImageRgb8(img), "pasted image.jpg".into()).expect("a JPEG");
