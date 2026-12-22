@@ -1291,6 +1291,10 @@ impl Core {
             Some(i) => self.chats[ci].branch_at(i, blank),
             None => self.chats[ci].messages.push(blank),
         }
+        // a chat's first reply: nothing has been counted yet, so the meter shows the estimate
+        if self.chats[ci].ctx_tokens == 0 {
+            self.chats[ci].ctx_tokens = estimate_chat_tokens(&self.s, &self.chats[ci]) + self.rule_tokens();
+        }
         let n = self.chats[ci].messages.len();
         let start = self.chats[ci].compact.as_ref().map(|c| c.upto).unwrap_or(0).min(n - 1);
         let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..n - 1], self.reply_extra().as_deref());

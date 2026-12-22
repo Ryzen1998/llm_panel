@@ -1191,6 +1191,7 @@ Windows PC).
   - The note about rejected files told the model that every file it had created was gone. It speaks of the files it names
     only, in words that hold for one file, all of them, or some after others. `split_rejected` still reads the old words
     and LLM Panel's name in older sessions.
+  - The context meter shows the estimate while a chat's first reply streams (it read 0).
 - **2026-12-22, speed and small fixes after the audit** (branch `claude/speed-fixes`, from `claude/final-merge`; not merged
   into main):
   - Compacting a company's chat asks at the last reply's thinking level, so its cache holds. Made-up servers only.

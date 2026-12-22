@@ -1846,6 +1846,22 @@ mod tests {
     const SHORT: &str = "Here is a short scripted reply, written in a few small pieces so it streams for a moment.";
 
     #[test]
+    fn the_meter_has_an_estimate_while_the_first_reply_streams() {
+        isolated("the_meter_has_an_estimate_while_the_first_reply_streams", || {
+            let mut t = T::new();
+            t.send(&format!("[[slow]] {}", "hello ".repeat(60)));
+            t.until("the reply's place", |t| t.win().messages == 2);
+            assert!(t.win().streaming);
+            let guess = t.win().chat_tokens;
+            assert!((100..512).contains(&guess), "{guess}");
+            t.done();
+            // the server's own count takes its place
+            assert!(t.saved().ctx_tokens >= 512);
+            assert_eq!(t.win().chat_tokens, t.saved().ctx_tokens);
+        });
+    }
+
+    #[test]
     fn a_reply_streams_into_the_view_and_is_saved() {
         isolated("a_reply_streams_into_the_view_and_is_saved", || {
             let mut t = T::new();
