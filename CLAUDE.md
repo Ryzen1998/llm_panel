@@ -269,21 +269,36 @@ project; ignore it here.
     - `review.rs` snapshots the project before each task, in `~/local-llm/code-review/<name>-<hash>/`.
     - When the task ends or stops, a panel lists the changed files with diffs, changes made by commands included.
       Accept / Reject work per file or for all.
-    - Reject puts the file back byte for byte, or deletes it if the agent created it. Git is never touched. A folder
-      goes only if it's empty.
+    - Reject puts the file back byte for byte, or takes it out of the project if the agent created it. Git is never
+      touched. A folder goes only if it's empty. What was there goes to the store's `rejected/<date-time>/` first
+      (kept 30 days; the toast names the folder); if it can't be kept, the file stays as it is.
+    - Reject writes only over the version that was listed (`Change::mark`: size, times, inode, looked at just before
+      the write). A file changed, removed or made since stays, and the user is asked about the version there is now
+      (`review::Refused::Changed`; for several files, a toast). `Job::Reject` carries each file with its mark.
+    - It never writes through a link: under a folder that became a link or a file, Reject refuses. The project's own
+      links are watched as links and come back as links.
+    - A store whose `state.json` can't be read is renamed `<store>.unreadable-<time>`, never written over.
     - A file there before the task but not watched (ignored by git, or in a `SKIP_DIRS` folder) is never taken for one
       the agent created, even when the task makes git see it (`review::State::unwatched`, `skipped`). It isn't listed,
       so a change the agent makes to it isn't either.
     - Picking Review during a task takes the snapshot first, also while a new session's first message waits for its
       session; the gate hears Review once it's taken. A task that already has its snapshot keeps it when Review is
       picked again. A snapshot sends only its own message (`Then::Send(id)`).
-    - The next message tells the agent which files were rejected. A review left open by a crash is finished when the
-      project is reopened.
+    - The next message tells the agent which files were rejected: the session whose task changed them
+      (`State::by`), also after the screen was left, another session or a restart (`unheard.json`).
+    - **Whose change is it?** (`review::Trace`, kept by `CodeState` while a task is reviewed, a copy in the store's
+      `trace.json`): each file the agent's edits wrote, as they left it, and when its commands, MCP tools, subagents
+      and terminals ran (`code_state::reach`: a new tool that can change files must count there). A change this
+      doesn't explain gets a `review::Doubt` and the tag "yours?" ("terminal" for the terminal's, below): Reject all
+      leaves it, rejecting it asks first. A doubt stays, over restarts too, until the file is accepted or rejected.
+      The words (`Doubt::why`, `banner`) are the engine's, for both apps.
+    - At quit `CodeState::end_review` lists the task's changes once dsh has ended (4 s at most). After a crash, or if
+      that wasn't enough, the next Load does (`Store::finish_unseen`), and what the trace can't vouch for is "yours?".
     - Files over 8 MiB (`COPY_CAP`) can't be rejected. Projects with more than 50,000 files can't use Review.
     - **The terminal during a task:** if the user used the Code screen's terminal while a reviewed task ran (Enter, a
       paste or Run, or a command still running at the start or end), changed files that none of the agent's edit, write
       or apply_patch calls named are tagged "terminal": they may hold the user's own work. Reject all leaves them, and
-      rejecting one asks first ("Reject anyway"). Files the agent changed through bash in such a task are tagged too
+      rejecting one asks first ("Reject anyway"). The tags are kept over a restart. Files the agent changed through bash in such a task are tagged too
       (the safe side). Without terminal use, nothing changes.
   - **Turbo:** nothing asks.
   - **Plan:** read-only. The agent looks around, asks questions and proposes a plan; nothing changes until the user
@@ -497,9 +512,10 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/model-vendors` with qt-combine merged: 688 passed, 10 ignored: 33 unit tests in the egui
-  app, one ignored (the terminal's memory use, run by hand); 376 in the engine, three ignored (among them
-  `dsh::tests::write_a_launch`, under Platform); 104 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  (as of 2026-12-22, `claude/review-fixes`: 710 passed, 11 ignored: 33 unit tests in the egui
+  app, one ignored (the terminal's memory use, run by hand); 398 in the engine, four ignored (among them
+  `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
+  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 104 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's) and 3 in `cli/tests/command.rs`; 39 in `tests/jcode_gate.rs`, 30 in
   `tests/plan_mcp.rs`, 38 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
@@ -992,6 +1008,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     `code-recent.txt` (recent projects' "N sessions · when"), `code-error.txt` (drive.py's `killdsh` kills the
     test's own dsh by its pid mid-task, then Try again: the same session, ended rows, a new reply),
     `code-resume.txt` (a session from an earlier start resumed in Turbo, Plan, Review and Ask), `code-failed.txt` (the failed count),
+    `code-review.txt` (Review and the user's own work: a quit and a crash mid-task, a file changed after it was listed;
+    drive.py's `mine` writes as the user, `holds` fails the run),
     `code-guard.txt` (an app opened on the desktop, then a plugin written into dsh's settings: stopped, and refused
     again; its header says what the home needs), `code-refused.txt` (a command Plan mode refused, live and reopened); the
     terminal's (with `CODE_ENV="SHELL=/usr/bin/zsh"`): `code-term.txt` (drawing, keys, links, the mouse),
@@ -1062,6 +1080,14 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, Review and the user's own work** (branch `claude/review-fixes`, not merged): Review could undo or delete
+  what the user did. After a quit or crash in the middle of a task, everything changed since was listed as the agent's;
+  Reject wrote over edits made after the list; the agent didn't hear of rejected files once the screen was left; a
+  failed snapshot dropped what was typed since. Found on the way: Reject wrote through a folder replaced by a link,
+  turned links into files, and deleted a file over 8 MiB the agent had only moved (its only copy). See "Review" under
+  "Approval modes". Limits: what the user changes while an agent's command or subagent runs, or before an edit of the
+  agent's to the same file, still counts as the agent's (what Reject takes out is kept). There's no Undo for a Reject
+  in the window. Tried on private displays and in the jail only; Windows compiled only.
 - **2026-12-22, models from companies** (branch `claude/model-vendors`, not merged into main; it has `claude/qt-combine`
   `129971c` in it): DeepSeek, OpenAI and Anthropic with the user's own keys in Chat and Code, a key file, and a model for
   Plan and one for Build (see "Models from companies"). A plan's row now says "you approved it". 688 workspace tests, 46
