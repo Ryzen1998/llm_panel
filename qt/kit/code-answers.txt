@@ -30,13 +30,40 @@ app codewait:text=The page said
 app codewait:idle
 app codestate
 app shot:SHOTS/web-row.png
+# a row opened, then Chat until the engine is gone, and back
+app codeact:toggle:{"i":13}
+app wait:400
+app shot:SHOTS/before-chat.png
+app screen:chat
+app wait:3000
+app screen:code
+app codewait:ready
+app wait:1500
+app codestate
+app shot:SHOTS/after-chat.png
+app codeact:compact
+app codewait:text=Compacted
+app wait:1200
+app shot:SHOTS/after-compact.png
 app codeact:mode:{"mode":"plan"}
 app codesend:Please plan this first
 app codewait:plan
-app codeact:keepPlanning
+app codesend:Call it --who
+app codewait:idle
+app codesend:Please plan this first
+app codewait:plan
+app codesend:
 app codewait:idle
 app codestate
 app shot:SHOTS/plan-sent-back.png
+# the same session opened again
+app codeact:newSession
+app wait:300
+app coderesume:0
+app codewait:text=you sent it back
+app wait:800
+app codestate
+app shot:SHOTS/plan-resumed.png
 app log:SCENARIODONE
 waitfor SCENARIODONE 120
 quit

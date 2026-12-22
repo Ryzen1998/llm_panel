@@ -88,9 +88,9 @@ project; ignore it here.
 | `shot.rs` | The Code agent's `screenshot` tool: the delay, taking it (`platform::screen`), saving the full size and a small copy, the texts the agent gets back. |
 | `review.rs` | Review mode's snapshot store: the snapshot before a task, the changed files, Accept / Reject, recovery. |
 | `dsh.rs` | DeepSeek Harness as the launcher button starts it: the patch rewritten at each launch (the profile's model, then `dsh/privacy.patch.yml`) and its environment (`PRIVACY_ENV`). |
-| `dsh/` | The Qt Code screen's engine: `run.rs` (starts dsh), `home.rs` (its settings folder: what may be there), `gate.rs` / `gate.mjs`, `policy.rs` (what a call may do), `address.rs` (whether `web_fetch`'s address is of the public internet), `typed.rs` (what a terminal's line holds), `backend.rs`, `watch.rs` / `procs.rs` (the Running list), `opened.rs` (apps the agent opened on the desktop), `mcp.rs`, `settings.rs`. |
+| `dsh/` | The Qt Code screen's engine: `run.rs` (starts dsh), `home.rs` (its settings folder: what may be there), `gate.rs` / `gate.mjs`, `policy.rs` (what a call may do), `address.rs` (whether `web_fetch`'s address is of the public internet), `page.rs` (what the agent gets of a web page), `typed.rs` (what a terminal's line holds), `backend.rs`, `watch.rs` / `procs.rs` (the Running list), `opened.rs` (apps the agent opened on the desktop), `mcp.rs`, `settings.rs`. |
 | `agent_use.rs` | Whether the Code screen's agent is using the model: it isn't unloaded for idleness then. |
-| `platform/` | All OS code: `mod.rs` picks `linux/*.rs` or `windows/*.rs` for each area (ipc, proc, fs, signals, user, sys, desktop, term, screen, wall). `linux/wall.rs`: the namespace that hides the API keys from dsh. `linux/screen/`: Wayland screen copy, X11, the desktop portal and the small D-Bus client it uses. |
+| `platform/` | All OS code: `mod.rs` picks `linux/*.rs` or `windows/*.rs` for each area (ipc, proc, fs, signals, user, sys, desktop, term, screen, wall). `linux/wall.rs`: the namespace that hides the API keys from dsh. `direct.rs`: this computer is never asked through a proxy. `linux/screen/`: Wayland screen copy, X11, the desktop portal and the small D-Bus client it uses. |
 | `qt/` | LocalLM's window, `locallm-app` (see "Qt app"). |
 | `tests/jcode_gate.rs` | The gate's exit codes and the reaper, run as jcode runs them (Linux and Windows). |
 | `tests/plan_mcp.rs` | `llm-panel jcode-mcp` run as jcode runs it: a question reaches the panel and its answer comes back; no panel fails at once. |
@@ -215,6 +215,15 @@ project; ignore it here.
     (2026-12-22), so Settings calls a Tavily key the dependable way. **Tests never ask it, Tavily or a public SearXNG.**
   - A failure is one message: why, don't search again for now, go on or open a known page. Searches made together that fail
     count once for the loop guard.
+    While search is failing, `web_fetch` of a search engine's own pages is refused in every mode (`web_search::page_refused`):
+    the model went there instead, to puzzles and menus.
+- **Pages** (`dsh/page.rs`): `gate.mjs` registers dsh's fetch provider `locallm` around dsh's own `http` one and gives the HTML to
+  the panel (`type: "page"`), which leaves out menus, footers, scripts and repeated links. A page over 10,000 characters
+  comes in parts of about 24,000 (~6,000 tokens), cut at headings; the first says what's still to come and how to
+  get it: `web_fetch` of the same address with `#part-2`, a section's own `#id`, or `#whole-page`. The last three long pages
+  are kept 5 min for that. If the panel can't answer, dsh's own cut result stands. Real pages: argparse 32,505 → 24,117 characters,
+  a Wikipedia article 23,183 → 25,230 (dsh's cut showed 7 % of it), GitHub's pages with their text at last. Check:
+  `LP_PAGES=<folder> … write_saved_pages_as_shown` (ignored) on saved pages.
 - **Secrets:** `keys.rs`, `TAVILY_API_KEY` and `SEARXNG_PASSWORD`; both count for the wall. The password is kept with its
   server and goes to no other; only over https, or over http to this computer, the local network or Tailscale (looked up,
   and the request goes to the addresses checked). No redirects. What SearXNG needs: `search: formats: [html, json]`,
@@ -589,14 +598,14 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/web-search`: 796 passed, 11 ignored: 33 unit tests in the egui
-  app, one ignored (the terminal's memory use, run by hand); 446 in the engine, four ignored (among them
+  (as of 2026-12-22, `claude/small-fixes-4`: 824 passed, 12 ignored: 33 unit tests in the egui
+  app, one ignored (the terminal's memory use, run by hand); 464 in the engine, five ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
-  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 119 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 124 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
-  child process; 11 in `locallm` (the TUI's), 3 in `cli/tests/command.rs` and 2 in `cli/tests/install.rs`; 39 in `tests/jcode_gate.rs`, 30 in
-  `tests/plan_mcp.rs`, 40 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
-  `tests/platform_boundary.rs`, 11 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 60 in
+  child process; 11 in `locallm` (the TUI's), 3 in `cli/tests/command.rs` and 2 in `cli/tests/install.rs`; 40 in `tests/jcode_gate.rs`, 31 in
+  `tests/plan_mcp.rs`, 41 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
+  `tests/platform_boundary.rs`, 11 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 62 in
   `tests/dsh_engine.rs` (two ignored; the real dsh, run in the jail by `tests/dsh/run-engine-tests.sh`; without the jail
   they pass without doing anything). `LLM_PANEL_DSH_TEST_OUT=<repo>/target/dsh-engine-test-<n>` gives a part of the jail
   suite a folder of its own, so parts run side by side (keep that name: some tests check it); run
@@ -761,6 +770,14 @@ dsh starts only when the Code screen opens.
   changed files with Accept / Reject, a project's own MCP servers asked first, compact, rewind and undo, Think and the
   modes, pictures by paste, the paperclip and a drop, the pane's Changes, Terminal (a full one, below) and
   Running tabs. A Write step's diff is from an empty file when dsh had written it already (`diff_for`).
+  - **Questions and plans are dsh's own tools** (`ask_user_question`, `exit_plan_mode`; `code_state::panel_kind` knows them
+    beside LLM Panel's): one row each, with the answer. `code_state::questions` reads dsh's answers, live and reopened. dsh doesn't say
+    which call a question is of, so `gate.mjs` remembers it. dsh ends a plan that was sent back with an error: it's an
+    answer (`plan::dsh_sent_back`), calm, and not counted by the loop guard.
+  - **Chat and back:** the engine is parked (`code.rs`' `park`, `CodeState::parked`) and the rows stay; on return the history is
+    put against them (`come_back`), and only a history that tells something else is shown anew.
+  - **The context after Compact** is an estimate until the next reply (`Ev::ContextEstimate`, "~" in the meter): what it was, less
+    what dsh says it took out, plus the summary, never under the session's smallest prompt.
   - **Long sessions stay quick: only what changed is made, sent and drawn.** Rules for code that touches it:
     - `CodeState::items` is `transcript::Items`. Reading gives `&Item`; `get_mut`, `last_mut`, `items[i] = …`, `step_mut`
       and `change(which, change)` give the item a new revision, and there's no `iter_mut`, so a change can't be missed.
@@ -1121,7 +1138,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (119, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 3 (a full disk, steps on the
+  - Unit tests (124, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 3 (a full disk, steps on the
     design's rows, times and sizes); `rows.rs`'s 7 (code that grows on screen against code set whole, in a child process with an offscreen window; streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 35 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
@@ -1165,7 +1182,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     failed edit's name), `fix-focus.txt`, `fix-start.txt`, `setup-full.txt` and `seen.txt` (how often the card is looked at;
     its header says what the home needs) fail the run by themselves: drive.py's `says TEXT` and `count FILE S MIN MAX`.
   - Web search: `CODE_SEARCH=18095 code-run.sh` starts `fake_search.py` (dsh's proxy then too, so plain http pages open):
-    `web-search.txt` (Settings), `code-search.txt` (the rows and cards). Step `websearch:…`.
+    `web-search.txt` (Settings), `code-search.txt` (the rows and cards), `code-answers.txt` (questions, plans sent back, a page's size, Chat and back,
+    Compact; its header says how). `server-proxy.txt` (drive.py alone): a local model with a proxy in the environment. Step `websearch:…`.
   - Theme scenarios (`THEME=<key>` in the environment; drive.py puts it for `THEME` in a line): `themes-chat.txt`,
     `themes-pages.txt` (home seeded by `mcp-seed.py`), `themes-code.txt` (with `code-run.sh`), `themes-scale.txt` (1.25, 1.5
     and the text sizes): pictures of every screen. `themes-live-chat.txt`, `themes-live-art.txt`, `themes-live-code.txt` change it under what's open;
@@ -1237,6 +1255,14 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, faults from a check with the real model** (branch `claude/small-fixes-4`, from `claude/combine` `87c2994`; not
+  merged): SearXNG is asked in the desktop's language; long web pages come without menus and in parts, and search
+  engines' own pages are refused while search fails (see "Web search"); a question is one row with its answer and a plan sent
+  back isn't red, reopened too; WEB rows say the page's size and time; Chat and back keeps what's open and the thoughts; the
+  meter after Compact (see "Qt app"). With `HTTP_PROXY` or `HTTPS_PROXY` set and no `NO_PROXY`, the window asked the
+  proxy for 127.0.0.1 and a running model read "loading" for good: each program adds this computer to `NO_PROXY` at its
+  start (`platform::direct`). dsh gets no proxy settings, as before. Scripted models and a private display only; the
+  Windows code only compiled.
 - **2026-12-22, web search** (branch `claude/web-search`, from main `07f1481`; not merged): the agent had no search
   provider at all, and Plan refused `web_search` and `web_fetch`. Both work now, in every mode (see "Web search"). Checked with
   stand-ins for the three services, with the local and a company's model; `web_fetch` also on example.com and iana.org.
