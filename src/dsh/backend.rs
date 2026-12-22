@@ -1345,7 +1345,7 @@ impl Worker {
 
     /// A message dsh didn't get: the screen's turn ends (a steer's turn goes on).
     fn not_sent(&self, sid: &str, steer: bool, why: impl std::fmt::Display) {
-        self.error(why);
+        self.emit(Ev::Error { code: crate::agent::NOT_SENT.into(), message: why.to_string() });
         if !steer {
             self.emit(Ev::TurnDone { session_id: sid.to_string(), success: Some(false), stop_reason: None });
         }

@@ -118,6 +118,10 @@ const TOOL_PICTURE_LABEL: &str = "[Attached image associated with the preceding 
 /// a refusal its catch-all code, `internal`). Not part of jcode's protocol.
 pub const REWIND_REFUSED: &str = "rewind_refused";
 
+/// The code of the [`Ev::Error`] for a message the engine didn't take: its words go back to the
+/// composer. Not part of jcode's protocol.
+pub const NOT_SENT: &str = "not_sent";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoryTool {
     pub id: String,

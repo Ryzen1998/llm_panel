@@ -17,9 +17,13 @@ Item {
     // (the test steps') the newest one's words
     readonly property string text: list.count > 0 ? list.get(list.count - 1).words : ""
 
+    // the last words shown (for the tests)
+    property string last: ""
+
     function show(words: string, bad = false, stay = false) {
         if (words === "")
             return;
+        last = words;
         for (let i = list.count - 1; i >= 0; i--) {
             const m = list.get(i);
             // the same again starts its time over; a word that something was done makes way

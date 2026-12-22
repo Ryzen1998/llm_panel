@@ -1180,6 +1180,12 @@ Windows PC).
     and put in again (`rows::change`; the Code screen's list did so already). Kit: `first-rows.txt`, `first-place.txt`,
     `code-first.txt`, with drive.py's `drawn` and `codedrawn`, which look at the pixels; markers `[[code]]`, `[[page]]`,
     `[[table]]`, `[[say]]WORDS`.
+  - Enter on the Code screen lost the words whenever the agent couldn't take them (the model stopped, a compaction, the
+    first second after Chat). The composer keeps them until the engine has them (`CodeState::submit`): what passes by
+    itself is waited for (`CodeState::waits`; a stopped model is started if `auto_start` is on; an edit, Esc or "Don't
+    send yet" takes it back), the rest stays with a toast that says why. What the agent never read comes back too: refused
+    by the engine (`agent::NOT_SENT`), lost with a crash, or steered in just before Stop, which empties dsh's inbox. The
+    engine's changes to the composer reach the window as `Code.words(was, now)`, so words typed since stay. Kit: `code-enter.txt`.
 - **2026-12-22, speed and small fixes after the audit** (branch `claude/speed-fixes`, from `claude/final-merge`; not merged
   into main):
   - Compacting a company's chat asks at the last reply's thinking level, so its cache holds. Made-up servers only.

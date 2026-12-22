@@ -183,6 +183,8 @@ ApplicationWindow {
         if (screen === "code") {
             if (codeScreen.st.running)
                 codeScreen.act("stop", {});
+            else if (codeScreen.st.waits)
+                codeScreen.act("unsend", {});
             else if (win.codePane)
                 win.codePane = false;
             else

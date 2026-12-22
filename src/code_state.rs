@@ -9,6 +9,7 @@
 //! requests from [`CodeState::take_out`]. The agent itself runs in an `agent::Engine` that the
 //! state starts with its [`Starter`] (jcode or the scripted mock for egui, DeepSeek Harness for Qt).
 use crate::agent::{self, AlwaysRule, ApprovalMode, Cmd, DownReason, Engine, Ev, HistoryMessage, HistoryTool, PermissionDecision, QuestionKind, SessionInfo, StopReason, TodoItem};
+use crate::code_models::Need;
 use crate::effort::Effort;
 use crate::mcp;
 use crate::plan;
@@ -659,6 +660,10 @@ pub struct CodeState {
     pub pics_on_way: usize,
     /// Send what's in the composer once the pictures on their way are in.
     pub send_after_pics: bool,
+    /// What the user sent and the agent can't take yet ([`CodeState::submit`]).
+    pub waits: Option<Waits>,
+    /// The message that starts a turn, until the agent has taken it: given back if it never does.
+    pub on_way: Option<Held>,
     pub focus_input: bool,
     pub blur_input: bool,
     pub scroll_bottom: bool,
@@ -790,6 +795,33 @@ pub struct Held {
     /// Where its items start in the transcript.
     pub at: usize,
 }
+
+/// A message that waits for something that passes by itself. Its words and pictures stay in the
+/// composer, where an edit takes it back.
+pub struct Waits {
+    pub text: String,
+    /// What for: "model", "compact", "agent" (it starts, or opens a session) or "pictures".
+    pub why: &'static str,
+    /// When the model was asked to start, and whether it was seen loading since.
+    asked: Option<Instant>,
+    loading: bool,
+}
+
+/// What became of a message ([`CodeState::submit`]).
+#[derive(Debug, PartialEq)]
+pub enum Sent {
+    /// The agent has it: it leaves the composer.
+    Taken,
+    /// It stays in the composer and goes by itself.
+    Waits,
+    /// It stays in the composer, and this is why.
+    Kept(String),
+    /// There was nothing to send.
+    Nothing,
+}
+
+/// How long a model asked to start may still read as stopped.
+const START_WAIT: Duration = Duration::from_secs(5);
 
 /// Review mode, for the open project. The store does its file work on a thread, one job at a
 /// time; the screen keeps the list of changes it last reported.
@@ -1056,6 +1088,8 @@ impl CodeState {
             pics_rx,
             pics_on_way: 0,
             send_after_pics: false,
+            waits: None,
+            on_way: None,
             focus_input: true,
             blur_input: false,
             scroll_bottom: true,
@@ -1372,7 +1406,9 @@ impl CodeState {
         self.compaction = None;
         self.compact_mark = None;
         self.queued_send = None;
-        self.unsent = None;
+        (self.unsent, self.on_way) = (None, None);
+        // (one that waited was for the session left: it stays in the composer)
+        self.waits = None;
         self.reattach = None;
         // (the composer keeps its text and pictures)
         self.undo = None;
@@ -1549,6 +1585,122 @@ impl CodeState {
         self.server.is_some() && self.project.is_some() && self.model_ok(env) && !self.compacting && !self.loading() && self.mcp_ask.is_none()
     }
 
+    /// Whether the model of this mode is there, also where the app has no list of models.
+    fn model_need(&self, env: &Env) -> Need {
+        if self.model_ok(env) {
+            return Need::Nothing;
+        }
+        if !self.models.list.is_empty() {
+            return self.models.need(self.mode());
+        }
+        match env.status {
+            _ if env.remote => Need::Pick,
+            Status::Loading | Status::Stopping => Need::Loading,
+            _ => Need::Start,
+        }
+    }
+
+    /// The model is being stopped: a start has to wait for that.
+    fn model_stops(&self, env: &Env) -> bool {
+        let status = if self.models.list.is_empty() { Some(env.status) } else { self.models.local.as_ref().map(|l| l.status) };
+        status == Some(Status::Stopping)
+    }
+
+    /// Why a message can't go now: `Err` when only the user can change that, else what it waits for.
+    pub fn held_up(&self, env: &Env) -> Option<Result<&'static str, String>> {
+        let kept = |s: &str| Some(Err(s.to_string()));
+        if self.project.is_none() {
+            return kept("Open a project folder first, then send your message.");
+        }
+        if self.mcp_ask.is_some() {
+            return kept("Answer about this project's MCP servers first, then send your message.");
+        }
+        if self.down.is_some() {
+            return kept("The coding agent isn't running. Start it again, then send your message.");
+        }
+        match self.model_need(env) {
+            Need::Nothing => {}
+            Need::Pick => return kept("This model can't be used here. Pick another one, then send your message."),
+            Need::Start if !self.models.auto_start => return kept("The model isn't running. Start it, then send your message."),
+            Need::Start | Need::Loading => return Some(Ok("model")),
+            Need::Restart => return Some(Ok("agent")),
+        }
+        if self.compacting {
+            return Some(Ok("compact"));
+        }
+        if self.server.is_none() || self.loading() || (self.running && self.session.is_none()) || self.held.is_some() {
+            return Some(Ok("agent"));
+        }
+        (self.pics_on_way > 0).then_some(Ok("pictures"))
+    }
+
+    /// Sends what's in the composer, or says why it stays there. What passes by itself (the model
+    /// loads, a compaction, the agent starts) is waited for: call this again while `waits` is set.
+    /// `to`: the question or plan it answers. `gone`: the model still reads as ready but has just
+    /// been unloaded.
+    pub fn submit(&mut self, env: &Env, to: Option<(usize, QuestionKind)>, gone: bool) -> Sent {
+        let text = self.input.trim().to_string();
+        let waited = self.waits.take().filter(|w| w.text == text);
+        match (to, self.open_question()) {
+            (Some((i, kind)), open) if open == Some((i, kind)) => {
+                match kind {
+                    QuestionKind::Ask if text.is_empty() => return Sent::Nothing,
+                    QuestionKind::Ask => self.answer_question(i, &text),
+                    QuestionKind::Plan => self.keep_planning(i, &text),
+                }
+                self.input.clear();
+                return Sent::Taken;
+            }
+            (Some(_), _) if text.is_empty() => return Sent::Nothing,
+            (Some(_), _) => return Sent::Kept("The agent isn't waiting for this answer any more. Your words are still in the box.".into()),
+            // (never taken for the answer to a question the user may not have seen)
+            (None, Some(_)) => return Sent::Kept("The agent has just asked something, so your message wasn't sent. It's still in the box.".into()),
+            (None, None) => {}
+        }
+        if text.is_empty() && self.pics.is_empty() && self.pics_on_way == 0 {
+            return Sent::Nothing;
+        }
+        let why = match self.held_up(env) {
+            Some(Err(why)) => return Sent::Kept(why),
+            Some(Ok(why)) => why,
+            None if gone && !self.models.auto_start => return Sent::Kept("The model has just unloaded after being idle. Start it, then send your message.".into()),
+            None if gone => "model",
+            None => {
+                self.send(env);
+                // (never said to be sent while the words are still here)
+                return if self.input.is_empty() { Sent::Taken } else { Sent::Kept("The agent can't take a message just now. Send it again in a moment.".into()) };
+            }
+        };
+        let mut w = waited.unwrap_or(Waits { text, why, asked: None, loading: false });
+        w.why = why;
+        match self.model_need(env) {
+            Need::Loading if !self.model_stops(env) => w.loading = true,
+            Need::Start => match w.asked {
+                None => {
+                    w.asked = Some(Instant::now());
+                    self.out.push(Out::StartModel);
+                }
+                Some(t) if w.loading || t.elapsed() > START_WAIT => return Sent::Kept("The model didn't start. Your message is still in the box; the server log says why.".into()),
+                Some(_) => {}
+            },
+            _ => {}
+        }
+        self.waits = Some(w);
+        self.wake_in(Duration::from_millis(100));
+        Sent::Waits
+    }
+
+    /// The message that waits doesn't go: it stays in the composer.
+    pub fn unsend(&mut self) {
+        self.waits = None;
+    }
+
+    /// The composer's text is now `text`: one that waited to be sent is taken back by an edit.
+    pub fn typed(&mut self, text: String) {
+        self.waits.take_if(|w| w.text != text.trim());
+        self.input = text;
+    }
+
     /// A transcript is on its way: it replaces the screen's, so what's sent now would vanish.
     pub fn loading(&self) -> bool {
         self.loading.is_some_and(|t| t.elapsed() < LOAD_WAIT) && self.hist.iter().any(|h| matches!(h, Hist::Rebuild | Hist::Rewind))
@@ -1639,6 +1791,7 @@ impl CodeState {
             Some(sid) => {
                 self.sync_effort(&sid);
                 self.send_cmd(Cmd::SendMessage { session_id: sid, content: h.content, images });
+                self.on_way = Some(Held { content: String::new(), ..h });
             }
             None => {
                 self.queued_send = Some((h.content, images));
@@ -1669,6 +1822,8 @@ impl CodeState {
             Some(sid) => {
                 self.stopping = true;
                 self.send_cmd(Cmd::Cancel { session_id: sid.clone() });
+                // (Stop empties what the agent hasn't read yet: dsh's inbox goes with the turn)
+                self.take_back_steers(usize::MAX);
             }
             // still creating the session: the message never goes, and comes back to the composer
             None => {
@@ -1677,6 +1832,32 @@ impl CodeState {
                 if let Some(h) = self.unsent.take() {
                     self.give_back(h);
                 }
+            }
+        }
+    }
+
+    /// The agent never got these: the message that was to start a turn, and those sent during one
+    /// that it hadn't read (`steers`). Their rows go, their words and pictures return to the composer.
+    fn take_back_unread(&mut self, steers: usize) {
+        self.take_back_steers(steers);
+        let first = self.unsent.take().or(self.on_way.take());
+        self.queued_send = None;
+        if let Some(h) = first {
+            self.running = false;
+            self.turn_t0 = None;
+            self.phase.clear();
+            self.give_back(h);
+        }
+    }
+
+    /// The last `n` messages sent during the task that the agent hasn't read.
+    fn take_back_steers(&mut self, n: usize) {
+        for _ in 0..n {
+            let Some(i) = self.items.iter().rposition(|it| matches!(it, Item::User { queued: true, .. })) else { break };
+            if let Item::User { text, pics, .. } = self.items.remove(i) {
+                // (`give_back` cuts the transcript where the message began: what came since stays)
+                let at = self.items.len();
+                self.give_back(Held { id: 0, content: String::new(), text, pics, rejected: vec![], at });
             }
         }
     }
@@ -2153,6 +2334,14 @@ impl CodeState {
         let noted = matches!(job, Job::Prepare(_)).then_some(done.result.is_ok());
         match (job, done.result) {
             (Job::Prepare(Then::Send(id)), Ok(())) => match self.held.take_if(|h| h.id == id) {
+                // (the agent stopped meanwhile: there's nobody to send it to)
+                Some(h) if self.down.is_some() => {
+                    self.running = false;
+                    self.phase.clear();
+                    self.turn_t0 = None;
+                    self.give_back(h);
+                    self.queue_job(Job::Disarm);
+                }
                 Some(h) => {
                     self.arm_review();
                     self.phase.clear();
@@ -2374,10 +2563,13 @@ impl CodeState {
                 // screen instead: what's sent next starts another session.
                 if let Some(id) = self.reattach.take().filter(|_| self.held.is_none() && self.queued_send.is_none()) {
                     self.keep_rejected(&id);
+                    // (a message sent meanwhile waits for this session)
+                    let waits = self.waits.take();
                     self.resume(id.clone());
                     if self.session.as_deref() != Some(id.as_str()) {
                         self.leave_session();
                     }
+                    self.waits = waits;
                 }
                 return;
             }
@@ -2405,6 +2597,7 @@ impl CodeState {
                 );
                 self.running = false;
                 (self.review.helper, self.review.asked) = (false, None);
+                self.take_back_unread(usize::MAX);
                 return;
             }
             // a session that isn't the one shown: nobody notes its files
@@ -2441,7 +2634,7 @@ impl CodeState {
                 let mut fresh = false;
                 if self.session.is_none() {
                     if let Some((text, images)) = self.queued_send.take() {
-                        self.unsent = None;
+                        self.on_way = self.unsent.take();
                         let sid = session.session_id.clone();
                         self.session = Some(sid.clone());
                         fresh = true;
@@ -2489,6 +2682,7 @@ impl CodeState {
             }
             Ev::Error { code, message } if code == "mcp_blocked" => {
                 let message = message.clone();
+                self.take_back_unread(usize::MAX);
                 self.leave_session();
                 self.queued_send = None;
                 self.running = false;
@@ -2499,6 +2693,16 @@ impl CodeState {
             Ev::Error { code, message } if code == agent::REWIND_REFUSED => {
                 let message = message.clone();
                 self.rewind_refused(&message);
+                return;
+            }
+            Ev::Error { code, message } if code == agent::NOT_SENT => {
+                let message = message.clone();
+                // (the one that starts a turn, or the last one sent during it)
+                self.take_back_unread(self.on_way.is_none() as usize);
+                self.note(Glyph::Warning, message.clone(), Tone::Err);
+                if !self.visible {
+                    self.out.push(Out::ToastErr(format!("Coding agent: {message}")));
+                }
                 return;
             }
             Ev::Error { message, .. } => {
@@ -2517,13 +2721,13 @@ impl CodeState {
                     self.note(Glyph::Compact, why, Tone::Faint);
                     return;
                 }
+                // (no session came of it: the message that was to start it returns)
+                if self.session.is_none() && self.queued_send.is_some() {
+                    self.take_back_unread(0);
+                }
                 self.note(Glyph::Warning, message.clone(), Tone::Err);
                 if !self.visible {
                     self.out.push(Out::ToastErr(format!("Coding agent: {message}")));
-                }
-                if self.session.is_none() && self.queued_send.take().is_some() {
-                    self.unsent = None;
-                    self.running = false;
                 }
                 self.compacting = false;
                 return;
@@ -2532,6 +2736,10 @@ impl CodeState {
         }
         if !self.mine(&ev) {
             return;
+        }
+        // (jcode doesn't say that it took a message: its first words do)
+        if matches!(ev, Ev::ReasoningDelta { .. } | Ev::TextDelta { .. } | Ev::ToolStart { .. } | Ev::TurnDone { .. }) {
+            self.on_way = None;
         }
         let project = self.project.clone();
         match ev {
@@ -2625,7 +2833,8 @@ impl CodeState {
                     }
                 }
             }
-            Ev::TextDone { .. } | Ev::MessageAccepted { .. } | Ev::Ok | Ev::Unknown => {}
+            Ev::MessageAccepted { .. } => self.on_way = None,
+            Ev::TextDone { .. } | Ev::Ok | Ev::Unknown => {}
             // (dsh only; the egui screen runs jcode)
             Ev::ToolBackground { call_id, background, .. } => {
                 let runs = background.running();
@@ -5747,6 +5956,161 @@ pub(crate) mod tests {
         assert_eq!(c.session, None);
         let cmds = sent(&log, 1);
         assert!(!cmds.iter().any(|c| matches!(c, Cmd::SendMessage { .. })), "{cmds:?}");
+    }
+
+    /// A project and a session on `recorded`'s engine, with no list of models.
+    fn at_work() -> (CodeState, std::sync::Arc<std::sync::Mutex<Vec<Cmd>>>, Env) {
+        let (mut c, log) = recorded();
+        c.projects = vec!["/p".into()];
+        c.project = Some("/p".into());
+        c.session = Some("s".into());
+        c.models.auto_start = true;
+        (c, log, test_env())
+    }
+
+    fn kept(s: Sent, word: &str) {
+        assert!(matches!(&s, Sent::Kept(why) if why.contains(word)), "{s:?} without {word:?}");
+    }
+
+    /// Enter while the model is stopped: it starts, the words stay in the composer, and go once.
+    #[test]
+    fn a_message_waits_for_the_model_it_starts() {
+        let (mut c, log, mut env) = at_work();
+        env.status = Status::Stopped;
+        c.typed("go".into());
+        assert_eq!(c.submit(&env, None, false), Sent::Waits);
+        assert_eq!((starts(&mut c), c.input.as_str()), (1, "go"));
+        // (the status is from before the start for a moment)
+        assert_eq!(c.submit(&env, None, false), Sent::Waits);
+        env.status = Status::Loading;
+        assert_eq!(c.submit(&env, None, false), Sent::Waits);
+        assert_eq!((starts(&mut c), c.input.as_str(), c.running), (0, "go", false));
+        env.status = Status::Ready;
+        assert_eq!(c.submit(&env, None, false), Sent::Taken);
+        assert!(c.input.is_empty() && c.waits.is_none() && c.running);
+        sent_until(&log, a_message);
+        assert_eq!(messages(&log), ["go"]);
+
+        // it starts and dies: the words are kept, with the reason
+        let (mut c, _log, mut env) = at_work();
+        env.status = Status::Stopped;
+        c.typed("go".into());
+        c.submit(&env, None, false);
+        env.status = Status::Loading;
+        c.submit(&env, None, false);
+        env.status = Status::Crashed;
+        kept(c.submit(&env, None, false), "didn't start");
+        assert!(c.input == "go" && c.waits.is_none());
+
+        // unloaded for idleness this very moment, while it still reads as ready
+        let (mut c, _log, mut env) = at_work();
+        c.typed("go".into());
+        assert_eq!(c.submit(&env, None, true), Sent::Waits);
+        env.status = Status::Stopping;
+        assert_eq!((c.submit(&env, None, false), starts(&mut c)), (Sent::Waits, 0));
+        env.status = Status::Stopped;
+        assert_eq!((c.submit(&env, None, false), starts(&mut c)), (Sent::Waits, 1));
+
+        // the user doesn't let LocalLM start it
+        c.models.auto_start = false;
+        c.unsend();
+        kept(c.submit(&env, None, false), "isn't running");
+        assert_eq!((starts(&mut c), c.input.as_str()), (0, "go"));
+    }
+
+    #[test]
+    fn a_message_waits_for_what_passes_and_an_edit_takes_it_back() {
+        let (mut c, log, env) = at_work();
+        c.compacting = true;
+        c.typed("go".into());
+        assert_eq!(c.submit(&env, None, false), Sent::Waits);
+        assert_eq!(c.waits.as_ref().map(|w| w.why), Some("compact"));
+        // the same words again (the window's echo) change nothing, an edit does
+        c.typed("go".into());
+        assert!(c.waits.is_some());
+        c.typed("go on".into());
+        assert!(c.waits.is_none());
+        assert_eq!(c.submit(&env, None, false), Sent::Waits);
+        c.compacting = false;
+        assert_eq!(c.submit(&env, None, false), Sent::Taken);
+
+        // the engine is still coming up, with the session to put back on
+        let (mut c, log2, env) = at_work();
+        (c.server, c.reattach) = (None, c.session.take());
+        c.typed("go".into());
+        assert_eq!(c.submit(&env, None, false), Sent::Waits);
+        c.on_event(Ev::HelloOk { version: 1, server: "recorder".into(), capabilities: vec![] });
+        assert!(c.waits.is_some(), "coming back to the session dropped the message");
+        assert_eq!(c.submit(&env, None, false), Sent::Waits);
+        c.on_event(Ev::History { session_id: "s".into(), messages: vec![] });
+        assert_eq!(c.submit(&env, None, false), Sent::Taken);
+        sent_until(&log2, a_message);
+        assert_eq!(messages(&log2), ["go"]);
+        sent_until(&log, a_message);
+        assert_eq!(messages(&log), ["go on"]);
+
+        // another session: the message was for the one left, and its words stay
+        let (mut c, _log, env) = at_work();
+        c.compacting = true;
+        c.typed("go".into());
+        c.submit(&env, None, false);
+        c.new_session();
+        assert!(c.waits.is_none() && c.input == "go");
+        // no project, an agent that stopped, a question that's gone, one that has just come
+        c.down = Some((agent::DownReason::Exited, "gone".into()));
+        kept(c.submit(&env, None, false), "isn't running");
+        (c.down, c.project) = (None, None);
+        kept(c.submit(&env, None, false), "project");
+        kept(c.submit(&env, Some((0, QuestionKind::Ask)), false), "any more");
+        assert_eq!(c.input, "go");
+    }
+
+    /// The agent never took it: the words come back, before what was typed since.
+    #[test]
+    fn a_message_the_agent_never_took_comes_back() {
+        // refused by the engine (its sandbox, its model)
+        let (mut c, _log, env) = at_work();
+        c.pics = vec![Pic::new("image/png", png_b64(2, 2))];
+        c.typed("go".into());
+        assert_eq!(c.submit(&env, None, false), Sent::Taken);
+        c.typed("typed since".into());
+        let refused = || Ev::Error { code: agent::NOT_SENT.into(), message: "The message wasn't sent.".into() };
+        c.on_event(refused());
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(false), stop_reason: None });
+        assert_eq!((c.input.as_str(), c.pics.len(), c.running), ("go\ntyped since", 1, false));
+        assert!(matches!(&c.items[..], [Item::Note { tone: Tone::Err, .. }]), "{}", c.items.len());
+
+        // a steer refused: that one only, and the task goes on
+        let (mut c, _log, env) = at_work();
+        c.typed("go".into());
+        c.submit(&env, None, false);
+        c.on_event(Ev::MessageAccepted { session_id: "s".into() });
+        for t in ["one", "two"] {
+            c.typed(t.into());
+            assert_eq!(c.submit(&env, None, false), Sent::Taken);
+        }
+        c.on_event(refused());
+        assert_eq!((c.input.as_str(), c.running), ("two", true));
+        // Stop empties dsh's inbox, so what wasn't read comes back too
+        c.typed(String::new());
+        c.cancel();
+        assert!(c.input == "one" && c.stopping);
+        c.typed("one".into());
+        c.stopping = false;
+        assert_eq!(c.submit(&env, None, false), Sent::Taken);
+        c.typed("two".into());
+        // the agent dies with the other one unread; the message it took stays in the transcript
+        c.on_event(Ev::EngineDown { reason: agent::DownReason::Exited, message: "gone".into() });
+        assert_eq!((c.input.as_str(), c.running), ("one\ntwo", false));
+        assert!(matches!(c.items.first(), Some(Item::User { text, .. }) if text == "go"));
+
+        // it dies while it makes the session
+        let (mut c, _log, env) = at_work();
+        c.session = None;
+        c.typed("first".into());
+        assert_eq!(c.submit(&env, None, false), Sent::Taken);
+        c.on_event(Ev::EngineDown { reason: agent::DownReason::Exited, message: "gone".into() });
+        assert!(c.input == "first" && c.queued_send.is_none() && c.items.is_empty());
     }
 
     /// The messages the screen has sent so far.

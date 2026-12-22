@@ -112,6 +112,9 @@ pub mod qobject {
         /// Something to tell the user for a moment.
         #[qsignal]
         fn toast(self: Pin<&mut Code>, text: QString, bad: bool);
+        /// The composer's words are now `now`, where they were `was`.
+        #[qsignal]
+        fn words(self: Pin<&mut Code>, was: QString, now: QString);
         /// Show this picture big (a data URL).
         #[qsignal]
         fn picture(self: Pin<&mut Code>, src: QString);
@@ -385,7 +388,6 @@ struct View {
     colours: (usize, Colours),
     /// The composer's text as the window last had it, and as this thread last told it.
     input_seen: String,
-    input_seq: u64,
     procs_seq: u64,
     shown: Option<Shown>,
     settings: Settings,
@@ -449,6 +451,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
             }
             now |= !matches!(m, Msg::Wake);
             handle(&mut st, &mut v, &watch, &env, m);
+            words(&st, &mut v);
         }
         if v.open && (v.branch_of != st.project || v.branch_at.is_none_or(|t| t.elapsed() > Duration::from_secs(2))) {
             v.branch = st.project.as_deref().and_then(|p| git_branch(std::path::Path::new(p)));
@@ -468,12 +471,16 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
                 st.start_engine();
             }
         }
-        if v.open {
+        if v.open || st.waits.is_some() {
             st.ensure_engine(&env);
         } else if st.engine.is_some() && !st.running && st.waiting().is_none() && st.open_question().is_none() && st.install.is_none() {
             park(&mut st);
         }
         st.pump(&env);
+        if st.waits.is_some() {
+            submit(&mut st, &v, &watch, &env, None);
+        }
+        words(&st, &mut v);
         if st.engine.is_none() {
             let now = watch.view();
             st.commands_ended(&now.rows, matches!(now.dsh, watch::DshState::Ready | watch::DshState::Starting));
@@ -599,6 +606,7 @@ fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &En
             v.state.clear();
             v.reviewed = None;
             v.pics.clear();
+            v.input_seen.clear();
             v.code = Some(t);
         }
         Msg::Items(changes, t) => {
@@ -633,7 +641,7 @@ fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &En
         }
         Msg::Input(text) => {
             v.input_seen = text.clone();
-            st.input = text;
+            st.typed(text);
         }
         Msg::Files(paths) => st.dropped(paths),
         Msg::Pasted(png) => {
@@ -650,25 +658,61 @@ fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &En
             RunAct::ClearEnded => watch.clear_ended(),
             RunAct::StopLeftover => watch.stop_leftover(),
         },
+        Msg::Act(name, args) if matches!(name.as_str(), "send" | "answer" | "keepPlanning") => {
+            // (the words are the composer's, which this thread has: `Msg::Input`)
+            let i = args["i"].as_u64().unwrap_or(0) as usize;
+            let to = match name.as_str() {
+                "answer" => Some((i, QuestionKind::Ask)),
+                "keepPlanning" => Some((i, QuestionKind::Plan)),
+                _ => None,
+            };
+            submit(st, v, watch, env, to);
+        }
+        Msg::Act(name, _) if name == "unsend" => st.unsend(),
         Msg::Act(name, args) => {
             if let Some(a) = act_of(st, &name, &args) {
                 // the model went for idleness as this was sent (this thread hears of it a moment
                 // later): it starts again as it does for a chat, and the words stay in the composer
                 if starts_local(st, &a, env) && !agent_use().begin() {
-                    let then = if matches!(a, Act::Build(_)) { "approve the plan" } else { "send your message" };
+                    let then = if matches!(a, Act::Build(_)) { "approve the plan" } else { "compact again" };
                     if v.settings.auto_start {
                         st.act(Act::StartModel, env);
                         return say(v, format!("The model had just unloaded, so it's starting again. Once it's ready, {then}."), false);
                     }
                     return say(v, format!("The model has just unloaded after being idle. Start it, then {then}."), true);
                 }
-                if matches!(a, Act::Send) {
-                    note(st, v, watch);
-                }
                 st.act(a, env);
             }
         }
     }
+}
+
+/// Enter in the composer: the engine takes the words or says why not; until it has them they stay
+/// where they are. Called again while the message waits for something (`CodeState::waits`).
+fn submit(st: &mut CodeState, v: &View, watch: &watch::Engine, env: &Env, to: Option<(usize, QuestionKind)>) {
+    st.models.auto_start = v.settings.auto_start;
+    let goes = to.is_none() && st.held_up(env).is_none();
+    // (the model may have gone for idleness this moment: this thread hears of it a little later)
+    let gone = goes && starts_local(st, &Act::Send, env) && !agent_use().begin();
+    if goes && !gone {
+        note(st, v, watch);
+    }
+    if let cs::Sent::Kept(why) = st.submit(env, to, gone) {
+        say(v, why, true);
+    }
+}
+
+/// Tells the window that the engine changed the composer's words (sent, given back, a picture's
+/// path). At once and each time: the window may hold words typed since, which it keeps.
+fn words(st: &CodeState, v: &mut View) {
+    if st.input == v.input_seen {
+        return;
+    }
+    if let Some(t) = &v.code {
+        let (was, now) = (v.input_seen.clone(), st.input.clone());
+        let _ = t.queue(move |c| c.words(QString::from(was.as_str()), QString::from(now.as_str())));
+    }
+    v.input_seen = st.input.clone();
 }
 
 /// Gives dsh the memory note as it is now, for the next task: a fact edited or removed, or memory
@@ -736,10 +780,6 @@ fn act_of(st: &mut CodeState, name: &str, a: &Value) -> Option<Act> {
         "undoRewind" => Act::UndoRewind,
         "startModel" => Act::StartModel,
         "retry" => Act::Retry,
-        "send" => {
-            st.input = s("text");
-            Act::Send
-        }
         "stop" => Act::Stop,
         "think" => Act::Think(Effort::parse(&s("level")).unwrap_or_default()),
         "revoke" => Act::Revoke(serde_json::from_value::<AlwaysRule>(a["rule"].clone()).ok()?),
@@ -769,17 +809,8 @@ fn act_of(st: &mut CodeState, name: &str, a: &Value) -> Option<Act> {
         "memory" => Act::ToggleMemory,
         "editMemory" => Act::EditMemory,
         "choose" => Act::Choose(i(), a["n"].as_u64().unwrap_or(0) as usize),
-        "answer" => {
-            let text = s("text");
-            st.answer_question(i(), &text);
-            return None;
-        }
         "buildIn" => Act::BuildIn(mode_of(&s("mode"))?),
         "build" => Act::Build(i()),
-        "keepPlanning" => {
-            st.input = s("text");
-            Act::KeepPlanning(i())
-        }
         "unpic" => Act::Unpic(i()),
         "openPic" => Act::OpenPic(i(), a["n"].as_u64().unwrap_or(0) as usize),
         "runCommand" => {
@@ -1036,11 +1067,6 @@ fn publish(st: &mut CodeState, v: &mut View, env: &Env) {
             went = true;
         }
     }
-    // the composer's text, when the state changed it (Rewind, a picture's path, a send)
-    if st.input != v.input_seen {
-        v.input_seen = st.input.clone();
-        v.input_seq += 1;
-    }
     if st.turn_t0 != v.turn.map(|(t, _)| t) {
         v.turn = st.turn_t0.map(|t| (t, now_ms().saturating_sub(t.elapsed().as_millis() as u64)));
     }
@@ -1251,8 +1277,8 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "engine": if st.engine.is_some() { "dsh" } else { "" },
         "down": down,
         "card": card_json(st),
-        "input": st.input,
-        "inputSeq": v.input_seq,
+        // the message in the composer waits for this ("" when none does)
+        "waits": st.waits.as_ref().map_or("", |w| w.why),
         "focus": st.focus_input,
         "scrollEnd": st.scroll_bottom,
         "picsOnWay": st.pics_on_way,

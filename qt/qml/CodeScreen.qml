@@ -33,7 +33,6 @@ Item {
     // (design/screens/code-error.png); with nothing to show, the error takes the screen
     readonly property bool stoppedHere: !!st.down && st.down.reason !== "notInstalled" && hasProject && items.count > 0
     property bool paneOpen: false
-    property int inputSeq: -1
 
     // A card's key (Y, A, N, 1 to 9) while the keyboard is somewhere else on the screen: as in the
     // composer, only while nothing is typed there.
@@ -73,11 +72,6 @@ Item {
     }
 
     onSaidChanged: {
-        if (said.inputSeq !== undefined && said.inputSeq !== inputSeq) {
-            inputSeq = said.inputSeq;
-            if (composer.text !== said.input)
-                composer.text = said.input;
-        }
         if (said.focus)
             composer.focusInput();
         if (said.scrollEnd)
@@ -96,6 +90,10 @@ Item {
     Connections {
         function onToast(text, bad) {
             scr.toast(text, bad);
+        }
+
+        function onWords(was, now) {
+            composer.change(was, now);
         }
 
         function onMemoryAsked() {
@@ -587,8 +585,10 @@ Item {
                     const m = scr.st.models;
                     const name = scr.st.modelName || qsTr("The model");
                     const part = scr.st.mode === "plan" ? qsTr("Plan") : qsTr("Build");
+                    if (scr.st.waits === "model")
+                        return qsTr("%1 is starting. Your message goes once it's ready.").arg(name);
                     if (scr.need === "loading")
-                        return qsTr("%1 is loading. You can send once it's ready.").arg(name);
+                        return qsTr("%1 is loading. What you send goes once it's ready.").arg(name);
                     if (scr.need === "pick")
                         return m && m.now ? qsTr("%1 can't be used for %2: %3.").arg(name).arg(part).arg(m.now.off) : qsTr("The model picked for %1 isn't there any more.").arg(part);
                     if (scr.need === "restart")
@@ -604,7 +604,7 @@ Item {
                 anchors.right: parent.right
                 anchors.rightMargin: Theme.space4
                 anchors.verticalCenter: parent.verticalCenter
-                visible: scr.need !== "loading" && scr.need !== "restart"
+                visible: scr.need !== "loading" && scr.need !== "restart" && scr.st.waits !== "model"
                 size: "sm"
                 text: scr.need === "pick" ? qsTr("Pick a model") : qsTr("Start the model")
                 onClicked: scr.need === "pick" ? modelMenu.openOver(composer.modelChip) : scr.act("startModel", {})
@@ -698,11 +698,7 @@ Item {
             mode: scr.st.mode || "ask"
             typed: composer.text
             room: scr.height - head.height - composer.height - Theme.space32
-            onAct: (name, args) => {
-                scr.act(name, args);
-                if (name === "keepPlanning")
-                    composer.text = "";
-            }
+            onAct: (name, args) => scr.act(name, args)
         }
 
         CodeComposer {

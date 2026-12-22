@@ -1,0 +1,80 @@
+# Enter on the Code screen never loses the words: right after the switch from Chat, with the model stopped
+# (it starts them, or says why not), during a compaction, typed on meanwhile, and with the agent dead. Run
+# with code-run.sh; the local model is scripted and loads for 2 s.
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_LOAD_MS=2000
+mark loaded
+app wait:600
+app resize:1442x902
+app startmodel
+app serverwait:ready
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"turbo"}
+app codesend:Say hello
+app codewait:sent
+mark again
+# back from Chat: the agent was let go meanwhile
+app screen:chat
+app wait:3000
+app screen:code
+app codesend:Hello at once
+app codebox
+app codewait:sent
+app wait:500
+do codebox
+says "",["Say hello","Hello at once"]
+mark stopped
+# the model is stopped, and LocalLM may not start it
+app setting:auto_start=false
+app stopmodel
+app serverwait:stopped
+app wait:300
+app codesend:Hello stopped
+app wait:300
+do codebox
+says ["Hello stopped","",["Say hello","Hello at once"],"The model isn't running
+app shot:SHOTS/enter-stopped.png
+mark starts
+# it may: the message goes by itself once the model is there
+app setting:auto_start=true
+app wait:300
+app codesend:Hello stopped
+app wait:1000
+do codebox
+says ["Hello stopped","model",["Say hello","Hello at once"]
+app shot:SHOTS/enter-starting.png
+app codewait:sent
+app wait:500
+do codebox
+says ["","",["Say hello","Hello at once","Hello stopped"]
+mark edited
+# taken back by an edit while the model starts
+app stopmodel
+app serverwait:stopped
+app wait:300
+app codesend:Not yet
+app wait:300
+app codetype:Not yet, wait
+app serverwait:ready
+app wait:1500
+do codebox
+says ["Not yet, wait","",["Say hello","Hello at once","Hello stopped"]
+mark compacting
+app codeact:compact
+app codesend:Hello compact
+do codebox
+says ["Hello compact","compact"
+app shot:SHOTS/enter-compact.png
+app codewait:sent
+app wait:500
+do codebox
+says "Hello compact"]
+mark typed
+# words typed right after Enter stay
+app codesendtype:Hello typed| and more
+app wait:1500
+do codebox
+says ["and more","",
+mark done
+quit

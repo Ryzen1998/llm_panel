@@ -883,6 +883,10 @@ Item {
                 case "idle":
                     ok = !st.running && !st.card;
                     break;
+                case "sent":
+                    // (nothing waits in the composer, and the task it began has ended)
+                    ok = st.waits === "" && t.win.code.composer.text === "" && !st.running && !st.card;
+                    break;
                 case "running":
                     ok = st.running === true;
                     break;
@@ -1016,6 +1020,26 @@ Item {
         case "quitinfo":
             log("quitinfo " + Code.quitInfo());
             break;
+        case "codesendtype":
+            // TEXT|MORE: MORE is typed before the engine has said a word about TEXT
+            t.win.code.composer.text = arg.split("|")[0];
+            t.win.code.composer.submit();
+            t.win.code.composer.text += arg.split("|")[1];
+            break;
+        case "codebox":
+            {
+                // the composer's words, what they wait for, the user's messages in the transcript
+                // and the last toast
+                const tr = t.win.code.transcript;
+                const sent = [];
+                for (let r = 0; r < tr.count; r++) {
+                    const it = tr.itemAtIndex(r);
+                    if (it && it.kind === "user")
+                        sent.push(it.text);
+                }
+                log("codebox " + JSON.stringify([t.win.code.composer.text, t.win.code.st.waits, sent, t.toast.last]));
+                break;
+            }
         case "codestate":
             {
                 const st = t.win.code.st;

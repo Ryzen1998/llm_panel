@@ -37,25 +37,37 @@ Rectangle {
         input.cursorPosition = input.length;
     }
 
+    // Enter. The words stay until the engine has taken them (`change` takes them out); what it can't
+    // take stays here, and a toast says why.
     function submit() {
-        const t = input.text.trim();
-        if (c.card && (c.card.kind === "question")) {
-            if (t === "")
-                return;
-            act("answer", {"i": c.card.i, "text": t});
-            input.text = "";
-            return;
-        }
-        if (c.card && c.card.kind === "plan") {
-            act("keepPlanning", {"i": c.card.i, "text": t});
-            input.text = "";
-            return;
-        }
-        if (t === "" && c.pics.length === 0)
-            return;
-        act("send", {"text": t});
-        input.text = "";
+        if (c.card && c.card.kind === "question")
+            act("answer", {"i": c.card.i});
+        else if (c.card && c.card.kind === "plan")
+            act("keepPlanning", {"i": c.card.i});
+        else
+            act("send", {});
     }
+
+    // The engine changed the words from `was` to `now` (sent, given back, a file's path put in):
+    // what was typed since `was` stays, after them.
+    function change(was: string, now: string) {
+        const t = input.text;
+        if (t === now)
+            return;
+        if (t === was || t === "")
+            input.text = now;
+        else if (now === "")
+            input.text = t.startsWith(was) ? t.slice(was.length).replace(/^\s+/, "") : t;
+        else if (now.endsWith(was))
+            input.text = now.slice(0, now.length - was.length) + t;
+        else
+            input.text = now + "\n" + t;
+        input.cursorPosition = input.length;
+    }
+
+    // the message here waits for something that passes by itself
+    readonly property string waits: st.waits || ""
+    readonly property string waitText: waits === "" ? "" : waits === "model" ? qsTr("goes when the model is ready") : waits === "compact" ? qsTr("goes after the compaction") : waits === "pictures" ? qsTr("goes when the pictures are in") : qsTr("goes when the agent is ready")
 
     implicitHeight: col.implicitHeight
     radius: Theme.radius
@@ -190,9 +202,9 @@ Rectangle {
                         event.accepted = true;
                         c.submit();
                     } else if (event.key === Qt.Key_Escape) {
-                        if (c.running) {
+                        if (c.running || c.waits !== "") {
                             event.accepted = true;
-                            c.act("stop", {});
+                            c.act(c.running ? "stop" : "unsend", {});
                         }
                     } else if (event.key === Qt.Key_Backtab) {
                         event.accepted = true;
@@ -324,6 +336,8 @@ Rectangle {
                                 return qsTr("waiting for you · %1").arg(t);
                             if (c.card)
                                 return qsTr("the agent asked · %1").arg(t);
+                            if (c.waits !== "")
+                                return c.waitText;
                             if (c.st.stopping)
                                 return qsTr("stopping…");
                             return (c.st.phase && c.st.phase !== "" ? c.st.phase : qsTr("working")) + " · " + t;
@@ -345,15 +359,39 @@ Rectangle {
                     onClicked: c.act("stop", {})
                 }
 
+                Text {
+                    id: waitWords
+
+                    visible: !c.running && c.waits !== "" && bar.width - chips.x - chips.width - 3 * Theme.space10 - Theme.space8 - unsendButton.width >= implicitWidth
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: c.waitText
+                    color: Theme.textMuted
+                    font.family: Theme.monoFamily
+                    font.pixelSize: Theme.monoSizeSmall
+                }
+
+                // the message goes by itself: this takes it back (an edit does too)
+                PushButton {
+                    id: unsendButton
+
+                    objectName: "code-unsend"
+                    visible: !c.running && c.waits !== ""
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: "x"
+                    text: qsTr("Don't send yet")
+                    hint: bar.units < 330 ? "" : "Esc"
+                    onClicked: c.act("unsend", {})
+                }
+
                 PushButton {
                     id: sendButton
 
-                    visible: !c.running
+                    visible: !c.running && c.waits === ""
                     anchors.verticalCenter: parent.verticalCenter
                     kind: "primary"
                     iconName: bar.units < 330 ? "" : "arrow-up"
                     text: c.card && c.card.kind === "question" ? qsTr("Answer") : c.card && c.card.kind === "plan" ? qsTr("Keep planning") : qsTr("Send")
-                    enabled: c.st.canSend === true && (input.text.trim() !== "" || c.pics.length > 0)
+                    enabled: c.card !== null && c.card.kind === "plan" || (input.text.trim() !== "" || c.pics.length > 0)
                     onClicked: c.submit()
                 }
             }
