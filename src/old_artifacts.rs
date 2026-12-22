@@ -103,6 +103,28 @@ impl Kind {
     }
 }
 
+impl Kind {
+    /// The kind to show `source` as when its tag says `self`: another only where the source can't
+    /// be what the tag says (a whole web page called a React component, a component called a page).
+    fn for_source(self, source: &str) -> Kind {
+        let head: String = source.trim_start().chars().take(200).collect::<String>().to_ascii_lowercase();
+        if head.starts_with("<!doctype html") || head.starts_with("<html") {
+            return Kind::Html;
+        }
+        if self == Kind::Markdown {
+            return self;
+        }
+        if head.starts_with("<svg") && self != Kind::Html {
+            return Kind::Svg;
+        }
+        let module = head.starts_with("import ") || head.starts_with("export default") || head.starts_with("\"use client\"");
+        if module && source.contains("export default") {
+            return Kind::React;
+        }
+        if self != Kind::Mermaid && !source.contains("</") && is_mermaid(source.trim_start()) { Kind::Mermaid } else { self }
+    }
+}
+
 /// How far a block has come in (only a reply still streaming has the first two for long).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -171,7 +193,7 @@ pub fn split(content: &str, streaming: bool) -> Vec<Seg> {
                 None => (after, false),
             };
             let t = after_line.trim_start();
-            if is_open_tag_start(t) || (streaming && !complete && !t.is_empty() && is_partial_open(t)) {
+            if (is_open_tag_start(t) && !is_other_xml(t)) || (streaming && !complete && !t.is_empty() && is_partial_open(t)) {
                 wrapped = Some((ch, len));
             } else if streaming && after.trim().is_empty() {
                 // a fence just opened: its first line tells whether it holds a block
@@ -183,6 +205,21 @@ pub fn split(content: &str, streaming: bool) -> Vec<Seg> {
                 continue;
             }
         }
+        if wrapped.is_none() && !is_open_tag_start(line.trim_start()) {
+            // a tag after words on its line ("Here it is: <artifact id=…>")
+            if let Some(at) = tag_after_words(&content[pos..], line.len(), streaming) {
+                if !is_only_marks(&line[..at]) {
+                    push_text(&mut segs, &content[text_start..pos + at]);
+                } else {
+                    push_text(&mut segs, &content[text_start..pos]);
+                }
+                let (art, end) = parse_block(content, pos + at, streaming);
+                segs.push(Seg::Art(art));
+                text_start = end;
+                pos = end;
+                continue;
+            }
+        }
         let (tag_line, tag_pos) = match wrapped {
             Some(_) => {
                 let l_end = content[next..].find('\n').map_or(content.len(), |i| next + i);
@@ -191,7 +228,7 @@ pub fn split(content: &str, streaming: bool) -> Vec<Seg> {
             }
             None => (line, pos + lead),
         };
-        if !is_open_tag_start(tag_line.trim_start()) {
+        if !is_open_tag_start(tag_line.trim_start()) || is_other_xml(tag_line.trim_start()) {
             if wrapped.is_some() {
                 // only a partial tag after the fence (streaming): hide both
                 push_text(&mut segs, &content[text_start..pos]);
@@ -229,6 +266,13 @@ pub fn split(content: &str, streaming: bool) -> Vec<Seg> {
         let last = tail[last_start..].trim_start();
         if !last.is_empty() && (is_partial_open(last) || fence_open(last).is_some() || last.chars().all(|c| c == '`' || c == '~')) {
             tail = &tail[..last_start];
+        } else if fence.is_none()
+            && let Some(i) = tail.rfind('<').filter(|&i| i > last_start)
+            && OPEN_TAGS.iter().any(|t| tail.len() - i <= t.len() + 1 && starts_ci(&format!("{t} "), &tail[i..]))
+            && tail[last_start..i].matches('`').count() % 2 == 0
+        {
+            // or of one after words
+            tail = &tail[..i];
         }
     }
     push_text(&mut segs, tail);
@@ -309,6 +353,47 @@ fn is_partial_open(s: &str) -> bool {
     OPEN_TAGS.iter().any(|t| s.len() <= t.len() && starts_ci(t, s)) || is_open_tag_start(s)
 }
 
+/// Where in its line (the first `line_len` bytes of `text`) an opening tag starts that comes after
+/// words, list marks or bold: one with attributes and nothing after it on its line, outside
+/// `code`. (A tag named in a sentence has words after it, or no attributes.)
+fn tag_after_words(text: &str, line_len: usize, streaming: bool) -> Option<usize> {
+    let line = &text[..line_len];
+    let at = line.match_indices('<').map(|(i, _)| i).find(|&i| is_open_tag_start(&line[i..]) && line[i..].contains('='))?;
+    if line[..at].matches('`').count() % 2 == 1 {
+        return None;
+    }
+    let (attrs, end) = parse_open_tag(&text[at..]);
+    if !attrs.iter().any(|(k, _)| matches!(k.as_str(), "id" | "identifier" | "type")) {
+        return None;
+    }
+    match end {
+        Some(end) => {
+            let rest = text[at + end..].split('\n').next().unwrap_or("");
+            // a whole reply that only names the tag has no block to close
+            (is_only_marks(rest) && (streaming || find_close(&text[at + end..]).is_some())).then_some(at)
+        }
+        None => streaming.then_some(at),
+    }
+}
+
+/// A line that starts with somebody else's `<artifact …>`, not a block's: `<artifact>x.jar</artifact>`
+/// (Maven), `<artifact name="x" ext="jar"/>` (Ivy). A block's tag has an id, a type or a title, or
+/// nothing at all and the source starting on the next line or with a tag of its own.
+fn is_other_xml(line: &str) -> bool {
+    let (attrs, end) = parse_open_tag(line);
+    let Some(end) = end else { return false };
+    if attrs.iter().any(|(k, _)| matches!(k.as_str(), "id" | "identifier" | "type" | "kind" | "title")) {
+        return false;
+    }
+    let rest = line[end..].trim();
+    !attrs.is_empty() || !(rest.is_empty() || rest.starts_with('<') || rest.starts_with(['*', '_']))
+}
+
+/// Nothing but the marks of bold, a list, a heading or a quote.
+fn is_only_marks(s: &str) -> bool {
+    s.chars().all(|c| c.is_whitespace() || matches!(c, '*' | '_' | '-' | '+' | '#' | '>'))
+}
+
 fn fence_open(line: &str) -> Option<(u8, usize)> {
     let t = line.trim_start();
     if line.len() - t.len() > 3 {
@@ -342,16 +427,34 @@ fn parse_block(content: &str, at: usize, streaming: bool) -> (Artifact, usize) {
     };
     let self_closing = content[at..at + tag_end].trim_end_matches('>').trim_end().ends_with('/');
     let mut body_start = at + tag_end;
+    // the end of bold around the tag
+    let marks = content[body_start..].len() - content[body_start..].trim_start_matches(['*', '_']).len();
+    if marks > 0 && content[body_start + marks..].split('\n').next().is_some_and(|l| l.trim().is_empty()) {
+        body_start += marks;
+    }
     if content[body_start..].starts_with("\r\n") {
         body_start += 2;
     } else if content[body_start..].starts_with('\n') {
         body_start += 1;
     }
+    let named = attr(&["type", "kind"]).and_then(|t| Kind::parse(&t));
+    let next = next_block(&content[body_start..]).filter(|_| named != Some(Kind::Markdown));
     let (body, state, end) = if self_closing {
         ("", State::Done, at + tag_end)
     } else {
-        match find_close(&content[body_start..]) {
+        match find_close(&content[body_start..]).filter(|(s, _)| next.is_none_or(|n| *s < n)) {
             Some((s, e)) => (&content[body_start..body_start + s], State::Done, body_start + e),
+            // no closing tag before the next block, or before the reply's end though the page or
+            // the image is whole: it ends where its own last tag does, and what follows is text
+            None if next.is_some() => {
+                let all = &content[body_start..body_start + next.unwrap_or(0)];
+                let end = own_end(all).unwrap_or(all.len());
+                (&all[..end], State::Done, body_start + end)
+            }
+            None if !streaming && own_end(&content[body_start..]).is_some() => {
+                let end = own_end(&content[body_start..]).unwrap_or(0);
+                (&content[body_start..body_start + end], State::Done, body_start + end)
+            }
             None => {
                 let mut body = &content[body_start..];
                 if streaming {
@@ -367,8 +470,8 @@ fn parse_block(content: &str, at: usize, streaming: bool) -> (Artifact, usize) {
             }
         }
     };
-    let source = clean_body(body, state == State::Done || !streaming);
-    let kind = attr(&["type", "kind"]).and_then(|t| Kind::parse(&t)).unwrap_or_else(|| Kind::sniff(&source));
+    let source = clean_body(body, state == State::Done || !streaming, named);
+    let kind = named.map_or_else(|| Kind::sniff(&source), |k| k.for_source(&source));
     let title = attr(&["title", "name"])
         .filter(|t| !t.is_empty())
         .or_else(|| guess_title(kind, &source))
@@ -453,10 +556,10 @@ fn parse_open_tag(tag: &str) -> (Vec<(String, String)>, Option<usize>) {
         }
         let value = if b[i] == b'"' || b[i] == b'\'' {
             let q = b[i];
-            match b[i + 1..].iter().position(|&c| c == q) {
-                Some(n) => {
+            match value_end(&tag[i + 1..], q) {
+                Some((n, closed)) => {
                     let v = &tag[i + 1..i + 1 + n];
-                    i += n + 2;
+                    i += n + 1 + usize::from(closed);
                     v
                 }
                 None => return (attrs, None),
@@ -475,12 +578,79 @@ fn parse_open_tag(tag: &str) -> (Vec<(String, String)>, Option<usize>) {
     }
 }
 
-/// Where the closing tag starts and ends in `body` (case-insensitive, `>` may be missing at the end).
+/// Where a quoted value ends, and whether its quote is there. `s` starts after the opening quote.
+/// The closing one is followed by the tag's end or another attribute (`title="The "best" timer"`
+/// has quotes of its own), and a value whose quote was forgotten ends with the tag on its line.
+fn value_end(s: &str, quote: u8) -> Option<(usize, bool)> {
+    let line = s.find('\n').unwrap_or(s.len());
+    let quotes = || s[..line].bytes().enumerate().filter(|(_, c)| *c == quote).map(|(i, _)| i);
+    let ends = |i: &usize| {
+        let rest = s[i + 1..].trim_start();
+        let name = rest.bytes().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b':')).count();
+        rest.starts_with('>') || rest.starts_with("/>") || (name > 0 && rest[name..].trim_start().starts_with('='))
+    };
+    if let Some(i) = quotes().find(ends).or_else(|| quotes().next()) {
+        return Some((i, true));
+    }
+    if line == s.len() {
+        return None; // still coming in
+    }
+    match s[..line].rfind('>') {
+        Some(i) => Some((i, false)),
+        // a value over several lines
+        None => s.bytes().position(|c| c == quote).map(|i| (i, true)),
+    }
+}
+
+/// Where the next block starts in `body`, when a line of it is an opening tag with an id and a
+/// type: the model went on without closing this one.
+fn next_block(body: &str) -> Option<usize> {
+    let mut at = 0;
+    for l in body.split_inclusive('\n') {
+        if is_open_tag_start(l.trim_start()) {
+            let from = at + l.len() - l.trim_start().len();
+            let (attrs, end) = parse_open_tag(&body[from..]);
+            let has = |n: &[&str]| attrs.iter().any(|(k, _)| n.contains(&k.as_str()));
+            if end.is_some() && has(&["id", "identifier"]) && has(&["type"]) {
+                return Some(from);
+            }
+        }
+        at += l.len();
+    }
+    None
+}
+
+/// The end of a whole web page or image in `body` (its last `</html>` or `</svg>`).
+fn own_end(body: &str) -> Option<usize> {
+    let lower = body.to_ascii_lowercase();
+    let head = lower.trim_start();
+    let head = head.strip_prefix("```").map_or(head, |h| h.split_once('\n').map_or("", |(_, r)| r.trim_start()));
+    let tag = if head.starts_with("<svg") || head.starts_with("<?xml") {
+        "</svg>"
+    } else if head.starts_with("<!doctype") || head.starts_with("<html") {
+        "</html>"
+    } else {
+        return None;
+    };
+    let mut end = lower.rfind(tag)? + tag.len();
+    // and the closing line of a fence around it
+    let rest = &body[end..];
+    let line = rest.trim_start().split('\n').next().unwrap_or("");
+    if is_fence_close(line, b'`', 3) {
+        end = body.len() - rest.trim_start().len() + line.len();
+    }
+    Some(end)
+}
+
+/// Where the closing tag starts and ends in `body` (case-insensitive, `>` may be missing at the
+/// end). One with a quote right after it is a string in the source's own code, unless it's the only one.
 fn find_close(body: &str) -> Option<(usize, usize)> {
     let lower = body.to_ascii_lowercase();
+    let quoted = |after: usize| lower[after..].trim_start_matches('>').starts_with(['"', '\'', '`']);
     let mut best: Option<(usize, usize)> = None;
     for t in CLOSE_TAGS {
-        if let Some(s) = lower.find(t) {
+        let first = lower.find(t);
+        if let Some(s) = lower.match_indices(t).map(|(i, _)| i).find(|i| !quoted(i + t.len())).or(first) {
             let after = s + t.len();
             let end = match lower[after..].find('>') {
                 Some(n) if lower[after..after + n].trim().is_empty() => after + n + 1,
@@ -494,8 +664,9 @@ fn find_close(body: &str) -> Option<(usize, usize)> {
     best
 }
 
-/// The source without blank lines around it and without a code fence around it.
-fn clean_body(body: &str, finished: bool) -> String {
+/// The source without blank lines around it and without a code fence around it. `kind`: what its
+/// tag calls it.
+fn clean_body(body: &str, finished: bool, kind: Option<Kind>) -> String {
     let mut lines: Vec<&str> = body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
     while lines.first().is_some_and(|l| l.trim().is_empty()) {
         lines.remove(0);
@@ -504,6 +675,11 @@ fn clean_body(body: &str, finished: bool) -> String {
         lines.pop();
     }
     if let Some((ch, len)) = lines.first().and_then(|l| fence_open(l)) {
+        let info = lines[0].trim().trim_start_matches(ch as char).trim().to_ascii_lowercase();
+        // a document fenced as one: its own code blocks close before its last line does
+        let document = matches!(info.as_str(), "markdown" | "md") && lines.len() > 1 && lines.last().is_some_and(|l| is_fence_close(l, ch, len));
+        // only a document can start with a code block of its own: any other source is what's in it
+        let code = kind.is_some_and(|k| k != Kind::Markdown);
         // a fence around the whole source goes; one that closes earlier is the source's own
         match lines.iter().skip(1).position(|l| is_fence_close(l, ch, len)) {
             Some(i) if i + 2 == lines.len() => {
@@ -511,6 +687,14 @@ fn clean_body(body: &str, finished: bool) -> String {
                 lines.remove(0);
             }
             None => {
+                lines.remove(0);
+            }
+            Some(_) if document => {
+                lines.pop();
+                lines.remove(0);
+            }
+            Some(i) if code => {
+                lines.truncate(i + 1);
                 lines.remove(0);
             }
             Some(_) => {}
@@ -718,6 +902,135 @@ mod tests {
         assert_eq!(to_markdown("<artifact type=\"svg\" title=\"Dot\">\n<svg>"), "**Dot** (unfinished)\n\n```xml\n<svg>\n```");
         let example = "The format:\n\n```\nSome text first\n<artifact id=\"x\" type=\"html\">\n...\n</artifact>\n```";
         assert_eq!(to_markdown(example), example);
+    }
+
+    /// Text as `T:…`, a block as `id kind state|title|source`.
+    fn told(msg: &str, streaming: bool) -> Vec<String> {
+        split(msg, streaming)
+            .iter()
+            .map(|s| match s {
+                Seg::Text(t) => format!("T:{}", t.trim()),
+                Seg::Art(a) => format!("{} {} {:?}|{}|{}", a.id, a.kind.key(), a.state, a.title, a.source),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tag_after_words_on_its_line_is_a_block_and_one_in_a_sentence_is_not() {
+        let block = format!("t html Done|T|{PAGE}");
+        for (before, text) in [("Here it is: ", Some("T:Here it is:")), ("- ", None), ("1. The page: ", Some("T:1. The page:"))] {
+            let got = told(&format!("{before}<artifact id=\"t\" type=\"html\" title=\"T\">\n{PAGE}\n</artifact>\nBye"), false);
+            let want: Vec<String> = text.into_iter().map(String::from).chain([block.clone(), "T:Bye".into()]).collect();
+            assert_eq!(got, want, "{before}");
+        }
+        assert_eq!(told(&format!("**<artifact id=\"t\" type=\"html\" title=\"T\">**\n{PAGE}\n</artifact>"), false), [block]);
+        // named in a sentence, or in code
+        for s in ["Put it in <artifact id=\"x\" type=\"html\"> and close it.", "Write `<artifact id=\"x\" type=\"html\">`", "a < b, and 1 <artifact"] {
+            assert_eq!(split(s, false), [Seg::Text(s.into())], "{s}");
+        }
+        // coming in: never seen as text
+        assert_eq!(told("Here: <arti", true), ["T:Here:"]);
+        assert_eq!(told("Here: <artifact ", true), ["T:Here:"]);
+        assert_eq!(told("Here: <artifact id=\"t\" ty", true), ["T:Here:", "t html Opening||"]);
+        assert_eq!(told("if a < b", true), ["T:if a < b"]);
+    }
+
+    /// Replies as a local model writes them (`tests/artifact-replies/`): each good one has just
+    /// the blocks named here, no bad one has any.
+    #[test]
+    fn replies_as_models_write_them() {
+        let good = [
+            ("plain", "timer html Done"),
+            ("after-words", "timer html Done"),
+            ("numbered-list", "timer html Done"),
+            ("fenced-whole", "timer html Done"),
+            ("fenced-inside", "timer html Done"),
+            ("title-quote-lost", "timer html Done"),
+            ("title-quotes", "timer html Done"),
+            ("never-closed", "timer html Done"),
+            ("two-first-not-closed", "timer html Done, logo svg Done"),
+            ("wrong-kind", "timer html Done"),
+            ("document-with-code", "guide markdown Done"),
+            ("document-about-artifacts", "guide markdown Done"),
+            ("cut-off", "timer html Writing"),
+        ];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/artifact-replies");
+        let mut seen = 0;
+        for f in std::fs::read_dir(dir).unwrap().flatten() {
+            let name = f.file_name().to_string_lossy().trim_end_matches(".md").to_string();
+            let reply = std::fs::read_to_string(f.path()).unwrap();
+            let segs = split(&reply, false);
+            let got: Vec<String> = arts(&segs).iter().map(|a| format!("{} {} {:?}", a.id, a.kind.key(), a.state)).collect();
+            let want = match name.strip_prefix("good-") {
+                Some(n) => good.iter().find(|g| g.0 == n).unwrap_or_else(|| panic!("{name} isn't listed")).1,
+                None => "",
+            };
+            assert_eq!(got.join(", "), want, "{name}");
+            for a in arts(&segs).iter().filter(|a| a.state == State::Done && a.kind == Kind::Html) {
+                assert!(a.source.starts_with("<!DOCTYPE") && a.source.ends_with("</html>"), "{name}: {}", a.source);
+            }
+            for s in &segs {
+                if let Seg::Text(t) = s
+                    && want != ""
+                {
+                    assert!(!t.contains("<html") && !t.contains("artifact"), "{name}: {t}");
+                }
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, good.len() + 7);
+    }
+
+    #[test]
+    fn a_title_with_quotes_in_it_or_one_missing_keeps_the_page_whole() {
+        let t = |attrs: &str| told(&format!("<artifact {attrs}>\n{PAGE}\n</artifact>"), false);
+        assert_eq!(t("id=\"t\" type=\"html\" title=\"Timer"), [format!("t html Done|Timer|{PAGE}")]);
+        assert_eq!(t("id=\"t\" title=\"The \"best\" timer\" type=\"html\""), [format!("t html Done|The \"best\" timer|{PAGE}")]);
+        assert_eq!(t("title='Sam's timer' id='t' type='html'"), [format!("t html Done|Sam's timer|{PAGE}")]);
+        assert_eq!(t("id=\"t\" type=\"html\" title=\"a > b\""), [format!("t html Done|a > b|{PAGE}")]);
+    }
+
+    #[test]
+    fn a_block_never_closed_ends_with_its_page_or_the_next_block() {
+        let open = "<artifact id=\"t\" type=\"html\" title=\"T\">";
+        let done = format!("t html Done|T|{PAGE}");
+        assert_eq!(told(&format!("{open}\n{PAGE}\n\nIt counts down."), false), [done.clone(), "T:It counts down.".into()]);
+        assert_eq!(told(&format!("{open}\n```html\n{PAGE}\n```\nIt counts down."), false), [done.clone(), "T:It counts down.".into()]);
+        let two = format!("{open}\n{PAGE}\n\nAnd:\n<artifact id=\"u\" type=\"svg\" title=\"U\">\n<svg/>\n</artifact>");
+        for streaming in [false, true] {
+            assert_eq!(told(&two, streaming), [done.clone(), "T:And:".into(), "u svg Done|U|<svg/>".into()]);
+        }
+        // one cut off stays unfinished
+        assert_eq!(told(&format!("{open}\n<!DOCTYPE html>\n<p>x"), false), ["t html Writing|T|<!DOCTYPE html>\n<p>x"]);
+        // the closing tag as a string in the page's own code
+        let s = "<script>const s = \"</artifact>\";</script>\n<p>x</p>";
+        assert_eq!(told(&format!("{open}\n{s}\n</artifact>"), false), [format!("t html Done|T|{s}")]);
+    }
+
+    #[test]
+    fn a_source_that_cant_be_what_its_tag_says_is_shown_as_what_it_is() {
+        let kind = |ty: &str, src: &str| arts(&split(&format!("<artifact id=\"t\" type=\"{ty}\">\n{src}\n</artifact>"), false))[0].kind;
+        let jsx = "import React from 'react';\nexport default function A() { return <b>x</b>; }";
+        assert_eq!(kind("react", PAGE), Kind::Html);
+        assert_eq!(kind("mermaid", PAGE), Kind::Html);
+        assert_eq!(kind("html", jsx), Kind::React);
+        assert_eq!(kind("html", "graph TD\n A-->B"), Kind::Mermaid);
+        assert_eq!(kind("react", "<svg xmlns=\"x\"></svg>"), Kind::Svg);
+        // what can be is left alone
+        assert_eq!(kind("html", "<svg></svg>"), Kind::Html);
+        assert_eq!(kind("html", "<div>graph</div>"), Kind::Html);
+        assert_eq!(kind("markdown", "import x\n\nexport default y"), Kind::Markdown);
+        assert_eq!(kind("react", "const App = () => <b>x</b>;"), Kind::React);
+    }
+
+    #[test]
+    fn a_fence_that_isnt_the_sources_own_goes() {
+        let src = |ty: &str, body: &str| arts(&split(&format!("<artifact id=\"t\" type=\"{ty}\">\n{body}\n</artifact>"), false))[0].source.clone();
+        assert_eq!(src("markdown", "```markdown\n# Doc\n\n```js\nx()\n```\n\nEnd\n```"), "# Doc\n\n```js\nx()\n```\n\nEnd");
+        assert_eq!(src("html", &format!("```html\n{PAGE}\n```\n\nIt works offline.")), PAGE);
+        // a document's own first code block stays
+        let doc = "```sh\nmake\n```\n\nThen run it.";
+        assert_eq!(src("markdown", doc), doc);
     }
 
     #[test]
