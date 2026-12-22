@@ -400,6 +400,10 @@ fn answer(mut s: TcpStream, req: &Value) {
     let text = if all.contains("title for this conversation") {
         "Scripted title"
     } else if all.contains("Summarize our conversation") {
+        // (a chat with a slow reply in it gets a slow summary: what the window shows meanwhile)
+        if all.contains("[[slow]]") {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
         "- The user asked for scripted replies and got them."
     } else if all.contains("memory note") {
         "Likes scripted replies."

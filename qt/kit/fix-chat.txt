@@ -30,4 +30,24 @@ app shot:SHOTS/THEME-stream-3.png
 app waitreply
 app wait:300
 app shot:SHOTS/THEME-stream-4.png
+# Chat's own Compact says so while it works (a chat with [[slow]] in it gets a slow summary)
+app compact
+app wait:900
+app shot:SHOTS/THEME-chat-compacting.png
+app submit:And one more
+app wait:300
+app shot:SHOTS/THEME-chat-compacting-held.png
+app waitreply
+app wait:300
+# the same at the foot of a long chat
+app open:Long chat (500 messages)
+app wait:600
+app send:[[slow]] [[say]]Yes.
+app waitreply
+app compact
+app wait:900
+app shot:SHOTS/THEME-chat-compacting-long.png
+app waitreply
+app wait:300
+mark end
 quit

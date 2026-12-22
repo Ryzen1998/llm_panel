@@ -922,7 +922,7 @@ ApplicationWindow {
                     streaming: win.messages.streaming
                     enterSends: win.settings.enter_sends !== false
                     status: win.messages.status
-                    placeholder: !Backend.canSend ? win.note : streaming ? qsTr("Write the next message: it is sent when this reply ends") : qsTr("Message %1").arg(Backend.modelShort)
+                    placeholder: !Backend.canSend ? win.note : win.messages.compacting ? qsTr("Write the next message: it is sent after the compaction") : streaming ? qsTr("Write the next message: it is sent when this reply ends") : qsTr("Message %1").arg(Backend.modelShort)
                     thinkLevel: Backend.thinkLevel
                     memory: Backend.memory
                     artifacts: Backend.artifacts
@@ -1108,7 +1108,7 @@ ApplicationWindow {
                 screen: settingsPage.visible ? "settings" : win.screen
                 branch: codeScreen.st.branch || ""
                 agentStopped: !!codeScreen.st.down && codeScreen.st.down.reason !== "notInstalled"
-                compacting: codeScreen.summing
+                compacting: win.screen === "code" ? codeScreen.summing : win.messages.compacting
                 watch: running
                 onRunningClicked: chip => {
                     runningPop.parent = chip;

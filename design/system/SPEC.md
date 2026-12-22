@@ -647,6 +647,7 @@ Graphite is in the Qt app (`qt/`, the program `llm-panel-qt`). The kit that Step
 | `Main`, `TitleBar`, `WindowButton`, `ResizeEdges` | the window: frame, title bar with the search field, the edges that resize |
 | `Sidebar`, `SidebarTabs`, `ChatList`, `ModelCard` | the sidebar (252 px, or a 44 px rail), Chat ⇄ Code, the chats, the model |
 | `StatusBar`, `Toast` | the line at the bottom, and the messages over the composer |
+| `CompactingRow` | the row at a transcript's foot while its older messages are summed up (Chat, Code) |
 | `ChatHeader`, `ChatView`, `EmptyChat` | a chat's bar, its messages, and a new chat's starters |
 | `BlockFrame`, `UserBlock`, `TextBlock`, `CodeBlock`, `ArtifactCard` | a message's parts (one list row each, as the foundation built them) |
 | `MessageBody`, `ProseText`, `CodeBox` | a whole message's words: text (with its tables and code chips) and code blocks, for the Code transcript, plans and summaries; the chat's blocks use the last two |

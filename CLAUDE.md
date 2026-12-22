@@ -662,14 +662,14 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/combine`: 931 passed, 16 ignored: 33 unit tests in the egui
-  app, one ignored (the terminal's memory use, run by hand); 505 in the engine, five ignored (among them
+  (as of 2026-12-22, `claude/fix-chat`: 942 passed, 16 ignored: 33 unit tests in the egui
+  app, one ignored (the terminal's memory use, run by hand); 506 in the engine, five ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
-  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 169 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 175 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's), 3 in `cli/tests/command.rs` and 2 in `cli/tests/install.rs`; 40 in `tests/jcode_gate.rs`, 31 in
   `tests/plan_mcp.rs`, 41 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
-  `tests/platform_boundary.rs`, 11 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 62 in
+  `tests/platform_boundary.rs`, 11 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 64 in
   `tests/dsh_engine.rs` (two ignored; the real dsh, run in the jail by `tests/dsh/run-engine-tests.sh`; without the jail
   they pass without doing anything). `LLM_PANEL_DSH_TEST_OUT=<repo>/target/dsh-engine-test-<n>` gives a part of the jail
   suite a folder of its own, so parts run side by side (keep that name: some tests check it); run
@@ -874,7 +874,7 @@ dsh starts only when the Code screen opens.
     - A list goes to its end by `Prose.toEnd`: `positionViewAtEnd` alone drops every row and makes them again.
     - The tests compare the rows with a full rebuild after each kind of change (add new kinds there) and count the rows
       and bytes a streamed word makes.
-  - **A compaction shows** (`CodeState::summing`, since when): a row at the transcript's foot, the composer and the status bar, by hand or by itself (dsh's
+  - **A compaction shows** (`CodeState::summing`, since when; Chat's own the same way, `CompactingRow.qml`): a row at the transcript's foot, the composer and the status bar, by hand or by itself (dsh's
     `compaction/start` and `/end` → `SessionStatus` "summarizing", "summarized"). Stop ends one asked for by hand (`Cmd::Cancel`; dsh then changes nothing),
     and a message sent meanwhile waits for it; during a task it's a steer as ever, and Stop ends the task.
   - The tools the gate always refuses (`policy::REFUSED`: `plugin_manager`, `plugin_market`, `cordis_inspect`,
@@ -1407,7 +1407,9 @@ Windows PC).
 - **2026-12-22, small faults from the last check** (branch `claude/fix-chat`, from `claude/combine`; not merged): replies keep the name of the model that wrote them;
   formulas read as text; a compaction in Code shows and can be stopped, and its request comes from the cache at every Think level; Think Off on Glimmer hides
   the scrap of a thought; a gap between a session's title and its time. See "Who wrote a reply", "Formulas", "A compaction shows", "Compaction" and "Glimmer".
-  FIXCHATNUMBERS
+  Run once with the real Glimmer (Think Off with formulas; a Code session at Low: 97 % of the compaction's prompt from the cache, none before). 942 workspace
+  tests, 64 jail tests with and without a key. Not tried: a real compaction that starts by itself (dsh sends the same events), the real Basalt, Windows.
+  `code-plan.txt` waits 90 s for an approval that never comes, before this too; `parity-chat.txt`'s step `zoom:` now belongs to the artifact pane.
 - **2026-12-22, Glimmer** (branch `claude/glimmer`, in `claude/combine`, not in `main` yet): a second local model with its own engine, and its setup (see "Glimmer").
   Run for real: each preset, Chat with code, a picture and an artifact, Plan with a question, Build with tests, Stop, the idle stop, the share switch on loopback, a card too full before
   and during the load. 97 to 99 % of a Code step's prompt came from its cache. Not tried: a whole real install, a swap between both real models, another device, Windows.

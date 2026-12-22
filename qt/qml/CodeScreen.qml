@@ -579,35 +579,11 @@ Item {
         }
 
         // the older messages are being summed up, by hand or by itself in a task
-        footer: Item {
+        footer: CompactingRow {
             width: list.width
-            height: scr.summing ? Theme.blockGap + Theme.lineHeightCode : 0
-            visible: scr.summing
-
-            Row {
-                readonly property real columnWidth: Math.max(200, Math.min(Theme.contentWidth, parent.width - 2 * Theme.pagePadding))
-
-                objectName: "code-summing"
-                x: Math.round((parent.width - columnWidth) / 2) + Theme.avatar + Theme.space12
-                y: Theme.blockGap
-                height: Theme.lineHeightCode
-                spacing: Theme.space8
-
-                Spinner {
-                    anchors.verticalCenter: parent.verticalCenter
-                    running: scr.summing && scr.visible
-                }
-
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Math.min(implicitWidth, parent.columnWidth - Theme.avatar - Theme.space12 - Theme.iconSm - Theme.space8)
-                    elide: Text.ElideRight
-                    text: scr.st.stopping ? qsTr("Stopping…") : qsTr("Compacting: the older messages become a short summary · %1").arg(composer.since(composer.summed))
-                    color: Theme.textMuted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeSmall
-                }
-            }
+            objectName: "code-summing"
+            on: scr.summing
+            words: scr.st.stopping ? qsTr("Stopping…") : qsTr("Compacting: the older messages become a short summary · %1").arg(composer.since(composer.summed))
         }
 
         Text {

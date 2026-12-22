@@ -4723,6 +4723,27 @@ pub(crate) mod tests {
         assert_eq!(search_count(""), 0);
     }
 
+    /// A session read back says who wrote what: the message heads the turn with that model's name, a
+    /// change within a turn has a row, and what nobody can say has no name.
+    #[test]
+    fn a_session_read_back_keeps_its_models_names() {
+        let (mut c, _log) = recorded();
+        let by = |m: HistoryMessage, name: &str| HistoryMessage { model: Some((name.into(), None)), ..m };
+        c.rebuild(vec![
+            msg("user", "a"),
+            by(msg("assistant", "one"), "Muse Glimmer"),
+            msg("user", "b"),
+            by(msg("assistant", "two"), "Qwen4"),
+            by(msg("assistant", "three"), "Muse Glimmer"),
+            msg("user", "c"),
+            msg("assistant", "four"),
+        ]);
+        let heads: Vec<Option<&str>> = c.items.iter().filter_map(|it| if let Item::User { by, .. } = it { Some(by.as_deref()) } else { None }).collect();
+        assert_eq!(heads, [Some("Muse Glimmer"), Some("Qwen4"), None]);
+        let rows: Vec<&str> = c.items.iter().filter_map(|it| if let Item::Model { name, .. } = it { Some(name.as_str()) } else { None }).collect();
+        assert_eq!(rows, ["Muse Glimmer"]);
+    }
+
     #[test]
     fn compact_refusals_are_said_plainly() {
         let real = "**Context Status:**\n• Messages: 34 (active), 34 (total history)\n• Token usage: ~25k (estimate ~25k) / 262k (9.6%)\n• Has summary: no\n• Compacting: no\n\n⚠ **Cannot compact:** Context usage too low (9.6%) - nothing to compact";

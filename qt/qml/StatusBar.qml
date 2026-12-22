@@ -29,7 +29,7 @@ Rectangle {
     // the project's git branch
     property string branch
     property bool agentStopped: false
-    // the session's older messages are being summed up
+    // the chat's or the session's older messages are being summed up
     property bool compacting: false
     property RunningWatch watch: null
     readonly property alias runningChip: chip
@@ -114,7 +114,7 @@ Rectangle {
         }
 
         Dim {
-            visible: bar.screen === "code" && bar.compacting && !bar.agentStopped
+            visible: bar.compacting && (bar.screen === "chat" || bar.screen === "code" && !bar.agentStopped)
             text: qsTr("compacting")
             color: Theme.warn
         }
