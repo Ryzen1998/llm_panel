@@ -1,0 +1,64 @@
+# The theme changed under the Code screen (code-run.sh): with a command running in the terminal, during a task,
+# and on a transcript scrolled up. See themes-live-chat.txt for the pairs of pictures.
+start
+mark loaded
+app setting:theme="graphite"
+app wait:500
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"turbo"}
+app codeact:newSession
+app codepane:terminal
+app codeact:termRun:{"command":"sh QTKIT/themes-term.sh ticks"}
+app codewait:term=TERMDONE
+app codesend:Please run scenario:prose and look at `try_take_n(n)`
+app codewait:running
+app setting:theme="chalk"
+app wait:350
+app setting:theme="onyx"
+app wait:350
+app setting:theme="vellum"
+app wait:350
+app setting:theme="umber"
+app wait:350
+app setting:theme="fog"
+app wait:350
+app setting:theme="THEME"
+app codewait:idle
+app codewait:term=ALLTICKS
+app wait:600
+app shot:SHOTS/live-code.png
+app codepane:changes
+app wait:600
+app codescroll:200:300
+app wait:500
+app stay:keep
+app setting:theme="graphite"
+app wait:400
+app setting:theme="THEME"
+app wait:600
+mark s1
+app stay:same
+says stay same
+quit
+start
+mark loaded
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app coderesume:0
+app wait:1500
+app codepane:changes
+app wait:600
+app codescroll:200:300
+app wait:600
+app shot:SHOTS/fresh-changes.png
+app setting:theme="graphite"
+app wait:400
+app setting:theme="THEME"
+app wait:600
+app shot:SHOTS/live-changes.png
+quit

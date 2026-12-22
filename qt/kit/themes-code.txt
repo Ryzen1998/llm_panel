@@ -1,0 +1,54 @@
+# The Code screen in one theme (THEME), run with code-run.sh: the approval card, the steps with a
+# diff, the pane's Changes, a red card, the terminal in all its colours, Review, a plan.
+start
+mark loaded
+app setting:theme="THEME"
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"ask"}
+app codeact:newSession
+app wait:300
+app shot:SHOTS/THEME-code-new.png
+app codesend:Write a greeting program, please
+app codewait:approval
+app codeact:allow
+app codewait:approval
+app codepane:changes
+app wait:500
+app shot:SHOTS/THEME-code-ask.png
+app codeall:allow
+app codeact:mode:{"mode":"turbo"}
+app codesend:Please run scenario:prose and look at `try_take_n(n)`
+app codewait:running
+app codewait:idle
+app wait:400
+app shot:SHOTS/THEME-code-prose.png
+app codemenu:mode
+app wait:300
+app shot:SHOTS/THEME-code-mode-menu.png
+app closeall
+app codesend:Clear the cache
+app codewait:card
+app codepane:terminal
+app codeact:termRun:{"command":"sh QTKIT/themes-term.sh"}
+app codewait:term=TERMDONE
+app wait:500
+app shot:SHOTS/THEME-code-terminal.png
+app codeact:deny
+app codeall:deny
+app codeact:mode:{"mode":"review"}
+app codeact:newSession
+app codesend:Write a greeting program, please
+app codewait:running
+app codewait:review
+app wait:700
+app codepane:changes
+app wait:500
+app shot:SHOTS/THEME-code-review.png
+app codeact:acceptAll
+app log:SCENARIODONE
+waitfor SCENARIODONE 200
+quit

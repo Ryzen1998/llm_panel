@@ -1,0 +1,106 @@
+# The theme that goes with the desktop's light or dark setting, live, from a stand-in portal; the picker by
+# keyboard; the palette; the theme kept over a restart. Run on a home with no theme set, with the stand-in up:
+#   echo dark > HOME/scheme; scheme-portal.py HOME/scheme &   (on the private bus)
+start XDG_CURRENT_DESKTOP=GNOME
+mark loaded
+app resize:1442x902
+app wait:500
+app settings:general
+app wait:600
+mark open
+app stay:x
+says graphite
+hoverlocate
+# Go with the desktop: on, and the desktop is dark
+click @1283 @150
+wait 0.5
+key tab
+wait 0.3
+key right
+wait 0.6
+mark dark
+app stay:x
+says umber
+app shot:SHOTS/system-dark.png
+mine HOMEDIR/scheme light
+wait 0.8
+mark light
+app stay:x
+says chalk
+key down
+wait 0.3
+key right
+wait 0.6
+mark light2
+app stay:x
+says vellum
+app shot:SHOTS/system-light.png
+# "no preference" is GNOME's ordinary light mode
+mine HOMEDIR/scheme none
+wait 0.6
+mark none
+app stay:x
+says vellum
+mine HOMEDIR/scheme dark
+wait 0.8
+mark dark2
+app stay:x
+says umber
+# off: the one on show stays; the arrows then go through all six
+click @1283 @150
+wait 0.6
+mark off
+app stay:x
+says umber
+mine HOMEDIR/scheme light
+wait 0.8
+mark off2
+app stay:x
+says umber
+key tab
+wait 0.2
+key right
+wait 0.4
+mark k1
+app stay:x
+says onyx
+key right
+wait 0.4
+mark k2
+app stay:x
+says chalk
+key up
+wait 0.4
+mark k3
+app stay:x
+says graphite
+app settingsscroll:0
+app shot:SHOTS/system-keys.png
+app closeall
+app palette:theme
+app wait:300
+app shot:SHOTS/system-palette.png
+app closeall
+app wait:200
+app palette:theme: fog
+app wait:300
+mark p
+key enter
+wait 0.6
+mark p2
+app stay:x
+says fog
+app palette:go with the desktop
+app wait:300
+mark p3
+key enter
+wait 0.6
+mark p4
+app stay:x
+says vellum
+quit
+start XDG_CURRENT_DESKTOP=GNOME
+mark again
+app stay:x
+says vellum
+quit

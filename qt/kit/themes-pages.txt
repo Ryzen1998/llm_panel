@@ -1,0 +1,50 @@
+# Settings' pages and the MCP page in one theme (THEME), on a home seeded by mcp-seed.py too.
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_MCP_CATALOG=QTKIT/mcp-catalog.json
+mark loaded
+app setting:theme="THEME"
+app resize:1442x902
+app wait:900
+app settings:general
+app wait:500
+app shot:SHOTS/THEME-settings-general.png
+app settings:chat
+app wait:400
+app shot:SHOTS/THEME-settings-chat.png
+app settings:model
+app wait:400
+app shot:SHOTS/THEME-settings-model.png
+app editprofile:1
+app wait:500
+app shot:SHOTS/THEME-profile.png
+app closeall
+app settings:memory
+app wait:400
+app shot:SHOTS/THEME-settings-memory.png
+app settings:shortcuts
+app wait:400
+app shot:SHOTS/THEME-settings-shortcuts.png
+app settings:code
+app wait:400
+app shot:SHOTS/THEME-settings-code.png
+app mcp
+app wait:500
+app mcpcheck:user:filesystem
+app mcpcheck:user:playwright
+app mcpwait
+app wait:300
+app shot:SHOTS/THEME-mcp.png
+app mcptab:catalog
+app wait:200
+app mcpsearch:database
+app mcpcatwait
+app wait:300
+app shot:SHOTS/THEME-mcp-catalog.png
+app settings:model
+app startmodel
+app serverwait:ready
+app wait:300
+app shot:SHOTS/THEME-model-ready.png
+app stopmodel
+app log:SCENARIODONE
+waitfor SCENARIODONE 120
+quit

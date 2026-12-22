@@ -1,0 +1,89 @@
+# The theme changed under an open artifact (a document, a diagram, a page the model wrote): a document stays
+# where it was scrolled to and takes the colours, a diagram is drawn again, a page keeps its own look.
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app resize:1442x902
+app setting:theme="graphite"
+app wait:500
+hoverlocate
+app open:Artifacts: one of each kind
+app wait:900
+app setting:theme="graphite"
+app art:0
+app wait:900
+mark a0
+where
+settle
+move %web
+wheel 6
+wait 1
+app shot:SHOTS/live-art-html-0.png
+app setting:theme="umber"
+app wait:300
+app setting:theme="THEME"
+app wait:300
+settle
+app shot:SHOTS/live-art-html.png
+app setting:theme="graphite"
+app art:1
+app wait:900
+mark a1
+where
+settle
+move %web
+wheel 6
+wait 1
+app shot:SHOTS/live-art-react-0.png
+app setting:theme="umber"
+app wait:300
+app setting:theme="THEME"
+app wait:300
+settle
+app shot:SHOTS/live-art-react.png
+app setting:theme="graphite"
+app art:2
+app wait:900
+mark a2
+where
+settle
+
+app shot:SHOTS/live-art-mermaid-0.png
+app setting:theme="umber"
+app wait:300
+app setting:theme="THEME"
+app wait:300
+settle
+app shot:SHOTS/live-art-mermaid.png
+app setting:theme="graphite"
+app art:3
+app wait:900
+mark a3
+where
+settle
+move %web
+wheel 6
+wait 1
+app shot:SHOTS/live-art-markdown-0.png
+app setting:theme="umber"
+app wait:300
+app setting:theme="THEME"
+app wait:300
+settle
+app shot:SHOTS/live-art-markdown.png
+app setting:theme="graphite"
+app art:4
+app wait:900
+mark a4
+where
+settle
+move %web
+wheel 6
+wait 1
+app shot:SHOTS/live-art-svg-0.png
+app setting:theme="umber"
+app wait:300
+app setting:theme="THEME"
+app wait:300
+settle
+app shot:SHOTS/live-art-svg.png
+quit

@@ -1,0 +1,87 @@
+# Chat in one theme (THEME): prose, code, a table and a thought, an empty chat, the palette, menus,
+# a dialog, an artifact beside the chat, the other kinds of artifact, an error. Run it with
+# THEME=<name> on a home with the demo chats and qt_twin.py's.
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app setting:theme="THEME"
+app resize:1442x902
+app wait:900
+app newchat
+app wait:400
+app shot:SHOTS/THEME-chat-empty.png
+app open:How a token bucket works
+app wait:900
+app top
+app wait:400
+app shot:SHOTS/THEME-chat-prose.png
+app end
+app wait:400
+app shot:SHOTS/THEME-chat-end.png
+app open:Pomodoro timer for deep work
+app wait:900
+app send:[[think]] [[short]] How long is a session?
+app waitreply
+app wait:300
+app thought:5
+app type:Add a soft chime when a session ends
+app wait:400
+app shot:SHOTS/THEME-chat-thought.png
+app art:1
+app wait:900
+mark m1
+where
+settle
+app wait:300
+app shot:SHOTS/THEME-chat-artifact.png
+app closeart
+app open:Pomodoro timer: a chime
+app wait:900
+app art:1
+app wait:1500
+mark m2
+app shot:SHOTS/THEME-chat-notices.png
+app closeart
+app open:Pomodoro timer: cut off
+app type:
+app wait:700
+app shot:SHOTS/THEME-chat-error.png
+app open:Artifacts: one of each kind
+app wait:700
+app art:2
+app wait:2500
+app shot:SHOTS/THEME-art-mermaid.png
+app art:3
+app wait:900
+app shot:SHOTS/THEME-art-markdown.png
+app art:4
+app wait:900
+app shot:SHOTS/THEME-art-svg.png
+app code:0
+app wait:600
+app shot:SHOTS/THEME-art-code.png
+app closeart
+app open:Pomodoro timer for deep work
+app wait:700
+app palette:token
+app wait:500
+app shot:SHOTS/THEME-palette.png
+app closeall
+app chatmenu
+app wait:400
+app shot:SHOTS/THEME-menu.png
+app closeall
+app thinkmenu
+app wait:400
+app shot:SHOTS/THEME-think.png
+app closeall
+app remember:1
+app wait:500
+app shot:SHOTS/THEME-dialog.png
+app closeall
+app toast:Saved to your memory note
+app toast:!Couldn't reach the model server
+app wait:400
+app shot:SHOTS/THEME-toasts.png
+app log:SCENARIODONE
+waitfor SCENARIODONE 120
+quit

@@ -34,7 +34,7 @@ Scenario lines (# comments):
   threads NAME             processor time the app's threads used since the last threads line (window, Code, render)
   wait S
   quit                     ask the app to quit, wait for it
-  (SHOTS in a line is the shots folder, QTKIT this folder, HOMEDIR the test home)
+  (SHOTS in a line is the shots folder, QTKIT this folder, HOMEDIR the test home, THEME the theme: env THEME, default graphite)
   waitexit [S]             wait for the app to quit by itself (a step that closes its window)
   mine FILE WORDS          the user writes FILE (one more line) in an editor of their own
   count FILE S MIN MAX     after S seconds FILE must have MIN to MAX lines more than at the last count, else the run fails
@@ -727,7 +727,7 @@ SHOTS = os.environ.get("SHOTS") or os.path.join(T, "shots")
 os.makedirs(SHOTS, exist_ok=True)
 try:
     for raw in open(sys.argv[1]):
-        raw = raw.replace("SHOTS", SHOTS).replace("QTKIT", os.path.dirname(os.path.abspath(__file__))).replace("HOMEDIR", os.environ["HOME"])
+        raw = raw.replace("THEME", os.environ.get("THEME", "graphite")).replace("SHOTS", SHOTS).replace("QTKIT", os.path.dirname(os.path.abspath(__file__))).replace("HOMEDIR", os.environ["HOME"])
         step = raw.split("#", 1)[0].strip() if not raw.lstrip().startswith(("app ", "do ", "text ")) else raw.strip("\n")
         if step:
             run(step)

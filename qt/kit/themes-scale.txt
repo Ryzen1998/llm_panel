@@ -1,0 +1,75 @@
+# One theme (THEME) at fractional scales and at the four text sizes: lines, rings, cards and code stay sharp and in place.
+start LLM_PANEL_QT_FAKE=1 QT_SCALE_FACTOR=1.25
+mark loaded
+app setting:theme="THEME"
+app resize:1240x780
+app wait:500
+app newchat
+app closeall
+app open:How a token bucket works
+app wait:800
+app end
+app wait:400
+app shot:SHOTS/THEME-scale1.25-chat.png
+app settings:general
+app wait:500
+app shot:SHOTS/THEME-scale1.25-settings.png
+quit
+start LLM_PANEL_QT_FAKE=1 QT_SCALE_FACTOR=1.5
+mark loaded
+app setting:theme="THEME"
+app resize:1240x780
+app wait:500
+app newchat
+app closeall
+app open:How a token bucket works
+app wait:800
+app end
+app wait:400
+app shot:SHOTS/THEME-scale1.5-chat.png
+app settings:general
+app wait:500
+app shot:SHOTS/THEME-scale1.5-settings.png
+quit
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app resize:1442x902
+app setting:text_size=13.050
+app wait:400
+app newchat
+app closeall
+app open:How a token bucket works
+app wait:800
+app end
+app wait:400
+app shot:SHOTS/THEME-text0.9-chat.png
+app settings:general
+app wait:500
+app shot:SHOTS/THEME-text0.9-settings.png
+app setting:text_size=15.950
+app wait:400
+app newchat
+app closeall
+app open:How a token bucket works
+app wait:800
+app end
+app wait:400
+app shot:SHOTS/THEME-text1.1-chat.png
+app settings:general
+app wait:500
+app shot:SHOTS/THEME-text1.1-settings.png
+app setting:text_size=18.125
+app wait:400
+app newchat
+app closeall
+app open:How a token bucket works
+app wait:800
+app end
+app wait:400
+app shot:SHOTS/THEME-text1.25-chat.png
+app settings:general
+app wait:500
+app shot:SHOTS/THEME-text1.25-settings.png
+app setting:text_size=14.5
+app wait:300
+quit
