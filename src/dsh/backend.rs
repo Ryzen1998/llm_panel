@@ -186,9 +186,8 @@ struct Sess {
     records: Vec<Value>,
     /// The Think level the screen gave it (jcode's names).
     effort: Option<String>,
-    /// What dsh was last told to use (provider, model, effort), and the model before it.
+    /// What dsh was last told to use (provider, model, effort).
     selected: Option<(String, String, Option<String>)>,
-    was: Option<(String, String)>,
     /// The profile the user last sent something to in this session, or picked while it worked: what
     /// goes elsewhere goes only there ([`models::may_send`]).
     agreed: Option<String>,
@@ -1131,7 +1130,6 @@ impl Worker {
         }
         self.say(&format!("{sid}: model {}/{} {effort:?}", want.provider, want.model));
         if let Some(x) = self.sessions.get_mut(sid) {
-            x.was = x.selected.take().map(|(p, m, _)| (p, m)).or(x.was.take());
             x.selected = Some(next);
         }
         true
@@ -1164,13 +1162,13 @@ impl Worker {
             Some(x) => {
                 let want = self.picks.route(&self.routes, x.mode).ok();
                 let agreed = want.is_some_and(|w| x.agreed.as_ref() == Some(&w.profile));
-                models::may_send(&q, &self.routes, want, agreed, x.was.as_ref(), x.conv.answered.as_ref())
+                models::may_send(&q, &self.routes, want, agreed, x.conv.answered.as_ref())
             }
             // a session the screen doesn't have open: only what every mode would use, and nothing
             // elsewhere
             None => [ApprovalMode::Plan, ApprovalMode::Ask]
                 .into_iter()
-                .try_for_each(|m| models::may_send(&q, &self.routes, self.picks.route(&self.routes, m).ok(), false, None, None)),
+                .try_for_each(|m| models::may_send(&q, &self.routes, self.picks.route(&self.routes, m).ok(), false, None)),
         };
         // the summary the last model makes so that the next one can take the conversation
         if let (Ok(()), Some(o), "compaction") = (&may, &owner, purpose.as_str())
@@ -1195,7 +1193,13 @@ impl Worker {
             }
             Err(why) => {
                 self.say(&format!("model request refused ({purpose}): {why}"));
-                self.gate.send(no, &json!({"id": id, "allow": false, "reason": why}));
+                let mut a = json!({"id": id, "allow": false, "reason": why});
+                // a step prepared before a switch: gate.mjs takes it again with the model in use now
+                let want = owner.as_ref().and_then(|o| self.sessions.get(o)).and_then(|x| self.picks.route(&self.routes, x.mode).ok());
+                if let Some(w) = want.filter(|w| purpose.is_empty() && (w.provider != provider || w.model != model)) {
+                    a["now"] = json!({"provider": w.provider, "model": w.model});
+                }
+                self.gate.send(no, &a);
             }
         }
     }

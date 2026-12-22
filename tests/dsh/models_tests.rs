@@ -113,7 +113,7 @@ fn plan_then_build(a: &mut Agent, sid: &str, words: &str) -> (usize, usize) {
     a.send(Cmd::SetApprovalMode { session_id: sid.into(), mode: ApprovalMode::Turbo });
     a.send(Cmd::AnswerQuestion { session_id: sid.into(), request_id, answer: plan::approved(ApprovalMode::Turbo) });
     let done = a.turn_done(sid, 120);
-    if let Some(Ev::TurnStopped { message, .. }) = a.since(from).iter().find(|e| matches!(e, Ev::TurnStopped { .. })) {
+    if let Some(Ev::TurnStopped { message, .. }) = a.since(from).iter().find(|e| matches!(e, Ev::TurnStopped { session_id, .. } if session_id == sid)) {
         panic!("the build stopped: {message}; refused: {:?}", refused(0));
     }
     let turns = a.since(from).iter().filter(|e| matches!(e, Ev::TurnDone { session_id, .. } if session_id == sid)).count();
@@ -720,5 +720,154 @@ fn words_after_a_change_stay_out_of_the_last_models_summary() {
     assert!(!new.iter().any(|r| r["body"].to_string().contains("MARK-AFTER")), "the new words went to the company that was left");
     assert!(new.len() <= 1, "{}", new.len());
     assert!(here().last().unwrap()["body"].to_string().contains("MARK-AFTER") || here().iter().any(|r| r["body"].to_string().contains("MARK-AFTER")));
+    x.watch.quit(std::time::Duration::from_secs(30));
+}
+
+/// A plugin beside the gate that holds a step dsh has prepared (its model is fixed by then) while
+/// the file `hold` is there, and says so in `held`; with `stick`, dsh loses the model picked since.
+fn with_hold(cfg: &mut Config) {
+    models(cfg);
+    let dir = cfg.home.parent().unwrap().to_path_buf();
+    let plugin = dir.join("hold.mjs");
+    std::fs::write(&plugin, format!(
+        "import {{ existsSync, writeFileSync }} from 'node:fs'\nexport const name = 'hold'\nexport function apply(ctx) {{\n  ctx.on('agent/pre-step', async (e, next) => {{\n    const r = await next()\n    const f = (n) => {dir:?} + '/' + n\n    if (existsSync(f('hold')) && (!existsSync(f('helper')) || e.agent.session.header.origin === 'subagent')) {{\n      writeFileSync(f('held'), e.agent.id)\n      while (existsSync(f('hold'))) await new Promise((r) => setTimeout(r, 20))\n      if (existsSync(f('stick'))) e.agent.model.select({{ ...e.modelSelection }})\n    }}\n    return r\n  }})\n}}\n",
+        dir = dir.to_string_lossy()
+    )).unwrap();
+    cfg.patches.push(("hold.patch.yml".into(), format!("- insert:\n    - id: hold\n      name: {}\n", plugin.display())));
+}
+
+/// A step prepared just before the user picks another model is taken with the new one, in the same
+/// turn; the model before gets nothing more. (The refusal ended the turn.)
+#[test]
+fn a_step_caught_by_a_switch_goes_on_with_the_new_model() {
+    if !on("a_step_caught_by_a_switch_goes_on_with_the_new_model") {
+        return;
+    }
+    let mut a = start_with("models-caught", |_| {}, false, with_hold);
+    a.until(120, |e| matches!(e, Ev::HelloOk { .. }));
+    let dir = a.project.parent().unwrap().to_path_buf();
+    let file = |n: &str| dir.join(n);
+    let wait = |f: std::path::PathBuf| {
+        let t0 = std::time::Instant::now();
+        while !f.exists() {
+            assert!(t0.elapsed().as_secs() < 30, "{f:?} never came");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let clear = || for n in ["hold", "held", "stick", "helper"] {
+        let _ = std::fs::remove_file(file(n));
+    };
+    // who got requests of the conversation's own (not the title's) since then
+    let got = |from: (usize, usize)| {
+        // (some models are told their tools elsewhere in the request: the scripted server lists them)
+        let own = |r: &Value| r["offered"].as_array().or(r["body"]["tools"].as_array()).is_some_and(|t| t.len() > 3);
+        let mut v: Vec<String> = here()[from.0..].iter().filter(|r| own(r)).map(|_| "local".to_string()).collect();
+        v.extend(away()[from.1..].iter().filter(|r| r.get("refused").is_none() && own(r)).map(|r| r["body"]["model"].as_str().unwrap().to_string()));
+        v.dedup();
+        v
+    };
+    let name = |id: &str| profiles().into_iter().find(|p| p.id == id).map(|p| if id == "local" { "local".into() } else { p.model }).unwrap();
+    for (from, to) in [("claude", "gpt"), ("gpt", "local"), ("local", "claude"), ("claude", "deepseek"), ("deepseek", "gpt")] {
+        clear();
+        pick(&a, from, from);
+        let sid = a.session(ApprovalMode::Turbo);
+        std::fs::write(file("hold"), "").unwrap();
+        let (n, at) = ((here().len(), away().len()), a.evs.len());
+        a.say_to(&sid, "Hello there");
+        wait(file("held"));
+        pick(&a, to, to);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        std::fs::remove_file(file("hold")).unwrap();
+        a.turn_done(&sid, 60);
+        assert!(!a.since(at).iter().any(|e| matches!(e, Ev::TurnStopped { .. } | Ev::Error { .. })), "{from} to {to}: {:#?}", a.since(at));
+        assert_eq!(got(n), [name(to)], "{from} to {to}");
+    }
+
+    // a subagent's step too
+    clear();
+    pick(&a, "claude", "claude");
+    let sid = a.session(ApprovalMode::Turbo);
+    std::fs::write(file("helper"), "").unwrap();
+    std::fs::write(file("hold"), "").unwrap();
+    let at = a.evs.len();
+    a.say_to(&sid, "Please run scenario:delegate");
+    wait(file("held"));
+    let w = away().len();
+    pick(&a, "gpt", "gpt");
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    std::fs::remove_file(file("hold")).unwrap();
+    a.turn_done(&sid, 60);
+    let helper = away().iter().skip(w).filter(|r| r["body"].to_string().contains("Reply with one short line")).map(|r| r["body"]["model"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(helper.iter().all(|m| *m == name("gpt")), "{helper:?} {:?}", said(a.since(at)));
+
+    // dsh doesn't take the new model: Stop works while the gate waits for it, and without Stop the
+    // turn ends after a moment; the model before gets nothing either way
+    for stop in [true, false] {
+        clear();
+        pick(&a, "claude", "claude");
+        let sid = a.session(ApprovalMode::Turbo);
+        std::fs::write(file("hold"), "").unwrap();
+        std::fs::write(file("stick"), "").unwrap();
+        let (n, at) = ((here().len(), away().len()), a.evs.len());
+        a.say_to(&sid, "Hello there");
+        wait(file("held"));
+        pick(&a, "gpt", "gpt");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        std::fs::remove_file(file("hold")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        let t0 = std::time::Instant::now();
+        if stop {
+            a.send(Cmd::Cancel { session_id: sid.clone() });
+        }
+        a.turn_done(&sid, 20);
+        assert!(if stop { t0.elapsed().as_secs() < 3 } else { t0.elapsed().as_secs() < 10 }, "{:?}", t0.elapsed());
+        assert!(stop || a.since(at).iter().any(|e| matches!(e, Ev::TurnStopped { .. })));
+        assert_eq!(got(n), Vec::<String>::new());
+    }
+    clear();
+}
+
+/// The profiles in another order, and the app closed and started again under another of Chat's
+/// profiles: a session opened again goes on with the model the screen names.
+#[test]
+fn another_order_or_a_new_start_changes_nothing() {
+    if !on("another_order_or_a_new_start_changes_nothing") {
+        return;
+    }
+    let mut x = Screen::new("models-again", 1);
+    x.ask("Hello there");
+    assert_eq!(x.got(), ["claude"]);
+    for by in [1, 2, 3] {
+        // Chat's stays the one in use, wherever it is in the list
+        x.s.profiles.rotate_left(by);
+        x.chat("claude");
+        x.rest(500);
+        assert!(!x.c.models_stale(&x.s, &x.watch.view()), "dsh would start again for nothing");
+        x.ask("Hello again");
+        assert_eq!(x.got(), ["claude"]);
+    }
+    // in the middle of a task too
+    x.send("Please run scenario:sleep secs 2");
+    x.rest(500);
+    x.s.profiles.reverse();
+    x.chat("local");
+    assert!(x.until(60, |c| !c.running));
+    assert_eq!(x.got(), ["claude"]);
+    let sid = x.c.session.clone().unwrap();
+    x.watch.quit(std::time::Duration::from_secs(30));
+    drop(x);
+
+    let mut x = Screen::new("models-again", 0);
+    x.c.send_cmd(Cmd::ListSessions { limit: None });
+    assert!(x.until(20, |c| c.sessions_here().iter().any(|s| s.session_id == sid)), "the session isn't listed");
+    x.c.resume(sid.clone());
+    assert!(x.until(30, |c| !c.loading()) && x.c.session.as_ref() == Some(&sid));
+    assert_eq!(x.now(), "local");
+    x.ask("Hello after a new start");
+    assert_eq!(x.got(), ["local"]);
+    x.chat("gpt");
+    x.ask("Hello once more");
+    assert_eq!(x.got(), ["gpt"]);
     x.watch.quit(std::time::Duration::from_secs(30));
 }

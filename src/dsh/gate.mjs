@@ -155,6 +155,46 @@ export function apply(ctx, config) {
     if (k && String(request.baseURL).replace(/\/+$/, '') === k.base) headers.set(k.header, k.value)
     return next()
   }, { global: true })
+  // A step's model is fixed when dsh prepares it, a moment before its request. When the user picks
+  // another in that moment, LocalLM refuses the request and names the model in use now (`now`): the
+  // same step is taken again with that one, once dsh has it too. (dsh reads this object again for
+  // each try of a step.) The model before never gets the request.
+  const prepared = new WeakMap() // agent -> the step's model selection
+  const moved = new Map() // session -> the model in use now
+  const MOVED_WAIT = 5000
+  ctx.on('agent/pre-step', (step, next) => {
+    if (step.agent && step.modelSelection) prepared.set(step.agent, step.modelSelection)
+    return next()
+  }, { prepend: true })
+  const lead = (agent) => { // the session's own agent, for a subagent's
+    const agents = ctx.get('agents')
+    for (let i = 0; i < 16; i++) {
+      const parent = agent?.session?.header?.parentSession
+      const up = parent && agent.session.header.origin === 'subagent' ? agents?.get(parent) : undefined
+      if (!up) return agent
+      agent = up
+    }
+    return agent
+  }
+  ctx.on('agent/request-error', async (e, next) => {
+    if (e.failure?.code !== 'LOCALLM_MOVED') return next()
+    const step = prepared.get(e.agent)
+    const now = moved.get(e.agent?.id)
+    moved.delete(e.agent?.id)
+    if (!step || !now) return undefined
+    const from = lead(e.agent)
+    for (const end = Date.now() + MOVED_WAIT; !e.signal?.aborted && Date.now() < end;) {
+      const has = from.model.current()
+      if (has?.provider === now.provider && has?.model === now.model) {
+        if (from !== e.agent) e.agent.model.select(has)
+        delete step.reasoningEffort
+        Object.assign(step, has)
+        return { kind: 'retry' }
+      }
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    return undefined
+  }, { prepend: true })
   ctx.on('llm/stream', (options, next) => (async function* () {
     let answer
     try {
@@ -184,7 +224,8 @@ export function apply(ctx, config) {
     }
     const failure = answer?.cancelled
       ? { message: 'the turn was stopped', code: 'ABORTED' }
-      : { message: String(answer?.reason || NO_MODEL), code: 'LOCALLM_REFUSED' }
+      : { message: String(answer?.reason || NO_MODEL), code: answer?.now ? 'LOCALLM_MOVED' : 'LOCALLM_REFUSED' }
+    if (answer?.now) moved.set(options.sessionId, answer.now)
     yield { type: 'finish', reason: { kind: answer?.cancelled ? 'aborted' : 'error', failure } }
   })(), { global: true, prepend: true })
 

@@ -247,9 +247,9 @@ pub struct Request<'a> {
 /// never takes the conversation somewhere new. Two others
 /// may: a request to a model on this computer that isn't the conversation's own next step, and the
 /// summary made while the model changes, by the model that wrote the conversation so far
-/// (`answered`: it has read all of it already). `was`: the model before the last change, for a step
-/// on this computer that had begun.
-pub fn may_send(q: &Request, routes: &[Route], want: Option<&Route>, agreed: bool, was: Option<&(String, String)>, answered: Option<&(String, String)>) -> Result<(), String> {
+/// (`answered`: it has read all of it already). A step dsh had prepared for the model before is
+/// refused, and gate.mjs takes it again with the one in use now.
+pub fn may_send(q: &Request, routes: &[Route], want: Option<&Route>, agreed: bool, answered: Option<&(String, String)>) -> Result<(), String> {
     let is = |r: &Route| r.provider == q.provider && r.model == q.model;
     let same = |r: Option<&(String, String)>| r.is_some_and(|(p, m)| p == q.provider && m == q.model);
     if let Some(w) = want.filter(|w| is(w)) {
@@ -262,7 +262,7 @@ pub fn may_send(q: &Request, routes: &[Route], want: Option<&Route>, agreed: boo
     }
     let to = routes.iter().find(|r| is(r));
     let here = to.is_some_and(|r| r.goes_to.is_none());
-    if here && (!q.own || !q.purpose.is_empty() || same(was)) {
+    if here && (!q.own || !q.purpose.is_empty()) {
         return Ok(());
     }
     if q.purpose == "compaction" && q.own && agreed && same(answered) {
@@ -297,28 +297,28 @@ mod tests {
 
         let claude = ("anthropic".to_string(), "m".to_string());
         let here = ("llamacpp".to_string(), "m".to_string());
-        let may = |provider: &str, purpose: &str, own: bool, want: usize, was: Option<&(String, String)>, answered: Option<&(String, String)>| {
-            may_send(&Request { provider, model: "m", purpose, own }, &routes, Some(&routes[want]), true, was, answered).is_ok()
+        let may = |provider: &str, purpose: &str, own: bool, want: usize, answered: Option<&(String, String)>| {
+            may_send(&Request { provider, model: "m", purpose, own }, &routes, Some(&routes[want]), true, answered).is_ok()
         };
         // Build on the local model: nothing goes to a company, whatever asks
         for purpose in ["", "session-title", "compaction"] {
             for own in [true, false] {
-                assert!(may("llamacpp", purpose, own, 0, None, None));
-                assert!(!may("anthropic", purpose, own, 0, Some(&claude), Some(&here)), "{purpose} {own}");
-                assert!(!may("openai", purpose, own, 0, None, Some(&claude)));
+                assert!(may("llamacpp", purpose, own, 0, None));
+                assert!(!may("anthropic", purpose, own, 0, Some(&here)), "{purpose} {own}");
+                assert!(!may("openai", purpose, own, 0, Some(&claude)));
             }
         }
         // but the summary of what Claude wrote, before the local model has answered
-        assert!(may("anthropic", "compaction", true, 0, None, Some(&claude)));
-        assert!(!may("anthropic", "", true, 0, Some(&claude), Some(&claude)));
+        assert!(may("anthropic", "compaction", true, 0, Some(&claude)));
+        assert!(!may("anthropic", "", true, 0, Some(&claude)));
         // Plan on Claude: a subagent already running here may go on; the conversation may not stay here
-        assert!(may("llamacpp", "", false, 1, None, None) && may("llamacpp", "", true, 1, Some(&here), None));
-        assert!(!may("llamacpp", "", true, 1, None, Some(&here)));
+        assert!(may("llamacpp", "", false, 1, None) && !may("llamacpp", "", true, 1, None));
+        assert!(!may("llamacpp", "", true, 1, Some(&here)));
 
         // the agent goes on by itself after the model changed: to this computer, or to the company
         // that wrote the last answer, never to another
         let alone = |want: usize, provider: &str, purpose: &str, answered| {
-            may_send(&Request { provider, model: "m", purpose, own: true }, &routes, Some(&routes[want]), false, None, answered)
+            may_send(&Request { provider, model: "m", purpose, own: true }, &routes, Some(&routes[want]), false, answered)
         };
         assert!(alone(0, "llamacpp", "", Some(&claude)).is_ok() && alone(1, "anthropic", "", Some(&claude)).is_ok());
         for (want, provider, answered) in [(1, "anthropic", Some(&here)), (1, "anthropic", None), (2, "openai", Some(&claude))] {
