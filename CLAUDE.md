@@ -662,7 +662,7 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/combine`: 943 passed, 16 ignored: 33 unit tests in the egui
+  (as of 2026-12-22, `main`: 943 passed, 16 ignored: 33 unit tests in the egui
   app, one ignored (the terminal's memory use, run by hand); 506 in the engine, five ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
   disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 176 in the Qt app, three ignored (`standalone.rs` writes the canary page;
@@ -1415,18 +1415,18 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
-`main` is `07f1481` (installed on the user's PC 2026-12-22, 09:23). What comes next is gathered on `claude/combine`.
-- **2026-12-22, small faults from the last check** (branch `claude/fix-chat`, in `claude/combine`, not in `main` yet): replies keep the name of the model that wrote them;
+Installed on the user's PC: `07f1481` (2026-12-22, 09:23). `main` has everything below since 2026-12-22, about 19:15; the branches named here are merged and deleted.
+- **2026-12-22, small faults from the last check** (branch `claude/fix-chat`, in `main`): replies keep the name of the model that wrote them;
   formulas read as text; a compaction in Code shows and can be stopped, and its request comes from the cache at every Think level; Think Off on Glimmer hides
   the scrap of a thought; a gap between a session's title and its time. See "Who wrote a reply", "Formulas", "A compaction shows", "Compaction" and "Glimmer".
   Run once with the real Glimmer (Think Off with formulas; a Code session at Low: 97 % of the compaction's prompt from the cache, none before). 942 workspace
   tests, 64 jail tests with and without a key. Not tried: a real compaction that starts by itself (dsh sends the same events), the real Basalt, Windows.
   `code-plan.txt` waits 90 s for an approval that never comes, before this too; `parity-chat.txt`'s step `zoom:` now belongs to the artifact pane.
-- **2026-12-22, small artifact faults** (branch `claude/fix-artifacts`, in `claude/combine`, not in `main` yet): a component 100 % high fills the pane, a saved page
+- **2026-12-22, small artifact faults** (branch `claude/fix-artifacts`, in `main`): a component 100 % high fills the pane, a saved page
   and its app; Preview | Code always shows what is; React's errors say what's missing; a blocked picture or font isn't red (see "A component's page" under "Qt app").
   The plan card could light another mode than Build it would use (after Keep planning). A real 3D scene was seen filling only in Firefox, saved. Not tried: a real model,
   the real screen, Windows.
-- **2026-12-22, Glimmer** (branch `claude/glimmer`, in `claude/combine`, not in `main` yet): a second local model with its own engine, and its setup (see "Glimmer").
+- **2026-12-22, Glimmer** (branch `claude/glimmer`, in `main`): a second local model with its own engine, and its setup (see "Glimmer").
   Run for real: each preset, Chat with code, a picture and an artifact, Plan with a question, Build with tests, Stop, the idle stop, the share switch on loopback, a card too full before
   and during the load. 97 to 99 % of a Code step's prompt came from its cache. Not tried: a whole real install, a swap between both real models, another device, Windows.
   904 workspace tests, the jail suite with and without a key.
@@ -1438,18 +1438,17 @@ Windows PC).
   formulas in documents (see "The wider libraries" under "Qt app"). The program goes from 46.5 to 50.5 MB; start, memory and how fast a page
   opens stay the same. 3D pages were seen drawing only as saved pages in Firefox with software drawing: the private display's web engine has no
   WebGL. Kit: `more-libs-3d.txt`, `-play`, `-react`, `-docs`. Not tried: a real model, the real screen, sound, Windows.
-- **2026-12-22, more for artifacts** (branch `claude/artifact-pages`, from `claude/combine`; not merged): Recharts, Lucide, jQuery,
+- **2026-12-22, more for artifacts** (branch `claude/artifact-pages`, in `main`): Recharts, Lucide, jQuery,
   Bootstrap and Font Awesome are built in (2.4 MB; the program goes from 43.7 to 46.5 MB), and what an artifact saves is
   there after a quit (see "What models really write" and "Saved data" under "Qt app"). Start, memory and how fast a page
   opens stay within the noise of the runs before. The canary hears nothing. Not tried: a real model, the real screen, Windows.
-- **2026-12-22, the artifact pane's tools** (branch `claude/artifact-pane`, in `claude/combine`, not in `main` yet): Ask for a fix, size and
+- **2026-12-22, the artifact pane's tools** (branch `claude/artifact-pane`, in `main`): Ask for a fix, size and
   PNG / SVG for drawings, Open as artifact, What changed (see "The pane's tools" under "Qt app"). Also fixed, there before: a page that saved a
   file over about 16 KB hung the window for good (`keepFile` read Qt's request body with `readAll`, which never ends there).
   Kit: `pane-zoom.txt` then `pane-files.py HOME`, `pane-fix.txt`, `pane-long.txt` (500 messages), `pane-keys.txt`, `pane-looks.txt` (homes
   by `pane-seed.py`), `apps_drive.py zoom`. Streaming in 500 messages with the pane open: 60 frames a second, as before.
   Not tried: the real file dialogs, a real model, a touchpad's pinch, Windows.
-- **2026-12-22, artifacts looked through** (branch `claude/artifacts-check`, in `claude/combine`, not in
-  `main` yet):
+- **2026-12-22, artifacts looked through** (branch `claude/artifacts-check`, in `main`):
   about twenty faults, see "What models really write", "What a page asks its window for" and "Saved data" under "Qt app".
   Main ones: blocks with slips weren't read, and Maven's `<artifact>` became one; an error while a page loaded was wiped at
   once; a page in an endless loop kept the pane; all artifacts shared one localStorage; copy, save, file pickers and full
@@ -1457,36 +1456,34 @@ Windows PC).
   diagrams didn't follow the theme; the pane showed a replaced version as the chat's. Kit: `artifact-slips.txt`,
   `artifact-asks.txt`, `artifact-versions.txt`, `apps_drive.py versions`. The canary still hears nothing. Not tried: the real file
   dialogs (tests answer for them), a real model, Windows.
-- **2026-12-22, use from my other devices** (branch `claude/share-model`, in `claude/combine`, not in `main` yet): Settings › Model opens
+- **2026-12-22, use from my other devices** (branch `claude/share-model`, in `main`): Settings › Model opens
   the local model to the user's Tailscale network (see "Use from my other devices"). The idle unload no longer stops the model under a
   request from another device or from any program here (before: only a few known programs, by pid). Checked on loopback with scripted
   models and the official clients; not tried from another device on the real tailnet, nor with the real Basalt.
-- **2026-12-22, faults from a check with the real model** (branch `claude/small-fixes-4`, in `claude/combine`, not in
-  `main` yet): SearXNG is asked in the desktop's language; long web pages come without menus and in parts, and search
+- **2026-12-22, faults from a check with the real model** (branch `claude/small-fixes-4`, in `main`): SearXNG is asked in the desktop's language; long web pages come without menus and in parts, and search
   engines' own pages are refused while search fails (see "Web search"); a question is one row with its answer and a plan sent
   back isn't red, reopened too; WEB rows say the page's size and time; Chat and back keeps what's open and the thoughts; the
   meter after Compact (see "Qt app"). With `HTTP_PROXY` or `HTTPS_PROXY` set and no `NO_PROXY`, the window asked the
   proxy for 127.0.0.1 and a running model read "loading" for good: each program adds this computer to `NO_PROXY` at its
   start (`platform::direct`). dsh gets no proxy settings, as before. Scripted models and a private display only; the
   Windows code only compiled.
-- **2026-12-22, selecting takes the line under the pointer** (branch `claude/select-fix`, in `claude/combine`, not in
-  `main` yet): on a line's lower edge (and the first line's upper one) a double click or drag took words of the next line, and
+- **2026-12-22, selecting takes the line under the pointer** (branch `claude/select-fix`, in `main`): on a line's lower edge (and the first line's upper one) a double click or drag took words of the next line, and
   links didn't open, in every text with fixed lines. See "The pointer over a text" under "Qt app". The unit test
   `the_pointer_takes_the_line_it_is_on` double-clicks each row of pixels of 16 kinds of text at the four text sizes. Looks and frame times as
   before.
   A table's words no longer stay bold after they were selected (`Tools.redraw`; `a_cleared_selection_leaves_no_mark`).
   `themes-live-chat.txt` wants `qt_twin.py`'s chats, and clicks in its list now, not wherever `locate` lands.
-- **2026-12-22, web search** (branch `claude/web-search`, in `claude/combine`, not in `main` yet): the agent had no search
+- **2026-12-22, web search** (branch `claude/web-search`, in `main`): the agent had no search
   provider at all, and Plan refused `web_search` and `web_fetch`. Both work now, in every mode (see "Web search"). Checked with
   stand-ins for the three services, with the local and a company's model; `web_fetch` also on example.com and iana.org.
   Real results came only from curl (three DuckDuckGo requests, the third blocked), never through the app.
-- **2026-12-22, the MCP page says what it found** (branch `claude/mcp-page`, in `claude/combine`, not in `main` yet): an empty
+- **2026-12-22, the MCP page says what it found** (branch `claude/mcp-page`, in `main`): an empty
   Installed list names other apps' servers with an Add for each, "On this machine" has its number from the start, and
   Code's plug opens Installed. A server added while a Code session is open reaches it about 2 s later (before: never, and
   a new session's first request went without the tools). Nothing waits for a server: a message sent within those 2 s
   goes without its tools. Jail test `a_server_added_reaches_the_open_session`, with a remote server that wants a key
   (`tests/dsh/mcp_http.py`). 778 workspace tests and the jail suite (58) pass, the MCP and Settings scenarios with no QML warning.
-- **2026-12-22, themes** (branch `claude/themes`, in `claude/combine`, not in `main` yet): five beside Graphite, a picker, and
+- **2026-12-22, themes** (branch `claude/themes`, in `main`): five beside Graphite, a picker, and
   going with the desktop's light or dark setting (see "Themes" under "Qt app"). Graphite looks as before, pixel for pixel but
   for the new section in Settings. Checked on private headless displays with scripted models: every main screen in every
   theme, changes during a streaming reply, with a running command and with an artifact open; frame rates as before.
