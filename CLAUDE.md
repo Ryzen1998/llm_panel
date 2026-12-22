@@ -63,6 +63,9 @@ project; ignore it here.
 | `store.rs` | Settings, chats, attachments (JSON, backward compatible). |
 | `server.rs` | Finds the model server through `/proc` (`-m serve.server`), starts it detached, stops it with signals, polls its state. A profile's own server (Start's "already running", Stop's target, the status) is the one whose command line names the profile's port, `--port N` or `--port=N` (`profile_server_pid`); the whole model file name decides only for a server that names no port. `find_pid` (port or model file) is setup's "any server running". |
 | `setup.rs` | First-run installer: uv, Basalt, CUDA 13 cuBLAS, the model, OpenCode, the desktop entry. `setup_ui.rs`: the wizard's drawing. |
+| `keys.rs` | API keys: `~/local-llm/.keys.json`, apart from the settings (see "Models from companies"). |
+| `vendor.rs`, `vendor/api.rs`, `vendor/models.txt` | DeepSeek, OpenAI and Anthropic: their models' facts (one table), and Chat's requests in each one's own protocol, the list, Check, errors in plain words. |
+| `code_models.rs` | The Code screen's model for Plan and for Build: the picks, what a mode needs before it can work, a plan that waits for its builder. `dsh/models.rs`: the same for dsh (routes, the provider patch, which request may go out). |
 | `core.rs`, `daemon.rs`, `proto.rs` | Headless core, the daemon on a Unix socket, its line-JSON protocol. |
 | `tui.rs` | Terminal client of the daemon. |
 | `memory.rs` | The memory note `~/local-llm/memory.md`: read, write, add, remove, the prompt block and its budget. |
@@ -130,6 +133,39 @@ project; ignore it here.
   130 tokens out), Code 0 / 101 / 173 / 296 (4 / 66 / 122 / 158). Only Off got the answer wrong. `server.log` prints
   the same room-based "thinking budget" line for every thinking request and none for Off, so the level shows in `tg=`.
   `/v1/models` lists `supported_efforts` max, high, low and none (default high).
+
+## Models from companies (Qt app; Chat and Code)
+- **Profiles:** `ModelProfile::vendor` is DeepSeek, OpenAI, Anthropic or Other (any OpenAI-style address, as before). For
+  a company the address, protocol, context size, Think levels and pictures come from `vendor/models.txt`.
+- **Keys** (`keys.rs`): `~/local-llm/.keys.json`, 0600 from the moment it's made, renamed into place, under a lock. One
+  key per company, one per Other profile. An old `api_key` moves out of `panel-state.json` at the first load, after the
+  new file was read back. `Settings::save` writes keys first and nothing at all if that fails; `keep_file` still wins. The window never
+  gets a key (`vendors::for_window`; the editor sends `keys::Edit`s, and its `seen` is compared in that form).
+  Any tool call that names the file is refused in every mode (`keys::named_by`, words only).
+- **Chat** (`vendor/api.rs`): Anthropic messages with prompt caching, OpenAI responses, DeepSeek chat completions; no
+  temperature or top_p where the model refuses them; only the levels a model has are offered.
+- **Editor:** nothing is sent until Get the list or Check is pressed. Check sends one tiny message.
+- **Code, dsh's side** (`dsh/models.rs`): the patch names every usable profile, never a key (`LOCALLM_NO_KEY`). `gate.mjs`
+  asks the panel before each model request, and gets the key for that one request if `models::may_send` allows it:
+  only the model of the session's mode, or, for the summary at a switch, the one that already read it all. Subagents,
+  titles and compaction go the same way, so nothing reaches a company while Build is on the local model.
+- **Plan and Build** (`code_plan_model`, `code_build_model`: profile ids; none is the profile in use): approving a plan
+  switches the model inside the same turn (`session/selectModel`; dsh reads the model at each step). dsh compacts first
+  when the new window is too small, with the model that planned. dsh's own prompt and tools take ~50,000 tokens, so a local context
+  of 32K can't take over. Never a fallback to another model: a pick that can't work asks for another.
+  - A local builder starts loading when planning starts, if `auto_start` is on. Approved too early, the card waits
+    (`models.building`) and the gate stays in Plan until the model is ready.
+  - Idle unload: `AgentUse` gets the task only when the local model has a part in it (`CodeState::concerns_local`: it
+    works, or will build). A card left open past the idle time lets it go; Build then starts it and waits.
+  - Chat on a company and Code on the local model: the core keeps a side server (`Core::local_server`), shown as a second
+    line on the model card.
+  - `selectModel` also saves dsh's default model into `profiles/web/cordis.patch.yml` when it's the one our patch names,
+    so `home::only_limits` allows that one row (provider, model, reasoningEffort).
+- **Claude 5.6** (last column `c` in `models.txt`): dsh's catalog lacks them, so the patch says they take system and
+  tool changes in mid-conversation and strict tools; the start of the request, and so the cache, stays. Message threads
+  are off for all of Anthropic's (`supportsMessageThreads: false`): no test can see them.
+- **Tests never reach a company:** `tests/dsh/fake_vendors.py` speaks the three protocols and refuses what the
+  documentation says the real ones refuse; no real key was ever tried.
 
 ## Compaction (Chat)
 - The summary's request starts exactly as the last reply's did (`api::summary_ask`, `api::Asked`): the same system
@@ -461,12 +497,17 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22: 34 unit tests in the egui app, one ignored (the terminal's memory use, run by hand); 365 in the
-  engine, three ignored (among them `dsh::tests::write_a_launch`, under Platform); 104 in the Qt app, three ignored (`standalone.rs` writes
-  the canary page; `time_a_streamed_word` and `what_streaming_code_costs`, by hand), 31 of them its chat backend's (`qt/src/session.rs`, each in a child process); 11 in `locallm` (the TUI's) and 3 in
-  `cli/tests/command.rs`; 39 in `tests/jcode_gate.rs`, 30 in `tests/plan_mcp.rs`, 39 in `tests/platform.rs` (one ignored:
-  a real screenshot, below), 2 in `tests/platform_boundary.rs` and 40 in `tests/dsh_engine.rs` (two ignored; the real
-  dsh, run in the jail by `tests/dsh/run-engine-tests.sh`, ~4 min)). Without `--workspace` the engine's and the Qt app's don't run.
+  (as of 2026-12-22, `claude/model-vendors` with qt-combine merged: 688 passed, 10 ignored: 33 unit tests in the egui
+  app, one ignored (the terminal's memory use, run by hand); 376 in the engine, three ignored (among them
+  `dsh::tests::write_a_launch`, under Platform); 104 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
+  child process; 11 in `locallm` (the TUI's) and 3 in `cli/tests/command.rs`; 39 in `tests/jcode_gate.rs`, 30 in
+  `tests/plan_mcp.rs`, 38 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
+  `tests/platform_boundary.rs`, 6 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 46 in
+  `tests/dsh_engine.rs` (two ignored; the real dsh, run in the jail by `tests/dsh/run-engine-tests.sh`; without the jail
+  they pass without doing anything). `LLM_PANEL_DSH_TEST_OUT=<repo>/target/dsh-engine-test-<n>` gives a part of the jail
+  suite a folder of its own, so parts run side by side (keep that name: some tests check it); run
+  `leaving_with_nothing_running…` alone). Without `--workspace` the engine's and the Qt app's don't run.
   Keep `XDG_RUNTIME_DIR` short (the Qt app's session tests put sockets under it, and a socket's path is limited to
   about 100 bytes: under a worktree's `target/` the window test fails with "the first window opens"). The
   platform layer's own tests run in each test program that includes it. The Qt app needs Qt 6's development files
@@ -677,7 +718,7 @@ dsh starts only when the Code screen opens.
     `cordis.patch.yml`, `node_modules`, `.env`), at its start and about 2 s after a change. `home::check` runs before
     each start and every 250 ms while it runs: LLM Panel's files must hold what it wrote (write them with
     `home::write` / `home::saved`), and `profiles/web/cordis.patch.yml` only the Limits page's rows and keys
-    (`only_limits`, from `settings::FIELDS`: a new Limits field needs nothing more, a new row its package in
+    and dsh's default model (`only_limits`, from `settings::FIELDS`: a new Limits field needs nothing more, a new row its package in
     `home::package`). Otherwise dsh is stopped, or not started, and the message names the file.
   - Review and turns dsh starts itself (a subagent's result, a goal's next round): the backend holds a call that may
     change files until the screen has noted them (`Ev::SnapshotNeeded` → `Cmd::SnapshotTaken`), and refuses it if that
@@ -748,7 +789,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     `liveSpeed`, `activity` (the status bar's line), `busy`, `canSend`, `engine` ("Basalt 0.8.0"), `profiles` (JSON,
     no keys), `remote`, `contextChoice`, `settings` (JSON); `setThink`, `setMemory`, `setArtifacts`, `memoryNote()`
     ("15 facts, 431 of 2,048 tokens"); `startModel`, `stopModel`, `selectProfile`, `setContext`, `contextChoices()`,
-    `serverLog()`, `serverLogFile()`; Settings' `setSetting(name, json)`, `profileList()` (with keys, for the
+    `serverLog()`, `serverLogFile()`; Settings' `setSetting(name, json)`, `profileList()` (whether each has a key, never the key, for the
     editor), `saveProfiles(json, active)`, `memoryText()`, `setMemoryText`, `memoryFacts()`, `memoryChange(op, line,
     text)`, `openFolder(which, file)`, `dataFolder()`, `chatsSize()`, `modelFile(file)`, `modelFiles()`, `about()`;
     `setWindowActive`; Tools' `tools()`, `openTool(tool, dir)`, `running()`, `stopAllOnQuit()`; `toast(text, error)`). `MessageModel` (`title`, `streaming`,
@@ -926,7 +967,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (104): `standalone.rs`'s 5, `code.rs`'s 7 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 4, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 4 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 2 (steps on the
+  - Unit tests (104): `standalone.rs`'s 5, `code.rs`'s 7 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 5, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 4 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 2 (steps on the
     design's rows, times and sizes); `rows.rs`'s 6 (streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 31 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
@@ -960,6 +1001,9 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     memory, frames under a flood), `code-term-look.txt` (125 %, Review's tag; `code-plan.txt` needs a picture `shot.png` in the test home), `code-term-keep.txt` (with the
     keyboard in the terminal the app's shortcuts, a waiting card's keys and Esc go to the shell); `code-run.sh` writes the test home's `.zshrc`; drive.py's `do` waits for a step,
     `find`, `cpu`, `threads` (each of the app's threads), `procs`, `hold`, `mclick` and `tplclick` help; `code-compare.py` makes the sheets into `design-shots/qt-code-screen/compare/`. `code-long.txt` measures a session of any length (drive.py alone, with the scripted agent of `code_script.rs`; its header says how). `code-plan.txt` needs a picture at `HOMEDIR/shot.png` and port 18093 free.
+  - Company models: `CODE_VENDORS=PORT code-run.sh` starts `fake_vendors.py` too and turns the choice of models on
+    (`LLM_PANEL_QT_CODE_VENDORS`): `profiles.txt` (the editor), `code-models.txt`, `code-models-more.txt`. Steps:
+    `editor:ACT[=VALUE]`, `codemenu:model`, `codewait:server|waits|need`. Without it Code uses one scripted model.
   - Parity scenarios: `parity-temp.txt` (temporary chats, instructions, presets, Compact's menu), `parity-chat.txt` (on
     a home seeded by `parity-seed.py`, run with `design/qt/drive.py`: edit, Get a reply, files and summary in full,
     folders, text size, Esc, artifacts saved), `parity-code.txt` (with `code-run.sh`: the Code screen's keys).
@@ -1018,6 +1062,10 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, models from companies** (branch `claude/model-vendors`, not merged into main; it has `claude/qt-combine`
+  `129971c` in it): DeepSeek, OpenAI and Anthropic with the user's own keys in Chat and Code, a key file, and a model for
+  Plan and one for Build (see "Models from companies"). A plan's row now says "you approved it". 688 workspace tests, 46
+  jail tests and 42 kit scenarios pass, with scripted companies only: no real key was used.
 - **2026-12-22, audit fixes** (branch `claude/audit-fixes`, not merged): the Qt audit's bugs B1 to B20, but B15 (it was
   in the `Console` the new terminal replaced). Serious ones: the idle unload stopped a Code task; Review missed
   turns dsh starts itself; an indented patch header changed files outside the project; a plugin could be put into
