@@ -12,6 +12,9 @@ The look of LocalLM's Qt Quick window (LLM Panel until December 2026; some pictu
 - **The Running list** came after: the Code screen will run on DeepSeek Harness, and every server or command the
   harness leaves running is listed with its address, how long it has run and a Stop button. It is designed (one
   sheet, four screens) and built in QML, ready for the port step to mount (spec, sections 6, 7 and 9).
+- **The themes** (22 December 2026): five beside Graphite, which stays as it is and stays the default. Umber (warm
+  and dim) and Onyx (true black) are dark; Chalk (white, crisp), Vellum (paper and ink) and Fog (soft grey) are
+  light. Settings › General picks one, or one for each side of the desktop's light and dark setting (spec, section 2).
 
 ## Where to look
 
@@ -21,6 +24,7 @@ Start with **[system/SPEC.md](system/SPEC.md)**: the rules, the screen list and 
 |---|---|
 | The rules | `system/SPEC.md` |
 | Every value (159 tokens) | `system/TOKENS.md`, generated from `system/tokens.toml` |
+| The other themes, a file each | `system/themes/*.toml`: the colours only; what they leave out follows from what they set |
 | Every component and state, 10 sheets | `components/`: `foundations`, `buttons`, `inputs`, `overlays`, `lists`, `messages`, `gates`, `chrome`, `running`, `settings` |
 | Every screen, 53 pictures | `screens/`; all of them on one sheet in `screens/overview.png` |
 | The QML (module `LlmPanel`) | `../qt/qml/`: `Theme.qml`, `Icons.qml`, the kit and the app's own files (spec, section 9) |
@@ -28,7 +32,7 @@ Start with **[system/SPEC.md](system/SPEC.md)**: the rules, the screen list and 
 | The Running list drawn by Qt itself | `system/running.png`, `running-states.png`, from `system/RunningGallery.qml` |
 | The coding agent's settings drawn by Qt itself | `system/settings.png`, `settings-states.png`, `settings-tab.png`, from `system/SettingsGallery.qml` |
 | The real app beside the design | `qt/compare/` (design on the left, Qt on the right), `qt/shots/` (every state), `qt/README.md` |
-| Code colours for syntect | `../qt/src/graphite.tmTheme` |
+| Code colours for syntect, a file a theme | `../qt/src/themes/*.tmTheme` |
 | The mono font and its licence | `../assets/AdwaitaMono-Regular.ttf`, `AdwaitaMono-OFL.txt` |
 | Step 1's three directions | `directions/` |
 
@@ -39,7 +43,9 @@ tall as they need.
 ## Rebuilding
 
 ```
-python3 design/src/tokens.py       # tokens.toml -> qt/qml/Theme.qml, qt/src/graphite.tmTheme, TOKENS.md, the mockups' CSS
+python3 design/src/tokens.py       # tokens.toml, themes/*.toml -> qt/qml/Theme.qml, qt/src/themes.rs, qt/src/themes/*.tmTheme, TOKENS.md, the mockups' CSS
+python3 design/src/tokens.py --check   # writes nothing; fails when a theme lacks a colour or a written file is old
+python3 design/src/contrast.py    # every theme: is all of it readable, are red, green and amber apart (--table)
 python3 design/src/icons_qml.py    # src/icons/*.svg -> qt/qml/Icons.qml
 python3 design/src/build.py        # templates -> design/.build/*.html
 design/src/render.sh screens/ components/    # -> design/screens/*.png, design/components/*.png
@@ -60,7 +66,7 @@ The app's own screenshots (`qt/shots/`) come from the real program on a private 
 - The mockups are Jinja2 templates: `src/screens/`, `src/components/`, with Graphite's parts and stylesheet in
   `src/g/` and the shared content (the conversation, the coding task, the diff) in `src/shared/`. Their CSS reads
   the same tokens as `Theme.qml`, so the pictures and the QML can't disagree about a value.
-- Change a value in `system/tokens.toml`, never in `Theme.qml` or the CSS.
+- Change a value in `system/tokens.toml` (Graphite) or `system/themes/`, never in `Theme.qml` or the CSS.
 - Don't re-render `directions/` unless Step 1 is being changed: `render.sh a/ b/ c/`, then `overview.py`.
 
 ## What Step 2 decided
