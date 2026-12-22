@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html><head><title>Data tool</title></head><body style="margin:0">
+<style>button,input{position:absolute;width:200px;height:50px}</style>
+<button style="left:20px;top:20px" onclick="csv()">Export CSV</button>
+<button style="left:20px;top:90px" onclick="copyOld()">Copy (old way)</button>
+<button style="left:20px;top:160px" onclick="navigator.clipboard.writeText('new way').then(()=>__lpReport('CHECK copied new way'),e=>__lpReport('CHECK refused '+e.name))">Copy</button>
+<button style="left:20px;top:230px" onclick="document.documentElement.requestFullscreen().then(()=>__lpReport('CHECK whole'),e=>__lpReport('CHECK whole refused '+e.message))">Full screen</button>
+<button style="left:20px;top:300px" onclick="while(true){}">Loop</button>
+<button style="left:20px;top:370px" onclick="for(let i=0;i<9;i++)alert('again '+i);__lpReport('CHECK alerts over')">Many alerts</button>
+<input type="file" accept=".csv,text/plain" style="left:20px;top:440px" onchange="const r=new FileReader();r.onload=()=>__lpReport('CHECK file '+this.files[0].name+' '+r.result.trim());r.readAsText(this.files[0])">
+<a href="about.html" style="position:absolute;left:20px;top:510px;width:200px;height:50px;background:#eee">About us</a>
+<script>
+function csv(){const b=new Blob(["a,b\n1,2\n"],{type:"text/csv"});const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download="../report.csv";a.click();URL.revokeObjectURL(a.href)}
+function copyOld(){const t=document.createElement("textarea");t.value="old way";document.body.append(t);t.select();__lpReport("CHECK old "+document.execCommand("copy"));t.remove()}
+addEventListener("keydown",e=>{__lpReport("CHECK key "+e.key);e.preventDefault()});
+// without a click: neither may work
+navigator.clipboard.writeText("stolen").then(()=>__lpReport("CHECK unasked copy done"),e=>__lpReport("CHECK unasked copy refused"));
+navigator.clipboard.readText().then(t=>__lpReport("CHECK read "+t),e=>__lpReport("CHECK read refused"));
+csv();
+parent.postMessage({lp:1,t:"copy",id:99,text:"stolen too"},"*");
+fetch("llmpanel://localhost/save?3",{method:"POST",body:"abc"}).then(r=>__lpReport("CHECK posted "+r.status),()=>__lpReport("CHECK post refused"));
+setTimeout(()=>__lpReport("CHECK data ready"),300);
+</script></body></html>

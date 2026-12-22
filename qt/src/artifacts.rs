@@ -18,7 +18,6 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const CHROME: &str = "llmpanel://localhost";
-const FRAME: &str = "lpart://localhost";
 /// Custom schemes, named outright in the rules too ('self' may not cover them everywhere).
 const CHROME_SRC: &str = "llmpanel:";
 const FRAME_SRC: &str = "lpart:";
@@ -43,6 +42,22 @@ mod ffi {
         /// https and wss to the public internet too, for what a page loads (never a frame or a
         /// page of its own: `frame` is a navigation).
         fn allowed_request(url: &str, frame: bool) -> bool;
+        /// Keeps a file a page made until the user has said where to (or that they don't want it).
+        /// False while another one waits.
+        fn keep_file(data: &[u8]) -> bool;
+        fn drop_file();
+        /// Writes it at `path` (a dialog's `file:` address): "" or what went wrong.
+        fn save_file(path: &str) -> String;
+        /// The name to offer for a file a page calls `name`.
+        fn file_name(name: &str) -> String;
+        /// The path of a dialog's `file:` address.
+        fn plain_path(path: &str) -> String;
+        /// `path` as a person writes it.
+        fn short_path(path: &str) -> String;
+        /// The file dialog's patterns for the types a page's `<input accept>` names.
+        fn patterns(types: &str) -> String;
+        /// Ends a page's process: only one of this program's own.
+        fn end_page(pid: i64) -> bool;
     }
 }
 
@@ -56,12 +71,124 @@ fn store() -> MutexGuard<'static, Store> {
     S.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Registers an artifact; the address of the page that shows it.
-pub fn register(kind: &str, title: &str, source: &str) -> String {
+/// Registers an artifact; the address of the page that shows it. `owner` is whose saved data the
+/// page gets (localStorage goes by the host): a chat's artifact, all its versions the same, and
+/// another artifact's never. An installed app has a profile of its own and gives none.
+pub fn register(kind: &str, title: &str, source: &str, owner: &str) -> String {
     let v = Version { title: title.to_string(), kind: Kind::parse(kind), source: source.to_string() };
     let hash = v.hash();
     store().known.insert(hash.clone(), v);
-    format!("{CHROME}/show/{hash}")
+    let host = if owner.is_empty() { "localhost".to_string() } else { format!("a{:016x}", owner.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))) };
+    format!("{CHROME}/show/{host}/{hash}")
+}
+
+/// The path of an address on one of the artifacts' own hosts.
+fn frame_path(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("lpart://")?;
+    let (host, path) = rest.find(['/', '?', '#']).map_or((rest, ""), |i| rest.split_at(i));
+    (!host.is_empty() && host.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())).then_some(path)
+}
+
+/// Whether a page or a frame may go there: the page around an artifact, an artifact's page, or
+/// what a page makes itself. An artifact is one page: "about.html" beside it isn't there.
+pub fn page_allowed(url: &str) -> bool {
+    if let Some(path) = frame_path(url) {
+        let path = path.split(['?', '#']).next().unwrap_or("");
+        return path.strip_prefix("/a/").and_then(|p| p.split_once('/')).is_some_and(|(hash, file)| matches!(file, "" | "index.html") && store().known.contains_key(hash));
+    }
+    url.starts_with(&format!("{CHROME}/show/")) || ["about:", "data:", "blob:"].iter().any(|s| url.starts_with(s))
+}
+
+// ---- what a page asks for (`qml/PageAsks.qml`)
+
+static FILE: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+fn keep_file(data: &[u8]) -> bool {
+    let mut f = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    if f.is_some() {
+        return false;
+    }
+    *f = Some(data.to_vec());
+    true
+}
+
+fn drop_file() {
+    *FILE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn save_file(path: &str) -> String {
+    let Some(data) = FILE.lock().unwrap_or_else(|e| e.into_inner()).take() else { return "The file is gone.".into() };
+    let Some(to) = crate::messages::local_path(path) else { return "Files can be saved on this computer only.".into() };
+    match std::fs::write(&to, data) {
+        Ok(()) => String::new(),
+        Err(e) => format!("Couldn't save {}: {e}", short_path(path)),
+    }
+}
+
+fn plain_path(path: &str) -> String {
+    crate::messages::local_path(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn short_path(path: &str) -> String {
+    let p = crate::messages::local_path(path).unwrap_or_else(|| path.into());
+    llm_panel_engine::store::tilde(&p.to_string_lossy())
+}
+
+/// The last part of the name only, with nothing in it that a folder, a hidden file or a shell takes
+/// for its own.
+fn file_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let s: String = last.chars().filter(|c| !c.is_control() && !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).map(|c| if ":*?\"<>|".contains(c) { ' ' } else { c }).collect();
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let s = s.trim_matches('.').trim();
+    if s.is_empty() {
+        return "file".into();
+    }
+    // a long one keeps its ending
+    let (stem, ext) = s.rsplit_once('.').filter(|(_, e)| e.len() <= 12).map_or((s, ""), |(a, b)| (a, b));
+    let stem: String = stem.chars().take(100).collect();
+    if ext.is_empty() { stem } else { format!("{stem}.{ext}") }
+}
+
+fn patterns(types: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for t in types.split(',').map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()) {
+        let known: &[&str] = match t.as_str() {
+            "image/*" => &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"],
+            "audio/*" => &["mp3", "wav", "ogg", "flac", "m4a", "opus"],
+            "video/*" => &["mp4", "webm", "mkv", "mov"],
+            "text/*" => &["txt", "md", "csv", "html", "css", "js", "json", "xml"],
+            "text/plain" => &["txt"],
+            "text/csv" => &["csv"],
+            "text/html" => &["html", "htm"],
+            "text/markdown" => &["md"],
+            "application/json" | "text/json" => &["json"],
+            "application/pdf" => &["pdf"],
+            "image/png" => &["png"],
+            "image/jpeg" => &["jpg", "jpeg"],
+            "image/svg+xml" => &["svg"],
+            t if t.starts_with('.') && t.len() > 1 && t[1..].bytes().all(|b| b.is_ascii_alphanumeric()) => {
+                out.push(format!("*{t}"));
+                continue;
+            }
+            // one kind nobody here knows: nothing is hidden from the user for it
+            _ => return String::new(),
+        };
+        out.extend(known.iter().map(|e| format!("*.{e}")));
+    }
+    out.sort();
+    out.dedup();
+    out.join(" ")
+}
+
+fn end_page(pid: i64) -> bool {
+    use llm_panel_engine::platform::{Sig, proc};
+    let (Ok(pid), me) = (i32::try_from(pid), std::process::id() as i32) else { return false };
+    if pid <= 1 || pid == me || !proc::descends_from(pid, me) {
+        return false;
+    }
+    proc::signal(pid, Sig::Kill);
+    true
 }
 
 /// The pages are made again in the theme on show the next time they're asked for. The one in the
@@ -74,7 +201,7 @@ pub fn show_theme() {
 /// `data:`, `blob:` frames) may load.
 pub fn allowed(url: &str) -> bool {
     let under = |origin: &str| url == origin || url.starts_with(&format!("{origin}/"));
-    under(CHROME) || under(FRAME) || url.starts_with("about:") || url.starts_with("data:") || url.starts_with("blob:")
+    under(CHROME) || frame_path(url).is_some() || url.starts_with("about:") || url.starts_with("data:") || url.starts_with("blob:")
 }
 
 /// What the web engine of this process may reach: the chat's pane and an installed app with its
@@ -152,20 +279,22 @@ fn serve(url: &str) -> ffi::Reply {
         Some(k) => (&url[..k], &url[k..]),
         None => (url, "/"),
     };
-    match origin {
-        CHROME => serve_chrome(path),
-        FRAME => serve_frame(path),
-        _ => not_found(),
+    if origin == CHROME {
+        serve_chrome(path)
+    } else if frame_path(origin).is_some() {
+        serve_frame(path)
+    } else {
+        not_found()
     }
 }
 
 fn serve_chrome(path: &str) -> ffi::Reply {
-    if let Some(hash) = path.strip_prefix("/show/") {
+    if let Some((host, hash)) = path.strip_prefix("/show/").and_then(|p| p.split_once('/')).filter(|(h, _)| frame_path(&format!("lpart://{h}")).is_some()) {
         let Some(kind) = store().known.get(hash).map(|v| v.kind) else { return not_found() };
         // white behind web pages and React, which may leave their background to the browser (as in
         // the viewer), the window's own colour behind the others
         let frame_bg = if matches!(kind, Kind::Html | Kind::React) { "#ffffff" } else { "var(--bg)" };
-        let html = FRAME_HTML.replace("__SRC__", &format!("{FRAME}/a/{hash}/")).replace("__FRAME_BG__", frame_bg).replace("__BG__", theme::now().css("bg1"));
+        let html = FRAME_HTML.replace("__SRC__", &format!("lpart://{host}/a/{hash}/")).replace("__FRAME_BG__", frame_bg).replace("__BG__", theme::now().css("bg1"));
         return reply("text/html; charset=utf-8", html.into_bytes(), Some(chrome_csp()));
     }
     if let Some(f) = path.strip_prefix("/fonts/").and_then(assets::font) {
@@ -186,7 +315,7 @@ fn serve_frame(path: &str) -> ffi::Reply {
                 return reply("text/html; charset=utf-8", page, Some(frame_csp()));
             }
             if file == v.kind.source_file() {
-                return reply(v.kind.source_mime(), v.source.into_bytes(), Some(frame_csp()));
+                return reply(v.kind.source_mime(), v.file_source().into_bytes(), Some(frame_csp()));
             }
             return not_found();
         }
@@ -299,6 +428,8 @@ mod tests {
             "https://example.com/",
             "http://127.0.0.1:8080/v1/models",
             "lpart://localhost.evil.com/",
+            "lpart://user@localhost/",
+            "lpart:///a/",
             "llmpanel://localhostx/",
             "file:///etc/passwd",
             "ws://127.0.0.1:8080/",
@@ -310,7 +441,7 @@ mod tests {
 
     #[test]
     fn pages_come_from_memory_with_the_viewers_rules() {
-        let url = register("markdown", "Doc", "# Hello\n\nworld");
+        let url = register("markdown", "Doc", "# Hello\n\nworld", "");
         let hash = url.rsplit('/').next().unwrap().to_string();
         let chrome = serve(&url);
         assert_eq!(chrome.status, 200);
@@ -319,7 +450,7 @@ mod tests {
         assert!(html.contains("sandbox=\"allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock\""));
         assert!(chrome.csp.contains("frame-src lpart:") && chrome.csp.contains("form-action 'none'"), "{}", chrome.csp);
         assert!(html.contains(&format!("background: var(--bg); }}")) && !html.contains("__"), "a document's frame has the window's colour: {html}");
-        let react = String::from_utf8(serve(&register("react", "App", "export default () => null")).body).unwrap();
+        let react = String::from_utf8(serve(&register("react", "App", "export default () => null", "")).body).unwrap();
         assert!(react.contains("background: #ffffff; }"), "a React page's frame is white, as in the viewer: {react}");
 
         let page = serve(&format!("lpart://localhost/a/{hash}/?r=1"));
@@ -330,14 +461,82 @@ mod tests {
 
         assert_eq!(serve(&format!("lpart://localhost/a/{hash}/lib/react.js")).status, 200);
         assert_eq!(serve("lpart://localhost/a/nope/").status, 404);
-        assert_eq!(serve("llmpanel://localhost/show/nope").status, 404);
+        assert_eq!(serve("llmpanel://localhost/show/localhost/nope").status, 404);
         assert_eq!(serve("https://example.com/").status, 404);
+    }
+
+    #[test]
+    fn an_artifacts_data_is_its_own_and_its_versions_share_it() {
+        let host = |source: &str, owner: &str| register("html", "T", source, owner).split('/').nth(4).unwrap().to_string();
+        assert_eq!(host("v1", "chat1/todo"), host("v2", "chat1/todo"), "the versions of one");
+        assert_ne!(host("v1", "chat1/todo"), host("v1", "chat1/list"), "another in the chat");
+        assert_ne!(host("v1", "chat1/todo"), host("v1", "chat2/todo"), "the same words in another chat");
+        assert_eq!(host("v1", ""), "localhost", "an installed app's saved data stays where it was");
+        let url = register("html", "T", "<p>x</p>", "chat1/todo");
+        let (h, hash) = url.rsplit_once('/').map(|(a, b)| (a.rsplit('/').next().unwrap().to_string(), b.to_string())).unwrap();
+        assert!(String::from_utf8_lossy(&serve(&url).body).contains(&format!("src=\"lpart://{h}/a/{hash}/\"")));
+        assert_eq!(serve(&format!("lpart://{h}/a/{hash}/")).status, 200);
+        assert_eq!(serve(&format!("lpart://{h}/lib/react.js")).status, 200);
+    }
+
+    #[test]
+    fn a_page_can_go_nowhere_but_to_itself() {
+        let hash = register("html", "T", "<p>x</p>", "").rsplit('/').next().unwrap().to_string();
+        for ok in [format!("lpart://localhost/a/{hash}/"), format!("lpart://a1/a/{hash}/?q=1#x"), format!("llmpanel://localhost/show/localhost/{hash}"), "about:blank".into(), "blob:lpart://a1/x".into()] {
+            assert!(page_allowed(&ok), "{ok}");
+        }
+        for no in [format!("lpart://localhost/a/{hash}/about.html"), "lpart://localhost/".into(), "lpart://localhost/a/nope/".into(), "lpart://localhost/lib/d3.js".into(), "llmpanel://localhost/save?1".into(), "https://example.com/".into(), "file:///etc/passwd".into()] {
+            assert!(!page_allowed(&no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_file_a_page_made_is_written_only_where_the_user_says() {
+        for (asked, offered) in [
+            ("report.csv", "report.csv"),
+            ("../../.bashrc", "bashrc"),
+            ("/etc/passwd", "passwd"),
+            ("C:\\x\\run.bat", "run.bat"),
+            (".hidden", "hidden"),
+            ("a\nb\u{202e}gpj.sh", "abgpj.sh"),
+            ("", "file"),
+            ("..", "file"),
+            ("My notes: 2026.md", "My notes 2026.md"),
+        ] {
+            assert_eq!(file_name(asked), offered, "{asked:?}");
+        }
+        assert!(file_name(&format!("{}.csv", "x".repeat(500))).ends_with("x.csv"));
+        let to = std::env::temp_dir().join(format!("lp-page-file-{}", std::process::id()));
+        let url = format!("file://{}", to.display());
+        drop_file();
+        assert!(keep_file(b"one"));
+        assert!(!keep_file(b"two"), "the one the user is asked about isn't swapped");
+        assert_eq!(save_file(&url), "");
+        assert_eq!(std::fs::read(&to).unwrap(), b"one");
+        assert_ne!(save_file(&url), "", "once");
+        assert!(keep_file(b"three"));
+        drop_file();
+        assert_ne!(save_file(&url), "");
+        let _ = std::fs::remove_file(&to);
+        assert_eq!(patterns("image/png,.csv"), "*.csv *.png");
+        assert_eq!(patterns("image/png,application/x-odd"), "");
+    }
+
+    #[test]
+    fn only_a_process_of_our_own_is_ended() {
+        assert!(!end_page(1) && !end_page(0) && !end_page(-1) && !end_page(i64::from(std::process::id())));
+        #[cfg(unix)]
+        {
+            let mut c = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+            assert!(end_page(i64::from(c.id())));
+            assert!(!c.wait().unwrap().success());
+        }
     }
 
     #[test]
     fn sources_libraries_and_fonts_are_served_by_path() {
         // what the viewer's own server test checked of this page code, through this server
-        let url = register("svg", "Dot", "<svg xmlns='http://www.w3.org/2000/svg'/>");
+        let url = register("svg", "Dot", "<svg xmlns='http://www.w3.org/2000/svg'/>", "");
         let hash = url.rsplit('/').next().unwrap().to_string();
         assert!(String::from_utf8_lossy(&serve(&format!("lpart://localhost/a/{hash}/")).body).contains("source.svg"));
         let src = serve(&format!("lpart://localhost/a/{hash}/source.svg"));

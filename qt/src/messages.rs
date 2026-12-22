@@ -127,9 +127,11 @@ pub mod qobject {
         /// artifact's source) made one line, cut as the egui app cuts it.
         #[qinvokable]
         fn draft_fact(self: &MessageModel, msg: i32) -> QString;
-        /// The versions of the artifact with this id, in order: JSON `[{"row", "version"}]`.
+        /// The versions of the artifact with this id, in order: JSON `[{"row", "version", "same",
+        /// "done"}]`, `same` where the source is `source` (Try again and an edit put another in its
+        /// place under the same number).
         #[qinvokable]
-        fn artifact_versions(self: &MessageModel, id: &QString) -> QString;
+        fn artifact_versions(self: &MessageModel, id: &QString, source: &QString) -> QString;
         /// The last reply (the message of the last row that isn't the user's), or -1.
         #[qinvokable]
         fn last_reply(self: &MessageModel) -> i32;
@@ -648,16 +650,8 @@ impl qobject::MessageModel {
         QString::from(llm_panel_engine::memory::draft_from(&text, DRAFT_CHARS).as_str())
     }
 
-    fn artifact_versions(&self, id: &QString) -> QString {
-        let id = id.to_string();
-        let v: Vec<_> = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.kind == RowKind::Block(Kind::Artifact) && r.block.id == id)
-            .map(|(i, r)| json!({"row": i, "version": r.art_version}))
-            .collect();
-        QString::from(json!(v).to_string().as_str())
+    fn artifact_versions(&self, id: &QString, source: &QString) -> QString {
+        QString::from(versions_of(&self.rows, &id.to_string(), &source.to_string()).to_string().as_str())
     }
 
     fn last_reply(&self) -> i32 {
@@ -1177,9 +1171,17 @@ fn draft_words(rows: &[Row], msg: usize) -> Option<String> {
     (!text.is_empty()).then(|| text.join(" "))
 }
 
+fn versions_of(rows: &[Row], id: &str, source: &str) -> serde_json::Value {
+    rows.iter()
+        .enumerate()
+        .filter(|(_, r)| r.kind == RowKind::Block(Kind::Artifact) && r.block.id == id)
+        .map(|(i, r)| json!({"row": i, "version": r.art_version, "same": r.block.code == source, "done": r.block.state == "done"}))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{draft_words, find_rows, plain, prose};
+    use super::{draft_words, find_rows, plain, prose, versions_of};
     use crate::markdown::{Look, blocks};
     use crate::rows::rows_of;
     use llm_panel_engine::store::Message;
@@ -1193,6 +1195,17 @@ mod tests {
         assert_eq!(local_path("/home/me/plain.txt"), Some(PathBuf::from("/home/me/plain.txt")));
         assert_eq!(local_path("file:///tmp/%zz"), Some(PathBuf::from("/tmp/%zz")));
         assert_eq!(local_path("  "), None);
+    }
+
+    #[test]
+    fn a_version_written_again_isnt_the_one_that_was_open() {
+        let reply = |words: &str| Message { role: "assistant".into(), content: format!("Here:\n<artifact id=\"t\" type=\"html\" title=\"T\">\n{words}\n</artifact>"), ..Default::default() };
+        let rows = |words: &str| rows_of(&reply(words), 1, false, false, &Look::default());
+        let source = rows("<p>one</p>").into_iter().find(|r| r.block.id == "t").unwrap().block.code;
+        let same = |words: &str| versions_of(&rows(words), "t", &source)[0]["same"].clone();
+        assert_eq!((same("<p>one</p>"), same("<p>two</p>")), (true.into(), false.into()));
+        assert_eq!(versions_of(&rows("<p>one</p>"), "t", &source)[0]["done"], true);
+        assert_eq!(versions_of(&rows("<p>one</p>"), "other", &source), serde_json::json!([]));
     }
 
     #[test]

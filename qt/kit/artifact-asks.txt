@@ -1,0 +1,89 @@
+# What a page asks its window for: a file to save, words to copy, a file to open, the whole screen, dialogs; and a page
+# in an endless loop. Seed the home first:
+#   art-seed.py HOME "Asks" data.html todo-a.html
+# In a test the file dialogs don't open: `pagesave:` and `pagefile:` answer for them.
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app resize:1442x902
+app wait:300
+hoverlocate
+app open:Asks
+app wait:500
+mark unasked
+app art:0
+says CHECK read refused
+says CHECK post refused
+says CHECK unasked copy refused
+says CHECK data ready
+app wait:300
+where
+mark save
+click %web:100:45
+says page saves report.csv
+app pagesave:file://HOMEDIR/saved.csv
+mark saved
+holds HOMEDIR/saved.csv a,b
+mark copy
+click %web:100:115
+says {"t":"copy","text":"old way"}
+wait 0.4
+click %web:100:185
+says CHECK copied new way
+mark open
+click %web:100:465
+says page opens a file *.csv *.txt
+app pagefile:file://HOMEDIR/saved.csv
+says CHECK file saved.csv a,b
+click %web:100:535
+says {"t":"missing","uri":"about.html"}
+wait 0.4
+# (the notes over the page moved it down)
+where
+mark whole
+click %web:100:255
+says CHECK whole
+wait 1.2
+app shot:SHOTS/asks-whole.png
+app artbanners
+says whole=true
+mark esc
+key esc
+says whole screen false
+wait 0.8
+app artbanners
+says whole=false
+where
+mark alerts
+click %web:100:395
+wait 0.7
+app shot:SHOTS/asks-alert.png
+mark one
+key enter
+wait 0.5
+key enter
+wait 0.5
+key tab
+key tab
+app shot:SHOTS/asks-nomore.png
+mark two
+key space
+says CHECK alerts over
+where
+mark loop
+click %web:100:325
+wait 3.4
+move %web:300:300
+move %web:310:320
+wait 5.4
+app artbanners
+says stuck=true
+app shot:SHOTS/asks-stuck.png
+mark leave
+app art:1
+says ended the page
+says CHECK todo-a had 0
+app wait:500
+app artbanners
+says stuck=false
+mark end
+quit

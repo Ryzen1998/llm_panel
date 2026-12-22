@@ -45,7 +45,7 @@ BlockFrame {
         return w && w.messages ? w.messages.chatId : "";
     }
     readonly property var app: artId === "" || chatId === "" ? undefined : JSON.parse(Apps.list).find(x => x.chat === b.chatId && x.artifact === b.artId)
-    readonly property bool offer: app !== undefined && artState === "done" && !older && artVersions > 0 && app.version < artVersion
+    readonly property bool offer: app !== undefined && artState === "done" && !older && artVersions > 0 && (app.version < artVersion || (app.rewritten && app.version === artVersion))
     // "offer", then "busy", "done" (with Undo) or "failed"
     property string offerPhase: "offer"
     property string offerFailure

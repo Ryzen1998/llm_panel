@@ -1,0 +1,84 @@
+# Pages as a small model writes them, with its slips: each has to work, or say what's wrong. Seed the home first:
+#   art-seed.py HOME "Slips" load-error.html cdn-integrity.html tailwind-config.html site-links.html form.html no-xmlns.svg \
+#     broken.svg no-export.jsx css-import.jsx loop.jsx orbit.html babel-page.html todo-a.html todo-b.html
+# (THEME in the environment). A page says how it went through __lpReport ("CHECK …").
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app setting:theme="THEME"
+app resize:1442x902
+app open:Slips
+app wait:600
+mark at-load-error
+app art:0
+says "where":"line 10"
+app wait:300
+app shot:SHOTS/art-load-error.png
+app artbanners
+says problem=Uncaught TypeError: Cannot set properties of null (setting 'textContent') (line 10)
+mark at-cdn-integrity
+app art:1
+says CHECK three object controls function
+says CHECK credit https://d3js.org/
+app wait:300
+app shot:SHOTS/art-cdn-integrity.png
+mark at-tailwind-config
+app art:2
+says overlay=oklab(0 0 0 / 0.5)
+app wait:300
+app shot:SHOTS/art-tailwind-config.png
+mark at-site-links
+app art:3
+says {"t":"missing","uri":"about.html"}
+says CHECK still here
+app wait:300
+app shot:SHOTS/art-site-links.png
+mark at-form
+app art:4
+says {"t":"form"}
+says CHECK form page still here
+app wait:300
+app shot:SHOTS/art-form.png
+mark at-no-xmlns
+app art:5
+app wait:700
+app shot:SHOTS/art-no-xmlns.png
+mark at-broken
+app art:6
+app wait:700
+app shot:SHOTS/art-broken.png
+mark at-no-export
+app art:7
+says CHECK noexport drew 1
+app wait:300
+app shot:SHOTS/art-no-export.png
+mark at-css-import
+app art:8
+says CHECK cssimport drew
+app wait:300
+app shot:SHOTS/art-css-import.png
+mark at-loop
+app art:9
+says CHECK react shown 2
+app wait:300
+app shot:SHOTS/art-loop.png
+mark at-orbit
+app art:10
+says CHECK orbit function
+app wait:300
+app shot:SHOTS/art-orbit.png
+mark at-babel-page
+app art:11
+app wait:500
+app shot:SHOTS/art-babel-page.png
+mark at-todo-a
+app art:12
+says CHECK todo-a had 0
+app wait:300
+app shot:SHOTS/art-todo-a.png
+mark at-todo-b
+app art:13
+says CHECK todo-b had 0
+app wait:300
+app shot:SHOTS/art-todo-b.png
+mark end
+quit

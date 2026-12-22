@@ -20,6 +20,9 @@ const LIBS: &[(&str, &[u8])] = &[
     ("three.js", include_bytes!("../vendor/three.js")),
     ("three/addons/controls/OrbitControls.js", include_bytes!("../vendor/three/addons/controls/OrbitControls.js")),
     ("three/addons/controls/PointerLockControls.js", include_bytes!("../vendor/three/addons/controls/PointerLockControls.js")),
+    // LocalLM's own
+    ("lp/helper.js", include_bytes!("helper.js")),
+    ("lp/tailwind3.js", include_bytes!("tailwind3.js")),
     ("esm/react.js", include_bytes!("../vendor/esm/react.js")),
     ("esm/react-dom.js", include_bytes!("../vendor/esm/react-dom.js")),
     ("esm/react-jsx-runtime.js", include_bytes!("../vendor/esm/react-jsx-runtime.js")),
@@ -40,8 +43,28 @@ const FONTS: &[(&str, &[u8])] = &[
 /// (`react.production.min.js`, `chart.umd.min.js`, `d3.v7.min.js`, `three.module.js`, …).
 pub fn lib(path: &str) -> Option<Asset> {
     let path = path.split(['?', '#']).next().unwrap_or("").trim_start_matches("./").trim_start_matches('/');
+    if let Some(js) = path.strip_prefix("three/classic/").and_then(classic) {
+        return Some(Asset { mime: JS, bytes: js });
+    }
     let name = canonical_lib(path)?;
     LIBS.iter().find(|(n, _)| *n == name).map(|(_, bytes)| Asset { mime: JS, bytes })
+}
+
+/// Three's add-ons as the plain scripts older pages load (`examples/js/`, gone from three since
+/// r148): the module, put on `THREE`.
+fn classic(name: &str) -> Option<&'static [u8]> {
+    static MADE: std::sync::LazyLock<Vec<(String, Vec<u8>)>> = std::sync::LazyLock::new(|| {
+        ["OrbitControls", "PointerLockControls"]
+            .iter()
+            .filter_map(|n| {
+                let js = std::str::from_utf8(lib(&format!("three/addons/controls/{n}.js"))?.bytes).ok()?;
+                let (names, body) = js.split_once("import {")?.1.split_once("} from 'three';")?;
+                let body = body.replace(&format!("export {{ {n} }};"), "");
+                Some((format!("{n}.js"), format!("(function () {{\nconst {{{names}}} = THREE;{body}\nTHREE.{n} = {n};\n}})();\n").into_bytes()))
+            })
+            .collect()
+    });
+    MADE.iter().find(|(n, _)| n == name).map(|(_, js)| js.as_slice())
 }
 
 /// The file a library path means, if any.
@@ -124,6 +147,11 @@ mod tests {
             assert_eq!(canonical_lib(path), want, "{path}");
         }
         assert!(lib("/react.js?v=18").is_some());
+        for n in ["OrbitControls", "PointerLockControls"] {
+            let js = String::from_utf8(lib(&format!("three/classic/{n}.js")).unwrap().bytes.to_vec()).unwrap();
+            assert!(js.contains("} = THREE;") && js.contains(&format!("THREE.{n} = {n};")) && !js.contains("\nexport") && !js.contains("\nimport"), "{n}");
+        }
+        assert!(lib("three/classic/GLTFLoader.js").is_none());
         assert!(font("Inter-Regular.ttf").is_some_and(|f| f.bytes.len() > 100_000));
     }
 }

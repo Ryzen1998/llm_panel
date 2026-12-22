@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<html><head><title>Contact form</title></head><body style="font-family:sans-serif;padding:20px">
+<form id="plain" action="/submit" method="post"><input name="email" value="a@b.c"><button id="send">Send</button></form>
+<form id="own"><input name="q" value="1"><button id="calc">Calculate</button></form><p id="out"></p>
+<script>
+document.getElementById("own").addEventListener("submit", (e) => { e.preventDefault(); __lpReport("CHECK own form handled"); });
+setTimeout(() => { document.getElementById("calc").click(); setTimeout(() => document.getElementById("send").click(), 300); setTimeout(() => __lpReport("CHECK form page still here"), 1200); }, 500);
+</script></body></html>

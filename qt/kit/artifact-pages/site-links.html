@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html><head><title>Bakery site</title><style>nav a{display:inline-block;padding:14px;margin:4px;background:#eee} section{height:900px}</style></head>
+<body><nav><a id="home" href="/">Home</a><a id="about" href="about.html">About</a><a id="menu" href="#menu-section">Menu</a><a id="new" href="contact.html" target="_blank">Contact</a><a id="empty" href="">Top</a></nav>
+<section>Fresh bread daily</section><section id="menu-section">Menu</section>
+<script>
+const a = new URLSearchParams(location.search);
+window.addEventListener("load", () => __lpReport("CHECK site loaded"));
+setTimeout(() => { document.getElementById("menu").click(); setTimeout(() => { __lpReport("CHECK hash scrolled " + (scrollY > 300)); document.getElementById("about").click(); setTimeout(() => __lpReport("CHECK still here"), 1500); }, 400); }, 600);
+</script></body></html>

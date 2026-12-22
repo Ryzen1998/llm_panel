@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Countdown timer</title>
+<style>body{font-family:Arial;text-align:center;padding-top:60px}#time{font-size:64px}</style></head>
+<body>
+<h1>Countdown</h1><div id="time">05:00</div><button onclick="start()">Start</button>
+<script>
+let left = 300;
+// (a model's slip: the element is called "time")
+document.getElementById("timer").textContent = "05:00";
+function start() { setInterval(() => { left--; }, 1000); }
+</script>
+</body></html>

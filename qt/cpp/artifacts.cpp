@@ -3,6 +3,9 @@
 
 #include "llm-panel-qt/src/artifacts.cxx.h"
 #include <QBuffer>
+#include <QGuiApplication>
+#include <QKeyEvent>
+#include <memory>
 #include <QDir>
 #include <QVariantMap>
 #include <QMultiMap>
@@ -45,8 +48,53 @@ static rust::Str str(const QByteArray &b)
     return rust::Str(b.constData(), std::size_t(b.size()));
 }
 
+static QString str(const rust::String &s)
+{
+    return QString::fromUtf8(s.data(), qsizetype(s.size()));
+}
+
+// A file a page made, from the page around it (and from no other): `POST llmpanel://localhost/save?SIZE`.
+// It stays in memory (Rust) until the user says where to.
+static void keepFile(QWebEngineUrlRequestJob *job)
+{
+    bool ok = false;
+    const qint64 size = job->requestUrl().query().toLongLong(&ok);
+    QIODevice *body = job->requestBody();
+    if (!ok || size < 0 || size > 64 * 1024 * 1024 || !body) {
+        job->fail(QWebEngineUrlRequestJob::RequestDenied);
+        return;
+    }
+    if (!body->isOpen())
+        body->open(QIODevice::ReadOnly);
+    auto data = std::make_shared<QByteArray>();
+    auto over = std::make_shared<bool>(false);
+    const auto read = [job, body, data, over, size] {
+        if (*over)
+            return;
+        data->append(body->readAll());
+        if (data->size() < size)
+            return;
+        *over = true;
+        if (data->size() > size || !lp::keep_file(rust::Slice<const std::uint8_t>(reinterpret_cast<const std::uint8_t *>(data->constData()), std::size_t(data->size())))) {
+            job->fail(QWebEngineUrlRequestJob::RequestDenied);
+            return;
+        }
+        auto *answer = new QBuffer(job);
+        answer->setData(QByteArrayLiteral("ok"));
+        answer->open(QIODevice::ReadOnly);
+        job->reply(QByteArrayLiteral("text/plain"), answer);
+    };
+    QObject::connect(body, &QIODevice::readyRead, job, read);
+    read();
+}
+
 void ArtifactSchemeHandler::requestStarted(QWebEngineUrlRequestJob *job)
 {
+    if (job->requestMethod() == QByteArrayLiteral("POST") && job->requestUrl().scheme() == QLatin1String("llmpanel")
+        && job->requestUrl().path() == QLatin1String("/save") && job->initiator().scheme() == QLatin1String("llmpanel")) {
+        keepFile(job);
+        return;
+    }
     if (job->requestMethod() != QByteArrayLiteral("GET")) {
         job->fail(QWebEngineUrlRequestJob::RequestDenied);
         return;
@@ -98,6 +146,7 @@ QString ArtifactWeb::storagePath() const
 ArtifactWeb::ArtifactWeb(QQmlEngine *engine)
     : QObject(engine)
 {
+    qGuiApp->installEventFilter(this);
     // The pane: without a storage name, so off the record: cookies, cache and storage in memory
     // only (the pane checks `offTheRecord` before it shows anything). An app: its own storage
     // name and folder, the HTTP cache in memory, and no cookies kept (the values are
@@ -135,4 +184,64 @@ ArtifactWeb::ArtifactWeb(QQmlEngine *engine)
     m_profile->installUrlSchemeHandler(QByteArrayLiteral("lpart"), handler);
     // nothing is ever saved from an artifact
     connect(m_profile, &QQuickWebEngineProfile::downloadRequested, this, [](QQuickWebEngineDownloadRequest *d) { d->cancel(); });
+}
+
+QString ArtifactWeb::fileName(const QString &name) const
+{
+    return str(lp::file_name(str(name.toUtf8())));
+}
+
+QString ArtifactWeb::localPath(const QString &path) const
+{
+    return str(lp::plain_path(str(path.toUtf8())));
+}
+
+QString ArtifactWeb::shortPath(const QString &path) const
+{
+    return str(lp::short_path(str(path.toUtf8())));
+}
+
+QString ArtifactWeb::saveFile(const QString &path) const
+{
+    return str(lp::save_file(str(path.toUtf8())));
+}
+
+void ArtifactWeb::dropFile() const
+{
+    lp::drop_file();
+}
+
+QString ArtifactWeb::patterns(const QStringList &types) const
+{
+    return str(lp::patterns(str(types.join(QLatin1Char(',')).toUtf8())));
+}
+
+bool ArtifactWeb::endPage(qint64 pid) const
+{
+    return lp::end_page(pid);
+}
+
+bool ArtifactWeb::eventFilter(QObject *watched, QEvent *event)
+{
+    if (m_takesEsc && (event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride)
+        && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
+        if (event->type() == QEvent::KeyPress)
+            Q_EMIT esc();
+        event->accept();
+        return true;
+    }
+    switch (event->type()) {
+    case QEvent::MouseMove:
+    case QEvent::MouseButtonPress:
+    case QEvent::Wheel:
+    case QEvent::KeyPress:
+        if (watched->isWindowType() && (!m_used.isValid() || m_used.elapsed() > 3000)) {
+            m_used.start();
+            Q_EMIT used();
+        }
+        break;
+    default:
+        break;
+    }
+    return QObject::eventFilter(watched, event);
 }

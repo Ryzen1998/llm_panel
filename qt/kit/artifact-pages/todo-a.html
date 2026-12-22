@@ -1,0 +1,3 @@
+<!DOCTYPE html>
+<html><head><title>To-do list</title></head><body><h1>Tasks</h1>
+<script>const t = JSON.parse(localStorage.getItem("todos") || "[]"); __lpReport("CHECK todo-a had " + t.length); t.push("from A"); localStorage.setItem("todos", JSON.stringify(t));</script></body></html>

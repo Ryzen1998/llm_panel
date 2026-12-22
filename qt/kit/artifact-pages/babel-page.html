@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html><head><title>Counter</title>
+<script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head><body><div id="root"></div>
+<script type="text/babel">
+const { useState } = React;
+function App() {
+  const [n, setN] = useState(0);
+  return (<div><h1 id="n">Count: {n}</h1><button onClick={() => setN(n + 1)}>Add</button></div>);
+}
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+<script>setTimeout(() => __lpReport("CHECK babel " + (document.getElementById("n") ? "drew" : "nothing")), 1500)</script>
+</body></html>

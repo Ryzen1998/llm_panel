@@ -70,7 +70,7 @@ The wizard shows live progress and logs, and needs no `sudo`. It:
 
 - **Native Rust + Qt Quick app**, dense and quick like a code editor.
 - **Six Themes** — Graphite, Umber and Onyx (dark), Chalk, Vellum and Fog (light), in **Settings → General** or from `Ctrl+K`. Or let LocalLM go with your desktop's light or dark setting.
-- **Artifacts**: pages, small apps, diagrams and documents the model writes open beside the chat, sandboxed and with no network. Any of them can be installed as an app of its own in your app menu.
+- **Artifacts**: pages, small apps, diagrams and documents the model writes open beside the chat, sandboxed and with no network. Their buttons can copy text, save a file where you choose and open one you pick; a page stuck in a loop can be stopped. Any of them can be installed as an app of its own in your app menu.
 - **A terminal side**: `locallm tui`, `locallm daemon`, `locallm status` and `locallm stop` work without the window (and without Qt).
 - **One-Click Server Control** — Start, Stop, live RAM and VRAM meters, context switcher (`128K / 192K / 256K`), auto-start on first message, and smart idle auto-unload (automatically pauses while OpenCode is running).
 - **Use From Your Other Devices** — a switch in **Settings → Model** opens the local model to your own **Tailscale** network, with a key, while LocalLM is open. Point any OpenAI- or Anthropic-style program at it. The model stays loaded while another device uses it. Off until you turn it on (Linux).
