@@ -17,13 +17,15 @@ AbstractButton {
     property bool ticked: false
     property bool tickSpace: false
     property bool danger: false
+    // the room at the right end for what a menu puts there itself (Think's bars)
+    property real trailing: 0
     readonly property bool lit: enabled && (hovered || visualFocus || down)
     readonly property color ink: !enabled ? Theme.textFaint : danger ? Theme.bad : lit ? Theme.text : Theme.textDim
 
     implicitHeight: Math.round(26 * Theme.zoom)
     readonly property real lead: (ticked || tickSpace ? Math.round(13 * Theme.zoom) + Theme.space8 : 0) + (iconName !== "" ? Math.round(13 * Theme.zoom) + Theme.space8 : 0)
-    // what stands at the right: the note, the keys
-    readonly property real tail: (hint !== "" ? key.implicitWidth + Theme.space16 : 0) + (note !== "" ? noteText.implicitWidth + Theme.space20 : 0)
+    // what stands at the right: the note, the keys, the menu's own
+    readonly property real tail: trailing + (hint !== "" ? key.implicitWidth + Theme.space16 : 0) + (note !== "" ? noteText.implicitWidth + Theme.space20 : 0)
 
     implicitWidth: Math.ceil(lead + label.implicitWidth) + 2 * Theme.space8 + tail
     hoverEnabled: true
@@ -81,7 +83,7 @@ AbstractButton {
             id: noteText
 
             anchors.right: key.visible ? key.left : parent.right
-            anchors.rightMargin: Theme.space8
+            anchors.rightMargin: Theme.space8 + (key.visible ? 0 : r.trailing)
             anchors.verticalCenter: parent.verticalCenter
             visible: r.note !== ""
             text: r.note
@@ -95,7 +97,7 @@ AbstractButton {
             id: key
 
             anchors.right: parent.right
-            anchors.rightMargin: Theme.space8
+            anchors.rightMargin: Theme.space8 + r.trailing
             anchors.verticalCenter: parent.verticalCenter
             visible: r.hint !== ""
             text: r.hint

@@ -1,0 +1,28 @@
+# Chat's Think menu with Glimmer's words for Off (the longest note) and another model's, also at a large text size: no note
+# may run over its level's name. Home and environment as for glimmer.txt.
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_LOAD_MS=500
+app setting:theme="THEME"
+app resize:1240x860
+app newchat
+do serverwait:stopped
+do profile:1
+app wait:600
+app thinkmenu
+app wait:400
+do shot:SHOTS/THEME-think-glimmer.png
+app closeall
+app theme:zoom=1.4
+app wait:400
+app thinkmenu
+app wait:400
+do shot:SHOTS/THEME-think-glimmer-large.png
+app closeall
+app theme:zoom=1
+do profile:0
+app wait:600
+app thinkmenu
+app wait:400
+do shot:SHOTS/THEME-think-other.png
+app closeall
+never .qml:
+quit

@@ -1246,7 +1246,7 @@ ApplicationWindow {
                 {
                     "level": "Off",
                     "name": qsTr("Off"),
-                    "note": Backend.glimmer && !Backend.remote ? qsTr("nearly: thinks a word or two, unseen") : qsTr("answers at once"),
+                    "note": Backend.glimmer && !Backend.remote ? qsTr("thinks very little") : qsTr("answers at once"),
                     "bars": 0
                 },
                 {
@@ -1284,6 +1284,8 @@ ApplicationWindow {
                 visible: !levels || levels.length === 0 || levels.indexOf(modelData.level.toLowerCase()) >= 0
                 enabled: !levels || levels.length > 0
                 text: modelData.name
+                note: modelData.note
+                trailing: bars.width + Theme.space8
                 ticked: Backend.thinkLevel === modelData.level
                 tickSpace: true
                 onClicked: {
@@ -1291,38 +1293,26 @@ ApplicationWindow {
                     Backend.setThink(modelData.level);
                 }
 
+                // four bars, as many lit as the effort is high
                 Row {
+                    id: bars
+
                     anchors.right: parent.right
                     anchors.rightMargin: Theme.space8
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: Theme.space8
+                    spacing: 2
 
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: level.modelData.note
-                        color: Theme.textMuted
-                        font.family: Theme.monoFamily
-                        font.pixelSize: Theme.monoSizeSmall
-                        font.wordSpacing: Theme.monoWordSpacing
-                    }
+                    Repeater {
+                        model: 4
 
-                    // four bars, as many lit as the effort is high
-                    Row {
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 2
+                        Rectangle {
+                            required property int index
 
-                        Repeater {
-                            model: 4
-
-                            Rectangle {
-                                required property int index
-
-                                anchors.bottom: parent.bottom
-                                width: 2
-                                height: Math.round((4 + 2 * index) * Theme.zoom)
-                                radius: 1
-                                color: index < level.modelData.bars ? Theme.accent : Theme.bg5
-                            }
+                            anchors.bottom: parent.bottom
+                            width: 2
+                            height: Math.round((4 + 2 * index) * Theme.zoom)
+                            radius: 1
+                            color: index < level.modelData.bars ? Theme.accent : Theme.bg5
                         }
                     }
                 }
