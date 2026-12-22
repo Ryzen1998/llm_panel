@@ -2642,6 +2642,8 @@ impl CodeState {
                 self.stuck = None;
                 self.unqueue();
                 if point == "turn_start" && !self.running {
+                    // (a turn the agent starts by itself; the model may have changed since the last)
+                    self.mark_model();
                     self.running = true;
                     self.turn_t0 = Some(Instant::now());
                     self.turn_steps = 0;
@@ -3684,7 +3686,7 @@ pub fn guess_run_command(dir: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn a_recent_projects_detail_counts_its_sessions_and_says_when() {
         let now = 1_800_000_000_000;
@@ -3929,7 +3931,7 @@ mod tests {
         }
     }
 
-    fn recorded() -> (CodeState, std::sync::Arc<std::sync::Mutex<Vec<Cmd>>>) {
+    pub(crate) fn recorded() -> (CodeState, std::sync::Arc<std::sync::Mutex<Vec<Cmd>>>) {
         let log = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
         let mut c = screen();
         c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), crate::repaint::Repaint::default()));

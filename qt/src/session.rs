@@ -675,6 +675,8 @@ impl Session {
         // (with the ids and the shared keys the core gave them)
         self.profiles = self.core.profiles().0;
         self.engines = self.profiles.iter().map(server::engine_name).collect();
+        // (a new key alone shows nowhere, but the Code screen's agent has to hear of it)
+        self.sent = None;
         // (the state that names them, and the one in use, comes with the core's next look)
         self.core.tick();
         self.absorb();

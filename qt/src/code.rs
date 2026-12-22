@@ -374,6 +374,8 @@ struct View {
     settings: Settings,
     /// What the agent's models come from (`crate::code_models`).
     models: Settings,
+    /// The user's last pick of models, until the chat thread's settings have it.
+    picked: Option<(Option<String>, Option<String>)>,
     /// When dsh was last asked to start again with other models.
     renewed: Option<Instant>,
     open: bool,
@@ -536,6 +538,14 @@ fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &En
         Msg::Wake | Msg::Quit { .. } => {}
         Msg::Status(s, models) => {
             v.models = *models;
+            // (sent before the chat thread heard of the user's last pick: the pick stands)
+            if let Some((plan, build)) = &v.picked {
+                if (&v.models.code_plan_model, &v.models.code_build_model) == (plan, build) {
+                    v.picked = None;
+                } else {
+                    (v.models.code_plan_model, v.models.code_build_model) = (plan.clone(), build.clone());
+                }
+            }
             if let Ok(f) = serde_json::from_str::<Value>(&s.settings) {
                 if let Some(b) = f["code_think"].as_bool() {
                     v.settings.code_think = b;
@@ -783,6 +793,7 @@ fn outs(st: &mut CodeState, v: &mut View) {
             }
             Out::Models(plan, build) => {
                 (v.models.code_plan_model, v.models.code_build_model) = (plan.clone(), build.clone());
+                v.picked = Some((plan.clone(), build.clone()));
                 hub::post(hub::Msg::CodeModels(plan, build));
             }
             Out::Modes(m) => setting("code_modes", json!(m)),

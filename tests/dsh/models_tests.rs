@@ -3,9 +3,13 @@
 //! companies (127.0.0.1:18081), each writing down every request it gets. Part of `dsh_engine.rs`.
 use crate::backend::{Agent, said, start_with, tool_dones};
 use crate::{enabled, profile, scope_mode, wait};
-use llm_panel_engine::agent::{ApprovalMode, Cmd, Ev, QuestionKind, StopReason};
+use llm_panel_engine::agent::{ApprovalMode, Cmd, Ev, PermissionDecision, QuestionKind, StopReason};
+use llm_panel_engine::code_models::LocalServer;
+use llm_panel_engine::code_state::{CodeState, Env, Item, Out};
 use llm_panel_engine::dsh::run::Config;
+use llm_panel_engine::dsh::watch::Engine;
 use llm_panel_engine::plan;
+use llm_panel_engine::server::Status;
 use llm_panel_engine::store::{ModelProfile, Settings};
 use llm_panel_engine::vendor::Vendor;
 use serde_json::Value;
@@ -68,7 +72,7 @@ fn agent(name: &str, plan: &str, build: &str) -> Agent {
 }
 
 fn pick(a: &Agent, plan: &str, build: &str) {
-    a.send(Cmd::SetModels { plan: Some(plan.into()), build: Some(build.into()) });
+    a.send(Cmd::SetModels { plan: Some(plan.into()), build: Some(build.into()), chosen: true });
 }
 
 /// A server's log since line `from`: the model requests, or the refusals.
@@ -362,4 +366,359 @@ fn a_change_of_tools_keeps_the_start_of_a_claude_5_6_request() {
         assert_eq!(r["body"]["system"].to_string(), main[0]["body"]["system"].to_string(), "request {}: the system prompt at its start changed", r["n"]);
     }
     assert!(last["beta"].as_str().is_some_and(|b| b.contains("inline-tools-2026-09-15")) && last["body"]["messages"].to_string().contains("tool_addition"));
+}
+
+/// The Code screen on the real dsh, following the settings as the app's Code thread does, with a
+/// note of which model it showed when.
+struct Screen {
+    c: CodeState,
+    env: Env,
+    watch: std::sync::Arc<Engine>,
+    s: Settings,
+    project: std::path::PathBuf,
+    /// The profile the screen named, and since when (seconds since 1970).
+    shown: Vec<(f64, String)>,
+    /// Requests already there when the test began: the local server's, the companies'.
+    from: (usize, usize),
+}
+
+fn now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()
+}
+
+impl Screen {
+    /// dsh starts while `active` is Chat's profile; nothing is picked for Plan or Build.
+    fn new(name: &str, active: usize) -> Screen {
+        fn given(cfg: &mut Config, active: usize) {
+            let s = Settings { profiles: profiles(), active_profile: active, ..Settings::load() };
+            let new = Config::for_profiles(&llm_panel_engine::code_models::usable(&s), LOCAL_CTX);
+            (cfg.patches, cfg.routes, cfg.env) = (new.patches, new.routes, new.env);
+        }
+        let from = (here().len(), away().len());
+        let a = start_with(name, |_| {}, false, if active == 0 { |c| given(c, 0) } else { |c| given(c, 1) });
+        let env = Env {
+            status: Status::Ready,
+            n_ctx: LOCAL_CTX,
+            model_name: "Scripted".into(),
+            model_id: "qwen4-unbound".into(),
+            sizes: (14.0, 13.0, 12.0),
+            sidebar_open: true,
+            port: 18080,
+            remote: false,
+            think: llm_panel_engine::effort::Effort::High,
+            memory: false,
+        };
+        let dir = a.project.to_string_lossy().into_owned();
+        let mut c = CodeState::new(Default::default(), Box::new(|_| unreachable!("the engine is given")), vec![dir.clone()], &Default::default(), &Default::default());
+        c.remote_ok = true;
+        c.engine = Some(a.eng);
+        c.want_engine = true;
+        c.open_project(dir);
+        c.set_approval_mode(ApprovalMode::Turbo);
+        let s = Settings { profiles: profiles(), active_profile: active, ..Default::default() };
+        let mut me = Screen { c, env, watch: a.watch, s, project: a.project, shown: vec![], from };
+        assert!(me.until(120, |c| c.server.is_some()), "dsh didn't start");
+        me
+    }
+
+    fn tick(&mut self) {
+        let local = LocalServer { id: "local".into(), status: Status::Ready, n_ctx: 0 };
+        self.c.follow_models(&self.s, Some(local), &self.watch.view());
+        self.c.pump(&self.env);
+        for o in self.c.take_out() {
+            if let Out::Models(p, b) = o {
+                (self.s.code_plan_model, self.s.code_build_model) = (p, b);
+            }
+        }
+        let id = self.now();
+        if self.shown.last().is_none_or(|(_, l)| *l != id) {
+            self.shown.push((now(), id));
+        }
+    }
+
+    /// The model the screen names now.
+    fn now(&self) -> String {
+        self.c.models.of(self.c.mode()).map(|m| m.id.clone()).unwrap_or_default()
+    }
+
+    fn until(&mut self, secs: u64, ok: impl Fn(&CodeState) -> bool) -> bool {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while std::time::Instant::now() < end {
+            self.tick();
+            if ok(&self.c) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    fn rest(&mut self, ms: u64) {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            self.tick();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// Chat's profile, changed as the window does it.
+    fn chat(&mut self, id: &str) {
+        self.s.active_profile = self.s.profiles.iter().position(|p| p.id == id).unwrap();
+    }
+
+    fn send(&mut self, text: &str) {
+        self.tick();
+        assert!(self.c.can_send(&self.env), "can't send {text}: {:?}", self.c.models.need(self.c.mode()));
+        self.c.input = text.into();
+        self.c.send(&self.env);
+        assert!(self.c.running, "{text} wasn't sent");
+    }
+
+    /// Sends it and lets the turn end, the title's request too.
+    fn ask(&mut self, text: &str) {
+        self.send(text);
+        assert!(self.until(120, |c| !c.running), "{text}: no end");
+        self.rest(2500);
+    }
+
+    /// Who got requests since the last look: each one's profile, once.
+    fn got(&mut self) -> Vec<String> {
+        let all = self.sent();
+        self.from = (here().len(), away().len());
+        let mut ids: Vec<String> = all.into_iter().map(|(_, id)| id).collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// The requests since the last look: when, and to which profile. Each went to the model the
+    /// screen named then.
+    fn sent(&self) -> Vec<(f64, String)> {
+        let mut all: Vec<(f64, String)> = here()[self.from.0..].iter().map(|r| (r["t"].as_f64().unwrap(), "local".to_string())).collect();
+        for r in &away()[self.from.1..] {
+            assert!(r.get("refused").is_none(), "{r}");
+            let model = r["body"]["model"].as_str().unwrap();
+            let id = self.s.profiles.iter().chain(&profiles()).find(|p| p.model == model).map(|p| p.id.clone()).unwrap();
+            all.push((r["t"].as_f64().unwrap(), id));
+        }
+        for (t, id) in &all {
+            let at = self.shown.iter().rposition(|(s, _)| *s <= *t + 0.05).unwrap_or(0);
+            let named = |i: usize| self.shown.get(i).is_some_and(|(_, n)| n == id);
+            let just = self.shown.get(at).is_some_and(|(s, _)| *t - s < 0.5) && at > 0 && named(at - 1);
+            assert!(named(at) || just, "a request went to {id} while the screen said {:?}", self.shown.get(at));
+        }
+        all
+    }
+
+    fn notes(&self) -> String {
+        let line = |it: &Item| match it {
+            Item::User { text, .. } => format!("user: {text}"),
+            Item::Text { text, .. } | Item::Note { text, .. } => text.clone(),
+            Item::Model { name, .. } => format!("model: {name}"),
+            Item::Step(s) => format!("step: {} {}", s.name, s.output),
+            _ => String::new(),
+        };
+        self.c.items.iter().map(line).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// Nothing picked for Plan or Build: the Code screen follows Chat's profile, and what it shows is
+/// what gets the words. (It sent them to the profile that was in use when dsh started.)
+#[test]
+fn with_nothing_picked_the_words_go_where_the_screen_says() {
+    if !on("with_nothing_picked_the_words_go_where_the_screen_says") {
+        return;
+    }
+    let mut x = Screen::new("models-follow", 1);
+    // a company to the local model, before anything was sent
+    x.chat("local");
+    x.ask("Hello there");
+    assert_eq!(x.got(), ["local"]);
+    // the local model to a company, to another company, and back; a subagent and a title each time
+    for id in ["claude", "gpt", "local", "deepseek", "local"] {
+        x.chat(id);
+        x.c.new_session();
+        x.ask("Please run scenario:delegate");
+        assert_eq!(x.got(), [id]);
+        x.ask("Hello again");
+        assert_eq!(x.got(), [id]);
+    }
+    // the same session goes on with each
+    for id in ["claude", "local", "gpt"] {
+        x.chat(id);
+        x.ask(&format!("Hello, this is for {id}"));
+        assert_eq!(x.got(), [id]);
+    }
+    // rewound, and back
+    x.chat("local");
+    x.c.rewind();
+    assert!(x.until(30, |c| !c.loading() && c.undo.is_some()));
+    x.ask("Hello after the rewind");
+    assert_eq!(x.got(), ["local"]);
+    x.c.rewind();
+    assert!(x.until(30, |c| !c.loading() && c.undo.is_some()));
+    x.chat("claude");
+    x.c.undo_rewind();
+    assert!(x.until(30, |c| !c.loading()));
+    x.chat("local");
+    x.ask("Hello after its undoing");
+    assert_eq!(x.got(), ["local"]);
+    // another session from the list, written with Claude
+    x.c.send_cmd(Cmd::ListSessions { limit: None });
+    x.rest(1000);
+    let now = x.c.session.clone();
+    let old = x.c.sessions_here().into_iter().rev().map(|s| s.session_id).find(|s| Some(s) != now.as_ref()).expect("a session from before");
+    x.c.resume(old.clone());
+    assert!(x.until(30, |c| !c.loading()) && x.c.session == Some(old));
+    x.ask("Hello, old session");
+    assert_eq!(x.got(), ["local"]);
+    // compacting by hand
+    x.c.compact();
+    assert!(x.until(60, |c| !c.compacting));
+    x.rest(500);
+    assert!(x.got().iter().all(|i| i == "local"));
+    x.watch.quit(std::time::Duration::from_secs(30));
+}
+
+/// Chat's profile changes while a task runs or waits for the user: the task stays where it was,
+/// and the screen says so until it ends.
+#[test]
+fn a_task_stays_with_its_model_when_chats_changes() {
+    if !on("a_task_stays_with_its_model_when_chats_changes") {
+        return;
+    }
+    let mut x = Screen::new("models-hold", 1);
+    for (from, to) in [("claude", "local"), ("local", "gpt"), ("gpt", "claude")] {
+        // while it works
+        x.chat(from);
+        x.c.new_session();
+        x.c.set_approval_mode(ApprovalMode::Turbo);
+        x.rest(2500);
+        x.send("Please run scenario:sleep secs 3");
+        x.rest(1000);
+        x.chat(to);
+        x.rest(500);
+        assert_eq!(x.now(), from, "the screen moved in the middle of a task");
+        assert!(x.until(60, |c| !c.running));
+        assert_eq!(x.now(), from);
+        x.rest(2500);
+        assert_eq!(x.now(), to, "and stayed there after it");
+        assert_eq!(x.got(), [from]);
+        x.ask("Hello there");
+        assert_eq!(x.got(), [to]);
+
+        // while a card waits
+        x.chat(from);
+        x.c.new_session();
+        x.c.set_approval_mode(ApprovalMode::Ask);
+        x.send("Please run scenario:sleep secs 1");
+        assert!(x.until(60, |c| c.waiting().is_some()), "{}", x.notes());
+        x.chat(to);
+        x.rest(2500);
+        assert_eq!(x.now(), from);
+        let i = x.c.waiting().unwrap();
+        x.c.answer(i, PermissionDecision::Allow);
+        assert!(x.until(60, |c| !c.running));
+        x.rest(2500);
+        assert_eq!(x.got(), [from]);
+
+        // while a plan waits, and through its build
+        x.chat(from);
+        x.c.set_approval_mode(ApprovalMode::Turbo);
+        x.c.set_approval_mode(ApprovalMode::Plan);
+        x.c.new_session();
+        x.send("Please run scenario:planbuild");
+        assert!(x.until(60, |c| c.open_question().is_some()), "{}", x.notes());
+        x.chat(to);
+        x.rest(2500);
+        assert_eq!(x.now(), from);
+        let (i, _) = x.c.open_question().unwrap();
+        x.c.build_when_ready(i);
+        assert!(x.until(60, |c| !c.running));
+        // (its subagent's end gives the session one more turn)
+        assert!(x.until(30, |c| c.models.of(c.mode()).is_some_and(|m| m.id == to)), "the screen stayed on {}", x.now());
+        assert_eq!(x.got(), [from], "{}", x.notes());
+    }
+    // a pick on the Code screen counts at once
+    x.chat("claude");
+    x.c.new_session();
+    x.c.set_approval_mode(ApprovalMode::Turbo);
+    x.send("Please run scenario:sleep secs 3");
+    x.rest(1500);
+    x.c.pick_model("both", Some("gpt".into()));
+    assert_eq!(x.now(), "gpt");
+    assert!(x.until(60, |c| !c.running));
+    x.rest(1500);
+    assert_eq!(x.got(), ["claude", "gpt"]);
+    // its key goes while it works: the task stops, and no other model takes over
+    x.send("Please run scenario:sleep secs 20");
+    x.rest(1500);
+    x.s.profiles.iter_mut().find(|p| p.id == "gpt").unwrap().api_key.clear();
+    assert!(x.until(15, |c| !c.running), "the task went on without its model");
+    assert!(!x.c.can_send(&x.env));
+    x.rest(1500);
+    assert_eq!(x.got(), ["gpt"]);
+    x.watch.quit(std::time::Duration::from_secs(30));
+}
+
+/// What the agent starts by itself after its turn has ended (a subagent's result, a background
+/// command's end) never takes the conversation to a company the user didn't send it to.
+#[test]
+fn a_turn_the_agent_starts_never_goes_somewhere_new() {
+    if !on("a_turn_the_agent_starts_never_goes_somewhere_new") {
+        return;
+    }
+    let mut x = Screen::new("models-alone", 0);
+    // a subagent still works: that's the task, with its model
+    x.send("Please run scenario:wakeup");
+    assert!(x.until(60, |c| !c.running));
+    x.chat("claude");
+    let woken = x.project.join("woken.txt");
+    assert!(x.until(60, |c| !c.running && woken.exists()), "{}", x.notes());
+    x.rest(1000);
+    assert_eq!(x.got(), ["local"]);
+    // a command left in the background isn't: the screen moves on, the conversation only with the
+    // user's next message
+    for (from, to) in [("local", "claude"), ("claude", "gpt")] {
+        x.chat(from);
+        x.c.new_session();
+        x.rest(2500);
+        x.ask("Please run scenario:bgexit secs 8 code 0");
+        assert_eq!(x.got(), [from]);
+        x.chat(to);
+        x.rest(2500);
+        assert_eq!(x.now(), to);
+        assert!(x.until(30, |c| c.running), "the command's end started no turn");
+        assert!(x.until(60, |c| !c.running));
+        x.rest(1000);
+        assert_eq!(x.got(), Vec::<String>::new(), "{}", x.notes());
+        assert!(x.notes().contains("Send a message to go on"), "{}", x.notes());
+        x.ask("Hello there");
+        assert_eq!(x.got(), [to]);
+    }
+    x.watch.quit(std::time::Duration::from_secs(30));
+}
+
+/// A conversation too long for the model Chat moves to: the company that has read it all sums it
+/// up, once, and never sees what the user wrote after leaving it.
+#[test]
+fn words_after_a_change_stay_out_of_the_last_models_summary() {
+    if !on("words_after_a_change_stay_out_of_the_last_models_summary") {
+        return;
+    }
+    let mut x = Screen::new("models-longchat", 1);
+    let long = "The quick brown fox jumps over the lazy dog, again and again. ".repeat(900);
+    for part in 1..=9 {
+        x.ask(&format!("Notes, part {part}: {long}"));
+    }
+    assert_eq!(x.got(), ["claude"]);
+    let w = away().len();
+    x.chat("local");
+    x.rest(1000);
+    x.ask("MARK-AFTER-THE-CHANGE, hello");
+    let new = away()[w..].to_vec();
+    assert!(!new.iter().any(|r| r["body"].to_string().contains("MARK-AFTER")), "the new words went to the company that was left");
+    assert!(new.len() <= 1, "{}", new.len());
+    assert!(here().last().unwrap()["body"].to_string().contains("MARK-AFTER") || here().iter().any(|r| r["body"].to_string().contains("MARK-AFTER")));
+    x.watch.quit(std::time::Duration::from_secs(30));
 }

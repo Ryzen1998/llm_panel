@@ -189,6 +189,9 @@ struct Sess {
     /// What dsh was last told to use (provider, model, effort), and the model before it.
     selected: Option<(String, String, Option<String>)>,
     was: Option<(String, String)>,
+    /// The profile the user last sent something to in this session, or picked while it worked: what
+    /// goes elsewhere goes only there ([`models::may_send`]).
+    agreed: Option<String>,
     /// dsh holds the session live (made by this dsh, or resumed by [`Worker::resume`]): only then
     /// does it take a sandbox.
     live: bool,
@@ -205,6 +208,13 @@ struct Sess {
     asked: Option<u64>,
     /// Subagents that were let change something since then.
     helpers: HashSet<String>,
+}
+
+impl Sess {
+    /// A turn runs, or a message is on its way to start one.
+    fn works(&self) -> bool {
+        self.conv.in_turn || self.queued > 0
+    }
 }
 
 /// Rewound sessions: the screen's session id, and dsh's forks of it standing behind it.
@@ -643,10 +653,14 @@ impl Worker {
                 self.emit(Ev::Tools { session_id, tools });
             }
             Cmd::AnswerQuestion { request_id, answer, .. } => self.answer(&request_id, &answer),
-            Cmd::SetModels { plan, build } => {
+            Cmd::SetModels { plan, build, chosen } => {
                 self.picks = Picks { plan, build };
                 let live: Vec<String> = self.sessions.iter().filter(|(_, x)| x.live).map(|(k, _)| k.clone()).collect();
                 for sid in live {
+                    // (only the session on screen: the pick was made there)
+                    if chosen && self.sessions.get(&sid).is_some_and(|x| x.follow.is_some() && x.works()) {
+                        self.agree(&sid);
+                    }
                     self.sync_model(&sid);
                 }
             }
@@ -1011,9 +1025,10 @@ impl Worker {
             self.judge_early(sid);
         }
         // never on another model than the one picked
-        if !self.model_or_say(sid) {
-            return;
+        if let Err(why) = self.model_or_why(sid) {
+            return self.not_sent(sid, steer, why.unwrap_or_else(|| "The message wasn't sent, because the model isn't set. Send it again to try once more.".into()));
         }
+        self.agree(sid);
         self.n += 1;
         let req = json!({"request": {"requestId": request_id(self.started_ms, self.n), "sessionId": sid, "mode": if steer { "steer" } else { "queue" }, "content": content}});
         match self.call("session/prompt", req) {
@@ -1058,6 +1073,7 @@ impl Worker {
 
     fn compact(&mut self, sid: &str) {
         let sid2 = sid.to_string();
+        self.agree(sid);
         self.emit(Ev::SessionStatus { session_id: sid.to_string(), status: "compacting".into() });
         self.call_later("commands/execute", json!({"agentId": sid, "line": "/compact", "submittedAttachments": []}), COMPACT, move |w, r| {
             let message = match r {
@@ -1096,7 +1112,7 @@ impl Worker {
         let Some(sess) = self.sessions.get(sid) else { return true };
         let want = match self.picks.route(&self.routes, sess.mode) {
             Ok(r) => r.clone(),
-            // (the screen says it above the composer; `model_or_say` tells it when it's in the way)
+            // (the screen says it above the composer; `model_or_why` tells it when it's in the way)
             Err(_) => return false,
         };
         let level = sess.effort.as_deref().map_or(Effort::High, screen_level);
@@ -1121,14 +1137,20 @@ impl Worker {
         true
     }
 
-    /// `sync_model`, for something that can't go on without the model: says why when it's missing.
-    fn model_or_say(&mut self, sid: &str) -> bool {
-        let missing = self.sessions.get(sid).and_then(|x| self.picks.route(&self.routes, x.mode).err());
-        if let Some(e) = missing {
-            self.error(e);
-            return false;
+    /// The user acts in the session: what they send goes to the model of its mode.
+    fn agree(&mut self, sid: &str) {
+        if let Some(x) = self.sessions.get_mut(sid) {
+            x.agreed = self.picks.route(&self.routes, x.mode).ok().map(|r| r.profile.clone());
         }
-        self.sync_model(sid)
+    }
+
+    /// `sync_model`, for something that can't go on without the model: why when it's missing
+    /// (`None`: the screen was told already).
+    fn model_or_why(&mut self, sid: &str) -> Result<(), Option<String>> {
+        if let Some(e) = self.sessions.get(sid).and_then(|x| self.picks.route(&self.routes, x.mode).err()) {
+            return Err(Some(e));
+        }
+        if self.sync_model(sid) { Ok(()) } else { Err(None) }
     }
 
     /// A request dsh is about to send to a model ([`models::may_send`]).
@@ -1141,12 +1163,14 @@ impl Worker {
         let may = match owner.as_ref().and_then(|o| self.sessions.get(o)) {
             Some(x) => {
                 let want = self.picks.route(&self.routes, x.mode).ok();
-                models::may_send(&q, &self.routes, want, x.was.as_ref(), x.conv.answered.as_ref())
+                let agreed = want.is_some_and(|w| x.agreed.as_ref() == Some(&w.profile));
+                models::may_send(&q, &self.routes, want, agreed, x.was.as_ref(), x.conv.answered.as_ref())
             }
-            // a session the screen doesn't have open: only what every mode would use
+            // a session the screen doesn't have open: only what every mode would use, and nothing
+            // elsewhere
             None => [ApprovalMode::Plan, ApprovalMode::Ask]
                 .into_iter()
-                .try_for_each(|m| models::may_send(&q, &self.routes, self.picks.route(&self.routes, m).ok(), None, None)),
+                .try_for_each(|m| models::may_send(&q, &self.routes, self.picks.route(&self.routes, m).ok(), false, None, None)),
         };
         // the summary the last model makes so that the next one can take the conversation
         if let (Ok(()), Some(o), "compaction") = (&may, &owner, purpose.as_str())
@@ -1200,6 +1224,10 @@ impl Worker {
         let sess = self.sessions.entry(sid.to_string()).or_default();
         let was = sess.mode;
         sess.mode = mode;
+        // (the user's own change in a task they started; opening a session sends its mode too)
+        if was != mode && sess.works() && sess.agreed.is_some() {
+            self.agree(sid);
+        }
         self.say(&format!("{sid}: mode {} -> {}", was.key(), mode.key()));
         self.sync_preset(sid);
         self.sync_model(sid);
@@ -1904,10 +1932,14 @@ impl Worker {
                 // ends plan mode. The rest of the turn is the build model's: dsh reads the session's
                 // model at each step, so it must have it before the plan's call returns.
                 let sid = a.session.clone();
-                if !self.model_or_say(&sid) {
+                if let Err(why) = self.model_or_why(&sid) {
                     // the card stays; the error says why
+                    if let Some(w) = why {
+                        self.error(w);
+                    }
                     return;
                 }
+                self.agree(&sid);
                 json!({"id": qid, "selected": [q.pointer("/intent/approve").and_then(Value::as_str).unwrap_or("Approve")]})
             } else if let Some(f) = plan::feedback_in(answer) {
                 json!({"id": qid, "selected": ["Keep planning"], "custom": f})
@@ -2087,5 +2119,57 @@ mod tests {
         w.prompt("s", "more", &[], true);
         assert_eq!(asked(), ["session/prompt"], "set once");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn worker_for(tag: &str) -> (Worker, std::sync::mpsc::Receiver<Ev>, PathBuf) {
+        let home = std::env::temp_dir().join(format!("lp-nomodel-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let watch = Arc::new(watch::Engine::new(watch::Setup { config: Box::new(|| Err("not in this test".into())), home: home.clone(), state_file: home.join("processes.json"), repaint: Default::default(), mcp: None }));
+        let dsh = Dsh::new(watch, Gate::new(&home).unwrap(), home.join("approvals.json"), Arc::new(Mcp::new(&home, None)));
+        let ((out, evs), (tx, rx)) = (channel(), channel());
+        std::mem::forget(rx);
+        (Worker::new(dsh, Emitter::to(out), tx), evs, home)
+    }
+
+    /// dsh refuses `session/selectModel`, takes the rest.
+    fn refuses_models() -> (Client, Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || for s in l.incoming() {
+            let Ok(mut s) = s else { return };
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let (mut first, mut len) = (String::new(), 0usize);
+            let _ = r.read_line(&mut first);
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() { break; }
+                if let Some(n) = h.to_ascii_lowercase().strip_prefix("content-length:") { len = n.trim().parse().unwrap_or(0); }
+            }
+            let mut body = vec![0; len];
+            let _ = r.read_exact(&mut body);
+            let what = first.split_whitespace().nth(1).unwrap_or_default().trim_start_matches("/api/").to_string();
+            let a = if what == "session/selectModel" { r#"{"result":{"ok":false,"error":{"code":"model","message":"no such model"}}}"# } else { r#"{"result":{"ok":true,"value":{}}}"# };
+            log.lock().unwrap().push(what);
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{a}", a.len());
+        });
+        (Client::unsigned(port), asked)
+    }
+
+    /// A message whose model dsh doesn't take isn't sent; the screen's turn must end.
+    #[test]
+    fn a_message_with_no_model_ends_its_turn() {
+        let (mut w, evs, home) = worker_for("nomodel");
+        let (client, asked) = refuses_models();
+        w.client = Some(client);
+        w.routes = models::routes(&[&crate::store::ModelProfile { id: "here".into(), model: "m".into(), ..Default::default() }], 1000);
+        w.set_mode("s", ApprovalMode::Ask);
+        w.prompt("s", "hello", &[], false);
+        assert!(!asked.lock().unwrap().iter().any(|a| a == "session/prompt"));
+        let got: Vec<Ev> = evs.try_iter().collect();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(got.iter().any(|e| matches!(e, Ev::TurnDone { .. })), "not sent, and the turn never ends: {got:?}");
     }
 }

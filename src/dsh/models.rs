@@ -203,7 +203,8 @@ fn company(v: Vendor, p: &ModelProfile, routes: &[&Route], gated: bool) -> Value
     })
 }
 
-/// Which model Plan and Build use, by profile id; unset: dsh's default, the profile in use.
+/// Which model Plan and Build use, by profile id, as the screen worked it out
+/// (`code_models::CodeModels::answer`). Unset only for an app without a choice of models.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Picks {
     pub plan: Option<String>,
@@ -212,11 +213,16 @@ pub struct Picks {
 
 impl Picks {
     /// The model `mode` works with. An error when the one picked isn't among those dsh was given:
-    /// another never takes its place.
+    /// another never takes its place. Unset, it's the only one there is; with more, that's an error
+    /// too: which one the screen shows can't be told from here.
     pub fn route<'a>(&self, routes: &'a [Route], mode: crate::agent::ApprovalMode) -> Result<&'a Route, String> {
         let id = if mode == crate::agent::ApprovalMode::Plan { &self.plan } else { &self.build };
         match id {
-            None => routes.first().ok_or_else(|| "No model is set up for the coding agent.".into()),
+            None => match routes {
+                [one] => Ok(one),
+                [] => Err("No model is set up for the coding agent.".into()),
+                _ => Err("Which model to use isn't settled yet, so nothing was sent. Try again in a moment.".into()),
+            },
             Some(id) => routes.iter().find(|r| r.profile == *id).ok_or_else(|| {
                 let what = if mode == crate::agent::ApprovalMode::Plan { "Plan" } else { "Build" };
                 format!("The model picked for {what} isn't there any more. Pick another one.")
@@ -235,23 +241,31 @@ pub struct Request<'a> {
     pub own: bool,
 }
 
-/// Whether the request may go: only to the model of the mode the session is in now. Two others
+/// Whether the request may go: only to the model of the mode the session is in now, and to one
+/// elsewhere only if the user sent it something in this session, or it wrote the last answer
+/// (`agreed`): a turn the agent starts by itself (a background command ended, a subagent's result)
+/// never takes the conversation somewhere new. Two others
 /// may: a request to a model on this computer that isn't the conversation's own next step, and the
 /// summary made while the model changes, by the model that wrote the conversation so far
 /// (`answered`: it has read all of it already). `was`: the model before the last change, for a step
 /// on this computer that had begun.
-pub fn may_send(q: &Request, routes: &[Route], want: Option<&Route>, was: Option<&(String, String)>, answered: Option<&(String, String)>) -> Result<(), String> {
+pub fn may_send(q: &Request, routes: &[Route], want: Option<&Route>, agreed: bool, was: Option<&(String, String)>, answered: Option<&(String, String)>) -> Result<(), String> {
     let is = |r: &Route| r.provider == q.provider && r.model == q.model;
     let same = |r: Option<&(String, String)>| r.is_some_and(|(p, m)| p == q.provider && m == q.model);
-    if want.is_some_and(is) {
-        return Ok(());
+    if let Some(w) = want.filter(|w| is(w)) {
+        return match &w.goes_to {
+            Some(who) if !agreed && !same(answered) => {
+                Err(format!("The agent wanted to go on by itself, but the model is {} now. Nothing was sent to {who}. Send a message to go on with it.", w.name))
+            }
+            _ => Ok(()),
+        };
     }
     let to = routes.iter().find(|r| is(r));
     let here = to.is_some_and(|r| r.goes_to.is_none());
     if here && (!q.own || !q.purpose.is_empty() || same(was)) {
         return Ok(());
     }
-    if q.purpose == "compaction" && q.own && same(answered) {
+    if q.purpose == "compaction" && q.own && agreed && same(answered) {
         return Ok(());
     }
     let name = to.map_or(q.model, |r| r.name.as_str());
@@ -271,17 +285,20 @@ mod tests {
     fn only_the_modes_model_gets_a_request() {
         let r = |id: &str, provider: &str, goes: Option<&str>| Route { profile: id.into(), provider: provider.into(), model: "m".into(), name: id.into(), goes_to: goes.map(Into::into), context: 1, local: false, facts: None, key: None };
         let routes = [r("local", "llamacpp", None), r("claude", "anthropic", Some("Anthropic")), r("gpt", "openai", Some("OpenAI"))];
-        let picks = Picks { plan: Some("claude".into()), build: None };
+        let picks = Picks { plan: Some("claude".into()), build: Some("local".into()) };
         assert_eq!(picks.route(&routes, ApprovalMode::Plan).unwrap().profile, "claude");
         for m in [ApprovalMode::Ask, ApprovalMode::Review, ApprovalMode::Turbo] {
             assert_eq!(picks.route(&routes, m).unwrap().profile, "local");
         }
         assert!(Picks { plan: None, build: Some("gone".into()) }.route(&routes, ApprovalMode::Ask).is_err());
+        // unset is no answer when there's more than one
+        assert!(Picks::default().route(&routes, ApprovalMode::Ask).is_err() && Picks::default().route(&[], ApprovalMode::Ask).is_err());
+        assert_eq!(Picks::default().route(&routes[..1], ApprovalMode::Plan).unwrap().profile, "local");
 
         let claude = ("anthropic".to_string(), "m".to_string());
         let here = ("llamacpp".to_string(), "m".to_string());
         let may = |provider: &str, purpose: &str, own: bool, want: usize, was: Option<&(String, String)>, answered: Option<&(String, String)>| {
-            may_send(&Request { provider, model: "m", purpose, own }, &routes, Some(&routes[want]), was, answered).is_ok()
+            may_send(&Request { provider, model: "m", purpose, own }, &routes, Some(&routes[want]), true, was, answered).is_ok()
         };
         // Build on the local model: nothing goes to a company, whatever asks
         for purpose in ["", "session-title", "compaction"] {
@@ -297,5 +314,16 @@ mod tests {
         // Plan on Claude: a subagent already running here may go on; the conversation may not stay here
         assert!(may("llamacpp", "", false, 1, None, None) && may("llamacpp", "", true, 1, Some(&here), None));
         assert!(!may("llamacpp", "", true, 1, None, Some(&here)));
+
+        // the agent goes on by itself after the model changed: to this computer, or to the company
+        // that wrote the last answer, never to another
+        let alone = |want: usize, provider: &str, purpose: &str, answered| {
+            may_send(&Request { provider, model: "m", purpose, own: true }, &routes, Some(&routes[want]), false, None, answered)
+        };
+        assert!(alone(0, "llamacpp", "", Some(&claude)).is_ok() && alone(1, "anthropic", "", Some(&claude)).is_ok());
+        for (want, provider, answered) in [(1, "anthropic", Some(&here)), (1, "anthropic", None), (2, "openai", Some(&claude))] {
+            assert!(alone(want, provider, "", answered).unwrap_err().contains("Send a message"));
+        }
+        assert!(alone(0, "anthropic", "compaction", Some(&claude)).is_err());
     }
 }

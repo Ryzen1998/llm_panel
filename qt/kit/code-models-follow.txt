@@ -1,0 +1,42 @@
+# Nothing picked for Plan or Build: the Code screen follows Chat's profile, and the words go where it
+# says. dsh starts while Claude is Chat's model; then local, then Claude again. Run with
+# CODE_VENDORS=PORT code-run.sh; afterwards MARK-LOCAL is only in $T/llm.jsonl, MARK-CLAUDE only in
+# $T/vendors.jsonl (as the newest message), and each codestate's models.now names the one meant.
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_LOAD_MS=500
+mark loaded
+app wait:600
+app resize:1442x902
+app profile:2
+app wait:1500
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codeact:mode:{"mode":"turbo"}
+app codewait:ready
+app wait:1500
+app codestate
+app profile:0
+app wait:800
+app startmodel
+app serverwait:ready
+app codewait:ready
+app wait:1500
+app codestate
+app codesend:MARK-LOCAL please say hello
+app codewait:idle
+app wait:1000
+app codestate
+app stopmodel
+app serverwait:stopped
+app wait:500
+app profile:2
+app wait:3000
+app codewait:ready
+app codestate
+app shot:SHOTS/models-follow.png
+app codeact:newSession
+app codesend:MARK-CLAUDE please say hello
+app codewait:idle
+app wait:1000
+app codestate
+mark done 200
+quit

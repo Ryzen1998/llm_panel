@@ -4,9 +4,8 @@
 use crate::hub;
 use crate::session::Status as Shown;
 use llm_panel_engine::agent::ApprovalMode;
-use llm_panel_engine::code_models::{self as cm, CodeModel, LocalServer, Need};
+use llm_panel_engine::code_models::{CodeModel, LocalServer, Need};
 use llm_panel_engine::code_state::CodeState;
-use llm_panel_engine::dsh::models::{Route, routes};
 use llm_panel_engine::dsh::watch;
 use llm_panel_engine::effort::Effort;
 use llm_panel_engine::server::Status;
@@ -42,52 +41,22 @@ fn local(shown: Option<&Shown>) -> Option<LocalServer> {
         "failed" => Status::Crashed,
         _ => Status::Stopped,
     };
-    Some(LocalServer { id: s.local_id.clone(), status, n_ctx: s.local_ctx })
+    Some(LocalServer { id: s.local_id.clone(), status, n_ctx: if hub::testing() { 0 } else { s.local_ctx } })
 }
 
-/// The routes dsh would be given now. The local model's context counts only while its server says
-/// it: a stopped one's isn't a reason to start dsh again.
-fn wanted(s: &Settings, shown: Option<&Shown>, had: &[Route]) -> Vec<Route> {
-    let s = as_given(s);
-    let mut want = routes(&cm::usable(&s), 0);
-    for r in want.iter_mut().filter(|r| r.facts.is_none()) {
-        let was = had.iter().find(|h| h.profile == r.profile).map_or(0, |h| h.context);
-        r.context = match local(shown).filter(|l| r.local && l.id == r.profile && l.status == Status::Ready && l.n_ctx > 0 && !hub::testing()) {
-            Some(l) => l.n_ctx,
-            None => was,
-        };
-    }
-    want
-}
-
-/// Brings the state's models up to date.
+/// Brings the state's models up to date (`CodeState::follow_models`).
 pub fn sync(st: &mut CodeState, s: &Settings, shown: Option<&Shown>, view: &watch::View) {
-    if !choice() || shown.is_none() {
-        return;
+    if choice() && shown.is_some() {
+        st.follow_models(&as_given(s), local(shown), view);
     }
-    let m = &mut st.models;
-    m.list = cm::list(s);
-    (m.plan, m.build) = (s.code_plan_model.clone(), s.code_build_model.clone());
-    m.local = local(shown);
-    m.auto_start = s.auto_start;
-    // (a context that changed is no reason to refuse a message)
-    let same = |a: &Route, b: &Route| Route { context: 0, ..a.clone() } == Route { context: 0, ..b.clone() };
-    m.given = (view.dsh == watch::DshState::Ready)
-        .then(|| wanted(s, shown, &view.routes).iter().filter(|w| view.routes.iter().any(|h| same(h, w))).map(|r| r.profile.clone()).collect());
 }
 
 /// The running dsh was given other models than these, and nothing keeps it from starting again.
 pub fn stale(st: &CodeState, s: &Settings, shown: Option<&Shown>, view: &watch::View) -> bool {
-    let idle = !st.running && !st.compacting && st.engine.is_some() && st.waiting().is_none() && st.open_question().is_none();
-    if !choice() || shown.is_none() || !idle || view.dsh != watch::DshState::Ready {
+    if !choice() || shown.is_none() || !st.may_restart(view) {
         return false;
     }
-    let mut want = wanted(s, shown, &view.routes);
-    // (which one is dsh's default doesn't matter: each session is told its model)
-    want.sort_by(|a, b| a.profile.cmp(&b.profile));
-    let mut had = view.routes.clone();
-    had.sort_by(|a, b| a.profile.cmp(&b.profile));
-    want != had
+    st.models_stale(&as_given(s), view)
 }
 
 fn model_json(m: &CodeModel) -> Value {

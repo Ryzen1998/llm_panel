@@ -387,9 +387,16 @@ pub enum Cmd {
     /// The user's answer to [`Ev::Question`]: the text the agent gets as the tool's result. Not
     /// part of jcode's protocol: the engine hands it to LLM Panel's own MCP server. No reply.
     AnswerQuestion { session_id: String, request_id: String, answer: String },
-    /// Which model Plan and Build use, by profile id (none: the one in use), from the next model
-    /// call on. Only the dsh engine takes it. No reply.
-    SetModels { plan: Option<String>, build: Option<String> },
+    /// Which model Plan and Build use, by profile id, from the next model call on. None only fits an
+    /// engine with a single model: with more, nothing is sent until it's told. `chosen`: the user
+    /// picked it on the Code screen (else it follows from the settings). Only the dsh engine takes
+    /// it. No reply.
+    SetModels {
+        plan: Option<String>,
+        build: Option<String>,
+        #[serde(default)]
+        chosen: bool,
+    },
     /// The answer to [`Ev::SnapshotNeeded`] with the same `n`: the files are noted (`ok`), so what
     /// waited may run; else it's refused. Only for the dsh engine. No reply.
     SnapshotTaken { session_id: String, n: u64, ok: bool },
