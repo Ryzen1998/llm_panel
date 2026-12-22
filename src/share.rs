@@ -24,6 +24,8 @@ pub mod key;
 mod serve;
 mod tailscale;
 
+pub use tailscale::looks as real_looks;
+
 use crate::platform;
 use crate::repaint::Repaint;
 use crate::server::Status;
@@ -153,8 +155,17 @@ impl Share {
 
     /// Under test: never the real Tailscale address. Listens on `addr` if there's one, which must be
     /// this computer's own loopback; `status` is a file in the form `tailscale status --json` gives.
+    /// What was open or known before is closed and forgotten.
     pub fn stand_in(&self, addr: Option<IpAddr>, status: Option<PathBuf>) {
-        self.state().stand_in = Some((addr.filter(IpAddr::is_loopback), status));
+        let mut s = self.state();
+        s.stand_in = Some((addr.filter(IpAddr::is_loopback), status));
+        self.close(&mut s);
+        (s.names, s.names_at) = (Default::default(), None);
+        if s.want {
+            self.watch(&mut s);
+        }
+        drop(s);
+        self.0.changed.notify_all();
     }
 
     /// The setting, and whether the profile in use is a model elsewhere (then nothing is opened).
@@ -343,6 +354,9 @@ impl Share {
             None => tailscale::addresses(),
         };
         let mut trouble = ("no-tailscale", "Tailscale isn't running on this computer, or it's signed out. This opens by itself when it's back.".to_string());
+        if stand_in.is_none() && !tailscale::own_home() {
+            trouble = ("failed", "LocalLM runs with another home folder than your account's, so it isn't opened.".to_string());
+        }
         let mut made = Vec::new();
         for a in addrs.iter().filter(|a| !had.contains(a)) {
             match listen(*a, port) {
@@ -382,8 +396,12 @@ impl Share {
                 Some((_, f)) => f.as_ref().and_then(|f| std::fs::read(f).ok()).map(|t| tailscale::names(&t)),
                 None => tailscale::ask(),
             };
+            let mut s = self.state();
+            if s.watch != mine {
+                return false;
+            }
             if let Some(n) = names {
-                self.state().names = n;
+                s.names = n;
             }
         }
         let s = self.state();

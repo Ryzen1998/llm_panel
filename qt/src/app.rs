@@ -746,6 +746,11 @@ impl qobject::Backend {
         if self.testing && (self.server_state.to_string() != st.server_state || self.server_note.to_string() != st.server_note) {
             println!("server: {} {}", st.server_state, st.server_note);
         }
+        if self.testing && self.share.to_string() != st.share {
+            let v: serde_json::Value = serde_json::from_str(&st.share).unwrap_or_default();
+            let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+            println!("share: {} {} looks {}", s("state"), s("url"), llm_panel_engine::share::real_looks());
+        }
         let q = |s: &str| QString::from(s);
         put!(self, server_state, server_state_changed, q(&st.server_state));
         put!(self, server_note, server_note_changed, q(&st.server_note));

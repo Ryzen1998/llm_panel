@@ -485,14 +485,17 @@ fn it_says_why_it_isnt_open_and_comes_back_by_itself() {
     drop(taken);
     wait("on by itself", || state() == "on");
     assert_eq!(share.view().url, format!("http://{AT}:{port}/v1"));
-    // Tailscale goes: said; and comes back
-    share.stand_in(None, None);
+    // Tailscale goes: said; and comes back (with the listener it had)
+    share.state().stand_in = Some((None, None));
     wait("no Tailscale", || state() == "no-tailscale");
     let names = crate::store::root().join("tailscale-status.json");
     std::fs::create_dir_all(crate::store::root()).unwrap();
     std::fs::write(&names, r#"{"Self":{"DNSName":"pc.tail1.ts.net."},"Peer":{"a":{"DNSName":"laptop.tail1.ts.net.","TailscaleIPs":["127.0.0.1"]}}}"#).unwrap();
-    share.stand_in(Some(AT.parse().unwrap()), Some(names));
-    share.state().names_at = None;
+    {
+        let mut s = share.state();
+        s.stand_in = Some((Some(AT.parse().unwrap()), Some(names)));
+        s.names_at = None;
+    }
     wait("back", || state() == "on" && share.view().name_url == format!("http://pc.tail1.ts.net:{port}/v1"));
     // a device is named
     let k = share.state().key.clone().unwrap();
@@ -504,6 +507,51 @@ fn it_says_why_it_isnt_open_and_comes_back_by_itself() {
     share.set_on(true, true);
     assert_eq!(state(), "elsewhere");
     wait("closed", || TcpStream::connect((AT, port)).is_err());
+    share.shut();
+}
+
+/// A stand-in set late closes what was open before it, and nothing of before is said any more.
+#[test]
+fn a_late_stand_in_closes_what_was_open() {
+    let (port, _seen) = upstream();
+    let share = Share::new(Repaint::default());
+    share.stand_in(Some("127.0.0.7".parse().unwrap()), None);
+    share.set_model(model(port, Status::Ready, false));
+    {
+        let _one = KEY.lock().unwrap_or_else(|e| e.into_inner());
+        share.set_on(true, false);
+    }
+    wait("on", || share.view().state == "on");
+    share.state().names.own = "pc.tail1.ts.net".into();
+    share.stand_in(Some("127.0.0.8".parse().unwrap()), None);
+    let v = share.view();
+    assert!(v.state != "on" || v.url.contains("127.0.0.8"), "{v:?}");
+    wait("closed", || TcpStream::connect(("127.0.0.7", port)).is_err());
+    wait("on the other", || share.view().state == "on");
+    assert_eq!((share.view().url, share.view().name_url), (format!("http://127.0.0.8:{port}/v1"), String::new()));
+    share.stand_in(None, None);
+    wait("none", || share.view().state == "no-tailscale");
+    wait("closed too", || TcpStream::connect(("127.0.0.8", port)).is_err());
+    share.shut();
+}
+
+/// In a home that isn't the account's (a test's, a try-out's) the real Tailscale gives nothing,
+/// whoever forgot the stand-in: a daemon started there too.
+#[test]
+fn another_home_never_gets_the_real_address() {
+    if tailscale::own_home() {
+        eprintln!("skipped: HOME is the real home folder; run the tests under a fake HOME");
+        return;
+    }
+    assert!(tailscale::addresses().is_empty() && tailscale::ask().is_none());
+    let share = Share::new(Repaint::default());
+    share.set_model(model(9, Status::Ready, false));
+    {
+        let _one = KEY.lock().unwrap_or_else(|e| e.into_inner());
+        share.set_on(true, false);
+    }
+    wait("said", || share.view().state == "failed" && share.view().note.contains("home folder"));
+    assert!(share.state().listeners.is_empty());
     share.shut();
 }
 

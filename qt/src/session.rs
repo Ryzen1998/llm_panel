@@ -2318,6 +2318,31 @@ mod tests {
         });
     }
 
+    /// Started with the switch on from last time, a session under test never turns to the real
+    /// Tailscale: not before its stand-in is set, nor after. (Were it to, the engine refuses it in
+    /// a test's home; what counts here is that it was never asked.)
+    #[test]
+    fn a_saved_share_never_looks_at_the_real_tailscale_under_test() {
+        isolated("a_saved_share_never_looks_at_the_real_tailscale_under_test", || {
+            use llm_panel_engine::share::real_looks;
+            let mut s = settings();
+            s.profiles = vec![fake_server::local_profile()];
+            s.share = true;
+            let mut s = Session::new(s, Repaint::default(), None);
+            // (a slow start: what the constructor began has its time)
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(real_looks(), 0, "before the stand-in");
+            s.own_server_only();
+            s.share_under_test();
+            let mut t = T { s, w: BTreeMap::new(), status: vec![], other: vec![], cmd: 0 };
+            t.s.attach(1);
+            let share = |t: &T| t.status.last().map(|s| serde_json::from_str::<Value>(&s.share).unwrap()).unwrap_or_default();
+            t.until("its state", |t| share(t)["state"] == "no-tailscale");
+            assert_eq!((share(&t)["url"].as_str(), share(&t)["name_url"].as_str()), (Some(""), Some("")));
+            assert_eq!(real_looks(), 0);
+        });
+    }
+
     /// A device of the user's asks the model through LocalLM, or a program here asks it directly:
     /// the idle unload waits for both, and for the time after them.
     #[test]

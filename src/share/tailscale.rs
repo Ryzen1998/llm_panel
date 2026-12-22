@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// An address of a tailnet: 100.64.0.0/10, or Tailscale's own IPv6 network.
@@ -20,8 +21,34 @@ fn own_v6(a: IpAddr) -> bool {
     matches!(a, IpAddr::V6(a) if u128::from(a) >> 80 == u128::from(Ipv6Addr::new(0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 0)) >> 80)
 }
 
+/// How often this process turned to the real Tailscale, let through or not: a test's never may.
+static LOOKS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn looks() -> usize {
+    LOOKS.load(Ordering::SeqCst)
+}
+
+/// Whether HOME is the account's own home folder. In any other (every test's and try-out's, the
+/// daemon's too) the real Tailscale is never looked at, so nothing can listen on its address.
+pub fn own_home() -> bool {
+    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+    match (std::env::var("HOME"), platform::user::real_home()) {
+        (Ok(h), Some(r)) => real(&h) == real(&r),
+        (Err(_), _) => false,
+        (_, None) => true,
+    }
+}
+
+fn may_look() -> bool {
+    LOOKS.fetch_add(1, Ordering::SeqCst);
+    own_home()
+}
+
 /// This computer's own addresses in its tailnet; none while Tailscale is off.
 pub fn addresses() -> Vec<IpAddr> {
+    if !may_look() {
+        return Vec::new();
+    }
     of(&platform::net::addresses_by_interface())
 }
 
@@ -68,6 +95,9 @@ pub fn names(json: &[u8]) -> Names {
 /// Asks the `tailscale` program; `None` when there's none or it doesn't answer.
 pub fn ask() -> Option<Names> {
     use std::io::Read;
+    if !may_look() {
+        return None;
+    }
     let mut c = platform::command(platform::sys::which("tailscale")?).args(["status", "--json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut out = c.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();

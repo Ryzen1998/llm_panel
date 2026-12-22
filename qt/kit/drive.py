@@ -17,6 +17,7 @@ Scenario lines (# comments):
   drawn KINDS | codedrawn KINDS   the last reply in Chat (Code) is made of these parts (text,code,artifact) and
                            each one in view has something drawn where it is, else the run fails
   waitfor TEXT [S]         wait for a line containing TEXT
+  never TEXT               no line since the app's last start may contain TEXT, else the run fails
   says TEXT                a line since the last mark must contain TEXT (5 s), else the run fails
   locate [X Y]             click inside the window to learn where it is ("@" points are then relative to it)
   hoverlocate [X Y]        the same with only a pointer move (no click)
@@ -92,6 +93,7 @@ app = None
 start_t = None
 done = 0
 marked = 0
+started = 0
 counted = {}
 ran = []
 lines = queue.Queue()
@@ -354,11 +356,12 @@ def canary_listen():
 
 
 def run(step):
-    global app, start_t
+    global app, start_t, started
     parts = step.split()
     cmd, args = parts[0], parts[1:]
     log("STEP", step)
     if cmd == "start":
+        started = len(seen)
         env = {"PATH": "/usr/bin:/bin", "HOME": os.environ["HOME"], "XDG_RUNTIME_DIR": os.environ["XDG_RUNTIME_DIR"],
                "LANG": "C.UTF-8", "DBUS_SESSION_BUS_ADDRESS": os.environ["DBUS_SESSION_BUS_ADDRESS"],
                "WAYLAND_DISPLAY": "lp-qt", "QT_QPA_PLATFORM": "wayland", "NO_AT_BRIDGE": "1",
@@ -407,6 +410,10 @@ def run(step):
         # the app logs these words since the last mark, or the run fails
         if not waitfor(step[5:], 5, marked):
             sys.exit("the app didn't say %r" % step[5:])
+    elif cmd == "never":
+        # no line since the app's last start has these words
+        if any(step[6:] in l for l in seen[started:]):
+            sys.exit("the app said %r" % step[6:])
     elif cmd in ("drawn", "codedrawn"):
         line = ask(cmd, "qt: drawn view:")
         path = grab("drawn-%d" % len(seen))

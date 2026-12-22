@@ -64,12 +64,17 @@ app resize:1442x1002
 app profile:1
 app wait:600
 app shot:SHOTS/share/THEME-remote.png
+says share: elsewhere  looks 0
+# the real Tailscale was never looked at, nor opened
+never share: on http://100.
 quit
 # started again it's on as before; here with no Tailscale
 start LLM_PANEL_QT_FAKE=local
+says share: no-tailscale  looks 0
 mark again
 app resize:1442x1002
 app settings:model
 app wait:1500
 app shot:SHOTS/share/THEME-notailscale.png
+never share: on
 quit

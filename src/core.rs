@@ -271,7 +271,8 @@ impl Core {
             artifacts_rule: None,
         };
         core.sync_side();
-        core.tell_share();
+        // (`share` hears of the setting at the first tick, not here: a test's stand-in for the
+        // Tailscale address is set in between)
         core
     }
 

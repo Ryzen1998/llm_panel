@@ -250,7 +250,9 @@ project; ignore it here.
   in between). **Other programs here** count too: `core.rs`' `Others` asks the server who uses it (`server::usage`: Basalt's
   `/metrics`, llama.cpp's `/slots`) once an idle minute and right before an unload.
 - **Quitting** asks while a device's reply is on its way (`running()`'s `devices`): it ends with LocalLM even if the model is left running.
-- **Tests never open the real address:** `own_server_only` puts a stand-in in its place, loopback only. `LLM_PANEL_QT_SHARE_ADDR=127.0.0.5`,
+- **Tests never open the real address:** in a HOME that isn't the account's, the real Tailscale is never looked at (`tailscale::own_home`; the daemon too).
+  `own_server_only` puts a stand-in in its place, loopback only. `Core::with` opens nothing: the first tick does, after the stand-in is set
+  (before, a test app with the switch saved on could open the real address for about 2 s). `share::real_looks()` counts the tries; `share.txt` wants 0. `LLM_PANEL_QT_SHARE_ADDR=127.0.0.5`,
   `LLM_PANEL_QT_SHARE_STATUS=<file>` (what `tailscale status --json` says), `LLM_PANEL_QT_IDLE_MS` (the idle minute). Kit: `share.txt` with
   `share_client.py` (curl, and the official OpenAI and Anthropic clients from dsh's folder); drive.py's `run`, `runbg`, `ran`.
 
@@ -614,10 +616,10 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/share-model`: 824 passed, 11 ignored: 33 unit tests in the egui
-  app, one ignored (the terminal's memory use, run by hand); 468 in the engine, four ignored (among them
+  (as of 2026-12-22, `claude/share-model`: 827 passed, 11 ignored: 33 unit tests in the egui
+  app, one ignored (the terminal's memory use, run by hand); 470 in the engine, four ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
-  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 124 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 125 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's), 3 in `cli/tests/command.rs` and 2 in `cli/tests/install.rs`; 39 in `tests/jcode_gate.rs`, 30 in
   `tests/plan_mcp.rs`, 40 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
@@ -1146,8 +1148,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (124, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 3 (a full disk, steps on the
-    design's rows, times and sizes); `rows.rs`'s 7 (code that grows on screen against code set whole, in a child process with an offscreen window; streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 36 run each in a child process with its own home (`target/qt-test/session/`) and
+  - Unit tests (125, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 3 (a full disk, steps on the
+    design's rows, times and sizes); `rows.rs`'s 7 (code that grows on screen against code set whole, in a child process with an offscreen window; streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 37 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
     send while busy, a 400-message chat streaming only its last rows, one window at a time; the scripted model
@@ -1265,7 +1267,7 @@ Windows PC).
 - **2026-12-22, use from my other devices** (branch `claude/share-model`, from `claude/combine` `87c2994`; not merged): Settings › Model opens
   the local model to the user's Tailscale network (see "Use from my other devices"). The idle unload no longer stops the model under a
   request from another device or from any program here (before: only a few known programs, by pid). Checked on loopback with scripted
-  models and the official clients; never on a real tailnet, nor with the real Basalt.
+  models and the official clients; not tried from another device on the real tailnet, nor with the real Basalt.
 - **2026-12-22, web search** (branch `claude/web-search`, from main `07f1481`; not merged): the agent had no search
   provider at all, and Plan refused `web_search` and `web_fetch`. Both work now, in every mode (see "Web search"). Checked with
   stand-ins for the three services, with the local and a company's model; `web_fetch` also on example.com and iana.org.
