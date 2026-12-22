@@ -192,6 +192,20 @@ pub fn running(pid: i32) -> bool {
             .unwrap_or(false)
 }
 
+/// The process has ended or is on its way out: the kernel closes its files and sockets a moment
+/// before it counts as ended, so whoever reads the other end can hear of it first.
+pub fn ending(pid: i32) -> bool {
+    pid <= 0 || std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| stat_ending(&s))
+}
+
+/// [`ending`] from the text of `/proc/<pid>/stat`: a zombie, or its flags have the kernel's
+/// `PF_EXITING`.
+fn stat_ending(stat: &str) -> bool {
+    const PF_EXITING: u64 = 0x4;
+    let f: Vec<&str> = stat.rsplit_once(')').map_or(stat, |(_, r)| r).split_whitespace().collect();
+    f.first().is_none_or(|s| matches!(*s, "Z" | "X")) || f.get(6).and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n & PF_EXITING != 0)
+}
+
 /// Every process id there is now.
 pub fn pids() -> Vec<i32> {
     std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok()).collect()
@@ -394,6 +408,32 @@ pub fn cgroup_kill(path: &str) -> bool {
     !path.trim_matches('/').is_empty() && std::fs::write(file, b"1").is_ok()
 }
 
+/// Moves processes of this user into a systemd scope of their own (`unit`, a `.scope` name), through
+/// the user's service manager: what ends the group they were in no longer reaches them.
+pub fn own_scope(pids: &[i32], unit: &str) -> Result<(), String> {
+    use super::screen::dbus::{Bus, Value};
+    let property = |name: &str, v: Value| Value::Struct(vec![Value::Str(name.into()), Value::Variant(Box::new(v))]);
+    let list = Value::Array("u".into(), pids.iter().filter_map(|&p| u32::try_from(p).ok()).map(Value::U32).collect());
+    let args = [
+        Value::Str(unit.into()),
+        Value::Str("fail".into()),
+        Value::Array("(sv)".into(), vec![property("PIDs", list), property("CollectMode", Value::Str("inactive-or-failed".into()))]),
+        Value::Array("(sa(sv))".into(), vec![]),
+    ];
+    let mut bus = Bus::session(&|k| std::env::var(k).ok())?;
+    let wait = std::time::Duration::from_secs(3);
+    bus.call("org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "StartTransientUnit", &args, wait).map_err(|e| e.to_string())?;
+    // the answer comes before the move: wait for it, a second at most
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while pids.iter().any(|&p| cgroup(p).is_some_and(|c| !c.ends_with(&format!("/{unit}")))) {
+        if std::time::Instant::now() > end {
+            return Err(format!("{unit} started, but not every process is in it"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Ok(())
+}
+
 /// Ends a process and everything it started at once (SIGKILL to each, children first).
 pub fn kill_tree(pid: i32) {
     let mut all = descendants(pid);
@@ -413,6 +453,18 @@ mod dsh_list_tests {
         assert_eq!((f.ppid, f.pgid, f.sid, f.tpgid, f.start), (4200, 4241, 4241, -1, 12345));
         assert_eq!(f.start_ms, 1_700_000_000_000 + 123_450);
         assert!(parse_facts(1, &stat.replace(") S ", ") Z "), 0, 100).is_none());
+    }
+
+    /// A killed process still shows as running or sleeping for a moment after its sockets closed;
+    /// its flags say it's on its way out.
+    #[test]
+    fn a_process_on_its_way_out_is_ending() {
+        let stat = "4242 (python3 (x) y) R 4200 4241 4241 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 12345 1000 10 18446744073709551615";
+        assert!(!stat_ending(stat));
+        assert!(stat_ending(&stat.replace("4194560", "4194564")), "PF_EXITING");
+        assert!(stat_ending(&stat.replace(") R ", ") Z ")));
+        assert!(!ending(std::process::id() as i32));
+        assert!(ending(0) && ending(i32::MAX));
     }
 
     #[test]

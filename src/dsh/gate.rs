@@ -100,17 +100,6 @@ fn private_dir(p: &Path) -> Result<(), String> {
     platform::fs::set_mode(p, 0o700).map_err(|e| format!("couldn't secure {}: {e}", p.display()))
 }
 
-/// A file only this user can read, written in one step.
-fn private_file(p: &Path, text: &str) -> Result<(), String> {
-    let tmp = p.with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let mut f = platform::fs::with_mode(std::fs::OpenOptions::new().write(true).create_new(true), 0o600)
-        .open(&tmp)
-        .map_err(|e| format!("couldn't write {}: {e}", tmp.display()))?;
-    f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| format!("couldn't write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, p).map_err(|e| format!("couldn't write {}: {e}", p.display()))
-}
-
 /// A fresh nonce. It ties a hello to the patch of this start (an earlier dsh's plugin can't pass
 /// for this one's); it isn't a secret from the user's other programs, which can read the patch.
 fn nonce() -> String {
@@ -181,8 +170,8 @@ impl Gate {
     /// patch's name and text.
     pub fn patch(&self) -> Result<(String, String), String> {
         let plugin = self.dir.join("llm-panel-gate.mjs");
-        private_file(&self.dir.join("package.json"), PACKAGE)?;
-        private_file(&plugin, PLUGIN)?;
+        super::home::write(&self.dir.join("package.json"), PACKAGE.as_bytes())?;
+        super::home::write(&plugin, PLUGIN.as_bytes())?;
         let n = nonce();
         {
             let mut i = lock(&self.inner);
@@ -193,10 +182,11 @@ impl Gate {
             }
         }
         let text = format!(
-            "- insert:\n    - id: {ROW}\n      name: {}\n      config:\n        socket: {}\n        nonce: {}\n",
+            "- insert:\n    - id: {ROW}\n      name: {}\n      config:\n        socket: {}\n        nonce: {}\n        hide: [{}]\n",
             super::yaml_str(&plugin.to_string_lossy()),
             super::yaml_str(&self.address()),
-            super::yaml_str(&n)
+            super::yaml_str(&n),
+            super::policy::hidden().map(super::yaml_str).collect::<Vec<_>>().join(", ")
         );
         Ok(("llm-panel-gate.patch.yml".into(), text))
     }
@@ -369,6 +359,7 @@ mod tests {
         let (_, patch) = gate.patch().unwrap();
         let nonce = patch.lines().find_map(|l| l.trim().strip_prefix("nonce: ")).unwrap().trim_matches('"').to_string();
         assert!(home.join("llm-panel-gate/llm-panel-gate.mjs").is_file());
+        assert!(patch.contains("        hide: [\"plugin_manager\", \"plugin_market\", \"cordis_inspect\", \"schedule_create\", \"schedule_edit\"]\n"), "{patch}");
         let connect = |n: &str| {
             let c = Stream::connect(PathBuf::from(gate.address().as_str())).unwrap();
             write_line(&c, &json!({"type": "hello", "nonce": n, "pid": 1}));

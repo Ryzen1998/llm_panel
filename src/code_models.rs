@@ -330,12 +330,11 @@ impl CodeState {
         }
     }
 
-    /// The local model works for the task on its way, or will when its plan is approved: it isn't
-    /// idle. Not while the agent waits for the user.
-    pub fn uses_local(&self) -> bool {
+    /// The model on this computer has a part in the task: it works, or will when the plan is
+    /// approved. (Whether the task works or waits for the user is `agent_use`'s.)
+    pub fn concerns_local(&self) -> bool {
         let ours = |m| self.models.of(m).is_some_and(|m| m.ours);
-        let part = ours(self.mode()) || (self.mode() == ApprovalMode::Plan && ours(self.build_mode()));
-        self.models.building.is_some() || (part && (self.running || self.compacting) && self.waiting().is_none() && self.open_question().is_none())
+        self.models.list.is_empty() || self.models.building.is_some() || ours(self.mode()) || (self.mode() == ApprovalMode::Plan && ours(self.build_mode()))
     }
 }
 

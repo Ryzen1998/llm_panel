@@ -43,10 +43,13 @@ import LlmPanel
 //   (until the model's download is that far)  setupcancel
 //   setupctx:TOKENS  setupopencode:1|0  setupfinish  setupremote (Use a model on another computer…)  setupclose  setupstate (logs what it shows)
 //   The Code screen: screen:chat|code  codeact:NAME[:JSON] (Code.act)  coderesume:N (the N-th session listed)  codetype:TEXT (the composer)
-//   codesend:TEXT (typed, then Enter)  codewait:COND (up to 90 s: ready, idle, running, card,
-//   approval, question, plan, review, noreview, project, down, mcpask, steps=N, term, alive=N,
-//   text=WORDS: an agent's text row holds them)  codestate (logs what it shows)  codepane:TAB
+//   codesend:TEXT (typed, then Enter)  codewait:COND (up to 90 s, the terminal's 15 s: ready, idle, running, card,
+//   approval, question, plan, review, noreview, project, down, mcpask, steps=N, alive=N,
+//   text=WORDS: an agent's text row holds them; the terminal: term=WORDS (on its screen), termbusy,
+//   termidle, termended)  termscreen (logs the terminal's screen)  clip:TEXT (copies it)  compose:PREEDIT|COMMIT
+//   quitinfo (what the quit prompt lists of the agent's and the terminal's)  codestate (logs what it shows)  codepane:TAB
 //   (changes, terminal, running; "" closes it)  codemenu:mode|think|more|rules|project
+//   codescroll:MS:PX (the transcript, up)  codeend (its end, followed again)
 //   runningpop (the status bar's Running popover)  codeall:allow|deny (answers every approval card
 //   until the turn ends)  codeattach:PATH (a picture, as the paperclip's dialog gives it)
 //   runningstop (the Running list's Stop all); codewait also takes none (nothing runs), failed=N (that many ended badly), pics=N
@@ -114,7 +117,7 @@ Item {
     function buttons(item, text, out) {
         if (!item || !item.visible)
             return out;
-        if (item.text === text && typeof item.clicked === "function" && item.width > 0)
+        if (item.width > 0 && (item.objectName === text || (item.text === text && typeof item.clicked === "function")))
             out.push(item);
         for (let i = 0; i < item.children.length; i++)
             buttons(item.children[i], text, out);
@@ -181,6 +184,22 @@ Item {
                 scroll.start();
                 break;
             }
+        case "codescroll":
+            {
+                // the Code screen's transcript, PX up (negative: down) over MS
+                const [ms, px] = arg.split(":").map(Number);
+                const tr = t.win.code.transcript;
+                codeScroll.from = tr.contentY;
+                codeScroll.to = tr.contentY - px;
+                codeScroll.duration = ms;
+                tr.follow = false;
+                codeScroll.start();
+                break;
+            }
+        case "codeend":
+            t.win.code.transcript.follow = true;
+            t.win.code.transcript.positionViewAtEnd();
+            break;
         case "frames":
             Tools.resetFrames();
             break;
@@ -526,6 +545,9 @@ Item {
             else
                 t.settingsPage.memorySheet.mode = 0;
             break;
+        case "savememory":
+            t.settingsPage.memorySheet.saveText();
+            break;
         case "addfact":
             if (t.settingsPage.memorySheet.change("add", -1, arg))
                 t.settingsPage.memorySheet.added = t.settingsPage.memorySheet.added.concat([arg]);
@@ -798,7 +820,17 @@ Item {
                     ok = items.count >= parseInt(val);
                     break;
                 case "term":
-                    ok = !!st.term && !st.term.running && !!st.term.exit;
+                    // the terminal's screen holds the words
+                    ok = !!st.term && (st.term.screen || "").indexOf(val) >= 0;
+                    break;
+                case "termbusy":
+                    ok = !!st.term && st.term.busy;
+                    break;
+                case "termidle":
+                    ok = !!st.term && !st.term.busy;
+                    break;
+                case "termended":
+                    ok = !!st.term && !!st.term.ended;
                     break;
                 case "alive":
                     ok = t.running.alive >= parseInt(val);
@@ -824,7 +856,7 @@ Item {
                 case "text":
                     for (let r = 0; r < items.count && !ok; r++) {
                         const it = items.itemAtIndex(r);
-                        if (it && it.row && it.row.indexOf(val) >= 0)
+                        if (it && it.row && (it.row.indexOf(val) >= 0 || it.text.indexOf(val) >= 0))
                             ok = true;
                     }
                     if (!ok)
@@ -834,7 +866,7 @@ Item {
                     log("codewait: unknown " + arg);
                     ok = true;
                 }
-                if (!ok && Date.now() - (waitingSince || Date.now()) < 90000) {
+                if (!ok && Date.now() - (waitingSince || Date.now()) < (what.startsWith("term") ? 15000 : 90000)) {
                     if (!waitingSince)
                         waitingSince = Date.now();
                     at--;
@@ -880,6 +912,17 @@ Item {
         case "codefocus":
             t.win.code.composer.focusInput();
             break;
+        case "compose":
+            {
+                // the terminal's input method: PREEDIT|COMMIT
+                const v = buttons(t.win.contentItem, "code-term", [])[0];
+                if (v)
+                    v.compose(arg.split("|")[0], arg.split("|")[1] || "");
+                break;
+            }
+        case "quitinfo":
+            log("quitinfo " + Code.quitInfo());
+            break;
         case "codestate":
             {
                 const st = t.win.code.st;
@@ -889,9 +932,8 @@ Item {
                 for (let r = 0; r < tr.count; r++) {
                     const it = tr.itemAtIndex(r);
                     if (it && it.row && it.row.indexOf('"tone":"err"') >= 0) {
-                        const row = JSON.parse(it.row);
-                        if (row.kind === "note")
-                            errors.push(row.text);
+                        if (it.kind === "note")
+                            errors.push(it.text);
                     }
                 }
                 // the steps' background lines ("in background", "stopped with the agent")
@@ -927,7 +969,7 @@ Item {
                     "card": st.card ? st.card.kind : null,
                     "rows": t.win.code.transcript.count,
                     "review": st.review ? st.review.rows.map(r => r.path) : [],
-                    "changes": (st.changes || []).length,
+                    "changes": st.changes ? st.changes.n : 0,
                     "sessions": (st.sessions || []).length,
                     "down": st.down || null,
                     "rules": (st.rules || []).length,
@@ -936,10 +978,18 @@ Item {
                     "alive": t.running.alive,
                     "failed": t.running.failed,
                     "engineFailed": t.running.model ? t.running.model.failed : null,
-                    "term": st.term ? st.term.exit : null
+                    "term": st.term ? Object.assign({}, st.term, {"screen": undefined}) : null,
+                    "termUsed": st.review ? st.review.termUsed : null
                 }));
                 break;
             }
+        case "clip":
+            // what another app copied
+            Tools.copy(arg);
+            break;
+        case "termscreen":
+            log("termscreen\n" + ((t.win.code.st.term || {}).screen || "") + "termscreen end");
+            break;
         case "codepane":
             if (arg === "")
                 t.win.codePane = false;
@@ -1099,6 +1149,15 @@ Item {
             to: 360
             duration: 1000
         }
+    }
+
+    NumberAnimation {
+        id: codeScroll
+
+        target: t.win.code.transcript
+        property: "contentY"
+        easing.type: Easing.Linear
+        onFinished: t.log("code scrolled to " + Math.round(t.win.code.transcript.contentY))
     }
 
     Connections {

@@ -451,7 +451,17 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+`"
         enabled: win.screen === "code"
-        onActivated: win.codePane = !win.codePane
+        onActivated: {
+            // shows the terminal, whatever tab the pane was on; on the terminal already, hides the pane
+            if (!win.codePane || codePane.tab !== "terminal") {
+                codePane.tab = "terminal";
+                win.codePane = true;
+            } else {
+                // the terminal had the keyboard: it goes back to the message
+                win.codePane = false;
+                codeScreen.focusComposer();
+            }
+        }
     }
 
     Shortcut {
@@ -805,15 +815,6 @@ ApplicationWindow {
                     property: "open"
                     value: thinkMenu.opened
                 }
-
-                Toast {
-                    id: toast
-
-                    // over the composer, however tall what is typed has made it
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    y: composer.y - height - Theme.space6
-                    z: 5
-                }
             }
 
             // the docked pane: 620 wide; when that would leave the conversation under 400, half of
@@ -901,6 +902,18 @@ ApplicationWindow {
                 onLogAsked: serverLog.show()
                 onToast: (words, bad) => toast.show(words, bad)
                 onSetupAsked: win.openSetup(false)
+            }
+
+            // over whichever screen shows: above the chat's composer, however tall what is typed has
+            // made it, else near the foot
+            Toast {
+                id: toast
+
+                readonly property Item over: chatPane.visible ? chatPane : codeScreen.visible ? codeScreen : settingsPage
+
+                x: over.x + Math.round((over.width - width) / 2)
+                y: (chatPane.visible ? composer.y : codeScreen.visible ? codeScreen.height - codeScreen.composer.height : settingsPage.height - Theme.space12) - height - Theme.space6
+                z: 5
             }
 
             StatusBar {
@@ -1276,7 +1289,7 @@ ApplicationWindow {
     QuitPrompt {
         id: quitPrompt
 
-        watch: running
+        // (on its own clock: the Running list's stands still when only the terminal has something running)
         // either way the coding agent stops at exit (main.rs, code::shutdown) with what it started;
         // "stop" also stops the model server and the tools (Backend.stopAllOnQuit)
         onAnswered: choice => {

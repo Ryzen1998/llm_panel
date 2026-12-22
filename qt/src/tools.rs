@@ -193,8 +193,8 @@ pub fn stand_in(l: &Launch) -> Result<Child, String> {
 }
 
 /// What quitting would leave running, as the egui app's quit prompt names it: the local model
-/// (`local_model`, its profile's name, when it runs), the coding agents and the Hermes dashboard
-/// the panel launched (found by what they run), and the tools this window opened that are still
+/// (`local_model`, its profile's name, when it runs), the coding agents the panel launched (found by
+/// what they run), and the tools this window opened that are still
 /// open. `own_only` (under test): only what this window started, found by nothing else.
 pub fn running(local_model: Option<&str>, opened: &mut Vec<(String, Child)>, own_only: bool) -> Vec<String> {
     opened.retain_mut(|(_, c)| matches!(c.try_wait(), Ok(None)));
@@ -206,9 +206,6 @@ pub fn running(local_model: Option<&str>, opened: &mut Vec<(String, Child)>, own
         let n = apps::dsh_pids().len();
         if n > 0 {
             items.push(format!("DeepSeek Harness ({n} running)"));
-        }
-        if apps::hermes_running() {
-            items.push("Hermes Agent (:9119)".into());
         }
         let n = apps::aider_pids().len();
         if n > 0 {
@@ -225,16 +222,12 @@ pub fn running(local_model: Option<&str>, opened: &mut Vec<(String, Child)>, own
 }
 
 /// Stops what [`running`] names but the model (the core stops that), as the egui app's "Stop all
-/// & quit" does: the coding agents and the Hermes dashboard the panel launched, and the tools this
-/// window opened (their process groups: the terminal and what it runs). `own_only` (under test):
+/// & quit" does: the coding agents the panel launched, and the tools this window opened (their process groups: the terminal and what it runs). `own_only` (under test):
 /// only the tools this window opened.
 pub fn stop_all(opened: &mut Vec<(String, Child)>, own_only: bool) {
     if !own_only {
         for pid in apps::dsh_pids() {
             platform::proc::signal(pid, Sig::Term);
-        }
-        if apps::hermes_running() {
-            stop_hermes();
         }
         for pid in apps::aider_pids() {
             platform::proc::signal(pid, Sig::Int);
@@ -242,26 +235,6 @@ pub fn stop_all(opened: &mut Vec<(String, Child)>, own_only: bool) {
     }
     for (_, child) in opened.drain(..) {
         platform::proc::signal_group(child.id() as i32, Sig::Term);
-    }
-}
-
-/// Stops the Hermes dashboard as the egui app does: `hermes dashboard --stop`, and a SIGTERM to
-/// whatever of it is left.
-fn stop_hermes() {
-    if apps::hermes_installed()
-        && let Ok(mut child) = platform::command(apps::hermes_bin())
-            .args(["dashboard", "--stop"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-    {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-    }
-    for pid in apps::hermes_dashboard_pids() {
-        platform::proc::signal(pid, Sig::Term);
     }
 }
 
@@ -378,5 +351,24 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(running(None, &mut opened, true), Vec::<String>::new());
+    }
+
+    /// This app never starts a Hermes dashboard (the egui app does): one that runs is somebody
+    /// else's, so quitting neither names nor stops it.
+    #[cfg(unix)]
+    #[test]
+    fn a_hermes_dashboard_isnt_this_apps_to_stop() {
+        use std::os::unix::process::CommandExt;
+        // what a dashboard looks like, waiting on a pipe
+        let mut c = Command::new("sh").arg0("hermes").args(["-c", "read x; exit 0", "dashboard"]).stdin(Stdio::piped()).spawn().unwrap();
+        let t0 = std::time::Instant::now();
+        while !apps::hermes_dashboard_pids().contains(&(c.id() as i32)) {
+            assert!(t0.elapsed() < std::time::Duration::from_secs(5), "the stand-in looks like a dashboard");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let named = running(None, &mut Vec::new(), false);
+        c.kill().unwrap();
+        c.wait().unwrap();
+        assert!(!named.iter().any(|n| n.contains("Hermes")), "{named:?}");
     }
 }

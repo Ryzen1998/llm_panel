@@ -1,0 +1,35 @@
+# The Code screen when something writes into dsh's own settings: an app the agent opened on the
+# desktop is a row of its own (scenario:openapp), then the agent's script puts a plugin into dsh's
+# profile (scenario:plug): dsh is stopped before it loads it, the screen names the file, and Try
+# again is refused while it's there.
+# Run with code-run.sh on a home that holds ~/.local/share/applications/lp-test-app.desktop
+# (Exec=sleep 90) and ~/proj/dsh-code, a link to ~/local-llm/dsh-code (the script writes beside the project).
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app wait:800
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"turbo"}
+app codeact:newSession
+app codesend:scenario:openapp
+app codewait:text=Opened it
+app codewait:idle
+app wait:2500
+app toast:A toast on the Code screen
+app wait:300
+app shot:SHOTS/audit/code-toast.png
+app runningpop
+app wait:500
+app shot:SHOTS/audit/running-desktop.png
+app closeall
+app codesend:scenario:plug
+app codewait:down
+app wait:600
+app shot:SHOTS/audit/dsh-settings-changed.png
+app codeact:retry
+app wait:4000
+app shot:SHOTS/audit/dsh-settings-refused.png
+mark end
+quit

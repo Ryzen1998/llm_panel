@@ -52,12 +52,21 @@ pub fn home() -> PathBuf {
 
 /// Starts `program`, an interactive shell, in `dir` on a new PTY: in a session of its own
 /// with the PTY as its controlling terminal, and with the app's environment plus `TERM` and
-/// `COLORTERM`.
-pub fn spawn(program: &str, dir: &Path, size: WindowSize) -> std::io::Result<(tty::Pty, Child)> {
+/// `COLORTERM`, less the variables named in `unset` (through `env -u`, which then becomes the
+/// shell: same process, so `busy` still knows it).
+pub fn spawn(program: &str, dir: &Path, size: WindowSize, unset: &[String]) -> std::io::Result<(tty::Pty, Child)> {
     let env = HashMap::from([("TERM".to_string(), "xterm-256color".to_string()), ("COLORTERM".to_string(), "truecolor".to_string())]);
+    let env_tool = Path::new("/usr/bin/env");
+    let shell = if unset.is_empty() || !env_tool.is_file() {
+        tty::Shell::new(program.to_string(), vec![])
+    } else {
+        let mut args: Vec<String> = unset.iter().flat_map(|n| ["-u".to_string(), n.clone()]).collect();
+        args.push(program.to_string());
+        tty::Shell::new(env_tool.to_string_lossy().into_owned(), args)
+    };
     #[allow(clippy::needless_update)] // Windows has one more field
     let opts = tty::Options {
-        shell: Some(tty::Shell::new(program.to_string(), vec![])),
+        shell: Some(shell),
         working_directory: Some(dir.to_path_buf()),
         drain_on_exit: true,
         env,
@@ -84,6 +93,19 @@ impl Child {
         // SAFETY: tcgetpgrp only reads the terminal's foreground group
         let fg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
         fg > 0 && fg != self.pid
+    }
+
+    /// The command running in the foreground, as its command line ("npm run dev"), while one
+    /// runs.
+    pub fn foreground(&self) -> Option<String> {
+        // SAFETY: tcgetpgrp only reads the terminal's foreground group
+        let fg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        if fg <= 0 || fg == self.pid {
+            return None;
+        }
+        let raw = std::fs::read(format!("/proc/{fg}/cmdline")).ok()?;
+        let line = raw.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect::<Vec<_>>().join(" ");
+        (!line.is_empty()).then_some(line)
     }
 
     /// Ends the shell's session: SIGHUP, and SIGCONT for stopped jobs, to every process group
@@ -117,6 +139,66 @@ impl Child {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+}
+
+/// Ends the session of shell `$1` when its standard input closes without a line, as
+/// [`Child::end`] does: SIGHUP and SIGCONT to its process groups, and after 2 s SIGKILL to what is
+/// left, less what ignores SIGHUP (the lowest bit of `SigIgn`).
+const WATCH: &str = r#"
+read -r said && exit
+sid=$1
+each() {
+    for p in /proc/[0-9]*; do
+        IFS= read -r l < "$p/stat" || continue
+        set -- ${l##*) }
+        case $1$4 in [!ZX]"$sid") ;; *) continue ;; esac
+        if [ "$how" = hup ]; then
+            kill -s HUP -- "-$3"; kill -s CONT -- "-$3"
+            continue
+        fi
+        while read -r k v; do
+            [ "$k" = SigIgn: ] && break
+        done < "$p/status"
+        case ${p#/proc/}:$v in "$sid":*) ;; *[13579bdf]) continue ;; esac
+        left=1
+        [ "$how" = kill ] && kill -s KILL "${p#/proc/}"
+    done
+}
+how=hup; each
+how=look
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    left=0; each
+    [ $left = 0 ] && exit
+    sleep 0.2
+done
+how=kill
+for i in 1 2 3; do each; sleep 0.1; done
+"#;
+
+/// A small shell script that outlives a crash of this program and then ends the terminal's
+/// session. The kernel's hang-up alone would leave a program that handles SIGHUP (a server that
+/// reloads on it) running.
+pub struct Watch {
+    child: std::process::Child,
+}
+
+impl Watch {
+    pub fn start(sid: i32) -> Option<Watch> {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", WATCH, "terminal-watch", &sid.to_string()]).env_clear().env("PATH", "/usr/bin:/bin").current_dir("/");
+        // a process group of its own: Ctrl+C where the app was started doesn't reach it
+        c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+        c.spawn().ok().map(|child| Watch { child })
+    }
+
+    /// The session has been ended: nothing left to watch.
+    pub fn done(mut self) {
+        use std::io::Write;
+        if let Some(mut pipe) = self.child.stdin.take() {
+            let _ = pipe.write_all(b"done\n");
+        }
+        let _ = self.child.wait();
     }
 }
 

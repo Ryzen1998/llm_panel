@@ -63,7 +63,7 @@ fn main() {
         qml.push(format!("qml/{f}.qml").into());
     }
 
-    let mut files = vec!["src/start.rs", "src/app.rs", "src/chats.rs", "src/messages.rs", "src/apps.rs", "src/app_window.rs", "src/mcp_page.rs", "src/setup_page.rs", "src/code.rs", "src/running.rs", "src/agent_prefs.rs"];
+    let mut files = vec!["src/start.rs", "src/app.rs", "src/chats.rs", "src/messages.rs", "src/apps.rs", "src/app_window.rs", "src/mcp_page.rs", "src/setup_page.rs", "src/code.rs", "src/running.rs", "src/agent_prefs.rs", "src/terminal.rs"];
     if webengine {
         files.push("src/artifacts.rs");
     }
@@ -78,7 +78,10 @@ fn main() {
         .cpp_file("cpp/tools.h")
         .cpp_file("cpp/tools.cpp")
         .cpp_file("cpp/app.cpp")
-        .cpp_file("cpp/desktop.cpp");
+        .cpp_file("cpp/desktop.cpp")
+        // the Code screen's terminal (TermView)
+        .cpp_file("cpp/terminal.h")
+        .cpp_file("cpp/terminal.cpp");
     if webengine {
         builder = builder
             .qt_module("WebEngineCore")
@@ -86,6 +89,12 @@ fn main() {
             .cpp_file("cpp/artifacts.h")
             .cpp_file("cpp/artifacts.cpp");
     }
+    // GCC takes the constructors cxx writes for a list of shared structs (src/terminal.rs) for reads
+    // of the list they make
+    // SAFETY: only turns a warning off
+    builder = unsafe { builder.cc_builder(|cc| {
+        cc.flag_if_supported("-Wno-maybe-uninitialized");
+    }) };
     if webengine {
         // SAFETY: only adds a preprocessor define, which cxx-qt's own setup doesn't touch
         builder = unsafe { builder.cc_builder(|cc| {

@@ -11,13 +11,12 @@ import LlmPanel
 Item {
     id: scr
 
-    readonly property var st: {
-        try {
-            return JSON.parse(Code.state !== "" ? Code.state : "{}");
-        } catch (e) {
-            return {};
-        }
-    }
+    // what the Code thread says, parsed: Review's files and the composer's pictures can be long, so
+    // they come apart from the rest and are read again only when they change
+    readonly property var said: read(Code.state, {})
+    readonly property var review: read(Code.review, null)
+    readonly property var pics: read(Code.pics, [])
+    readonly property var st: Object.assign({}, said, {"review": review, "pics": pics})
     readonly property alias composer: composer
     readonly property alias transcript: list
     readonly property alias modeMenu: modeMenu
@@ -52,6 +51,18 @@ Item {
         Code.act(name, JSON.stringify(args || {}));
     }
 
+    function focusComposer() {
+        composer.focusInput();
+    }
+
+    function read(json: string, none: var): var {
+        try {
+            return json !== "" ? JSON.parse(json) : none;
+        } catch (e) {
+            return none;
+        }
+    }
+
     function openFolder() {
         folderDialog.open();
     }
@@ -60,20 +71,22 @@ Item {
         return n < 1000 ? String(n) : n < 1000000 ? (n / 1000).toFixed(1) + "K" : (n / 1000000).toFixed(1) + "M";
     }
 
-    onStChanged: {
-        if (st.inputSeq !== undefined && st.inputSeq !== inputSeq) {
-            inputSeq = st.inputSeq;
-            if (composer.text !== st.input)
-                composer.text = st.input;
+    onSaidChanged: {
+        if (said.inputSeq !== undefined && said.inputSeq !== inputSeq) {
+            inputSeq = said.inputSeq;
+            if (composer.text !== said.input)
+                composer.text = said.input;
         }
-        if (st.focus)
+        if (said.focus)
             composer.focusInput();
-        if (st.scrollEnd)
+        if (said.scrollEnd)
             Qt.callLater(() => list.positionViewAtEnd());
     }
 
     CodeItems {
         id: items
+
+        Component.onCompleted: show("transcript")
     }
 
     Connections {
@@ -252,6 +265,14 @@ Item {
                 checked: scr.paneOpen
                 enabled: scr.hasProject
                 onClicked: scr.paneToggled()
+
+                // a command runs in the hidden terminal
+                StatusDot {
+                    visible: !scr.paneOpen && !!scr.st.term && scr.st.term.busy
+                    x: parent.width - width - 2
+                    y: 2
+                    tone: "ok"
+                }
             }
 
             IconButton {

@@ -302,7 +302,7 @@ Rectangle {
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         text: {
-                            const t = c.since((c.st.since || 0) + c.clock * 0);
+                            const t = c.since(c.st.turnAt ? Math.max(0, Math.floor((Date.now() - c.st.turnAt) / 1000)) + c.clock * 0 : 0);
                             if (c.card && c.card.kind === "approval")
                                 return qsTr("waiting for you · %1").arg(t);
                             if (c.card)

@@ -23,6 +23,10 @@ use std::time::{Duration, Instant};
 
 pub type Keys = BTreeMap<String, String>;
 
+/// Held by a test that uses the keys' file: the tests share one fake home.
+#[cfg(test)]
+pub static TESTS: Mutex<()> = Mutex::new(());
+
 /// Changes to the files, one at a time in this process (`Lock` keeps other processes out).
 static ONE: Mutex<()> = Mutex::new(());
 
@@ -154,11 +158,11 @@ impl std::fmt::Debug for Seen {
     }
 }
 
-/// After the settings were read: moves keys still in them over, then gives each profile its key.
-pub fn fill(s: &mut Settings) {
+/// After the settings were read from `file`: moves keys still in them over, then gives each profile its key.
+pub fn fill(s: &mut Settings, file: &Path) {
     ensure_ids(&mut s.profiles);
     if s.profiles.iter().any(|p| !p.api_key.trim().is_empty())
-        && let Err(e) = migrate(s)
+        && let Err(e) = migrate(s, file)
     {
         // the settings file keeps them, and the profiles hold them; `sync` tries again at a save
         s.load_error.get_or_insert(format!("Couldn't move the API keys out of the settings: {e}"));
@@ -181,16 +185,15 @@ pub fn fill(s: &mut Settings) {
     }
 }
 
-/// Writes the keys found in `panel-state.json` to the keys' file (which checks it reads back), then
+/// Writes the keys found in `file` (`panel-state.json`) to the keys' file (which checks it reads back), then
 /// takes them out of the settings file: only `api_key` and `id` change there.
-fn migrate(s: &Settings) -> Result<(), String> {
+fn migrate(s: &Settings, file: &Path) -> Result<(), String> {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let found: Vec<(String, Option<String>)> =
         s.profiles.iter().filter(|p| !p.api_key.trim().is_empty()).map(|p| (name_of(p), Some(p.api_key.trim().to_string()))).collect();
     // over one saved here already: an older LocalLM wrote it, since this one takes them out
     change(&found)?;
-    let file = Settings::path();
-    let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
     let mut v: Value = serde_json::from_str(&text).map_err(|_| "the settings changed meanwhile".to_string())?;
     for (i, p) in v["profiles"].as_array_mut().into_iter().flatten().enumerate() {
         let Some(o) = p.as_object_mut() else { continue };
@@ -207,7 +210,7 @@ fn migrate(s: &Settings) -> Result<(), String> {
         }
     }
     let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    crate::store::write_atomic(&file, text.as_bytes())
+    crate::store::write_atomic(file, text.as_bytes())
 }
 
 /// Before the settings are saved: writes the keys changed in them, and removes those no profile has
@@ -336,6 +339,7 @@ mod tests {
             eprintln!("skipped: HOME is the real home folder; run the tests under a fake HOME");
             return;
         }
+        let _alone = TESTS.lock().unwrap_or_else(|e| e.into_inner());
         clear();
         std::fs::create_dir_all(root()).unwrap();
         // settings from before: the key moves over, the rest of the file stays as it was

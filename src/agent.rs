@@ -390,6 +390,9 @@ pub enum Cmd {
     /// Which model Plan and Build use, by profile id (none: the one in use), from the next model
     /// call on. Only the dsh engine takes it. No reply.
     SetModels { plan: Option<String>, build: Option<String> },
+    /// The answer to [`Ev::SnapshotNeeded`] with the same `n`: the files are noted (`ok`), so what
+    /// waited may run; else it's refused. Only for the dsh engine. No reply.
+    SnapshotTaken { session_id: String, n: u64, ok: bool },
 }
 
 /// Events from the engine to the screen: jcode's `ApiEvent`, the part the screen uses, plus
@@ -528,6 +531,13 @@ pub enum Ev {
     /// A step's command went on running after the step ended, or (sent again) that command
     /// ended. Only from the dsh engine; may come in a later turn than the step.
     ToolBackground { session_id: String, call_id: String, background: Background },
+    /// Review mode: something that may change files is about to run, and the screen hasn't said that
+    /// the files are noted since the last turn's end (a turn the engine started by itself, a subagent
+    /// that goes on after the turn). It waits for [`Cmd::SnapshotTaken`]. Only from the dsh engine.
+    SnapshotNeeded { session_id: String, n: u64 },
+    /// The turn about to end leaves a subagent at work, and it may change files still: Review goes on
+    /// with the turn's snapshot. Before the turn's [`Ev::TurnDone`]. Only from the dsh engine.
+    HelpersWork { session_id: String },
     /// The agent wants to run something that needs the user's yes.
     PermissionRequest {
         session_id: String,
@@ -663,6 +673,8 @@ impl Ev {
             | ToolOutputDelta { session_id, .. }
             | ToolDone { session_id, .. }
             | ToolBackground { session_id, .. }
+            | SnapshotNeeded { session_id, .. }
+            | HelpersWork { session_id }
             | PermissionRequest { session_id, .. }
             | TokenUsage { session_id, .. }
             | TurnStopped { session_id, .. }
@@ -703,6 +715,8 @@ impl Ev {
             | ToolOutputDelta { session_id, .. }
             | ToolDone { session_id, .. }
             | ToolBackground { session_id, .. }
+            | SnapshotNeeded { session_id, .. }
+            | HelpersWork { session_id }
             | PermissionRequest { session_id, .. }
             | TokenUsage { session_id, .. }
             | TurnStopped { session_id, .. }
@@ -742,6 +756,7 @@ impl Cmd {
             | RuntimeCommand { session_id, .. }
             | RevokeRule { session_id, .. }
             | SetApprovalMode { session_id, .. }
+            | SnapshotTaken { session_id, .. }
             | ListTools { session_id }
             | AnswerQuestion { session_id, .. } => session_id,
             ListSessions { .. } | CreateSession { .. } | SetModels { .. } => return None,
@@ -1449,8 +1464,8 @@ impl Mock {
             },
             // the scripted engine has no MCP servers
             Cmd::ListTools { session_id } => link.emit(Ev::Tools { session_id, tools: vec![] }),
-            // nothing is asking
-            Cmd::AnswerQuestion { .. } | Cmd::SetModels { .. } => true,
+            // nothing is asking, or waits for a snapshot
+            Cmd::AnswerQuestion { .. } | Cmd::SetModels { .. } | Cmd::SnapshotTaken { .. } => true,
             Cmd::SendMessage { .. } | Cmd::SoftInterrupt { .. } => unreachable!("handled by run"),
         }
     }
@@ -1471,7 +1486,7 @@ impl Mock {
                 self.answer = Some((request_id, answer));
                 Ok(())
             }
-            c @ (Cmd::ListSessions { .. } | Cmd::GetHistory { .. } | Cmd::RuntimeCommand { .. } | Cmd::RevokeRule { .. } | Cmd::SetApprovalMode { .. } | Cmd::ListTools { .. }) => ok(self.idle_cmd(link, c)),
+            c @ (Cmd::ListSessions { .. } | Cmd::GetHistory { .. } | Cmd::RuntimeCommand { .. } | Cmd::RevokeRule { .. } | Cmd::SetApprovalMode { .. } | Cmd::SnapshotTaken { .. } | Cmd::ListTools { .. }) => ok(self.idle_cmd(link, c)),
             _ => ok(link.emit(Ev::Error { code: "invalid_request".into(), message: "The agent is busy. Try again when this turn ends.".into() })),
         }
     }

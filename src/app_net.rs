@@ -411,7 +411,7 @@ fn internet_allows(ips: &[IpAddr], nets: &[(IpAddr, u8)]) -> bool {
 /// Whether `a` is on the network of `net` with prefix length `len` (a short prefix counts as the
 /// address alone, see [`V4_PREFIX_MIN`]).
 fn same_network(a: IpAddr, net: IpAddr, len: u8) -> bool {
-    match (a.to_canonical(), net.to_canonical()) {
+    match (plain(a), net.to_canonical()) {
         (IpAddr::V4(a), IpAddr::V4(n)) => {
             let len = u32::from(if len < V4_PREFIX_MIN { 32 } else { len.min(32) });
             let mask = u32::MAX << (32 - len);
@@ -426,11 +426,23 @@ fn same_network(a: IpAddr, net: IpAddr, len: u8) -> bool {
     }
 }
 
+/// The IPv4 address an IPv6 one carries (mapped, or behind NAT64's well-known prefix, which is how
+/// IPv6-only networks reach IPv4 sites); any other address as it is.
+fn plain(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) if v6.segments()[..6] == [0x64, 0xff9b, 0, 0, 0, 0] => {
+            let [.., a, b, c, d] = v6.octets();
+            Ipv4Addr::new(a, b, c, d).into()
+        }
+        ip => ip,
+    }
+}
+
 /// Whether `ip` is on the public internet: not this computer, and not a private, shared,
 /// link-local, documentation, benchmarking, multicast or reserved range, in IPv4 or IPv6. An
 /// IPv4 address inside IPv6 (mapped, or NAT64's well-known prefix) counts as the IPv4 address.
 pub fn is_public(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
+    match plain(ip) {
         IpAddr::V4(v4) => public_v4(v4),
         IpAddr::V6(v6) => public_v6(v6),
     }
@@ -455,11 +467,6 @@ fn public_v4(ip: Ipv4Addr) -> bool {
 
 fn public_v6(ip: Ipv6Addr) -> bool {
     let s = ip.segments();
-    // NAT64's well-known prefix carries an IPv4 address: how IPv6-only networks reach IPv4 sites
-    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-        let o = ip.octets();
-        return public_v4(Ipv4Addr::new(o[12], o[13], o[14], o[15]));
-    }
     // global unicast only (2000::/3), less protocol assignments (Teredo among them),
     // documentation (both ranges) and 6to4
     s[0] & 0xe000 == 0x2000
@@ -954,5 +961,14 @@ mod tests {
         println!("csp: {}", internet_csp("lpart:"));
         println!("proxy on 127.0.0.1:{}", p.port());
         std::thread::sleep(Duration::from_secs(secs));
+    }
+
+    /// NAT64's form of an address on this computer's own (public) IPv4 network is on it too.
+    #[test]
+    fn this_computers_network_in_nat64_form_counts_as_local() {
+        let nets = [(ip("81.2.69.160"), 24)];
+        for (a, ok) in [("81.2.69.7", false), ("::ffff:81.2.69.7", false), ("64:ff9b::5102:4507", false), ("64:ff9b::5102:4607", true), ("81.2.70.7", true)] {
+            assert_eq!(internet_allows(&[ip(a)], &nets), ok, "{a}");
+        }
     }
 }

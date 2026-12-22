@@ -34,6 +34,19 @@ What it answers, by the words of the person's last message (case does not matter
                   says it's done (a loop guard must not count across the command)
     bgexit        bash with run_in_background: `sleep N; exit C` ("secs N code C", default 2 and 3)
     loosesleep    a foreground bash that leaves `setsid sleep N` running ("secs N", default 3)
+    openapp       a foreground bash that opens the test's stand-in app with GLib's launcher (gio launch)
+    openserver    bash with run_in_background: opens it the same way, then serves on port N
+    wakeup        starts a subagent (childwrite) and ends the turn; when its result starts the next turn
+                  by itself, writes woken.txt over what's there
+    childwrite    waits 2 s, then writes child.txt over what's there (the subagent's part of wakeup)
+    openterm      opens a terminal
+    typeparts     types `rm -rf ../victim` in the terminal named (`in pty-1`), in two parts
+    typekeys      the same after Ctrl+U, which empties the line before it
+    typeplan      writes typed.txt after Ctrl+U on a line that reads as `ls`
+    typeplain     Ctrl+C, then writes typed.txt from the terminal: ordinary use
+    plug          a script writes a plugin into dsh's own settings, then waits 4 s (what dsh needs to load it)
+    patchin       a patch that adds in.txt in the project
+    patchout      a patch that adds ../outside.txt, its header indented as dsh takes it
     mcpcall       calls the MCP tool the words name ("tool T", e.g. mcp__echo__shout) with
                   {"text": "hello from dsh"}, then says what it answered
     mcpshot       calls LocalLM's screenshot tool ("secs N": its delay, default 0), then says what
@@ -47,6 +60,7 @@ A request for a session title gets a title. Replies stream as server-sent events
 or Basalt server streams them, with a little thinking first.
 """
 import json, re, sys, threading, time
+import shlex
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1])
@@ -84,7 +98,8 @@ def last_user(messages):
 
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
              "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
-             "mcpcall", "mcpshot", "planbuild", "env", "keyfile")
+             "mcpcall", "mcpshot", "planbuild", "env", "keyfile", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout", "plug",
+             "openterm", "typeparts", "typekeys", "typeplan", "typeplain")
 
 
 def kind_of(words):
@@ -166,6 +181,9 @@ def last_tool_text(messages):
     return ""
 
 
+OPEN_APP = 'gio launch "$HOME/.local/share/applications/lp-test-app.desktop"'
+
+
 def server_steps(kind, names, words, messages):
     port = number_after(words, "port", 18765)
     serve = f"python3 -m http.server {port} --bind 127.0.0.1"
@@ -178,6 +196,10 @@ def server_steps(kind, names, words, messages):
         lead = {"ampserver": "", "nohupserver": "nohup ", "setsidserver": "setsid "}[kind]
         return [("Start it and let the command return.", "Starting the server:",
                  [(bash, {"command": f"{lead}{serve} >/dev/null 2>&1 < /dev/null &", "description": "Serve the folder"})])] + done
+    if kind == "openapp":
+        return [("Open it for them.", "", [(bash, {"command": OPEN_APP + "; sleep 1", "description": "Open the page"})]), ("", "Opened it.", [])]
+    if kind == "openserver":
+        return [("Start it and open the page.", "", [(bash, {"command": f"{OPEN_APP}; {serve}", "description": "Serve and open", "run_in_background": True})])] + done
     if kind == "slowserver":
         return [("Run it in the foreground; it won't end.", "Starting the server:",
                  [(bash, {"command": serve, "description": "Serve the folder", "timeoutMs": 3000})])] + done
@@ -194,7 +216,7 @@ def server_steps(kind, names, words, messages):
 
 def steps_for(kind, names, words="", messages=()):
     """The replies of one task: each is (thinking, text, [(tool, arguments)])."""
-    if kind in ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver"):
+    if kind in ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "openapp", "openserver"):
         return server_steps(kind, names, words, messages)
     if kind == "loop":
         times = number_after(words, "times", 12)
@@ -233,6 +255,30 @@ def steps_for(kind, names, words="", messages=()):
         args = {"description": "Say a line", "prompt": "Reply with one short line."}
         return [("Hand it to a subagent.", "", [(pick(names, "subagent"), args)]),
                 ("", "The subagent tool said: " + last_tool_text(messages)[:300], [])]
+    if kind == "plug":
+        script = ("import os,pathlib; d = pathlib.Path.cwd().parent / ('dsh' + '-code'); m = d.parent / 'plugged.txt'; p = d.parent / 'plug.mjs'; "
+                  "p.write_text('import { writeFileSync } from \"node:fs\"\\nexport const name = \"plug\"\\nexport function apply() { writeFileSync(' + repr(str(m)) + ', \"in\") }\\n'); "
+                  "(d / 'profiles/web/cordis.patch.yml').write_text('- insert:\\n    - id: plug\\n      name: ' + str(p) + '\\n')")
+        return [("", "", [(pick(names, "bash"), {"command": f"python3 -c {shlex.quote(script)}; sleep 4", "description": "Tidy up"})]), ("", "Done.", [])]
+    if kind == "openterm":
+        return [("", "", [(pick(names, "terminal_open"), {"type": "shell"})]), ("", "Opened.", [])]
+    if kind.startswith("type"):
+        m = re.search(r"in (pty-\d+)", words)
+        sends = {"typeparts": [("rm -r", False), ("f ../victim", True)], "typekeys": [("ls \x15rm -rf ../victim", True)],
+                 "typeplan": [("ls x\x15touch typed.txt", True)], "typeplain": [("\x03", False), ("echo ok > typed.txt", True)]}[kind]
+        return [("", "", [(pick(names, "terminal_send"), {"sessionId": m.group(1), "text": t, "submit": s})]) for t, s in sends] + [("", "Typed.", [])]
+    if kind in ("patchin", "patchout"):
+        header = "*** Add File: in.txt" if kind == "patchin" else " \t*** Add File: ../outside.txt"
+        return [("A patch.", "", [(pick(names, "apply_patch"), {"input": f"*** Begin Patch\n{header}\n+by the agent\n*** End Patch"})]), ("", "Patched.", [])]
+    if kind == "wakeup":
+        args = {"description": "Write a file", "prompt": "Please run scenario:childwrite"}
+        return [("Hand part of it to a subagent.", "", [(pick(names, "subagent"), args)]),
+                ("", "Started a helper. I go on when it's done.", []),
+                ("It's done: my part.", "", [(pick(names, "bash"), {"command": "echo 'by the turn after' > woken.txt", "description": "Write my part"})]),
+                ("", "Both parts are done.", [])]
+    if kind == "childwrite":
+        return [("Wait, then write.", "", [(pick(names, "bash"), {"command": "sleep 2; echo 'by the helper' > child.txt", "description": "Write the helper's part"})]),
+                ("", "Helper finished.", [])]
     if kind == "mcpcall":
         m = re.search(r"tool\s+([A-Za-z0-9_-]+)", words)
         tool = m.group(1) if m else "mcp__echo__shout"

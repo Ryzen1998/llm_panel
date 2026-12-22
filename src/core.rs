@@ -94,16 +94,20 @@ pub struct Core {
     /// The local model the Code screen works with while the profile in use is elsewhere
     /// (`code_models::wants_local`): its profile's id and its server.
     side: Option<(String, Server)>,
-    /// The Code screen's agent works (its app says so): its local model isn't idle.
-    pub code_busy: bool,
     own_only: bool,
     ctx: Repaint,
     ctx_sel: u64,
     live: Option<Live>,
     compacting: Option<Compacting>,
+    /// How each chat's last reply was asked for, by chat id: a summary of it is asked for likewise.
+    asked: HashMap<String, api::Asked>,
     /// Title being generated, and the client that asked (`None` for an automatic title).
     title_rx: Option<(Receiver<(String, Result<String, String>)>, Option<u64>)>,
     last_activity: Instant,
+    /// What the Code screen's agent does with the model (the Qt app's; nothing for the daemon).
+    pub agent: crate::agent_use::AgentUse,
+    /// A minute of the idle time (tests: less).
+    pub idle_minute: Duration,
     /// A send waiting for the model to become ready, and when it was queued.
     queued: Option<(PendingSend, Instant)>,
     /// A send whose attachments are being read on a worker thread.
@@ -156,14 +160,16 @@ impl Core {
             s,
             server,
             side: None,
-            code_busy: false,
             own_only: false,
             ctx,
             ctx_sel,
             live: None,
             compacting: None,
+            asked: HashMap::new(),
             title_rx: None,
             last_activity: Instant::now(),
+            agent: Default::default(),
+            idle_minute: Duration::from_secs(60),
             queued: None,
             loading: None,
             fresh: HashMap::new(),
@@ -345,6 +351,18 @@ impl Core {
     /// The artifact rule for the next reply, if any.
     fn reply_rule(&self) -> Option<&str> {
         self.artifacts_rule.as_deref().filter(|_| self.s.artifacts)
+    }
+
+    /// Whether anything is kept of how this chat's last reply was asked for.
+    pub fn asked_for(&self, chat_id: &str) -> bool {
+        self.asked.contains_key(chat_id)
+    }
+
+    /// What a reply's system message gets besides the instructions: the memory block, then the
+    /// artifact rule (a client's own, while its switch is on).
+    fn reply_extra(&self) -> Option<String> {
+        let extra: Vec<String> = memory::for_prompt(&self.s).into_iter().chain(self.reply_rule().map(String::from)).collect();
+        (!extra.is_empty()).then(|| extra.join("\n\n"))
     }
 
     /// Tokens the artifact rule adds to every reply's request right now.
@@ -566,6 +584,7 @@ impl Core {
         if self.temps.values().any(|t| *t == id) {
             return;
         }
+        self.asked.remove(&id);
         if self.live.as_ref().is_some_and(|l| l.chat_id == id) {
             if let Some(l) = self.live.take() {
                 l.stream.cancel.store(true, Ordering::Relaxed);
@@ -926,6 +945,7 @@ impl Core {
                         // nor are the API keys
                         s.profiles = std::mem::take(&mut self.s.profiles);
                         s.keys_seen = std::mem::take(&mut self.s.keys_seen);
+                        s.keep_file = self.s.keep_file;
                         self.s = s;
                         self.sync_side();
                         self.save_settings();
@@ -1219,10 +1239,9 @@ impl Core {
         }
         let n = self.chats[ci].messages.len();
         let start = self.chats[ci].compact.as_ref().map(|c| c.upto).unwrap_or(0).min(n - 1);
-        // the memory block, then the artifact rule (a client's own, while its switch is on)
-        let extra: Vec<String> = memory::for_prompt(&self.s).into_iter().chain(self.reply_rule().map(String::from)).collect();
-        let extra = (!extra.is_empty()).then(|| extra.join("\n\n"));
-        let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..n - 1], extra.as_deref());
+        let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..n - 1], self.reply_extra().as_deref());
+        self.asked.retain(|id, _| self.chats.iter().any(|c| c.id == *id));
+        self.asked.insert(chat_id.clone(), api::Asked::new(&profile, &self.chats[ci], &msgs, &sampling));
         let stream = api::stream_reply(profile, msgs, sampling, self.ctx.clone());
         self.live = Some(Live { chat_id, stream, t0: Instant::now(), t_answer: None, usage: None, speed: None });
         self.changed(ci);
@@ -1325,10 +1344,11 @@ impl Core {
         let chat = &self.chats[ci];
         let upto = chat.messages.len() - if then_reply { 1 } else { 0 };
         let start = chat.compact.as_ref().map(|c| c.upto).unwrap_or(0).min(upto);
-        // (the summary is of the conversation: the memory note stays out of it)
-        let msgs = api::api_messages(&self.s, chat, &chat.messages[start..upto], None);
+        // asked for as the last reply was, for the server's prompt cache (the prompt keeps the memory
+        // note out of the summary)
+        let ask = api::summary_ask(&self.s, chat, &chat.messages[start..upto], self.reply_extra().as_deref(), self.asked.get(chat_id));
         let cancel = Arc::new(AtomicBool::new(false));
-        let rx = api::compact(self.s.profile().clone(), msgs, cancel.clone(), self.ctx.clone());
+        let rx = api::compact(self.s.profile().clone(), ask, cancel.clone(), self.ctx.clone());
         self.compacting = Some(Compacting { chat_id: chat_id.to_string(), upto, then_reply, client, rx, cancel });
     }
 
@@ -1427,15 +1447,18 @@ impl Core {
 
         // the idle time counts from when the model is ready, however long it took to load
         let ready = self.local_server().is_some_and(|s| s.info().status == Status::Ready);
-        if self.code_busy || (ready && self.last_state.as_ref().is_some_and(|l| l.local.as_ref().is_none_or(|l| l.status != Status::Ready))) {
+        if ready && self.last_state.as_ref().is_some_and(|l| l.local.as_ref().is_none_or(|l| l.status != Status::Ready)) {
             self.last_activity = Instant::now();
+            self.agent.ready();
         }
         // unload the local model after the idle timeout, unless an external agent is using it or it
         // was started some other way (it may be serving other clients)
+        let limit = self.idle_minute * self.s.idle_unload_mins;
         if self.s.idle_unload_mins > 0
             && !self.busy()
             && ready
-            && self.last_activity.elapsed().as_secs() >= self.s.idle_unload_mins as u64 * 60
+            && self.last_activity.elapsed() >= limit
+            && self.agent.idle_for(limit)
         {
             let external = !self.local_server().is_some_and(Server::started_by_panel)
                 || hermes_in_use()
@@ -1444,10 +1467,11 @@ impl Core {
                 || !aider_pids().is_empty();
             if external {
                 self.last_activity = Instant::now();
-            } else {
+            } else if self.agent.unload(limit, || {
                 if let Some(s) = self.local_server() {
                     s.stop();
                 }
+            }) {
                 self.last_activity = Instant::now();
                 self.toast(format!("Model unloaded after {} min idle", self.s.idle_unload_mins));
             }
@@ -1465,5 +1489,38 @@ impl Core {
             self.last_state = Some(st.clone());
             self.out.push((None, Ev::State(st)));
         }
+    }
+}
+
+#[cfg(test)]
+mod audit_data {
+    use super::*;
+    use crate::platform::user::real_home;
+    use serde_json::json;
+
+    /// `panel-state.json` that can't be read right now (permissions, an I/O error) must not be
+    /// replaced by the defaults: `Settings::load` can't back it up (the backup reads it too), and
+    /// the core saves its settings on shutdown whatever happened, so the user's profiles (and
+    /// their API keys) are gone.
+    #[test]
+    fn unreadable_settings_are_not_saved_over() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        assert!(!home.is_empty() && !real_home().is_some_and(|h| h.trim_end_matches('/') == home.trim_end_matches('/')), "run under a fake HOME");
+        std::fs::create_dir_all(store::root()).unwrap();
+        let path = store::root().join("panel-state.json");
+        let mine = r#"{"profiles":[{"name":"My remote","is_remote":true,"base_url":"https://example.invalid/v1","api_key":"sk-secret","model":"m"}],"system":"be brief"}"#;
+        std::fs::write(&path, mine).unwrap();
+        crate::platform::fs::set_mode(&path, 0o000).unwrap();
+        let mut core = Core::with(Settings::load(), Repaint::default());
+        core.own_server_only();
+        assert!(core.s.load_error.is_some());
+        // a setting changed makes new settings out of these: they stay unsaved too
+        core.handle(1, Cmd::SetSetting { key: "system".into(), value: json!("x") });
+        core.shutdown(false);
+        crate::platform::fs::set_mode(&path, 0o600).unwrap();
+        let now = std::fs::read_to_string(&path).unwrap();
+        let backups: Vec<_> = std::fs::read_dir(store::root()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("corrupt")).collect();
+        let _ = std::fs::remove_file(&path);
+        assert!(now.contains("sk-secret") || !backups.is_empty(), "the user's settings were replaced by the defaults and no copy was kept:\n{}", &now[..now.len().min(200)]);
     }
 }

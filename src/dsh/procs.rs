@@ -38,6 +38,8 @@ pub enum Kind {
     Process,
     /// Still running from LLM Panel's last run, which ended without stopping it (a crash).
     Leftover,
+    /// An app the agent opened on the user's desktop (`opened`): only its own Stop ends it.
+    Desktop,
 }
 
 impl Kind {
@@ -48,6 +50,7 @@ impl Kind {
             Kind::Terminal => "terminal",
             Kind::Process => "process",
             Kind::Leftover => "leftover",
+            Kind::Desktop => "desktop",
         }
     }
 }
@@ -97,7 +100,7 @@ impl Status {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     /// Unique and stable for the row's whole life: `job:<session>:<job>`,
-    /// `term:<session>:<terminal>`, `other:<group>`, `last:<id>`. (Should a group's number come
+    /// `term:<session>:<terminal>`, `other:<group>`, `app:<pid>`, `last:<id>`. (Should a group's number come
     /// back while an ended row still has it, the ended row's id gets `~<ended ms>`.)
     pub id: String,
     pub kind: Kind,
@@ -123,6 +126,12 @@ impl Row {
     /// is part of the coding agent, and ends with it.
     pub fn mcp_server(&self) -> Option<&str> {
         self.id.strip_prefix("mcp:")?.split(':').next()
+    }
+
+    /// An app the agent opened on the desktop: like a server's row, it doesn't keep dsh up and isn't
+    /// counted for the quit prompt or stopped by Stop all, since it's the user's and outlives dsh.
+    pub fn desktop_app(&self) -> bool {
+        self.kind == Kind::Desktop
     }
 
     /// The addresses to open: `localhost:<port>`.
@@ -296,6 +305,8 @@ pub struct Proc {
     pub terminal_session: Option<String>,
     /// The MCP server it runs (or a process of): its name in dsh ([`super::mcp::MARK_ENV`]).
     pub mcp: Option<String>,
+    /// The app opened on the user's desktop it belongs to, by its first process ([`super::opened`]).
+    pub app: Option<i32>,
 }
 
 /// A command line for the list: the arguments with spaces, the first line only.
@@ -316,6 +327,9 @@ pub struct Targets {
     pub pgids: Vec<i32>,
     pub cgroups: Vec<String>,
     pub pids: Vec<(i32, u64)>,
+    /// The processes are those of an app opened on the desktop, and its own Stop was pressed: for any
+    /// other target such processes are left out.
+    pub app: bool,
 }
 
 impl Targets {
@@ -401,7 +415,9 @@ pub fn project_holding<'a>(folder: &str, projects: impl IntoIterator<Item = &'a 
 }
 
 pub fn build(i: &Inputs) -> Built {
-    let procs = i.procs;
+    // apps opened on the desktop are nobody's: not their command's, not a terminal's
+    let (apps, procs): (Vec<Proc>, Vec<Proc>) = i.procs.iter().cloned().partition(|p| p.app.is_some());
+    let procs = procs.as_slice();
     let mut children: HashMap<i32, Vec<usize>> = HashMap::new();
     for (n, p) in procs.iter().enumerate() {
         children.entry(p.ppid).or_default().push(n);
@@ -636,6 +652,30 @@ pub fn build(i: &Inputs) -> Built {
             id,
         });
     }
+    // a row for each app, its Stop by its processes alone: it shares its group and scope with the
+    // command that opened it
+    let mut by_app: std::collections::BTreeMap<i32, Vec<&Proc>> = Default::default();
+    for p in &apps {
+        by_app.entry(p.app.unwrap_or(p.pid)).or_default().push(p);
+    }
+    for (app, members) in by_app {
+        let first = members.iter().min_by_key(|p| (p.pid != app, p.start_ms, p.pid)).expect("an app has a process");
+        let id = format!("app:{app}");
+        let mut ports: Vec<u16> = members.iter().flat_map(|p| i.ports.get(&p.pid).cloned().unwrap_or_default()).collect();
+        ports.sort_unstable();
+        ports.dedup();
+        built.targets.insert(id.clone(), Targets { pids: members.iter().map(|p| (p.pid, p.start)).collect(), app: true, ..Default::default() });
+        built.rows.push(Row {
+            status: status_of(&id, false),
+            kind: Kind::Desktop,
+            label: first.cmd.clone(),
+            project: holding(&first.cwd),
+            started_ms: first.start_ms,
+            ended_ms: 0,
+            ports,
+            id,
+        });
+    }
     built.rows.sort_by(|a, b| (a.started_ms, &a.id).cmp(&(b.started_ms, &b.id)));
     built
 }
@@ -663,6 +703,9 @@ pub struct Saved {
     pub dsh_pid: i32,
     #[serde(default)]
     pub dsh_start: u64,
+    /// When that dsh started, in ms since the epoch.
+    #[serde(default)]
+    pub dsh_ms: u64,
     #[serde(default)]
     pub rows: Vec<SavedRow>,
 }
@@ -683,14 +726,17 @@ pub struct SavedRow {
     pub cgroups: Vec<String>,
 }
 
-/// The saved form of the rows (rows from last time keep their first id).
-pub fn save(boot: Option<String>, dsh_pid: i32, dsh_start: u64, rows: &[Row], targets: &HashMap<String, Targets>) -> Saved {
+/// The saved form of the rows (rows from last time keep their first id). Apps opened on the desktop
+/// aren't kept: they're found again by their marks.
+pub fn save(boot: Option<String>, dsh_pid: i32, dsh_start: u64, dsh_ms: u64, rows: &[Row], targets: &HashMap<String, Targets>) -> Saved {
     Saved {
         boot,
         dsh_pid,
         dsh_start,
+        dsh_ms,
         rows: rows
             .iter()
+            .filter(|r| !r.desktop_app())
             .filter_map(|r| {
                 let t = targets.get(&r.id)?;
                 (!t.pids.is_empty()).then(|| SavedRow {
@@ -708,12 +754,12 @@ pub fn save(boot: Option<String>, dsh_pid: i32, dsh_start: u64, rows: &[Row], ta
     }
 }
 
-/// The saved rows whose processes still run (`alive(pid, start)`), as rows from last time (kind
-/// [`Kind::Leftover`]) with
-/// what their Stop acts on. A process group counts only while one of its saved processes runs;
-/// only dsh's own scopes are taken from the file. Nothing, if it was saved before a reboot
+/// The saved rows whose processes still run, as rows from last time (kind [`Kind::Leftover`]) with
+/// what their Stop acts on. `group_of(pid, start)` is the process group of that very process, if it
+/// still runs: a saved group counts only while one of its saved processes is in it (its number may
+/// be someone else's by now), and only dsh's own scopes are taken from the file. Nothing, if it was saved before a reboot
 /// (`boot`: this boot's id).
-pub fn from_last_time(saved: &Saved, boot: Option<&str>, alive: impl Fn(i32, u64) -> bool) -> Vec<(Row, Targets)> {
+pub fn from_last_time(saved: &Saved, boot: Option<&str>, group_of: impl Fn(i32, u64) -> Option<i32>) -> Vec<(Row, Targets)> {
     if saved.boot.as_deref() != boot {
         return Vec::new();
     }
@@ -721,7 +767,7 @@ pub fn from_last_time(saved: &Saved, boot: Option<&str>, alive: impl Fn(i32, u64
         .rows
         .iter()
         .filter_map(|r| {
-            let pids: Vec<(i32, u64)> = r.pids.iter().copied().filter(|&(p, s)| alive(p, s)).collect();
+            let (pids, now): (Vec<(i32, u64)>, Vec<i32>) = r.pids.iter().filter_map(|&(p, s)| group_of(p, s).map(|g| ((p, s), g))).unzip();
             if pids.is_empty() {
                 return None;
             }
@@ -736,7 +782,8 @@ pub fn from_last_time(saved: &Saved, boot: Option<&str>, alive: impl Fn(i32, u64
                 ports: Vec::new(),
             };
             let cgroups = r.cgroups.iter().filter(|c| is_dsh_scope(c)).cloned().collect();
-            Some((row, Targets { pgids: r.pgids.clone(), cgroups, pids }))
+            let pgids = r.pgids.iter().copied().filter(|g| now.contains(g)).collect();
+            Some((row, Targets { pgids, cgroups, pids, app: false }))
         })
         .collect()
 }
@@ -943,27 +990,62 @@ mod tests {
     }
 
     #[test]
+    fn an_app_opened_on_the_desktop_is_a_row_of_its_own() {
+        // `xdg-open` in a command that still runs: the browser is under it, in its group and scope
+        let scope = Some("/a/dsh-subprocess-10-ab.scope".to_string());
+        let mut sh = agent(p(20, 10, 20, 1000, "/bin/bash -c xdg-open http://x; npm run dev"));
+        let mut web = agent(p(21, 20, 20, 1100, "/usr/bin/browser http://x"));
+        let mut tab = p(22, 21, 20, 1200, "/usr/bin/browser --tab");
+        let mut dev = agent(p(23, 20, 20, 1300, "node dev.js"));
+        for x in [&mut sh, &mut web, &mut tab, &mut dev] {
+            x.cgroup = scope.clone();
+        }
+        (web.app, tab.app) = (Some(21), Some(21));
+        let (projects, ports) = (HashMap::new(), HashMap::new());
+        let b = build(&Inputs {
+            dsh_pid: 10,
+            dsh_cgroup: None,
+            procs: &[sh, web, tab, dev],
+            jobs: &[job("j1", "bash", "xdg-open http://x; npm run dev", "running", 1000)],
+            terminals: &[],
+            projects: &projects,
+            ports: &ports,
+            stopping: &HashSet::new(),
+            servers: &HashMap::new(),
+            now_ms: 100_000,
+        });
+        let rows: Vec<(&str, Kind, &str)> = b.rows.iter().map(|r| (r.id.as_str(), r.kind, r.label.as_str())).collect();
+        assert_eq!(rows, [("job:s1:j1", Kind::Background, "xdg-open http://x; npm run dev"), ("app:21", Kind::Desktop, "/usr/bin/browser http://x")]);
+        assert_eq!(b.targets["job:s1:j1"].pids.iter().map(|p| p.0).collect::<Vec<_>>(), [20, 23]);
+        let t = &b.targets["app:21"];
+        assert_eq!((t.pids.len(), t.pgids.len(), t.cgroups.len(), t.app), (2, 0, 0, true));
+        assert!(save(None, 10, 1, 1, &b.rows, &b.targets).rows.iter().all(|r| r.id != "app:21"));
+    }
+
+    #[test]
     fn what_still_runs_is_listed_from_last_time() {
         let row = Row { id: "other:500".into(), kind: Kind::Process, label: "python3 -m http.server 8003".into(), project: "/p".into(), status: Status::Running, started_ms: 7, ended_ms: 0, ports: vec![8003] };
         let scope = "/user.slice/user-1000.slice/user@1000.service/app.slice/dsh-subprocess-10-a1b2c3d4e5f6.scope";
         let app = "/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-llm\\x2dpanel-1.scope";
-        let t = Targets { pgids: vec![500], cgroups: vec![scope.into(), app.into()], pids: vec![(500, 70), (501, 71)] };
+        let t = Targets { pgids: vec![500, 600], cgroups: vec![scope.into(), app.into()], pids: vec![(500, 70), (501, 71)], app: false };
         let boot = Some("b1".to_string());
-        let saved = save(boot.clone(), 10, 1, std::slice::from_ref(&row), &HashMap::from([("other:500".to_string(), t)]));
+        let saved = save(boot.clone(), 10, 1, 5, std::slice::from_ref(&row), &HashMap::from([("other:500".to_string(), t)]));
         let text = serde_json::to_string(&saved).unwrap();
         let back: Saved = serde_json::from_str(&text).unwrap();
         assert_eq!(back, saved);
-        let last = from_last_time(&back, Some("b1"), |pid, start| pid == 501 && start == 71);
+        let last = from_last_time(&back, Some("b1"), |pid, start| (pid == 501 && start == 71).then_some(500));
         assert_eq!(last.len(), 1);
         assert_eq!(last[0].0.id, "last:other:500");
         assert_eq!((last[0].0.kind, last[0].0.status), (Kind::Leftover, Status::Running));
         assert_eq!(last[0].1.pids, vec![(501, 71)]);
+        // a group none of them is in any more isn't theirs
+        assert_eq!(last[0].1.pgids, vec![500]);
         // only dsh's own scopes are taken from the file
         assert_eq!(last[0].1.cgroups, vec![scope.to_string()]);
-        assert!(from_last_time(&back, Some("b1"), |_, _| false).is_empty());
+        assert!(from_last_time(&back, Some("b1"), |_, _| None).is_empty());
         // after a reboot a pid and start time can name another process: nothing is listed
-        assert!(from_last_time(&back, Some("b2"), |_, _| true).is_empty());
+        assert!(from_last_time(&back, Some("b2"), |_, _| Some(500)).is_empty());
         // a row from last time saved again keeps its id
-        assert_eq!(save(boot, 0, 0, &[last[0].0.clone()], &HashMap::from([(last[0].0.id.clone(), last[0].1.clone())])).rows[0].id, "other:500");
+        assert_eq!(save(boot, 0, 0, 0, &[last[0].0.clone()], &HashMap::from([(last[0].0.id.clone(), last[0].1.clone())])).rows[0].id, "other:500");
     }
 }

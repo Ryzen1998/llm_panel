@@ -8,6 +8,7 @@
 //! changed through a `repaint::Repaint`.
 
 pub mod agent;
+pub mod agent_use;
 pub mod api;
 pub mod apps;
 pub mod old_artifacts;
@@ -15,6 +16,7 @@ pub mod artifact_apps;
 pub mod app_net;
 pub mod code_models;
 pub mod code_state;
+pub mod transcript;
 pub mod core;
 pub mod daemon;
 pub mod dsh;
@@ -37,4 +39,5 @@ pub mod server;
 pub mod setup;
 pub mod shot;
 pub mod store;
+pub mod term_core;
 pub mod vendor;

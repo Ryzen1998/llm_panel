@@ -351,6 +351,11 @@ pub fn running(pid: i32) -> bool {
     pid > 0 && open(pid as u32, PROCESS_QUERY_LIMITED_INFORMATION).is_some_and(|h| still_active(h.0))
 }
 
+/// The process has ended (here nothing tells that one is on its way out).
+pub fn ending(pid: i32) -> bool {
+    !running(pid)
+}
+
 /// One process in a snapshot: pid, parent pid, program file name.
 struct Entry {
     pid: u32,
@@ -795,6 +800,11 @@ pub fn cwd(_pid: i32) -> Option<std::path::PathBuf> {
 /// Windows has no control groups.
 pub fn cgroup_kill(_path: &str) -> bool {
     false
+}
+
+/// Windows has no control groups to move a process between.
+pub fn own_scope(_pids: &[i32], _unit: &str) -> Result<(), String> {
+    Err("there are no scopes on Windows".into())
 }
 
 /// Ends a process and everything it started at once (`taskkill /T /F`).

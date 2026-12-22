@@ -15,12 +15,15 @@ pub mod backend;
 pub mod client;
 pub mod conv;
 pub mod gate;
+pub mod home;
 pub mod mcp;
 pub mod models;
+pub mod opened;
 pub mod policy;
 pub mod procs;
 pub mod run;
 pub mod settings;
+pub mod typed;
 pub mod watch;
 
 /// The variable dsh reads the model server's key from (`apiKeyEnv` in the patch).
@@ -195,7 +198,7 @@ mod tests {
         assert_eq!((v["api"].as_str(), v["baseURL"].as_str(), v["apiKeyEnv"].as_str()), (Some("anthropic-messages"), Some("https://api.anthropic.com"), Some("LOCALLM_NO_KEY")));
         assert_eq!(v["models"][0]["compat"]["forceAdaptiveThinking"], true);
         assert!(v["models"][0]["reasoningEfforts"].get("off").is_none());
-        assert_eq!(v["models"][1], serde_json::json!({"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5"}), "dsh's catalog knows it");
+        assert_eq!(v["models"][1], serde_json::json!({"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "compat": {"supportsMessageThreads": false}}), "dsh's catalog knows it");
         let r = models::routes(&profs, 262144);
         let k = r[1].key.as_ref().unwrap();
         assert_eq!(k.for_gate(), serde_json::json!({"base": "https://api.anthropic.com", "header": "x-api-key", "value": "sk-ant-secret"}));

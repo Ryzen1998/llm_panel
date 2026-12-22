@@ -16,6 +16,7 @@ use crate::repaint::Repaint;
 use crate::review;
 use crate::server::Status;
 use crate::shot::Phase;
+use crate::transcript::Items;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -162,7 +163,7 @@ pub enum Out {
 pub struct Pic {
     /// MIME type and plain base64, as jcode takes them.
     pub mime: String,
-    pub data: String,
+    pub data: Arc<str>,
     /// Its small copy's key (the same as Chat's for the same picture).
     pub key: u64,
     /// Width and height in pixels, from the file's header; 0 if it couldn't be read.
@@ -178,7 +179,7 @@ impl Pic {
             .ok()
             .and_then(|b| image::ImageReader::new(std::io::Cursor::new(b)).with_guessed_format().ok()?.into_dimensions().ok())
             .map_or([0, 0], |(w, h)| [w, h]);
-        Pic { mime: mime.into(), data, key, size }
+        Pic { mime: mime.into(), data: data.into(), key, size }
     }
 
     /// From a pasted, dropped or picked picture.
@@ -187,7 +188,7 @@ impl Pic {
     }
 
     pub fn image(&self) -> agent::Image {
-        (self.mime.clone(), self.data.clone())
+        (self.mime.clone(), self.data.to_string())
     }
 }
 
@@ -313,7 +314,7 @@ pub struct Step {
     pub open: bool,
     /// Show the whole output or diff instead of a preview.
     pub all: bool,
-    pub diff: Option<Diff>,
+    pub diff: Option<Arc<Diff>>,
     /// The permission request waiting on this step.
     pub request: Option<String>,
     pub description: String,
@@ -376,8 +377,12 @@ impl Step {
         if self.input.is_null() && !self.raw.trim().is_empty() {
             self.input = serde_json::from_str(&self.raw).unwrap_or_else(|_| Value::String(self.raw.clone()));
         }
+        if !self.input.is_null() {
+            // (a file written is long: once is enough)
+            self.raw = String::new();
+        }
         if self.diff.is_none() {
-            self.diff = diff_for(&self.name, &self.input, project);
+            self.diff = diff_for(&self.name, &self.input, project).map(Arc::new);
         }
     }
 
@@ -621,7 +626,7 @@ pub struct CodeState {
     pub session: Option<String>,
     pub title: Option<String>,
     pub model: Option<String>,
-    pub items: Vec<Item>,
+    pub items: Items,
     pub running: bool,
     pub turn_t0: Option<Instant>,
     pub turn_steps: usize,
@@ -795,6 +800,13 @@ pub struct Review {
     pub running: Option<(Job, Receiver<JobDone>)>,
     /// The turn in flight is reviewed when it ends.
     pub armed: bool,
+    /// The turn in flight isn't the screen's: a subagent works on after its turn. Reviewed when the
+    /// next turn ends (its result starts one), or before the next message goes.
+    pub helper: bool,
+    /// The turn about to end leaves a subagent at work ([`Ev::HelpersWork`]).
+    pub stays: bool,
+    /// The engine holds the agent's calls until the snapshot being taken is done (its number).
+    pub asked: Option<u64>,
     /// When the last reviewed turn ended.
     pub last_end: Option<Instant>,
     /// Where the transcript of the task in flight begins.
@@ -818,7 +830,7 @@ pub struct Review {
 pub struct Row {
     pub change: review::Change,
     /// `None` for binary files and files too big to show.
-    pub diff: Option<Diff>,
+    pub diff: Option<Arc<Diff>>,
     pub open: bool,
     pub all: bool,
     /// Changed while the user used the terminal, and not by an edit of the agent's: it may hold
@@ -835,7 +847,7 @@ impl Row {
             (Text(a), Missing) => Some(unified(a, "", true)),
             _ => None,
         };
-        Row { change, diff, open: false, all: false, yours: false }
+        Row { change, diff: diff.map(Arc::new), open: false, all: false, yours: false }
     }
 }
 
@@ -972,7 +984,7 @@ impl CodeState {
             session: None,
             title: None,
             model: None,
-            items: vec![],
+            items: Items::default(),
             running: false,
             turn_t0: None,
             turn_steps: 0,
@@ -1264,6 +1276,7 @@ impl CodeState {
         }
         self.items.clear();
         self.running = false;
+        (self.review.helper, self.review.asked) = (false, None);
         self.compacting = false;
         self.title = None;
         // the next session's level is never assumed: its first message carries the Think level
@@ -1500,6 +1513,12 @@ impl CodeState {
             self.phase = "snapshot".into();
             let id = h.id;
             self.held = Some(h);
+            // (what a subagent changed since the last turn is listed first: a snapshot on its own
+            // would take it for the user's)
+            if std::mem::take(&mut self.review.helper) && std::mem::take(&mut self.review.armed) {
+                self.note_review_task();
+                self.queue_job(Job::Finish);
+            }
             self.queue_job(Job::Prepare(Then::Send(id)));
             return;
         }
@@ -1607,11 +1626,14 @@ impl CodeState {
     }
 
     pub fn close_asks(&mut self) {
-        for it in &mut self.items {
-            if let Item::Step(s) = it {
-                s.ask = None;
-            }
-        }
+        self.items.change(
+            |_, it| matches!(it, Item::Step(s) if s.ask.is_some()),
+            |_, it| {
+                if let Item::Step(s) = it {
+                    s.ask = None;
+                }
+            },
+        );
     }
 
     /// Answers the question of step `i` with its `n`-th option.
@@ -1839,6 +1861,35 @@ impl CodeState {
         }
     }
 
+    /// What runs now is reviewed: with the snapshot it has, else a new one.
+    fn cover(&mut self) {
+        if self.review.armed || self.preparing() {
+            return;
+        }
+        self.arm_review();
+        // jcode doesn't wait for a snapshot, so a turn right after another keeps that one's: a new
+        // one could be too late. dsh holds the agent's calls until it's taken.
+        let holds = self.engine.as_ref().is_some_and(|e| e.name == "dsh");
+        if holds || !self.review.last_end.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+            self.queue_job(Job::Prepare(Then::Nothing));
+        }
+    }
+
+    /// A snapshot is being taken, or is about to be.
+    fn preparing(&self) -> bool {
+        self.review.running.iter().map(|(j, _)| j).chain(&self.review.jobs).any(|j| matches!(j, Job::Prepare(_)))
+    }
+
+    /// Tells the engine that its calls may run (`ok`) or can't, once no snapshot is on its way.
+    fn answer_snapshot(&mut self, ok: bool) {
+        if self.preparing() {
+            return;
+        }
+        if let (Some(n), Some(sid)) = (self.review.asked.take(), self.session.clone()) {
+            self.send_cmd(Cmd::SnapshotTaken { session_id: sid, n, ok });
+        }
+    }
+
     /// A reviewed task begins: notes where its transcript starts and the terminal's activity, so
     /// files changed from the terminal during it can be told apart.
     pub fn arm_review(&mut self) {
@@ -1892,6 +1943,7 @@ impl CodeState {
         if matches!(job, Job::Finish | Job::Load) && !self.review.rows.is_empty() {
             self.review.collapsed = false;
         }
+        let noted = matches!(job, Job::Prepare(_)).then_some(done.result.is_ok());
         match (job, done.result) {
             (Job::Prepare(Then::Send(id)), Ok(())) => match self.held.take_if(|h| h.id == id) {
                 Some(h) => {
@@ -1962,7 +2014,9 @@ impl CodeState {
             }
             (Job::Prepare(Then::Nothing), Err(e)) => {
                 self.review.armed = false;
-                self.note(Glyph::Warning, format!("Review mode couldn't take its snapshot, so this turn's changes can't be reviewed. {e}"), Tone::Err);
+                self.review.helper = false;
+                let what = if self.engine.as_ref().is_some_and(|e| e.name == "dsh") { "the agent can't change anything in this turn" } else { "this turn's changes can't be reviewed" };
+                self.note(Glyph::Warning, format!("Review mode couldn't take its snapshot, so {what}. {e}"), Tone::Err);
             }
             (Job::Reject(_), r) => {
                 for f in done.done {
@@ -1976,6 +2030,9 @@ impl CodeState {
             }
             (_, Err(e)) => self.out.push(Out::ToastErr(e)),
             _ => {}
+        }
+        if let Some(ok) = noted {
+            self.answer_snapshot(ok);
         }
     }
 
@@ -1999,7 +2056,7 @@ impl CodeState {
         for ev in evs {
             self.on_event(ev);
         }
-        if self.review.armed && !self.running {
+        if self.review.armed && !self.running && !self.review.helper {
             self.review.armed = false;
             self.review.last_end = Some(Instant::now());
             self.note_review_task();
@@ -2052,12 +2109,18 @@ impl CodeState {
         }
     }
 
-    /// The step for `call_id`; an empty id means the newest one.
+    /// Where the step for `call_id` is; an empty id means the newest one.
+    pub fn step_at(&self, call_id: &str) -> Option<usize> {
+        self.items.iter().rposition(|it| matches!(it, Item::Step(s) if call_id.is_empty() || s.call_id == call_id))
+    }
+
+    /// The step for `call_id`, to change it (its row is made again); an empty id means the newest one.
     pub fn step_mut(&mut self, call_id: &str) -> Option<&mut Step> {
-        self.items.iter_mut().rev().find_map(|it| match it {
-            Item::Step(s) if call_id.is_empty() || s.call_id == call_id => Some(s.as_mut()),
+        let i = self.step_at(call_id)?;
+        match self.items.get_mut(i) {
+            Some(Item::Step(s)) => Some(s),
             _ => None,
-        })
+        }
     }
 
     pub fn note(&mut self, icon: Glyph, text: impl Into<String>, tone: Tone) {
@@ -2092,26 +2155,26 @@ impl CodeState {
                 // ran was cut short (code-error.png)
                 if self.running {
                     self.close_thinking(None);
-                    for it in &mut self.items {
-                        if let Item::Step(s) = it {
-                            s.ask = None;
-                            if !s.finished() {
-                                s.request = None;
-                                s.state = if s.state == StepState::Waiting { StepState::Denied } else { StepState::Stopped };
-                            }
-                        }
-                    }
+                    self.end_open_steps();
                 }
                 // and what went on in the background ended with it (its row's clock stops too)
-                for it in &mut self.items {
-                    if let Item::Step(s) = it
-                        && let Some(bg) = s.background.as_mut()
-                    {
-                        bg.end_with_agent();
-                    }
-                }
+                self.items.change(
+                    |_, it| matches!(it, Item::Step(s) if s.background.as_ref().is_some_and(agent::Background::running)),
+                    |_, it| {
+                        if let Item::Step(s) = it
+                            && let Some(bg) = s.background.as_mut()
+                        {
+                            bg.end_with_agent();
+                        }
+                    },
+                );
                 self.running = false;
+                (self.review.helper, self.review.asked) = (false, None);
                 return;
+            }
+            // a session that isn't the one shown: nobody notes its files
+            Ev::SnapshotNeeded { session_id, n } if self.session.as_deref() != Some(session_id.as_str()) => {
+                return self.send_cmd(Cmd::SnapshotTaken { session_id: session_id.clone(), n: *n, ok: false });
             }
             Ev::Sessions { sessions } => {
                 self.sessions = sessions.clone();
@@ -2310,8 +2373,9 @@ impl CodeState {
                 }
             }
             Ev::TextDelta { text, message_id, .. } => {
-                match self.items.last_mut() {
-                    Some(Item::Text { text: t, id }) if message_id.is_none() || *id == message_id => t.push_str(&text),
+                let goes_on = matches!(self.items.last(), Some(Item::Text { id, .. }) if message_id.is_none() || *id == message_id);
+                match self.items.last_mut().filter(|_| goes_on) {
+                    Some(Item::Text { text: t, .. }) => t.push_str(&text),
                     _ => self.items.push(Item::Text { text, id: message_id }),
                 }
                 self.close_thinking(None);
@@ -2347,10 +2411,11 @@ impl CodeState {
                 self.items.push(Item::Step(Box::new(s)));
             }
             Ev::ToolInputDelta { call_id, delta, .. } => {
-                if let Some(s) = self.step_mut(&call_id) {
+                // (what comes once the input is known adds nothing)
+                if let Some(s) = self.step_mut(&call_id).filter(|s| s.input.is_null()) {
                     s.raw.push_str(&delta);
                     // complete JSON: read the file for the diff now, before the tool changes it
-                    if s.input.is_null() && s.raw.trim_end().ends_with('}') {
+                    if s.raw.trim_end().ends_with('}') {
                         if let Ok(v) = serde_json::from_str::<Value>(&s.raw) {
                             s.input = v;
                             s.settle_input(project.as_deref());
@@ -2359,7 +2424,7 @@ impl CodeState {
                 }
             }
             Ev::ToolCall { call_id, name, input, .. } => {
-                if self.step_mut(&call_id).is_none() {
+                if self.step_at(&call_id).is_none() {
                     self.turn_steps += 1;
                     self.items.push(Item::Step(Box::new(Step::new(call_id.clone(), name))));
                 }
@@ -2442,7 +2507,7 @@ impl CodeState {
                 let reason = reason.map(|r| format!("Asks even in {} mode, because {r}.", mode_text(self.mode()).0));
                 self.close_thinking(None);
                 let found = match &call_id {
-                    Some(c) => self.step_mut(c).is_some(),
+                    Some(c) => self.step_at(c).is_some(),
                     None => self.items.iter().any(|it| matches!(it, Item::Step(s) if s.name == tool_name && !s.finished())),
                 };
                 if !found {
@@ -2454,10 +2519,11 @@ impl CodeState {
                     _ => String::new(),
                 };
                 let step = if target.is_empty() {
-                    self.items.iter_mut().rev().find_map(|it| match it {
-                        Item::Step(s) if s.name == tool_name && !s.finished() => Some(s.as_mut()),
+                    let at = self.items.iter().rposition(|it| matches!(it, Item::Step(s) if s.name == tool_name && !s.finished()));
+                    match at.and_then(|i| self.items.get_mut(i)) {
+                        Some(Item::Step(s)) => Some(s.as_mut()),
                         _ => None,
-                    })
+                    }
                 } else {
                     self.step_mut(&target)
                 };
@@ -2538,21 +2604,18 @@ impl CodeState {
                 }
             }
             Ev::TurnDone { success, .. } => {
+                self.review.helper = std::mem::take(&mut self.review.stays) && self.review.armed;
+                if self.review.helper {
+                    // what's changed so far is listed; the next end of a turn lists the rest
+                    self.note_review_task();
+                    self.review.term_mark = Some(self.term.activity);
+                    self.queue_job(Job::Finish);
+                }
                 self.close_thinking(None);
                 // anything still waiting or running won't finish now
                 self.pending_build = None;
-                for it in &mut self.items {
-                    if let Item::Step(s) = it {
-                        s.ask = None;
-                        if !s.finished() {
-                            s.request = None;
-                            s.state = if s.state == StepState::Waiting { StepState::Denied } else { StepState::Stopped };
-                        }
-                    }
-                    if let Item::User { queued, .. } = it {
-                        *queued = false;
-                    }
-                }
+                self.end_open_steps();
+                self.unqueue();
                 let secs = self.turn_t0.take().map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
                 if self.running {
                     self.items.push(Item::End { secs, ok: success != Some(false), steps: self.turn_steps });
@@ -2577,23 +2640,26 @@ impl CodeState {
             Ev::SoftInterruptInjected { point, .. } => {
                 // the user had their say: a fresh start for the loop guard
                 self.stuck = None;
-                for it in &mut self.items {
-                    if let Item::User { queued, .. } = it {
-                        *queued = false;
-                    }
-                }
+                self.unqueue();
                 if point == "turn_start" && !self.running {
                     self.running = true;
                     self.turn_t0 = Some(Instant::now());
                     self.turn_steps = 0;
-                    // reviewed with the last turn's snapshot when it just ended, else a new one
                     if self.mode() == ApprovalMode::Review {
-                        self.arm_review();
-                        if !self.review.last_end.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
-                            self.queue_job(Job::Prepare(Then::Nothing));
-                        }
+                        self.cover();
                     }
                 }
+            }
+            Ev::HelpersWork { .. } => self.review.stays = true,
+            Ev::SnapshotNeeded { session_id, n } => {
+                if self.mode() != ApprovalMode::Review {
+                    // (the mode is on its way to the engine)
+                    return self.send_cmd(Cmd::SnapshotTaken { session_id, n, ok: true });
+                }
+                self.review.helper |= !self.running;
+                self.cover();
+                self.review.asked = Some(n);
+                self.answer_snapshot(true);
             }
             Ev::SessionStatus { status, .. } => {
                 if status == "compacting" {
@@ -2608,13 +2674,42 @@ impl CodeState {
         }
     }
 
+    /// Steps that won't finish now: one that waited for a yes wasn't run, one that ran was cut short.
+    fn end_open_steps(&mut self) {
+        self.items.change(
+            |_, it| matches!(it, Item::Step(s) if s.ask.is_some() || !s.finished()),
+            |_, it| {
+                if let Item::Step(s) = it {
+                    s.ask = None;
+                    if !s.finished() {
+                        s.request = None;
+                        s.state = if s.state == StepState::Waiting { StepState::Denied } else { StepState::Stopped };
+                    }
+                }
+            },
+        );
+    }
+
+    /// The messages sent during the task reached the agent (or won't).
+    fn unqueue(&mut self) {
+        self.items.change(
+            |_, it| matches!(it, Item::User { queued: true, .. }),
+            |_, it| {
+                if let Item::User { queued, .. } = it {
+                    *queued = false;
+                }
+            },
+        );
+    }
+
     /// The plan shows under its newest update; older ones fold away.
     pub fn show_plan(&mut self) {
         let Some(todos) = self.todos.clone() else { return };
         let newest = self.items.iter().rposition(|it| matches!(it, Item::Step(s) if s.kind() == Kind::Todo && s.state == StepState::Done));
-        for (i, it) in self.items.iter_mut().enumerate() {
-            if let Item::Step(s) = it {
-                if s.kind() == Kind::Todo {
+        self.items.change(
+            |i, it| matches!(it, Item::Step(s) if s.kind() == Kind::Todo && (Some(i) == newest || s.open)),
+            |i, it| {
+                if let Item::Step(s) = it {
                     if Some(i) == newest {
                         s.open = !todos.is_empty();
                         s.todos = Some(todos.clone());
@@ -2622,19 +2717,36 @@ impl CodeState {
                         s.open = false;
                     }
                 }
-            }
-        }
+            },
+        );
+    }
+
+    /// While no engine runs (the screen was left): steps whose background command ended, by the
+    /// Running list, say how. `up`: dsh still runs; without it a command that isn't listed is gone.
+    pub fn commands_ended(&mut self, rows: &[crate::dsh::procs::Row], up: bool) {
+        let row = |s: &Step| s.background.as_ref().filter(|b| b.running()).map(|b| rows.iter().find(|r| r.id == b.row_id));
+        self.items.change(
+            |_, it| matches!(it, Item::Step(s) if row(s).is_some_and(|r| r.map_or(!up, |r| !r.status.live()))),
+            |_, it| {
+                if let Item::Step(s) = it
+                    && let Some(bg) = s.background.as_mut()
+                {
+                    match rows.iter().find(|r| r.id == bg.row_id).and_then(crate::dsh::conv::end_of) {
+                        Some(end) => *bg = end,
+                        None => bg.end_with_agent(),
+                    }
+                }
+            },
+        );
     }
 
     pub fn close_thinking(&mut self, secs: Option<f64>) {
-        for it in self.items.iter_mut().rev() {
-            if let Item::Thinking { live, secs: s, t0, .. } = it {
-                if *live {
-                    *live = false;
-                    *s = Some(secs.unwrap_or_else(|| t0.elapsed().as_secs_f64()));
-                }
-                break;
-            }
+        // (only the newest thought can be live)
+        let newest = self.items.iter().rposition(|it| matches!(it, Item::Thinking { .. }));
+        let live = newest.filter(|i| matches!(self.items[*i], Item::Thinking { live: true, .. }));
+        if let Some(Item::Thinking { live, secs: s, t0, .. }) = live.and_then(|i| self.items.get_mut(i)) {
+            *live = false;
+            *s = Some(secs.unwrap_or_else(|| t0.elapsed().as_secs_f64()));
         }
     }
 
@@ -2876,7 +2988,7 @@ impl CodeState {
             Act::OpenPic(i, j) => {
                 if let Some(Item::User { pics, .. }) = self.items.get(i) {
                     if let Some(p) = pics.get(j) {
-                        self.out.push(Out::OpenImage(p.key, p.data.clone()));
+                        self.out.push(Out::OpenImage(p.key, p.data.to_string()));
                     }
                 }
             }
@@ -2992,19 +3104,11 @@ pub fn resolve(project: Option<&str>, file: &str) -> PathBuf {
 /// The files an edit, write or patch call names, relative to the project (as the review list
 /// shows them). Files outside the project are left out.
 pub fn files_named(s: &Step, project: &str) -> Vec<String> {
-    let named: Vec<&str> = match s.kind() {
-        Kind::Edit | Kind::Write => s.input["file_path"].as_str().or_else(|| s.input["path"].as_str()).into_iter().collect(),
-        Kind::Patch => s.input["patch_text"]
-            .as_str()
-            .or_else(|| s.input["patch"].as_str())
-            .unwrap_or("")
-            .lines()
-            .filter_map(|l| ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: ", "+++ b/", "--- a/"].iter().find_map(|p| l.strip_prefix(p)))
-            .map(str::trim)
-            .collect(),
+    let named = match s.kind() {
+        Kind::Edit | Kind::Write | Kind::Patch => crate::guard::edit_targets(&s.input).unwrap_or_default(),
         _ => vec![],
     };
-    named.into_iter().filter_map(|f| project_relative(project, f)).collect()
+    named.iter().filter_map(|f| project_relative(project, f)).collect()
 }
 
 /// `file` (absolute, or relative to the project) relative to the project, `/`-separated; `None`
@@ -3319,7 +3423,7 @@ pub fn compaction_note(content: &str) -> Option<String> {
 
 /// Hides plan updates that failed when a later one in the same turn worked (jcode retries them;
 /// the failure is noise once it's fixed). Returns how many were hidden.
-pub fn drop_retried_plans(items: &mut Vec<Item>) -> usize {
+pub fn drop_retried_plans(items: &mut Items) -> usize {
     let mut drop = vec![false; items.len()];
     let mut later_ok = false;
     for (i, it) in items.iter().enumerate().rev() {
@@ -3363,7 +3467,7 @@ pub fn failed_what(s: &Step) -> String {
 
 /// Of the last `n` calls this turn that failed and are `same`, keeps only the last: the rest were
 /// tries at the same thing. Returns how many went.
-pub fn drop_failed(items: &mut Vec<Item>, same: impl Fn(&Step) -> bool, n: usize) -> usize {
+pub fn drop_failed(items: &mut Items, same: impl Fn(&Step) -> bool, n: usize) -> usize {
     let start = items.iter().rposition(|it| matches!(it, Item::User { .. })).map_or(0, |i| i + 1);
     let same: Vec<usize> = (start..items.len()).filter(|&i| matches!(&items[i], Item::Step(s) if s.state == StepState::Failed && same(s))).collect();
     let Some((_, earlier)) = same[same.len().saturating_sub(n)..].split_last() else { return 0 };
@@ -3411,13 +3515,9 @@ pub fn step_label(s: &Step, project: Option<&str>) -> (Glyph, String, String) {
             (Glyph::Write, pick("Writing", if created { "Create" } else { "Write" }, done, "Write failed", "Didn't write"), path())
         }
         Kind::Patch => {
-            let files: Vec<String> = s.input["patch_text"]
-                .as_str()
-                .unwrap_or("")
-                .lines()
-                .filter_map(|l| l.strip_prefix("*** Update File: ").or_else(|| l.strip_prefix("*** Add File: ")).or_else(|| l.strip_prefix("+++ b/")))
-                .map(|f| shown_path(f.trim(), project))
-                .collect();
+            // (as the gate reads them; a patch in the unified form names a file twice)
+            let mut files: Vec<String> = crate::guard::edit_targets(&s.input).unwrap_or_default().iter().map(|f| shown_path(f, project)).collect();
+            files.dedup();
             let target = match files.len() {
                 0 => String::new(),
                 1 => files[0].clone(),
@@ -4147,18 +4247,37 @@ mod tests {
             c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: "bash".into() });
         }
         c.on_event(Ev::ToolExec { session_id: "s".into(), call_id: "c1".into(), name: "bash".into() });
-        for it in &mut c.items {
-            if let Item::Step(s) = it
-                && s.call_id == "c2"
-            {
-                s.state = StepState::Waiting;
-            }
-        }
+        c.step_mut("c2").expect("the second call").state = StepState::Waiting;
         c.on_event(Ev::EngineDown { reason: DownReason::Exited, message: "DeepSeek Harness stopped.".into() });
         let st = steps(&c);
         assert_eq!(st.iter().map(|s| s.state).collect::<Vec<_>>(), [StepState::Stopped, StepState::Denied], "the running one was cut short, the waiting one never ran");
         assert!(!c.running);
         assert_eq!(c.down.as_ref().map(|d| d.0), Some(DownReason::Exited));
+    }
+
+    /// The screen was left (no engine) with a server running, and Stop all ended it: back on the
+    /// screen, its step says how it ended, before the session is read again.
+    #[test]
+    fn a_command_that_ends_while_the_screen_is_away_is_said_to_have_ended() {
+        use crate::dsh::procs::{Kind, Row, Status as RowStatus};
+        let (mut c, _log) = recorded();
+        let running = |n: u32| agent::Background { row_id: format!("job:s:bash-{n}"), status: "running".into(), exit_code: None, ran_ms: None, text: "in background".into() };
+        for n in 1..=2 {
+            let mut s = Step::new(format!("c{n}"), "bash".into());
+            (s.state, s.background) = (StepState::Done, Some(running(n)));
+            c.items.push(Item::Step(Box::new(s)));
+        }
+        let row = |n: u32, status, ended_ms| Row { id: format!("job:s:bash-{n}"), kind: Kind::Background, label: String::new(), project: String::new(), status, started_ms: 1_000, ended_ms, ports: vec![] };
+        let said = |c: &CodeState| c.items.iter().filter_map(|it| if let Item::Step(s) = it { s.background.as_ref().map(|b| b.text.clone()) } else { None }).collect::<Vec<_>>();
+        let marks = c.items.marks().to_vec();
+        c.commands_ended(&[row(1, RowStatus::Running, 0), row(2, RowStatus::Stopping, 0)], true);
+        c.commands_ended(&[], true);
+        assert_eq!(c.items.marks(), marks, "nothing ended (one not listed yet may still run)");
+        c.commands_ended(&[row(1, RowStatus::Stopped, 13_000), row(2, RowStatus::Running, 0)], true);
+        assert_eq!(said(&c), ["stopped after 12s", "in background"]);
+        // dsh went, and the row with it (cleared from the list)
+        c.commands_ended(&[], false);
+        assert_eq!(said(&c), ["stopped after 12s", agent::ENDED_WITH_AGENT]);
     }
 
     /// A command the agent left in the background ends when the agent stops: its step no longer
@@ -4298,7 +4417,7 @@ mod tests {
         let notes = c.items.iter().filter(|it| matches!(it, Item::Note { text, .. } if text.contains("compacted"))).count();
         assert_eq!(notes, 1);
         // after a turn: above its footer
-        c.items = vec![Item::User { text: "go".into(), pics: vec![], steer: false, queued: false }, Item::End { secs: 1.0, ok: true, steps: 1 }];
+        c.items = vec![Item::User { text: "go".into(), pics: vec![], steer: false, queued: false }, Item::End { secs: 1.0, ok: true, steps: 1 }].into();
         c.hist.push_back(Hist::Count);
         c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("system", &note.replace('4', "9")), msg("user", "a")] });
         assert!(matches!(&c.items[1], Item::Note { .. }) && matches!(&c.items[2], Item::End { .. }));
@@ -4667,9 +4786,8 @@ mod tests {
         c.warm_up();
         assert_eq!(starts(&mut c), 0, "started though the user said not to");
         c.running = true;
-        assert!(c.uses_local(), "the model that will build isn't idle while the plan is made");
+        assert!(c.concerns_local(), "the model that will build isn't idle while the plan is made");
         panel_call(&mut c, "c1", QuestionKind::Plan, json!({"plan": "Do it"}));
-        assert!(!c.uses_local(), "an open card keeps the model loaded for ever");
 
         // unloaded while the card was open: Build starts it and waits; the gate stays in Plan and
         // the agent hears nothing
@@ -4678,7 +4796,7 @@ mod tests {
         assert_eq!(starts(&mut c), 1);
         c.models.local.as_mut().unwrap().status = Status::Loading;
         c.pump_models();
-        assert!(c.models.building.is_some() && c.uses_local());
+        assert!(c.models.building.is_some() && c.concerns_local());
         assert_eq!((c.mode(), c.open_question()), (ApprovalMode::Plan, Some((0, QuestionKind::Plan))));
         std::thread::sleep(Duration::from_millis(50));
         let told = sent(&log, 0)[before..].to_vec();
@@ -5432,4 +5550,141 @@ mod tests {
     }
 
 
+}
+
+/// Audit (safety): turns dsh starts by itself (a background subagent's result, a goal's next
+/// round) in Review mode.
+#[cfg(test)]
+mod own_turns {
+    use super::*;
+
+    struct Recorder(Arc<Mutex<Vec<Cmd>>>);
+
+    impl agent::Backend for Recorder {
+        fn name(&self) -> &'static str {
+            "dsh"
+        }
+        fn run(self: Box<Self>, link: agent::Link) {
+            while let Ok(c) = link.recv() {
+                self.0.lock().unwrap().push(c);
+            }
+        }
+    }
+
+    fn env() -> Env {
+        Env {
+            status: Status::Ready,
+            n_ctx: 32_768,
+            model_name: "m".into(),
+            model_id: "qwen4-unbound".into(),
+            sizes: (14.0, 13.0, 12.0),
+            sidebar_open: true,
+            port: 8080,
+            remote: false,
+            think: Effort::High,
+            memory: false,
+        }
+    }
+
+    fn settle(c: &mut CodeState) {
+        let t0 = Instant::now();
+        while !c.review_idle() && t0.elapsed() < Duration::from_secs(10) {
+            c.pump_review();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(c.review_idle(), "the review store is stuck");
+    }
+
+    fn wait_for_message(log: &Arc<Mutex<Vec<Cmd>>>) {
+        let t0 = Instant::now();
+        while !log.lock().unwrap().iter().any(|c| matches!(c, Cmd::SendMessage { .. })) && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// In Review, the dsh backend tells the screen of a turn only when the screen's own message or
+    /// steer starts it (`backend.rs` `frame`: `queued`, `steers`). A turn dsh starts by itself
+    /// changes files with no snapshot taken: they should still be listed for review.
+    #[test]
+    fn a_turn_dsh_starts_by_itself_is_reviewed_too() {
+        let dir = {
+            let d = std::env::temp_dir().join(format!("lp-audit-review-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            crate::platform::fs::canonicalize(&d).unwrap().to_string_lossy().into_owned()
+        };
+        let path = |f: &str| Path::new(&dir).join(f);
+        std::fs::write(path("a.txt"), "the user's text\n").unwrap();
+        let env = env();
+        let log = Arc::new(Mutex::new(vec![]));
+        let mut c = CodeState::new(Repaint::default(), jcode_starter(), vec![], &BTreeMap::new(), &BTreeMap::new());
+        c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), Repaint::default()));
+        c.server = Some("recorder".into());
+        c.projects = vec![dir.clone()];
+        c.open_project(dir.clone());
+        settle(&mut c);
+        c.set_approval_mode(ApprovalMode::Review);
+        c.session = Some("s".into());
+        c.input = "start the work, with a subagent".into();
+        c.send(&env);
+        settle(&mut c);
+        wait_for_message(&log);
+        assert!(c.review.armed);
+        // the turn the user started: one change, reviewed and accepted
+        std::fs::write(path("a.txt"), "the agent's text\n").unwrap();
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env);
+        settle(&mut c);
+        assert_eq!(c.review.rows.iter().map(|r| r.change.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+        c.act(Act::Accept(vec!["a.txt".into()]), &env);
+        settle(&mut c);
+        assert!(c.review.rows.is_empty());
+        // later, dsh's own next turn (the subagent's result came back), told of as the backend does
+        let answers = |log: &Arc<Mutex<Vec<Cmd>>>| -> Vec<(u64, bool)> {
+            std::thread::sleep(Duration::from_millis(50));
+            log.lock().unwrap().iter().filter_map(|c| if let Cmd::SnapshotTaken { n, ok, .. } = c { Some((*n, *ok)) } else { None }).collect()
+        };
+        c.on_event(Ev::SoftInterruptInjected { session_id: "s".into(), content: None, point: "turn_start".into() });
+        c.on_event(Ev::SnapshotNeeded { session_id: "s".into(), n: 7 });
+        assert!(c.running && answers(&log).is_empty(), "the agent's calls wait for the snapshot");
+        settle(&mut c);
+        assert_eq!(answers(&log), [(7, true)]);
+        std::fs::write(path("b.txt"), "written by the agent's next turn\n").unwrap();
+        // it ends with a subagent still at work: what's there is listed, the snapshot stays
+        c.on_event(Ev::HelpersWork { session_id: "s".into() });
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env);
+        settle(&mut c);
+        let rows = |c: &CodeState| c.review.rows.iter().map(|r| r.change.path.clone()).collect::<Vec<_>>();
+        assert_eq!(rows(&c), ["b.txt"]);
+        assert!(!c.running && c.review.armed);
+        std::fs::write(path("a.txt"), "the subagent's text\n").unwrap();
+        // the user types in their terminal meanwhile: what changed may be theirs, and is marked so
+        assert!(!c.review.term_used);
+        c.term.activity += 1;
+        // the next message: the subagent's change is listed before the new snapshot
+        c.input = "go on".into();
+        c.send(&env);
+        settle(&mut c);
+        assert_eq!(rows(&c), ["a.txt", "b.txt"]);
+        assert!(c.review.term_used);
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env);
+        settle(&mut c);
+        assert_eq!(rows(&c), ["a.txt", "b.txt"]);
+        // a session that isn't the one shown gets a no; so does one whose files can't be noted
+        c.on_event(Ev::SnapshotNeeded { session_id: "other".into(), n: 8 });
+        assert_eq!(answers(&log).last(), Some(&(8, false)));
+        c.on_event(Ev::SnapshotNeeded { session_id: "s".into(), n: 9 });
+        // (its store can't be written)
+        let name = Path::new(&dir).file_name().unwrap().to_string_lossy().into_owned();
+        let store = std::fs::read_dir(crate::store::root().join("code-review")).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with(&name)).unwrap();
+        std::fs::remove_dir_all(&store).unwrap();
+        std::fs::write(&store, "").unwrap();
+        settle(&mut c);
+        std::fs::remove_file(&store).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(answers(&log).last(), Some(&(9, false)));
+        assert!(!c.review.armed && !c.review.helper);
+    }
 }

@@ -261,13 +261,18 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub artifacts: bool,
     /// Set by [`Settings::load`] when `panel-state.json` exists but couldn't be read or parsed.
-    /// Defaults are in use and the unreadable file was copied aside (path is in the message),
-    /// so the next `save()` can't destroy it. Never serialized.
+    /// Defaults are in use; the message says where the file was copied to, or that nothing is saved
+    /// over it. Never serialized.
     #[serde(skip)]
     pub load_error: Option<String>,
     /// The API keys these settings were given (see `keys::sync`). Never serialized.
     #[serde(skip)]
     pub keys_seen: crate::keys::Seen,
+    /// Set by [`Settings::load`] when the file must not be replaced: it couldn't be read, or not be
+    /// copied aside. [`Settings::save`] then refuses, so the next start can read it again. Carry it
+    /// over when making new settings out of these.
+    #[serde(skip)]
+    pub keep_file: bool,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -314,6 +319,7 @@ impl Default for Settings {
             artifacts: true,
             load_error: None,
             keys_seen: Default::default(),
+            keep_file: false,
             extra: Default::default(),
         }
     }
@@ -323,33 +329,31 @@ impl Settings {
     pub(crate) fn path() -> PathBuf {
         root().join("panel-state.json")
     }
-    /// Loads settings, falling back to defaults. A file that exists but can't be read or parsed is
-    /// copied to `panel-state.json.corrupt-<timestamp>` first and `load_error` says so — callers
-    /// should show it to the user.
+    /// Loads settings, falling back to defaults; `load_error` then says why, and callers should
+    /// show it to the user. A file that doesn't parse is copied to
+    /// `panel-state.json.corrupt-<timestamp>` first. One that can't be read (its permissions, a
+    /// disk error) or copied is never saved over (`keep_file`): the next start may read it.
     pub fn load() -> Self {
-        let path = Self::path();
-        let parsed = match std::fs::read(&path) {
-            Ok(bytes) => Some(
-                std::str::from_utf8(&bytes)
-                    .map_err(|e| e.to_string())
-                    .and_then(|t| serde_json::from_str::<Self>(t).map_err(|e| e.to_string())),
-            ),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => Some(Err(e.to_string())),
+        Self::load_from(&Self::path())
+    }
+    fn load_from(path: &Path) -> Self {
+        let failed = |why: String, keep_file: bool, then: String| Self {
+            load_error: Some(format!("Couldn't read {} ({why}); using default settings — {then}.", path.display())),
+            keep_file,
+            ..Self::default()
         };
-        let mut s = match parsed {
-            None => Self::default(),
-            Some(Ok(s)) => s,
-            Some(Err(why)) => {
-                let kept = match Self::backup_corrupt(&path) {
-                    Ok(backup) => format!("a copy was kept at {}", backup.display()),
-                    Err(e) => format!("and it couldn't be backed up ({e})"),
-                };
-                Self {
-                    load_error: Some(format!("Couldn't read {} ({why}); using default settings — {kept}.", path.display())),
-                    ..Self::default()
-                }
-            }
+        let not_saved = "changes to settings won't be saved, so that nothing replaces it. Once it can be read, start LocalLM again";
+        let mut s = match std::fs::read(path) {
+            Ok(bytes) => match std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Self>(t).map_err(|e| e.to_string())) {
+                Ok(s) => s,
+                Err(why) => match set_aside(path, &bytes) {
+                    Ok(backup) => failed(why, false, format!("a copy was kept at {}", backup.display())),
+                    Err(e) => failed(why, true, format!("it couldn't be backed up ({e}), so {not_saved}")),
+                },
+            },
+            // (a link to a file that isn't there, such as one on a drive not mounted, is a file too)
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::fs::symlink_metadata(path).is_err() => Self::default(),
+            Err(e) => failed(e.to_string(), true, not_saved.into()),
         };
         if s.profiles.is_empty() {
             s.profiles.push(ModelProfile::default());
@@ -360,30 +364,22 @@ impl Settings {
         if s.presets.is_empty() {
             s.presets = default_presets();
         }
-        crate::keys::fill(&mut s);
+        crate::keys::fill(&mut s, path);
         s
     }
-    /// Copies an unreadable settings file to `panel-state.json.corrupt-<timestamp>`, reusing an
-    /// existing backup with identical contents (settings are loaded more than once at startup).
-    fn backup_corrupt(path: &Path) -> std::io::Result<PathBuf> {
-        let bytes = std::fs::read(path)?;
-        for e in std::fs::read_dir(root())?.flatten() {
-            let is_backup = e.file_name().to_string_lossy().starts_with("panel-state.json.corrupt-");
-            if is_backup && std::fs::read(e.path()).is_ok_and(|b| b == bytes) {
-                return Ok(e.path());
-            }
-        }
-        let backup = root().join(format!("panel-state.json.corrupt-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
-        // it may hold keys from before they had a file of their own
-        crate::mcp::write_private(&backup, &bytes).map_err(std::io::Error::other)?;
-        Ok(backup)
-    }
     /// Atomically writes `panel-state.json` (temp file + fsync + rename), after any API key changed
-    /// in these settings went into the keys' file.
+    /// in these settings went into the keys' file. Refused while the file there is one these
+    /// settings were never read from (`keep_file`).
     pub fn save(&self) -> Result<(), String> {
+        self.save_to(&Self::path())
+    }
+    fn save_to(&self, path: &Path) -> Result<(), String> {
+        if self.keep_file {
+            return Err(format!("Settings weren't saved: {} couldn't be read when LocalLM started, and it isn't replaced. Once it can be read, start LocalLM again.", tilde(&path.to_string_lossy())));
+        }
         crate::keys::sync(self).map_err(|e| format!("Couldn't save settings: {e}"))?;
         let json = serde_json::to_string_pretty(self).map_err(|e| format!("Couldn't save settings: {e}"))?;
-        write_atomic(&Self::path(), json.as_bytes()).map_err(|e| format!("Couldn't save settings: {e}"))
+        write_atomic(path, json.as_bytes()).map_err(|e| format!("Couldn't save settings: {e}"))
     }
     pub fn profile(&self) -> &ModelProfile {
         &self.profiles[self.active_profile.min(self.profiles.len() - 1)]
@@ -460,7 +456,7 @@ impl Message {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Compact {
     pub upto: usize,
     pub summary: String,
@@ -602,8 +598,49 @@ impl Chat {
     }
 }
 
-/// Write `bytes` to `path` atomically: a sibling temp file is written and fsynced, then renamed
-/// over `path`, then the directory is fsynced. The temp file is removed on failure. On Windows the
+/// Keeps `bytes`, what the unusable file `path` holds, in `<name>.corrupt-<timestamp>` beside it,
+/// so that `path` may be replaced. A copy there already with the same bytes will do.
+pub fn set_aside(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let base = format!("{}.corrupt-", path.file_name().unwrap_or_default().to_string_lossy());
+    for e in std::fs::read_dir(dir)?.flatten() {
+        if e.file_name().to_string_lossy().starts_with(&base) && std::fs::read(e.path()).is_ok_and(|b| b == bytes) {
+            return Ok(e.path());
+        }
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let mut n = 1;
+    loop {
+        let copy = dir.join(if n == 1 { format!("{base}{stamp}") } else { format!("{base}{stamp}-{n}") });
+        // (owner-only: settings hold API keys)
+        match crate::platform::fs::with_mode(std::fs::OpenOptions::new().write(true).create_new(true), 0o600).open(&copy) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
+            Err(e) => return Err(e),
+            Ok(mut f) => {
+                return match f.write_all(bytes).and_then(|()| f.sync_all()) {
+                    Ok(()) => Ok(copy),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&copy);
+                        Err(e)
+                    }
+                };
+            }
+        }
+    }
+}
+
+/// Before `path`, which was ignored because it couldn't be used, is replaced: [`set_aside`]s what it
+/// holds. An error (it can't be read or copied) means it must stay.
+pub fn keep_copy(path: &Path) -> Result<(), String> {
+    std::fs::read(path)
+        .and_then(|b| set_aside(path, &b))
+        .map(|_| ())
+        .map_err(|e| format!("{} isn't replaced, because it couldn't be read or copied: {e}", tilde(&path.to_string_lossy())))
+}
+
+/// Write `bytes` to `path` atomically: a sibling temp file (of its own, so two writers at once
+/// never mix) is written and fsynced, then renamed over `path`, then the directory is fsynced. The temp file is removed on failure. On Windows the
 /// rename is retried for up to 3 s: antivirus, an indexer or an open editor can hold the file for
 /// a moment.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -611,7 +648,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or("invalid path")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let mut tmp_name = path.file_name().ok_or("invalid path")?.to_os_string();
-    tmp_name.push(".tmp");
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    tmp_name.push(format!(".{}-{}.tmp", std::process::id(), WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let tmp = dir.join(tmp_name);
     let res = (|| -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
@@ -803,5 +841,116 @@ mod tests {
         assert_eq!((v["think_effort"].as_str(), v["code_effort"].as_str()), (Some("low"), Some("max")));
         let back: Settings = serde_json::from_value(v).unwrap();
         assert_eq!((back.think_effort, back.code_effort), (Effort::Low, Effort::Max));
+    }
+}
+
+#[cfg(test)]
+mod audit_data {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("lp-store-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    const MINE: &str = r#"{"profiles":[{"name":"My remote","is_remote":true,"api_key":"sk-secret","model":"m"}],"system":"be brief"}"#;
+
+    /// A file that can't be read is never replaced, and is used again once it can be.
+    #[test]
+    #[cfg(unix)]
+    fn settings_that_cant_be_read_stay_and_come_back() {
+        let _alone = crate::keys::TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let d = dir("unreadable");
+        // (its key goes to the keys' file)
+        std::fs::create_dir_all(root()).unwrap();
+        let _ = std::fs::remove_file(crate::keys::path());
+        let path = d.join("panel-state.json");
+        std::fs::write(&path, MINE).unwrap();
+        crate::platform::fs::set_mode(&path, 0o000).unwrap();
+        let mut s = Settings::load_from(&path);
+        assert!(s.load_error.as_ref().unwrap().contains("won't be saved"), "{:?}", s.load_error);
+        // (the egui app clears the message once it's been read)
+        s.load_error = None;
+        assert!(s.save_to(&path).unwrap_err().contains("weren't saved"));
+        crate::platform::fs::set_mode(&path, 0o600).unwrap();
+        // still refused: these settings are the defaults
+        assert!(s.save_to(&path).is_err());
+        let back = Settings::load_from(&path);
+        assert_eq!((back.load_error.as_deref(), back.profile().api_key.as_str(), back.system.as_str()), (None, "sk-secret", "be brief"));
+        back.save_to(&path).unwrap();
+        // a link to nothing (its drive isn't mounted) stays a link
+        let link = d.join("linked.json");
+        std::os::unix::fs::symlink(d.join("not-here.json"), &link).unwrap();
+        let s = Settings::load_from(&link);
+        assert!(s.load_error.is_some() && s.save_to(&link).is_err());
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A file that doesn't parse is copied aside, then may be replaced; if it can't be copied, it
+    /// may not.
+    #[test]
+    #[cfg(unix)]
+    fn settings_that_dont_parse_are_replaced_only_once_copied() {
+        let _alone = crate::keys::TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let d = dir("corrupt");
+        let path = d.join("panel-state.json");
+        std::fs::write(&path, &MINE[..60]).unwrap();
+        crate::platform::fs::set_mode(&d, 0o500).unwrap();
+        let s = Settings::load_from(&path);
+        crate::platform::fs::set_mode(&d, 0o700).unwrap();
+        assert!(s.keep_file && s.save_to(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), &MINE[..60]);
+        let copies = || std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".corrupt-")).map(|e| std::fs::read_to_string(e.path()).unwrap()).collect::<Vec<_>>();
+        assert_eq!(copies().len(), 0);
+        for _ in 0..2 {
+            let s = Settings::load_from(&path);
+            assert!(s.load_error.as_ref().unwrap().contains("a copy was kept"));
+            assert!(!s.keep_file);
+        }
+        assert_eq!(copies(), [&MINE[..60]]);
+        // another unreadable file in the same second gets a copy of its own
+        std::fs::write(&path, "{").unwrap();
+        Settings::load_from(&path).save_to(&path).unwrap();
+        assert_eq!(copies().len(), 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Two writers saving the same file at once (the Qt window's GUI thread and its chat thread
+    /// both write `memory.md`): whatever happens, the file must end up as one writer's whole text,
+    /// never a mix. `write_atomic` uses one fixed temp name (`<file>.tmp`), so both open, truncate
+    /// and write the same temp inode.
+    #[test]
+    fn two_writers_never_leave_a_mixed_file() {
+        let home = std::env::var("HOME").unwrap();
+        let dir = PathBuf::from(home).join("audit-data-atomic");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.md");
+        let a = "a".repeat(200_000);
+        let b = "b".repeat(2_000);
+        let mut bad = Vec::new();
+        for round in 0..300 {
+            let (pa, pb) = (path.clone(), path.clone());
+            let (ta, tb) = (a.clone(), b.clone());
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let (b1, b2) = (barrier.clone(), barrier.clone());
+            let h1 = std::thread::spawn(move || {
+                b1.wait();
+                write_atomic(&pa, ta.as_bytes())
+            });
+            let h2 = std::thread::spawn(move || {
+                b2.wait();
+                write_atomic(&pb, tb.as_bytes())
+            });
+            let (r1, r2) = (h1.join().unwrap(), h2.join().unwrap());
+            let now = std::fs::read_to_string(&path).unwrap_or_default();
+            if now != a && now != b {
+                bad.push(format!("round {round}: {} bytes, starts {:?}…, a-ok {:?}, b-ok {:?}", now.len(), &now[..now.len().min(8)], r1.is_ok(), r2.is_ok()));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(bad.is_empty(), "{} of 300 rounds left a mixed or empty file, e.g. {:?}", bad.len(), &bad[..bad.len().min(3)]);
     }
 }

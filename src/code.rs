@@ -559,16 +559,20 @@ impl CodeScreen {
             "PAUSE" => agent::MOCK_PAUSED.store(true, Ordering::Relaxed),
             "PLAY" => agent::MOCK_PAUSED.store(false, Ordering::Relaxed),
             "OPEN" => {
-                for (i, it) in self.st.items.iter_mut().enumerate() {
-                    if let Item::Step(s) = it {
-                        s.open = match arg {
-                            "edits" => s.open || matches!(s.kind(), Kind::Edit | Kind::Write | Kind::Patch),
-                            "all" => true,
-                            "none" => false,
-                            n => s.open || n.parse::<usize>().ok() == Some(i),
-                        };
-                    }
-                }
+                let open = |i: usize, s: &Step| match arg {
+                    "edits" => s.open || matches!(s.kind(), Kind::Edit | Kind::Write | Kind::Patch),
+                    "all" => true,
+                    "none" => false,
+                    n => s.open || n.parse::<usize>().ok() == Some(i),
+                };
+                self.st.items.change(
+                    |i, it| matches!(it, Item::Step(s) if open(i, s) != s.open),
+                    |_, it| {
+                        if let Item::Step(s) = it {
+                            s.open = !s.open;
+                        }
+                    },
+                );
             }
             "PROJECT" => self.open_project(arg.to_string()),
             "NOPROJECT" => self.close_project(),
@@ -2255,7 +2259,7 @@ fn thumb(thumbs: &mut HashMap<u64, Option<egui::TextureHandle>>, ctx: &egui::Con
         .entry(p.key)
         .or_insert_with(|| {
             use base64::Engine as _;
-            let bytes = base64::engine::general_purpose::STANDARD.decode(&p.data).ok()?;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(p.data.as_bytes()).ok()?;
             let img = image::load_from_memory(&bytes).ok()?.thumbnail(THUMB_SIDE, THUMB_SIDE).to_rgba8();
             let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
             Some(ctx.load_texture(format!("code-pic-{}", p.key), ci, egui::TextureOptions::LINEAR))

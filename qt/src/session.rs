@@ -11,6 +11,7 @@ use crate::markdown::Look;
 use crate::markdown::Kind;
 use crate::rows::{self, Colours, Row, RowKind};
 use crate::tools::{self, Launcher, Tool};
+use llm_panel_engine::agent_use::AgentUse;
 use llm_panel_engine::api;
 use llm_panel_engine::core::Core;
 use llm_panel_engine::effort::Effort;
@@ -652,11 +653,6 @@ impl Session {
         self.core.set_code_models(plan, build);
     }
 
-    /// The Code screen's agent works, or not any more.
-    pub fn code_busy(&mut self, busy: bool) {
-        self.core.code_busy = busy;
-    }
-
     /// Under test: the model server is only ever stopped by the pid of the one this session
     /// started (`Core::own_server_only`).
     pub fn own_server_only(&mut self) {
@@ -667,12 +663,6 @@ impl Session {
     /// The profiles, keys and all, and the one in use.
     pub fn profiles(&self) -> (Vec<ModelProfile>, usize) {
         (self.profiles.clone(), self.state.as_ref().map(|s| s.active_profile).unwrap_or(0))
-    }
-
-    /// The editor's profiles, which hold no keys: each keeps the one saved, or as `edits` says.
-    pub fn edit_profiles(&mut self, mut profiles: Vec<ModelProfile>, edits: &[llm_panel_engine::keys::Edit], active: usize) -> Result<(), String> {
-        llm_panel_engine::keys::edited(&mut profiles, edits, &self.core.profiles().0)?;
-        self.set_profiles(profiles, active)
     }
 
     /// New profiles and the one in use (Settings, Models). Refused while the local model runs and
@@ -691,6 +681,18 @@ impl Session {
         Ok(())
     }
 
+    /// The profile editor's save: refused if the profiles aren't the ones it was shown (`seen`) any
+    /// more, since saving would drop or undo what changed. The window has no keys (`seen` is
+    /// `vendors::for_window`'s): each profile keeps the one saved, or as `edits` says.
+    pub fn edit_profiles(&mut self, mut profiles: Vec<ModelProfile>, edits: &[llm_panel_engine::keys::Edit], active: usize, seen: &Value) -> Result<(), String> {
+        let (now, at) = self.profiles();
+        if crate::vendors::for_window(&now, at) != *seen {
+            return Err("The profiles have changed since this was opened, so nothing was saved. Close it and open it again.".into());
+        }
+        llm_panel_engine::keys::edited(&mut profiles, edits, &self.core.profiles().0)?;
+        self.set_profiles(profiles, active)
+    }
+
     /// Setup's finished profile becomes the one in use (`setup::place_setup_profile`, as the egui
     /// app puts it), and the model gets setup's context size.
     pub fn apply_setup(&mut self, profile: ModelProfile, ctx: u64) -> Result<(), String> {
@@ -700,6 +702,11 @@ impl Session {
         self.core.handle(SELF, Cmd::SetCtx { ctx });
         self.absorb();
         Ok(())
+    }
+
+    /// The Code screen's word on whether its agent uses the model.
+    pub fn set_agent_use(&mut self, agent: AgentUse) {
+        self.core.agent = agent;
     }
 
     /// Whether the window is in front.
@@ -814,6 +821,10 @@ impl Session {
                 let up = st.and_then(|s| s.local.as_ref()).is_some_and(|l| matches!(l.status, Server::Ready | Server::Loading));
                 if !up {
                     self.core.handle(SELF, Cmd::SetCtx { ctx });
+                } else if st.is_some_and(|s| s.ctx_sel != ctx) && self.core.agent.task() {
+                    // (egui has the model stopped first; here the reload would end the task)
+                    let text = "The coding agent is using the model. Change the context size when its task ends, or stop the task first.".into();
+                    self.out.push(Out::Toast { text, err: true });
                 } else if st.is_some_and(|s| s.ctx_sel != ctx) {
                     self.reload = Some(ctx);
                     self.core.handle(SELF, Cmd::StopModel);
@@ -1136,8 +1147,13 @@ impl Session {
                 continue;
             }
             let rows = rows::rows_of(m, i, streaming, compacted, &look);
-            if streaming {
+            // (its last update too: the colours are there, and the window needn't make them)
+            let was_streaming = v.cache.get(i).is_some_and(|(_, old)| old.first().is_some_and(|r| r.streaming));
+            if streaming || was_streaming {
                 v.colours.fill(&rows, &look);
+            }
+            if !streaming && was_streaming {
+                v.colours.clear();
             }
             if i < v.cache.len() {
                 v.cache[i] = (k, rows);
@@ -1883,6 +1899,7 @@ mod tests {
             t.s.new_chat(1, c);
             t.pump();
             assert_ne!(t.chat().id, temp);
+            assert!(!t.s.core.asked_for(&temp), "nothing of it stays in memory");
             assert!(t.s.core.live_chat().is_none(), "its reply stopped");
             t.until("the status to settle", |t| !t.last_status().busy);
             std::thread::sleep(Duration::from_millis(400));
@@ -2199,6 +2216,57 @@ mod tests {
         });
     }
 
+    /// The idle unload waits for the Code screen's agent as it does for a chat, then goes on.
+    #[test]
+    fn the_model_stays_while_the_code_screens_agent_works() {
+        isolated("the_model_stays_while_the_code_screens_agent_works", || {
+            install_test_launchers();
+            let mut s = settings();
+            s.profiles = vec![fake_server::local_profile()];
+            s.idle_unload_mins = 1;
+            let mut t = T::with(s);
+            t.s.own_server_only();
+            let agent = AgentUse::default();
+            t.s.set_agent_use(agent.clone());
+            let state = |t: &T| t.last_status().server_state.clone();
+            let stays = |t: &mut T, for_ms: u64, why: &str| {
+                let t0 = Instant::now();
+                while t0.elapsed() < Duration::from_millis(for_ms) {
+                    t.s.tick();
+                    t.pump();
+                    assert_eq!(state(t), "ready", "{why}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            t.s.server(ServerAct::Start);
+            t.until("ready", |t| t.status.last().is_some_and(|s| s.server_state == "ready"));
+            // (an idle "minute" of 600 ms)
+            t.s.core.idle_minute = Duration::from_millis(600);
+            assert!(agent.begin());
+            stays(&mut t, 1500, "the agent works");
+            // another context size would stop the model under the task
+            t.s.server(ServerAct::Context(65536));
+            stays(&mut t, 100, "a context size picked during a task");
+            assert!(t.other.iter().any(|o| matches!(o, Out::Toast { text, err: true } if text.contains("coding agent is using the model"))));
+            // a card waits for the user: the time counts from then
+            agent.set(true, false);
+            stays(&mut t, 350, "the time counts from the card");
+            agent.set(true, true);
+            stays(&mut t, 800, "answered: it works again");
+            // the end: the model goes once the time is up, and a task coming now hears of it
+            agent.set(false, false);
+            stays(&mut t, 350, "the time counts from the task's end");
+            t.until("unloaded", |t| state(t) != "ready");
+            assert!(!agent.begin());
+            t.until("stopped", |t| state(t) == "stopped");
+            t.s.server(ServerAct::Start);
+            t.until("ready again", |t| state(t) == "ready");
+            assert!(agent.begin());
+            t.s.server(ServerAct::Stop);
+            t.until("stopped", |t| state(t) == "stopped");
+        });
+    }
+
     /// A tool that opens as `sleep` in a process group of its own, as a terminal is started.
     fn sleeper(_: &tools::Launch) -> Result<Child, String> {
         use std::os::unix::process::CommandExt;
@@ -2288,6 +2356,33 @@ mod tests {
     }
 
     #[test]
+    fn the_profile_editor_never_drops_profiles_it_didnt_see() {
+        isolated("the_profile_editor_never_drops_profiles_it_didnt_see", || {
+            let mut t = T::new();
+            t.s.own_server_only();
+            let remote = |name: &str| ModelProfile { name: name.into(), ..fake_server::profile() };
+            // the editor was shown nothing, or an older list
+            let seen = t.s.profiles();
+            let shown = |p: &[ModelProfile], at| crate::vendors::for_window(p, at);
+            for old in [shown(&[], 0), shown(&seen.0, 1)] {
+                assert!(t.s.edit_profiles(vec![remote("New")], &[], 0, &old).unwrap_err().contains("have changed"));
+            }
+            assert_eq!(t.s.profiles(), seen);
+            // its own list, with one more: taken, and saved
+            let mut more = seen.0.clone();
+            more.push(remote("New"));
+            t.s.edit_profiles(more.clone(), &[], seen.1, &shown(&seen.0, seen.1)).unwrap();
+            let more = t.s.profiles().0; // (with the new one's id)
+            assert_eq!(more.len(), seen.0.len() + 1);
+            assert_eq!(t.s.profiles().0, more);
+            assert_eq!(Settings::load().profiles, more);
+            // the same dialog again would drop it
+            assert!(t.s.edit_profiles(seen.0.clone(), &[], 0, &shown(&seen.0, seen.1)).is_err());
+            assert_eq!(t.s.profiles().0, more);
+        });
+    }
+
+    #[test]
     fn a_profile_on_the_model_servers_port_is_refused_under_test() {
         isolated("a_profile_on_the_model_servers_port_is_refused_under_test", || {
             let mut t = T::new();
@@ -2346,10 +2441,18 @@ mod tests {
             assert!(m.reasoning.starts_with("The user wants a short answer."));
             assert!(m.think_secs.is_some());
             assert_eq!(m.content, SHORT);
+            // the context: what the next message will send again, which leaves the thinking out
+            let answer = fake_server::pieces_of(SHORT).len() as u64;
+            assert_eq!(t.saved().ctx_tokens, 512 + answer, "the prompt and the answer's pieces");
+            assert_eq!(t.win().chat_tokens, 512 + answer);
             let last = t.win().rows.last().unwrap();
             assert!(!last.head.thinking && last.head.think_secs.is_some() && !last.head.reasoning.is_empty());
             assert!(t.status.iter().any(|s| s.think_secs >= 0), "the status counted the thinking");
             assert_eq!((t.last_status().think_secs, t.last_status().can_send), (-1, true));
+            t.send("[[short]] and then");
+            assert_eq!(t.done(), "");
+            let sent = fake_server::requests().last().unwrap()["messages"].to_string();
+            assert!(sent.contains(SHORT) && !sent.contains("The user wants a short answer"), "{sent}");
         });
     }
 
@@ -2419,6 +2522,7 @@ mod tests {
     #[test]
     fn compacting_summarizes_and_later_replies_get_the_summary() {
         isolated("compacting_summarizes_and_later_replies_get_the_summary", || {
+            llm_panel_engine::memory::write("- Likes pears\n").unwrap();
             let mut t = T::new();
             t.send("[[short]] first question about apples");
             t.done();
@@ -2433,6 +2537,14 @@ mod tests {
             let cp = c.compact.clone().expect("a summary");
             assert_eq!((cp.upto, cp.summary.as_str()), (4, "- The user asked for scripted replies and got them."));
             assert!(t.other.iter().any(|o| matches!(o, Out::Toast { text, .. } if text == "Conversation compacted")));
+            // the summary's request starts with all of the last reply's: the note and the rule too
+            let reqs = fake_server::requests();
+            let [.., reply, sum] = &reqs[..] else { panic!("two requests") };
+            let (reply, sum) = (reply["messages"].as_array().unwrap(), sum["messages"].as_array().unwrap());
+            assert_eq!(sum[..reply.len()], reply[..]);
+            assert_eq!(sum.len(), reply.len() + 2, "the answer and the question for the summary");
+            let system = reply[0]["content"].as_str().unwrap();
+            assert!(system.contains("Likes pears") && system.contains("Artifacts: for something"), "{system}");
             t.send("[[short]] third");
             t.done();
             // the next request: the summary instead of the old messages
@@ -2441,6 +2553,76 @@ mod tests {
             assert!(text.contains("- The user asked for scripted replies and got them.") && !text.contains("apples"), "{text}");
             // the first message after the summary says so
             assert!(t.win().rows.iter().any(|r| r.msg == 4 && r.head.compacted));
+            t.check_rows();
+        });
+    }
+
+    /// The same in a temporary chat, one with instructions of its own, and after a message was edited.
+    #[test]
+    fn a_temporary_or_edited_chats_summary_starts_with_its_last_replys_prompt() {
+        isolated("a_temporary_or_edited_chats_summary_starts_with_its_last_replys_prompt", || {
+            llm_panel_engine::memory::write("- Likes pears\n").unwrap();
+            let mut t = T::new();
+            let c = t.cmd();
+            t.s.new_temp_chat(1, c);
+            t.pump();
+            let id = t.chat().id;
+            t.act(Act::Instructions("Talk like a pirate.".into()));
+            t.send("[[short]] first question about apples");
+            assert_eq!(t.done(), "");
+            t.send("[[short]] second question");
+            assert_eq!(t.done(), "");
+            let n = t.cmd();
+            t.s.send(1, "[[short]] second question, edited".into(), vec![], Some(2), n);
+            t.pump();
+            assert_eq!(t.done(), "");
+            assert!(t.s.core.asked_for(&id));
+            t.act(Act::Compact);
+            t.until("compacting", |t| t.win().compacting || !t.win().done.is_empty());
+            assert_eq!(t.done(), "");
+            assert!(t.chat().temporary && t.chat().compact.is_some());
+            let reqs = fake_server::requests();
+            let [.., reply, sum] = &reqs[..] else { panic!("two requests") };
+            let (reply, sum) = (reply["messages"].as_array().unwrap(), sum["messages"].as_array().unwrap());
+            assert_eq!(sum[..reply.len()], reply[..]);
+            assert_eq!(sum.len(), reply.len() + 2, "the answer and the question for the summary");
+            let system = reply[0]["content"].as_str().unwrap();
+            assert!(system.contains("Likes pears") && system.contains("pirate") && system.contains("Artifacts: for something"), "{system}");
+            assert!(request_text(reqs.last().unwrap()).contains("second question, edited"));
+        });
+    }
+
+    /// The window colours a code row that comes without colours, on its own thread: a reply that
+    /// just streamed never leaves it one, however it ended.
+    #[test]
+    fn a_finished_replys_code_comes_coloured() {
+        isolated("a_finished_replys_code_comes_coloured", || {
+            let mut t = T::new();
+            let coloured = |t: &T, from: usize| {
+                let code: Vec<&Row> = t.win().rows.iter().filter(|r| r.msg >= from && r.kind == RowKind::Block(Kind::Code)).collect();
+                for r in &code {
+                    let want = crate::markdown::tests::coloured_from_the_start(&r.block.code, &r.block.lang, &Look::default());
+                    assert!(!r.streaming && r.code_html.borrow().as_deref() == Some(want.as_str()), "{}", r.block.code);
+                }
+                code.len()
+            };
+            t.send("hello");
+            assert_eq!(t.done(), "");
+            assert!(coloured(&t, 0) > 0, "the scripted reply has code");
+            assert!(t.s.views[&1].colours.is_empty(), "nothing kept after it");
+            // one stopped in its code
+            t.send("hello again");
+            t.until("some code", |t| t.win().rows.iter().any(|r| r.msg == 3 && r.kind == RowKind::Block(Kind::Code)));
+            assert!(t.win().streaming);
+            t.act(Act::Stop);
+            t.done();
+            assert!(coloured(&t, 2) > 0);
+            // (the scripted server's third reply is an artifact, its fourth the first again)
+            for from in [4, 6] {
+                t.send("and again");
+                assert_eq!(t.done(), "");
+                assert_eq!(coloured(&t, from) > 0, from == 6);
+            }
             t.check_rows();
         });
     }

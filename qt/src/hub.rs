@@ -48,13 +48,14 @@ pub enum Msg {
     Server(ServerAct),
     /// The profiles (with their keys, for the editor) and the one in use.
     Profiles(Sender<(Vec<ModelProfile>, usize)>),
-    /// New profiles and the one in use; the answer says why not, if they weren't taken.
-    SetProfiles { profiles: Vec<ModelProfile>, keys: Vec<llm_panel_engine::keys::Edit>, active: usize, reply: Sender<Result<(), String>> },
+    /// New profiles and the one in use, made from `seen` (what the editor was shown,
+    /// `vendors::for_window`), and what happens to each one's key; the answer says why not, if they
+    /// weren't taken.
+    SetProfiles { profiles: Vec<ModelProfile>, keys: Vec<llm_panel_engine::keys::Edit>, active: usize, seen: serde_json::Value, reply: Sender<Result<(), String>> },
     /// Setup finished: its profile becomes the one in use (keeping the user's own fields of a
     /// profile of its name), with its context size.
     SetupDone { profile: ModelProfile, ctx: u64, reply: Sender<Result<(), String>> },
     /// The Code screen's agent works, or not any more (its local model isn't idle).
-    CodeBusy(bool),
     /// The models picked for the Code screen's Plan and Build (profile ids).
     CodeModels(Option<String>, Option<String>),
     /// The memory note's new text.
@@ -192,6 +193,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
     });
     let rule = cfg!(feature = "webengine").then(|| ARTIFACT_RULE.to_string());
     let mut s = Session::new(settings(), repaint, rule);
+    s.set_agent_use(crate::code::agent_use());
     if testing() {
         s.own_server_only();
         s.set_launcher(tools::stand_in);
@@ -284,10 +286,9 @@ impl Qt {
             Msg::Profiles(reply) => {
                 let _ = reply.send(s.profiles());
             }
-            Msg::CodeBusy(on) => s.code_busy(on),
             Msg::CodeModels(plan, build) => s.set_code_models(plan, build),
-            Msg::SetProfiles { profiles, keys, active, reply } => {
-                let _ = reply.send(s.edit_profiles(profiles, &keys, active));
+            Msg::SetProfiles { profiles, keys, active, seen, reply } => {
+                let _ = reply.send(s.edit_profiles(profiles, &keys, active, &seen));
             }
             Msg::SetupDone { profile, ctx, reply } => {
                 let _ = reply.send(s.apply_setup(profile, ctx));

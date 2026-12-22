@@ -157,7 +157,7 @@ fn titles_facts_and_summaries_work_on_each() {
         // a chat to compact ends with the model's reply
         let mut chat = user("Hello");
         chat.push(json!({"role": "assistant", "content": "Hi."}));
-        let (text, tokens) = api::compact(p, chat, off(), Repaint::default()).recv_timeout(wait).unwrap().unwrap();
+        let (text, tokens) = api::compact(p, chat.into(), off(), Repaint::default()).recv_timeout(wait).unwrap().unwrap();
         assert!(!text.is_empty() && tokens > 0, "{m}");
     }
     assert_eq!(fake.seen().1, Vec::<String>::new());

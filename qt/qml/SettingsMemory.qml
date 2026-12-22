@@ -34,8 +34,9 @@ SettingsSheet {
         note = n;
     }
 
-    function change(op: string, line: int, text: string): bool {
-        const n = JSON.parse(Backend.memoryChange(op, line, text));
+    // `was`: the fact shown at `line`, so that another one there by now isn't changed instead
+    function change(op: string, line: int, text: string, was: string): bool {
+        const n = JSON.parse(Backend.memoryChange(op, line, text, was));
         if (n.error !== undefined) {
             toast(n.error, true);
             return false;
@@ -45,9 +46,32 @@ SettingsSheet {
     }
 
     function openText() {
-        loaded = Backend.memoryText();
+        const n = JSON.parse(Backend.memoryText());
+        // a note that can't be read isn't shown as an empty one, which Save would then write
+        if (n.error !== undefined) {
+            toast(n.error, true);
+            return;
+        }
+        loaded = n.text;
         noteText.text = loaded;
         mode = 1;
+    }
+
+    // Saves the text, unless the note has changed since it was opened (a chat's Remember this, another
+    // program): then it says so, and a second Save replaces it.
+    function saveText() {
+        const n = JSON.parse(Backend.memoryText());
+        if (n.error !== undefined) {
+            toast(n.error, true);
+            return;
+        }
+        if (n.text !== loaded) {
+            loaded = n.text;
+            toast(qsTr("The note has changed since you opened it. Revert shows it as it is now; Save again replaces it with yours."), true);
+            return;
+        }
+        if (change("text", -1, noteText.text, ""))
+            openText();
     }
 
     key: "memory"
@@ -183,7 +207,7 @@ SettingsSheet {
                         forceActiveFocus(Qt.TabFocusReason);
                         selectAll();
                     }
-                    onAccepted: if (pg.change("edit", fact.modelData.line, text))
+                    onAccepted: if (pg.change("edit", fact.modelData.line, text, fact.modelData.text))
                         pg.editing = -1
                     Keys.onEscapePressed: pg.editing = -1
                 }
@@ -219,7 +243,7 @@ SettingsSheet {
                         onClicked: {
                             if (!fact.editing)
                                 pg.editing = fact.modelData.line;
-                            else if (pg.change("edit", fact.modelData.line, edit.text))
+                            else if (pg.change("edit", fact.modelData.line, edit.text, fact.modelData.text))
                                 pg.editing = -1;
                         }
                     }
@@ -236,7 +260,7 @@ SettingsSheet {
                             if (fact.editing)
                                 pg.editing = -1;
                             else
-                                pg.change("delete", fact.modelData.line, "");
+                                pg.change("delete", fact.modelData.line, "", fact.modelData.text);
                         }
                     }
                 }
@@ -289,7 +313,7 @@ SettingsSheet {
                 enabled: addField.text.trim() !== ""
                 onClicked: {
                     const t = addField.text.trim();
-                    if (t === "" || !pg.change("add", -1, t))
+                    if (t === "" || !pg.change("add", -1, t, ""))
                         return;
                     pg.added = pg.added.concat([t.replace(/\s+/g, " ")]);
                     addField.clear();
@@ -348,11 +372,7 @@ SettingsSheet {
                     kind: "primary"
                     text: qsTr("Save")
                     enabled: noteText.text !== pg.loaded
-                    onClicked: {
-                        if (!pg.change("text", -1, noteText.text))
-                            return;
-                        pg.openText();
-                    }
+                    onClicked: pg.saveText()
                 }
             }
         }

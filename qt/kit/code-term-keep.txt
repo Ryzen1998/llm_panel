@@ -1,0 +1,77 @@
+# With the keyboard in the terminal, the app's shortcuts are the shell's (run like code-term.txt):
+# an approval card waits (Y, A, N, digits, Esc and Shift+Tab would act on it elsewhere), and a
+# program shows the bytes it gets. Only Ctrl+`, Ctrl+1 and Ctrl+2 are the app's. The states before
+# and after must be the same but for the keys the program shows.
+start
+mark loaded
+do wait:600
+do resize:1440x900
+do screen:code
+do codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+locate 960 540
+do codeact:newSession
+do codeact:mode:{"mode":"ask"}
+do codepane:terminal
+do codewait:term=main
+do codesend:Write a greeting program, please
+do codewait:approval
+find code-term
+click %code-term:80:100
+text clear; python3 $KIT/term-ask.py keys
+key enter
+do codewait:term=READY
+do zoom
+do codestate
+do views
+# the card's keys, Plan's, and Esc (stop, or close the pane)
+key y
+key a
+key n
+key 1
+key shift+tab
+key esc
+# the parity work's shortcuts: a temporary chat, the text size, copy the last reply
+key ctrl+shift+n
+key ctrl+=
+key ctrl+-
+key ctrl+0
+key ctrl+shift+c
+# the older ones
+key ctrl+k
+key ctrl+n
+key ctrl+b
+key ctrl+f
+key ctrl+o
+key ctrl+l
+key ctrl+,
+key ctrl+\
+key f2
+wait 0.4
+do zoom
+do codestate
+do views
+do chatstate
+do termscreen
+do shot:SHOTS/qt-terminal/keep.png
+# the app's own three
+key ctrl+1
+wait 0.3
+do zoom
+key ctrl+2
+wait 0.3
+do zoom
+do codestate
+find code-term
+click %code-term:80:100
+key ctrl+`
+wait 0.3
+do shot:SHOTS/qt-terminal/keep-hidden.png
+# hidden, the keyboard is the message's again: the card takes Deny
+key n
+wait 0.5
+do codestate
+do settings:shortcuts
+do wait:400
+do shot:SHOTS/qt-terminal/shortcuts.png
+quit

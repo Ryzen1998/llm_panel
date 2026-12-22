@@ -2,7 +2,7 @@
 //! streaming replies, compaction summaries, and title generation.
 use crate::effort::Effort;
 use crate::repaint::Repaint;
-use crate::store::{Chat, Message, ModelProfile, Settings};
+use crate::store::{Chat, Compact, Message, ModelProfile, Settings};
 use crate::vendor::{Vendor, api as company};
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader};
@@ -62,7 +62,16 @@ fn thinking_fields(effort: Effort) -> Map<String, Value> {
 
 pub const COMPACT_PROMPT: &str = "Summarize our conversation so far as a briefing for yourself, so you can continue it \
 without the original messages. Keep: my goals and preferences, decisions made, important facts and numbers, any code \
-or file contents that still matter (verbatim if short), and open questions. Use concise bullet points. Do not add commentary.";
+or file contents that still matter (verbatim if short), and open questions. If the system message has a summary of an \
+earlier part of this conversation, carry over what still matters from it. Leave out the rest of the system message: you \
+will get its instructions and its memory of facts about me again, so an instruction or a remembered fact belongs in the \
+briefing only if we talked about it in this conversation. Use concise bullet points. Do not add commentary.";
+
+/// What a summary may think, in tokens. Its request asks for the level of the reply before it, as
+/// the level stands at the top of the prompt; this keeps the thinking short at any level.
+const SUMMARY_THINKING: u32 = 256;
+/// A summary's length at most, in tokens.
+const SUMMARY_TOKENS: u32 = 4096;
 
 pub const TITLE_PROMPT: &str = "Generate a concise 3 to 6 word title for this conversation. Output ONLY the title, with no quotes, punctuation at the end, or explanation.";
 
@@ -134,6 +143,121 @@ pub fn api_messages(settings: &Settings, chat: &Chat, msgs: &[Message], memory: 
         }
     }
     out
+}
+
+/// How a chat's last reply was asked for: what its prompt starts with, before the messages.
+pub struct Asked {
+    profile: ModelProfile,
+    /// The chat's summary then: a later one makes another prompt.
+    compact: Option<Compact>,
+    system: Option<String>,
+    effort: Effort,
+}
+
+impl Asked {
+    /// `messages`: the reply's, from `api_messages`.
+    pub fn new(profile: &ModelProfile, chat: &Chat, messages: &[Value], sampling: &Sampling) -> Self {
+        Asked {
+            profile: profile.clone(),
+            compact: chat.compact.clone(),
+            system: system_of(messages),
+            effort: Effort::effective(sampling.thinking, sampling.effort),
+        }
+    }
+}
+
+/// The system message's text, if the messages start with one.
+fn system_of(messages: &[Value]) -> Option<String> {
+    messages.first().filter(|m| m["role"] == "system").and_then(|m| m["content"].as_str()).map(String::from)
+}
+
+/// Gives the messages this system message (`None`: none) in place of the one they have.
+fn set_system(messages: &mut Vec<Value>, system: Option<&str>) {
+    if messages.first().is_some_and(|m| m["role"] == "system") {
+        messages.remove(0);
+    }
+    if let Some(s) = system {
+        messages.insert(0, json!({"role": "system", "content": s}));
+    }
+}
+
+/// What a summary is asked for with (`summary_ask`).
+#[derive(Default)]
+pub struct SummaryAsk {
+    messages: Vec<Value>,
+    effort: Effort,
+    /// The system message without the memory note and the like: for the second try.
+    plain_system: Option<String>,
+}
+
+impl From<Vec<Value>> for SummaryAsk {
+    /// A chat's messages, for a summary with nothing more to it.
+    fn from(messages: Vec<Value>) -> Self {
+        SummaryAsk { messages, ..Self::default() }
+    }
+}
+
+/// The request for a summary of `msgs`: it starts exactly as the request for the chat's last reply
+/// did (the same system message, thinking level and messages), so a server that kept that prompt
+/// reads only what is new. `extra` is what a reply gets now (the memory note and the like). `last`
+/// is how the last reply was asked for: the instructions, the note and the level may have changed
+/// since, and the local server still has the prompt as it was. (A remote one gets what is set now.)
+pub fn summary_ask(s: &Settings, chat: &Chat, msgs: &[Message], extra: Option<&str>, last: Option<&Asked>) -> SummaryAsk {
+    let mut ask = SummaryAsk {
+        messages: api_messages(s, chat, msgs, extra),
+        effort: Effort::effective(s.thinking, s.think_effort),
+        plain_system: system_of(&api_messages(s, chat, &[], None)),
+    };
+    if let Some(a) = last.filter(|a| !a.profile.is_remote && a.profile == *s.profile() && a.compact == chat.compact) {
+        set_system(&mut ask.messages, a.system.as_deref());
+        ask.effort = a.effort;
+    }
+    ask
+}
+
+/// The body of a summary's request.
+fn summary_body(profile: &ModelProfile, messages: &[Value], effort: Effort) -> Value {
+    let mut obj = Map::new();
+    obj.insert("model".into(), json!(profile.api_model_id()));
+    obj.insert("messages".into(), json!(messages));
+    obj.insert("stream".into(), json!(false));
+    obj.insert("temperature".into(), json!(0.3));
+    let mut max = SUMMARY_TOKENS;
+    if !profile.is_remote {
+        obj.extend(thinking_fields(effort));
+        if effort.thinks() {
+            // a cap on the thinking changes nothing in the prompt; the summary keeps its own room
+            // (and 64 for the words the server closes the thinking with)
+            obj.insert("reasoning_budget_tokens".into(), json!(SUMMARY_THINKING));
+            max += SUMMARY_THINKING + 64;
+        }
+    }
+    obj.insert("max_tokens".into(), json!(max));
+    Value::Object(obj)
+}
+
+/// The summary in an answer, without any thinking, and its size in tokens.
+fn summary_of(v: &Value) -> Option<(String, u64)> {
+    let msg = &v["choices"][0]["message"];
+    let raw = msg["content"].as_str().unwrap_or("").trim();
+    // a server that doesn't tell the thinking apart leaves it at the start of the text
+    let text = match raw.strip_prefix("<think>") {
+        Some(rest) => rest.split_once("</think>").map(|(_, t)| t.trim()).unwrap_or(""),
+        None => raw,
+    };
+    if text.is_empty() {
+        return None;
+    }
+    let guess = text.len() as u64 / 3;
+    let usage = &v["usage"];
+    let thought = usage["completion_tokens_details"]["reasoning_tokens"].as_u64();
+    let has_thoughts = text.len() < raw.len() || ["reasoning_content", "reasoning"].iter().any(|k| msg[*k].as_str().is_some_and(|r| !r.is_empty()));
+    let toks = match (usage["completion_tokens"].as_u64(), thought) {
+        (Some(all), Some(t)) if t > 0 || !has_thoughts => all.saturating_sub(t),
+        (Some(all), None) if !has_thoughts => all,
+        _ => guess,
+    };
+    Some((text.to_string(), toks))
 }
 
 /// Resolving the host name, and then connecting (TCP + TLS), to a local or remote endpoint.
@@ -437,6 +561,8 @@ fn read_stream(mut reader: impl BufRead, tx: &Sender<Event>, cancel: &AtomicBool
     let mut line = String::new();
     // set once the model says why it stopped: the reply is whole even if `[DONE]` never comes
     let mut finished = false;
+    // how much of the reply is thinking (bytes), for a server that doesn't say
+    let (mut thought, mut said) = (0u64, 0u64);
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Ok(()); // dropping the reader closes the connection, which stops generation
@@ -463,24 +589,23 @@ fn read_stream(mut reader: impl BufRead, tx: &Sender<Event>, cancel: &AtomicBool
             return Err(format!("the model reported an error: {}", error_text(e).chars().take(300).collect::<String>()));
         }
         if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
-            let _ = tx.send(Event::Usage {
-                prompt: u["prompt_tokens"].as_u64().unwrap_or(0),
-                completion: u["completion_tokens"].as_u64().unwrap_or(0),
-            });
+            // (some servers send the last text with the counts)
+            let (t, s) = v["choices"].as_array().into_iter().flatten().fold((thought, said), |(t, s), ch| (t + thinking_of(ch).map_or(0, str::len) as u64, s + content_of(ch).map_or(0, str::len) as u64));
+            let whole = u["completion_tokens"].as_u64().unwrap_or(0);
+            let thinking = u["completion_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or_else(|| (whole * t).checked_div(t + s).unwrap_or(0));
+            let _ = tx.send(Event::Usage { prompt: u["prompt_tokens"].as_u64().unwrap_or(0), completion: whole.saturating_sub(thinking) });
         }
         if let Some(t) = v["timings"]["predicted_per_second"].as_f64() {
             let _ = tx.send(Event::Speed(t));
         }
         if let Some(choices) = v["choices"].as_array() {
             for ch in choices {
-                let reasoning = ch["delta"]["reasoning_content"]
-                    .as_str()
-                    .or_else(|| ch["delta"]["reasoning"].as_str())
-                    .filter(|s| !s.is_empty());
-                if let Some(r) = reasoning {
+                if let Some(r) = thinking_of(ch) {
+                    thought += r.len() as u64;
                     let _ = tx.send(Event::Reasoning(r.to_string()));
                 }
-                if let Some(c) = ch["delta"]["content"].as_str().filter(|s| !s.is_empty()) {
+                if let Some(c) = content_of(ch) {
+                    said += c.len() as u64;
                     let _ = tx.send(Event::Content(c.to_string()));
                 }
                 finished |= ch["finish_reason"].as_str().is_some_and(|s| !s.is_empty());
@@ -490,57 +615,65 @@ fn read_stream(mut reader: impl BufRead, tx: &Sender<Event>, cancel: &AtomicBool
     }
 }
 
-/// Non-streaming summary request; returns (summary, completion tokens).
+/// A streamed piece's thinking.
+fn thinking_of(choice: &Value) -> Option<&str> {
+    let d = &choice["delta"];
+    d["reasoning_content"].as_str().or_else(|| d["reasoning"].as_str()).filter(|s| !s.is_empty())
+}
+
+/// A streamed piece's answer text.
+fn content_of(choice: &Value) -> Option<&str> {
+    choice["delta"]["content"].as_str().filter(|s| !s.is_empty())
+}
+
+/// Non-streaming summary request; returns (summary, its tokens). When the server refuses the
+/// request (the reply's system message may leave no room for the answer) or the model only thinks,
+/// it asks once more without the memory note and with thinking off.
 /// Setting `cancel` aborts it at any point (including while waiting for the server) and the
 /// result is then `Err(CANCELLED)`.
 pub fn compact(
     profile: ModelProfile,
-    mut messages: Vec<Value>,
+    ask: SummaryAsk,
     cancel: Arc<AtomicBool>,
     repaint: Repaint,
 ) -> Receiver<Result<(String, u64), String>> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
+        let SummaryAsk { mut messages, effort, plain_system } = ask;
         messages.push(json!({"role": "user", "content": COMPACT_PROMPT}));
-        let mut obj = Map::new();
-        obj.insert("model".into(), json!(profile.api_model_id()));
-        obj.insert("messages".into(), json!(messages));
-        obj.insert("stream".into(), json!(false));
-        obj.insert("temperature".into(), json!(0.3));
-        obj.insert("max_tokens".into(), json!(4096));
-        if !profile.is_remote {
-            obj.insert("chat_template_kwargs".into(), json!({"enable_thinking": false}));
-        }
-        let body = Value::Object(obj);
         let url = profile.completions_url();
         let c2 = cancel.clone();
         let r = unless_cancelled(&cancel, move || -> Result<(String, u64), String> {
             if let Some(v) = profile.company() {
                 let agent = CancelAgent::with(agent_for_companies(), &c2);
-                let (text, toks) = company_short(v, &profile, &body["messages"], 4096, &agent.agent)?;
+                let (text, toks) = company_short(v, &profile, &json!(messages), 4096, &agent.agent)?;
                 let text = text.trim().to_string();
                 let n = text.len() as u64 / 3;
                 // (tokens of thinking aren't part of the summary)
                 return if text.is_empty() { Err("the model returned an empty summary".into()) } else { Ok((text, toks.map_or(n, |t| t.min(n.max(1))))) };
             }
             let agent = CancelAgent::new(&c2);
-            let mut resp = post(&agent.agent, &url, &profile.api_key, &body).map_err(|e| error_msg(&e))?;
-            let code = resp.status().as_u16();
-            let s = resp.body_mut().read_to_string().map_err(|e| error_msg(&e))?;
-            let v: Value = serde_json::from_str(&s)
-                .map_err(|_| format!("HTTP {code}: {}", s.chars().take(300).collect::<String>()))?;
-            if code != 200 {
-                return Err(format!("HTTP {code}: {}", v["error"]["message"].as_str().unwrap_or("error")));
-            }
-            if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
-                return Err(format!("the model reported an error: {}", error_text(e).chars().take(300).collect::<String>()));
-            }
-            let text = v["choices"][0]["message"]["content"].as_str().unwrap_or("").trim().to_string();
-            if text.is_empty() {
-                return Err("the model returned an empty summary".into());
-            }
-            let toks = v["usage"]["completion_tokens"].as_u64().unwrap_or(text.len() as u64 / 3);
-            Ok((text, toks))
+            // (whether another try may help, why)
+            let ask = |body: &Value| -> Result<(String, u64), (bool, String)> {
+                let mut resp = post(&agent.agent, &url, &profile.api_key, body).map_err(|e| (false, error_msg(&e)))?;
+                let code = resp.status().as_u16();
+                let s = resp.body_mut().read_to_string().map_err(|e| (false, error_msg(&e)))?;
+                let v: Value = serde_json::from_str(&s)
+                    .map_err(|_| (code == 400, format!("HTTP {code}: {}", s.chars().take(300).collect::<String>())))?;
+                if code != 200 {
+                    return Err((code == 400, format!("HTTP {code}: {}", v["error"]["message"].as_str().unwrap_or("error"))));
+                }
+                if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
+                    return Err((false, format!("the model reported an error: {}", error_text(e).chars().take(300).collect::<String>())));
+                }
+                summary_of(&v).ok_or_else(|| (true, "the model returned an empty summary".into()))
+            };
+            let body = summary_body(&profile, &messages, effort);
+            ask(&body).or_else(|(again, why)| {
+                set_system(&mut messages, plain_system.as_deref());
+                let plain = summary_body(&profile, &messages, Effort::Off);
+                if again && plain != body && !c2.load(Ordering::Relaxed) { ask(&plain).map_err(|(_, why)| why) } else { Err(why) }
+            })
         });
         let r = match r {
             Some(r) if !cancel.load(Ordering::Relaxed) => r,
@@ -737,7 +870,7 @@ mod tests {
             }
         });
         let cancel = Arc::new(AtomicBool::new(false));
-        let rx = compact(local_profile(port), vec![], cancel.clone(), Repaint::default());
+        let rx = compact(local_profile(port), SummaryAsk::default(), cancel.clone(), Repaint::default());
         std::thread::sleep(Duration::from_millis(300));
         let t = Instant::now();
         cancel.store(true, Ordering::Relaxed);
@@ -812,6 +945,223 @@ mod tests {
         }
     }
 
+    /// A stand-in model server: keeps each request's body and answers the n-th request that isn't
+    /// streamed with the n-th of `answers` (HTTP status, body); a streamed one gets one word.
+    fn stub(answers: Vec<(u16, Value)>) -> (u16, Receiver<Value>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let mut answers = answers.into_iter();
+            for mut s in l.incoming().flatten() {
+                let mut r = BufReader::new(&s);
+                let (mut line, mut len) = (String::new(), 0);
+                while r.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                let v: Value = serde_json::from_slice(&body).unwrap();
+                let (code, b) = if v["stream"] == json!(true) {
+                    (200, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string())
+                } else {
+                    answers.next().map(|(c, b)| (c, b.to_string())).unwrap_or((500, "{}".into()))
+                };
+                let _ = tx.send(v);
+                let _ = write!(s, "HTTP/1.0 {code} X\r\nContent-Length: {}\r\n\r\n{b}", b.len());
+            }
+        });
+        (port, rx)
+    }
+
+    fn answer(content: &str) -> (u16, Value) {
+        (200, json!({"choices": [{"message": {"content": content}}], "usage": {"completion_tokens": 7}}))
+    }
+
+    /// A request's prompt as Basalt's Qwen4 template writes it (`serve/models/qwen4_encoding.py`):
+    /// the thinking level first, then each message, then the opening of the answer.
+    fn render(body: &Value) -> String {
+        let level = match body["reasoning_effort"].as_str() {
+            _ if body["chat_template_kwargs"]["enable_thinking"] == false => "off",
+            Some("max") => "xhigh",
+            Some("none") => "off",
+            l => l.unwrap_or("high"),
+        };
+        let mut p = format!("<|im_start|>system\nReasoning effort is set to {level}.<|im_end|>\n");
+        for m in body["messages"].as_array().unwrap() {
+            let role = m["role"].as_str().unwrap();
+            let text = match &m["content"] {
+                Value::String(s) => s.clone(),
+                parts => parts.as_array().unwrap().iter().map(|p| p["text"].as_str().map(String::from).unwrap_or_else(|| format!("<image {}>", p["image_url"]["url"]))).collect(),
+            };
+            let text = if role == "assistant" { format!("<think></think>{}", text.trim()) } else { text };
+            p.push_str(&format!("<|im_start|>{role}\n{text}<|im_end|>\n"));
+        }
+        p.push_str("<|im_start|>assistant\n<think>");
+        if level == "off" {
+            p.push_str("</think>");
+        }
+        p
+    }
+
+    /// The server's prompt cache reads on from the first token two prompts differ in: the summary's
+    /// has to hold the whole prompt of the reply before it, whatever the chat and the settings.
+    #[test]
+    fn a_summary_starts_with_the_last_replys_whole_prompt() {
+        let msg = |role: &str, text: &str| Message { role: role.into(), content: text.into(), reasoning: if role == "assistant" { "SECRET THOUGHT".into() } else { String::new() }, ..Default::default() };
+        let pic = crate::store::Attachment { name: "p.jpg".into(), kind: "image".into(), data: "QUJD".into(), ..Default::default() };
+        let file = crate::store::Attachment { name: "a.txt".into(), kind: "text".into(), text: "file text".into(), ..Default::default() };
+        let note = crate::memory::prompt_block("- Prefers Rust.\n- Lives in Kerala.\n").unwrap();
+        let (none, later): (fn(&mut Settings, &mut Chat), &str) = (|_, _| {}, "- Prefers Zig.");
+        // name, the chat and settings of the reply, by hand or before a long message, the note then
+        // and now, what changed between the reply and the summary
+        type Tweak = fn(&mut Settings, &mut Chat);
+        let cases: Vec<(&str, Tweak, bool, Option<&str>, Option<&str>, Tweak)> = vec![
+            ("first, by hand", none, true, Some(&note), Some(&note), none),
+            ("first, before a long message", none, false, Some(&note), Some(&note), none),
+            ("a later one", |_, c| c.compact = Some(Compact { upto: 2, summary: "- They talked of apples.".into() }), false, Some(&note), Some(&note), none),
+            ("the chat's own instructions", |_, c| c.system = "Talk like a pirate.".into(), true, Some(&note), Some(&note), none),
+            ("nothing in the system message", |s, _| s.system.clear(), true, None, None, none),
+            ("thinking off", |s, _| s.thinking = false, true, Some(&note), Some(&note), none),
+            ("low", |s, _| s.think_effort = Effort::Low, false, None, None, none),
+            ("max", |s, _| s.think_effort = Effort::Max, true, None, None, none),
+            ("the level changed", none, true, Some(&note), Some(&note), |s, _| s.think_effort = Effort::Low),
+            ("thinking turned off since", none, false, Some(&note), Some(&note), |s, _| s.thinking = false),
+            ("a fact saved since", none, true, Some(&note), Some(later), none),
+            ("memory turned off since", none, true, Some(&note), None, none),
+            ("a first fact since", |s, _| s.system.clear(), true, None, Some(later), none),
+            ("instructions changed since", none, true, Some(&note), Some(&note), |s, c| (s.system, c.system) = ("Other.".into(), "New.".into())),
+            ("remote", |s, _| s.profiles[0].is_remote = true, true, Some(&note), Some(&note), none),
+        ];
+        for (name, setup, by_hand, then, now, change) in cases {
+            let (port, rx) = stub(vec![answer("- The summary.")]);
+            let mut s = Settings { system: "You are helpful.".into(), thinking: true, think_effort: Effort::High, ..Default::default() };
+            s.profiles = vec![ModelProfile { port, base_url: format!("http://127.0.0.1:{port}/v1"), model: "scripted".into(), ..Default::default() }];
+            s.active_profile = 0;
+            let mut chat = Chat::default();
+            chat.messages = vec![msg("user", "about apples"), msg("assistant", "first answer"), msg("user", "look at these"), msg("assistant", " second answer\n"), msg("user", "third")];
+            chat.messages[2].attachments = vec![file.clone(), pic.clone()];
+            setup(&mut s, &mut chat);
+            // as `request_reply_for` asks
+            let from = chat.compact.as_ref().map(|c| c.upto).unwrap_or(0);
+            let msgs = api_messages(&s, &chat, &chat.messages[from..], then);
+            let sampling = Sampling::from_settings(&s);
+            let asked = Asked::new(s.profile(), &chat, &msgs, &sampling);
+            let st = stream_reply(s.profile().clone(), msgs, sampling, Repaint::default());
+            let reply = rx.recv_timeout(Duration::from_secs(5)).expect("the reply's request");
+            while !matches!(st.rx.recv_timeout(Duration::from_secs(5)), Ok(Event::Done(_)) | Err(_)) {}
+            chat.messages.push(msg("assistant", "third answer"));
+            // as `start_compact` asks
+            change(&mut s, &mut chat);
+            if !by_hand {
+                chat.messages.push(msg("user", "THE LONG MESSAGE"));
+            }
+            let upto = chat.messages.len() - if by_hand { 0 } else { 1 };
+            let ask = summary_ask(&s, &chat, &chat.messages[from..upto], now, Some(&asked));
+            let got = compact(s.profile().clone(), ask, Default::default(), Repaint::default()).recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(got, Ok(("- The summary.".to_string(), 7)), "{name}");
+            let sum = rx.recv_timeout(Duration::from_secs(5)).expect("the summary's request");
+            if let Some(dir) = std::env::var_os("LP_PROMPT_BODIES") {
+                let dir = std::path::PathBuf::from(dir).join(name);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("reply.json"), reply.to_string()).unwrap();
+                std::fs::write(dir.join("compact.json"), sum.to_string()).unwrap();
+            }
+            let (r, c) = (render(&reply), render(&sum));
+            let shared = r.bytes().zip(c.bytes()).take_while(|(a, b)| a == b).count();
+            assert_eq!(shared, r.len(), "{name}: the prompts part at {:?}", &c[c.floor_char_boundary(shared)..].chars().take(80).collect::<String>());
+            // only the reply's answer and the question for the summary are new
+            let new = &c[shared..];
+            assert!(new.contains("third answer") && new.contains(COMPACT_PROMPT) && new.matches("<|im_start|>").count() == 2, "{name}: {new}");
+            assert!(!c.contains("SECRET THOUGHT") && !c.contains("THE LONG MESSAGE"), "{name}");
+            // the thinking is short, on top of the summary's own room; a remote server gets no field of ours
+            let thinks = r.ends_with("<think>") && !s.profile().is_remote;
+            assert_eq!(sum.get("reasoning_budget_tokens").is_some(), thinks, "{name}");
+            assert_eq!(sum["max_tokens"], if thinks { 4096 + 256 + 64 } else { 4096 }, "{name}");
+            assert_eq!(sum.get("reasoning_effort").is_none(), s.profile().is_remote, "{name}");
+        }
+    }
+
+    /// What the last reply was asked with counts only for the same prompt: not after a compaction
+    /// or with another model, and a remote endpoint never gets a note that was turned off since.
+    #[test]
+    fn a_summary_uses_the_settings_of_now_when_the_old_prompt_is_gone() {
+        let mut s = Settings { system: "Now.".into(), ..Default::default() };
+        let mut chat = Chat { messages: vec![Message::user("hi".into(), vec![])], ..Default::default() };
+        let asked = |s: &Settings, chat: &Chat| Asked { profile: s.profile().clone(), compact: chat.compact.clone(), system: Some("Then.".into()), effort: Effort::Max };
+        let system = |s: &Settings, chat: &Chat, a: &Asked| {
+            let ask = summary_ask(s, chat, &chat.messages, None, Some(a));
+            (system_of(&ask.messages).unwrap(), ask.effort)
+        };
+        let a = asked(&s, &chat);
+        assert_eq!(system(&s, &chat, &a), ("Then.".into(), Effort::Max));
+        chat.compact = Some(Compact { upto: 0, summary: "apples".into() });
+        let (sys, effort) = system(&s, &chat, &a);
+        assert!(sys.starts_with("Now.") && sys.ends_with("apples") && effort == Effort::Off, "{sys}");
+        let a = asked(&s, &chat);
+        s.profiles[s.active_profile].port += 1;
+        assert!(system(&s, &chat, &a).0.starts_with("Now."), "another model server");
+        s.profiles[s.active_profile].is_remote = true;
+        let a = asked(&s, &chat);
+        assert!(system(&s, &chat, &a).0.starts_with("Now."), "remote");
+    }
+
+    /// Runs a summary against `answers`: how it ended, and the requests it took.
+    fn summarize(answers: Vec<(u16, Value)>, extra: Option<&str>) -> (Result<(String, u64), String>, Vec<Value>) {
+        let (port, rx) = stub(answers);
+        let mut s = Settings { system: "Be brief.".into(), thinking: true, ..Default::default() };
+        s.profiles = vec![ModelProfile { port, ..Default::default() }];
+        s.active_profile = 0;
+        let chat = Chat { messages: vec![Message::user("hi".into(), vec![])], ..Default::default() };
+        let ask = summary_ask(&s, &chat, &chat.messages, extra, None);
+        let r = compact(s.profile().clone(), ask, Default::default(), Repaint::default()).recv_timeout(Duration::from_secs(5)).unwrap();
+        (r, rx.try_iter().collect())
+    }
+
+    #[test]
+    fn a_summary_never_holds_the_thinking() {
+        let with = |msg: Value, usage: Value| vec![(200, json!({"choices": [{"message": msg}], "usage": usage}))];
+        // the thinking's tokens aren't the summary's
+        let (r, _) = summarize(with(json!({"content": "- S.", "reasoning_content": "hmm"}), json!({"completion_tokens": 300, "completion_tokens_details": {"reasoning_tokens": 256}})), None);
+        assert_eq!(r, Ok(("- S.".into(), 44)));
+        // a server that doesn't count it: a guess by the summary's length
+        let (r, _) = summarize(with(json!({"content": "- Six more", "reasoning_content": "hmm"}), json!({"completion_tokens": 300})), None);
+        assert_eq!(r, Ok(("- Six more".into(), 3)));
+        let (r, _) = summarize(with(json!({"content": "<think>hmm</think>\n\n- S. `</think>` closes it"}), json!({})), None);
+        assert_eq!(r.unwrap().0, "- S. `</think>` closes it");
+    }
+
+    #[test]
+    fn a_refused_or_empty_summary_is_asked_for_once_more_without_extras() {
+        let full = (400, json!({"error": {"message": "request exceeds the context window"}}));
+        for first in [full.clone(), answer(""), answer("<think>never done")] {
+            let (r, asked) = summarize(vec![first, answer("- S.")], Some("Memory: facts"));
+            assert_eq!(r, Ok(("- S.".into(), 7)));
+            assert_eq!(asked.len(), 2);
+            assert_eq!(asked[0]["messages"][0]["content"], "Be brief.\n\nMemory: facts");
+            assert_eq!(asked[1]["messages"][0]["content"], "Be brief.");
+            assert_eq!((&asked[1]["chat_template_kwargs"], &asked[1]["max_tokens"]), (&json!({"enable_thinking": false}), &json!(4096)));
+            assert_eq!(asked[0]["messages"].as_array().unwrap()[1..], asked[1]["messages"].as_array().unwrap()[1..]);
+        }
+        // once: the second refusal is the answer; and any other failure isn't tried again
+        let (r, asked) = summarize(vec![full.clone(), full], None);
+        assert_eq!((r, asked.len()), (Err("HTTP 400: request exceeds the context window".into()), 2));
+        let (r, asked) = summarize(vec![(500, json!({"error": {"message": "broke"}}))], None);
+        assert_eq!((r, asked.len()), (Err("HTTP 500: broke".into()), 1));
+    }
+
+    /// The note is in the summary's request, so the prompt has to keep it out of the summary (and
+    /// keep an earlier summary, which is in the same message).
+    #[test]
+    fn the_summary_prompt_keeps_the_memory_note_out() {
+        assert!(COMPACT_PROMPT.contains("Leave out the rest of the system message"));
+        assert!(COMPACT_PROMPT.contains("memory of facts about me"));
+        assert!(COMPACT_PROMPT.contains("carry over what still matters"));
+    }
+
     #[test]
     fn think_follows_the_settings() {
         let mut s = Settings::default();
@@ -880,6 +1230,41 @@ mod tests {
             }
         };
         assert!(done.as_ref().is_err_and(|e| e.contains("context overflow")), "{done:?}");
+    }
+
+    /// A reply's thinking isn't sent again, so it isn't counted: as the server counts it, or by its
+    /// share of the text when it doesn't.
+    #[test]
+    fn a_replys_thinking_isnt_counted() {
+        let piece = |f: &str, t: &str| format!("data: {{\"choices\":[{{\"delta\":{{\"{f}\":\"{t}\"}}}}]}}\n\n");
+        for (details, want) in [(",\"completion_tokens_details\":{\"reasoning_tokens\":70}", 30), ("", 25), (",\"completion_tokens_details\":{\"reasoning_tokens\":0}", 100)] {
+            let sse = format!(
+                "{}{}data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":100{details}}}}}\n\n",
+                piece("reasoning_content", "thinking...."),
+                piece("content", "yes!")
+            );
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                if let Some(Ok(mut s)) = l.incoming().next() {
+                    read_request(&s);
+                    let _ = write!(s, "HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse}");
+                }
+            });
+            let s = stream_reply(local_profile(port), vec![], Sampling::from_settings(&Settings::default()), Repaint::default());
+            let mut got = None;
+            while let Ok(e) = s.rx.recv_timeout(Duration::from_secs(5)) {
+                match e {
+                    Event::Usage { prompt, completion } => got = Some((prompt, completion)),
+                    Event::Done(r) => {
+                        assert_eq!(r, Ok(()));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(got, Some((10, want)), "{details}");
+        }
     }
 
     const HALF: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"Half\"},\"finish_reason\":null}]}\n\n";

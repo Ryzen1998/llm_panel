@@ -1219,8 +1219,12 @@ impl RuleBook {
         gone
     }
 
-    /// Writes the file (owner-only), replacing it in one step.
+    /// Writes the file (owner-only), replacing it in one step. A file that was ignored is copied
+    /// aside first; one that can't be copied isn't replaced.
     pub(crate) fn save(&self) -> Result<(), String> {
+        if RuleBook::load(self.path.clone()).1.is_some() {
+            crate::store::keep_copy(&self.path)?;
+        }
         let text = serde_json::to_string_pretty(&RuleFile { version: 1, sessions: self.sessions.clone() }).map_err(|e| e.to_string())?;
         let tmp = self.path.with_extension("json.tmp");
         let _ = std::fs::remove_file(&tmp);
@@ -1466,6 +1470,7 @@ fn cmd_session(c: &Cmd) -> Option<&str> {
         | Cmd::RuntimeCommand { session_id, .. }
         | Cmd::RevokeRule { session_id, .. }
         | Cmd::SetApprovalMode { session_id, .. }
+        | Cmd::SnapshotTaken { session_id, .. }
         | Cmd::ListTools { session_id }
         | Cmd::AnswerQuestion { session_id, .. } => Some(session_id),
         Cmd::CreateSession { .. } | Cmd::ListSessions { .. } | Cmd::SetModels { .. } => None,
@@ -1782,7 +1787,15 @@ impl Live {
         if let Cmd::SetApprovalMode { session_id, mode } = &cmd {
             if self.modes.insert(session_id.clone(), *mode).unwrap_or_default() != *mode {
                 self.log.line("gate", &format!("{session_id}: mode {}", mode.key()));
+                // Plan never asks: a card still up is for a call it doesn't run
+                if *mode == ApprovalMode::Plan {
+                    self.deny_session(session_id, PLAN_OTHER);
+                }
             }
+            return;
+        }
+        // (jcode's calls don't wait for one)
+        if matches!(cmd, Cmd::SnapshotTaken { .. }) {
             return;
         }
         // answers go to LLM Panel's own MCP server, not to jcode
@@ -2972,13 +2985,21 @@ mod tests {
         assert_eq!(ask_mode(true, "read", &read, &[]), Verdict::Allow);
         assert_eq!(ask_mode(true, "agentgrep", &read, &[]), Verdict::Allow);
         assert_eq!(ask_mode(true, "todo", &json!({}), &[]), Verdict::Allow);
-        for t in ["bash", "edit", "write", "apply_patch", "webfetch", "something_new"] {
-            assert_eq!(ask_mode(true, t, &json!({}), &[]), Verdict::Ask(None), "{t}");
+        // (an edit names its file, here in the project)
+        let at = |rules: &[AlwaysRule], t: &str, input: Value| {
+            let proj = std::env::temp_dir();
+            verdict(true, t, &input, rules, ApprovalMode::Ask, Place { project: Some(&proj), cwd: None }, mcp_check(t, &input, None, &|_| true))
+        };
+        for t in ["bash", "edit", "write", "webfetch", "something_new"] {
+            assert_eq!(at(&[], t, read.clone()), Verdict::Ask(None), "{t}");
         }
+        let patch = json!({"patch_text": "*** Begin Patch\n*** Delete File: a.rs\n*** End Patch"});
+        assert_eq!(at(&[], "apply_patch", patch.clone()), Verdict::Ask(None));
         assert!(matches!(ask_mode(false, "read", &read, &[]), Verdict::Deny(_)), "other sessions are refused");
         let a: Vec<AlwaysRule> = [("edit", json!({"file_path": "x"})), ("bash", json!({"command": "cargo test"}))].iter().filter_map(|(t, i)| AlwaysRule::for_call(t, i)).collect();
-        assert_eq!(ask_mode(true, "write", &json!({}), &a), Verdict::Allow, "edits cover writes and patches");
-        assert_eq!(ask_mode(true, "apply_patch", &json!({}), &a), Verdict::Allow);
+        assert_eq!(at(&a, "write", read.clone()), Verdict::Allow, "edits cover writes and patches");
+        assert_eq!(at(&a, "apply_patch", patch), Verdict::Allow);
+        assert!(matches!(at(&a, "apply_patch", json!({})), Verdict::Ask(Some(_))), "not one whose files can't be read");
         assert_eq!(ask_mode(true, "bash", &json!({"command": "cargo test"}), &a), Verdict::Allow);
         assert_eq!(ask_mode(true, "bash", &json!({"command": "cargo test; rm -rf ."}), &a), Verdict::Ask(None), "only the exact command");
         assert_eq!(ask_mode(true, "webfetch", &json!({}), &a), Verdict::Ask(None));

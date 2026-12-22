@@ -41,6 +41,13 @@ mkdir -p "$W"
 printf '{"mcpServers":{"echo":{"command":"python3","args":["-I","%s/tests/dsh/mcp_echo.py"]}}}\n' "$REPO" > "$W/.mcp.json"
 [ -e "$W/README.md" ] || printf '# with an MCP server\n' > "$W/README.md"
 rm -f "$HOME/local-llm/mcp-projects.json"
+# the shell of the terminal's scenarios (SHELL=/usr/bin/zsh): a prompt like the design's, which they
+# wait for (term=main), and no first-run questions
+[ -e "$HOME/.zshrc" ] || cat > "$HOME/.zshrc" <<'Z'
+export HISTFILE= EDITOR=vim
+autoload -U colors; colors; setopt promptsubst
+PROMPT='%F{blue}%~%f %F{8}main%f %F{green}❯%f '
+Z
 # a repository of its own: inside the worktree's ignored target/, git would call every file ignored
 [ -d "$P/.git" ] || git -C "$P" init -q
 python3 -I "$REPO/tests/dsh/fake_llm.py" "$PORT" "$T/llm.jsonl" > "$T/fake_llm.out" 2>&1 &
@@ -57,5 +64,5 @@ if [ -n "${CODE_VENDORS:-}" ]; then
   CODE_ENV="LLM_PANEL_QT_CODE_VENDORS=$CODE_VENDORS ${CODE_ENV:-}"
   sleep 0.5
 fi
-NOGPU_RO="$DSH_DIR" DRIVE_ENV="LLM_PANEL_QT_CODE_LLM=$PORT LLM_PANEL_DSH_PROGRAM=$DSH LLM_PANEL_DSH_TEST_PROXY=http://127.0.0.1:9 ${CODE_ENV:-}" \
+NOGPU_RO="$DSH_DIR" DRIVE_ENV="LLM_PANEL_QT_CODE_LLM=$PORT LLM_PANEL_DSH_PROGRAM=$DSH LLM_PANEL_DSH_TEST_PROXY=http://127.0.0.1:9 KIT=$KIT ${CODE_ENV:-}" \
   python3 "$KIT/drive.py" "$1"

@@ -755,7 +755,12 @@ pub fn load_answers() -> (Answers, Option<String>) {
     load_answers_at(&answers_path())
 }
 
+/// Saves the answers. A file that was ignored (`load_answers_at` says why) is copied aside first;
+/// one that can't be copied isn't replaced.
 pub fn save_answers_at(path: &Path, a: &Answers) -> Result<(), String> {
+    if load_answers_at(path).1.is_some() {
+        crate::store::keep_copy(path)?;
+    }
     let a = Answers { version: 1, projects: a.projects.clone() };
     let text = serde_json::to_string_pretty(&a).map_err(|e| e.to_string())?;
     write_private(path, text.as_bytes())
@@ -2404,6 +2409,19 @@ mod tests {
             }
         }
         save_answers_at(&path, &ans).unwrap();
+        // a file that can't be used is copied aside before it's replaced, and stays if it can't be
+        let bad = d.join("bad.json");
+        write_private(&bad, b"{ half").unwrap();
+        save_answers_at(&bad, &ans).unwrap();
+        assert!(load_answers_at(&bad).1.is_none());
+        let copy = std::fs::read_dir(&d).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("bad.json.corrupt-")).unwrap();
+        assert_eq!(std::fs::read(copy.path()).unwrap(), b"{ half");
+        if !platform::WINDOWS {
+            platform::fs::set_mode(&bad, 0o000).unwrap();
+            assert!(save_answers_at(&bad, &Answers::default()).unwrap_err().contains("isn't replaced"));
+            platform::fs::set_mode(&bad, 0o600).unwrap();
+            assert_eq!(load_answers_at(&bad).0.projects.len(), ans.projects.len());
+        }
         let (ans, _) = load_answers_at(&path);
         let st = ProjectState::load(&d, &ans);
         assert!(st.asking().is_empty());

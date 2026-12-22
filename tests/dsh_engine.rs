@@ -392,6 +392,80 @@ fn quitting_stops_everything() {
     assert!(!port_open(18809) && !port_open(18810));
 }
 
+/// The stand-in app `scenario:openapp` opens: a `sleep`, started by GLib's launcher from a desktop
+/// file in the test's own HOME, as `xdg-open` starts the user's browser.
+const APP: &str = "sleep 613.7";
+
+fn stand_in_app() -> bool {
+    if !Path::new("/usr/bin/gio").is_file() {
+        eprintln!("left out: no gio here");
+        return false;
+    }
+    let dir = PathBuf::from(std::env::var("HOME").unwrap()).join(".local/share/applications");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("lp-test-app.desktop"), format!("[Desktop Entry]\nType=Application\nName=Test app\nExec={APP}\n")).unwrap();
+    // it must be older than dsh to count as the user's
+    std::thread::sleep(Duration::from_millis(1100));
+    true
+}
+
+/// The stand-in apps of `home`'s dsh that run.
+fn apps_open(home: &Path) -> Vec<String> {
+    left_behind(home, None).into_iter().filter(|l| l.ends_with(APP)).collect()
+}
+
+/// An app the agent opened on the desktop is the user's: Stop all, stopping the command that opened
+/// it and quitting leave it, though it carries dsh's marks and started in the command's scope (which
+/// dsh ends whole). It's listed, with a Stop of its own, and the agent's own server still ends.
+#[test]
+fn an_app_opened_on_the_desktop_stays() {
+    if !enabled("an_app_opened_on_the_desktop_stays") || !stand_in_app() {
+        return;
+    }
+    let rig = rig("opened");
+    let s = rig.task(Some("danger-full-access"), "Please run scenario:openapp");
+    rig.idle(&s);
+    let app = rig.row(20, |r| r.desktop_app()).unwrap_or_else(|| panic!("the app isn't listed: {:?}", rig.engine.view().rows));
+    say(&format!("app: {app:?}"));
+    assert!(app.label.contains(APP), "{app:?}");
+    // its own Stop ends it
+    rig.engine.stop(&app.id);
+    assert!(wait(10, || apps_open(&rig.home).is_empty()), "its own Stop left it: {:?}", apps_open(&rig.home));
+
+    let s = rig.task(Some("danger-full-access"), "Please run scenario:openserver port 18811");
+    rig.idle(&s);
+    assert!(rig.row(40, |r| r.ports.contains(&18811) && r.kind == Kind::Background).is_some(), "{:?}", rig.engine.view().rows);
+    let app = rig.row(20, |r| r.desktop_app() && r.status.live()).expect("the second app is listed");
+    let counts = rig.engine.view().counts();
+    assert_eq!((counts.running, counts.apps), (1, 1), "{:?}", rig.engine.view().rows);
+    rig.engine.stop_all();
+    assert!(wait(15, || !port_open(18811)), "Stop all left the agent's server");
+    std::thread::sleep(Duration::from_secs(2));
+    let after_stop = apps_open(&rig.home);
+    say(&format!("after Stop all: {after_stop:?}"));
+    if scope_mode() {
+        assert_eq!(after_stop.len(), 1, "Stop all ended the app");
+        assert!(rig.row(5, |r| r.id == app.id && r.status.live()).is_some());
+    } else if after_stop.is_empty() {
+        // (the same limit as at the end)
+        let s = rig.task(Some("danger-full-access"), "Please run scenario:openapp");
+        rig.idle(&s);
+        assert!(rig.row(20, |r| r.desktop_app() && r.status.live()).is_some());
+    }
+    rig.engine.quit(Duration::from_secs(30));
+    std::thread::sleep(Duration::from_secs(1));
+    let left = left_behind(&rig.home, None);
+    // (this test's own stand-in: ended here)
+    for l in &left {
+        if let Some(pid) = l.split(' ').next().and_then(|p| p.parse().ok()).filter(|_| l.ends_with(APP)) {
+            platform::proc::signal(pid, platform::Sig::Term);
+        }
+    }
+    // (without a user service manager dsh ends each command's process group whole as it exits, and an
+    // app can't be taken out of a group from outside: a limit)
+    assert!(left.iter().all(|l| l.ends_with(APP)) && (left.len() == 1 || !scope_mode()), "only the app stays after quitting: {left:?}");
+}
+
 #[test]
 fn stop_all_stops_every_row() {
     if !enabled("stop_all_stops_every_row") {
@@ -694,6 +768,7 @@ fn settings_change_live_and_last() {
     assert!(shell2.revision > shell.revision);
     let patch = std::fs::read_to_string(rig.home.join("profiles/web/cordis.patch.yml")).unwrap();
     say(&format!("cordis.patch.yml:\n{patch}"));
+    assert_eq!(llm_panel_engine::dsh::home::check(&rig.home), Ok(()));
     assert!(patch.contains("bash-sandbox") && patch.contains("2000"), "{patch}");
     let from = log_lines();
     let task = rig.task(None, "Please run scenario:sleep secs 5");
@@ -858,6 +933,7 @@ fn probe_follow() {
 
 mod backend {
     use super::*;
+    use llm_panel_engine::code_state::{CodeState, Env};
     use llm_panel_engine::agent::{self, ApprovalMode, Cmd, DownReason, Ev, PermissionDecision, QuestionKind, StopReason};
     use llm_panel_engine::dsh::backend::Dsh;
     use llm_panel_engine::dsh::gate::Gate;
@@ -1182,7 +1258,8 @@ mod backend {
         }
         // a plugin that throws as dsh loads it
         let mut a = start("backend-broken-gate", |dir| {
-            std::fs::write(dir.join("llm-panel-gate.mjs"), "throw new Error('broken on purpose')\n").unwrap();
+            // (as LLM Panel's own: dsh isn't started with a plugin somebody changed)
+            llm_panel_engine::dsh::home::write(&dir.join("llm-panel-gate.mjs"), b"throw new Error('broken on purpose')\n").unwrap();
         }, false);
         let e = a.until(120, |e| matches!(e, Ev::HelloOk { .. } | Ev::EngineDown { .. }));
         assert!(matches!(&e, Ev::EngineDown { reason: DownReason::Unreachable, message } if message.contains("gate")), "{e:?}");
@@ -1468,7 +1545,12 @@ mod backend {
         assert_eq!(given.keys().map(String::as_str).collect::<Vec<_>>(), ["echo", "llm_panel", "projecho"]);
 
         // the Running list: a process row per server, not counted as running
-        assert!(wait(20, || mcp_rows(&a).len() == 2), "{:#?}", a.watch.view().rows);
+        // (a scan between dsh's probe of a server and its real start lists it as ended for a moment)
+        let up = |a: &Agent| {
+            let rows = mcp_rows(a);
+            rows.len() == 2 && rows.iter().all(|(_, r)| r.status == Status::Running)
+        };
+        assert!(wait(20, || up(&a)), "{:#?}", a.watch.view().rows);
         for (name, r) in mcp_rows(&a) {
             say(&format!("row {name}: {} {:?} in {}", r.label, r.status, r.project));
             assert_eq!((r.kind, r.status), (Kind::Process, Status::Running), "{r:?}");
@@ -1898,6 +1980,83 @@ mod backend {
         assert!(bgs[1].0 == call3 && bgs[1].1.starts_with("stopped after "), "{bgs:?}");
     }
 
+    /// A server left running, then Rewind: dsh forks the session, but the server is the same one and
+    /// still runs, so its step says "in background", not that it stopped with the agent. When it
+    /// ends, the rewound session's step says so, on the screen and read back, and so does the
+    /// session Undo rewind goes back to.
+    #[test]
+    fn a_server_left_running_keeps_its_line_through_a_rewind() {
+        if !enabled("a_server_left_running_keeps_its_line_through_a_rewind") {
+            return;
+        }
+        let mut a = agent("backend-rewind-bg");
+        let sid = a.session(ApprovalMode::Turbo);
+        let lines = |a: &mut Agent| -> (Vec<agent::Background>, usize) {
+            a.send(Cmd::GetHistory { session_id: sid.clone() });
+            let s2 = sid.clone();
+            let Ev::History { messages, .. } = a.until(30, move |e| matches!(e, Ev::History { session_id, .. } if *session_id == s2)) else { unreachable!() };
+            (messages.iter().filter_map(|m| m.tool.as_ref()?.background.clone()).collect(), messages.iter().filter(|m| m.role == "user" || m.role == "assistant").count())
+        };
+        a.say_to(&sid, "Please run scenario:bgserver port 18812");
+        a.turn_done(&sid, 60);
+        let (bg, keep) = lines(&mut a);
+        assert_eq!((bg.len(), bg[0].text.as_str()), (1, "in background"));
+        let row = bg[0].row_id.clone();
+        assert!(wait(10, || a.watch.view().rows.iter().any(|r| r.id == row && r.status == Status::Running)), "no row {row}");
+        a.say_to(&sid, "Thanks, second question");
+        a.turn_done(&sid, 60);
+
+        let from = a.evs.len();
+        a.send(Cmd::Rewind { session_id: sid.clone(), message_index: keep });
+        let e = a.until(30, |e| matches!(e, Ev::Error { .. } | Ev::Ok));
+        assert!(matches!(e, Ev::Ok), "{e:?}");
+        assert!(a.watch.view().rows.iter().any(|r| r.id == row && r.status == Status::Running), "it still runs");
+        let (bg, _) = lines(&mut a);
+        say(&format!("rewound: {bg:?}"));
+        assert_eq!((bg.len(), bg[0].text.as_str(), bg[0].row_id.as_str()), (1, "in background", row.as_str()));
+        a.until_or(2, |_| false);
+        let ends = |evs: &[Ev]| evs.iter().filter_map(|e| if let Ev::ToolBackground { session_id, background, .. } = e { Some((session_id.clone(), background.clone())) } else { None }).filter(|(_, b)| !b.running()).collect::<Vec<_>>();
+        assert!(ends(a.since(from)).is_empty(), "{:?}", ends(a.since(from)));
+
+        // it ends while the rewound session is on the screen
+        a.watch.stop(&row);
+        let s2 = sid.clone();
+        a.until(30, move |e| matches!(e, Ev::ToolBackground { session_id, background, .. } if *session_id == s2 && background.status == "stopped" && background.text.starts_with("stopped after ")));
+        let (bg, _) = lines(&mut a);
+        say(&format!("rewound, then stopped: {bg:?}"));
+        assert!(bg.len() == 1 && bg[0].text.starts_with("stopped after "), "{bg:?}");
+        a.until_or(2, |_| false);
+        assert_eq!(ends(a.since(from)).len(), 1, "said once: {:?}", ends(a.since(from)));
+
+        // and in the session as it was
+        a.send(Cmd::RewindUndo { session_id: sid.clone() });
+        let e = a.until(30, |e| matches!(e, Ev::Error { .. } | Ev::Ok));
+        assert!(matches!(e, Ev::Ok), "{e:?}");
+        let (bg, _) = lines(&mut a);
+        say(&format!("undone: {bg:?}"));
+        assert!(bg.len() == 1 && bg[0].text.starts_with("stopped after "), "{bg:?}");
+    }
+
+    /// dsh killed: the card says it stopped by itself, not that the gate was lost (the gate's socket
+    /// closes a moment before the process is gone).
+    #[test]
+    fn a_killed_dsh_is_said_to_have_stopped_by_itself() {
+        if !enabled("a_killed_dsh_is_said_to_have_stopped_by_itself") {
+            return;
+        }
+        let mut wrong = Vec::new();
+        for k in 0..6 {
+            let mut a = agent(&format!("backend-killed-{k}"));
+            platform::proc::signal(a.watch.view().pid, platform::Sig::Kill);
+            let Ev::EngineDown { message, .. } = a.until(30, |e| matches!(e, Ev::EngineDown { .. })) else { unreachable!() };
+            say(&format!("{k}: {message}"));
+            if message.contains("gate") {
+                wrong.push(k);
+            }
+        }
+        assert!(wrong.is_empty(), "lost its gate, it said, in {wrong:?} of 6");
+    }
+
     /// The preset dsh holds the live session to, as its `/permission` command says it.
     fn preset_now(a: &Agent, sid: &str) -> String {
         let c = a.watch.client().expect("dsh's client");
@@ -1963,6 +2122,89 @@ mod backend {
             assert!(!evs.iter().any(|e| matches!(e, Ev::Error { .. })), "{}: {:?}", mode.key(), evs.iter().filter(|e| matches!(e, Ev::Error { .. })).collect::<Vec<_>>());
             b.watch.quit(Duration::from_secs(30));
         }
+    }
+
+    /// The tools the gate refuses in every mode aren't described to the model, in a new session, a
+    /// subagent or a resumed session; one called all the same still gets the gate's no.
+    #[test]
+    fn tools_that_never_run_are_not_offered() {
+        if !enabled("tools_that_never_run_are_not_offered") {
+            return;
+        }
+        let hidden: Vec<&str> = llm_panel_engine::dsh::policy::hidden().collect();
+        // the tools of each request since `from`: (its messages, names, bytes)
+        let offers = |from: usize| -> Vec<(String, Vec<String>, usize)> {
+            let mut v = Vec::new();
+            for r in requests_since(from) {
+                if let Some(t) = r["body"]["tools"].as_array().filter(|t| !t.is_empty()) {
+                    let names = t.iter().filter_map(|t| t["function"]["name"].as_str().map(String::from)).collect();
+                    v.push((r["body"]["messages"].to_string(), names, serde_json::to_string(t).unwrap().len()));
+                }
+            }
+            v
+        };
+        let check = |what: &str, from: usize| {
+            let v = offers(from);
+            assert!(!v.is_empty(), "{what}: no request with tools");
+            for (_, names, _) in &v {
+                assert!(["bash", "read", "edit", "subagent", "web_fetch"].iter().all(|t| names.iter().any(|n| n == t)) || what == "subagent", "{what}: {names:?}");
+                assert!(!names.iter().any(|n| hidden.contains(&n.as_str())), "{what}: {names:?}");
+            }
+            v
+        };
+        // without the hiding, to see that dsh would offer them (and what they weigh)
+        let mut a = agent_with("backend-unhidden", |dir| {
+            let p = dir.join("llm-panel-gate.mjs");
+            let js = std::fs::read_to_string(&p).unwrap();
+            assert!(js.contains("if (hide.length)"));
+            // (as LocalLM's own: dsh isn't started with a plugin somebody changed)
+            llm_panel_engine::dsh::home::write(&p, js.replace("if (hide.length)", "if (false)").as_bytes()).unwrap();
+        });
+        let from = log_lines();
+        let sid = a.session(ApprovalMode::Turbo);
+        a.say_to(&sid, "Hello there");
+        a.turn_done(&sid, 60);
+        let (_, all, before) = offers(from).remove(0);
+        a.watch.quit(Duration::from_secs(30));
+        drop(a);
+        assert!(["plugin_manager", "cordis_inspect", "schedule_create", "schedule_edit"].iter().all(|t| all.iter().any(|n| n == t)), "{all:?}");
+
+        let name = "backend-hidden";
+        let mut a = agent(name);
+        let from = log_lines();
+        let sid = a.session(ApprovalMode::Turbo);
+        a.say_to(&sid, "Hello there");
+        a.turn_done(&sid, 60);
+        let (_, now, after) = check("a new session", from).remove(0);
+        say(&format!("tools offered: {} in {before} bytes, now {} in {after} bytes", all.len(), now.len()));
+        assert_eq!(all.iter().filter(|n| !hidden.contains(&n.as_str())).collect::<Vec<_>>(), now.iter().collect::<Vec<_>>(), "only those are gone");
+        // called all the same
+        for tool in ["plugin_manager", "schedule_create"] {
+            let (from, ev) = (log_lines(), a.evs.len());
+            a.say_to(&sid, &format!("Please run scenario:mcpcall tool {tool}"));
+            a.turn_done(&sid, 60);
+            let done = tool_dones(a.since(ev));
+            say(&format!("{tool}: {done:?}; the model read: {}", tool_said(from, "scenario:mcpcall")));
+            assert!(matches!(&done[..], [(n, Some(why))] if n == tool && why.contains("n't run")), "{done:?}");
+        }
+        // a subagent
+        let from = log_lines();
+        a.say_to(&sid, "Please run scenario:delegate");
+        a.turn_done(&sid, 90);
+        let subs = check("subagent", from).into_iter().filter(|(m, ..)| m.contains("Reply with one short line.") && !m.contains("scenario:delegate")).count();
+        assert!(subs > 0, "no request of the subagent's own");
+        a.watch.quit(Duration::from_secs(30));
+        drop(a);
+        // the session in another dsh
+        let mut b = agent(name);
+        b.send(Cmd::AttachSession { session_id: sid.clone() });
+        let s2 = sid.clone();
+        b.until(60, move |e| matches!(e, Ev::Attached { session } if session.session_id == s2));
+        let from = log_lines();
+        b.say_to(&sid, "Hello again");
+        b.turn_done(&sid, 60);
+        check("a resumed session", from);
+        b.watch.quit(Duration::from_secs(30));
     }
 
     /// dsh dies in the middle of a command (SIGKILL, as drive.py's killdsh does) and a new one
@@ -2062,6 +2304,228 @@ mod backend {
         let me = sessions.iter().find(|s| s.session_id == sid).expect("listed");
         assert_eq!(me.title.as_deref(), Some(display_title.as_str()));
         b.watch.quit(Duration::from_secs(30));
+    }
+
+    /// The Code screen's own state on this backend, in the project, in `mode`.
+    fn screen(a: Agent, mode: ApprovalMode) -> (CodeState, Env, Arc<Engine>, PathBuf) {
+        let env = Env {
+            status: llm_panel_engine::server::Status::Ready,
+            n_ctx: 32_768,
+            model_name: "Scripted".into(),
+            model_id: "qwen4-unbound".into(),
+            sizes: (14.0, 13.0, 12.0),
+            sidebar_open: true,
+            port: 18080,
+            remote: false,
+            think: llm_panel_engine::effort::Effort::High,
+            memory: false,
+        };
+        let project = a.project.clone();
+        // (a repository of its own: the tests' folder is one git ignores)
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&project).status().unwrap().success());
+        let dir = project.to_string_lossy().into_owned();
+        let mut c = CodeState::new(Repaint::default(), Box::new(|_| unreachable!("the engine is given")), vec![dir.clone()], &Default::default(), &Default::default());
+        c.engine = Some(a.eng);
+        c.server = Some("dsh".into());
+        c.open_project(dir);
+        c.set_approval_mode(mode);
+        (c, env, a.watch, project)
+    }
+
+    fn pump_until(c: &mut CodeState, env: &Env, secs: u64, ok: impl Fn(&CodeState) -> bool) -> bool {
+        wait_ms(secs * 1000, || {
+            c.pump(env);
+            ok(c)
+        })
+    }
+
+    fn wait_ms(ms: u64, mut ok: impl FnMut() -> bool) -> bool {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            if ok() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        ok()
+    }
+
+    /// Review: a background subagent writes over a file after the task's turn has ended, and its
+    /// result starts a turn by itself (dsh's guidance to the model) that writes over another. Both
+    /// are listed, and Reject brings the user's text back.
+    #[test]
+    fn review_sees_what_runs_after_the_turn_the_user_started() {
+        if !enabled("review_sees_what_runs_after_the_turn_the_user_started") {
+            return;
+        }
+        let (mut c, env, watch, project) = screen(agent("backend-wakeup"), ApprovalMode::Review);
+        for f in ["child.txt", "woken.txt"] {
+            std::fs::write(project.join(f), "the user's text\n").unwrap();
+        }
+        c.input = "Please run scenario:wakeup".into();
+        c.send(&env);
+        let read = |f: &str| std::fs::read_to_string(project.join(f)).unwrap_or_default();
+        assert!(pump_until(&mut c, &env, 60, |c| c.session.is_some() && c.running), "the task starts");
+        assert!(pump_until(&mut c, &env, 60, |c| !c.running), "its turn ends");
+        say(&format!("the first turn ended; child.txt: {:?}", read("child.txt")));
+        assert!(pump_until(&mut c, &env, 60, |_| read("woken.txt").contains("turn after")), "dsh starts no turn by itself: {:?}", read("child.txt"));
+        say(&format!("dsh's own turn wrote its part; the screen says running: {}", c.running));
+        pump_until(&mut c, &env, 10, |c| !c.running && c.review_idle() && c.review.rows.len() >= 2);
+        assert!(!c.running, "the turn's end reaches the screen");
+        let rows: Vec<String> = c.review.rows.iter().map(|r| r.change.path.clone()).collect();
+        say(&format!("listed for review: {rows:?}"));
+        assert_eq!(rows, ["child.txt", "woken.txt"]);
+        c.act(llm_panel_engine::code_state::Act::Reject(rows), &env);
+        assert!(pump_until(&mut c, &env, 10, |c| c.review_idle() && c.review.rows.is_empty()));
+        assert_eq!((read("child.txt").as_str(), read("woken.txt").as_str()), ("the user's text\n", "the user's text\n"));
+        watch.quit(Duration::from_secs(30));
+    }
+
+    /// Lets the turn run, answering each card with `d`; the cards it showed.
+    fn answer_all(a: &mut Agent, sid: &str, d: PermissionDecision) -> Vec<(String, Option<String>)> {
+        let from = a.evs.len();
+        loop {
+            let s2 = sid.to_string();
+            let e = a.until(60, move |e| matches!(e, Ev::PermissionRequest { .. }) || matches!(e, Ev::TurnDone { session_id, .. } if *session_id == s2));
+            let Ev::PermissionRequest { request_id, .. } = e else { break };
+            a.send(Cmd::PermissionResponse { session_id: sid.to_string(), request_id, decision: d });
+        }
+        cards(a.since(from))
+    }
+
+    /// A patch whose header is indented is one to dsh: outside the project it asks in every mode
+    /// that builds, "Always allow" for edits or not, and Plan refuses it.
+    #[test]
+    fn a_patch_outside_the_project_asks_however_its_header_is_written() {
+        if !enabled("a_patch_outside_the_project_asks_however_its_header_is_written") {
+            return;
+        }
+        let mut a = agent("backend-patch");
+        let out = a.project.parent().unwrap().join("outside.txt");
+        for mode in [ApprovalMode::Turbo, ApprovalMode::Ask, ApprovalMode::Plan, ApprovalMode::Review] {
+            let sid = a.session(mode);
+            if mode == ApprovalMode::Ask {
+                a.say_to(&sid, "Please run scenario:patchin");
+                assert_eq!(answer_all(&mut a, &sid, PermissionDecision::AllowAlways), [("apply_patch".to_string(), None)]);
+                assert_eq!(std::fs::read_to_string(a.project.join("in.txt")).unwrap(), "by the agent\n");
+            }
+            a.say_to(&sid, "Please run scenario:patchout");
+            let seen = answer_all(&mut a, &sid, PermissionDecision::Deny);
+            say(&format!("{}: {seen:?}, written: {}", mode.key(), out.exists()));
+            assert!(!out.exists(), "{}", mode.key());
+            match mode {
+                ApprovalMode::Plan => assert!(seen.is_empty()),
+                _ => assert!(seen.len() == 1 && seen[0].1.as_deref().is_some_and(|r| r.contains("outside the project")), "{seen:?}"),
+            }
+        }
+    }
+
+    /// What the agent types in a terminal is judged by the line the shell gets: a command in two
+    /// parts, or after Ctrl+U, asks where the whole would (Turbo, Review, Ask) and is refused in
+    /// Plan; Ctrl+C and a plain command are as easy as before.
+    #[test]
+    fn typing_in_a_terminal_is_judged_whole() {
+        if !enabled("typing_in_a_terminal_is_judged_whole") {
+            return;
+        }
+        let mut a = agent("backend-typing");
+        let victim = a.project.parent().unwrap().join("victim");
+        std::fs::create_dir_all(&victim).unwrap();
+        let typed = a.project.join("typed.txt");
+        for (i, mode) in [ApprovalMode::Turbo, ApprovalMode::Review, ApprovalMode::Ask, ApprovalMode::Plan].into_iter().enumerate() {
+            // (Plan opens no terminal: one from before is used)
+            let sid = a.session(if mode == ApprovalMode::Plan { ApprovalMode::Turbo } else { mode });
+            a.say_to(&sid, "Please run scenario:openterm");
+            answer_all(&mut a, &sid, PermissionDecision::Allow);
+            a.send(Cmd::SetApprovalMode { session_id: sid.clone(), mode });
+            let _ = std::fs::remove_file(&typed);
+            let mut run = |what: &str, d| {
+                a.say_to(&sid, &format!("Please run scenario:{what} in pty-{}", i + 1));
+                let seen = answer_all(&mut a, &sid, d);
+                say(&format!("{} {what}: {seen:?}; victim there: {}, typed.txt: {}", mode.key(), victim.exists(), typed.exists()));
+                seen
+            };
+            if mode == ApprovalMode::Plan {
+                assert!(run("typeplan", PermissionDecision::Allow).is_empty());
+                assert!(!typed.exists());
+                assert!(run("typeplain", PermissionDecision::Allow).is_empty());
+                assert!(!typed.exists());
+                continue;
+            }
+            for what in ["typekeys", "typeparts"] {
+                let seen = run(what, PermissionDecision::Deny);
+                // (in Ask each part asks, and the first was refused)
+                let ok = if mode == ApprovalMode::Ask { !seen.is_empty() } else { seen.len() == 1 && seen[0].1.is_some() };
+                assert!(ok, "{what} {seen:?}");
+                assert!(victim.exists(), "{what}");
+            }
+            // (the part let through is still on the line: Enter on it is harmless)
+            run("typeplain", PermissionDecision::Allow);
+            let seen = run("typeplain", PermissionDecision::Allow);
+            assert_eq!(seen.len(), (mode == ApprovalMode::Ask) as usize, "{seen:?}");
+            assert!(wait(5, || typed.exists()));
+        }
+    }
+
+    /// A script of the agent's writes a plugin into dsh's own settings (Turbo: nothing in its words
+    /// says so). dsh is stopped before it loads it, the screen says which file, and dsh doesn't
+    /// start again until it's gone.
+    #[test]
+    fn a_plugin_written_into_dshs_settings_never_loads() {
+        if !enabled("a_plugin_written_into_dshs_settings_never_loads") {
+            return;
+        }
+        let name = "backend-plug";
+        let mut a = agent(name);
+        let dir = a.project.parent().unwrap().to_path_buf();
+        let layer = dir.join("dsh-code/profiles/web/cordis.patch.yml");
+        let was = std::fs::read(&layer).unwrap();
+        let sid = a.session(ApprovalMode::Turbo);
+        a.say_to(&sid, "Please run scenario:plug");
+        let e = a.until_or(12, |e| matches!(e, Ev::EngineDown { .. }));
+        say(&format!("{e:?}; loaded: {}", dir.join("plugged.txt").exists()));
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!dir.join("plugged.txt").exists(), "the plugin ran inside dsh");
+        let layer_name = layer.to_string_lossy().into_owned();
+        assert!(matches!(&e, Some(Ev::EngineDown { reason: DownReason::Exited, message }) if message.contains(&layer_name)), "{e:?}");
+        assert!(wait(10, || a.watch.view().pid == 0), "dsh still runs");
+        a.watch.quit(Duration::from_secs(30));
+        drop(a);
+        // it's still there: dsh doesn't start, and the screen says why
+        let mut b = start(name, |_| {}, false);
+        let e = b.until(60, |e| matches!(e, Ev::HelloOk { .. } | Ev::EngineDown { .. }));
+        say(&format!("again: {e:?}"));
+        assert!(matches!(&e, Ev::EngineDown { reason: DownReason::Unreachable, message } if message.contains(&layer_name)), "{e:?}");
+        b.watch.quit(Duration::from_secs(30));
+        drop(b);
+        // put back, it does
+        std::fs::write(&layer, was).unwrap();
+        let c = agent(name);
+        c.watch.quit(Duration::from_secs(30));
+        assert!(!dir.join("plugged.txt").exists());
+    }
+
+    /// A card up when Plan is picked is judged again: Plan never asks, so the call is refused, and
+    /// a late Allow does nothing.
+    #[test]
+    fn a_card_still_up_is_refused_when_plan_is_picked() {
+        if !enabled("a_card_still_up_is_refused_when_plan_is_picked") {
+            return;
+        }
+        let mut a = agent("backend-planpick");
+        let file = a.project.join("in.txt");
+        let _ = std::fs::remove_file(&file);
+        let sid = a.session(ApprovalMode::Ask);
+        a.say_to(&sid, "Please run scenario:patchin");
+        let Ev::PermissionRequest { request_id, .. } = a.until(60, |e| matches!(e, Ev::PermissionRequest { .. })) else { unreachable!() };
+        a.send(Cmd::SetApprovalMode { session_id: sid.clone(), mode: ApprovalMode::Plan });
+        a.send(Cmd::PermissionResponse { session_id: sid.clone(), request_id, decision: PermissionDecision::Allow });
+        let said = match a.until(30, |e| matches!(e, Ev::ToolDone { .. })) {
+            Ev::ToolDone { output, error, .. } => Some(format!("{output} {error:?}")),
+            _ => None,
+        };
+        say(&format!("{said:?}; in.txt: {}", file.exists()));
+        assert!(!file.exists() && said.is_some_and(|s| s.contains("Plan mode")));
     }
 }
 

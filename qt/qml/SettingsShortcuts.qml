@@ -3,8 +3,7 @@ import QtQuick
 import LlmPanel
 
 // Settings › Shortcuts (design/screens/settings-shortcuts.png): every key LLM Panel answers to, in
-// two columns of groups. The terminal's keys are faint until it has them, and the note under them
-// says so.
+// two columns of groups. The terminal's are what TermView keeps for itself (qt/cpp/terminal.cpp).
 SettingsSheet {
     id: pg
 
@@ -26,7 +25,7 @@ SettingsSheet {
     readonly property var rightGroups: [
         {
             group: qsTr("Code"),
-            rows: [[qsTr("Open a folder"), ["Ctrl", "O"]], [qsTr("Plan mode on or off"), ["Shift", "Tab"]], [qsTr("Show or hide the terminal"), ["Ctrl", "`"], true], [qsTr("Steer the agent while it works"), ["Enter"]]]
+            rows: [[qsTr("Open a folder"), ["Ctrl", "O"]], [qsTr("Plan mode on or off"), ["Shift", "Tab"]], [qsTr("Show or hide the terminal"), ["Ctrl", "`"]], [qsTr("Steer the agent while it works"), ["Enter"]]]
         },
         {
             group: qsTr("When the agent asks"),
@@ -34,7 +33,7 @@ SettingsSheet {
         },
         {
             group: qsTr("In the terminal"),
-            rows: [[qsTr("Copy"), ["Ctrl", "Shift", "C"], true], [qsTr("Paste"), ["Ctrl", "Shift", "V"], true], [qsTr("Every other key goes to the shell"), [], true]]
+            rows: [[qsTr("Copy the selection"), ["Ctrl", "Shift", "C"]], [qsTr("Paste"), ["Ctrl", "Shift", "V"]], [qsTr("Paste, the other way"), ["Shift", "Insert"]], [qsTr("Scroll a page back or forward"), ["Shift", "PgUp", "PgDn"]], [qsTr("Open a link"), ["Ctrl", "Click"]], [qsTr("Select text, a word, a line"), ["Drag", "2 clicks", "3 clicks"]], [qsTr("Paste the last selection"), ["Middle click"]], [qsTr("Still the app's"), ["Ctrl", "1", "2", "`"]], [qsTr("Every other key goes to the shell"), []]]
         }
     ]
 
@@ -73,7 +72,6 @@ SettingsSheet {
                 id: key
 
                 required property var modelData
-                readonly property bool soon: modelData.length > 2 && modelData[2] === true
                 readonly property bool hit: SettingsSearch.shows(key, [modelData[0], modelData[1].join(" ")])
 
                 visible: hit
@@ -86,7 +84,7 @@ SettingsSheet {
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
                     text: key.modelData[0]
-                    color: key.soon ? Theme.textFaint : Theme.text
+                    color: Theme.text
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize
                 }
@@ -106,8 +104,8 @@ SettingsSheet {
                             required property string modelData
 
                             text: modelData
-                            ink: key.soon ? Theme.textFaint : Theme.textMuted
-                            fill: key.soon ? Theme.bg3 : Theme.bg4
+                            ink: Theme.textMuted
+                            fill: Theme.bg4
                         }
                     }
                 }
@@ -156,19 +154,6 @@ SettingsSheet {
                     Group {}
                 }
             }
-        }
-
-        Text {
-            readonly property bool hit: !SettingsSearch.active
-
-            visible: hit
-            width: parent ? parent.width : 0
-            topPadding: Theme.space16
-            wrapMode: Text.Wrap
-            text: qsTr("Faint keys belong to the terminal and come later in this build.")
-            color: Theme.textMuted
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSizeSmall
         }
     }
 }

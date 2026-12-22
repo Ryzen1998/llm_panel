@@ -13,6 +13,8 @@ mod assets;
 mod chats;
 mod code;
 mod code_models;
+mod code_rows;
+mod code_script;
 mod demo;
 mod fake_server;
 mod hub;
@@ -29,6 +31,7 @@ mod setup_page;
 #[cfg(any(feature = "webengine", test))]
 mod standalone;
 mod start;
+mod terminal;
 mod tools;
 mod vendors;
 
