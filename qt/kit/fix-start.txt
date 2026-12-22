@@ -1,0 +1,22 @@
+# Where Start is, in a refused send and the status line, with the sidebar shown and folded: the
+# model isn't running, and this app may not start it (LLM_PANEL_QT_FAKE=down).
+start LLM_PANEL_QT_FAKE=down
+mark loaded
+app resize:1442x902
+app open:Weekend hiking plan
+app wait:800
+mark wide
+app send:Is it still on?
+app wait:500
+do toasts
+says under the chats
+do shot:SHOTS/fixes/start-wide.png
+app fold:1
+mark folded
+app send:Is it still on?
+app wait:500
+do toasts
+says click the dot at the left
+do shot:SHOTS/fixes/start-folded.png
+mark done
+quit

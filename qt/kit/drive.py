@@ -15,6 +15,7 @@ Scenario lines (# comments):
   do STEP                  the same, and wait until it's done
   mark NAME                wait until the app has done every step before it
   waitfor TEXT [S]         wait for a line containing TEXT
+  says TEXT                a line since the last mark must contain TEXT (5 s), else the run fails
   locate [X Y]             click inside the window to learn where it is ("@" points are then relative to it)
   hoverlocate [X Y]        the same with only a pointer move (no click)
   move X Y | click [X Y] | rclick [X Y] | dblclick X Y | drag X1 Y1 X2 Y2 | wheel N
@@ -34,6 +35,7 @@ Scenario lines (# comments):
   (SHOTS in a line is the shots folder, QTKIT this folder, HOMEDIR the test home)
   waitexit [S]             wait for the app to quit by itself (a step that closes its window)
   mine FILE WORDS          the user writes FILE (one more line) in an editor of their own
+  count FILE S MIN MAX     after S seconds FILE must have MIN to MAX lines more than at the last count, else the run fails
   holds FILE WORDS         FILE must hold WORDS now ("gone": must not be there), else the run fails
   walled                   the run fails unless the app's DeepSeek Harness is behind the wall (a key is saved)
   gone WORDS               the run fails if a process of the test home has WORDS in its command line
@@ -85,6 +87,8 @@ LOG = open(os.environ.get("DRIVE_LOG", os.path.join(T, "logs", "drive.log")), "w
 app = None
 start_t = None
 done = 0
+marked = 0
+counted = {}
 lines = queue.Queue()
 seen = []
 win = {"x": 0.0, "y": 0.0, "W": 0.0, "H": 0.0}
@@ -371,9 +375,14 @@ def run(step):
         send("log:done-%d." % done)
         waitfor("qt: done-%d." % done, 95, n)
     elif cmd == "mark":
-        n = len(seen)
+        global marked
+        n = marked = len(seen)
         send("log:" + args[0])
         waitfor("qt: " + args[0], float(args[1]) if len(args) > 1 else 60, n)
+    elif cmd == "says":
+        # the app logs these words since the last mark, or the run fails
+        if not waitfor(step[5:], 5, marked):
+            sys.exit("the app didn't say %r" % step[5:])
     elif cmd == "waitfor":
         waitfor(args[0], float(args[1]) if len(args) > 1 else 20)
     elif cmd == "locate":
@@ -657,6 +666,14 @@ def run(step):
             log("holds", name, words)
         else:
             sys.exit("%s doesn't hold %r: %r" % (name, words, text))
+    elif cmd == "count":
+        time.sleep(float(args[1]))
+        size = len(open(args[0]).readlines()) if os.path.exists(args[0]) else 0
+        n = size - counted.get(args[0], 0)
+        counted[args[0]] = size
+        log("count", args[0], n, "new lines")
+        if not int(args[2]) <= n <= int(args[3]):
+            sys.exit("%d new lines in %s, not %s to %s" % (n, args[0], args[2], args[3]))
     elif cmd == "waitexit":
         try:
             app.wait(float(args[0]) if args else 15)

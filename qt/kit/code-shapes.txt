@@ -1,7 +1,7 @@
 # How a streamed answer costs the Code screen as it grows: a code block of 600 and of 1,500 lines, tables of
 # 120 and 300 rows, 500 chips, words, a long thought; frame times (spin:1: every frame is asked for) and
 # processor time of each. No dsh and no model; run like code-long.txt, with a script of 30 rows.
-start
+start LLM_PANEL_QT_CODE_SCRIPT=30 LLM_PANEL_QT_CODE_SCRIPT_DIR=HOMEDIR/proj/long
 mark loaded
 app resize:1442x902
 app screen:code

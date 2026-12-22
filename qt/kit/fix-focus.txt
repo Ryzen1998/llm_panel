@@ -1,0 +1,54 @@
+# Tab in Settings and in the setup wizard goes round inside the page, both ways, and Esc closes it.
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=ok
+mark loaded
+app setupclose
+app wait:300
+hoverlocate
+key shift
+key ctrl+,
+wait 0.5
+mark tab1
+key tab
+do focus
+says in=settings
+mark tab4
+key tab
+key tab
+key tab
+do focus
+says in=settings
+# from the search field at the page's start back to its end, and on to its start again
+mark back
+key shift+tab
+key shift+tab
+key shift+tab
+key shift+tab
+key shift+tab
+do focus
+says in=settings
+mark on
+key tab
+key tab
+do focus
+says in=settings
+do shot:SHOTS/fixes/tab-settings.png
+mark esc
+key esc
+wait 0.3
+do focus
+says settings=false
+# the wizard, opened from Settings
+do settings:general
+do setup
+do setupwait:start
+mark wizard
+key tab
+key tab
+key tab
+key tab
+key tab
+key tab
+do focus
+says in=setup
+mark done
+quit

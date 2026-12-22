@@ -1,0 +1,46 @@
+# The transcript stays at its end when the composer grows (five typed lines), when the window gets
+# shorter and taller; a failed edit still says which file, with the pane open. Run like
+# code-long.txt, with a script of 30 rows; no dsh and no model.
+start LLM_PANEL_QT_CODE_SCRIPT=30 LLM_PANEL_QT_CODE_SCRIPT_DIR=HOMEDIR/proj/long
+mark loaded
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/long"}
+app codewait:ready
+app coderesume:0
+app wait:800
+do codeend
+app wait:200
+mark typed
+key a
+key shift+enter
+key b
+key shift+enter
+key c
+key shift+enter
+key d
+key shift+enter
+key e
+wait 0.4
+do codeatend
+says code at its end true
+do shot:SHOTS/fixes/end-typed.png
+mark shorter
+app resize:1000x640
+app wait:600
+do codeatend
+says code at its end true
+mark taller
+app resize:1442x902
+app wait:600
+do codeatend
+says code at its end true
+app codesend:fails
+app codewait:idle
+app wait:400
+do codepane:changes
+app wait:400
+do rect:step-target:0
+do shot:SHOTS/fixes/failed-edit.png
+mark done
+quit

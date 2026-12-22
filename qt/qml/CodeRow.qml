@@ -304,6 +304,7 @@ Item {
                         }
 
                         Text {
+                            objectName: "step-target"
                             x: Theme.verbWidth
                             width: rightSide.x - x - Theme.space12
                             anchors.verticalCenter: parent.verticalCenter

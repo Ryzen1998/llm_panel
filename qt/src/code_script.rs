@@ -4,7 +4,7 @@
 //! in it, `ROWS[+PICTURES]` separated by commas ("30,300,1200,300+5"), each that many rows long: a
 //! message, a file written, a few words, again and again. A message "words N MS" gets N words, one
 //! each MS ms ("code", "table", "chips" and "think": N lines, rows, chips or words of a thought);
-//! "edits N" writes N more files; anything else gets a word. No model, no process.
+//! "edits N" writes N more files; "fails" is an edit that fails; anything else gets a word. No model, no process.
 use llm_panel_engine::agent::{Backend, Cmd, Ev, HistoryMessage, HistoryTool, Link, SessionInfo, TodoSnapshot};
 use serde_json::json;
 use std::collections::HashMap;
@@ -101,6 +101,14 @@ impl Backend for Scripted {
                             link.emit(Ev::ToolDone { session_id, call_id, name: t.name, output: "ok".into(), error: None });
                             std::thread::sleep(Duration::from_millis(50));
                         }
+                    }
+                    if words.first() == Some(&"fails") {
+                        let (session_id, call_id) = (session_id.clone(), "fails".to_string());
+                        let input = json!({"file_path": "src/a_file_with_a_name.rs", "old_string": "a", "new_string": "b"});
+                        link.emit(Ev::ToolCall { session_id: session_id.clone(), call_id: call_id.clone(), name: "edit".into(), input });
+                        link.emit(Ev::ToolExec { session_id: session_id.clone(), call_id: call_id.clone(), name: "edit".into() });
+                        let why = "old_string was not found in \"/a/long/path/to/a/project/src/a_file_with_a_name.rs\"";
+                        link.emit(Ev::ToolDone { session_id, call_id, name: "edit".into(), output: why.into(), error: Some(why.into()) });
                     }
                     let kind = words.first().copied().unwrap_or_default().to_string();
                     let (n, ms) = if ["words", "code", "table", "chips", "think"].contains(&kind.as_str()) { (num(1, 100), num(2, 5)) } else { (1, 0) };

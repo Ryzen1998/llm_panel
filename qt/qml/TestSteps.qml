@@ -6,7 +6,7 @@ import LlmPanel
 // (one per line), and logs to stdout, for the screenshots and numbers taken on a private display.
 // Does nothing without LLM_PANEL_QT_STEPS.
 //   wait:MS  open:ROW|TITLE  send:TEXT  stop  waitreply  end  top  scrollup:MS:PX  frames  stats
-//   shot:PATH  art:N  closeart  max  normal  size  log:TEXT  proxy  spin:1|0  quit
+//   shot:PATH  art:N  closeart  max  min  normal  size  log:TEXT  proxy  spin:1|0  quit
 //   card:N (where artifact N's Open button is)  where (the artifact's page and its link button)
 //   artlink:URL  artproblem:TEXT (the pane's two banners, as if its page had reported them)
 //   focus (which item has the keyboard focus)  hover (where the pointer is, found without a click)
@@ -39,7 +39,7 @@ import LlmPanel
 //   dialog, with it typed in)  mcppasteadd  mcpsearch:WORDS  mcpcatwait (until the catalog has
 //   answered)  mcpinstall:N (the dialog for result N)  mcpvalue:N=TEXT (its Nth field)
 //   mcpinstalladd  mcpon:NAME=1|0  mcpanswer:NAME=1|0  mcpremove:NAME  mcpstate (logs the lists)
-//   setup (the wizard, from Settings)  setupbegin  setupwait:PHASE (up to 60 s)  setupfrac:PERCENT
+//   setup (the wizard, from Settings)  setupbegin  setupinstall (the button)  setupwait:PHASE (up to 60 s)  setupfrac:PERCENT
 //   (until the model's download is that far)  setupcancel
 //   setupctx:TOKENS  setupopencode:1|0  setupfinish  setupremote (Use a model on another computer…)  setupclose  setupstate (logs what it shows)
 //   The Code screen: screen:chat|code  codeact:NAME[:JSON] (Code.act)  coderesume:N (the N-th session listed)  codetype:TEXT (the composer)
@@ -200,6 +200,14 @@ Item {
             t.win.code.transcript.follow = true;
             t.win.code.transcript.positionViewAtEnd();
             break;
+        case "codeatend":
+            {
+                // the last row's foot is in view
+                const l = t.win.code.transcript;
+                const under = Math.round(l.originY + l.contentHeight - l.contentY - l.height);
+                log("code at its end " + (under <= 0) + ", " + under + " px under it, follow " + l.follow + ", height " + Math.round(l.height));
+            }
+            break;
         case "frames":
             Tools.resetFrames();
             break;
@@ -238,7 +246,7 @@ Item {
             log("hover " + Math.round(hover.point.position.x) + "," + Math.round(hover.point.position.y) + " size " + t.win.width + "x" + t.win.height);
             break;
         case "focus":
-            log("focus active=" + t.win.active + " item=" + t.win.activeFocusItem);
+            log("focus active=" + t.win.active + " item=" + t.win.activeFocusItem + " in=" + ([["settings", t.settingsPage], ["setup", t.setupPage], ["sidebar", t.sidebar]].filter(p => t.win.inside(t.win.activeFocusItem, p[1])).map(p => p[0])[0] || "none") + " settings=" + t.settingsPage.visible);
             break;
         case "artlink":
             // the banner a page's link asks for, as if the page had reported it
@@ -278,6 +286,9 @@ Item {
             // "!" first: an error; "!!": one that stays until it is closed
             t.toast.show(arg.replace(/^!+/, ""), arg.startsWith("!"), arg.startsWith("!!"));
             break;
+        case "toasts":
+            log("toast " + t.toast.text + " | status " + t.statusBar.status);
+            break;
         case "theme":
             {
                 const eq = arg.indexOf("=");
@@ -287,6 +298,9 @@ Item {
             }
         case "max":
             t.win.showMaximized();
+            break;
+        case "min":
+            t.win.showMinimized();
             break;
         case "normal":
             t.win.showNormal();
@@ -703,6 +717,11 @@ Item {
             break;
         case "setup":
             t.win.openSetup(false);
+            break;
+        case "setupinstall":
+            // as the button does it: a full disk is asked about first
+            t.setupPage.install();
+            log("setup phase " + t.setupPage.phase + " asked " + t.setupPage.asking);
             break;
         case "setupbegin":
             t.setupPage.begin();
