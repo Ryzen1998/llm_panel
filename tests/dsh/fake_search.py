@@ -68,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.give(200, "text/html", page_of("nothing" if "nothing" in q else "results"))
         if u.path.startswith("/sx"):
             auth = self.headers.get("Authorization")
-            self.note(service="searxng", at=u.path, q=q, format=(parse_qs(u.query).get("format") or [""])[0], password="none" if not auth else "right" if auth == RIGHT else "wrong")
+            self.note(service="searxng", at=u.path, q=q, format=(parse_qs(u.query).get("format") or [""])[0], language=(parse_qs(u.query).get("language") or [""])[0], password="none" if not auth else "right" if auth == RIGHT else "wrong")
             where = u.path.split("/")[1]
             if where == "sx" and auth != RIGHT:
                 return self.give(401, "text/html", b"<h1>401 Authorization Required</h1>")

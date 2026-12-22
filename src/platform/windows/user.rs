@@ -2,6 +2,7 @@
 
 use super::win::{Handle, Local, from_wide};
 use std::path::PathBuf;
+use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{GetLengthSid, GetTokenInformation, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -84,4 +85,12 @@ pub fn id() -> u32 {
         h = (h ^ b as u32).wrapping_mul(0x0100_0193);
     }
     h
+}
+
+/// The language of Windows' own words, as Windows names it: `de-AT`, `zh-Hant-TW`, or nothing.
+pub fn locale() -> String {
+    let mut name = [0u16; 85]; // LOCALE_NAME_MAX_LENGTH
+    // SAFETY: the buffer is as long as the call is told, and what it writes there ends with a zero
+    let n = unsafe { LCIDToLocaleName(GetUserDefaultUILanguage() as u32, name.as_mut_ptr(), name.len() as i32, 0) };
+    String::from_utf16_lossy(&name[..(n.max(1) - 1) as usize])
 }

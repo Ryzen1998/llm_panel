@@ -208,6 +208,8 @@ project; ignore it here.
     asked again for 5 min. No results is an answer. A real one gives results without a host (`http:///go/v1/…`, its Brave
     engine): dropped, before the count, for every service; only such results is a failure. Suspended engines beside
     results are normal. It takes 1 to 2 s; the limit is 10.
+  - SearXNG gets the desktop's language (`language=de-AT`, `en` for `C` or nothing) and the same as `Accept-Language`:
+    without one it answers for the country it stands in, dates in that country's digits too.
   - DuckDuckGo has no API: its plain HTML page, one request at a time, 5 s apart. Its puzzle (HTTP 202) is a failure,
     never something to get around, and it isn't asked for 15 min after. It blocked the third of three test searches
     (2026-12-22), so Settings calls a Tavily key the dependable way. **Tests never ask it, Tavily or a public SearXNG.**

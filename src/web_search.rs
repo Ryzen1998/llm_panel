@@ -1151,6 +1151,9 @@ mod tests {
         assert!(a.iter().all(|a| a.as_ref().unwrap()[0].url == "https://sx.example"), "{a:?}");
         assert_eq!(paths(&f), ["/search", "/sx/search", "/sx/search"]);
         let r = &f.seen()[1];
+        // in a language: without one the server answers in its own country's
+        let lang = r.split("language=").nth(1).unwrap_or_default().split(['&', ' ']).next().unwrap().to_string();
+        assert!(lang.len() >= 2 && r.to_ascii_lowercase().contains(&format!("accept-language: {}\r\n", lang.to_ascii_lowercase())), "{r}");
         assert!(r.contains("format=json") && r.contains("%26") && r.contains("uthorization: Basic YW5uOnDDpHNzIHdvcmQtc2VjcmV0"), "{r}");
         assert!(!r.contains(KEY) && !f.seen()[0].contains("Basic "));
         let st = s.status(&m);

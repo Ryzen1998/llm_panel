@@ -7,7 +7,7 @@
 //! the request goes to the ones that were checked.
 use super::{No, REACH, REQUEST, Source, ask_with, held, tidy};
 use crate::dsh::address::{self, Place};
-use crate::keys;
+use crate::{keys, platform};
 use serde_json::{Value, json};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -202,6 +202,23 @@ pub(super) enum Said {
     Down(Down),
 }
 
+/// The desktop's language as SearXNG takes it: two or three small letters, and the country in two
+/// capitals where there is one (`de-AT`). Its rule is strict: anything of another form (`de_AT`,
+/// `zh-Hant`) is an HTTP 400. One it doesn't know is no trouble; an engine without the country gets the language alone.
+/// `C`, `POSIX` and nothing are English.
+fn language_of(locale: &str) -> String {
+    let mut parts = locale.split(['.', '@']).next().unwrap_or_default().split(['_', '-']);
+    let lang = parts.next().unwrap_or_default().to_ascii_lowercase();
+    if !(2..=3).contains(&lang.len()) || !lang.bytes().all(|b| b.is_ascii_lowercase()) {
+        return "en".into();
+    }
+    // (a script may stand before it: `zh-Hant-TW`)
+    match parts.find(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_alphabetic())) {
+        Some(country) => format!("{lang}-{}", country.to_ascii_uppercase()),
+        None => lang,
+    }
+}
+
 pub(super) fn search(s: &Server, q: &str, max: usize, cancel: &Arc<AtomicBool>) -> Said {
     let down = |why: &str, quiet| Said::Down(Down { why: format!("your SearXNG server {why}"), quiet });
     let mut auth = None;
@@ -216,13 +233,16 @@ pub(super) fn search(s: &Server, q: &str, max: usize, cancel: &Arc<AtomicBool>) 
         auth = Some(format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{}:{p}", s.user))));
     }
     let (url, q) = (format!("{}/search", s.url), q.to_string());
+    // Without a language the server goes by its own country: results and their dates in that one's words
+    // and digits. The header is for its limiter, which takes a request without one for a robot's.
+    let lang = language_of(&platform::user::locale());
     let make = move |c: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>| match only {
         // (never through a proxy, which would get to see it)
         Some(a) => ureq::Agent::with_parts(c.proxy(None).build(), DefaultConnector::new(), Checked(a)),
         None => c.build().into(),
     };
     let r = ask_with(cancel, REQUEST, REACH, make, move |a| {
-        let mut req = a.get(&url).query("q", &q).query("format", "json").header("Accept", "application/json");
+        let mut req = a.get(&url).query("q", &q).query("format", "json").query("language", &lang).header("Accept-Language", &lang).header("Accept", "application/json");
         if let Some(auth) = &auth {
             req = req.header("Authorization", auth);
         }
@@ -286,6 +306,31 @@ mod tests {
         for bad in ["", "ftp://s.example", "https://u:p@s.example/", "https://", "https://a b", "http://2130706433", "https://s.example:99999", "https://s.example\\x"] {
             let e = clean(bad).unwrap_err();
             assert!(!e.contains("u:p"), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_desktops_language_is_named_as_searxng_takes_it() {
+        for (locale, sent) in [
+            ("en_US.UTF-8", "en-US"),
+            ("de_AT", "de-AT"),
+            ("de", "de"),
+            ("sr_RS@latin", "sr-RS"),
+            ("ca_ES.UTF-8@valencia", "ca-ES"),
+            ("fil_PH.UTF-8", "fil-PH"),
+            ("zh-Hant-TW", "zh-TW"),
+            ("zh-Hans", "zh"),
+            ("es-419", "es"),
+            ("pt-br", "pt-BR"),
+            ("", "en"),
+            ("C", "en"),
+            ("C.UTF-8", "en"),
+            ("POSIX", "en"),
+            ("american", "en"),
+            ("é_FR", "en"),
+            ("&q=x", "en"),
+        ] {
+            assert_eq!(language_of(locale), sent, "{locale:?}");
         }
     }
 

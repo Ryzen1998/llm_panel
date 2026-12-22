@@ -108,7 +108,7 @@ fn plan_searches_and_opens_pages_with_every_service_and_model() {
     let all = asked();
     let of = |s: &str| all.iter().filter(|v| v["service"] == s).cloned().collect::<Vec<_>>();
     assert!(of("tavily").iter().all(|v| v["key"] == "right" && v["depth"] == "basic"));
-    assert!(of("searxng").iter().all(|v| v["password"] == "right" && v["format"] == "json"));
+    assert!(of("searxng").iter().all(|v| v["password"] == "right" && v["format"] == "json" && v["language"].as_str().is_some_and(|l| l.len() >= 2)));
     assert!(of("duckduckgo").iter().all(|v| v["auth"] == false));
     nothing_leaked("web-services");
     set_up(None, None);
