@@ -2,7 +2,7 @@
 """Test only: runs a command in a private network namespace where nothing can leave the machine,
 and logs every attempt to.
 
-usage: netjail.py LOGDIR [--fake-llm PORT] [--fake-vendors PORT] [--ro PATH]... -- COMMAND [ARGS...]
+usage: netjail.py LOGDIR [--fake-llm PORT] [--fake-vendors PORT] [--fake-search PORT] [--ro PATH]... -- COMMAND [ARGS...]
 
 Inside (a user, network and mount namespace of its own; no root needed):
 - loopback works as usual (127.0.0.1 is the jail's own, not the machine's: the owner's model
@@ -19,6 +19,8 @@ Inside (a user, network and mount namespace of its own; no root needed):
 - the command runs as the same user it was started by (a second user namespace maps it back).
 With --fake-llm, fake_llm.py serves on the jail's 127.0.0.1:PORT (log in LOGDIR/llm.jsonl).
 With --fake-vendors, fake_vendors.py does too (Anthropic, OpenAI and DeepSeek; LOGDIR/vendors.jsonl).
+With --fake-search, fake_search.py does too (the web search services; LOGDIR/search.jsonl). A name that
+begins with "public." gets a public address, where plain http is answered with a small page.
 --ro PATH makes PATH read-only inside (a program used but never to be changed, like dsh's install).
 Logs: LOGDIR/net.jsonl (one JSON object per attempt), LOGDIR/opened.log, LOGDIR/jail.log.
 """
@@ -40,7 +42,7 @@ def main():
         outer()
     args = sys.argv[1:]
     logdir = os.path.abspath(args.pop(0))
-    fake_llm = fake_vendors = None
+    fake_llm = fake_vendors = fake_search = None
     readonly = []
     while args and args[0] != "--":
         a = args.pop(0)
@@ -48,6 +50,8 @@ def main():
             fake_llm = int(args.pop(0))
         elif a == "--fake-vendors":
             fake_vendors = int(args.pop(0))
+        elif a == "--fake-search":
+            fake_search = int(args.pop(0))
         elif a == "--ro":
             readonly.append(os.path.realpath(args.pop(0)))
     args = args[1:]
@@ -91,7 +95,8 @@ def main():
                 if n == name:
                     return a
             k = len(names) + 1
-            a = "10.66.%d.%d" % (k // 250, 1 + k % 250)
+            # (a private address, or a public one for "public.…": LocalLM's Plan mode tells them apart)
+            a = ("93.184.%d.%d" if name.startswith("public.") else "10.66.%d.%d") % (k // 250, 1 + k % 250)
             names[a] = name
             return a
 
@@ -167,6 +172,9 @@ def main():
                 for l in lines[1:]:
                     if l.lower().startswith(b"host:"):
                         entry["http_host"] = l[5:].strip().decode("latin-1")
+                if (names.get(ip) or "").startswith("public."):
+                    page = b"<html><body><h1>Growing tomatoes</h1><p>The page's own words: water them in the morning.</p></body></html>"
+                    c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s" % (len(page), page))
             elif data:
                 entry["first_bytes"] = data[:24].hex()
             record(**entry)
@@ -219,7 +227,7 @@ def main():
         os.chmod(p, 0o755)
 
     servers = []
-    for script, port, log in (("fake_llm.py", fake_llm, "llm"), ("fake_vendors.py", fake_vendors, "vendors")):
+    for script, port, log in (("fake_llm.py", fake_llm, "llm"), ("fake_vendors.py", fake_vendors, "vendors"), ("fake_search.py", fake_search, "search")):
         if not port:
             continue
         servers.append(subprocess.Popen([sys.executable, "-I", os.path.join(HERE, script), str(port), os.path.join(logdir, log + ".jsonl")],

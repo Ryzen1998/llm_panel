@@ -120,6 +120,10 @@ fn check_test_setup() -> Result<(), String> {
         return Ok(());
     }
     demo::not_real_home().map_err(|e| format!("LLM_PANEL_QT_FAKE: {e}"))?;
+    // a test never searches the web: it asks a stand-in on this computer (tests/dsh/fake_search.py),
+    // or nobody
+    let port = std::env::var("LLM_PANEL_QT_SEARCH").ok().and_then(|p| p.parse().ok()).unwrap_or(9);
+    llm_panel_engine::web_search::use_stand_in(port, std::time::Duration::from_millis(300));
     #[cfg(target_os = "linux")]
     {
         let real = std::path::PathBuf::from(format!("/run/user/{}", platform::user::id())).join("llm-panel.sock");

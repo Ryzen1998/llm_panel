@@ -348,6 +348,11 @@ struct Worker {
     mcp: Arc<Mcp>,
     panel_calls: Vec<PanelCall>,
     shots: Vec<Shooting>,
+    /// Searches on their way: the gate's request id, and the flag that stops one.
+    searches: HashMap<String, Arc<AtomicBool>>,
+    /// Calls whose site's addresses are being asked for ([`Verdict::LookUp`]), by request id: their
+    /// session.
+    looking: HashMap<String, String>,
     /// dsh's `mcpManager/watch` stream (its number and the mux's id), and when to open it again.
     servers_watch: Option<(u64, String)>,
     servers_retry: Option<Instant>,
@@ -364,6 +369,13 @@ struct Worker {
 
 fn s(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+/// Nobody waits for them any more.
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop_searches();
+    }
 }
 
 impl Worker {
@@ -399,6 +411,8 @@ impl Worker {
             mcp: d.mcp,
             panel_calls: Vec::new(),
             shots: Vec::new(),
+            searches: HashMap::new(),
+            looking: HashMap::new(),
             servers_watch: None,
             servers_retry: None,
             mcp_ready: None,
@@ -1056,6 +1070,13 @@ impl Worker {
         for e in self.take_early(|e| e.session == sid) {
             self.gate.send(e.gate, &json!({"id": e.req["id"], "allow": false, "reason": STOPPED}));
         }
+        let looking: Vec<String> = self.looking.iter().filter(|(_, s)| *s == sid).map(|(id, _)| id.clone()).collect();
+        for id in looking {
+            self.looking.remove(&id);
+            if let Some(no) = self.gate_no {
+                self.gate.send(no, &json!({"id": id, "allow": false, "reason": STOPPED}));
+            }
+        }
         // what waits on the user in this session gets its answer first
         let keys: Vec<String> = self.waiting.iter().filter(|(_, w)| w.session == sid).map(|(k, _)| k.clone()).collect();
         for k in keys {
@@ -1247,7 +1268,8 @@ impl Worker {
         if mode != ApprovalMode::Review {
             self.judge_early(sid);
         }
-        // a card still up asked under the mode before: Plan never asks, so it's judged again
+        // a card still up asked under the mode before: Plan asks about next to nothing, so it's
+        // judged again
         if mode == ApprovalMode::Plan {
             let up: Vec<String> = self.waiting.iter().filter(|(_, w)| w.session == sid).map(|(k, _)| k.clone()).collect();
             for w in up.iter().filter_map(|k| self.waiting.remove(k)).collect::<Vec<_>>() {
@@ -1426,7 +1448,7 @@ impl Worker {
         }
         // the loop guard: a call that worked ends a streak
         let mut stuck = None;
-        for (tool, err, input) in &noted.ended {
+        for (tool, err, input, together) in &noted.ended {
             if tool == "terminal_send"
                 && let Some(l) = self.lines.get_mut(&s(input, "sessionId"))
             {
@@ -1438,6 +1460,8 @@ impl Worker {
             };
             let key = format!("{tool}\u{1}{err}\u{1}{}", if tool == "bash" { input["command"].as_str().unwrap_or("") } else { "" });
             let n = match &sess.failing {
+                // (searches asked at once all fail alike when the service is down: that's one try)
+                Some((k, n)) if *k == key && *together && tool.starts_with("web_") => *n,
                 Some((k, n)) if *k == key => n + 1,
                 _ => 1,
             };
@@ -1674,6 +1698,8 @@ impl Worker {
                     self.waiting.clear();
                     self.asking.clear();
                     self.early.clear();
+                    self.looking.clear();
+                    self.stop_searches();
                     if self.phase == Phase::Up {
                         // either way dsh and what it runs stop now; the words say which happened
                         // (a dying dsh takes its gate with it, before the watch sees it end and even
@@ -1696,12 +1722,17 @@ impl Worker {
                     Some("pre_tool") => self.pre_tool(no, &v),
                     Some("approval") => self.escalation(no, &v),
                     Some("model") => self.model_request(no, &v),
+                    Some("search") => self.search(no, &v),
                     Some("question") => self.question(no, &v),
                     Some("cancel") => {
                         let id = s(&v, "id");
                         self.waiting.retain(|_, w| w.id != id);
                         self.early.retain(|e| e.req["id"] != id);
                         self.asking.retain(|_, a| a.id != id);
+                        self.looking.remove(&id);
+                        if let Some(stop) = self.searches.remove(&id) {
+                            stop.store(true, Ordering::Relaxed);
+                        }
                     }
                     _ => {}
                 }
@@ -1725,7 +1756,54 @@ impl Worker {
         None
     }
 
+    /// A search of dsh's `web_search` tool, which went through the gate as a tool call before: this
+    /// process asks the search service ([`crate::web_search`]), so its key never gets to dsh.
+    fn search(&mut self, no: u64, v: &Value) {
+        let id = s(v, "id");
+        let queries: Vec<String> = v["queries"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        let max = v["max"].as_u64().unwrap_or(10) as usize;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.searches.insert(id.clone(), stop.clone());
+        self.say(&format!("search: {} queries", queries.len()));
+        let (gate, tx) = (self.gate.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let answers = crate::web_search::run(&queries, max, &stop);
+            gate.send(no, &json!({"id": id, "answers": crate::web_search::answers_json(&answers)}));
+            let _ = tx.send(In::Done(Box::new(move |w| {
+                w.searches.remove(&id);
+            })));
+        });
+    }
+
+    fn stop_searches(&mut self) {
+        for (_, stop) in self.searches.drain() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn pre_tool(&mut self, no: u64, v: &Value) {
+        self.judge(no, v, None);
+    }
+
+    /// Asks for a site's addresses off the loop, then judges the call that wants it again (under the
+    /// mode there is then).
+    fn look_up(&mut self, no: u64, sid: &str, v: &Value, name: String, port: u16) {
+        let id = s(v, "id");
+        self.looking.insert(id.clone(), sid.to_string());
+        let (v, tx) = (v.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let found = super::address::look_up(&name, port);
+            let _ = tx.send(In::Done(Box::new(move |w| {
+                // (gone: the turn was stopped meanwhile)
+                if w.looking.remove(&id).is_some() {
+                    w.judge(no, &v, Some(found));
+                }
+            })));
+        });
+    }
+
+    /// `found`: what the addresses of the site it names are, once they were looked up.
+    fn judge(&mut self, no: u64, v: &Value, found: Option<super::address::Found>) {
         let id = s(v, "id");
         let tool = s(v, "tool");
         let input = v["args"].clone();
@@ -1771,8 +1849,12 @@ impl Worker {
         if self.watch.view().walled {
             verdict = policy::behind_wall(verdict, &call);
         }
+        if let (Verdict::LookUp(..), Some(f)) = (&verdict, found) {
+            verdict = policy::looked_up(f);
+        }
         let call_id = v["callId"].as_str().map(str::to_string);
         match verdict {
+            Verdict::LookUp(name, port) => self.look_up(no, &sid, v, name, port),
             Verdict::Allow => {
                 self.say(&format!("allow {tool}"));
                 self.let_through(&sid, &tool, call_id, &input);

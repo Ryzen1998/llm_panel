@@ -369,8 +369,8 @@ fn is_timeout(e: &std::io::Error) -> bool {
 /// wait or body read; on Windows (and Wine) it doesn't, so a request that has to return at once
 /// on cancel runs under [`unless_cancelled`]. The watcher thread ends when the returned guard is
 /// dropped.
-struct CancelAgent {
-    agent: ureq::Agent,
+pub(crate) struct CancelAgent {
+    pub(crate) agent: ureq::Agent,
     done: Arc<AtomicBool>,
 }
 
@@ -379,7 +379,7 @@ impl CancelAgent {
         Self::with(agent(), cancel)
     }
 
-    fn with(agent: ureq::Agent, cancel: &Arc<AtomicBool>) -> Self {
+    pub(crate) fn with(agent: ureq::Agent, cancel: &Arc<AtomicBool>) -> Self {
         let done = Arc::new(AtomicBool::new(false));
         let (a2, c2, d2) = (agent.clone(), cancel.clone(), done.clone());
         std::thread::spawn(move || {
@@ -406,7 +406,7 @@ impl Drop for CancelAgent {
 /// notice: on Windows a read blocked on a socket doesn't wake when another thread shuts it down.
 /// The request left behind ends when its read does (the server answers or closes the connection,
 /// or the read's timeout runs out). A panic in `work` is passed on.
-fn unless_cancelled<T: Send + 'static>(cancel: &AtomicBool, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(crate) fn unless_cancelled<T: Send + 'static>(cancel: &AtomicBool, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, rx) = channel();
     let worker = std::thread::spawn(move || {
         let _ = tx.send(work());

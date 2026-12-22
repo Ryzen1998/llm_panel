@@ -6,10 +6,11 @@
 //! everything once its connection is gone.
 //!
 //! Lines, one JSON object each. From the plugin: `{"type":"hello","nonce","pid"}`, then
-//! `{"type":"pre_tool"|"approval"|"question"|"model","id",…}` (`model`: a request about to go
-//! to a model) and `{"type":"cancel","id"}` (the turn was
+//! `{"type":"pre_tool"|"approval"|"question"|"model"|"search","id",…}` (`model`: a request about to go
+//! to a model; `search`: the words of a `web_search` call, which the panel looks up) and `{"type":"cancel","id"}` (the turn was
 //! stopped while it waited). To it: `{"id","allow":bool,"reason"?}` for a tool call or an
-//! escalation (for a request to a model also its `key`), `{"id","answers":[…]}` or `{"id","dismissed":true}` for a question.
+//! escalation (for a request to a model also its `key`), `{"id","answers":[…]}` or `{"id","dismissed":true}` for a question,
+//! `{"id","answers":[{"sources":[…]}|{"error"}]}` for a search, one per query.
 use crate::platform::{
     self,
     ipc::{Listener, Stream},
@@ -27,6 +28,8 @@ pub const PLUGIN: &str = include_str!("gate.mjs");
 const PACKAGE: &str = "{\"name\":\"llm-panel-dsh-gate\",\"version\":\"1.0.0\",\"private\":true,\"type\":\"module\"}\n";
 /// The plugin row's id in dsh.
 pub const ROW: &str = "llm-panel-gate";
+/// The search provider the plugin registers with dsh: LocalLM's own ([`crate::web_search`]).
+pub const SEARCH: &str = "locallm";
 /// The longest request line (a `write` call carries the whole file).
 const LINE_CAP: u64 = 64 << 20;
 /// How long a connection has to say hello.
@@ -39,7 +42,7 @@ pub const NO_SCREEN: &str = "LocalLM's Code screen isn't open, so this tool call
 pub enum Msg {
     /// The plugin of the dsh started last said hello.
     Up,
-    /// A request (`pre_tool`, `approval`, `question`, `cancel`).
+    /// A request (`pre_tool`, `approval`, `question`, `model`, `search`, `cancel`).
     Req(Value),
     /// Its connection closed: the plugin now says no to everything.
     Closed,
@@ -182,11 +185,14 @@ impl Gate {
             }
         }
         let text = format!(
-            "- insert:\n    - id: {ROW}\n      name: {}\n      config:\n        socket: {}\n        nonce: {}\n        hide: [{}]\n",
+            "- insert:\n    - id: {ROW}\n      name: {}\n      config:\n        socket: {}\n        nonce: {}\n        hide: [{}]\n        search: {}\n\
+             # the search provider the plugin adds, whatever was picked on dsh's own page\n# (a config here takes the whole one's place, so the fetcher is named again)\n- id: web\n  config:\n    searchProvider: {}\n    fetchProvider: http\n",
             super::yaml_str(&plugin.to_string_lossy()),
             super::yaml_str(&self.address()),
             super::yaml_str(&n),
-            super::policy::hidden().map(super::yaml_str).collect::<Vec<_>>().join(", ")
+            super::policy::hidden().map(super::yaml_str).collect::<Vec<_>>().join(", "),
+            super::yaml_str(SEARCH),
+            super::yaml_str(SEARCH),
         );
         Ok(("llm-panel-gate.patch.yml".into(), text))
     }
@@ -334,6 +340,7 @@ pub fn refusal(req: &Value, why: &str) -> Option<Value> {
     let id = req["id"].as_str()?;
     Some(match req["type"].as_str() {
         Some("question") => json!({"id": id, "dismissed": true}),
+        Some("search") => json!({"id": id, "error": why}),
         Some("pre_tool" | "approval" | "model") => json!({"id": id, "allow": false, "reason": why}),
         _ => return None,
     })
@@ -359,6 +366,7 @@ mod tests {
         let (_, patch) = gate.patch().unwrap();
         let nonce = patch.lines().find_map(|l| l.trim().strip_prefix("nonce: ")).unwrap().trim_matches('"').to_string();
         assert!(home.join("llm-panel-gate/llm-panel-gate.mjs").is_file());
+        assert!(patch.contains("        search: \"locallm\"\n") && patch.ends_with("\n- id: web\n  config:\n    searchProvider: \"locallm\"\n    fetchProvider: http\n"), "{patch}");
         assert!(patch.contains("        hide: [\"plugin_manager\", \"plugin_market\", \"cordis_inspect\", \"schedule_create\", \"schedule_edit\"]\n"), "{patch}");
         let connect = |n: &str| {
             let c = Stream::connect(PathBuf::from(gate.address().as_str())).unwrap();

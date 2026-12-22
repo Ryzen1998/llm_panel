@@ -3,7 +3,7 @@
 // question to the user and every sandbox escalation goes to LLM Panel over its socket, and a call
 // runs only on its explicit yes. Fails closed: no LLM Panel, a closed socket, an unreadable
 // answer, or any error is a no. Only node: builtins (bare imports don't resolve outside dsh's own
-// profile folder).
+// profile folder). It also gives dsh its web search, which LocalLM does.
 import { createConnection } from 'node:net'
 import { randomUUID } from 'node:crypto'
 
@@ -11,6 +11,7 @@ export const name = 'llm-panel-gate'
 
 const NO_PANEL = 'LocalLM is not answering, so this tool call was not run. Do not retry it.'
 const NO_MODEL = 'LocalLM is not answering, so this was not sent to the model.'
+const NO_SEARCH = 'LocalLM is not answering, so nothing was searched. Do not retry it.'
 const NO_ANSWER = 'LocalLM could not answer this question.'
 
 export function apply(ctx, config) {
@@ -233,6 +234,47 @@ export function apply(ctx, config) {
     if (answer?.now) moved.set(options.sessionId, answer.now)
     yield { type: 'finish', reason: { kind: answer?.cancelled ? 'aborted' : 'error', failure } }
   })(), { global: true, prepend: true })
+
+  // Web search: the words go to LocalLM, which asks the search service, so no key of the user's is
+  // here. dsh asks for each query of one call apart but at the same moment, with one signal: they go
+  // together, so LocalLM can space them out and one that fails doesn't take the others' results along.
+  // Always `available`, with no `ready`: what the model is offered never changes with the key.
+  const groups = new Map() // signal -> { queries, answer }
+  const search = async (request, signal) => {
+    const by = signal ?? {}
+    let group = groups.get(by)
+    if (!group) {
+      const queries = []
+      const answer = new Promise((r) => setTimeout(r, 5)).then(() => {
+        groups.delete(by)
+        return ask({ type: 'search', queries, max: request.maxResults }, signal)
+      })
+      group = { queries, answer }
+      groups.set(by, group)
+    }
+    const i = group.queries.push(String(request.query)) - 1
+    const answer = await group.answer
+    const mine = answer?.answers?.[i]
+    if (Array.isArray(mine?.sources)) return { sources: mine.sources, truncated: false }
+    const why = answer?.cancelled ? 'the search was stopped' : String(mine?.error || answer?.error || NO_SEARCH)
+    // (the failure is told once, beside what the others found)
+    if (answer?.answers?.some((a) => a?.sources?.length)) {
+      return { sources: [], truncated: false, ...(answer.answers.findIndex((a) => a?.error) === i ? { content: why } : {}) }
+    }
+    const e = new Error(why)
+    e.name = 'WebError'
+    e.code = answer?.cancelled ? 'WEB_ABORTED' : 'WEB_PROVIDER_ERROR'
+    throw e
+  }
+  ctx.inject(['web'], (scope) => {
+    scope.web.registerSearchProvider({
+      id: String(config.search),
+      title: 'LocalLM web search',
+      description: 'Tavily with the user\'s key, else DuckDuckGo.',
+      available: () => true,
+      search,
+    })
+  })
 
   // dsh's sandbox asking to go wider than the session's preset.
   ctx.on('approval/request', async (req) => {

@@ -764,13 +764,8 @@ fn settings_change_live_and_last() {
     let providers = Providers::read(&rig.client).expect("providers");
     say(&format!("providers: {providers:?}"));
     assert_eq!(providers.fetch.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["http"]);
+    // (without the gate's plugin, which adds LocalLM's own: DeepSeek's are off)
     assert!(providers.search.is_empty(), "a search provider is on: {providers:?}");
-    // with no search provider, dsh still offers the model web_search: each call fails
-    let from = log_lines();
-    let task = rig.task(None, "Please run scenario:search");
-    rig.idle(&task);
-    let said = tool_said(from, "scenario:search");
-    say(&format!("web_search with no provider: {}", &said[..said.len().min(300)]));
     let models = ModelChoice::read(&rig.client).expect("models");
     say(&format!("models: {models:?}"));
     assert_eq!(models.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(), ["qwen4-unbound", "qwen4-other"]);
@@ -2582,3 +2577,5 @@ mod backend {
 /// Plan's and Build's models, the companies' protocols and the keys (in the jail only).
 #[path = "dsh/models_tests.rs"]
 mod models;
+#[path = "dsh/web_tests.rs"]
+mod web_tests;

@@ -8,6 +8,7 @@
 //!   line there.
 //! - **Names:** one key per company for DeepSeek, OpenAI and Anthropic, shared by its models; any
 //!   other profile has its own, under its `id` ([`name_of`]).
+//!   Web search's ([`TAVILY`], [`SEARXNG`]) are no profile's: [`one`] reads them for each search.
 //! - **In memory:** `ModelProfile::api_key` holds the key ([`fill`] puts it there); it's never
 //!   serialized and `Debug` hides it. `Settings::save` writes a changed one here first ([`sync`]).
 //! - **From before:** a key found in `panel-state.json` is written here, read back, and only then
@@ -177,6 +178,29 @@ fn read(p: &Path) -> Result<Keys, String> {
     let v: Value = serde_json::from_str(&text).map_err(|_| broken())?;
     let refs = v["refs"].as_object().ok_or_else(broken)?;
     refs.iter().map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())).ok_or_else(broken)).collect()
+}
+
+/// The name Tavily's key is kept under ([`crate::web_search`]). It's no profile's, so nothing the
+/// profiles do touches it.
+pub const TAVILY: &str = "TAVILY_API_KEY";
+
+/// The password of the user's own SearXNG server, with the server it's for ([`crate::web_search::searxng`]).
+pub const SEARXNG: &str = "SEARXNG_PASSWORD";
+
+/// The key saved under `name`, one that belongs to no profile.
+pub fn one(name: &str) -> Result<Option<String>, String> {
+    Ok(load()?.remove(name))
+}
+
+/// Saves (`Some`, as typed) or removes the key `name`, one that belongs to no profile.
+pub fn set_one(name: &str, key: Option<&str>) -> Result<(), String> {
+    set_raw(name, key.map(clean).transpose()?)
+}
+
+/// The same for something that isn't one plain word.
+pub(crate) fn set_raw(name: &str, key: Option<String>) -> Result<(), String> {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    change(&[(name.to_string(), key)])
 }
 
 /// Holds the folder's `lock` while a process changes the keys.
