@@ -34,6 +34,11 @@ export function apply(ctx, config) {
     }
   }
 
+  // Node opens its debugger on SIGUSR1, and any program of the user's can send it, the agent's too:
+  // whoever debugs dsh can answer for this gate and read the keys it passes on. Taken here, it does
+  // nothing.
+  process.on('SIGUSR1', () => {})
+
   ctx.effect(() => {
     sock = createConnection(String(config.socket))
     sock.setEncoding('utf8')

@@ -11,6 +11,9 @@
 //!   inherits dsh's environment carries (dsh's own commands get a cleaned environment, with
 //!   `DSH_PROFILE_DIR` under `DSH_HOME` instead). dsh is in a process group of its own and gets
 //!   SIGTERM if the thread that started it ends (`platform::proc::spawn_owned`).
+//! - **The API keys:** while one is saved, dsh starts behind a wall (`platform::wall`): for it and
+//!   all it starts, `~/local-llm/.keys` is empty. A dsh that runs when the first key is saved starts
+//!   again once it's idle ([`Instance::walled`], `watch::View::exposed`).
 //! - **Stop:** dsh ends its commands' scopes and process groups itself when it is told to stop
 //!   (SIGTERM; a Ctrl+C on Windows, where Node gets no SIGTERM). [`Instance::stop`] asks, waits,
 //!   then kills dsh's group. What may still run after that is the process list's to sweep
@@ -89,6 +92,8 @@ pub struct Instance {
     pub client: Client,
     child: Mutex<Option<Child>>,
     log: Arc<Mutex<VecDeque<String>>>,
+    /// It was started where the API keys' folder is empty.
+    pub walled: bool,
 }
 
 fn free_port() -> Option<u16> {
@@ -154,19 +159,31 @@ impl Instance {
         let patches = write_patches(cfg)?;
         super::home::check(&cfg.home)?;
         let port = free_port().ok_or("No free local port for DeepSeek Harness.")?;
-        let mut cmd = platform::command(&cfg.program);
-        cmd.arg("web");
-        for p in &patches {
-            cmd.arg("--patch").arg(p);
-        }
-        cmd.args(["--host", "127.0.0.1", "--port", &port.to_string(), "--no-open"]);
-        cmd.current_dir(&cfg.cwd).env_clear();
-        for (k, v) in &cfg.env {
-            cmd.env(k, v);
-        }
-        cmd.env("DSH_HOME", &cfg.home).env("DSH_AGENTS_HOME", cfg.home.join(AGENTS_HOME)).env(MARK_ENV, &cfg.home);
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = platform::proc::spawn_owned(&mut cmd).map_err(|e| format!("Couldn't start DeepSeek Harness: {e}"))?;
+        let command = || {
+            let mut cmd = platform::command(&cfg.program);
+            cmd.arg("web");
+            for p in &patches {
+                cmd.arg("--patch").arg(p);
+            }
+            cmd.args(["--host", "127.0.0.1", "--port", &port.to_string(), "--no-open"]);
+            cmd.current_dir(&cfg.cwd).env_clear();
+            for (k, v) in &cfg.env {
+                cmd.env(k, v);
+            }
+            cmd.env("DSH_HOME", &cfg.home).env("DSH_AGENTS_HOME", cfg.home.join(AGENTS_HOME)).env(MARK_ENV, &cfg.home);
+            cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            cmd
+        };
+        // while a key is saved, dsh and all it starts run where the keys' folder is empty (only then:
+        // `sudo` doesn't work there). Where that can't be, the guard's words are what there is, and
+        // Settings says so (`keys::protection`)
+        let walled = (crate::keys::any() && crate::keys::walls())
+            .then(|| platform::wall::spawn_owned_without(&mut command(), &crate::keys::dir()).inspect_err(|_| crate::keys::no_walls()).ok())
+            .flatten();
+        let (mut child, walled) = match walled {
+            Some(c) => (c, true),
+            None => (platform::proc::spawn_owned(&mut command()).map_err(|e| format!("Couldn't start DeepSeek Harness: {e}"))?, false),
+        };
         let pid = child.id() as i32;
         let facts = platform::proc::facts_of(pid);
         let log: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
@@ -207,6 +224,7 @@ impl Instance {
             client: Client::unsigned(port),
             child: Mutex::new(Some(child)),
             log,
+            walled,
         };
         let end = Instant::now() + cfg.ready_within;
         let url = loop {

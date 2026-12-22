@@ -82,6 +82,9 @@ pub fn stale(st: &CodeState, s: &Settings, shown: Option<&Shown>, view: &watch::
     if !choice() || shown.is_none() || !idle || view.dsh != watch::DshState::Ready {
         return false;
     }
+    if view.exposed() {
+        return true;
+    }
     let mut want = wanted(s, shown, &view.routes);
     // (which one is dsh's default doesn't matter: each session is told its model)
     want.sort_by(|a, b| a.profile.cmp(&b.profile));

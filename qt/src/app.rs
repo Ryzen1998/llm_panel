@@ -199,6 +199,9 @@ pub mod qobject {
         /// The data folder, as "~/local-llm".
         #[qinvokable]
         fn data_folder(self: &Backend) -> QString;
+        /// What keeps the API keys from the coding agent here ([`llm_panel_engine::keys::protection`]).
+        #[qinvokable]
+        fn keys_note(self: &Backend) -> QString;
         /// A path as the user knows it: the home folder as "~".
         #[qinvokable]
         fn tilde(self: &Backend, path: &QString) -> QString;
@@ -593,6 +596,10 @@ impl qobject::Backend {
 
     fn data_folder(&self) -> QString {
         QString::from(tilde(&store::root()).as_str())
+    }
+
+    fn keys_note(&self) -> QString {
+        QString::from(llm_panel_engine::keys::protection())
     }
 
     fn tilde(&self, path: &QString) -> QString {

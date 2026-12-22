@@ -298,7 +298,7 @@ FormDialog {
     FormRow {
         visible: ed.remote
         label: qsTr("API key")
-        note: ed.dropping ? qsTr("Removed when you save.") : ed.company && ed.hasKey ? qsTr("Used for all your %1 models.").arg(ed.company.name) : ed.company ? qsTr("From your account on %1's site. Kept in a file only you can read.").arg(ed.company.name) : ""
+        note: ed.dropping ? qsTr("Removed when you save.") : ed.company && ed.hasKey ? qsTr("Used for all your %1 models.").arg(ed.company.name) : (ed.company ? qsTr("From your account on %1's site. ").arg(ed.company.name) : "") + qsTr("Kept in a file only you can read. ") + (visible ? Backend.keysNote() : "")
 
         Field {
             id: keyField
