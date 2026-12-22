@@ -38,10 +38,46 @@ SettingsSheet {
     readonly property int idle: pg.s.idle_unload_mins || 0
     readonly property string localWhy: qsTr("Only for a model on this computer: this profile's runs elsewhere.")
 
+    // the model opened to the user's other devices (share::ShareView)
+    readonly property var share: JSON.parse(Backend.share !== "" ? Backend.share : "{}")
+    readonly property var devices: share.using || []
+    // "laptop", "laptop and phone", "laptop and 2 more"
+    readonly property string deviceNames: devices.length < 2 ? devices[0] || "" : devices.length === 2 ? qsTr("%1 and %2").arg(devices[0]).arg(devices[1]) : qsTr("%1 and %2 more").arg(devices[0]).arg(devices.length - 1)
+
     readonly property alias editor: profileEditor
+    readonly property alias newKey: newKeyDialog
     readonly property alias contextMenu: ctxMenu
 
     signal logAsked
+
+    // Copy, and that it was: `source` gives the text when it's pressed ("" copies nothing)
+    component CopyButton: PushButton {
+        id: copier
+
+        property string what
+        property var source
+        property bool copied: false
+
+        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+        iconName: copied ? "check" : "copy"
+        text: copied ? qsTr("Copied") : qsTr("Copy")
+        Accessible.name: what
+        onClicked: {
+            const t = source() || "";
+            if (t === "")
+                return;
+            Tools.copy(t);
+            copied = true;
+            copiedTimer.restart();
+        }
+
+        Timer {
+            id: copiedTimer
+
+            interval: 1500
+            onTriggered: copier.copied = false
+        }
+    }
 
     // RAM or video memory: its name and amount over a wide meter
     component Gauge: Item {
@@ -263,7 +299,7 @@ SettingsSheet {
 
         SettingRow {
             label: qsTr("Stop the model when idle")
-            desc: qsTr("Frees the GPU after this long without a request.")
+            desc: pg.deviceNames !== "" ? qsTr("In use from %1: the time starts again when that ends.").arg(pg.deviceNames) : qsTr("Frees the GPU after this long without a request, from here or from another device.")
             why: pg.remote ? pg.localWhy : ""
             words: qsTr("unload idle timeout")
 
@@ -282,6 +318,95 @@ SettingsSheet {
                 checkable: false
                 checked: pg.idle > 0
                 onClicked: pg.set("idle_unload_mins", checked ? 0 : pg.lastIdle)
+            }
+        }
+
+        SettingRow {
+            label: qsTr("Use from my other devices")
+            desc: pg.share.note || qsTr("Opens this model to your own Tailscale network, and to no other, while LocalLM is open. A device needs the address and the key.")
+            why: pg.remote ? pg.localWhy : pg.share.state === "windows" ? qsTr("Not available on Windows yet.") : ""
+            words: qsTr("tailscale network remote share address key phone laptop endpoint")
+
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: pg.share.on === true && !pg.remote && words.text !== ""
+                spacing: Theme.space6
+
+                StatusDot {
+                    anchors.verticalCenter: parent.verticalCenter
+                    tone: pg.share.state === "on" ? "ok" : pg.share.state === "failed" ? "bad" : "busy"
+                }
+
+                Text {
+                    id: words
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, Math.round(240 * Theme.zoom))
+                    elide: Text.ElideRight
+                    text: pg.deviceNames !== "" ? qsTr("in use from %1").arg(pg.deviceNames) : ({
+                            "starting": qsTr("opening"),
+                            "on": qsTr("open"),
+                            "no-tailscale": qsTr("waiting for Tailscale"),
+                            "taken": qsTr("port in use"),
+                            "failed": qsTr("not open")
+                        })[pg.share.state] || ""
+                    textFormat: Text.PlainText
+                    color: pg.share.state === "failed" ? Theme.bad : Theme.textMuted
+                    font.family: Theme.monoFamily
+                    font.pixelSize: Theme.monoSizeSmall
+                    font.wordSpacing: Theme.monoWordSpacing
+                }
+            }
+
+            Toggle {
+                anchors.verticalCenter: parent.verticalCenter
+                checkable: false
+                checked: pg.s.share === true
+                onClicked: pg.set("share", !checked)
+            }
+        }
+
+        SettingRow {
+            visible: hit && pg.share.on === true && !pg.remote && desc !== ""
+            label: qsTr("Address for other devices")
+            desc: pg.share.url || ""
+            mono: true
+            words: qsTr("tailscale url endpoint copy")
+
+            CopyButton {
+                what: qsTr("Copy the address")
+                source: () => pg.share.url
+            }
+        }
+
+        SettingRow {
+            visible: hit && pg.share.on === true && !pg.remote && desc !== ""
+            label: qsTr("The same address by name")
+            desc: pg.share.name_url || ""
+            mono: true
+            words: qsTr("tailscale url endpoint copy magicdns")
+
+            CopyButton {
+                what: qsTr("Copy the address by name")
+                source: () => pg.share.name_url
+            }
+        }
+
+        SettingRow {
+            visible: hit && pg.share.on === true && !pg.remote && pg.share.state !== "windows"
+            label: qsTr("Key for other devices")
+            desc: qsTr("Goes where a program asks for an API key. Without it nothing gets through.")
+            words: qsTr("tailscale api key password copy")
+
+            PushButton {
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("New key…")
+                onClicked: newKeyDialog.ask()
+            }
+
+            CopyButton {
+                what: qsTr("Copy the key")
+                source: () => Backend.shareKey(false)
             }
         }
 
@@ -351,6 +476,23 @@ SettingsSheet {
 
     ProfileEditor {
         id: profileEditor
+    }
+
+    AskDialog {
+        id: newKeyDialog
+
+        title: qsTr("Make a new key?")
+        text: qsTr("The key you have now stops working at once, on every device that uses it. A reply on its way to one is cut off.")
+        okText: qsTr("Make a new key")
+        cancelText: qsTr("Keep this one")
+        danger: true
+        onAccepted: {
+            const k = Backend.shareKey(true);
+            if (k !== "") {
+                Tools.copy(k);
+                Backend.toast(qsTr("The new key is copied: paste it on your other devices."), false);
+            }
+        }
     }
 
     ContextMenu {

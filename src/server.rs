@@ -346,6 +346,38 @@ fn http_get(port: u16, path: &str) -> Option<(u16, String)> {
     Some((code, body))
 }
 
+/// What a model server says of the requests it gets, whoever sends them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Usage {
+    /// A request is running or waits.
+    pub busy: bool,
+    /// How long ago the last one ended, when the server says that (Basalt).
+    pub ended: Option<Duration>,
+    /// Changes with each request, for a server that doesn't (llama.cpp).
+    pub mark: u64,
+}
+
+/// Asks the server on `port` who uses it: Basalt's `/metrics`, llama.cpp's `/slots`. `None` when it
+/// doesn't say. Takes up to a few seconds: not for the core's own thread.
+pub fn usage(port: u16) -> Option<Usage> {
+    let json = |path: &str| http_get(port, path).filter(|(c, _)| *c == 200).and_then(|(_, b)| serde_json::from_str::<serde_json::Value>(&b).ok());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+    json("/metrics").and_then(|v| basalt_usage(&v, now)).or_else(|| json("/slots").and_then(|v| llama_usage(&v)))
+}
+
+fn basalt_usage(v: &serde_json::Value, now: f64) -> Option<Usage> {
+    let state = v["live"]["state"].as_str()?;
+    let busy = matches!(state, "reading" | "generating") || v["live"]["queued"].as_u64().unwrap_or(0) > 0;
+    let end = v["requests"].as_array()?.iter().filter_map(|r| Some(r["time"].as_f64()? + r["duration_s"].as_f64().unwrap_or(0.0))).fold(0.0, f64::max);
+    Some(Usage { busy, ended: (end > 0.0).then(|| Duration::from_secs_f64((now - end).clamp(0.0, 1e9))), mark: 0 })
+}
+
+fn llama_usage(v: &serde_json::Value) -> Option<Usage> {
+    let slots = v.as_array().filter(|s| s.iter().all(|s| s["is_processing"].is_boolean()))?;
+    let mark = slots.iter().fold(0u64, |m, s| m.wrapping_mul(31).wrapping_add(s["id_task"].as_i64().unwrap_or(-1) as u64));
+    Some(Usage { busy: slots.iter().any(|s| s["is_processing"] == true), ended: None, mark })
+}
+
 fn vram() -> Option<(u64, u64)> {
     let out = platform::command("nvidia-smi")
         .args(["--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"])
@@ -846,6 +878,20 @@ mod tests {
         for moving in [Status::Loading, Status::Stopping] {
             assert_eq!((ms(Seen::Shown, moving), ms(Seen::Hidden, moving)), (1500, 1500));
         }
+    }
+
+    /// The two servers' own words on who uses them.
+    #[test]
+    fn a_servers_requests_are_read_from_what_it_tells() {
+        let u = |state: &str, queued: u32| basalt_usage(&serde_json::json!({"live": {"state": state, "queued": queued}, "requests": [{"time": 900.0, "duration_s": 40.0}, {"time": 100.5, "duration_s": 3.0}]}), 1000.0).unwrap();
+        assert_eq!(u("idle", 0), Usage { busy: false, ended: Some(Duration::from_secs(60)), mark: 0 });
+        assert!(u("reading", 0).busy && u("generating", 0).busy && u("idle", 1).busy);
+        let l = |on: bool, task: i64| llama_usage(&serde_json::json!([{"id": 0, "is_processing": on, "id_task": task}])).unwrap();
+        assert!(l(true, 3).busy && !l(false, 3).busy);
+        assert!(l(false, 3).mark == l(false, 3).mark && l(false, 3).mark != l(false, 9).mark);
+        // what isn't theirs says nothing
+        assert_eq!((basalt_usage(&serde_json::json!({"a": 1}), 1.0), llama_usage(&serde_json::json!({"error": "x"}))), (None, None));
+        assert_eq!(llama_usage(&serde_json::json!([{"x": 1}])), None);
     }
 
     fn argv(args: &[&'static str]) -> Vec<&'static [u8]> {

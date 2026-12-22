@@ -128,6 +128,9 @@ pub struct StateView {
     pub queued: bool,
     /// The settings file, minus model profiles (those can hold API keys).
     pub settings: Value,
+    /// The model opened to the user's other devices.
+    #[serde(default)]
+    pub share: crate::share::ShareView,
     pub clients: usize,
 }
 

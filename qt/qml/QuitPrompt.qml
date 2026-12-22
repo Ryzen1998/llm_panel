@@ -39,6 +39,9 @@ Popup {
     // A Chat reply is on its way, and the chat's title ("" when not known).
     property bool generating: false
     property string replyChat: ""
+    // The user's other devices with a reply on its way from this computer's model: it goes through
+    // LocalLM, so it ends with it, whatever happens to the model.
+    property var devices: []
     // What can keep running after LLM Panel quits: the local model server, the tools LLM Panel
     // launched. A string each ("OpenCode — panel-rs"), or {label, detail}: {label: "Qwen4 35B
     // Unbound", detail: "local model · localhost:8080"}.
@@ -64,12 +67,13 @@ Popup {
     // a button answered: the prompt's closing isn't a Cancel
     property bool answering: false
     readonly property int processCount: processes ? processes.length : 0
+    readonly property int deviceCount: devices ? devices.length : 0
     readonly property int keepCount: keeps ? keeps.length : 0
     readonly property var shownProcesses: processCount > 0 ? Array.from(processes).slice(0, named) : []
     readonly property var shownKeeps: keepCount > 0 ? Array.from(keeps).slice(0, named) : []
     readonly property var serverNames: servers ? Array.from(servers) : []
     // rows of the group that stops either way
-    readonly property int stopCount: processCount + (task ? 1 : 0) + (generating ? 1 : 0) + (serverNames.length > 0 ? 1 : 0)
+    readonly property int stopCount: processCount + (task ? 1 : 0) + (generating ? 1 : 0) + deviceCount + (serverNames.length > 0 ? 1 : 0)
     readonly property bool canLeave: keepCount > 0
     readonly property bool both: stopCount > 0 && canLeave
     // one thing in all: the buttons say "it"
@@ -86,6 +90,8 @@ Popup {
             return qsTr("%1; quitting stops it.").arg(strong(qsTr("The coding agent is in the middle of a task")));
         if (generating)
             return qsTr("%1: quitting stops it and keeps what has come so far.").arg(strong(qsTr("A reply is on its way")));
+        if (deviceCount > 0)
+            return qsTr("%1; quitting cuts it off.").arg(strong(qsTr("Another device of yours is getting a reply")));
         return qsTr("Nothing is running any more.");
     }
 
@@ -99,6 +105,7 @@ Popup {
         taskProject = r.taskProject ?? "";
         generating = r.generating ?? false;
         replyChat = r.replyChat ?? "";
+        devices = r.devices ?? [];
         keeps = r.keeps ?? r.items ?? [];
         open();
     }
@@ -393,7 +400,21 @@ Popup {
                             sign: "spin"
                             title: prompt.replyChat !== "" ? qsTr("Reply in “%1”").arg(prompt.replyChat) : qsTr("A reply")
                             detail: qsTr("being written · what has come so far is kept")
-                            last: !prompt.task && prompt.processCount === 0 && prompt.serverNames.length === 0
+                            last: prompt.deviceCount === 0 && !prompt.task && prompt.processCount === 0 && prompt.serverNames.length === 0
+                        }
+
+                        Repeater {
+                            model: prompt.devices
+
+                            Line {
+                                required property string modelData
+                                required property int index
+
+                                sign: "spin"
+                                title: qsTr("Reply to %1").arg(modelData)
+                                detail: qsTr("your other device · goes through LocalLM, so it is cut off")
+                                last: index === prompt.deviceCount - 1 && !prompt.task && prompt.processCount === 0 && prompt.serverNames.length === 0
+                            }
                         }
 
                         Line {

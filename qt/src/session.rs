@@ -144,6 +144,8 @@ pub struct Status {
     pub context_choice: u64,
     /// The settings a window shows (not the profiles): JSON.
     pub settings: String,
+    /// The model opened to the user's other devices (`share::ShareView`): JSON, never the key.
+    pub share: String,
     /// The local model's server, whichever screen uses it (`proto::LocalView`): its profile's id
     /// ("" for none) and name, its state as `server_state` says it, and its context.
     pub local_id: String,
@@ -823,7 +825,23 @@ impl Session {
         let items = tools::running(local.as_deref(), &mut self.opened, self.test);
         let live = self.state.as_ref().and_then(|s| s.live_chat.clone());
         let chat = live.as_deref().and_then(|id| self.chats.iter().find(|c| c.id == id)).map(|c| c.title.clone()).unwrap_or_default();
-        json!({"items": items, "generating": live.is_some(), "replyChat": chat})
+        json!({"items": items, "generating": live.is_some(), "replyChat": chat, "devices": self.core.share_active()})
+    }
+
+    /// The key other devices send (`Core::share_key`); `new` makes another.
+    pub fn share_key(&self, new: bool) -> Result<String, String> {
+        self.core.share_key(new)
+    }
+
+    /// Under test: the model opened on a loopback address in place of the Tailscale one, with the
+    /// names from a file, and an idle "minute" of this length (`LLM_PANEL_QT_SHARE_ADDR`,
+    /// `_SHARE_STATUS`, `_IDLE_MS`).
+    pub fn share_under_test(&mut self) {
+        let var = |n: &str| std::env::var(format!("LLM_PANEL_QT_{n}")).ok();
+        self.core.share_stand_in(var("SHARE_ADDR").and_then(|a| a.parse().ok()), var("SHARE_STATUS").map(Into::into));
+        if let Some(ms) = var("IDLE_MS").and_then(|v| v.parse().ok()) {
+            self.core.idle_minute = Duration::from_millis(ms);
+        }
     }
 
     /// The memory note, as typed (the core tidies it).
@@ -1431,6 +1449,7 @@ impl Session {
             remote: st.is_remote,
             context_choice: st.ctx_sel,
             settings: st.settings.to_string(),
+            share: serde_json::to_string(&st.share).unwrap_or_default(),
             local_id: st.local.as_ref().map(|l| l.id.clone()).unwrap_or_default(),
             local_name: st.local.as_ref().map(|l| l.name.clone()).unwrap_or_default(),
             local_state: st.local.as_ref().map(|l| state_name(l.status)).unwrap_or_default().into(),
@@ -2296,6 +2315,93 @@ mod tests {
             assert_eq!(t.chat().messages.len(), 2);
             t.s.server(ServerAct::Stop);
             t.until("stopped", |t| t.last_status().server_state == "stopped");
+        });
+    }
+
+    /// A device of the user's asks the model through LocalLM, or a program here asks it directly:
+    /// the idle unload waits for both, and for the time after them.
+    #[test]
+    fn the_model_stays_while_another_device_or_program_uses_it() {
+        isolated("the_model_stays_while_another_device_or_program_uses_it", || {
+            use std::io::{Read, Write};
+            install_test_launchers();
+            let mut s = settings();
+            s.profiles = vec![fake_server::local_profile()];
+            let port = s.profiles[0].port;
+            s.idle_unload_mins = 1;
+            let mut t = T::with(s);
+            t.s.own_server_only();
+            t.s.core.share_stand_in(Some("127.0.0.6".parse().unwrap()), None);
+            t.s.core.idle_minute = Duration::from_millis(900);
+            let state = |t: &T| t.last_status().server_state.clone();
+            let share = |t: &T| serde_json::from_str::<Value>(&t.last_status().share).unwrap();
+            t.until("a status", |t| !t.status.is_empty());
+            assert_eq!(share(&t)["state"], "off", "off by default");
+            t.s.set_setting("share", json!(true));
+            t.until("open", |t| share(t)["state"] == "on");
+            assert_eq!(share(&t)["url"], format!("http://127.0.0.6:{port}/v1"));
+            let key = t.s.share_key(false).unwrap();
+            assert!(!t.last_status().share.contains(&key) && !t.last_status().settings.contains(&key));
+            // (`at`: LocalLM's address for devices, or the model server's own)
+            let ask = |at: &str, words: &str| {
+                let (at, key, words) = (at.to_string(), key.clone(), words.to_string());
+                std::thread::spawn(move || {
+                    let mut s = std::net::TcpStream::connect((at.as_str(), port)).unwrap();
+                    let body = json!({"stream": true, "messages": [{"role": "user", "content": words}]}).to_string();
+                    s.write_all(format!("POST /v1/chat/completions HTTP/1.1\r\nAuthorization: Bearer {key}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+                    let mut got = String::new();
+                    s.read_to_string(&mut got).unwrap();
+                    got
+                })
+            };
+            let serve = |t: &mut T, h: std::thread::JoinHandle<String>, stays: bool, why: &str| {
+                let t0 = Instant::now();
+                while !h.is_finished() {
+                    t.s.tick();
+                    t.pump();
+                    assert!(!stays || state(t) == "ready", "{why}: {}", state(t));
+                    assert!(t0.elapsed() < Duration::from_secs(20), "{why}: no answer");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                (h.join().unwrap(), t0.elapsed())
+            };
+            // a stopped model: not started unless the setting says so
+            let (a, _) = serve(&mut t, ask("127.0.0.6", "[[short]]"), false, "stopped");
+            assert!(a.starts_with("HTTP/1.1 503") && a.contains("isn't running"), "{a}");
+            assert_eq!(state(&t), "stopped");
+            t.s.set_setting("auto_start", json!(true));
+            let (a, _) = serve(&mut t, ask("127.0.0.6", "[[short]]"), false, "started for it");
+            assert!(a.starts_with("HTTP/1.1 200") && a.contains("[DONE]"), "{a}");
+            t.until("ready", |t| state(t) == "ready");
+            for (at, why) in [("127.0.0.6", "another device"), ("127.0.0.1", "a program here")] {
+                let (a, took) = serve(&mut t, ask(at, "[[slow]]"), true, why);
+                assert!(a.contains("[DONE]") && took > Duration::from_millis(1800), "{why}: longer than the idle time: {took:?}");
+                let t0 = Instant::now();
+                while t0.elapsed() < Duration::from_millis(500) {
+                    t.s.tick();
+                    t.pump();
+                    assert_eq!(state(&t), "ready", "{why}: the time counts from the reply's end");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                t.until("unloaded once the time is up", |t| state(t) == "stopped");
+                let (a, _) = serve(&mut t, ask("127.0.0.6", "[[short]]"), false, "started again");
+                assert!(a.contains("[DONE]"), "{a}");
+                t.until("ready", |t| state(t) == "ready");
+            }
+            // quitting says whose reply it would cut off
+            let h = ask("127.0.0.6", "[[slow]]");
+            t.until("in use", |t| share(t)["using"] == json!(["127.0.0.1"]) && !t.s.core.share_active().is_empty());
+            assert_eq!(t.s.running()["devices"], json!(["127.0.0.1"]));
+            // and Stop holds against a program that tries again by itself
+            t.s.server(ServerAct::Stop);
+            serve(&mut t, h, false, "stopped");
+            t.until("stopped", |t| state(t) == "stopped");
+            let (a, _) = serve(&mut t, ask("127.0.0.6", "[[short]]"), false, "just stopped");
+            assert!(a.starts_with("HTTP/1.1 503"), "{a}");
+            assert_eq!(state(&t), "stopped");
+            assert!(store::Settings::load().share, "kept for the next start");
+            let log = std::fs::read_to_string(server::log_file()).unwrap_or_default();
+            assert!(!log.contains(&key));
         });
     }
 

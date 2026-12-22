@@ -2,7 +2,8 @@
 //! (`getifaddrs`), and the networks its routes reach without a gateway (`/proc/net/route`,
 //! `/proc/net/ipv6_route`), which also covers a network whose addresses come one by one (DHCPv6
 //! gives an address alone, as a /128).
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
 
 /// Every address of this computer's interfaces, loopback included, with its network's prefix
 /// length, and every network a route reaches directly. Read again on each call: networks come
@@ -13,32 +14,74 @@ pub fn local_networks() -> Vec<(IpAddr, u8)> {
     out
 }
 
+/// The addresses of this computer's interfaces that are up, with each interface's name.
+pub fn addresses_by_interface() -> Vec<(String, IpAddr)> {
+    let mut out = Vec::new();
+    each_interface(|e, addr| {
+        if e.ifa_flags & libc::IFF_UP as u32 != 0 && !e.ifa_name.is_null() {
+            // SAFETY: the entry's name is a C string that lives as long as the list
+            let name = unsafe { std::ffi::CStr::from_ptr(e.ifa_name) };
+            out.push((name.to_string_lossy().into_owned(), addr));
+        }
+    });
+    out
+}
+
+/// Ends a listener another thread waits on: its `accept` returns with an error, and nothing new
+/// comes in.
+pub fn shut_listener(l: &TcpListener) {
+    // SAFETY: the socket is open for as long as `l` is borrowed
+    unsafe { libc::shutdown(l.as_raw_fd(), libc::SHUT_RDWR) };
+}
+
+/// Notices a connection whose other end went without a word (a laptop that sleeps, a network that
+/// went), within about a minute: then reads and writes on it fail.
+pub fn watch_peer(s: &TcpStream) {
+    let set = |level: i32, name: i32, value: i32| {
+        // SAFETY: the option's value is an int that lives through the call; the socket is open
+        unsafe { libc::setsockopt(s.as_raw_fd(), level, name, (&value as *const i32).cast(), std::mem::size_of::<i32>() as libc::socklen_t) };
+    };
+    set(libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1);
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 20);
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 10);
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 3);
+    set(libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT, 60_000);
+}
+
 fn interfaces() -> Vec<(IpAddr, u8)> {
     let mut out = Vec::new();
+    each_interface(|entry, addr| {
+        let full = if addr.is_ipv4() { 32 } else { 128 };
+        // SAFETY: the netmask is null or points to a socket address
+        let prefix = match unsafe { ip_of(entry.ifa_netmask) } {
+            Some(IpAddr::V4(m)) if addr.is_ipv4() => u32::from(m).leading_ones() as u8,
+            Some(IpAddr::V6(m)) if addr.is_ipv6() => u128::from(m).leading_ones() as u8,
+            _ => full,
+        };
+        out.push((addr, prefix));
+    });
+    out
+}
+
+/// Every IP address of every interface.
+fn each_interface(mut f: impl FnMut(&libc::ifaddrs, IpAddr)) {
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: getifaddrs fills `list` with entries that stay valid until freeifaddrs below
     if unsafe { libc::getifaddrs(&mut list) } != 0 {
-        return out;
+        return;
     }
     let mut p = list;
     while !p.is_null() {
         // SAFETY: `p` is an entry of the list getifaddrs gave, not yet freed
         let entry = unsafe { &*p };
-        // SAFETY: the entry's address and netmask are null or point to socket addresses
+        // SAFETY: the entry's address is null or points to a socket address
         if let Some(addr) = unsafe { ip_of(entry.ifa_addr) } {
-            let full = if addr.is_ipv4() { 32 } else { 128 };
-            let prefix = match unsafe { ip_of(entry.ifa_netmask) } {
-                Some(IpAddr::V4(m)) if addr.is_ipv4() => u32::from(m).leading_ones() as u8,
-                Some(IpAddr::V6(m)) if addr.is_ipv6() => u128::from(m).leading_ones() as u8,
-                _ => full,
-            };
-            out.push((addr, prefix));
+            f(entry, addr);
         }
         p = entry.ifa_next;
     }
     // SAFETY: the list getifaddrs gave, freed once
     unsafe { libc::freeifaddrs(list) };
-    out
 }
 
 /// The IP address in a socket address, when it's an IPv4 or IPv6 one.

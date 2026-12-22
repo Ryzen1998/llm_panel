@@ -39,6 +39,8 @@ Scenario lines (# comments):
   mine FILE WORDS          the user writes FILE (one more line) in an editor of their own
   count FILE S MIN MAX     after S seconds FILE must have MIN to MAX lines more than at the last count, else the run fails
   holds FILE WORDS         FILE must hold WORDS now ("gone": must not be there), else the run fails
+  run SCRIPT ARGS          a script of this folder, to its end; the run fails if it does (share_client.py)
+  runbg SCRIPT ARGS | ran [any]   the same beside the scenario; ran waits for the first one's end ("any": it may fail)
   walled                   the run fails unless the app's DeepSeek Harness is behind the wall (a key is saved)
   gone WORDS               the run fails if a process of the test home has WORDS in its command line
   killdsh                  SIGKILL to the app's own DeepSeek Harness, by pid (the agent dies mid-task)
@@ -91,6 +93,7 @@ start_t = None
 done = 0
 marked = 0
 counted = {}
+ran = []
 lines = queue.Queue()
 seen = []
 win = {"x": 0.0, "y": 0.0, "W": 0.0, "H": 0.0}
@@ -713,6 +716,21 @@ def run(step):
         log("count", args[0], n, "new lines")
         if not int(args[2]) <= n <= int(args[3]):
             sys.exit("%d new lines in %s, not %s to %s" % (n, args[0], args[2], args[3]))
+    elif cmd in ("run", "runbg"):
+        # (another device's requests, share_client.py: beside the app, on this private loopback)
+        p = subprocess.Popen(["python3", "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), args[0])] + args[1:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if cmd == "runbg":
+            ran.append(p)
+        else:
+            out, _ = p.communicate(timeout=60)
+            log("run", " ".join(args), "->", out.strip())
+            if p.returncode:
+                sys.exit("%s failed" % " ".join(args))
+    elif cmd == "ran":
+        out, _ = ran.pop(0).communicate(timeout=60)
+        log("ran ->", out.strip())
+        if (args or ["ok"])[0] == "ok" and "FAIL" in out:
+            sys.exit("a run failed")
     elif cmd == "waitexit":
         try:
             app.wait(float(args[0]) if args else 15)

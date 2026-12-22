@@ -37,6 +37,7 @@ pub mod review;
 pub mod search;
 pub mod server;
 pub mod setup;
+pub mod share;
 pub mod shot;
 pub mod store;
 pub mod term_core;

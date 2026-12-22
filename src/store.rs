@@ -232,6 +232,8 @@ pub struct Settings {
     pub auto_start: bool,
     #[serde(default = "default_idle_mins")]
     pub idle_unload_mins: u32,
+    /// The model of this computer opened to the user's Tailscale network ([`crate::share`]).
+    pub share: bool,
     pub auto_title: bool,
     pub win_size: Option<[f32; 2]>,
     pub presets: Vec<PromptPreset>,
@@ -308,6 +310,7 @@ impl Default for Settings {
             notify_done: true,
             auto_start: true,
             idle_unload_mins: 20,
+            share: false,
             auto_title: false,
             win_size: None,
             presets: default_presets(),

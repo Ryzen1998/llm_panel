@@ -70,6 +70,8 @@ pub enum Msg {
     OpenTool { tool: String, dir: String },
     /// What quitting would leave running (`Session::running`).
     Running(Sender<Value>),
+    /// The key other devices use the model with; `true` makes a new one.
+    ShareKey(bool, Sender<Result<String, String>>),
     Toast(String, bool),
     ListNow(Sender<(Vec<ChatItem>, Vec<String>)>),
     /// Message `msg` of the view's chat as the user copies it ("" if there is none).
@@ -198,6 +200,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
     s.set_agent_use(crate::code::agent_use());
     if testing() {
         s.own_server_only();
+        s.share_under_test();
         s.set_launcher(tools::stand_in);
     }
     let mut qt = Qt::default();
@@ -316,6 +319,9 @@ impl Qt {
             Msg::OpenTool { tool, dir } => s.open_tool(&tool, &dir),
             Msg::Running(reply) => {
                 let _ = reply.send(s.running());
+            }
+            Msg::ShareKey(new, reply) => {
+                let _ = reply.send(s.share_key(new));
             }
             Msg::Toast(text, err) => self.dispatch_outs(vec![Out::Toast { text, err, stay: false }], s),
             Msg::ListNow(reply) => {

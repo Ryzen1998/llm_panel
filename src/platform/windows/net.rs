@@ -7,7 +7,7 @@
 //! features this crate doesn't build. The structures are declared whole for their layout, which
 //! the asserts below pin; only some of their fields are read.
 use std::ffi::c_void;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 
 const AF_UNSPEC: u16 = 0;
 const AF_INET: u16 = 2;
@@ -138,6 +138,17 @@ pub fn local_networks() -> Vec<(IpAddr, u8)> {
     routes(&mut out);
     out
 }
+
+/// Not on Windows yet: the model isn't opened to other devices there (`share`), and says so.
+pub fn addresses_by_interface() -> Vec<(String, IpAddr)> {
+    Vec::new()
+}
+
+/// See Linux's; nothing listens for other devices on Windows yet.
+pub fn shut_listener(_l: &TcpListener) {}
+
+/// See Linux's.
+pub fn watch_peer(_s: &TcpStream) {}
 
 fn adapters() -> Vec<(IpAddr, u8)> {
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME;

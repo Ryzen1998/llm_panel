@@ -23,7 +23,7 @@ import LlmPanel
 //   startmodel  stopmodel  serverwait:STATE (until the server is in it, up to 30 s)  modelmenu
 //   ctxmenu  ctx:TOKENS  profile:N  serverlog (the log, at its end)
 //   settings:PAGE (Settings on a page; "" the last one)  settingsclose  settingsfind:WORDS
-//   settingsscroll:PX  setting:NAME=JSON  editprofile:N (-1 a new one)  editor:ACT[=VALUE] (the one open; see there)  editpreset:N
+//   settingsscroll:PX  setting:NAME=JSON  sharenewkey  editprofile:N (-1 a new one)  editor:ACT[=VALUE] (the one open; see there)  editpreset:N
 //   memorymode:0|1  addfact:TEXT
 //   tools (the Tools menu)  toolspage:KEY (a tool's page)  tool:KEY=DIR (opens a tool: a stand-in)
 //   running (logs what quitting would leave running)  close (the window's close: it may ask)
@@ -660,6 +660,9 @@ Item {
             break;
         case "setting":
             Backend.setSetting(arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1));
+            break;
+        case "sharenewkey":
+            t.settingsPage.modelSheet.newKey.ask();
             break;
         case "editprofile":
             t.settingsPage.modelSheet.editor.edit(parseInt(arg));
