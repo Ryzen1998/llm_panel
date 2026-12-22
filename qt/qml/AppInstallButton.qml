@@ -11,8 +11,17 @@ PushButton {
     property int shownVersion: 0
     readonly property bool behind: installed && shownVersion > appVersion
 
+    property bool tight: false
+    readonly property string words: !installed ? qsTr("Install as app") : behind ? qsTr("Update app") : qsTr("Open app")
+
     kind: "ghost"
     size: "sm"
     iconName: !installed ? "package" : behind ? "arrow-up" : "app-window"
-    text: !installed ? qsTr("Install as app") : behind ? qsTr("Update app") : qsTr("Open app")
+    text: tight ? "" : words
+    Accessible.name: words
+
+    Tip {
+        visible: b.tight && b.hovered
+        text: b.words
+    }
 }

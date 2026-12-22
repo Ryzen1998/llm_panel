@@ -295,6 +295,8 @@ Rectangle {
                     objectName: "installApp"
                     anchors.verticalCenter: parent.verticalCenter
                     visible: pane.artifact !== null && !!pane.artifact.id && !!pane.artifact.chat
+                    // its icon alone where the words would run into Preview and Code
+                    tight: pane.width < Math.round((picker.visible ? 470 : 380) * Theme.zoom)
                     installed: pane.app !== undefined
                     appVersion: pane.app !== undefined ? pane.app.version : 0
                     shownVersion: pane.artifact ? pane.artifact.version || 1 : 0

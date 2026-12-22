@@ -497,9 +497,9 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/model-vendors` with qt-combine merged: 688 passed, 10 ignored: 33 unit tests in the egui
+  (as of 2026-12-22, `claude/qt-polish`: 692 passed, 10 ignored: 33 unit tests in the egui
   app, one ignored (the terminal's memory use, run by hand); 376 in the engine, three ignored (among them
-  `dsh::tests::write_a_launch`, under Platform); 104 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  `dsh::tests::write_a_launch`, under Platform); 108 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's) and 3 in `cli/tests/command.rs`; 39 in `tests/jcode_gate.rs`, 30 in
   `tests/plan_mcp.rs`, 38 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
@@ -950,7 +950,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     `apps/compare.py` puts the two side by side; `net_check.py` (curl) and `net_canary.py` check the proxy.
 - Shared look (polish, 2026-12-22; SPEC sections 3, 5 and 7):
   - A message's words are drawn by shared parts: `MessageBody` (a whole message from `Backend.blocks(text, look)` or the
-    Code rows' `blocks` role), `ProseText` (rich text, tables that scroll sideways, code chips), `CodeBox`; `Avatar`,
+    Code rows' `blocks` role; one `ListModel` entry a block, as a Repeater given a number makes every block again when
+    it changes), `ProseText` (rich text, tables that scroll sideways, code chips), `CodeBox`; `Avatar`,
     `ThoughtPill`, `ThoughtText`. A user's message (`markdown::user_blocks`) stays as typed but for closed fences and
     backticks. Inline code has a no-break space at each end, by which `Prose.chips` finds it: no `white-space:nowrap` there.
   - `code_rows::places` works out what a row shows of its neighbours (`Place`: the head, the gap over it, a thought folded
@@ -983,7 +984,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (104): `standalone.rs`'s 5, `code.rs`'s 7 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 5, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 4 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 2 (steps on the
+  - Unit tests (108, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 5, `code.rs`'s 7 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 5, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 4 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 2 (steps on the
     design's rows, times and sizes); `rows.rs`'s 6 (streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 31 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a

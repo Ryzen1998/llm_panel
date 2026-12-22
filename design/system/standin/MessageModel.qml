@@ -9,6 +9,8 @@ QtObject {
     property bool attaching: false
     property string held: ""
     property bool streaming: false
+    // the message being edited, or -1
+    property int editing: -1
 
     function attach(urls: string) {
     }
