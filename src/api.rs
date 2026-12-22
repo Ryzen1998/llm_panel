@@ -19,6 +19,40 @@ pub enum Event {
     Done(Result<(), String>),
 }
 
+/// How an answer ended, by the reason its server gives (every protocol's word for it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Whole,
+    /// At a length limit: the request's own, or the model's context.
+    Cut,
+    /// By a filter, or a refusal.
+    Filtered,
+    /// The server ran short of something partway (DeepSeek).
+    Busy,
+}
+
+impl End {
+    pub fn of(reason: &str) -> End {
+        match reason {
+            "length" | "max_tokens" | "max_output_tokens" | "model_context_window_exceeded" => End::Cut,
+            "content_filter" | "refusal" => End::Filtered,
+            "insufficient_system_resource" => End::Busy,
+            _ => End::Whole,
+        }
+    }
+
+    /// A reply's end: one that isn't whole says so (what came of it stays).
+    pub fn reply(self) -> Result<(), String> {
+        Err(match self {
+            End::Whole => return Ok(()),
+            End::Cut => "The reply was cut off at its length limit. Send “go on” for the rest.",
+            End::Filtered => "A content filter stopped the reply.",
+            End::Busy => "The model's server ran short of resources, so the reply isn't whole. Try again in a moment.",
+        }
+        .into())
+    }
+}
+
 pub struct Stream {
     pub rx: Receiver<Event>,
     pub cancel: Arc<AtomicBool>,
@@ -72,6 +106,8 @@ briefing only if we talked about it in this conversation. Use concise bullet poi
 const SUMMARY_THINKING: u32 = 256;
 /// A summary's length at most, in tokens.
 const SUMMARY_TOKENS: u32 = 4096;
+/// Added to `COMPACT_PROMPT` after a summary that didn't fit.
+const SHORTER: &str = " Keep it under 1,200 words, the most important first: your last try was too long and was cut off.";
 
 pub const TITLE_PROMPT: &str = "Generate a concise 3 to 6 word title for this conversation. Output ONLY the title, with no quotes, punctuation at the end, or explanation.";
 
@@ -216,13 +252,13 @@ pub fn summary_ask(s: &Settings, chat: &Chat, msgs: &[Message], extra: Option<&s
 }
 
 /// The body of a summary's request.
-fn summary_body(profile: &ModelProfile, messages: &[Value], effort: Effort) -> Value {
+fn summary_body(profile: &ModelProfile, messages: &[Value], effort: Effort, room: u32) -> Value {
     let mut obj = Map::new();
     obj.insert("model".into(), json!(profile.api_model_id()));
     obj.insert("messages".into(), json!(messages));
     obj.insert("stream".into(), json!(false));
     obj.insert("temperature".into(), json!(0.3));
-    let mut max = SUMMARY_TOKENS;
+    let mut max = room;
     if !profile.is_remote {
         obj.extend(thinking_fields(effort));
         if effort.thinks() {
@@ -489,10 +525,10 @@ fn company_stream(
     if v == Vendor::DeepSeek {
         return read_stream(reader, tx, cancel, repaint).map_err(hide);
     }
-    let mut prompt = 0;
+    let mut at = company::Sofar::default();
     read_events(reader, cancel, |e| {
         let mut out = Vec::new();
-        let done = company::read(v, e, &mut prompt, &mut out);
+        let done = company::read(v, e, &mut at, &mut out);
         for ev in out {
             let _ = tx.send(ev);
         }
@@ -522,8 +558,8 @@ fn read_events(mut reader: impl BufRead, cancel: &AtomicBool, mut each: impl FnM
     Ok(())
 }
 
-/// A short whole answer from a company's model: its text and tokens.
-fn company_short(v: Vendor, p: &ModelProfile, messages: &Value, max: u64, agent: &ureq::Agent) -> Result<(String, Option<u64>), String> {
+/// A short answer from a company's model: its text, its tokens and how it ended.
+fn company_short(v: Vendor, p: &ModelProfile, messages: &Value, max: u64, agent: &ureq::Agent) -> Result<(String, Option<u64>, End), String> {
     let call = company::short(v, p, messages.as_array().map(Vec::as_slice).unwrap_or_default(), max)?;
     let a = company::ask(agent, v, p, &call).map_err(|(_, e)| e)?;
     Ok(company::whole(v, &a))
@@ -559,8 +595,8 @@ fn run_stream(
 /// A chat completions stream.
 fn read_stream(mut reader: impl BufRead, tx: &Sender<Event>, cancel: &AtomicBool, repaint: &Repaint) -> Result<(), String> {
     let mut line = String::new();
-    // set once the model says why it stopped: the reply is whole even if `[DONE]` never comes
-    let mut finished = false;
+    // set once the model says why it stopped: the reply is over even if `[DONE]` never comes
+    let mut finished: Option<End> = None;
     // how much of the reply is thinking (bytes), for a server that doesn't say
     let (mut thought, mut said) = (0u64, 0u64);
     loop {
@@ -569,9 +605,8 @@ fn read_stream(mut reader: impl BufRead, tx: &Sender<Event>, cancel: &AtomicBool
         }
         line.clear();
         match reader.read_line(&mut line) {
-            Ok(0) if finished => return Ok(()),
             // Basalt ends a stream only by closing the connection, which a dying server does too
-            Ok(0) => return Err("connection lost before the reply was finished".into()),
+            Ok(0) => return finished.map_or_else(|| Err("connection lost before the reply was finished".into()), End::reply),
             Ok(_) => {}
             Err(e) if is_timeout(&e) => return Err(timeout_msg()),
             Err(e) => return Err(format!("connection lost: {e}")),
@@ -582,7 +617,7 @@ fn read_stream(mut reader: impl BufRead, tx: &Sender<Event>, cancel: &AtomicBool
         let Some(data) = line.trim().strip_prefix("data:") else { continue };
         let data = data.trim();
         if data == "[DONE]" {
-            return Ok(());
+            return finished.unwrap_or(End::Whole).reply();
         }
         let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
         if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
@@ -608,7 +643,7 @@ fn read_stream(mut reader: impl BufRead, tx: &Sender<Event>, cancel: &AtomicBool
                     said += c.len() as u64;
                     let _ = tx.send(Event::Content(c.to_string()));
                 }
-                finished |= ch["finish_reason"].as_str().is_some_and(|s| !s.is_empty());
+                finished = ch["finish_reason"].as_str().filter(|s| !s.is_empty()).map(End::of).or(finished);
             }
         }
         repaint.request_repaint();
@@ -626,9 +661,18 @@ fn content_of(choice: &Value) -> Option<&str> {
     choice["delta"]["content"].as_str().filter(|s| !s.is_empty())
 }
 
+/// Asks for a shorter summary in place of the one that was cut.
+fn ask_shorter(messages: &mut [Value]) {
+    if let Some(m) = messages.last_mut() {
+        m["content"] = json!(format!("{COMPACT_PROMPT}{SHORTER}"));
+    }
+}
+
 /// Non-streaming summary request; returns (summary, its tokens). When the server refuses the
 /// request (the reply's system message may leave no room for the answer) or the model only thinks,
-/// it asks once more without the memory note and with thinking off.
+/// it asks once more without the memory note and with thinking off. A summary cut at its length
+/// limit holds only a part of the conversation, so it's never given as one: it's asked for once
+/// more too, shorter, and then it's an error.
 /// Setting `cancel` aborts it at any point (including while waiting for the server) and the
 /// result is then `Err(CANCELLED)`.
 pub fn compact(
@@ -642,11 +686,24 @@ pub fn compact(
         let SummaryAsk { mut messages, effort, plain_system } = ask;
         messages.push(json!({"role": "user", "content": COMPACT_PROMPT}));
         let url = profile.completions_url();
-        let c2 = cancel.clone();
+        let (c2, key) = (cancel.clone(), profile.api_key.clone());
         let r = unless_cancelled(&cancel, move || -> Result<(String, u64), String> {
+            let cut = || "the summary was too long and was cut off, so the chat stays as it was".to_string();
+            let filtered = || "the model stopped before the summary was whole, so the chat stays as it was".to_string();
             if let Some(v) = profile.company() {
                 let agent = CancelAgent::with(agent_for_companies(), &c2);
-                let (text, toks) = company_short(v, &profile, &json!(messages), 4096, &agent.agent)?;
+                let mut room = SUMMARY_TOKENS as u64;
+                let (text, toks) = loop {
+                    match company_short(v, &profile, &json!(messages), room, &agent.agent)? {
+                        (text, toks, End::Whole) => break (text, toks),
+                        (_, _, End::Cut) if room == SUMMARY_TOKENS as u64 && !c2.load(Ordering::Relaxed) => {
+                            room *= 4;
+                            ask_shorter(&mut messages);
+                        }
+                        (_, _, End::Cut) => return Err(cut()),
+                        _ => return Err(filtered()),
+                    }
+                };
                 let text = text.trim().to_string();
                 let n = text.len() as u64 / 3;
                 // (tokens of thinking aren't part of the summary)
@@ -654,6 +711,7 @@ pub fn compact(
             }
             let agent = CancelAgent::new(&c2);
             // (whether another try may help, why)
+            let was_cut = std::cell::Cell::new(false);
             let ask = |body: &Value| -> Result<(String, u64), (bool, String)> {
                 let mut resp = post(&agent.agent, &url, &profile.api_key, body).map_err(|e| (false, error_msg(&e)))?;
                 let code = resp.status().as_u16();
@@ -666,17 +724,32 @@ pub fn compact(
                 if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
                     return Err((false, format!("the model reported an error: {}", error_text(e).chars().take(300).collect::<String>())));
                 }
-                summary_of(&v).ok_or_else(|| (true, "the model returned an empty summary".into()))
+                match (End::of(v["choices"][0]["finish_reason"].as_str().unwrap_or_default()), summary_of(&v)) {
+                    (End::Whole, Some(s)) => Ok(s),
+                    (End::Cut, Some(_)) => {
+                        was_cut.set(true);
+                        Err((true, cut()))
+                    }
+                    (End::Whole | End::Cut, None) => Err((true, "the model returned an empty summary".into())),
+                    _ => Err((false, filtered())),
+                }
             };
-            let body = summary_body(&profile, &messages, effort);
+            let body = summary_body(&profile, &messages, effort, SUMMARY_TOKENS);
             ask(&body).or_else(|(again, why)| {
                 set_system(&mut messages, plain_system.as_deref());
-                let plain = summary_body(&profile, &messages, Effort::Off);
+                let mut room = SUMMARY_TOKENS;
+                if was_cut.get() {
+                    ask_shorter(&mut messages);
+                    // (more room could be more than a small local context has left)
+                    room *= if profile.is_remote { 2 } else { 1 };
+                }
+                let plain = summary_body(&profile, &messages, Effort::Off, room);
                 if again && plain != body && !c2.load(Ordering::Relaxed) { ask(&plain).map_err(|(_, why)| why) } else { Err(why) }
             })
         });
         let r = match r {
-            Some(r) if !cancel.load(Ordering::Relaxed) => r,
+            // (a server's words can repeat the key it was sent)
+            Some(r) if !cancel.load(Ordering::Relaxed) => r.map_err(|e| crate::keys::scrub(&e, &key)),
             _ => Err(CANCELLED.to_string()),
         };
         let _ = tx.send(r);
@@ -720,11 +793,11 @@ pub fn one_line_fact(
         }
         let body = Value::Object(obj);
         let url = profile.completions_url();
-        let c2 = cancel.clone();
+        let (c2, key) = (cancel.clone(), profile.api_key.clone());
         let r = unless_cancelled(&cancel, move || -> Result<String, String> {
             if let Some(v) = profile.company() {
                 let agent = CancelAgent::with(agent_for_companies(), &c2);
-                let (raw, _) = company_short(v, &profile, &body["messages"], 200, &agent.agent)?;
+                let (raw, ..) = company_short(v, &profile, &body["messages"], 200, &agent.agent)?;
                 return clean_fact(&raw).ok_or_else(|| "the model returned nothing".to_string());
             }
             let agent = CancelAgent::new(&c2);
@@ -739,7 +812,8 @@ pub fn one_line_fact(
             clean_fact(raw).ok_or_else(|| "the model returned nothing".to_string())
         });
         let r = match r {
-            Some(r) if !cancel.load(Ordering::Relaxed) => r,
+            // (a server's words can repeat the key it was sent)
+            Some(r) if !cancel.load(Ordering::Relaxed) => r.map_err(|e| crate::keys::scrub(&e, &key)),
             _ => Err(CANCELLED.to_string()),
         };
         let _ = tx.send(r);
@@ -823,7 +897,7 @@ pub fn generate_title(
             }
             Ok(title)
         })();
-        let _ = tx.send((chat_id, r));
+        let _ = tx.send((chat_id, r.map_err(|e| crate::keys::scrub(&e, &profile.api_key))));
         repaint.request_repaint();
     });
     rx
@@ -1153,6 +1227,41 @@ mod tests {
         assert_eq!((r, asked.len()), (Err("HTTP 500: broke".into()), 1));
     }
 
+    /// A summary the length limit cut would replace the older messages with a part of them: it's asked
+    /// for once more, shorter and with thinking off, and a second cut one isn't used at all.
+    #[test]
+    fn a_summary_cut_at_its_limit_is_never_used() {
+        let ended = |why: &str, text: &str| (200, json!({"choices": [{"message": {"content": text}, "finish_reason": why}], "usage": {"completion_tokens": 7}}));
+        let (r, asked) = summarize(vec![ended("length", "- The first ha"), ended("stop", "- S.")], Some("Memory: facts"));
+        assert_eq!((r, asked.len()), (Ok(("- S.".into(), 7)), 2));
+        assert_eq!(asked[1]["chat_template_kwargs"], json!({"enable_thinking": false}));
+        // (a request that fitted a small context the first time fits it again)
+        assert!(asked[1]["max_tokens"].as_u64() <= asked[0]["max_tokens"].as_u64());
+        let last = |b: &Value| b["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
+        assert!(last(&asked[0]) == COMPACT_PROMPT && last(&asked[1]).starts_with(COMPACT_PROMPT) && last(&asked[1]).len() > COMPACT_PROMPT.len());
+        // thinking off and no note already: another try is still worth it
+        let (r, asked) = summarize(vec![ended("length", "- The first ha"), ended("length", "- The first ha")], None);
+        assert!(r.as_ref().is_err_and(|e| e.contains("cut off")) && asked.len() == 2, "{r:?}");
+        // stopped by a filter: not whole either, and the same again wouldn't help
+        let (r, asked) = summarize(vec![ended("content_filter", "- The first ha"), ended("stop", "- S.")], None);
+        assert!(r.is_err() && asked.len() == 1, "{r:?}");
+    }
+
+    /// A server's words can repeat the key it was sent.
+    #[test]
+    fn no_error_repeats_the_key() {
+        let said = json!({"error": {"message": "bad key sk-secret-123 for this model"}});
+        let p = |port| ModelProfile { api_key: "sk-secret-123".into(), ..local_profile(port) };
+        let wait = Duration::from_secs(5);
+        for (code, body) in [(401, said.clone()), (200, said), (502, json!("no JSON object: sk-secret-123"))] {
+            let (port, _rx) = stub(vec![(code, body); 3]);
+            let hidden = |e: String| assert!(!e.contains("sk-secret"), "HTTP {code}: {e}");
+            hidden(compact(p(port), vec![json!({"role": "user", "content": "hi"})].into(), Default::default(), Repaint::default()).recv_timeout(wait).unwrap().unwrap_err());
+            hidden(one_line_fact(p(port), "tea".into(), true, Default::default(), Repaint::default()).recv_timeout(wait).unwrap().unwrap_err());
+            hidden(generate_title(p(port), "c".into(), "a".into(), "b".into(), Repaint::default()).recv_timeout(wait).unwrap().1.unwrap_err());
+        }
+    }
+
     /// The note is in the summary's request, so the prompt has to keep it out of the summary (and
     /// keep an earlier summary, which is in the same message).
     #[test]
@@ -1307,6 +1416,20 @@ mod tests {
         let whole = ("Half".to_string(), Ok(()));
         assert_eq!(reply_to(&format!("{HALF}data: [DONE]\n\n")), whole);
         assert_eq!(reply_to(&HALF.replace("null", "\"stop\"")), whole);
+    }
+
+    /// A reply that ends at its length limit keeps its text and says so; what comes after (the
+    /// counts) is still read.
+    #[test]
+    fn a_reply_cut_at_its_limit_says_so() {
+        for sse in [
+            HALF.replace("null", "\"length\""),
+            format!("{}data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":5,\"completion_tokens\":9}}}}\n\ndata: [DONE]\n\n", HALF.replace("null", "\"length\"")),
+        ] {
+            let (text, end) = reply_to(&sse);
+            assert!(text == "Half" && end.as_ref().is_err_and(|e| e.contains("length limit")), "{text} {end:?}");
+        }
+        assert!(reply_to(&HALF.replace("null", "\"content_filter\"")).1.is_err());
     }
 
     #[test]

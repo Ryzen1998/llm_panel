@@ -4,7 +4,7 @@
 //! be asked for (`vendor::Model`), the pieces of a reply, and errors in plain words. A key goes
 //! only to its company's address (no redirects), and is taken out of anything a server says.
 use super::{Model, Think, Vendor};
-use crate::api::{Event, Sampling};
+use crate::api::{End, Event, Sampling};
 use crate::effort::Effort;
 use crate::store::ModelProfile;
 use serde_json::{Map, Value, json};
@@ -271,30 +271,47 @@ fn round(x: f32) -> f64 {
     (x as f64 * 1000.0).round() / 1000.0
 }
 
+/// What a stream said so far that its counts need.
+#[derive(Default)]
+pub struct Sofar {
+    prompt: u64,
+    /// It thought (shown or not).
+    thought: bool,
+    /// The answer's length, in bytes.
+    said: u64,
+}
+
 /// What one event of an Anthropic or OpenAI stream says (DeepSeek's is chat completions, which
-/// `crate::api` reads). `Ok(true)`: the reply is whole.
-pub fn read(v: Vendor, e: &Value, prompt: &mut u64, out: &mut Vec<Event>) -> Result<bool, String> {
+/// `crate::api` reads). `Ok(true)`: the reply is whole. Its tokens are the answer's alone: the
+/// thinking isn't sent back with the next message.
+pub fn read(v: Vendor, e: &Value, at: &mut Sofar, out: &mut Vec<Event>) -> Result<bool, String> {
     let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
     let kind = e["type"].as_str().unwrap_or_default();
     if v == Vendor::Anthropic {
         match kind {
             "message_start" => {
                 let u = &e["message"]["usage"];
-                *prompt = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().filter_map(|k| u[k].as_u64()).sum();
+                at.prompt = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().filter_map(|k| u[k].as_u64()).sum();
             }
+            // (thinking that isn't shown comes as a block with nothing to read in it)
+            "content_block_start" => at.thought |= e["content_block"]["type"].as_str().is_some_and(|t| t.contains("thinking")),
             "content_block_delta" => {
                 let d = &e["delta"];
+                at.said += d["text"].as_str().map_or(0, str::len) as u64;
+                at.thought |= d["type"] == "thinking_delta";
                 out.extend(text(&d["text"]).map(Event::Content));
                 out.extend(text(&d["thinking"]).map(Event::Reasoning));
             }
             "message_delta" => {
                 if let Some(n) = e["usage"]["output_tokens"].as_u64() {
-                    out.push(Event::Usage { prompt: *prompt, completion: n });
+                    // (it doesn't say how many of them were thinking: then a guess by the answer's length)
+                    let n = if at.thought { n.min(at.said.div_ceil(3)) } else { n };
+                    out.push(Event::Usage { prompt: at.prompt, completion: n });
                 }
                 match e["delta"]["stop_reason"].as_str() {
                     Some("refusal") => return Err("Claude declined to answer this. Rewording it, or another model, may help.".into()),
                     Some("model_context_window_exceeded") => return Err("The conversation is longer than the model can take. Compact it, then try again.".into()),
-                    Some(_) => return Ok(true),
+                    Some(why) => return End::of(why).reply().map(|()| true),
                     None => {}
                 }
             }
@@ -312,12 +329,13 @@ pub fn read(v: Vendor, e: &Value, prompt: &mut u64, out: &mut Vec<Event>) -> Res
         "response.completed" | "response.incomplete" => {
             let u = &e["response"]["usage"];
             if let (Some(p), Some(c)) = (u["input_tokens"].as_u64(), u["output_tokens"].as_u64()) {
-                out.push(Event::Usage { prompt: p, completion: c });
+                let thought = u["output_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or(0);
+                out.push(Event::Usage { prompt: p, completion: c.saturating_sub(thought) });
             }
-            if e["response"]["incomplete_details"]["reason"] == "content_filter" {
-                return Err("OpenAI's content filter stopped the reply.".into());
-            }
-            return Ok(true);
+            return match e["response"]["incomplete_details"]["reason"].as_str().unwrap_or_default() {
+                "content_filter" => Err("OpenAI's content filter stopped the reply.".into()),
+                why => End::of(why).reply().map(|()| true),
+            };
         }
         "response.failed" => return Err(explain(v, "", 0, &e["response"])),
         "error" => return Err(explain(v, "", 0, &if e["error"].is_object() { e.clone() } else { json!({"error": e}) })),
@@ -326,18 +344,19 @@ pub fn read(v: Vendor, e: &Value, prompt: &mut u64, out: &mut Vec<Event>) -> Res
     Ok(false)
 }
 
-/// A whole answer's text and its tokens.
-pub fn whole(v: Vendor, a: &Value) -> (String, Option<u64>) {
+/// A whole answer's text, its tokens and how it ended.
+pub fn whole(v: Vendor, a: &Value) -> (String, Option<u64>, End) {
+    let end = |why: &Value| End::of(why.as_str().unwrap_or_default());
     let join = |parts: &Value, kind: &str| -> String {
         parts.as_array().into_iter().flatten().filter(|p| p["type"] == kind).filter_map(|p| p["text"].as_str()).collect()
     };
     match v {
-        Vendor::Anthropic => (join(&a["content"], "text"), a["usage"]["output_tokens"].as_u64()),
+        Vendor::Anthropic => (join(&a["content"], "text"), a["usage"]["output_tokens"].as_u64(), end(&a["stop_reason"])),
         Vendor::OpenAI => {
             let text = a["output"].as_array().into_iter().flatten().filter(|i| i["type"] == "message").map(|i| join(&i["content"], "output_text")).collect();
-            (text, a["usage"]["output_tokens"].as_u64())
+            (text, a["usage"]["output_tokens"].as_u64(), end(&a["incomplete_details"]["reason"]))
         }
-        _ => (a["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_string(), a["usage"]["completion_tokens"].as_u64()),
+        _ => (a["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_string(), a["usage"]["completion_tokens"].as_u64(), end(&a["choices"][0]["finish_reason"])),
     }
 }
 
