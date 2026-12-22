@@ -4174,7 +4174,11 @@ impl App {
                 });
                 close |= r.should_close();
                 if del {
-                    if let Some(i) = self.idx(&id) {
+                    let gone = self.idx(&id).map(|i| (i, self.chats[i].delete()));
+                    if let Some((_, Err(e))) = &gone {
+                        self.toast_err(e.clone());
+                    }
+                    if let Some((i, Ok(()))) = gone {
                         if self.live.as_ref().is_some_and(|l| l.chat_id == id) {
                             self.live.as_ref().unwrap().stream.cancel.store(true, Ordering::Relaxed);
                             self.live = None;
@@ -4182,7 +4186,6 @@ impl App {
                         if let Some(c) = self.compacting.take_if(|c| c.chat_id == id) {
                             c.cancel.store(true, Ordering::Relaxed);
                         }
-                        self.chats[i].delete();
                         self.chats.remove(i);
                         if self.cur == id {
                             self.chats.retain(|c| !c.messages.is_empty());

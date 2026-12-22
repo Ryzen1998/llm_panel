@@ -101,6 +101,8 @@ pub struct Core {
     compacting: Option<Compacting>,
     /// How each chat's last reply was asked for, by chat id: a summary of it is asked for likewise.
     asked: HashMap<String, api::Asked>,
+    /// Chats whose last save failed (by id): what changed is only in memory. `shutdown` tries again.
+    unsaved: HashSet<String>,
     /// Title being generated, and the client that asked (`None` for an automatic title).
     title_rx: Option<(Receiver<(String, Result<String, String>)>, Option<u64>)>,
     last_activity: Instant,
@@ -166,6 +168,7 @@ impl Core {
             live: None,
             compacting: None,
             asked: HashMap::new(),
+            unsaved: HashSet::new(),
             title_rx: None,
             last_activity: Instant::now(),
             agent: Default::default(),
@@ -480,21 +483,39 @@ impl Core {
         self.out.push((None, ev));
         self.list_dirty = true;
     }
-    fn save_chat(&mut self, ci: usize) {
-        if let Err(e) = self.chats[ci].save() {
-            self.toast_err(e);
-        }
+    /// The three saves say what went wrong; whether it worked, for a note that would say it did.
+    fn save_chat(&mut self, ci: usize) -> bool {
+        let r = self.chats[ci].save();
+        self.saved(ci, r)
     }
     /// Save without bumping the chat's place in the list.
-    fn save_keep_time(&mut self, ci: usize) {
-        if let Err(e) = self.chats[ci].save_keep_time() {
-            self.toast_err(e);
-        }
+    fn save_keep_time(&mut self, ci: usize) -> bool {
+        let r = self.chats[ci].save_keep_time();
+        self.saved(ci, r)
     }
-    fn save_settings(&mut self) {
-        if let Err(e) = self.s.save() {
+    fn saved(&mut self, ci: usize, r: Result<(), String>) -> bool {
+        let id = &self.chats[ci].id;
+        match r {
+            Ok(()) => drop(self.unsaved.remove(id)),
+            Err(e) => {
+                self.unsaved.insert(id.clone());
+                self.toast_err(e);
+                return false;
+            }
+        }
+        true
+    }
+    fn save_settings(&mut self) -> bool {
+        let r = self.s.save();
+        let ok = r.is_ok();
+        if let Err(e) = r {
             self.toast_err(e);
         }
+        ok
+    }
+    /// The chats whose changes aren't on disk (a save failed, and none worked since), by title.
+    pub fn unsaved(&self) -> Vec<&str> {
+        self.chats.iter().filter(|c| self.unsaved.contains(&c.id)).map(|c| c.title.as_str()).collect()
     }
     fn resort(&mut self) {
         self.chats.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.updated.total_cmp(&a.updated)));
@@ -771,7 +792,13 @@ impl Core {
                 }
             }
             Cmd::Delete { chat_id } => {
-                if self.idx(&chat_id).is_some() {
+                if let Some(ci) = self.idx(&chat_id) {
+                    // the file first: a chat that can't be deleted stays, with all it's doing
+                    if let Err(e) = self.chats[ci].delete() {
+                        self.err(client, e);
+                        return;
+                    }
+                    self.unsaved.remove(&chat_id);
                     if self.live.as_ref().is_some_and(|l| l.chat_id == chat_id) {
                         if let Some(l) = self.live.take() {
                             l.stream.cancel.store(true, Ordering::Relaxed);
@@ -790,7 +817,6 @@ impl Core {
                     }
                     // looked up again: rejecting a send may already have dropped an empty chat
                     if let Some(ci) = self.idx(&chat_id) {
-                        self.chats[ci].delete();
                         self.chats.remove(ci);
                     }
                     self.list_dirty = true;
@@ -801,10 +827,12 @@ impl Core {
                 if let Some(ci) = self.idx(&chat_id) {
                     self.chats[ci].pinned = !self.chats[ci].pinned;
                     let pinned = self.chats[ci].pinned;
-                    self.save_keep_time(ci);
+                    let ok = self.save_keep_time(ci);
                     self.changed(ci);
                     self.resort();
-                    self.note(client, if pinned { "Chat pinned" } else { "Chat unpinned" });
+                    if ok {
+                        self.note(client, if pinned { "Chat pinned" } else { "Chat unpinned" });
+                    }
                 }
             }
             Cmd::MoveToFolder { chat_id, folder } => {
@@ -816,8 +844,11 @@ impl Core {
                         }
                     }
                     self.chats[ci].folder = folder.clone();
-                    self.save_keep_time(ci);
+                    let ok = self.save_keep_time(ci);
                     self.changed(ci);
+                    if !ok {
+                        return;
+                    }
                     self.note(
                         client,
                         match folder {
@@ -838,15 +869,17 @@ impl Core {
             Cmd::DeleteFolder { name } => {
                 self.s.folders.retain(|f| f != &name);
                 self.s.collapsed_folders.retain(|f| f != &name);
-                self.save_settings();
+                let mut ok = self.save_settings();
                 for ci in 0..self.chats.len() {
                     if self.chats[ci].folder.as_deref() == Some(name.as_str()) {
                         self.chats[ci].folder = None;
-                        self.save_keep_time(ci);
+                        ok &= self.save_keep_time(ci);
                     }
                 }
                 self.list_dirty = true;
-                self.note(client, "Folder deleted — chats moved out");
+                if ok {
+                    self.note(client, "Folder deleted — chats moved out");
+                }
             }
             Cmd::RenameFolder { name, to } => {
                 let to = to.trim().to_string();
@@ -872,9 +905,11 @@ impl Core {
             Cmd::SetInstructions { chat_id, text } => {
                 if let Some(ci) = self.idx(&chat_id) {
                     self.chats[ci].system = text.trim().to_string();
-                    self.save_keep_time(ci);
+                    let ok = self.save_keep_time(ci);
                     self.changed(ci);
-                    self.note(client, "Chat instructions saved");
+                    if ok {
+                        self.note(client, "Chat instructions saved");
+                    }
                 }
             }
             Cmd::GenTitle { chat_id } => {
@@ -920,7 +955,7 @@ impl Core {
             Cmd::SelectProfile { idx } => {
                 if idx < self.s.profiles.len() && idx != self.s.active_profile {
                     match self.activate(idx) {
-                        Ok(()) => self.save_settings(),
+                        Ok(()) => drop(self.save_settings()),
                         Err(e) => self.err(client, e),
                     }
                 }
@@ -1038,6 +1073,12 @@ impl Core {
                 chat.ctx_tokens = estimate_chat_tokens(&self.s, chat) + rule;
                 self.save_chat(ci);
                 self.changed(ci);
+            }
+        }
+        // what a full disk or the like kept from being saved, once more
+        for ci in 0..self.chats.len() {
+            if self.unsaved.contains(&self.chats[ci].id) {
+                self.save_keep_time(ci);
             }
         }
         // whatever the last status said: a model launched a moment ago may not show as running yet
@@ -1216,7 +1257,11 @@ impl Core {
         }
         // on disk before anything else can go wrong (shutdown, crash, a hung reply)
         self.save_chat(ci);
-        let est = self.chats[ci].ctx_tokens + est_add;
+        let mut est = self.chats[ci].ctx_tokens + est_add;
+        if edit.is_some() {
+            // (the size was with the messages the edit put aside)
+            est = est.min(estimate_chat_tokens(&self.s, &self.chats[ci]) + self.rule_tokens());
+        }
         let limit = self.n_ctx() * self.s.compact_at as u64 / 100;
         if self.s.auto_compact && est > limit && self.chats[ci].messages.len() > 2 {
             self.changed(ci);
@@ -1522,5 +1567,80 @@ mod audit_data {
         let backups: Vec<_> = std::fs::read_dir(store::root()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("corrupt")).collect();
         let _ = std::fs::remove_file(&path);
         assert!(now.contains("sk-secret") || !backups.is_empty(), "the user's settings were replaced by the defaults and no copy was kept:\n{}", &now[..now.len().min(200)]);
+    }
+}
+
+#[cfg(test)]
+mod saves {
+    use super::*;
+    use crate::platform::fs::set_mode;
+
+    fn one(id: &str) -> Chat {
+        let c = Chat { id: id.into(), title: "Before".into(), messages: vec![Message::user("hello".into(), vec![]), Message { role: "assistant".into(), content: "hi".into(), ..Default::default() }], ..Default::default() };
+        c.save_keep_time().unwrap();
+        c
+    }
+
+    /// A chat whose save failed once (a full disk, a folder that couldn't be written) is written
+    /// again before the app quits.
+    #[test]
+    fn a_failed_chat_save_is_tried_again_at_quit() {
+        let _alone = crate::keys::TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let c = one("audit-failed-save");
+        let mut core = Core::with(Settings::default(), Repaint::default());
+        core.own_server_only();
+        core.connected.insert(1);
+        set_mode(&store::chat_dir(), 0o500).unwrap();
+        core.handle(1, Cmd::Rename { chat_id: c.id.clone(), title: "After".into() });
+        set_mode(&store::chat_dir(), 0o700).unwrap();
+        assert_eq!(core.unsaved(), ["After"]);
+        core.shutdown(false);
+        assert!(core.unsaved().is_empty());
+        let t = std::fs::read_to_string(c.path()).unwrap();
+        c.delete().unwrap();
+        assert!(t.contains("After"), "the file still says: {}", &t[..90]);
+    }
+
+    /// "Saved", "pinned", "deleted": only when it is.
+    #[test]
+    fn nothing_is_said_to_be_done_that_isnt() {
+        let _alone = crate::keys::TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let c = one("failed-notes");
+        let mut core = Core::with(Settings::default(), Repaint::default());
+        core.own_server_only();
+        core.connected.insert(1);
+        let id = || c.id.clone();
+        let cmds = || [Cmd::SetInstructions { chat_id: id(), text: "x".into() }, Cmd::TogglePin { chat_id: id() }, Cmd::MoveToFolder { chat_id: id(), folder: None }];
+        let mut said = |cmd| {
+            core.handle(1, cmd);
+            core.take_out().into_iter().filter_map(|(_, e)| if let Ev::Toast { err, .. } = e { Some(err) } else { None }).collect::<Vec<_>>()
+        };
+        set_mode(&store::chat_dir(), 0o500).unwrap();
+        let failed: Vec<_> = cmds().into_iter().map(&mut said).collect();
+        set_mode(&store::chat_dir(), 0o700).unwrap();
+        let worked: Vec<_> = cmds().into_iter().map(&mut said).collect();
+        c.delete().unwrap();
+        assert_eq!((failed, worked), (vec![vec![true]; 3], vec![vec![false]; 3]));
+    }
+
+    /// Deleting a chat that can't be deleted says so.
+    #[test]
+    fn a_chat_that_wasnt_deleted_is_not_said_to_be() {
+        let _alone = crate::keys::TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let c = one("audit-failed-delete");
+        let mut core = Core::with(Settings::default(), Repaint::default());
+        core.own_server_only();
+        core.connected.insert(1);
+        set_mode(&store::chat_dir(), 0o500).unwrap();
+        core.handle(1, Cmd::Delete { chat_id: c.id.clone() });
+        set_mode(&store::chat_dir(), 0o700).unwrap();
+        let toasts = |core: &mut Core| -> Vec<(String, bool)> { core.take_out().into_iter().filter_map(|(_, e)| if let Ev::Toast { text, err } = e { Some((text, err)) } else { None }).collect() };
+        // it's there still, on disk and in the list, and the reason is said
+        assert!(c.path().exists() && core.idx(&c.id).is_some());
+        let said = toasts(&mut core);
+        assert!(said.len() == 1 && said[0].1 && said[0].0.contains("Couldn't delete"), "{said:?}");
+        core.handle(1, Cmd::Delete { chat_id: c.id.clone() });
+        assert!(!c.path().exists() && core.idx(&c.id).is_none());
+        assert_eq!(toasts(&mut core), [("Chat deleted".to_string(), false)]);
     }
 }
