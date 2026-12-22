@@ -1339,7 +1339,20 @@ impl CodeState {
         self.queue_job(Job::Load);
         self.send_cmd(Cmd::ListSessions { limit: Some(200) });
         self.focus_input = true;
+        self.servers_changed();
+    }
+
+    /// The project's MCP servers, or the user's, may be others than the engine has: it gets the list as
+    /// it is now, so an open session has them too, and a new one's first message finds them started.
+    pub fn servers_changed(&mut self) {
         self.refresh_mcp();
+        self.give_servers();
+    }
+
+    fn give_servers(&self) {
+        if let Some(dir) = &self.project {
+            self.send_cmd(Cmd::SetServers { working_dir: dir.clone() });
+        }
     }
 
     /// Reads the MCP settings again: the counts in the top bar, and the card when the project's own
@@ -1371,7 +1384,7 @@ impl CodeState {
             Ok(()) => {
                 let names: Vec<&str> = ask.servers.iter().map(|p| p.server.name.as_str()).collect();
                 let t = if allow {
-                    format!("Allowed {} for this project. They start with the next session.", names.join(", "))
+                    format!("Allowed {} for this project.", names.join(", "))
                 } else {
                     format!("{} won't start. You can allow {} later on the MCP page.", names.join(", "), if names.len() == 1 { "it" } else { "them" })
                 };
@@ -1379,7 +1392,7 @@ impl CodeState {
             }
             Err(e) => self.out.push(Out::ToastErr(format!("Your answer couldn't be saved: {e}"))),
         }
-        self.refresh_mcp();
+        self.servers_changed();
     }
 
 
@@ -2577,6 +2590,7 @@ impl CodeState {
                 self.models.told = None;
                 self.tell_models();
                 self.send_cmd(Cmd::ListSessions { limit: Some(200) });
+                self.give_servers();
                 // after Try again: the session shown goes back on, transcript and all. Not when a
                 // message already waits to go (its snapshot was being taken): it starts a session,
                 // as it would have. If it can't yet (MCP servers wait for an answer), it leaves the
@@ -2636,8 +2650,10 @@ impl CodeState {
             Ev::McpReady { session_id, tool_count, failed_servers } => {
                 self.mcp.ready.insert(session_id.clone(), (*tool_count, failed_servers.clone()));
                 self.send_cmd(Cmd::ListTools { session_id: session_id.clone() });
-                if self.session.as_deref() == Some(session_id.as_str()) && !failed_servers.is_empty() {
-                    self.note(Glyph::Plug, mcp_failed_note(failed_servers), Tone::Warn);
+                // (told again whenever the list changes: said once)
+                let said = mcp_failed_note(failed_servers);
+                if self.session.as_deref() == Some(session_id.as_str()) && !failed_servers.is_empty() && !self.items.iter().any(|it| matches!(it, Item::Note { text, .. } if *text == said)) {
+                    self.note(Glyph::Plug, said, Tone::Warn);
                 }
                 return;
             }
@@ -4540,6 +4556,24 @@ pub(crate) mod tests {
 
     fn msg(role: &str, content: &str) -> HistoryMessage {
         HistoryMessage::new(role, content, None)
+    }
+
+    /// The engine gets the project's servers as it's opened, before anything is sent, and again when
+    /// the MCP page changes something; a server that doesn't start is named once, however often it's told.
+    #[test]
+    fn the_engine_hears_of_the_servers_at_once() {
+        let (mut c, log) = recorded();
+        c.servers_changed();
+        c.open_project("/tmp/lp-servers".into());
+        c.servers_changed();
+        let set = |v: &[Cmd]| v.iter().filter(|x| matches!(x, Cmd::SetServers { working_dir } if working_dir == "/tmp/lp-servers")).count();
+        assert_eq!(set(&sent(&log, 3)), 2, "{:?}", log.lock().unwrap());
+        c.session = Some("s".into());
+        let ready = |failed: &[&str]| Ev::McpReady { session_id: "s".into(), tool_count: 0, failed_servers: failed.iter().map(|s| s.to_string()).collect() };
+        for ev in [ready(&["a"]), ready(&["a"]), ready(&[]), ready(&["a", "b"])] {
+            c.on_event(ev);
+        }
+        assert_eq!(c.items.iter().filter(|i| matches!(i, Item::Note { .. })).count(), 2);
     }
 
     #[test]

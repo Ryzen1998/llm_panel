@@ -659,6 +659,7 @@ impl Worker {
                 self.emit(Ev::Tools { session_id, tools });
             }
             Cmd::AnswerQuestion { request_id, answer, .. } => self.answer(&request_id, &answer),
+            Cmd::SetServers { working_dir } => self.prepare_mcp(Path::new(&working_dir)),
             Cmd::SetModels { plan, build, chosen } => {
                 self.picks = Picks { plan, build };
                 let live: Vec<String> = self.sessions.iter().filter(|(_, x)| x.live).map(|(k, _)| k.clone()).collect();
@@ -1509,7 +1510,7 @@ impl Worker {
 
     // ------------------------------------------------------------------ MCP
 
-    /// dsh's servers for the project of a session the screen makes or opens. Their state is told
+    /// dsh's servers for the project the screen opens, or that of a session it makes or opens. Their state is told
     /// again once dsh has taken the change in.
     fn prepare_mcp(&mut self, dir: &Path) {
         match self.mcp.prepare(Some(dir)) {

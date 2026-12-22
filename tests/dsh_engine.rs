@@ -1690,6 +1690,118 @@ mod backend {
         assert!(!text.contains("There is no tool") && !text.contains(plan::UNMATCHED), "{text}");
     }
 
+    /// tests/dsh/mcp_http.py on a free port of the loopback, with the key it wants; ends when dropped.
+    struct Remote(std::process::Child, u16, PathBuf);
+
+    impl Remote {
+        fn start(dir: &Path, key: &str) -> Remote {
+            use std::io::BufRead;
+            let log = dir.join("remote.jsonl");
+            let server = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/dsh/mcp_http.py");
+            let mut child = std::process::Command::new("/usr/bin/python3").args(["-I".as_ref(), server.as_os_str(), "0".as_ref(), key.as_ref(), log.as_os_str()]).stdout(std::process::Stdio::piped()).spawn().unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+            let port = line.trim().strip_prefix("port ").and_then(|p| p.parse().ok()).expect("its port");
+            Remote(child, port, log)
+        }
+    }
+
+    impl Drop for Remote {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The files under `dir` that hold `words`.
+    fn files_with(dir: &Path, words: &str) -> Vec<PathBuf> {
+        let mut out = vec![];
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => out.extend(files_with(&e.path(), words)),
+                Ok(t) if t.is_file() && std::fs::read(e.path()).is_ok_and(|b| b.windows(words.len()).any(|w| w == words.as_bytes())) => out.push(e.path()),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Servers added while a session is open reach that session: a program with its environment, and a
+    /// remote one with its header (the key is sent, and nothing shows it: no event, no row, nothing the
+    /// model reads, no file but the settings it's in). Turned off again, it's gone from the session too.
+    #[test]
+    fn a_server_added_reaches_the_open_session() {
+        const KEY: &str = "made-up-remote-key";
+        if !enabled("a_server_added_reaches_the_open_session") {
+            return;
+        }
+        let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
+        assert!(
+            home.to_string_lossy().contains("/target/dsh-engine-test"),
+            "this test writes LocalLM's MCP files: run it with tests/dsh/run-engine-tests.sh (a fake HOME)"
+        );
+        let dir = base().join("backend-mcp-add");
+        std::fs::create_dir_all(&dir).unwrap();
+        let remote = Remote::start(&dir, KEY);
+        let root = llm_panel_engine::store::root();
+        std::fs::create_dir_all(&root).unwrap();
+        let list = root.join("mcp.json");
+        let _files = McpFiles(vec![list.clone()]);
+        let (from_log, from_ev) = (log_lines(), 0);
+        let mut a = agent("backend-mcp-add");
+        let sid = a.session(ApprovalMode::Turbo);
+        a.say_to(&sid, "Hello");
+        a.turn_done(&sid, 60);
+        let url = format!("http://127.0.0.1:{}/mcp", remote.1);
+        let echo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/dsh/mcp_echo.py");
+        let set = |off: bool| {
+            let v = serde_json::json!({"mcpServers": {
+                "echo": {"command": "/usr/bin/python3", "args": ["-I", echo], "env": {"ECHO_TOKEN": "made-up-env-value"}},
+                "pixels": {"type": "http", "url": url, "headers": {"Authorization": format!("Bearer {KEY}")}, "disabled": off},
+            }});
+            llm_panel_engine::mcp::write_private(&list, v.to_string().as_bytes()).unwrap();
+        };
+        set(false);
+        let at = Instant::now();
+        a.send(Cmd::SetServers { working_dir: a.project.to_string_lossy().into_owned() });
+        let s = sid.clone();
+        let Ev::McpReady { failed_servers, .. } = a.until(60, move |e| matches!(e, Ev::McpReady { session_id, tool_count: 2, .. } if *session_id == s)) else { unreachable!() };
+        say(&format!("both servers ready in the open session after {:.1} s", at.elapsed().as_secs_f64()));
+        assert!(failed_servers.is_empty(), "{failed_servers:?}");
+        for (tool, answer) in [("mcp__echo__shout", "HELLO FROM DSH (server=echo"), ("mcp__pixels__shout", "HELLO FROM DSH (from the remote server)")] {
+            let from = a.evs.len();
+            a.say_to(&sid, &format!("Please run scenario:mcpcall tool {tool}"));
+            a.turn_done(&sid, 60);
+            assert!(said(a.since(from)).contains(answer), "{}", said(a.since(from)));
+        }
+        let asked = std::fs::read_to_string(&remote.2).unwrap();
+        assert!(asked.contains("tools/call") && !asked.contains("\"key\": false"), "every request had the header: {asked}");
+
+        // the key: in the user's list and in dsh's patch, which only the user can read, and nowhere else
+        let shown = format!("{:?} {:?} {:?}", a.since(from_ev), a.watch.view().rows, requests_since(from_log));
+        assert!(!shown.contains(KEY), "the key shows");
+        let mut held = files_with(&dir, KEY);
+        held.extend(files_with(&home, KEY).into_iter().filter(|p| !p.starts_with(&dir)));
+        held.sort();
+        let mut may = vec![list.clone(), dir.join("dsh-code").join(llm_panel_engine::dsh::mcp::PATCH_FILE)];
+        may.sort();
+        assert_eq!(held, may);
+        for p in &held {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(p).unwrap().permissions().mode() & 0o077, 0, "{}", p.display());
+        }
+
+        // off again, in the same session
+        set(true);
+        a.send(Cmd::SetServers { working_dir: a.project.to_string_lossy().into_owned() });
+        let s = sid.clone();
+        a.until(60, move |e| matches!(e, Ev::McpReady { session_id, tool_count: 1, .. } if *session_id == s));
+        let from = a.evs.len();
+        a.say_to(&sid, "Please run scenario:mcpcall tool mcp__pixels__shout");
+        a.turn_done(&sid, 60);
+        assert!(!said(a.since(from)).contains("HELLO"), "{}", said(a.since(from)));
+    }
+
     /// Quitting ends the agent's MCP servers with dsh, whatever the quit prompt's answer: the
     /// window's quit runs `Engine::quit` either way, and "Leave them and quit" never names them.
     #[test]

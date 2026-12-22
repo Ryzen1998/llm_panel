@@ -281,6 +281,7 @@ impl qobject::Mcp {
         match mcp::save_user(&list) {
             Ok(()) => {
                 self.as_mut().rust_mut().user = Ok(list);
+                crate::code::servers_changed();
                 self.as_mut().tell(said, false);
                 self.publish();
                 true
@@ -324,6 +325,7 @@ impl qobject::Mcp {
             Ok(()) => self.as_mut().tell(&format!("{name} is {} for this project.", if on { "allowed" } else { "not allowed" }), false),
             Err(e) => self.as_mut().tell(&e, true),
         }
+        crate::code::servers_changed();
         self.reload();
     }
 

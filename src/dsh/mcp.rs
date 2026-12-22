@@ -23,12 +23,15 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// The patch's file name in `DSH_HOME`.
 pub const PATCH_FILE: &str = "llm-panel-mcp.patch.yml";
 /// Set in each of the user's and projects' program servers: its name in dsh. Its processes carry
 /// it, so the Running list knows them.
 pub const MARK_ENV: &str = "LLM_PANEL_MCP_SERVER";
+/// By when dsh has taken in a changed list.
+const TAKEN_IN: Duration = Duration::from_secs(3);
 /// dsh's row for its servers.
 const ROW: &str = "mcp-manager";
 /// The longest a tool call may take in dsh: Node's longest timer.
@@ -88,8 +91,9 @@ struct State {
     stopped: BTreeSet<String>,
     servers: Servers,
     left_out: Vec<(String, String)>,
-    /// The patch as written last.
+    /// The patch as written last, and when it was last changed while dsh may be running.
     text: String,
+    changed: Option<Instant>,
 }
 
 /// The MCP servers of the Code screen's dsh.
@@ -134,8 +138,9 @@ impl Mcp {
         Ok((PATCH_FILE.into(), text))
     }
 
-    /// Before a session is made or opened in `dir`: the list for that project, written if it
-    /// changed (dsh starts and stops servers about 2 s later). True if it changed.
+    /// When a project is opened, before a session is made or opened in it, and when the user changes
+    /// the list: the list for the project `dir`, written if it changed (dsh starts and stops servers
+    /// up to 2 s later, in the sessions open too). True if it changed.
     pub fn prepare(&self, dir: Option<&Path>) -> Result<bool, String> {
         let mut st = self.lock();
         if dir.is_some() {
@@ -163,7 +168,13 @@ impl Mcp {
         }
         super::home::write(&self.home.join(PATCH_FILE), text.as_bytes())?;
         st.text = text;
+        st.changed = Some(Instant::now());
         Ok(true)
+    }
+
+    /// The list changed a moment ago: dsh may still have the one before.
+    pub fn settling(&self) -> bool {
+        self.lock().changed.is_some_and(|t| t.elapsed() < TAKEN_IN)
     }
 
     /// The servers dsh was given, by their names there.
