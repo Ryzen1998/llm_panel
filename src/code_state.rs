@@ -2194,7 +2194,7 @@ impl CodeState {
                     }
                 }
                 if let (Some(dir), true) = (done.kept, r.is_ok() && done.changed.is_empty()) {
-                    self.out.push(Out::Toast(format!("Rejected {}. What was there is kept for 30 days in {}", file_list(&done.done), dir.display())));
+                    self.out.push(Out::Toast(format!("Rejected {}. What was there is kept for 30 days in {}", file_list(&done.done), crate::store::tilde(&dir.to_string_lossy()))));
                 }
                 if let Err(e) = r {
                     self.out.push(Out::ToastErr(e));
@@ -6272,7 +6272,7 @@ mod review_safety {
         settle(&mut c);
         assert_eq!(now(), "the user's text\n");
         let kept = c.take_out().into_iter().find_map(|o| if let Out::Toast(t) = o { t.split_once("days in ").map(|(_, d)| d.to_string()) } else { None }).expect("says where it's kept");
-        assert_eq!(std::fs::read_to_string(Path::new(&kept).join("a.txt")).unwrap(), "the user's second hour\n");
+        assert_eq!(std::fs::read_to_string(Path::new(&kept.replace('~', &std::env::var("HOME").unwrap())).join("a.txt")).unwrap(), "the user's second hour\n");
     }
 
     /// The screen is left while a subagent works on: the engine goes, and the review ends then, not

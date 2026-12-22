@@ -32,6 +32,8 @@ Scenario lines (# comments):
   quit                     ask the app to quit, wait for it
   (SHOTS in a line is the shots folder, QTKIT this folder, HOMEDIR the test home)
   waitexit [S]             wait for the app to quit by itself (a step that closes its window)
+  mine FILE WORDS          the user writes FILE (one more line) in an editor of their own
+  holds FILE WORDS         FILE must hold WORDS now ("gone": must not be there), else the run fails
   killdsh                  SIGKILL to the app's own DeepSeek Harness, by pid (the agent dies mid-task)
 Artifacts (Qt WebEngine):
   where                    learn where the artifact's page (and its link button) is: "%web", "%link"
@@ -627,6 +629,17 @@ def run(step):
         for q in found:
             os.kill(q, 9)
         log("killdsh %s" % (" ".join(map(str, found)) or "none found"))
+    elif cmd == "mine":
+        with open(args[0], "a") as f:
+            f.write(" ".join(args[1:]) + "\n")
+        log("the user wrote", args[0])
+    elif cmd == "holds":
+        name, words = args[0], " ".join(args[1:])
+        text = open(name).read() if os.path.exists(name) else None
+        if (text is None) if words == "gone" else (text is not None and words in text):
+            log("holds", name, words)
+        else:
+            sys.exit("%s doesn't hold %r: %r" % (name, words, text))
     elif cmd == "waitexit":
         try:
             app.wait(float(args[0]) if args else 15)

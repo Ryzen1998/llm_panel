@@ -551,10 +551,12 @@ Rectangle {
         // (it closes, then says yes; a file that changed meanwhile is asked about again, which a
         // cancel sent after the yes would undo)
         property bool yes: false
+        // the file it asks about: a yes is for no other
+        property string file: ""
 
         onAccepted: {
             yes = true;
-            pane.act("reject", {"files": [pane.st.review.confirm]});
+            pane.act("reject", {"files": [file]});
         }
         onClosed: Qt.callLater(() => {
             if (!rejectAsk.yes)
@@ -566,9 +568,13 @@ Rectangle {
     Connections {
         function onStChanged() {
             const want = pane.st.review ? pane.st.review.confirm : null;
-            if (want && !rejectAsk.opened) {
+            if (want) {
+                rejectAsk.file = want;
                 rejectAsk.text = pane.st.review.question || "";
-                rejectAsk.ask();
+                if (!rejectAsk.opened)
+                    rejectAsk.ask();
+            } else if (rejectAsk.opened) {
+                rejectAsk.close();
             }
         }
 
