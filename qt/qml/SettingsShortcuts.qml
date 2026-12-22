@@ -19,7 +19,7 @@ SettingsSheet {
         },
         {
             group: qsTr("Chat"),
-            rows: [[qsTr("Find in this chat"), ["Ctrl", "F"]], [qsTr("Temporary chat"), ["Ctrl", "Shift", "N"]], [qsTr("Copy the last reply"), ["Ctrl", "Shift", "C"]], [qsTr("Show or hide the artifact pane"), ["Ctrl", "\\"]]]
+            rows: [[qsTr("Find in this chat"), ["Ctrl", "F"]], [qsTr("Temporary chat"), ["Ctrl", "Shift", "N"]], [qsTr("Copy the last reply"), ["Ctrl", "Shift", "C"]], [qsTr("Show or hide the artifact pane"), ["Ctrl", "\\"]], [qsTr("With the keyboard in the pane: its page larger or smaller"), ["Ctrl", "+", "−"]], [qsTr("Its page at 100 %"), ["Ctrl", "0"]], [qsTr("All of a diagram or a picture"), ["Ctrl", "9"]]]
         }
     ]
     readonly property var rightGroups: [

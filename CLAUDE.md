@@ -627,10 +627,10 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/combine`: 850 passed, 12 ignored: 33 unit tests in the egui
-  app, one ignored (the terminal's memory use, run by hand); 485 in the engine, five ignored (among them
+  (as of 2026-12-22, `claude/artifact-pane`: 874 passed, 12 ignored: 33 unit tests in the egui
+  app, one ignored (the terminal's memory use, run by hand); 491 in the engine, five ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
-  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 129 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 147 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's), 3 in `cli/tests/command.rs` and 2 in `cli/tests/install.rs`; 40 in `tests/jcode_gate.rs`, 31 in
   `tests/plan_mcp.rs`, 41 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
@@ -1101,6 +1101,22 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     picker gives the page the picked file only. Full screen lies under a bar of ours, and Esc (an event filter) ends it.
   - A page in a loop holds its process, and the next artifact would never show: `leave` asks it first and ends that
     process by pid (only one of ours) after 0.8 s. While the user is at it, "isn't answering" with Stop it after 5 s.
+- **The pane's tools** (`qt/src/pane.rs`, `zoom.js`, `PageZoom.qml`, `CodeCompare.qml`; 2026-12-22):
+  - **Ask for a fix** on the error line (an error, something blocked, a page that left, crashed or was stopped) puts a short report
+    after what is typed, once, and never sends. The page's words are one line of at most 300 characters in a code block, with
+    backticks and hidden characters taken out, said to be output and not instructions. During an edit it waits with the draft. No
+    button when the chat on show isn't the artifact's or no longer has that version.
+  - **Size:** a drawing's page (SVG, Mermaid) lays its picture out larger and scrolls, so the first wheel notch stays the browser's.
+    Ctrl and the wheel, a drag, `+ - 0 F` in the page, Ctrl + - 0 9 while the keyboard is in the pane (the text size's keys
+    otherwise), the buttons in the corner. Other pages have the web engine's zoom, with the buttons only while it isn't 100 %. An app's window has the same.
+  - **Save as PNG** (at least 2,048 px along the longer side, 8,192 at most; also without background) **or SVG:** the window asks
+    the page (`lpExport`), and `save()` lets that one file through without a click in the page. An SVG is cleaned first (`clean`:
+    no script, handler, outside address or link), because it opens without the pane's wall. Mermaid's is drawn again with SVG
+    text, and its named colours (`var(--…)`) become rgb: other programs draw those black.
+  - **Open as artifact** on a reply's code block that is a whole page, SVG or diagram (`old_artifacts::whole`), once it's written.
+    Nothing is stored: its id is `code:<kind>:<title>`, so blocks of one title are versions; without a title it's a hash of its words,
+    always v1. Saved data and installed apps go by that id: never change how it's made. Settings › Apps offers such an app no update; the pane does.
+  - **What changed** (Code, with two finished versions or more): always from the older to the newer, the one before unless another is picked.
 - **Saved data (localStorage) is an artifact's own:** its frame's host is made of the chat and the artifact's id
   (`artifacts::register`), so all its versions share it and no other artifact sees it. In the pane it lasts until LocalLM
   quits (off the record). An installed app keeps `lpart://localhost` in a profile of its own: never change that.
@@ -1194,7 +1210,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (129, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 3 (a full disk, steps on the
+  - Unit tests (147, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 3 (a full disk, steps on the
     design's rows, times and sizes); `rows.rs`'s 7 (code that grows on screen against code set whole, in a child process with an offscreen window; streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 37 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
@@ -1317,6 +1333,12 @@ Windows PC).
   own SearXNG): nothing that would hold up an install. A search takes 1.6 to 3.7 s; Plan searched, opened pages and planned with no card;
   an address of this computer asked first; an MCP server added while a session was open was used 2.6 s later. 804 workspace
   tests and 61 jail tests (with and without a saved key) pass. What it found is fixed on `claude/small-fixes-4`.
+- **2026-12-22, the artifact pane's tools** (branch `claude/artifact-pane`, from `claude/combine` `d3fd516`): Ask for a fix, size and
+  PNG / SVG for drawings, Open as artifact, What changed (see "The pane's tools" under "Qt app"). Also fixed, there before: a page that saved a
+  file over about 16 KB hung the window for good (`keepFile` read Qt's request body with `readAll`, which never ends there).
+  Kit: `pane-zoom.txt` then `pane-files.py HOME`, `pane-fix.txt`, `pane-long.txt` (500 messages), `pane-keys.txt`, `pane-looks.txt` (homes
+  by `pane-seed.py`), `apps_drive.py zoom`. Streaming in 500 messages with the pane open: 60 frames a second, as before.
+  Not tried: the real file dialogs, a real model, a touchpad's pinch, Windows.
 - **2026-12-22, artifacts looked through** (branch `claude/artifacts-check`, in `claude/combine`, not in
   `main` yet):
   about twenty faults, see "What models really write", "What a page asks its window for" and "Saved data" under "Qt app".

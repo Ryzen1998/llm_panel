@@ -11,11 +11,13 @@ import "AppText.js" as AppText
 // reach the app (no web channel). A link it asks to open is shown under the bar and opens only
 // from the user's click on "Open in browser" there, as in the viewer. Code shows the source. An
 // artifact the chat has more than one version of has a picker ("v1 of 2"), and an earlier one says
-// so under the bar, with the way to the latest.
+// so under the bar, with the way to the latest; its Code shows what changed between two of them too.
+// What went wrong in the page can be put into the composer ("Ask for a fix").
 Rectangle {
     id: pane
 
-    // {kind, title, source, state, id, version, versions, row, url, code}; `code` opens it on its source
+    // {kind, title, source, state, id, version, versions, row, url, code, block}; `code` opens it on
+    // its source, `block`: a code block of a reply opened as one
     property var artifact: null
     // the versions of this artifact in the chat, [{row, version, done, shown}] (the window keeps it
     // current), and whether none of them is the one here (its reply was written again)
@@ -32,6 +34,23 @@ Rectangle {
     // the last link the page asked to open; opened only from the button below
     property string link: ""
     property string problem: ""
+    // the problem as the chat's model is told of it ("Ask for a fix"), or null: {what, words, where}
+    property var fault: null
+    // the chat on show is the artifact's, and it still has this version
+    property bool askable: false
+    // the source in a row of the chat (the window gives it), for what changed between versions
+    property var sourceOf: row => ""
+    // the keyboard is in the pane, over its page: the page's size goes by the keys then
+    readonly property bool zoomKeys: {
+        if (showCode)
+            return false;
+        for (let i = Window.activeFocusItem; i; i = i.parent)
+            if (i === pane)
+                return true;
+        return false;
+    }
+    readonly property alias pageZoom: pageZoom
+    readonly property alias compare: compare
     // what a click in the page couldn't do, and why; no fault of the page's
     property string note: ""
     readonly property alias pageAsks: pageAsks
@@ -95,10 +114,31 @@ Rectangle {
     signal wideClicked
     // a version from the picker or the banner: the row of its card
     signal versionPicked(int row)
+    // what went wrong, in words for the model, to be put into the composer
+    signal fixAsked(string words)
+
+    function askFix() {
+        const a = artifact;
+        if (a === null || fault === null)
+            return;
+        fixAsked(Backend.fixRequest(JSON.stringify(Object.assign({
+            kind: a.kind,
+            title: a.title,
+            id: a.id || "",
+            block: a.block === true,
+            version: current ? current.version : a.version || 1
+        }, fault))));
+    }
 
     color: Theme.bg1
     onArtifactChanged: {
         showCode = artifact !== null && artifact.code === true;
+        const id = artifact !== null ? artifact.chat + "/" + artifact.id : "";
+        if (compare.of !== id) {
+            compare.of = id;
+            compare.picked = 0;
+            compare.wanted = false;
+        }
         web.show();
     }
 
@@ -107,15 +147,18 @@ Rectangle {
         frameGone = false;
         link = "";
         note = "";
+        fault = null;
         if (web.safe)
             problem = "";
     }
 
     // While a page loads the first thing that goes wrong is the one to know (a library that's
     // blocked, not the ten errors for want of it); after that the latest is.
-    function wentWrong(words) {
-        if (!pageAsks.loading || problem === "")
-            problem = words;
+    function wentWrong(words, what) {
+        if (pageAsks.loading && problem !== "")
+            return;
+        problem = words;
+        fault = what;
     }
 
     Rectangle {
@@ -232,50 +275,16 @@ Rectangle {
             height: Theme.barHeight
 
             // v1 of 2 ⌄
-            AbstractButton {
+            PickButton {
                 id: picker
 
                 x: Theme.space10
                 y: Math.round((parent.height - 1 - height) / 2)
                 visible: pane.hasVersions
-                implicitHeight: Theme.controlSm
-                implicitWidth: pickRow.implicitWidth + Theme.space8 + Theme.space6
-                hoverEnabled: true
-                focusPolicy: Qt.TabFocus
+                words: pane.hasVersions && pane.current && pane.latest ? qsTr("v%1 of %2").arg(pane.current.version).arg(pane.latest.version) : ""
+                open: versionMenu.opened
                 Accessible.name: qsTr("Versions")
                 onClicked: versionMenu.openUnder(picker)
-
-                background: Rectangle {
-                    radius: Theme.radiusSm
-                    color: picker.down || versionMenu.opened ? Theme.bg4 : picker.hovered ? Theme.bg3 : Theme.bg2
-                    border.color: picker.visualFocus ? Theme.accent : picker.hovered ? Theme.lineHover : Theme.lineStrong
-                }
-
-                contentItem: Item {
-                    Row {
-                        id: pickRow
-
-                        x: Theme.space8
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Theme.space6
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: pane.hasVersions && pane.current && pane.latest ? qsTr("v%1 of %2").arg(pane.current.version).arg(pane.latest.version) : ""
-                            color: Theme.textDim
-                            font.family: Theme.monoFamily
-                            font.pixelSize: Theme.monoSizeSmall
-                            font.wordSpacing: Theme.monoWordSpacing
-                        }
-
-                        Icon {
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: "chevron-down"
-                            size: Math.round(11 * Theme.zoom)
-                            color: Theme.textFaint
-                        }
-                    }
-                }
             }
 
             PopupMenu {
@@ -397,6 +406,137 @@ Rectangle {
             }
         }
 
+        // the code of one version, or what changed between two: this one and the one before it, or
+        // another. From the older to the newer, whichever of them is open.
+        Rectangle {
+            id: compare
+
+            // the other versions, those that are written to their end
+            readonly property var others: pane.current ? pane.versions.filter(v => v.done && v.version !== pane.current.version) : []
+            property bool wanted: false
+            // the artifact that was asked of: another starts with all of its code
+            property string of
+            readonly property bool on: visible && wanted
+            // the version picked to compare with (0: the one before this, or after the first)
+            property int picked: 0
+            readonly property var other: {
+                if (others.length === 0)
+                    return undefined;
+                const before = others.filter(v => v.version < pane.current.version);
+                return others.find(v => v.version === picked) || before[before.length - 1] || others[0];
+            }
+            readonly property var older: other === undefined ? undefined : other.version < pane.current.version ? other : pane.current
+            readonly property var newer: other === undefined ? undefined : older === other ? pane.current : other
+            property var diff: null
+            // what `diff` is of (the versions are listed anew with each block of a reply that streams)
+            property string from
+            property string to
+
+            function look() {
+                if (!on || other === undefined) {
+                    diff = null;
+                    from = to = "";
+                    return;
+                }
+                const a = pane.sourceOf(older.row), b = pane.sourceOf(newer.row);
+                if (diff !== null && a === from && b === to)
+                    return;
+                from = a;
+                to = b;
+                diff = JSON.parse(Backend.compare(a, b));
+            }
+
+            // (once all of them have their new values)
+            onOnChanged: Qt.callLater(look)
+            onOlderChanged: Qt.callLater(look)
+            onNewerChanged: Qt.callLater(look)
+            visible: pane.showCode && others.length > 0
+            width: parent.width
+            height: Theme.barHeight
+            color: Theme.bg1
+
+            Segmented {
+                id: which
+
+                objectName: "compareWhich"
+                x: Theme.space10
+                y: Math.round((parent.height - 1 - height) / 2)
+                options: [qsTr("All of it"), qsTr("What changed")]
+                current: compare.wanted ? 1 : 0
+                onPicked: index => {
+                    compare.wanted = index === 1;
+                    current = Qt.binding(() => compare.wanted ? 1 : 0);
+                }
+            }
+
+            PickButton {
+                id: pickOther
+
+                anchors.left: which.right
+                anchors.leftMargin: Theme.space8
+                y: Math.round((parent.height - 1 - height) / 2)
+                visible: compare.on && compare.other !== undefined
+                words: compare.older && compare.newer ? qsTr("v%1 to v%2").arg(compare.older.version).arg(compare.newer.version) : ""
+                open: otherMenu.opened
+                Accessible.name: qsTr("Compare with")
+                onClicked: otherMenu.openUnder(pickOther)
+            }
+
+            Row {
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space12
+                height: parent.height - 1
+                spacing: Theme.space8
+                visible: compare.on && compare.diff !== null && x > pickOther.x + pickOther.width + Theme.space6
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "+" + (compare.diff ? compare.diff.added : 0)
+                    color: Theme.ok
+                    font.family: Theme.monoFamily
+                    font.pixelSize: Theme.monoSizeSmall
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "−" + (compare.diff ? compare.diff.removed : 0)
+                    color: Theme.bad
+                    font.family: Theme.monoFamily
+                    font.pixelSize: Theme.monoSizeSmall
+                }
+            }
+
+            PopupMenu {
+                id: otherMenu
+
+                minWidth: Math.round(120 * Theme.zoom)
+                startAtTicked: true
+
+                Repeater {
+                    model: otherMenu.opened ? compare.others : []
+
+                    MenuRow {
+                        required property var modelData
+
+                        text: pane.latest && modelData.version === pane.latest.version ? qsTr("v%1, the latest").arg(modelData.version) : qsTr("v%1").arg(modelData.version)
+                        ticked: compare.other !== undefined && modelData.version === compare.other.version
+                        tickSpace: true
+                        onClicked: {
+                            otherMenu.close();
+                            compare.picked = modelData.version;
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Theme.line
+            }
+        }
+
         // an earlier version: which, and the way to the latest
         Rectangle {
             visible: pane.older || pane.gone
@@ -499,7 +639,9 @@ Rectangle {
                     onClicked: {
                         pane.clean();
                         pageAsks.end();
-                        pane.problem = qsTr("The page was stopped: it didn't answer any more. Run it again starts it over.");
+                        pane.wentWrong(qsTr("The page was stopped: it didn't answer any more. Run it again starts it over."), {
+                            what: "stuck"
+                        });
                     }
                 }
             ]
@@ -515,6 +657,13 @@ Rectangle {
             text: AppText.esc(pane.problem)
             closable: web.safe
             onClosed: pane.problem = ""
+            buttons: PushButton {
+                objectName: "askFix"
+                visible: pane.fault !== null && pane.askable
+                size: "sm"
+                text: qsTr("Ask for a fix")
+                onClicked: pane.askFix()
+            }
         }
     }
 
@@ -549,6 +698,7 @@ Rectangle {
                 if (to === url.toString())
                     return;
                 pane.clean();
+                pageZoom.reset();
                 pageAsks.leave(() => {
                     // (the one asked for last, if another was picked meanwhile)
                     url = pane.artifact && safe ? pane.artifact.url : "about:blank";
@@ -605,7 +755,9 @@ Rectangle {
             onCertificateError: error => error.rejectCertificate()
             onRenderProcessTerminated: (status, code) => {
                 if (!pageAsks.ended())
-                    pane.problem = qsTr("The artifact's page stopped (%1). Run it again starts it over.").arg(code);
+                    pane.wentWrong(qsTr("The artifact's page stopped (%1). Run it again starts it over.").arg(code), {
+                        what: "crash"
+                    });
             }
 
             // what the page around the artifact reports (errors, blocked requests, link clicks),
@@ -621,7 +773,7 @@ Rectangle {
                 }
                 if (Backend.testing)
                     Backend.log("artifact " + message.slice(3, 1000));
-                if (pageAsks.message(m))
+                if (pageAsks.message(m) || pageZoom.message(m))
                     return;
                 if (m.t === "link")
                     pane.link = String(m.url);
@@ -629,16 +781,27 @@ Rectangle {
                     pane.clean();
                     pageAsks.loading = true;
                 } else if (m.t === "error")
-                    pane.wentWrong(String(m.message) + (m.where ? " (" + m.where + ")" : ""));
+                    pane.wentWrong(String(m.message) + (m.where ? " (" + m.where + ")" : ""), {
+                        what: "error",
+                        words: String(m.message),
+                        where: String(m.where || "")
+                    });
                 else if (m.t === "missing")
                     pane.note = qsTr("“%1” isn't here: an artifact is one page.").arg(m.uri);
                 else if (m.t === "form")
                     pane.note = qsTr("The form's answers went nowhere: the page has no code that takes them, and artifacts can't reach a server.");
                 else if (m.t === "blocked")
-                    pane.wentWrong(qsTr("The artifact tried to load %1, which artifacts can't: they have no access to the internet.").arg(m.uri));
+                    pane.wentWrong(qsTr("The artifact tried to load %1, which artifacts can't: they have no access to the internet.").arg(m.uri), {
+                        what: "blocked",
+                        words: String(m.uri)
+                    });
                 else if (m.t === "left") {
                     pane.frameGone = true;
                     pane.problem = qsTr("The artifact tried to go to %1, which artifacts can't.").arg(m.uri);
+                    pane.fault = {
+                        what: "left",
+                        words: String(m.uri)
+                    };
                 } else if (m.t === "loaded") {
                     pageAsks.loading = false;
                     // the theme changed while the page was on its way
@@ -678,10 +841,43 @@ Rectangle {
             onLogged: line => Backend.log("qt: " + line)
         }
 
+        PageZoom {
+            id: pageZoom
+
+            web: web
+            kind: pane.artifact ? pane.artifact.kind : ""
+            visible: !pane.showCode && !pageAsks.wholeScreen
+            keys: pane.zoomKeys
+            onExportAsked: pageAsks.unwanted = 0
+        }
+
+        // what changed between two versions
+        Rectangle {
+            anchors.fill: parent
+            visible: compare.on
+            color: Theme.inset
+
+            CodeCompare {
+                objectName: "codeCompare"
+                anchors.fill: parent
+                anchors.topMargin: Theme.space4
+                diff: compare.diff
+            }
+
+            Text {
+                visible: compare.diff !== null && compare.diff.lines.length === 0
+                anchors.centerIn: parent
+                text: qsTr("The code is the same in both.")
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSize
+            }
+        }
+
         // the source, with line numbers that stay in view
         Rectangle {
             anchors.fill: parent
-            visible: pane.showCode
+            visible: pane.showCode && !compare.on
             color: Theme.inset
             clip: true
 

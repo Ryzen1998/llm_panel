@@ -738,6 +738,66 @@ fn guess_title(kind: Kind, source: &str) -> Option<String> {
 }
 
 /// The source starts like a Mermaid diagram (after any front matter and `%%` lines).
+/// The kind of a code block that is a whole web page, SVG image or diagram from its first word to its
+/// last, going by its fence's language too; `None` for a piece of one and for all other code.
+pub fn whole(source: &str, lang: &str) -> Option<Kind> {
+    let t = source.trim();
+    let lang = lang.trim().to_ascii_lowercase();
+    if lang == "mermaid" || lang == "mmd" {
+        return is_mermaid(t).then_some(Kind::Mermaid);
+    }
+    if !matches!(lang.as_str(), "" | "html" | "htm" | "xhtml" | "svg" | "xml" | "text" | "txt" | "plaintext") || !t.starts_with('<') {
+        return None;
+    }
+    let head: String = t.chars().take(1000).collect::<String>().to_ascii_lowercase();
+    let mut from = t.len().saturating_sub(200);
+    while !t.is_char_boundary(from) {
+        from -= 1;
+    }
+    let mut tail = t[from..].to_ascii_lowercase();
+    // (a comment may stand before the first tag and after the last)
+    while tail.ends_with("-->")
+        && let Some(i) = tail.rfind("<!--")
+    {
+        tail.truncate(i);
+        tail.truncate(tail.trim_end().len());
+    }
+    let mut h = head.as_str();
+    loop {
+        let end = if h.starts_with("<!--") { "-->" } else if h.starts_with("<?xml") || h.starts_with("<!doctype svg") { ">" } else { break };
+        h = h.split_once(end)?.1.trim_start();
+    }
+    if (h.starts_with("<!doctype html") || h.starts_with("<html")) && tail.ends_with("</html>") {
+        Some(Kind::Html)
+    } else if h.starts_with("<svg") && tail.ends_with("</svg>") {
+        Some(Kind::Svg)
+    } else {
+        None
+    }
+}
+
+/// The title a page, picture or diagram gives itself, on one line.
+pub fn title_in(source: &str, kind: Kind) -> Option<String> {
+    let text = if kind == Kind::Mermaid {
+        let mut lines = source.trim_start().lines();
+        if lines.next()?.trim() != "---" {
+            return None;
+        }
+        lines.take_while(|l| l.trim() != "---").find_map(|l| l.strip_prefix("title:"))?.trim().trim_matches(['"', '\'']).to_string()
+    } else {
+        // (byte for byte as long as the source, so the places are the same)
+        let low = source.to_ascii_lowercase();
+        let at = low.match_indices("<title").map(|(i, _)| i).find(|i| low[i + 6..].starts_with(['>', ' ', '\n']))?;
+        let from = at + low[at..].find('>')? + 1;
+        let to = from + low[from..].find("</title")?;
+        source[from..to].replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ").replace("&amp;", "&")
+    };
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text: String = text.chars().take(80).collect();
+    let plain = matches!(text.to_ascii_lowercase().as_str(), "" | "document" | "untitled" | "untitled document" | "title" | "page title" | "html" | "test");
+    (!plain).then_some(text)
+}
+
 fn is_mermaid(source: &str) -> bool {
     const STARTS: [&str; 27] = [
         "graph", "flowchart", "sequencediagram", "classdiagram", "statediagram", "erdiagram", "gantt", "pie", "journey",

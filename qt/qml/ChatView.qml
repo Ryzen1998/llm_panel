@@ -138,6 +138,8 @@ ListView {
             CodeBlock {
                 width: view.width
                 hot: view.hoveredMsg === msg
+                shown: view.openRow === index
+                onOpen: row => view.openArtifact(row)
                 onHover: inside => view.hover(msg, inside)
             }
         }

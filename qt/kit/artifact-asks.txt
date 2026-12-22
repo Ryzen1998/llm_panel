@@ -6,6 +6,7 @@ start LLM_PANEL_QT_FAKE=1
 mark loaded
 app resize:1442x902
 app wait:300
+mark sized
 hoverlocate
 app open:Asks
 app wait:500
