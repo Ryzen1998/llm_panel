@@ -1415,7 +1415,7 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
-Installed on the user's PC: `07f1481` (2026-12-22, 09:23). `main` has everything below since 2026-12-22, about 19:15; the branches named here are merged and deleted.
+Installed on the user's PC: the code of `ec41194` (2026-12-22, 19:21). `main` has everything below since 2026-12-22, about 19:15; the branches named here are merged and deleted.
 - **2026-12-22, small faults from the last check** (branch `claude/fix-chat`, in `main`): replies keep the name of the model that wrote them;
   formulas read as text; a compaction in Code shows and can be stopped, and its request comes from the cache at every Think level; Think Off on Glimmer hides
   the scrap of a thought; a gap between a session's title and its time. See "Who wrote a reply", "Formulas", "A compaction shows", "Compaction" and "Glimmer".
