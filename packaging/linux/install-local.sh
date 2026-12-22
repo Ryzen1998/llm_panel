@@ -80,11 +80,13 @@ lock="$ROOT/llm-panel.lock"
 if [ -e "$lock" ] && command -v flock >/dev/null && ! flock -n "$lock" true 2>/dev/null; then
     running="the window or the daemon holds $lock"
 fi
-# programs started from this install's bin folder (the window, the daemon, the TUI, a helper)
+# programs started from this install's bin folder (the window, the daemon, the TUI, a helper); /proc
+# has their real path, so the folder's too, in case ~/local-llm is a link
+bin_real="$(readlink -f "$BIN" || echo "$BIN")"
 for p in /proc/[0-9]*; do
     exe="$(readlink "$p/exe" 2>/dev/null || true)"
     case "$exe" in
-        "$BIN"/*) running="${running:+$running; }pid ${p#/proc/} runs $exe" ;;
+        "$BIN"/* | "$bin_real"/*) running="${running:+$running; }pid ${p#/proc/} runs $exe" ;;
     esac
 done
 if [ -n "$running" ]; then

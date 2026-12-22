@@ -196,6 +196,23 @@ fn it_says_why_it_stops() {
     assert!(!ok && said.contains("the last step above failed") && said.contains("Run this again"), "{said:?}");
     std::fs::set_permissions(&apps, std::fs::Permissions::from_mode(0o755)).unwrap();
     h.ok(&[]);
+    // a program of the folder runs, also when ~/local-llm is a link
+    let sleeps = |from: PathBuf| {
+        std::fs::copy("/usr/bin/sleep", h.at("local-llm/bin/helper")).unwrap();
+        let mut c = Command::new(from.join("helper")).arg("30").spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let (ok, said) = h.run(&[]);
+        c.kill().unwrap();
+        c.wait().unwrap();
+        assert!(!ok && said.contains("is running") && said.contains("Nothing was changed"), "{said:?}");
+    };
+    sleeps(h.at("local-llm/bin"));
+    std::fs::rename(h.at("local-llm"), h.at("elsewhere")).unwrap();
+    symlink(h.at("elsewhere"), h.at("local-llm")).unwrap();
+    sleeps(h.at("local-llm/bin"));
+    std::fs::remove_file(h.at("local-llm")).unwrap();
+    std::fs::rename(h.at("elsewhere"), h.at("local-llm")).unwrap();
+    std::fs::remove_file(h.at("local-llm/bin/helper")).unwrap();
     // no LLM Panel to go back to
     std::fs::remove_file(h.at("local-llm/bin/llm-panel")).unwrap();
     let (ok, said) = h.run(&["--undo"]);

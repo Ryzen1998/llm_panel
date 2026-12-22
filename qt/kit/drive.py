@@ -35,6 +35,8 @@ Scenario lines (# comments):
   waitexit [S]             wait for the app to quit by itself (a step that closes its window)
   mine FILE WORDS          the user writes FILE (one more line) in an editor of their own
   holds FILE WORDS         FILE must hold WORDS now ("gone": must not be there), else the run fails
+  walled                   the run fails unless the app's DeepSeek Harness is behind the wall (a key is saved)
+  gone WORDS               the run fails if a process of the test home has WORDS in its command line
   killdsh                  SIGKILL to the app's own DeepSeek Harness, by pid (the agent dies mid-task)
 Artifacts (Qt WebEngine):
   where                    learn where the artifact's page (and its link button) is: "%web", "%link"
@@ -520,7 +522,7 @@ def run(step):
         b, rb = cpu(app.pid)
         t = time.monotonic() - t
         log("CPU %s app %.1f%% of a core, its child processes %.1f%%, over %.1f s" % (args[0], (b - a) / t * 100, (rb - ra) / t * 100, t))
-    elif cmd == "procs":
+    elif cmd in ("procs", "gone"):
         # processes whose command line holds WORDS and whose HOME is the test's (are any left?)
         home, words, found = os.environ["HOME"], " ".join(args), []
         for p in os.listdir("/proc"):
@@ -533,6 +535,8 @@ def run(step):
                 if words in line and ("HOME=" + home).encode() in env:
                     found.append(p + " " + line)
         log("PROCS %r: %d %s" % (words, len(found), found))
+        if cmd == "gone" and found:
+            sys.exit("still running: %s" % found)
     elif cmd == "killapp":
         # the app crashes: SIGKILL to its own process
         os.kill(main_pid(), 9)
@@ -617,9 +621,10 @@ def run(step):
             log("port %s open" % args[0])
         except OSError:
             log("port %s closed" % args[0])
-    elif cmd == "killdsh":
-        # the coding agent dies mid-task: SIGKILL to this app's own DeepSeek Harness (the app's
-        # child whose command line names dsh), by its pid, and nothing else
+    elif cmd in ("killdsh", "walled"):
+        # this app's own DeepSeek Harness (the app's child whose command line names dsh), by its pid,
+        # and nothing else: SIGKILL (the coding agent dies mid-task), or is it behind the wall (in
+        # a mount namespace of its own)
         me = main_pid()
         found = []
         for q in tree(me):
@@ -632,6 +637,12 @@ def run(step):
                 continue
             if parent == me and any(b"dsh" in os.path.basename(a) for a in argv[:3]):
                 found.append(q)
+        if cmd == "walled":
+            walls = [os.readlink(f"/proc/{q}/ns/mnt") != os.readlink(f"/proc/{me}/ns/mnt") for q in found]
+            if walls != [True]:
+                sys.exit("dsh isn't behind the wall: %s" % dict(zip(found, walls)))
+            log("dsh is behind the wall")
+            return
         for q in found:
             os.kill(q, 9)
         log("killdsh %s" % (" ".join(map(str, found)) or "none found"))
