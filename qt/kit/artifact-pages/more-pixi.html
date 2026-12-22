@@ -1,0 +1,9 @@
+<!DOCTYPE html><html><head><title>Pixi 8</title><script src="https://cdn.jsdelivr.net/npm/pixi.js@8/dist/pixi.min.js"></script></head><body style="margin:0"><script>
+(async () => {
+  const app = new PIXI.Application(); await app.init({ width: 500, height: 400, background: '#1099bb', preserveDrawingBuffer: true }); document.body.appendChild(app.canvas);
+  const g = new PIXI.Graphics().rect(0, 0, 120, 80).fill(0xff3344); g.x = 100; g.y = 100; app.stage.addChild(g);
+  const t = new PIXI.Text({ text: 'Pixi 8', style: { fill: 'white', fontSize: 40 } }); t.x = 100; t.y = 220; app.stage.addChild(t);
+  let n = 0; app.ticker.add(d => { g.rotation += 0.02 * d.deltaTime; n++; });
+  setTimeout(() => __lpReport('CHECK pixi ' + PIXI.VERSION.split('.')[0] + ' ticks ' + (n > 2)), 1200);
+})();
+</script></body></html>

@@ -61,9 +61,13 @@ Write it on its own lines, like this:
 </artifact>
 
 - type: html (a complete page), react (one component with a default export), svg, mermaid or markdown.
-- It runs offline. Built in: React 18, Chart.js, D3, Three.js, Mermaid and Tailwind. In html, load one with \
-<script src=\"lib/NAME.js\"></script> (react, react-dom, chart, d3, three, mermaid, tailwind); react artifacts import them \
-by name and can use Tailwind classes. Nothing else loads: no CDNs, fonts or images from the internet.
+- It runs offline. Built in, by script tag from their usual CDN address or by import: React 18, Recharts, Lucide icons, \
+Chart.js, ECharts, Plotly, D3, Mermaid, Leaflet; Tailwind, Bootstrap 5, Font Awesome 6, jQuery, Vue 3, Alpine; Three.js 0.159 \
+with its add-ons, @react-three/fiber and drei, cannon-es, Pixi, Phaser, p5, Matter; anime.js, framer-motion, canvas-confetti, \
+Tone, Howler; marked, markdown-it, react-markdown (remark-gfm), DOMPurify, highlight.js, KaTeX, EasyMDE; lodash, dayjs, \
+date-fns, mathjs, PapaParse, xlsx, jsPDF, html2canvas, JSZip, qrcode, SortableJS. react artifacts can also import zustand, \
+react-router-dom and shadcn's @/components/ui/*, and use Tailwind classes. Nothing else loads: no GSAP, fonts, images or \
+data from the internet.
 - To change an artifact, write the whole new version with the same id. Don't repeat its code outside the block.";
 
 /// A row of the chat list: a saved chat, or a folder. As in the egui sidebar: the pinned chats,
@@ -658,8 +662,24 @@ impl Session {
             Some(Cmd::Delete { chat_id }) => Some(chat_id.clone()),
             _ => None,
         };
+        #[cfg(feature = "webengine")]
+        let kept = match &c {
+            Some(Cmd::SaveChat { chat_id }) => Some(chat_id.clone()),
+            _ => None,
+        };
         if let Some(c) = c {
             self.core.handle(view, c);
+        }
+        // what a chat's artifacts saved goes with the chat, and is kept once a temporary one is
+        #[cfg(feature = "webengine")]
+        {
+            let on_disk = |id: &str| store::chat_dir().join(format!("{id}.json")).exists();
+            if let Some(id) = deleted.as_ref().filter(|id| !on_disk(id)) {
+                crate::saved::chat_gone(id);
+            }
+            if let Some(id) = kept.filter(|id| on_disk(id)) {
+                crate::saved::chat_kept(&id);
+            }
         }
         // a view showing a chat that was deleted shows nothing
         if let Some(id) = deleted {
@@ -1935,8 +1955,10 @@ mod tests {
             t.until("the reply's place", |t| t.win().messages == 2);
             assert!(t.win().streaming);
             let guess = t.win().chat_tokens;
-            assert!((100..512).contains(&guess), "{guess}");
+            // (what the app adds of its own, the artifacts' rule, counts too)
+            assert!((100..1000).contains(&guess), "{guess}");
             t.done();
+            assert_ne!(guess, t.saved().ctx_tokens, "a guess, not the server's count");
             // the server's own count takes its place
             assert!(t.saved().ctx_tokens >= 512);
             assert_eq!(t.win().chat_tokens, t.saved().ctx_tokens);

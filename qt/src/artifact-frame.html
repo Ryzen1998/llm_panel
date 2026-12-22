@@ -20,16 +20,52 @@
 </head>
 <body>
 <iframe id="frame" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock"
-        allow="fullscreen; autoplay" allowfullscreen src="__SRC__"></iframe>
+        allow="fullscreen; autoplay" allowfullscreen></iframe>
 <div id="cover"></div>
 <script>
 "use strict";
+const SRC = "__SRC__", HOST = "__HOST__", TURN = __TURN__;
 const frame = document.getElementById("frame");
 frame.addEventListener("load", () => {
   const c = document.getElementById("cover");
   if (c) c.remove();
   console.log("lp:" + JSON.stringify({ t: "loaded" }));
 });
+// What the artifact saved (src/saved.rs): a page of ours on its host fills its storage first, then the
+// artifact starts. Changes go on one send at a time; what comes meanwhile goes together.
+let keep = null, wiped = false, items = new Map(), sending = false, had = null;
+const start = () => { if (!frame.src) frame.src = SRC; };
+if (TURN === null) start();
+else {
+  keep = document.createElement("iframe");
+  keep.hidden = true;
+  keep.setAttribute("sandbox", "allow-scripts allow-same-origin");
+  keep.src = "lpart://" + HOST + "/keep";
+  // (it says when it's done, before this; if it couldn't, the artifact starts without. Never on a short
+  // clock: one that starts empty on a busy computer would save that over what was there)
+  keep.addEventListener("load", () => setTimeout(start, 500));
+  document.body.append(keep);
+  setTimeout(start, 30000);
+}
+function kept(d) {
+  if (d.t === "ready") return start();
+  if (d.t === "started") return fetch("/started?0", { method: "POST", body: "" }).catch(() => {});
+  if (d.t === "clear") { wiped = true; items.clear(); }
+  else if (d.t === "set") items.set(JSON.stringify(d.k), [d.k, d.v]);
+  if (!sending) send();
+}
+async function send() {
+  sending = true;
+  while (wiped || items.size) {
+    const body = new TextEncoder().encode(JSON.stringify({ clear: wiped, items: [...items.values()] }));
+    wiped = false;
+    items = new Map();
+    const has = await fetch("/keep/" + HOST + "/" + TURN + "?" + body.length, { method: "POST", body }).then((r) => r.text()).catch(() => null);
+    // (whether there's something to clear, for the window's button)
+    if (has !== null && has !== had) console.log("lp:" + JSON.stringify({ t: "saved", some: (had = has) === "some" }));
+  }
+  sending = false;
+}
 document.addEventListener("securitypolicyviolation", (e) => {
   if (e.effectiveDirective === "frame-src")
     console.log("lp:" + JSON.stringify({ t: "left", uri: String(e.blockedURI || "").slice(0, 500) }));
@@ -40,11 +76,12 @@ function lpTheme(m) {
   frame.contentWindow.postMessage(m, "*");
 }
 window.addEventListener("message", (e) => {
+  if (keep && e.source === keep.contentWindow && e.data && e.data.lp === "keep") return kept(e.data);
   if (e.source !== frame.contentWindow || !e.data || e.data.lp !== 1) return;
   const d = e.data;
   let m = null;
   if (d.t === "error") m = { t: "error", message: String(d.message || "").slice(0, 2000), where: String(d.where || "").slice(0, 100) };
-  else if (d.t === "blocked") m = { t: "blocked", uri: String(d.uri || "").slice(0, 500) };
+  else if (d.t === "blocked") m = { t: "blocked", uri: String(d.uri || "").slice(0, 500), near: String(d.near || "").slice(0, 160) };
   else if (d.t === "link") m = { t: "link", url: String(d.url || "").slice(0, 2000) };
   else if (d.t === "start" || d.t === "form") m = { t: d.t };
   else if (d.t === "missing") m = { t: "missing", uri: String(d.uri || "").slice(0, 200) };

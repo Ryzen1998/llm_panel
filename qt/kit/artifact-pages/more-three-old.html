@@ -1,0 +1,15 @@
+<!DOCTYPE html><html><head><title>Old three</title><style>body{margin:0;background:#123}</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/libs/stats.min.js"></script></head><body><script>
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 100); camera.position.z = 4;
+const renderer = new THREE.WebGLRenderer(); renderer.setSize(innerWidth, innerHeight); document.body.appendChild(renderer.domElement);
+const mesh = new THREE.Mesh(new THREE.TorusKnotGeometry(1, 0.3, 90, 16), new THREE.MeshNormalMaterial()); scene.add(mesh);
+new THREE.OrbitControls(camera, renderer.domElement);
+const c = new THREE.EffectComposer(renderer); c.addPass(new THREE.RenderPass(scene, camera));
+(function loop() { requestAnimationFrame(loop); mesh.rotation.y += 0.02; c.render(); })();
+setTimeout(() => __lpReport(`CHECK oldthree ${renderer.info.render.triangles > 0 || renderer.info.memory.geometries > 0} ${typeof THREE.GLTFLoader}`), 1500);
+</script></body></html>

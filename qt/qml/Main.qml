@@ -106,7 +106,7 @@ ApplicationWindow {
         a.code = code;
         a.chat = messages.chatId;
         // what its page saves is the artifact's own, the same for all its versions
-        a.url = Backend.showArtifact(a.kind, a.title, a.source, a.chat + "/" + (a.id || a.title));
+        a.url = Backend.showArtifact(a.kind, a.title, a.source, a.chat, a.id || a.title, messages.temporary);
         artifact = a;
         lastArtifact = a;
         chatView.openRow = row;

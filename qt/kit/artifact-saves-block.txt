@@ -1,0 +1,19 @@
+# What a page opened from a code block (its id is code:html:counter) saves is there after a quit. Seed the home first:
+#   art-seed.py HOME "Block" block:count.html
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app open:Block
+app wait:600
+app openas:0
+says CHECK count 1
+says {"t":"saved","some":true}
+wait 1
+quit
+start LLM_PANEL_QT_FAKE=1
+mark again
+app open:Block
+app wait:600
+app openas:0
+says CHECK count 2
+never .qml:
+quit

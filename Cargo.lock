@@ -1911,10 +1911,13 @@ dependencies = [
  "cxx-qt-build",
  "cxx-qt-lib",
  "fastrand",
+ "flate2",
  "libc",
  "llm-panel-engine",
  "pulldown-cmark",
+ "serde",
  "serde_json",
+ "sha2",
  "syntect",
 ]
 

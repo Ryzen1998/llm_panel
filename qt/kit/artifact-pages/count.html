@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<html><head><title>Counter</title></head><body><h1 id="n"></h1>
+<script>
+const n = 1 + Number(localStorage.n || 0);
+localStorage.n = n;
+document.getElementById("n").textContent = n;
+__lpReport("CHECK count " + n);
+</script></body></html>

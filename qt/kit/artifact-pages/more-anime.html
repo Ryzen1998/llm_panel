@@ -1,0 +1,4 @@
+<!DOCTYPE html><html><head><title>Anime 3</title><script src="https://cdnjs.cloudflare.com/ajax/libs/animejs/3.2.1/anime.min.js"></script><script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.2/dist/confetti.browser.min.js"></script><style>.b{width:50px;height:50px;background:tomato;margin:8px}</style></head><body><div class="b"></div><div class="b"></div><script>
+anime({ targets: '.b', translateX: 250, delay: anime.stagger(100), duration: 500, easing: 'easeInOutQuad' }); anime.timeline({ duration: 300 }).add({ targets: '.b', rotate: 45 }); confetti({ particleCount: 80 });
+setTimeout(() => __lpReport(`CHECK anime3 ${document.querySelector('.b').style.transform.includes('250px')} confetti ${document.querySelectorAll('canvas').length}`), 1300);
+</script></body></html>

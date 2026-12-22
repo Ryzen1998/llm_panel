@@ -5,3 +5,4 @@
 # and the libraries in qt/vendor/, whose sums are in its README). Binary files (fonts, pictures) are
 # left as they are.
 * text=auto eol=lf
+qt/vendor/more/** -text

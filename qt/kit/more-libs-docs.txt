@@ -1,0 +1,72 @@
+# The wider libraries in pages as a small model writes them: Markdown, maths, data, office files, QR codes, a map, an editor, a chosen .md file, our own document, and what isn't there.
+# Seed the home first: art-seed.py HOME "More" more-docs.html more-data.html more-office.html more-bits.html more-editor.html more-mdfile.html notes.md more-missing.html more-missing-module.html
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app setting:theme="THEME"
+app resize:1442x902
+hoverlocate
+app open:More
+app wait:600
+mark at-more-docs
+app art:0
+says CHECK docs table 2 hl 1 math 2 fonts true clean true it <p><strong>b</strong></p>
+app shot:SHOTS/more-docs.png
+mark at-more-data
+app art:1
+says CHECK data 2 | 2 days ago | Jan 5 | 6 | 2 | 05.01.2026 | 36
+app shot:SHOTS/more-data.png
+mark at-more-office
+app art:2
+says CHECK office canvas true zip true rows 1500 save function
+app shot:SHOTS/more-office.png
+where
+mark save
+click %web:140:120
+says page saves items.xlsx
+app pagesave:file://HOMEDIR/items.xlsx
+mark saved
+wait 0.6
+where
+mark save2
+click %web:460:120
+says page saves report.pdf
+app pagesave:file://HOMEDIR/report.pdf
+mark saved2
+wait 0.6
+mark at-more-bits
+app art:3
+says CHECK bits qr 128 sort function marker 25 popup true
+app shot:SHOTS/more-bits.png
+mark at-more-editor
+app art:4
+says CHECK editor 24 buttons true preview Title
+app shot:SHOTS/more-editor.png
+mark at-more-mdfile
+app art:5
+says CHECK waiting for a file
+app shot:SHOTS/more-mdfile.png
+where
+mark open
+click %web:100:35
+says page opens a file
+app pagefile:file://HOMEDIR/notes.md
+says CHECK mdfile table true tasks 2 hl true math true diagram 1
+wait 0.8
+app shot:SHOTS/more-mdfile-open.png
+mark at-notes
+app art:6
+wait 1.5
+app shot:SHOTS/notes.png
+mark at-more-missing
+app art:7
+says Built in instead: anime.js or Motion
+wait 0.6
+app shot:SHOTS/more-missing.png
+mark at-more-missing-module
+app art:8
+says isn't built in. Built in instead: the browser's own fetch
+never Failed to resolve
+wait 0.6
+app shot:SHOTS/more-missing-module.png
+never .qml:
+quit

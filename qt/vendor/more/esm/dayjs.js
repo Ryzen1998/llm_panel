@@ -1,0 +1,10 @@
+if (!globalThis.dayjs) await __lpScript("/lib/dayjs.js");
+const lib = globalThis.dayjs;
+export default lib.default === undefined ? lib : lib.default;
+export const extend = lib.extend;
+export const locale = lib.locale;
+export const isDayjs = lib.isDayjs;
+export const unix = lib.unix;
+export const en = lib.en;
+export const Ls = lib.Ls;
+export const p = lib.p;

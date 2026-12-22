@@ -1,0 +1,6 @@
+<!DOCTYPE html><html><head><title>Synth</title><script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script><script src="https://cdnjs.cloudflare.com/ajax/libs/howler/2.2.4/howler.min.js"></script></head><body><button id="b">Play</button><script>
+const synth = new Tone.PolySynth(Tone.Synth).toDestination(); const seq = new Tone.Sequence((t, n) => synth.triggerAttackRelease(n, '8n', t), ['C4', 'E4', 'G4'], '4n');
+b.onclick = async () => { await Tone.start(); Tone.Transport.start(); seq.start(0); };
+const howl = new Howl({ src: ['data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA='] });
+setTimeout(() => __lpReport(`CHECK sound ${synth.name} ${typeof howl.play} volume ${Howler.volume()}`), 600);
+</script></body></html>

@@ -54,6 +54,7 @@ Rectangle {
     // what a click in the page couldn't do, and why; no fault of the page's
     property string note: ""
     readonly property alias pageAsks: pageAsks
+    readonly property alias saves: saves
     // the pane has the whole width beside the sidebar
     property bool wide: false
     // the chat the artifact is in, for an app made from it ("from “…”")
@@ -331,7 +332,7 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     visible: pane.artifact !== null && !!pane.artifact.id && !!pane.artifact.chat
                     // its icon alone where the words would run into Preview and Code
-                    tight: pane.width < Math.round((picker.visible ? 470 : 380) * Theme.zoom)
+                    tight: pane.width < Math.round(((picker.visible ? 470 : 380) + (saves.has ? 34 : 0)) * Theme.zoom)
                     installed: pane.app !== undefined
                     appVersion: pane.app !== undefined ? pane.app.version : 0
                     shownVersion: pane.current ? pane.current.version : pane.artifact ? pane.artifact.version || 1 : 0
@@ -368,6 +369,15 @@ Rectangle {
                         pane.clean();
                         pageAsks.leave(() => web.reload());
                     }
+                }
+
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: saves.has
+                    iconName: "database"
+                    text: qsTr("Clear its saved data")
+                    objectName: "clearSaved"
+                    onClicked: saves.ask()
                 }
 
                 IconButton {
@@ -777,6 +787,8 @@ Rectangle {
                     return;
                 if (m.t === "link")
                     pane.link = String(m.url);
+                else if (m.t === "saved")
+                    saves.has = m.some === true;
                 else if (m.t === "start") {
                     pane.clean();
                     pageAsks.loading = true;
@@ -791,9 +803,9 @@ Rectangle {
                 else if (m.t === "form")
                     pane.note = qsTr("The form's answers went nowhere: the page has no code that takes them, and artifacts can't reach a server.");
                 else if (m.t === "blocked")
-                    pane.wentWrong(qsTr("The artifact tried to load %1, which artifacts can't: they have no access to the internet.").arg(m.uri), {
+                    pane.wentWrong(qsTr("The artifact tried to load %1, which artifacts can't: they have no access to the internet.").arg(m.uri) + (m.near ? " " + m.near : ""), {
                         what: "blocked",
-                        words: String(m.uri)
+                        words: String(m.uri) + (m.near ? " " + m.near : "")
                     });
                 else if (m.t === "left") {
                     pane.frameGone = true;
@@ -839,6 +851,17 @@ Rectangle {
             testing: Backend.testing
             onSaid: (words, bad) => pane.said(words, bad)
             onLogged: line => Backend.log("qt: " + line)
+        }
+
+        ArtifactSaves {
+            id: saves
+
+            artifact: pane.artifact
+            onSaid: (words, bad) => pane.said(words, bad)
+            onCleared: if (pane.artifact !== null && web.safe) {
+                pane.clean();
+                pageAsks.leave(() => web.reload());
+            }
         }
 
         PageZoom {
@@ -990,6 +1013,7 @@ Rectangle {
         version: pane.current ? pane.current.version : pane.artifact ? pane.artifact.version || 1 : 1
         versions: pane.versions.length || (pane.artifact ? pane.artifact.versions || 1 : 1)
         chatTitle: pane.chatTitle
+        hasSaved: saves.has
         windows: Apps.windows
         canDesktop: Apps.canDesktop
         onInstall: (name, desktop, internet) => {

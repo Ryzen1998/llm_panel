@@ -1,0 +1,17 @@
+import "/lib/esm/react.js";
+import "/lib/esm/chart.js";
+if (!globalThis.lpReactChart) await __lpScript("/lib/react-chartjs-2.js");
+const lib = globalThis.lpReactChart;
+export default lib.default === undefined ? lib : lib.default;
+export const Bar = lib.Bar;
+export const Bubble = lib.Bubble;
+export const Chart = lib.Chart;
+export const Doughnut = lib.Doughnut;
+export const Line = lib.Line;
+export const Pie = lib.Pie;
+export const PolarArea = lib.PolarArea;
+export const Radar = lib.Radar;
+export const Scatter = lib.Scatter;
+export const getDatasetAtEvent = lib.getDatasetAtEvent;
+export const getElementAtEvent = lib.getElementAtEvent;
+export const getElementsAtEvent = lib.getElementsAtEvent;

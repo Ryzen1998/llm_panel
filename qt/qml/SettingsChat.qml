@@ -14,6 +14,11 @@ SettingsSheet {
             tokens: 0,
             budget: 2048
         })
+    // what artifacts have saved on disk
+    property var saved: ({
+            count: 0,
+            bytes: 0
+        })
     readonly property var presets: pg.s.presets || []
 
     readonly property alias presetEditor: presetDialog
@@ -25,8 +30,10 @@ SettingsSheet {
     }
 
     key: "chat"
-    onVisibleChanged: if (visible)
-        memory = JSON.parse(Backend.memoryFacts())
+    onVisibleChanged: if (visible) {
+        memory = JSON.parse(Backend.memoryFacts());
+        saved = JSON.parse(Backend.savedData());
+    }
 
     SettingSection {
         title: qsTr("Chat")
@@ -181,6 +188,24 @@ SettingsSheet {
                 checkable: false
                 checked: pg.s.artifacts === true
                 onClicked: pg.set("artifacts", !checked)
+            }
+        }
+
+        SettingRow {
+            label: qsTr("What artifacts saved")
+            desc: {
+                const n = pg.saved.count, b = pg.saved.bytes;
+                const size = b >= 1048576 ? qsTr("%1 MB").arg((b / 1048576).toFixed(1)) : qsTr("%1 KB").arg(Math.max(1, Math.round(b / 1024)));
+                return qsTr("A page's own data, such as a to-do list. It's kept until its chat is deleted.") + " " + (n === 0 ? qsTr("Nothing yet.") : n === 1 ? qsTr("1 artifact, %1.").arg(size) : qsTr("%1 artifacts, %2.").arg(n).arg(size));
+            }
+            words: qsTr("artifacts saved data storage localstorage clear delete disk")
+
+            PushButton {
+                anchors.verticalCenter: parent.verticalCenter
+                objectName: "clearAllSaved"
+                enabled: pg.saved.count > 0
+                text: qsTr("Clear…")
+                onClicked: clearSaved.ask()
             }
         }
 
@@ -412,5 +437,22 @@ SettingsSheet {
 
     PresetEditor {
         id: presetDialog
+    }
+
+    AskDialog {
+        id: clearSaved
+
+        title: qsTr("Clear what all artifacts saved?")
+        iconName: "database"
+        text: qsTr("To-do lists, notes, scores: every artifact in every chat starts again as if new. Installed apps keep theirs.")
+        okText: qsTr("Clear")
+        cancelText: qsTr("Keep it")
+        danger: true
+        onAccepted: {
+            const why = Backend.clearSaved("", "");
+            if (why !== "")
+                Backend.toast(why, true);
+            pg.saved = JSON.parse(Backend.savedData());
+        }
     }
 }

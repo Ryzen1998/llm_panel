@@ -1,0 +1,5 @@
+<!DOCTYPE html><html><head><title>Pixi 7</title><script src="https://cdnjs.cloudflare.com/ajax/libs/pixi.js/7.2.4/pixi.min.js"></script></head><body style="margin:0"><script>
+const app = new PIXI.Application({ width: 500, height: 400, backgroundColor: 0x223344 }); document.body.appendChild(app.view);
+const g = new PIXI.Graphics(); g.beginFill(0x33ff99); g.drawCircle(200, 200, 80); g.endFill(); app.stage.addChild(g);
+let n = 0; app.ticker.add(() => n++); setTimeout(() => __lpReport('CHECK pixi ' + PIXI.VERSION.split('.')[0] + ' ticks ' + (n > 2)), 1200);
+</script></body></html>

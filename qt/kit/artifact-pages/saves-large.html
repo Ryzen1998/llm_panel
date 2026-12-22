@@ -1,0 +1,6 @@
+<!DOCTYPE html>
+<html><head><title>Large notes</title></head><body><h1>Notes</h1><script>
+const want = Array.from({ length: 300000 }, (_, i) => String.fromCharCode(97 + (i * 7 + (i >> 8)) % 26)).join("") + "\u00e4\u65e5\u{1f600}";
+const had = localStorage.getItem("notes"); __lpReport("CHECK large " + (had === null ? "new" : had === want ? "same" : "DIFFERENT " + had.length));
+localStorage.setItem("notes", want); for (let i = 0; i < 40; i++) localStorage.setItem("n" + i, want.slice(i * 100, i * 100 + 20000));
+</script></body></html>

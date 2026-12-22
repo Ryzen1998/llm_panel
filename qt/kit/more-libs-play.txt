@@ -1,0 +1,47 @@
+# The wider libraries in pages as a small model writes them: Phaser, p5, sound, animation, charts, Vue and Alpine.
+# Seed the home first: art-seed.py HOME "More" more-phaser.html more-p5.html more-sound.html more-anime.html more-motion.html more-charts.html more-vue.html more-vue-module.html more-alpine.html
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app setting:theme="THEME"
+app resize:1442x902
+hoverlocate
+app open:More
+app wait:600
+mark at-more-phaser
+app art:0
+says CHECK phaser fell true canvas 1
+app shot:SHOTS/more-phaser.png
+mark at-more-p5
+app art:1
+says CHECK p5 frames true canvas true
+app shot:SHOTS/more-p5.png
+mark at-more-sound
+app art:2
+says CHECK sound PolySynth function volume 1
+app shot:SHOTS/more-sound.png
+mark at-more-anime
+app art:3
+says CHECK anime3 true confetti 1
+app shot:SHOTS/more-anime.png
+mark at-more-motion
+app art:4
+says CHECK motion anime4 true motion true
+app shot:SHOTS/more-motion.png
+mark at-more-charts
+app art:5
+says CHECK charts echarts true plotly 1 dates Jan
+app shot:SHOTS/more-charts.png
+mark at-more-vue
+app art:6
+says CHECK vue Clicked 1 items 2 Vue 2 way
+app shot:SHOTS/more-vue.png
+mark at-more-vue-module
+app art:7
+says CHECK vuemodule 42
+app shot:SHOTS/more-vue-module.png
+mark at-more-alpine
+app art:8
+says CHECK alpine 3 shown true
+app shot:SHOTS/more-alpine.png
+never .qml:
+quit

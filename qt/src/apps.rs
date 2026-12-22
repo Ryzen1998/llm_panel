@@ -114,6 +114,10 @@ fn places() -> Result<Places, String> {
     Ok(p)
 }
 
+/// In an app's folder until its first start is over: what the artifact had saved in the chat's pane.
+#[cfg_attr(not(feature = "webengine"), allow(dead_code))]
+pub const START_DATA: &str = "start-data.json";
+
 /// The program launchers start, by a path that stays the same across updates: the installed
 /// command `~/local-llm/bin/locallm` (`locallm --app <id>` runs the window's program beside it),
 /// else the `locallm` beside this program, else this program. Under test, this program.
@@ -282,7 +286,20 @@ impl qobject::Apps {
                 internet: a["internet"].as_bool().unwrap_or(false),
                 program: &program,
             };
-            artifact_apps::install(places, &new, &icons).map(|m| m.id)
+            let id = artifact_apps::install(places, &new, &icons)?.id;
+            // what was saved in the pane comes along: a copy, which is the app's own from then on
+            #[cfg(feature = "webengine")]
+            if let Some(data) = crate::saved::data_for_app(&s("chat"), &s("artifact")) {
+                use llm_panel_engine::platform::fs;
+                use std::io::Write;
+                let file = places.dir(&id).join(START_DATA);
+                let made = fs::with_mode(std::fs::OpenOptions::new().write(true).create_new(true), 0o600).open(&file).and_then(|mut f| f.write_all(data.as_bytes()));
+                if let Err(e) = made {
+                    eprintln!("apps: {} starts without what was saved in the chat: {e}", new.name);
+                    let _ = std::fs::remove_file(&file);
+                }
+            }
+            Ok(id)
         });
     }
 

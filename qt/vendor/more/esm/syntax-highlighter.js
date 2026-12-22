@@ -1,0 +1,12 @@
+import "/lib/esm/react.js";
+import "/lib/esm/hljs.js";
+if (!globalThis.lpSyntax) await __lpScript("/lib/syntax-highlighter.js");
+const lib = globalThis.lpSyntax;
+export default lib.default === undefined ? lib : lib.default;
+export const Light = lib.Light;
+export const LightAsync = lib.LightAsync;
+export const Prism = lib.Prism;
+export const PrismAsync = lib.PrismAsync;
+export const PrismAsyncLight = lib.PrismAsyncLight;
+export const PrismLight = lib.PrismLight;
+export const styles = lib.styles;
