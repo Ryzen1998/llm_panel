@@ -9,11 +9,12 @@ use llm_panel_engine::store::{ModelProfile, Settings};
 use llm_panel_engine::vendor::api::{Trouble, check, list};
 use llm_panel_engine::vendor::{Think, Vendor};
 use serde_json::{Value, json};
+use std::io::BufRead;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 const COMPANIES: [Vendor; 3] = Vendor::COMPANIES;
 
@@ -33,16 +34,15 @@ impl Drop for Fake {
 
 impl Fake {
     fn start(name: &str) -> Fake {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let log = std::env::temp_dir().join(format!("locallm-vendors-{}-{name}.jsonl", std::process::id()));
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/dsh/fake_vendors.py");
-        let child = Command::new("python3").arg("-B").arg(script).arg(port.to_string()).arg(&log).stdout(Stdio::null()).spawn().expect("python3 runs the scripted companies");
-        let t0 = Instant::now();
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-            assert!(t0.elapsed() < Duration::from_secs(20), "the scripted companies didn't start");
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        Fake { child, port, log }
+        let child = Command::new("python3").arg("-B").arg(script).arg("0").arg(&log).stdout(Stdio::piped()).spawn().expect("python3 runs the scripted companies");
+        // it takes a port itself and says which: one picked here could be another test's by then
+        let mut fake = Fake { child, port: 0, log };
+        let mut line = String::new();
+        std::io::BufReader::new(fake.child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+        fake.port = line.trim().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("the scripted companies didn't start: {line:?}"));
+        fake
     }
 
     fn profile(&self, v: Vendor, model: &str, key: &str) -> ModelProfile {
@@ -257,5 +257,149 @@ fn a_broken_or_refused_reply_is_an_error() {
     if let Some((v, m)) = COMPANIES.into_iter().find_map(|v| v.models().into_iter().find(|m| !m.pictures).map(|m| (v, m))) {
         let msg = vec![json!({"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]})];
         assert!(reply(fake.profile(v, &m.id, "good-key-1"), msg, sampling(Effort::High)).end.is_err_and(|e| e.contains("pictures")));
+    }
+}
+
+/// A server on a port of its own that answers each request with the next of `answers`, in the pieces
+/// given (the last one from then on), and closes. Counts the requests.
+fn raw(kind: &'static str, answers: Vec<Vec<Vec<u8>>>) -> (u16, Arc<AtomicUsize>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut len = 0usize;
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                    break;
+                }
+                if let Some(n) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = n.trim().parse().unwrap_or(0);
+                }
+            }
+            let _ = r.read_exact(&mut vec![0; len]);
+            let n = count.fetch_add(1, Ordering::Relaxed);
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nConnection: close\r\n\r\n");
+            for p in &answers[n.min(answers.len() - 1)] {
+                let _ = s.write_all(p).and_then(|()| s.flush());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    });
+    (port, asked)
+}
+
+fn at(v: Vendor, port: u16) -> ModelProfile {
+    if v == Vendor::Other {
+        return ModelProfile { is_remote: true, model: "m".into(), base_url: format!("http://127.0.0.1:{port}/v1"), ..Default::default() };
+    }
+    ModelProfile { id: "t".into(), is_remote: true, vendor: v, model: v.models()[0].id.clone(), base_url: format!("http://127.0.0.1:{port}"), api_key: "k".into(), ..Default::default() }
+}
+
+fn streamed(v: Vendor, sse: &str) -> Reply {
+    reply(at(v, raw("text/event-stream", vec![vec![sse.as_bytes().to_vec()]]).0), user("hi"), sampling(Effort::High))
+}
+
+/// Pings, comments, CRLF, unknown events, letters cut in two by the network, no newline at the end.
+#[test]
+fn awkward_streams_read_whole() {
+    let a = "event: message_start\r\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\r\n\r\n: hi\r\nevent: ping\r\ndata: {\"type\":\"ping\"}\r\n\r\ndata: {\"type\":\"new_thing\",\"x\":1}\r\n\r\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Grüße 😀 日本\"}}\r\n\r\ndata:{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":7}}";
+    let o = "event: response.created\ndata: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Grüße 😀 日本\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":7}}}";
+    for (v, s) in [(Vendor::Anthropic, a), (Vendor::OpenAI, o)] {
+        let r = reply(at(v, raw("text/event-stream", vec![s.as_bytes().chunks(3).map(<[u8]>::to_vec).collect()]).0), user("hi"), sampling(Effort::High));
+        assert_eq!((r.text.as_str(), r.usage, r.end), ("Grüße 😀 日本", (5, 7), Ok(())), "{v:?}");
+    }
+}
+
+/// A reply that ended at a length limit keeps its text and its counts, and says it isn't whole.
+#[test]
+fn a_reply_cut_at_its_limit_says_so() {
+    let a = r#"data: {"type":"message_start","message":{"usage":{"input_tokens":5}}}
+
+data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Half"}}
+
+data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":7}}
+
+"#;
+    let o = r#"data: {"type":"response.output_text.delta","delta":"Half"}
+
+data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":5,"output_tokens":7}}}
+
+"#;
+    let d = r#"data: {"choices":[{"delta":{"content":"Half"},"finish_reason":null}]}
+
+data: {"choices":[{"delta":{},"finish_reason":"length"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":7}}
+
+data: [DONE]
+
+"#;
+    for (v, s) in [(Vendor::Anthropic, a), (Vendor::OpenAI, o), (Vendor::DeepSeek, d), (Vendor::Other, d)] {
+        let r = streamed(v, s);
+        assert_eq!((r.text.as_str(), r.usage), ("Half", (5, 7)), "{v:?}");
+        assert!(r.end.as_ref().is_err_and(|e| e.contains("length limit")), "{v:?}: {:?}", r.end);
+    }
+}
+
+/// The thinking isn't sent back with the next message, so the context meter doesn't count it.
+/// OpenAI says how much it was; Anthropic doesn't, and shows only a summary of it.
+#[test]
+fn thinking_isnt_counted() {
+    let o = r#"data: {"type":"response.output_text.delta","delta":"yes!"}
+
+data: {"type":"response.completed","response":{"usage":{"input_tokens":1000,"output_tokens":40100,"output_tokens_details":{"reasoning_tokens":40000}}}}
+
+"#;
+    assert_eq!(streamed(Vendor::OpenAI, o).usage, (1000, 100));
+    let answer = "word ".repeat(60);
+    let a = |thinks: &str| format!(r#"data: {{"type":"message_start","message":{{"usage":{{"input_tokens":1000}}}}}}
+
+{thinks}data: {{"type":"content_block_delta","delta":{{"type":"text_delta","text":"{answer}"}}}}
+
+data: {{"type":"message_delta","delta":{{"stop_reason":"end_turn"}},"usage":{{"output_tokens":40100}}}}
+
+"#);
+    let shown = "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Hm.\"}}\n\n";
+    let hidden = "data: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"x\"}}\n\n";
+    for thinks in [shown, hidden] {
+        let (p, n) = streamed(Vendor::Anthropic, &a(thinks)).usage;
+        assert!(p == 1000 && (50..=150).contains(&n), "{n}");
+    }
+    // without thinking the count is the answer's own
+    assert_eq!(streamed(Vendor::Anthropic, &a("")).usage, (1000, 40100));
+}
+
+/// A summary cut by its own limit isn't the whole conversation: it never passes for one. It's asked
+/// for once more.
+#[test]
+fn a_summary_cut_short_isnt_taken_for_whole() {
+    let a = |end: &str| format!(r#"{{"type":"message","content":[{{"type":"text","text":"1. The user wants"}}],"stop_reason":"{end}","usage":{{"output_tokens":4096}}}}"#);
+    let o = |end: &str| {
+        let (status, why) = if end == "stop" { ("completed", "null".to_string()) } else { ("incomplete", format!(r#"{{"reason":"{end}"}}"#)) };
+        format!(r#"{{"status":"{status}","incomplete_details":{why},"output":[{{"type":"message","content":[{{"type":"output_text","text":"1. The user wants"}}]}}],"usage":{{"output_tokens":4096}}}}"#)
+    };
+    let d = |end: &str| format!(r#"{{"choices":[{{"message":{{"content":"1. The user wants"}},"finish_reason":"{end}"}}],"usage":{{"completion_tokens":4096}}}}"#);
+    for (v, cut, whole, refused) in [
+        (Vendor::Anthropic, a("max_tokens"), a("end_turn"), a("refusal")),
+        (Vendor::OpenAI, o("max_output_tokens"), o("stop"), o("content_filter")),
+        (Vendor::DeepSeek, d("length"), d("stop"), d("content_filter")),
+        (Vendor::Other, d("length"), d("stop"), d("content_filter")),
+    ] {
+        let run = |answers: Vec<&String>| {
+            let (port, asked) = raw("application/json", answers.into_iter().map(|s| vec![s.as_bytes().to_vec()]).collect());
+            let r = api::compact(at(v, port), user("hi").into(), Arc::new(AtomicBool::new(false)), Repaint::default()).recv_timeout(Duration::from_secs(20)).unwrap();
+            (r, asked.load(Ordering::Relaxed))
+        };
+        let (r, n) = run(vec![&cut]);
+        assert!(r.as_ref().is_err_and(|e| e.contains("cut off")) && n == 2, "{v:?}: {r:?} after {n}");
+        let (r, n) = run(vec![&cut, &whole]);
+        assert!(r.is_ok_and(|(t, _)| t == "1. The user wants") && n == 2, "{v:?}");
+        let (r, n) = run(vec![&refused, &whole]);
+        assert!(r.is_err() && n == 1, "{v:?}: {r:?} after {n}");
     }
 }

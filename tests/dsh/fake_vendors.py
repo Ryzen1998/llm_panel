@@ -4,7 +4,7 @@ DeepSeek's chat completions, on one port of 127.0.0.1. They never contact anythi
 what the companies' documentation says the real ones refuse (read 2026-12-22), and answer with
 fake_llm.py's scripted steps in each one's own stream.
 
-usage: fake_vendors.py PORT LOGFILE   (each request is a JSON line in LOGFILE; keys are logged by
+usage: fake_vendors.py PORT LOGFILE   (PORT 0: a free one, named in the line it prints; each request is a JSON line in LOGFILE; keys are logged by
 their last four characters only)
 
   Anthropic   http://127.0.0.1:PORT            POST /v1/messages, GET /v1/models
@@ -563,5 +563,6 @@ class Handler(base.Handler):
 
 if __name__ == "__main__":
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"fake-vendors: listening on 127.0.0.1:{PORT}", flush=True)
+    # (port 0: the system's pick, told here)
+    print(f"fake-vendors: listening on 127.0.0.1:{srv.server_port}", flush=True)
     srv.serve_forever()

@@ -1,0 +1,24 @@
+# Save as with a name the dialog gave no ending: a file already there under the whole name is asked
+# about, kept by Keep it (which has the keyboard), replaced by Replace. At the start
+# HOMEDIR/saved/kept.html and HOMEDIR/saved/new.html hold something else; at the end only new.html is
+# an artifact's page.
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+hoverlocate
+key shift
+app open:Artifacts: one of each kind
+app wait:500
+app savepage:0:HOMEDIR/saved/kept
+app wait:400
+app shot:SHOTS/small-fixes-3/replace-the-file.png
+mark asked
+key space
+wait 0.5
+app savepage:0:HOMEDIR/saved/new
+mark again
+key tab
+key space
+wait 0.5
+app shot:SHOTS/small-fixes-3/replaced.png
+mark done
+quit

@@ -519,8 +519,12 @@ impl Chat {
         let json = serde_json::to_string(self).map_err(|e| format!("Couldn't save chat: {e}"))?;
         write_atomic(&self.path(), json.as_bytes()).map_err(|e| format!("Couldn't save chat \"{}\": {e}", self.title))
     }
-    pub fn delete(&self) {
-        let _ = std::fs::remove_file(self.path());
+    /// Deletes the chat's file; one that never had any is deleted already.
+    pub fn delete(&self) -> Result<(), String> {
+        match std::fs::remove_file(self.path()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Couldn't delete chat \"{}\": {e}", self.title)),
+            _ => Ok(()),
+        }
     }
     /// Whether the title or a message contains `q`, compared case-folded (the search's fallback for
     /// text inside words: see `search::find`).

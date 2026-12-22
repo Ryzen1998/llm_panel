@@ -27,6 +27,8 @@ pub mod ffi {
         include!("llm-panel-qt/cpp/desktop.h");
         /// Brings the window to the front (from any thread).
         fn raise_window();
+        /// Ends the event loop, with no quit prompt (from any thread).
+        fn leave();
         /// The picture on the clipboard as PNG bytes, empty if none. Qt's thread only.
         fn clipboard_image_png() -> Vec<u8>;
         /// The local files on the clipboard, one path a line. Qt's thread only.

@@ -1,0 +1,28 @@
+# An edit that comes back (the model's start was stopped) is that edit again, with what was typed
+# since kept apart: Cancel the edit and those words are in the composer.
+# (LLM_PANEL_QT_CODE_VENDORS: with it, a send starts the scripted local model by itself.)
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_LOAD_MS=9000 LLM_PANEL_QT_CODE_VENDORS=9
+mark loaded
+hoverlocate
+key shift
+app wait:500
+app open:Weekend hiking plan
+app wait:500
+app edit:0
+app wait:300
+app editing
+app submit:The edited words
+app wait:500
+app type:typed since
+app editing
+app stop
+app wait:800
+app editing
+app shot:SHOTS/small-fixes-3/refused-edit.png
+mark back
+key esc
+wait 0.4
+app wait:300
+app editing
+mark done
+quit

@@ -15,9 +15,14 @@
 # (~/local-llm/bin/llm-panel) stays where it is: --undo needs it, and so does an llm-panel.service.
 #
 # Every file it replaces or removes is kept first in ~/local-llm/backup/switch-<date>-<time>/, and
-# each program is written under a temporary name and renamed into place. Chats, settings, the
-# memory note, the model and its server are never touched. It refuses to run while LocalLM or
+# each program is written under a temporary name and renamed into place. Chats, settings, API keys,
+# the memory note, the model and its server are never touched. It refuses to run while LocalLM or
 # LLM Panel (the window or the daemon) is running, and stops nothing itself.
+#
+# --undo also copies panel-state.json into its backup folder: LLM Panel drops what it doesn't know
+# of a model (whose it is, the name of its key), and LocalLM gives it back from that copy when it
+# is installed again. The launchers of apps installed from LocalLM go into the folder too, and come
+# back with it.
 #
 # --dry-run prints every change and makes none. HOME, XDG_DATA_HOME and LOCALLM_ROOT (default
 # ~/local-llm) pick where it works, for trying it out in a scratch home.
@@ -29,7 +34,7 @@ while [ $# -gt 0 ]; do
         --dry-run) DRY=1 ;;
         --undo) UNDO=1 ;;
         --from) shift; FROM="${1:?--from needs a folder}" ;;
-        -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1 (use --dry-run, --undo, --from DIR)" >&2; exit 2 ;;
     esac
     shift
@@ -41,10 +46,24 @@ BIN="$ROOT/bin"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 APPS="$DATA/applications"
 LOCAL_BIN="$HOME/.local/bin"
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP="$ROOT/backup/switch-$STAMP"
+n=1
+while [ -e "$BACKUP" ]; do n=$((n + 1)); BACKUP="$ROOT/backup/switch-$STAMP-$n"; done
 
-die() { echo "install-local: $*" >&2; exit 1; }
+SAID=0
+die() { SAID=1; echo "install-local: $*" >&2; exit 1; }
+# it never ends early without a word
+ended() {
+    local code=$?
+    [ "$code" = 0 ] || [ "$SAID" = 1 ] && return
+    echo "install-local: stopped, because the last step above failed (exit $code)." >&2
+    if [ "${backed:-0}" = 1 ]; then
+        echo "Some of the changes were made; what they replaced is in $BACKUP. Run this again once the cause is gone." >&2
+    fi
+}
+trap ended EXIT
 say() { echo "$*"; }
 # every change goes through `act`: printed, and made unless --dry-run
 act() {
@@ -133,8 +152,37 @@ dash_note() {
         *"'$1'"*) say "Note: $2 is pinned in GNOME's dash ($1), and its launcher is gone. Pin $3 instead: open it from the app menu, right-click its icon in the dash and choose 'Pin to Dash'. The old pin then shows nothing; if it stays, right-click it › Unpin." ;;
     esac
 }
+# the launchers of apps installed from LocalLM (in the menu and on the desktop) that start its program
+app_launchers() {
+    local f desk
+    desk="$(sed -n 's/^XDG_DESKTOP_DIR="\(.*\)"$/\1/p' "$CONFIG/user-dirs.dirs" 2>/dev/null | tail -n 1 || true)"
+    case "$desk" in
+        '$HOME'*) desk="$HOME${desk#\$HOME}" ;;
+        '') desk="$HOME/Desktop" ;;
+    esac
+    for f in "$APPS"/llm-panel-app-*.desktop "$desk"/llm-panel-app-*.desktop; do
+        if [ -f "$f" ] && grep -q '^X-LLM-Panel-App=' "$f" && grep -qF "$BIN/locallm" "$f"; then printf '%s\n' "$f"; fi
+    done
+}
+# puts back the ones the last --undo took away, for apps that are still there
+app_launchers_back() {
+    local list from to id
+    for list in $(cd "$ROOT/backup" 2>/dev/null && ls -1d switch-*/app-launchers 2>/dev/null | sort -r || true); do
+        while IFS= read -r to; do
+            from="$ROOT/backup/${list%/app-launchers}/$(kept_as "$to")"
+            id="$(basename "$to" .desktop)"
+            id="${id#llm-panel-app-}"
+            if [ -f "$from" ] && [ ! -e "$to" ] && [ -d "$(dirname "$to")" ] && [ -d "$ROOT/apps/$id" ]; then
+                act cp -P --preserve=mode,timestamps "$from" "$to"
+            fi
+        done < "$ROOT/backup/$list"
+        # once: a launcher the user takes away later stays away
+        act rm -f "$ROOT/backup/$list"
+        break
+    done
+}
 service_note() {
-    local unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/llm-panel.service"
+    local unit="$CONFIG/systemd/user/llm-panel.service"
     if [ -f "$unit" ]; then
         say "Note: $unit exists. It starts LLM Panel's own daemon ($(sed -n 's/^ExecStart=//p' "$unit")), which still works:"
         say "      the program stays. To have LocalLM's daemon start at login instead:"
@@ -146,6 +194,28 @@ if [ "$UNDO" = 1 ]; then
     # --- put LLM Panel back ---------------------------------------------------------------------
     [ -x "$BIN/llm-panel" ] || die "$BIN/llm-panel isn't there, so there's no LLM Panel to put back."
     say "Putting LLM Panel back (LocalLM's programs are kept in $BACKUP)."
+    # first of all, the settings as LocalLM has them (src/keys.rs, undo_copies, looks for this name)
+    if [ -f "$ROOT/panel-state.json" ]; then
+        act mkdir -p "$BACKUP"
+        backed=1
+        act install -m 600 "$ROOT/panel-state.json" "$BACKUP/panel-state.json"
+    fi
+    # what starts LocalLM would start nothing: the apps' launchers and the daemon's service
+    launchers="$(app_launchers)"
+    if [ -n "$launchers" ]; then
+        while IFS= read -r f; do keep "$f"; act rm -f "$f"; done <<< "$launchers"
+        printf '%s\n' "$launchers" | put_text "$BACKUP/app-launchers"
+    fi
+    service=0
+    for d in "$CONFIG/systemd/user" "$HOME/.config/systemd/user"; do
+        unit="$d/locallm.service"
+        if [ -f "$unit" ] && grep '^ExecStart=' "$unit" | grep -qF "$BIN/locallm"; then
+            service=1
+            for f in "$d"/*.wants/locallm.service "$unit"; do
+                if [ -e "$f" ] || [ -L "$f" ]; then keep "$f"; act rm -f "$f"; fi
+            done
+        fi
+    done
     for f in "$APPS/locallm.desktop" "$LOCAL_BIN/locallm" "$BIN/locallm" "$BIN/locallm-app"; do
         if [ -e "$f" ] || [ -L "$f" ]; then keep "$f"; act rm -f "$f"; fi
     done
@@ -172,6 +242,14 @@ EOF
     put_link "$BIN/llm-panel" "$LOCAL_BIN/llm-panel"
     refresh_menu
     dash_note locallm.desktop LocalLM "LLM Panel"
+    if [ "$service" = 1 ]; then
+        say "LocalLM's daemon no longer starts at login (locallm.service is in the backup folder). For LLM Panel's: llm-panel install-service. For LocalLM's, once it's installed again: locallm install-service."
+    fi
+    if [ -n "$launchers" ]; then
+        say "The apps you installed from LocalLM are out of the app menu, because LLM Panel can't open them. They and what they saved are kept, and come back when you install LocalLM again."
+    fi
+    say "Your chats and settings stay as they are. LLM Panel doesn't see API keys saved in LocalLM, so models that need one (DeepSeek, OpenAI, Anthropic) don't work in it. The keys are kept, and those models work again when you install LocalLM again."
+    if [ "$DRY" = 1 ]; then say "Dry run: nothing was changed."; exit 0; fi
     say "Done: LLM Panel is back in the app menu and on the PATH as llm-panel."
     exit 0
 fi
@@ -185,7 +263,11 @@ for p in locallm locallm-app; do
 done
 "$FROM/locallm" --version >/dev/null || die "$FROM/locallm doesn't run."
 if command -v ldd >/dev/null; then
-    missing="$(ldd "$FROM/locallm-app" 2>/dev/null | awk '/=> not found/ {print $1}' | tr '\n' ' ')"
+    if ! libs="$(LC_ALL=C ldd "$FROM/locallm-app" 2>&1)"; then
+        die "$FROM/locallm-app can't run on this computer. ldd says: $libs
+Build it here, or use a bundle made for this system. Nothing was changed."
+    fi
+    missing="$(printf '%s\n' "$libs" | awk '/=> not found/ {print $1}' | sort -u | tr '\n' ' ')"
     if [ -n "$missing" ]; then
         die "LocalLM's window needs Qt 6, and these libraries weren't found: $missing
 Install them first (on Arch and CachyOS: sudo pacman -S --needed qt6-base qt6-declarative qt6-webengine qt6-webchannel qt6-positioning). Nothing was changed."
@@ -231,6 +313,7 @@ if [ -f "$APPS/llm-panel.desktop" ]; then
     keep "$APPS/llm-panel.desktop"
     act rm -f "$APPS/llm-panel.desktop"
 fi
+app_launchers_back
 refresh_menu
 dash_note llm-panel.desktop "LLM Panel" LocalLM
 service_note

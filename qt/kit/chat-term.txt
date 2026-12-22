@@ -1,0 +1,21 @@
+# A logout (SIGTERM) in the middle of a reply: the window closes with no quit prompt, and the reply is
+# there as far as it came at the next start.
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app wait:500
+app newchat
+app wait:200
+app send:[[slow]] a long one, please
+app wait:2500
+mark halfway
+termapp
+start LLM_PANEL_QT_FAKE=1
+mark again
+app wait:800
+app open:[[slow]] a long one, please
+app wait:500
+app chatstate
+app copylast
+app shot:SHOTS/small-fixes-3/after-logout.png
+mark done
+quit

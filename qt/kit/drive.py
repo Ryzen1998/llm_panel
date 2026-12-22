@@ -24,6 +24,7 @@ Scenario lines (# comments):
   cpu NAME [S]             processor time over S seconds (default 5)
   procs WORDS              the test home's processes with WORDS in their command line
   killapp                  SIGKILL to the app itself (a crash)
+  termapp                  SIGTERM to it (a logout), and how it ended
   key SPEC                 keys held together, e.g. ctrl+k (a name below, or one character)
   text WORDS               types the rest of the line, one key a character (lower case)
   pss NAME                 memory of the app and its child processes
@@ -537,6 +538,11 @@ def run(step):
         os.kill(main_pid(), 9)
         app.wait(15)
         log("app killed by the test")
+    elif cmd == "termapp":
+        t0 = time.time()
+        os.kill(main_pid(), 15)
+        app.wait(15)
+        log("app ended", app.returncode, "after %.1f s" % (time.time() - t0))
     elif cmd == "text":
         for ch in step[5:] if len(args) else "":
             press_keys("space" if ch == " " else ch, 0.008)

@@ -98,6 +98,8 @@ fn main() {
     cxx_qt::init_qml_module!("LlmPanel");
     #[cfg(feature = "webengine")]
     artifacts::before_qt(artifacts::Net::Pane);
+    // a logout, a shutdown or `kill` ends it as closing the window does (the chat thread sees to it)
+    platform::signals::catch_stop_requests();
     let code = start::ffi::run();
     // the coding agent ends, and what it started with it, whatever the quit prompt said
     code::shutdown();

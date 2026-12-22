@@ -156,6 +156,13 @@ project; ignore it here.
   - The words (`keys::named_by`, every mode): a call that names the file or its folder is refused, or one that reads
     the folder it lies in (`grep -r`, a glob, `find -exec`, a `cd` that may fail).
   - Outside the wall: what the agent asks other programs to start (`systemd-run --user`, D-Bus, `gio open`).
+  - Copies of the settings count as the keys' file for the words: `panel-state.json.corrupt-…` (it may be from when the
+    settings held the keys) and `backup/**/panel-state.json` (an undo's copy may be LLM Panel's own, with keys typed there).
+  - An "Other" profile's key stays with its server (`keys::same_server`: scheme, host, port; the path may change): saved
+    with another address, it's gone, and the editor says so and asks for it.
+  - LLM Panel drops a profile's `id`, `vendor` and `listed` when it saves. `keys::undo_copies` gives them back at the
+    next load from the copy `install-local.sh --undo` kept (`backup/switch-*/panel-state.json`), only where name,
+    address and model are the same; any other profile gets an id no saved key is under.
 - **Chat** (`vendor/api.rs`): Anthropic messages with prompt caching, OpenAI responses, DeepSeek chat completions; no
   temperature or top_p where the model refuses them; only the levels a model has are offered.
 - **Editor:** nothing is sent until Get the list or Check is pressed. Check sends one tiny message.
@@ -194,7 +201,11 @@ project; ignore it here.
   no longer by leaving it out of the request. The same line has an earlier summary carried over.
 - The thinking is capped at 256 tokens (`SUMMARY_THINKING`, Basalt's `reasoning_budget_tokens`, which doesn't change the
   prompt) on top of the summary's own 4,096; it's dropped from the summary and its token count. A refused (HTTP 400) or
-  empty summary is asked for once more with the bare system message and thinking off.
+  empty summary is asked for once more with the bare system message and thinking off. One cut at its length limit
+  (`api::End`, every protocol) is never used: it's asked for once more, shorter (a company or an "Other" endpoint also
+  gives it more room), and then compaction fails and the chat stays as it was. One a filter stopped fails at once.
+- A reply cut at its limit keeps its text and ends as an error that says so (`End::reply`), on every protocol. The
+  counts in the context meter leave the thinking out (Anthropic doesn't say how much it was: a guess by the answer).
 - Check: `api::tests::a_summary_starts_with_the_last_replys_whole_prompt` renders both prompts as Qwen4's template does
   (15 cases); with `LP_PROMPT_BODIES=<dir>` it also writes the bodies, for Basalt's own encoder.
 
@@ -538,11 +549,11 @@ project; ignore it here.
   (as of 2026-12-22, `claude/final-merge`: 710 passed, 11 ignored: 33 unit tests in the egui
   app, one ignored (the terminal's memory use, run by hand); 398 in the engine, four ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
-  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 104 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 108 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
-  child process; 11 in `locallm` (the TUI's) and 3 in `cli/tests/command.rs`; 39 in `tests/jcode_gate.rs`, 30 in
+  child process; 11 in `locallm` (the TUI's), 3 in `cli/tests/command.rs` and 2 in `cli/tests/install.rs`; 39 in `tests/jcode_gate.rs`, 30 in
   `tests/plan_mcp.rs`, 40 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
-  `tests/platform_boundary.rs`, 6 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 50 in
+  `tests/platform_boundary.rs`, 10 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 50 in
   `tests/dsh_engine.rs` (two ignored; the real dsh, run in the jail by `tests/dsh/run-engine-tests.sh`; without the jail
   they pass without doing anything). `LLM_PANEL_DSH_TEST_OUT=<repo>/target/dsh-engine-test-<n>` gives a part of the jail
   suite a folder of its own, so parts run side by side (keep that name: some tests check it); run
@@ -649,7 +660,10 @@ project; ignore it here.
   `packaging/linux/install-local.sh` (`--dry-run` first; `--undo` puts LLM Panel back). It refuses while the window or
   the daemon runs and stops nothing itself, keeps what it replaces in `~/local-llm/backup/switch-<date>-<time>/`,
   renames each program into place, and swaps LLM Panel's launcher and link for LocalLM's. Data and the model server are
-  never touched. Try it only with a fake `HOME`.
+  never touched. Try it only with a fake `HOME`. `--undo` first copies `panel-state.json` (0600) into its backup folder
+  (see "Keys"), and takes away what would start nothing: the launchers of apps installed from LocalLM (back at the next
+  install) and `locallm.service`. `cli/tests/install.rs` runs it all on homes like the user's: install, again, dry runs,
+  undo, install after undo, a failed `ldd`, a step that fails half way.
 - Setup's own step (`setup::install_programs`) copies both programs from beside the running one, and
   `desktop::install_launcher` writes the link and `locallm.desktop`.
 - Bundle: `packaging/linux/build-bundle.sh` packs the installed `locallm` and `locallm-app`, the icon, `install.sh`
@@ -887,8 +901,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
 - The MCP page (`McpPage.qml`, `McpEditor.qml`, `McpPaste.qml`, `McpInstall.qml`; `mcp_page.rs`, the QML singleton
   `Mcp`; `design/screens/mcp*.png`): Settings › MCP servers fills Settings' content (the search still finds it). The
   egui page's behaviour on the same files: the user's list `~/local-llm/mcp.json` (switch, Check, edit, remove, Add
-  server, Paste JSON: one server opens in the editor, several are added at once), the most recent project's own
-  servers (`Settings.recent[0]`) with their answers in `mcp-projects.json` (an answer now keeps its date,
+  server, Paste JSON: one server opens in the editor, several are added at once), the Code screen's project's own
+  servers (`mcp_page::project_of`) with their answers in `mcp-projects.json` (an answer now keeps its date,
   `mcp::Answer::at`, "allowed on 21 Dec"), On this machine (other apps' settings, read only; Add copies), Catalog (the
   registry, only when the tab opens; Install adds the server, its runtime fetches it on the first start). Check goes
   through the Code screen's dsh when it runs, else the engine's own probe (`mcp::probe`, no jcode). Under test the catalog is read from `LLM_PANEL_MCP_CATALOG` only
@@ -1008,7 +1022,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (104): `standalone.rs`'s 5, `code.rs`'s 7 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 5, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 4 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 2 (steps on the
+  - Unit tests (108): `standalone.rs`'s 5, `code.rs`'s 7 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 5, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 4 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 2 (steps on the
     design's rows, times and sizes); `rows.rs`'s 6 (streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 31 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
@@ -1119,6 +1133,17 @@ Windows PC).
   "Approval modes". Limits: what the user changes while an agent's command or subagent runs, or before an edit of the
   agent's to the same file, still counts as the agent's (what Reject takes out is kept). There's no Undo for a Reject
   in the window. Tried on private displays and in the jail only; Windows compiled only.
+- **2026-12-22, small fixes 3** (branch `claude/small-fixes-3`, not merged): the smaller findings of the safety audit.
+  A summary cut at its limit no longer replaces the chat; cut replies say so; thinking isn't in the context meter. A
+  chat whose save failed is saved again at quit (`Core::unsaved`, told on the desktop if it still can't be), and nothing
+  is said to be saved, moved or deleted that isn't. The install script's undo (see "Install on this computer") and the
+  profiles after it; an endpoint's key stays with its server. Save as and Export ask about a file the dialog didn't
+  (the ending added after it). The MCP page's project is the Code screen's. An early edit in a full chat doesn't
+  compact it; a refused edit comes back as that edit, what was typed since waits. SIGTERM (a logout) saves the reply so far
+  and closes with no quit prompt (the chat thread sees `stop_requested`). Kit: `chat-term.txt`, `chat-refused-edit.txt`,
+  `save-asks.txt`, and drive.py's `termapp`. No real key or company was used. Test servers bind port 0 themselves and say which
+  they got (`fake_vendors.py 0`): a port picked, freed and bound later could be another test's (`tests/vendors.rs` failed
+  1 run in 20; 80 of 80 pass now). `fake_server::free_port` stays below the ports the system hands out.
 - **2026-12-22, models from companies** (branch `claude/model-vendors`, not merged into main; it has `claude/qt-combine`
   `129971c` in it): DeepSeek, OpenAI and Anthropic with the user's own keys in Chat and Code, a key file, and a model for
   Plan and one for Build (see "Models from companies"). A plan's row now says "you approved it". 688 workspace tests, 46

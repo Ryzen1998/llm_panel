@@ -398,8 +398,12 @@ ApplicationWindow {
         }
 
         // a message that wasn't sent comes back to the composer, and says why
-        function onSendRejected(text, reason) {
-            composer.restore(text);
+        // (one that was an edit is that edit again: what was typed since waits)
+        function onSendRejected(text, reason, edit) {
+            if (edit)
+                composer.edit(text);
+            else
+                composer.restore(text);
             if (reason !== "")
                 toast.show(reason);
         }
@@ -1312,9 +1316,13 @@ ApplicationWindow {
         title: qsTr("Export the chat as Markdown")
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("Markdown (*.md)")]
-        defaultSuffix: "md"
-        // (the dialog has asked about a file that is there already)
-        onAccepted: win.messages.exportChat(selectedFile.toString(), true)
+        // (the dialog has asked about a file that is there already, but not about one whose name
+        // gets its ending here)
+        onAccepted: {
+            const file = selectedFile.toString();
+            const whole = /\.[^\/.]+$/.test(file);
+            win.messages.exportChat(whole ? file : file + ".md", whole);
+        }
     }
 
     // the window's edge (none when maximised)

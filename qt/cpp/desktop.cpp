@@ -11,6 +11,12 @@
 
 namespace lp {
 
+void leave()
+{
+    if (QCoreApplication *app = QCoreApplication::instance())
+        QMetaObject::invokeMethod(app, [] { QCoreApplication::exit(0); }, Qt::QueuedConnection);
+}
+
 void raise_window()
 {
     QCoreApplication *app = QCoreApplication::instance();

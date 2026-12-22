@@ -554,5 +554,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    PORT = srv.server_port  # (port 0: the system's pick, told here)
     print(f"fake-llm: listening on 127.0.0.1:{PORT}", flush=True)
     srv.serve_forever()

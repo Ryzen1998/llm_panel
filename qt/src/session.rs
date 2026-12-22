@@ -938,6 +938,11 @@ impl Session {
             tools::stop_all(&mut self.opened, self.test);
         }
         self.core.shutdown(stop_all);
+        // (the window is gone, so a toast wouldn't be seen)
+        let unsaved = self.core.unsaved().join(", ");
+        if !unsaved.is_empty() {
+            self.out.push(Out::Notify { title: "A chat couldn't be saved".into(), body: format!("The last changes to these are lost: {unsaved}. Is the disk full?") });
+        }
         if stop_all {
             // (the server's own watch kills it if it ignores the stop: it has the time to)
             self.core.wait_model_gone();
@@ -2677,6 +2682,49 @@ mod tests {
             assert_eq!(c.messages[3].content, SHORT);
             let reqs = fake_server::requests();
             assert!(reqs.iter().any(|r| r["stream"] == json!(false) && request_text(r).contains("Summarize our conversation")));
+        });
+    }
+
+    /// The chat's size was with the messages an edit puts aside: an edit that makes it short again
+    /// doesn't compact it.
+    #[test]
+    fn an_early_edit_in_a_full_chat_doesnt_compact_it() {
+        isolated("an_early_edit_in_a_full_chat_doesnt_compact_it", || {
+            let m = |role: &str, content: &str| Message { role: role.into(), content: content.into(), ..Default::default() };
+            let msgs = vec![m("user", "one"), m("assistant", "1"), m("user", "two"), m("assistant", "2"), m("user", &"word ".repeat(3000)), m("assistant", "3")];
+            let c = Chat { id: "full".into(), messages: msgs, ctx_tokens: 4000, ..Default::default() };
+            c.save_keep_time().unwrap();
+            let mut s = settings();
+            s.compact_at = 50;
+            s.profiles[0].default_ctx = 4096;
+            let mut t = T::with(s);
+            let n = t.cmd();
+            t.s.open(1, &c.id, n);
+            t.pump();
+            let n = t.cmd();
+            t.s.send(1, "[[short]] two, edited".into(), vec![], Some(2), n);
+            assert_eq!(t.done(), "");
+            let c = t.saved();
+            assert!(c.compact.is_none() && c.messages.len() == 4, "{} messages", c.messages.len());
+        });
+    }
+
+    /// A chat that can't be saved at the end either is told of: no toast would be seen.
+    #[test]
+    fn a_chat_lost_at_quit_is_told_of() {
+        isolated("a_chat_lost_at_quit_is_told_of", || {
+            let mut t = T::new();
+            t.send("[[short]] hello");
+            t.done();
+            let shut = |mode| llm_panel_engine::platform::fs::set_mode(&store::chat_dir(), mode).unwrap();
+            shut(0o500);
+            let chat_id = t.chat().id;
+            t.act(Act::Core(Cmd::Rename { chat_id, title: "After".into() }));
+            t.s.shutdown(false);
+            t.pump();
+            shut(0o700);
+            let told = t.other.iter().any(|o| matches!(o, Out::Notify { body, .. } if body.contains("After")));
+            assert!(told);
         });
     }
 

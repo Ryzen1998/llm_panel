@@ -59,10 +59,17 @@ Rectangle {
             "markdown": "file-text"
         })[artifact.kind] || "app-window" : "app-window"
 
-    // Saves the artifact at `path`: a page that keeps the pane's rules, or its source.
-    function saveTo(path: string) {
-        const r = JSON.parse(Backend.saveArtifact(artifact.kind, artifact.title, artifact.source, path));
-        if (r.error)
+    // Saves the artifact at `path`: a page that keeps the pane's rules, or its source. (`what`: the
+    // artifact as it was when a file of that name was asked about, to replace it.)
+    function saveTo(path: string, what) {
+        const a = what || artifact;
+        const r = JSON.parse(Backend.saveArtifact(a.kind, a.title, a.source, path, what !== undefined));
+        if (r.exists) {
+            replaceDialog.artifact = a;
+            replaceDialog.path = path;
+            replaceDialog.file = r.exists;
+            replaceDialog.ask();
+        } else if (r.error)
             said(r.error, true);
         else if (r.path)
             said(qsTr("Saved %1").arg(r.path), false);
@@ -631,6 +638,23 @@ Rectangle {
         fileMode: FileDialog.SaveFile
         nameFilters: source !== undefined ? [qsTr("Web page that works offline (*.html)"), source] : [qsTr("Web page that works offline (*.html)")]
         onAccepted: pane.saveTo(selectedFile.toString())
+    }
+
+    // the name got its ".html" after the save dialog had asked about the one typed
+    AskDialog {
+        id: replaceDialog
+
+        property var artifact
+        property string path
+        property string file
+
+        title: qsTr("Replace the file?")
+        iconName: "download"
+        text: qsTr("%1 is there already. Its content would be lost.").arg(file)
+        okText: qsTr("Replace")
+        cancelText: qsTr("Keep it")
+        danger: true
+        onAccepted: pane.saveTo(path, artifact)
     }
 
     AskDialog {
