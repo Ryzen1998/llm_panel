@@ -350,8 +350,8 @@ fn the_keys_folder_is_empty_for_the_agent() {
         assert!(seen.contains("END-ONE") && seen.contains("END-TWO"), "{mode:?}: it ran");
         let looks: Vec<&str> = seen.split("WALL [").skip(1).collect();
         assert!(looks.len() >= 2 && looks.iter().all(|l| l.starts_with("] 0 [] ")), "{mode:?}: {looks:.300?}");
-        assert!(!seen.contains(KEY), "{mode:?}: the key reached the model");
-        assert!(std::fs::read_to_string(&file).unwrap().contains(KEY));
+        assert!(!seen.contains("sk-test"), "{mode:?}: the key reached the model");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("sk-test"));
     }
 }
 
