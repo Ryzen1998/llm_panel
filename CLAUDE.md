@@ -88,7 +88,7 @@ project; ignore it here.
 | `dsh.rs` | DeepSeek Harness as the launcher button starts it: the patch rewritten at each launch (the profile's model, then `dsh/privacy.patch.yml`) and its environment (`PRIVACY_ENV`). |
 | `dsh/` | The Qt Code screen's engine: `run.rs` (starts dsh), `home.rs` (its settings folder: what may be there), `gate.rs` / `gate.mjs`, `policy.rs` (what a call may do), `typed.rs` (what a terminal's line holds), `backend.rs`, `watch.rs` / `procs.rs` (the Running list), `opened.rs` (apps the agent opened on the desktop), `mcp.rs`, `settings.rs`. |
 | `agent_use.rs` | Whether the Code screen's agent is using the model: it isn't unloaded for idleness then. |
-| `platform/` | All OS code: `mod.rs` picks `linux/*.rs` or `windows/*.rs` for each area (ipc, proc, fs, signals, user, sys, desktop, term, screen). `linux/screen/`: Wayland screen copy, X11, the desktop portal and the small D-Bus client it uses. |
+| `platform/` | All OS code: `mod.rs` picks `linux/*.rs` or `windows/*.rs` for each area (ipc, proc, fs, signals, user, sys, desktop, term, screen, wall). `linux/wall.rs`: the namespace that hides the API keys from dsh. `linux/screen/`: Wayland screen copy, X11, the desktop portal and the small D-Bus client it uses. |
 | `qt/` | LocalLM's window, `locallm-app` (see "Qt app"). |
 | `tests/jcode_gate.rs` | The gate's exit codes and the reaper, run as jcode runs them (Linux and Windows). |
 | `tests/plan_mcp.rs` | `llm-panel jcode-mcp` run as jcode runs it: a question reaches the panel and its answer comes back; no panel fails at once. |
@@ -553,20 +553,20 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/final-merge`: 710 passed, 11 ignored: 33 unit tests in the egui
-  app, one ignored (the terminal's memory use, run by hand); 398 in the engine, four ignored (among them
+  (as of 2026-12-22, `claude/final-merge`: 763 passed, 11 ignored: 33 unit tests in the egui
+  app, one ignored (the terminal's memory use, run by hand); 423 in the engine, four ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
-  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 108 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 113 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's), 3 in `cli/tests/command.rs` and 2 in `cli/tests/install.rs`; 39 in `tests/jcode_gate.rs`, 30 in
   `tests/plan_mcp.rs`, 40 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
-  `tests/platform_boundary.rs`, 10 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 50 in
+  `tests/platform_boundary.rs`, 10 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 57 in
   `tests/dsh_engine.rs` (two ignored; the real dsh, run in the jail by `tests/dsh/run-engine-tests.sh`; without the jail
   they pass without doing anything). `LLM_PANEL_DSH_TEST_OUT=<repo>/target/dsh-engine-test-<n>` gives a part of the jail
   suite a folder of its own, so parts run side by side (keep that name: some tests check it); run
   `leaving_with_nothing_running…` alone). `LLM_PANEL_DSH_TEST_KEY=1` runs them with a key saved, so behind the wall:
-  run both ways after a change to how dsh starts. `each_model_takes_over_from_each` fails often when parts run side by
-  side (a race in the model switch, there before the wall). Without `--workspace` the engine's and the Qt app's don't run.
+  run both ways after a change to how dsh starts. `run-engine-tests.sh --scopes` runs them against the user's systemd,
+  outside the jail (one at a time, about 5 min). Without `--workspace` the engine's and the Qt app's don't run.
   Keep `XDG_RUNTIME_DIR` short (the Qt app's session tests put sockets under it, and a socket's path is limited to
   about 100 bytes: under a worktree's `target/` the window test fails with "the first window opens"). The
   platform layer's own tests run in each test program that includes it. The Qt app needs Qt 6's development files
@@ -1052,8 +1052,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (108, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 5, `code.rs`'s 7 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 5, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 4 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 2 (steps on the
-    design's rows, times and sizes); `rows.rs`'s 6 (streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 31 run each in a child process with its own home (`target/qt-test/session/`) and
+  - Unit tests (113, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 2 (steps on the
+    design's rows, times and sizes); `rows.rs`'s 6 (streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 35 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
     send while busy, a 400-message chat streaming only its last rows, one window at a time; the scripted model
@@ -1078,7 +1078,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     test's own dsh by its pid mid-task, then Try again: the same session, ended rows, a new reply),
     `code-resume.txt` (a session from an earlier start resumed in Turbo, Plan, Review and Ask), `code-failed.txt` (the failed count),
     `code-review.txt` (Review and the user's own work: a quit and a crash mid-task, a file changed after it was listed;
-    drive.py's `mine` writes as the user, `holds` fails the run),
+    drive.py's `mine` writes as the user, `holds` fails the run), `code-logout.txt` (SIGTERM in a Review task, dsh behind the wall) and `fixes-look.txt` (sudo's card, the Memory page; both on a home with a made-up key),
     `code-guard.txt` (an app opened on the desktop, then a plugin written into dsh's settings: stopped, and refused
     again; its header says what the home needs), `code-refused.txt` (a command Plan mode refused, live and reopened); the
     terminal's (with `CODE_ENV="SHELL=/usr/bin/zsh"`): `code-term.txt` (drawing, keys, links, the mouse),
@@ -1184,7 +1184,11 @@ Windows PC).
     stay in the window and scroll. In small windows nothing draws over itself, and the model can be started from the rail
     (there was no way before). See "Shared look" under "Qt app".
   - **Found while joining them:** a plan built in Review during a task that had its snapshot took a second one, so what
-    the agent changed before was no longer listed (`CodeState::build`).
+    the agent changed before was no longer listed (`CodeState::build`). A model that took longer to load than the idle time could be unloaded as it got
+    ready (`Core::was_ready`). `install-local.sh` didn't see running programs when `~/local-llm` is a link.
+  - Checked on the joined branch: 763 workspace tests, 57 jail tests three ways (no key, a key saved, scopes), every kit
+    scenario, `switch_drive.py` and `apps_drive.py`, with no QML warning. `code-run.sh` resets the project at each
+    launch, so a scenario about what a quit leaves must do both starts itself (as `code-review.txt` does).
 - **2026-12-22, models from companies** (branch `claude/model-vendors`, not merged into main; it has `claude/qt-combine`
   `129971c` in it): DeepSeek, OpenAI and Anthropic with the user's own keys in Chat and Code, a key file, and a model for
   Plan and one for Build (see "Models from companies"). A plan's row now says "you approved it". 688 workspace tests, 46
