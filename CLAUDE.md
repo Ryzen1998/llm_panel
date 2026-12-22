@@ -587,7 +587,7 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/web-search`: 796 passed, 11 ignored: 33 unit tests in the egui
+  (as of 2026-12-22, `claude/select-fix`: 806 passed, 11 ignored; the parts as of `claude/web-search`, 796: 33 unit tests in the egui
   app, one ignored (the terminal's memory use, run by hand); 446 in the engine, four ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
   disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 119 in the Qt app, three ignored (`standalone.rs` writes the canary page;
@@ -781,6 +781,11 @@ dsh starts only when the Code screen opens.
       code block's lines from the first new one on are laid out, and only those in view drawn (`ItemObservesViewport`;
       `Tools.sideways` on whatever clips it sideways). A test holds the result to the block set whole. Line numbers
       come in pieces of 100 (`Prose.numbers`). A table or a paragraph is still set whole.
+    - **The pointer over a text** (`cpp/aim.cpp`; `Tools.aim`, on every `TextEdit`, a test looks): our lines are taller than
+      their letters, and Qt's hit test knows only the letters' rectangle. Between two lines it answers the upper one's end,
+      wherever the pointer is, so a double click took the lower line's first word and a link didn't open. The filter moves
+      the event into the nearest line; the layout stays Qt's. Public API only: Qt's private symbols change with each minor
+      version, and the app wouldn't start after a system update.
     - A list goes to its end by `Prose.toEnd`: `positionViewAtEnd` alone drops every row and makes them again.
     - The tests compare the rows with a full rebuild after each kind of change (add new kinds there) and count the rows
       and bytes a streamed word makes.
@@ -1162,6 +1167,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     "code 600 5" is 600 lines 5 ms apart; `spin:1` asks for every frame). `code-end.txt` (the transcript stays at its end; a
     failed edit's name), `fix-focus.txt`, `fix-start.txt`, `setup-full.txt` and `seen.txt` (how often the card is looked at;
     its header says what the home needs) fail the run by themselves: drive.py's `says TEXT` and `count FILE S MIN MAX`.
+  - `select.txt` (`MON=1920x1300`): selecting, links and copying with a real pointer on the lines' lower edges; fails by itself.
   - Web search: `CODE_SEARCH=18095 code-run.sh` starts `fake_search.py` (dsh's proxy then too, so plain http pages open):
     `web-search.txt` (Settings), `code-search.txt` (the rows and cards). Step `websearch:…`.
   - Theme scenarios (`THEME=<key>` in the environment; drive.py puts it for `THEME` in a line): `themes-chat.txt`,
@@ -1235,6 +1241,11 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, selecting takes the line under the pointer** (branch `claude/select-fix`, from `claude/combine` `87c2994`; not
+  merged): on a line's lower edge (and the first line's upper one) a double click or drag took words of the next line, and
+  links didn't open, in every text with fixed lines. See "The pointer over a text" under "Qt app". The unit test
+  `the_pointer_takes_the_line_it_is_on` double-clicks each row of pixels of 16 kinds of text at the four text sizes. Looks and frame times as
+  before. Known, older: a table's words stay a little bolder after they were selected (Qt draws them twice).
 - **2026-12-22, web search** (branch `claude/web-search`, from main `07f1481`; not merged): the agent had no search
   provider at all, and Plan refused `web_search` and `web_fetch`. Both work now, in every mode (see "Web search"). Checked with
   stand-ins for the three services, with the local and a company's model; `web_fetch` also on example.com and iana.org.

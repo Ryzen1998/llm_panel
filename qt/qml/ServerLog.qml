@@ -138,6 +138,8 @@ Popup {
                 TextEdit {
                     id: log
 
+                    Component.onCompleted: Tools.aim(log)
+
                     width: view.width
                     padding: Theme.space12
                     readOnly: true

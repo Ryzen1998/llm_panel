@@ -44,5 +44,10 @@ pub mod ffi {
         /// `recoloured`: how often only its colours changed.
         #[allow(dead_code)]
         fn compare_grown(texts: &str, grown: &mut i32, recoloured: &mut i32) -> String;
+
+        include!("llm-panel-qt/cpp/aim.h");
+        /// Tests: which word a double click takes at each row of pixels of `items` (see there).
+        #[allow(dead_code)]
+        fn rows_picked(items: &str, zoom: f64, with: bool) -> String;
     }
 }

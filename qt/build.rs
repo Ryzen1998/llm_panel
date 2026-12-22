@@ -81,6 +81,8 @@ fn main() {
         .cpp_file("cpp/tools.cpp")
         .cpp_file("cpp/app.cpp")
         .cpp_file("cpp/richtext.cpp")
+        // which line of a text the pointer means
+        .cpp_file("cpp/aim.cpp")
         .cpp_file("cpp/desktop.cpp")
         // the Code screen's terminal (TermView)
         .cpp_file("cpp/terminal.h")

@@ -1,0 +1,169 @@
+# Selecting with a real pointer: the lower edge of a line, between its letters and the next line's, belongs to
+# that line (cpp/aim.cpp). Double click, triple click, drag, Shift+click, a link, copying, and that a selection
+# stays. Fails by itself (`says`). On a home with the demo chats, on a display at least 1300 high (MON=1920x1300).
+# The unit test the_pointer_takes_the_line_it_is_on (qt/src/rows.rs) tries every row of pixels of every kind of text.
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app resize:1442x1200
+app wait:1000
+mark placed
+hoverlocate
+key shift
+app newchat
+app closeall
+app wait:300
+app send:[[say]]# A heading with enough words in it that it has to go on over to a second line of the page\n\nAlpha bravo charlie delta echo foxtrot golf hotel india juliet `kilo lima` mike november oscar papa quebec romeo sierra tango uniform victor whiskey xray **yankee** zulu one two three four five six seven [eight nine ten eleven](https://example.com/) twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty\n\n- red green blue yellow purple orange brown black white grey silver gold copper iron tin lead zinc nickel cobalt mercury platinum\n- short words here\n\n> A quote with words that go on until the line has to end somewhere and the next one starts below it, as in all the others\n\n```rust\nfn alpha() {\n    let bravo = charlie(delta);\n\n    echo(foxtrot, golf);\n}\n```\n\n| Planet | Moons | Words |\n|:--|--:|:--|\n| Mars | 2 | dusty and red |\n| Jupiter | 97 | striped and large |
+app waitreply
+app wait:600
+app top
+app wait:400
+mark shown
+# double clicks: the paragraph's first line, the second from above, the last
+dblclick @585 @442
+wait 0.7
+mark s1
+app stay:keep
+says "selected":"charlie"
+dblclick @539 @445
+wait 0.7
+mark s2
+app stay:keep
+says "selected":"tango"
+dblclick @590 @483
+wait 0.7
+mark s3
+app stay:keep
+says "selected":"fourteen"
+app shot:SHOTS/select-word.png
+# your message, the heading, a list, the quote, code, the table
+dblclick @585 @132
+wait 0.7
+mark s4
+app stay:keep
+says "selected":"heading"
+dblclick @520 @387
+wait 0.7
+mark s5
+app stay:keep
+says "selected":"heading"
+dblclick @512 @517
+wait 0.7
+mark s6
+app stay:keep
+says "selected":"red"
+dblclick @525 @594
+wait 0.7
+mark s7
+app stay:keep
+says "selected":"quote"
+dblclick @567 @681
+wait 0.7
+mark s8
+app stay:keep
+says "selected":"alpha"
+dblclick @602 @700
+wait 0.7
+mark s9
+app stay:keep
+says "selected":"bravo"
+dblclick @494 @830
+wait 0.7
+mark s10
+app stay:keep
+says "selected":"Mars"
+dblclick @625 @830
+wait 0.7
+mark s11
+app stay:keep
+says "selected":"dusty"
+# a triple click takes the paragraph
+tplclick @585 @442
+wait 0.7
+mark s12
+app stay:keep
+says "selected":"Alpha bravo
+says nineteen twenty"
+# a drag along a line's lower edge, and from one line to the next
+drag @481 @442 @612 @442
+wait 0.7
+mark s13
+app stay:keep
+says "selected":"Alpha bravo charlie "
+drag @481 @442 @750 @464
+wait 0.7
+mark s14
+app stay:keep
+says "selected":"Alpha bravo
+says whiskey xray "
+app shot:SHOTS/select-drag.png
+# Shift+click
+click @481 @442
+hold shift down
+click @612 @442
+hold shift up
+wait 0.7
+mark s15
+app stay:keep
+says "selected":"Alpha bravo charlie "
+# a right click leaves it
+rclick @560 @442
+wait 0.7
+mark s16
+app stay:keep
+says "selected":"Alpha bravo charlie "
+# the theme changes: the same words stay selected
+mark theme
+app setting:theme="chalk"
+app wait:400
+app setting:theme="graphite"
+app wait:400
+app stay:same
+says stay same
+# a link opens from its lower edge
+mark link
+click @1120 @464
+says would open https://example.com
+# copied, and pasted into the composer
+dblclick @585 @442
+wait 0.3
+key ctrl+c
+click @700 @1105
+wait 0.3
+key ctrl+v
+wait 0.4
+key ctrl+a
+wait 0.2
+wait 0.7
+mark s17
+app stay:keep
+says "selected":"charlie"
+key backspace
+# a selection stays while a reply streams
+app newchat
+app wait:300
+app send:[[slow]] alpha bravo charlie delta
+app wait:900
+mark streaming
+dblclick @555 @131
+wait 0.7
+mark s18
+app stay:keep
+says "selected":"alpha"
+app waitreply
+app wait:300
+mark streamed
+app stay:keep
+says "selected":"alpha"
+# an artifact's source
+app newchat
+app open:Artifacts: one of each kind
+app wait:900
+app code:0
+app wait:900
+mark source
+dblclick @895 @174
+wait 0.7
+mark in-source
+app stay:keep
+says "selected":"head"
+quit

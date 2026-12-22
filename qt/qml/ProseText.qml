@@ -164,6 +164,7 @@ Item {
                 font.pixelSize: Theme.fontSizeProse
                 Component.onCompleted: {
                     b.made = true;
+                    Tools.aim(body);
                     b.show();
                 }
                 onWidthChanged: b.place()

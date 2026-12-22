@@ -205,6 +205,7 @@ Rectangle {
                 font.pixelSize: Theme.monoSize
                 Component.onCompleted: {
                     b.made = true;
+                    Tools.aim(body);
                     b.show();
                 }
             }
