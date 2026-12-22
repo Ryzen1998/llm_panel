@@ -101,7 +101,26 @@ struct Machine {
     ram_gb: u64,
     have: [bool; 4],
     free: Option<u64>,
+    /// How much of the model's download is here already (bytes).
+    part: u64,
     ctx: u64,
+}
+
+/// The disk space the rest of an install needs, in GB: what isn't there yet (`have`), less the part
+/// of the model that is.
+fn room_needed(have: [bool; 4], opencode: bool, part: u64) -> f64 {
+    let all: f64 = (0..4).filter(|&i| !have[i] && (i != 3 || opencode)).map(|i| NEEDS_GB[i]).sum();
+    if have[2] { all } else { (all - part as f64 / 1e9).max(0.0) }
+}
+
+/// What to ask before an install that won't fit on the disk ("" when it does, or nobody knows).
+fn too_full(need: f64, free: Option<u64>) -> String {
+    match free.map(|f| f as f64 / 1e9) {
+        Some(free) if free < need => format!(
+            "Setup needs about {need:.0} GB, and this disk has {free:.0} GB free. The download would stop when the disk is full. What's downloaded is kept, so you can also make room first and carry on later."
+        ),
+        _ => String::new(),
+    }
 }
 
 pub struct SetupRust {
@@ -326,6 +345,12 @@ impl qobject::Setup {
                 }
                 r.phase = "error".into();
                 r.error = e;
+                // Try again looks at the room there is now
+                let saved = r.saved;
+                if let Some(m) = r.machine.as_mut() {
+                    m.part = m.part.max(saved);
+                    m.free = free();
+                }
             }
         }
         self.publish();
@@ -420,7 +445,9 @@ impl qobject::Setup {
                 json!({"key": key, "title": title, "state": state, "detail": detail, "right": right, "frac": if running || state == "failed" { row.frac } else { -1.0 }})
             })
             .collect();
-        let need: f64 = (0..4).filter(|&i| !m.have[i] && (i != 3 || self.opencode)).map(|i| NEEDS_GB[i]).sum();
+        let have = std::array::from_fn(|i| m.have[i] || self.rows[i].state == "done");
+        let need = room_needed(have, self.opencode, m.part);
+        let full = if matches!(self.phase.as_str(), "start" | "error") { too_full(need, m.free) } else { String::new() };
         let gb = |b: u64| b as f64 / 1e9;
         let foot = match self.phase.as_str() {
             "start" if need < 0.05 => format!("everything is here{}", m.free.map(|f| format!(" · {:.0} GB free on this disk", gb(f))).unwrap_or_default()),
@@ -445,6 +472,7 @@ impl qobject::Setup {
             "ctx": m.ctx,
             "ctxLabel": ctx_label,
             "foot": foot,
+            "full": full,
             "error": self.error,
             "log": self.log.iter().rev().take(5).rev().cloned().collect::<Vec<_>>(),
             "home": crate::app::tilde(&store::root()),
@@ -527,6 +555,15 @@ fn folder_size(dir: &std::path::Path) -> u64 {
     total
 }
 
+/// The room left on the data folder's disk (under test, `LLM_PANEL_QT_FAKE_SETUP_FREE` GB).
+fn free() -> Option<u64> {
+    let fake = std::env::var("LLM_PANEL_QT_FAKE_SETUP_FREE").ok().filter(|_| testing());
+    match fake.and_then(|s| s.parse::<u64>().ok()) {
+        Some(gb) => Some(gb * 1_000_000_000),
+        None => platform::sys::disk_free(&store::root()),
+    }
+}
+
 fn real_machine() -> Machine {
     // the engine's own look (`SetupWizard::new`): the card, RAM, what's there, the context size
     let w = setup::SetupWizard::new();
@@ -535,7 +572,8 @@ fn real_machine() -> Machine {
         gpu: w.gpu,
         ram_gb: w.ram_gb,
         have: [w.has_basalt, w.has_cublas, w.has_model, w.has_opencode],
-        free: platform::sys::disk_free(&store::root()),
+        free: free(),
+        part: std::fs::metadata(store::root().join("models").join(format!("{}.part", server::MODEL_FILE))).map_or(0, |m| m.len()),
         ctx: w.ctx_size,
     }
 }
@@ -549,7 +587,8 @@ fn fake_machine() -> Machine {
         gpu: Some(gpu),
         ram_gb: 64,
         have: [false; 4],
-        free: platform::sys::disk_free(&store::root()),
+        free: free(),
+        part: 0,
         ctx: 262144,
     }
 }
@@ -623,7 +662,21 @@ fn fake_run(tx: &Sender<SetupEvent>, cancel: &AtomicBool, opencode: bool, ctx: u
 
 #[cfg(test)]
 mod tests {
-    use super::{row_of_step, saved_of, took, took_long};
+    use super::{room_needed, row_of_step, saved_of, too_full, took, took_long};
+
+    #[test]
+    fn an_install_that_wont_fit_on_the_disk_is_asked_about_first() {
+        let all = room_needed([false; 4], true, 0);
+        assert_eq!(format!("{all:.0}"), "36");
+        assert!(too_full(all, Some(16_000_000_000)).starts_with("Setup needs about 36 GB, and this disk has 16 GB free."));
+        assert_eq!(too_full(all, Some(40_000_000_000)), "");
+        assert_eq!(too_full(all, None), "", "a disk that doesn't say isn't asked about");
+        // most of the model is here already: what's left fits
+        assert_eq!(too_full(room_needed([false; 4], true, 30_000_000_000), Some(16_000_000_000)), "");
+        // the model is there: only the small parts are missing, whatever a stray part file holds
+        assert!(room_needed([false, false, true, false], true, 30_000_000_000) > 1.0);
+        assert_eq!(room_needed([true; 4], true, 0), 0.0);
+    }
 
     #[test]
     fn the_installs_steps_land_on_the_designs_rows() {

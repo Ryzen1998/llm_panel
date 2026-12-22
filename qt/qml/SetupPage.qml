@@ -18,6 +18,8 @@ Rectangle {
     property int ctx: 0
     property bool opencode: true
 
+    readonly property alias asking: fullDialog.opened
+
     signal closed
     signal quitAsked
     signal remoteAsked
@@ -27,6 +29,14 @@ Rectangle {
         visible = true;
         Setup.look();
         Qt.callLater(() => page.forceActiveFocus(Qt.OtherFocusReason));
+    }
+
+    // the buttons' way in: a disk without the room is asked about first
+    function install() {
+        if (v.full)
+            fullDialog.ask();
+        else
+            begin();
     }
 
     function begin() {
@@ -429,7 +439,7 @@ Rectangle {
                         kind: "primary"
                         iconName: "download"
                         text: qsTr("Install and set up")
-                        onClicked: page.begin()
+                        onClicked: page.install()
                     }
 
                     PushButton {
@@ -449,7 +459,7 @@ Rectangle {
                         kind: "primary"
                         iconName: "refresh-cw"
                         text: qsTr("Try again")
-                        onClicked: page.begin()
+                        onClicked: page.install()
                     }
 
                     PushButton {
@@ -498,6 +508,7 @@ Rectangle {
                     elide: Text.ElideRight
                     visible: page.gpuOk
                     text: page.v.foot || ""
+                    color: page.v.full && page.phase === "start" ? Theme.warn : Theme.textMuted
                 }
 
                 Row {
@@ -553,6 +564,18 @@ Rectangle {
                 }
             }
         }
+    }
+
+    AskDialog {
+        id: fullDialog
+
+        title: qsTr("Not enough room on this disk")
+        iconName: "circle-alert"
+        text: page.v.full || ""
+        okText: qsTr("Download anyway")
+        cancelText: qsTr("Not now")
+        danger: true
+        onAccepted: page.begin()
     }
 
     TabFence {
