@@ -48,7 +48,7 @@ ToolTip {
         Rectangle {
             anchors.fill: parent
             radius: Theme.radiusSm
-            color: Theme.bg4
+            color: Theme.tipFill
             border.color: Theme.bg5
         }
     }

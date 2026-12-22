@@ -183,6 +183,8 @@ pub struct ViewUpdate {
     pub cmd: u64,
     /// A different chat (or one opened again): all rows are new.
     pub reset: bool,
+    /// The rows are in another look: the window's colours for code go too.
+    pub relook: bool,
     pub chat_id: String,
     pub title: String,
     /// The chat's own instructions (its system prompt), "" for none.
@@ -316,6 +318,8 @@ struct View {
     /// The chat the window has (`""` for none).
     shown_id: String,
     force_reset: bool,
+    /// The look changed: every row is made again, in the place it has.
+    relook: bool,
     seq: u64,
     cmd: u64,
     /// Pieces of a reply came that aren't rendered yet.
@@ -351,6 +355,7 @@ impl View {
             colours: Colours::default(),
             shown_id: String::new(),
             force_reset: true,
+            relook: false,
             seq: 0,
             cmd: 0,
             dirty: false,
@@ -496,7 +501,7 @@ impl Session {
         self.look = look;
         for v in self.views.values_mut() {
             if v.chat.is_some() {
-                v.force_reset = true;
+                v.relook = true;
                 v.touched = true;
             }
         }
@@ -1161,6 +1166,12 @@ impl Session {
             v.cache.clear();
             v.colours.clear();
         }
+        // (only what the rows are made with changed: the window keeps them, its place and what is
+        // selected in them)
+        let relook = std::mem::take(&mut v.relook) && !reset;
+        if relook {
+            v.colours.clear();
+        }
         let empty = Vec::new();
         let msgs = v.chat.as_ref().map(|c| &c.messages).unwrap_or(&empty);
         let upto = v.chat.as_ref().and_then(|c| c.compact.as_ref()).map(|c| c.upto);
@@ -1169,7 +1180,7 @@ impl Session {
             let streaming = replying && i + 1 == msgs.len() && m.role == "assistant";
             let compacted = upto.is_some_and(|u| u > 0 && u == i);
             let k = rows::key(m, i, streaming, compacted);
-            if v.cache.get(i).is_some_and(|(ck, _)| *ck == k) {
+            if !relook && v.cache.get(i).is_some_and(|(ck, _)| *ck == k) {
                 continue;
             }
             let rows = rows::rows_of(m, i, streaming, compacted, &look);
@@ -1313,6 +1324,7 @@ impl Session {
             seq: v.seq,
             cmd: meta.cmd,
             reset,
+            relook,
             title: meta.title,
             system: meta.system,
             temporary: meta.temporary,

@@ -52,11 +52,25 @@ Popup {
             "hint": "Ctrl ,"
         }
     ]
+    // more, listed only once their words are typed
+    readonly property var themeCommands: Theme.list.map(t => ({
+                "key": "theme:" + t.key,
+                "icon": "theme",
+                "text": (t.dark ? qsTr("Theme: %1 (dark)") : qsTr("Theme: %1 (light)")).arg(t.name),
+                "hint": ""
+            })).concat([
+        {
+            "key": "theme:system",
+            "icon": "theme",
+            "text": qsTr("Theme: go with the desktop"),
+            "hint": ""
+        }
+    ])
     // the commands with the words in their names; when none has them, all of them, as the design
     // shows, with none lit, so that Enter never runs a command nobody asked for
     readonly property var matching: {
         const q = query.trim().toLowerCase();
-        return q === "" ? allCommands : allCommands.filter(c => c.text.toLowerCase().includes(q));
+        return q === "" ? allCommands : allCommands.concat(themeCommands).filter(c => c.text.toLowerCase().includes(q));
     }
     readonly property bool unasked: matching.length === 0
     readonly property var commands: unasked ? allCommands : matching

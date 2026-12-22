@@ -289,7 +289,7 @@ Item {
             width: parent.width
             height: said.height + 2 * note.pad + 2
             radius: Theme.radius
-            color: note.tone === "info" ? Theme.bg2 : Theme.tint(note.ink, note.tone === "bad" ? 0.06 : 0.05)
+            color: note.tone === "info" ? Theme.bg2 : note.tone === "bad" ? Theme.badWash : Theme.warnWash
             border.color: Theme.line
 
             Icon {

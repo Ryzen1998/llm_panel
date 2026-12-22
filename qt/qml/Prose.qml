@@ -13,20 +13,24 @@ import LlmPanel
 QtObject {
     id: prose
 
+    // The theme's colours, taken once when Theme.key says it has changed: bound to Theme's own, each
+    // sheet and every message with it would be made again at every colour that changes.
+    readonly property var ink: Theme.palettes[Theme.key]
+
     readonly property string look: JSON.stringify({
         // code that has no colour of its own
-        "text": Theme.textCode.toString(),
+        "text": ink.textCode,
         // a quote
-        "dim": Theme.textDim.toString(),
-        "link": Theme.accent.toString(),
+        "dim": ink.textDim,
+        "link": ink.link,
         // a table's head row
-        "codeBg": Theme.bg3.toString(),
+        "codeBg": ink.bg3,
         // inline code
-        "codeFg": Theme.text.toString(),
+        "codeFg": ink.text,
         // a table's lines
-        "border": Theme.lineStrong.toString(),
+        "border": ink.lineStrong,
         "mono": Theme.monoFamily,
-        "syntax": Theme.syntaxTheme
+        "syntax": Theme.key
     })
 
     // A line of a given height. Qt sets the text's baseline at 4/5 of a fixed line.
@@ -38,7 +42,7 @@ QtObject {
     readonly property string sheet: "<style>" + rules().join("") + "</style>"
 
     function rules(): list<string> {
-        const text = "color:" + Theme.text;
+        const text = "color:" + ink.text;
         const r = [];
         r.push("p,li{" + lines(Theme.lineHeightProse) + "}");
         // Qt gives a heading the base size times 2, 1.5, 1.2 or 1 whatever font-size its own
@@ -51,7 +55,7 @@ QtObject {
         r.push("i,em{font-style:normal; " + text + "}");
         r.push("code{font-size:" + Theme.monoSize + "px}");
         // an item's colour is its marker's; list() gives the item's words the text's colour back
-        r.push("li{color:" + Theme.textMuted + "}");
+        r.push("li{color:" + ink.textMuted + "}");
         r.push("ul{list-style-type:square; -qt-list-indent:0; margin-left:" + Math.round(18 * Theme.zoom) + "px}");
         r.push("ol{-qt-list-indent:0; margin-left:" + Math.round(20 * Theme.zoom) + "px}");
         r.push("td{font-size:" + Theme.fontSize + "px; " + lines(Math.round(18 * Theme.zoom)) + "}");
@@ -65,7 +69,7 @@ QtObject {
     // all goes the day the Rust side writes the table this way.
     function table(html: string): string {
         const pad = "padding:" + Theme.space6 + "px " + Theme.space20 + "px " + (Theme.space6 + 1) + "px 0px; ";
-        const head = pad + "font-family:'" + Theme.monoFamily + "'; font-size:" + Theme.monoSizeCaps + "px; font-weight:400; text-transform:uppercase; letter-spacing:" + Theme.capsTracking + "px; color:" + Theme.textMuted;
+        const head = pad + "font-family:'" + Theme.monoFamily + "'; font-size:" + Theme.monoSizeCaps + "px; font-weight:400; text-transform:uppercase; letter-spacing:" + Theme.capsTracking + "px; color:" + ink.textMuted;
         return html.replace(/<table [^>]*>/, "<table border=\"0\" cellspacing=\"0\" cellpadding=\"0\">").replace(/<th align="(\w+)"[^>]*>/g, "<th align=\"$1\" style=\"" + head + "\">").replace(/<td align="(\w+)">/g, "<td align=\"$1\" style=\"" + pad + "\">");
     }
 
@@ -137,7 +141,7 @@ QtObject {
     // fainter than the words. The sheet makes every item faint; here each item's own words are
     // wrapped in the text's colour again (not the lists inside it: their items do the same).
     function list(html: string): string {
-        const open = "<span style=\"color:" + Theme.textProse + "\">";
+        const open = "<span style=\"color:" + ink.textProse + "\">";
         const tags = /<(\/?)(li|ul|ol)\b[^>]*>/g;
         // one entry per item we are inside: whether its span is open
         const items = [];
@@ -219,21 +223,21 @@ QtObject {
     // swapped here for the design's. That theme has one red for tags, variables and Markdown's
     // lists, so those all come out as the tag colour.
     readonly property var oceanColours: ({
-            "c0c5ce": Theme.synText,
-            "eff1f5": Theme.text,
-            "65737e": Theme.synComment,
-            "bf616a": Theme.synKeyword,
-            "b48ead": Theme.synKeyword,
-            "d08770": Theme.synNumber,
-            "ebcb8b": Theme.synType,
-            "ab7967": Theme.synType,
-            "a3be8c": Theme.synString,
-            "96b5b4": Theme.synFunction,
-            "8fa1b3": Theme.synFunction
+            "c0c5ce": ink.textCode,
+            "eff1f5": ink.text,
+            "65737e": ink.synComment,
+            "bf616a": ink.synKeyword,
+            "b48ead": ink.synKeyword,
+            "d08770": ink.synNumber,
+            "ebcb8b": ink.synType,
+            "ab7967": ink.synType,
+            "a3be8c": ink.synString,
+            "96b5b4": ink.synFunction,
+            "8fa1b3": ink.synFunction
         })
 
     function paneCode(html: string): string {
-        const swapped = html.replace("font-family:'JetBrains Mono'; color:#e6e6ea", "font-family:'" + Theme.monoFamily + "'; color:" + Theme.textCode).replace(/font-style:italic;/g, "").replace(/color:#([0-9a-f]{6});/g, (all, hex) => oceanColours[hex] !== undefined ? "color:" + oceanColours[hex] + ";" : all);
+        const swapped = html.replace("font-family:'JetBrains Mono'; color:#e6e6ea", "font-family:'" + Theme.monoFamily + "'; color:" + ink.textCode).replace(/font-style:italic;/g, "").replace(/color:#([0-9a-f]{6});/g, (all, hex) => oceanColours[hex] !== undefined ? "color:" + oceanColours[hex] + ";" : all);
         return codeSheet + swapped;
     }
 
@@ -251,7 +255,7 @@ QtObject {
     // A search result's words, with the words searched for (in <b>, from the Rust side) marked
     // as the palette marks them: accent on its soft tint.
     function marked(html: string, ground: color): string {
-        const tint = Qt.tint(ground, Theme.accentSoft);
-        return html.replace(/<b>/g, "<span style=\"background-color:" + tint + "; color:" + Theme.accent + "\">").replace(/<\/b>/g, "</span>");
+        const tint = Qt.tint(ground, ink.accentSoft);
+        return html.replace(/<b>/g, "<span style=\"background-color:" + tint + "; color:" + ink.accent + "\">").replace(/<\/b>/g, "</span>");
     }
 }

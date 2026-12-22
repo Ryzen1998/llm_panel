@@ -577,7 +577,7 @@ Rectangle {
                         Kbd {
                             anchors.verticalCenter: parent.verticalCenter
                             text: "Esc"
-                            fill: Theme.tint("#ffffff", 0.08)
+                            fill: Theme.keyTint
                             ink: Theme.textDim
                         }
                     }

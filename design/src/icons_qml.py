@@ -22,6 +22,8 @@ OUT = DESIGN.parent / "qt" / "qml" / "Icons.qml"
 # drawn by hand for LLM Panel, not from Lucide
 OWN = {
     "mark": "M4.4 6.4 10 12 4.4 17.6 M13.2 18h6.4",
+    # a disc half dark, half light: the themes
+    "theme": "M12 2.5a9.5 9.5 0 1 0 0 19 9.5 9.5 0 1 0 0-19 M12 7a5 5 0 0 1 0 10z",
 }
 
 

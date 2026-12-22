@@ -12,8 +12,9 @@ namespace lp {
 // made and laid out. What comes out is the same either way.
 void showRich(QTextDocument *doc, const QString &html);
 
+// The same words in other colours take them in place: a selection and the reader's place stay.
 // Tests: one document is shown each text in turn (`texts`, apart by U+0000) and compared with one
 // that was given it whole. How they differ ("" if they don't), and how many texts were added to
-// the document rather than set.
-rust::String compare_grown(rust::Str texts, std::int32_t &grown);
+// the document or recoloured rather than set.
+rust::String compare_grown(rust::Str texts, std::int32_t &grown, std::int32_t &recoloured);
 }

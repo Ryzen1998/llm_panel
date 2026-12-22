@@ -78,7 +78,7 @@ DialogPopup {
         width: d.bodyWidth
         height: Math.round(190 * Theme.zoom)
         radius: Theme.radius
-        color: Theme.inset
+        color: Theme.field
         border.color: area.activeFocus ? Theme.accent : Theme.lineStrong
 
         FocusRing {

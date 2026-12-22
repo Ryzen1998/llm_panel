@@ -167,6 +167,12 @@ pub mod qobject {
         /// Where the log is kept ("~/local-llm/server.log").
         #[qinvokable]
         fn server_log_file(self: &Backend) -> QString;
+        /// The theme on show, before the window's own colours change (`Theme.apply`).
+        #[qinvokable]
+        fn show_theme(self: &Backend, key: &QString);
+        /// What the page in the artifact pane is told of it (`artifact-frame.html`, `lpTheme`), as JSON.
+        #[qinvokable]
+        fn page_theme(self: &Backend) -> QString;
         /// Changes a setting: `value` is JSON (`true`, `0.7`, `"text"`).
         #[qinvokable]
         fn set_setting(self: &Backend, key: &QString, value: &QString);
@@ -525,6 +531,17 @@ impl qobject::Backend {
 
     fn server_log_file(&self) -> QString {
         QString::from(tilde(&server::log_file()).as_str())
+    }
+
+    fn show_theme(&self, key: &QString) {
+        crate::theme::show_everywhere(&key.to_string());
+    }
+
+    fn page_theme(&self) -> QString {
+        #[cfg(feature = "webengine")]
+        return QString::from(crate::pages::theme_message(crate::theme::now()).as_str());
+        #[cfg(not(feature = "webengine"))]
+        QString::default()
     }
 
     fn set_setting(&self, key: &QString, value: &QString) {

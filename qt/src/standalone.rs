@@ -163,10 +163,15 @@ fn attr(s: &str) -> String {
 
 /// The whole file.
 pub fn file(v: &Version) -> String {
-    let back = if matches!(v.kind, Kind::Html | Kind::React) { "#ffffff" } else { "#111214" };
+    // in the theme of the moment, for good: the file has no window to follow
+    let t = crate::theme::now();
+    let back = if matches!(v.kind, Kind::Html | Kind::React) { "#ffffff" } else { t.css("bg1") };
     let title = v.title.replace('&', "&amp;").replace('<', "&lt;");
     // (the artifact last: nothing in it is taken for one of these marks)
-    AROUND.replace("__RULES__", RULES).replace("__TITLE__", &title).replace("__BACK__", back).replacen("__PAGE__", &attr(&inner(v)), 1)
+    let around = [("__BAR__", "bg1"), ("__TEXT__", "text"), ("__LINE__", "lineStrong"), ("__LINK__", "link"), ("__BUTTON__", "bg3")]
+        .iter()
+        .fold(AROUND.to_string(), |a, (mark, token)| a.replace(mark, t.css(token)));
+    around.replace("__RULES__", RULES).replace("__TITLE__", &title).replace("__BACK__", back).replacen("__PAGE__", &attr(&inner(v)), 1)
 }
 
 /// What Save as writes to `path`, and where: the source itself for the kinds a browser doesn't

@@ -1086,6 +1086,20 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   - Narrow windows: hints, then words, then the thing itself go (`head.tight`, `bar.narrow` / `tiny`); a plan's card
     scrolls in the `room` left. The rail's dot opens the model menu with Start and Stop, and `win.note` says so.
   - Words are `textMuted` or lighter; `textFaint` is for disabled, decoration and line numbers.
+- **Themes** (`qt/src/theme.rs`; SPEC section 2, "The other themes"): `Settings::theme` is a theme's key, or `system` with
+  `theme_light` and `theme_dark`. Picked in Settings › General (`ThemePicker.qml`) or by Ctrl+K ("Theme: …").
+  - `design/src/tokens.py` writes `Theme.qml`, `themes.rs` and `themes/*.tmTheme` from the toml files. A new theme is one
+    toml file, then the script. `theme.rs`'s tests run `tokens.py --check` and `contrast.py --quiet`.
+  - **No colour outside the tokens**, in QML (a test looks), HTML or Rust. A new QML file needs nothing else to follow a theme. QML binds to `Theme`; it never asks whether a theme is dark
+    where a token can say it. A `Theme` value read once (a string built in a function) goes stale at a change.
+  - **A change is live and reads nothing again** (`Main.showTheme`): `Theme.apply`, then `Backend.showTheme` for what the
+    Rust side colours. Chat's rows (`relook`) and the Code screen's (`look_again`) are coloured again; words already
+    laid out only get new colours (`richtext.cpp`'s `recolour`), so place, selection and a streaming reply stay. The
+    terminal gets its palette (`term_core::set_palette`), an open artifact a message (`ArtifactPane.tellTheme`).
+  - `Tools.desktopDark` is the desktop's setting, live, from the settings portal: Qt's own `colorScheme` says dark for
+    GNOME's ordinary light mode ("no preference"). Without a portal Qt's answer counts. LocalLM never sets it.
+  - An installed app's window follows the desktop live; a theme picked in LocalLM shows there when that window next comes to
+    the front. A page saved with Save as… keeps the theme it was saved in.
 - Tests and test windows: a fake HOME always. `LLM_PANEL_QT_DEMO=1 HOME=<fake> locallm-app --demo-data` writes 12
   made-up chats (one of 500 messages, one with an artifact of each kind) and settings that name no model server; it
   refuses the real home or a folder with chats. `LLM_PANEL_QT_STEPS` (`;`-separated, then more on stdin) drives the
@@ -1150,6 +1164,11 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     its header says what the home needs) fail the run by themselves: drive.py's `says TEXT` and `count FILE S MIN MAX`.
   - Web search: `CODE_SEARCH=18095 code-run.sh` starts `fake_search.py` (dsh's proxy then too, so plain http pages open):
     `web-search.txt` (Settings), `code-search.txt` (the rows and cards). Step `websearch:…`.
+  - Theme scenarios (`THEME=<key>` in the environment; drive.py puts it for `THEME` in a line): `themes-chat.txt`,
+    `themes-pages.txt` (home seeded by `mcp-seed.py`), `themes-code.txt` (with `code-run.sh`), `themes-scale.txt` (1.25, 1.5
+    and the text sizes): pictures of every screen. `themes-live-chat.txt`, `themes-live-art.txt`, `themes-live-code.txt` change it under what's open;
+    `themes-same.py` compares those with the same screen opened in that theme. `themes-system.txt` with `scheme-portal.py`, a stand-in
+    portal for the private bus (it refuses the user's): the desktop's setting, the picker's keys, Ctrl+K, a restart. Step `stay:`.
   - Polish scenarios: `polish-code.txt` (the transcript's rhythm, tables, plan; with `code-run.sh`), `polish-chat.txt`,
     `polish-new.txt` (a new chat, the messages over the composer), `polish-models.txt` (40 models, less motion) and
     `polish-rail.txt` (Start and Stop from the rail). Steps: `toast:!TEXT` (an error), `toast:!!TEXT` (stays),
@@ -1178,7 +1197,9 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   the Windows workflow leaves the Qt app out until then.
 
 ## Design
-LocalLM's window is Graphite: `design/` holds it, `design/system/tokens.toml` its values, `qt/qml/Theme.qml` what the window uses.
+LocalLM's window is Graphite, the default, or one of five other themes (Umber, Onyx; Chalk, Vellum, Fog): `design/` holds
+them, `design/system/tokens.toml` Graphite's values and all sizes, `design/system/themes/*.toml` the others' colours,
+`qt/qml/Theme.qml` what the window uses (see "Themes" under "Qt app"). Graphite's values stay as they are.
 The egui app (Windows, going away) has a fixed Archcraft "Lilac & Rose" accent, `#e58fbd`, with Inter + JetBrains Mono, Phosphor icons and Noto Emoji (all in
 `assets/`). It doesn't read KDE colours. The user cares a lot about looks: new UI must match.
 
@@ -1224,6 +1245,11 @@ Windows PC).
   a new session's first request went without the tools). Nothing waits for a server: a message sent within those 2 s
   goes without its tools. Jail test `a_server_added_reaches_the_open_session`, with a remote server that wants a key
   (`tests/dsh/mcp_http.py`). 778 workspace tests and the jail suite (58) pass, the MCP and Settings scenarios with no QML warning.
+- **2026-12-22, themes** (branch `claude/themes`, from `main` `07f1481`; not merged): five beside Graphite, a picker, and
+  going with the desktop's light or dark setting (see "Themes" under "Qt app"). Graphite looks as before, pixel for pixel but
+  for the new section in Settings. Checked on private headless displays with scripted models: every main screen in every
+  theme, changes during a streaming reply, with a running command and with an artifact open; frame rates as before.
+  "Go with the desktop" was tried with a stand-in portal only, never the real desktop. Windows not looked at.
 - **2026-12-22, last fixes before the install** (branch `claude/last-fixes`, from `claude/speed-fixes`; not merged into main):
   - A reply that starts with code or an artifact showed as empty until its chat was opened again: its first row began as
     an empty text, and a `DelegateChooser` never chooses again for a row it has. A row whose kind changes is taken out

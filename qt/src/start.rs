@@ -40,8 +40,9 @@ pub mod ffi {
 
         include!("llm-panel-qt/cpp/richtext.h");
         /// Tests: shows one document each of `texts` (apart by NUL) and compares it with one given
-        /// the text whole: how they differ, "" if they don't. `grown`: how often it only grew.
+        /// the text whole: how they differ, "" if they don't. `grown`: how often it only grew,
+        /// `recoloured`: how often only its colours changed.
         #[allow(dead_code)]
-        fn compare_grown(texts: &str, grown: &mut i32) -> String;
+        fn compare_grown(texts: &str, grown: &mut i32, recoloured: &mut i32) -> String;
     }
 }

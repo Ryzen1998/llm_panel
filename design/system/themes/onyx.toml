@@ -1,0 +1,109 @@
+# Onyx: true black, for OLED screens and dark rooms.
+# Everything rests on #000000 and is drawn with lines. White is the accent; colour is kept for what
+# it says: a link, a plan, done, waiting, failed, and code.
+#
+# What each name is for is in ../tokens.toml; its aliases that this file leaves out follow these.
+
+name = "Onyx"
+dark = true
+about = "True black, nothing glows that needn't"
+
+# Surfaces
+bg0 = "#000000"
+bg1 = "#000000"
+bg2 = "#0c0c0d"
+bg3 = "#171718"
+bg4 = "#232325"
+bg5 = "#363639"
+scrim = "#000000@0.70"
+line = "#1c1c1e"
+lineStrong = "#2f2f32"
+lineHover = "#434347"
+
+# State tints
+hoverTint = "#ffffff@0.055"
+selectTint = "#ffffff@0.10"
+pressTint = "#ffffff@0.14"
+keyTint = "#ffffff@0.09"
+
+# Text
+text = "#eeeef0"
+textProse = "#dedee0"
+textCode = "#d7d7d9"
+textDim = "#aaaaad"
+textMuted = "#8a8a8c"
+textFaint = "#5f5f61"
+
+# Accent
+link = "#7bb1f6"
+accent = "#eeeef0"
+accentHover = "#fcfbfb"
+accentPressed = "#dbdada"
+textOnAccent = "#000000"
+accentSoft = "#eeeef0@0.12"
+accentSoftHover = "#eeeef0@0.19"
+accentLine = "#eeeef0@0.45"
+accentDim = "#898989"
+focusRing = "#eeeef0@0.45"
+selection = "#eeeef0@0.26"
+
+# Meaning
+ok = "#42d195"
+okSoft = "#42d195@0.11"
+textOnOk = "#000000"
+okLine = "#42d195@0.45"
+warn = "#fbba52"
+warnSoft = "#fbba52@0.11"
+warnLine = "#fbba52@0.50"
+bad = "#f45a56"
+badHover = "#ff726b"
+badPressed = "#df4543"
+badSoft = "#f45a56@0.12"
+badLine = "#f45a56@0.50"
+warnWash = "#fbba52@0.06"
+badWash = "#f45a56@0.07"
+badRing = "#f45a56@0.65"
+textOnBad = "#1f0906"
+closeHover = "#d9453d"
+closePressed = "#b8372f"
+closeInk = "#ffffff"
+hunk = "#7bb1f6@0.07"
+modeReview = "#75d2dd"
+
+# Switches and sliders
+knobOn = "#000000"
+handle = "#ffffff"
+
+# Code colours
+synKeyword = "#80b1f0"
+synFunction = "#ebebed"
+synType = "#dec48f"
+synNumber = "#f0a276"
+synString = "#8ed09c"
+synComment = "#808083"
+
+# Terminal colours
+termBlack = "#171718"
+termRed = "#f76560"
+termGreen = "#4ad186"
+termYellow = "#f3b94c"
+termBlue = "#64a1ee"
+termMagenta = "#cf8fde"
+termCyan = "#75d2dd"
+termBrightRed = "#fe9088"
+termBrightGreen = "#86eaab"
+termBrightYellow = "#fcd583"
+termBrightBlue = "#8fbefa"
+termBrightMagenta = "#e5b2f0"
+termBrightCyan = "#a0e5ed"
+termWhite = "#aaaaad"
+termBrightBlack = "#5f5f61"
+termBrightWhite = "#eeeef0"
+
+# A diagram's lines
+pageFaint = "#8a8a8c"
+
+# Shadows
+shadowPopupColor = "#000000@0.80"
+shadowDialogColor = "#000000@0.90"
+shadowDockColor = "#000000@0.70"

@@ -18,7 +18,7 @@ Rectangle {
     signal closed
 
     implicitHeight: Math.max(label.implicitHeight, buttonRow.implicitHeight - Theme.space6) + 2 * Math.round(7 * Theme.zoom) + 1
-    color: tone === "bad" ? Theme.tint(Theme.bad, 0.06) : tone === "info" ? Theme.bg2 : Theme.tint(Theme.warn, 0.05)
+    color: tone === "bad" ? Theme.badWash : tone === "info" ? Theme.bg2 : Theme.warnWash
 
     Icon {
         x: Theme.space12

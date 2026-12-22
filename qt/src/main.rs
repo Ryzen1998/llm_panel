@@ -32,6 +32,8 @@ mod setup_page;
 mod standalone;
 mod start;
 mod terminal;
+mod theme;
+mod themes;
 mod tools;
 mod vendors;
 

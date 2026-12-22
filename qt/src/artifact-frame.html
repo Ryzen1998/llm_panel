@@ -10,11 +10,12 @@
      lpart: (this page's frame-src): the browser stops that before any request, and puts its
      error page in the artifact's place, which the window explains. -->
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: __BG__; }
-  /* white behind web pages and React (as on the web, and in the viewer), dark behind the others */
+  :root { --bg: __BG__; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
+  /* white behind web pages and React (as on the web, and in the viewer), the window's colour behind the others */
   iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: __FRAME_BG__; }
   /* covers the frame while its page loads; the frame itself is never hidden */
-  #cover { position: absolute; inset: 0; background: __BG__; }
+  #cover { position: absolute; inset: 0; background: var(--bg); }
 </style>
 </head>
 <body>
@@ -33,6 +34,11 @@ document.addEventListener("securitypolicyviolation", (e) => {
   if (e.effectiveDirective === "frame-src")
     console.log("lp:" + JSON.stringify({ t: "left", uri: String(e.blockedURI || "").slice(0, 500) }));
 });
+// another theme (the window calls it): this page's own colour, and word for the artifact's page
+function lpTheme(m) {
+  document.documentElement.style.setProperty("--bg", m.vars["--bg"]);
+  frame.contentWindow.postMessage(m, "*");
+}
 window.addEventListener("message", (e) => {
   if (e.source !== frame.contentWindow || !e.data || e.data.lp !== 1) return;
   const d = e.data;

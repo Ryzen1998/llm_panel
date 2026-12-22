@@ -55,7 +55,7 @@ Slider {
         width: Math.round(4 * Theme.zoom)
         height: Math.round((s.hovered || s.pressed ? 14 : 12) * Theme.zoom)
         radius: 1
-        color: !s.enabled ? Theme.textFaint : s.pressed ? Theme.accent : "#ffffff"
+        color: !s.enabled ? Theme.textFaint : s.pressed ? Theme.accent : Theme.handle
 
         FocusRing {
             visible: s.visualFocus

@@ -3,9 +3,14 @@
 
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QDBusConnection>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#include <QDBusVariant>
 #include <QGuiApplication>
 #include <QImage>
 #include <QMutexLocker>
+#include <QStyleHints>
 #include <algorithm>
 
 Tools::Tools(QObject *parent)
@@ -120,4 +125,68 @@ QString Tools::frameStats()
 void Tools::quit(int code)
 {
     QCoreApplication::exit(code);
+}
+
+namespace {
+const QString kPortal = QStringLiteral("org.freedesktop.portal.Desktop");
+const QString kPortalPath = QStringLiteral("/org/freedesktop/portal/desktop");
+const QString kPortalSettings = QStringLiteral("org.freedesktop.portal.Settings");
+const QString kAppearance = QStringLiteral("org.freedesktop.appearance");
+const QString kScheme = QStringLiteral("color-scheme");
+
+// The number in the portal's answer (`Read` wraps it twice), or -1.
+int schemeOf(const QDBusMessage &answer)
+{
+    if (answer.type() != QDBusMessage::ReplyMessage || answer.arguments().isEmpty())
+        return -1;
+    QVariant v = answer.arguments().constFirst();
+    while (v.canConvert<QDBusVariant>())
+        v = v.value<QDBusVariant>().variant();
+    bool ok = false;
+    const int n = v.toInt(&ok);
+    return ok ? n : -1;
+}
+}
+
+bool Tools::desktopDark()
+{
+    if (!m_asked) {
+        m_asked = true;
+        connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, &Tools::desktopDarkChanged);
+        QDBusConnection bus = QDBusConnection::sessionBus();
+        if (bus.isConnected()) {
+            bus.connect(kPortal, kPortalPath, kPortalSettings, QStringLiteral("SettingChanged"), this, SLOT(portalSaid(QDBusMessage)));
+            // `Read` is in every version of the portal. The first frame waits for it a moment, so the
+            // window doesn't open in the other theme; a portal that is still starting answers later.
+            QDBusMessage ask = QDBusMessage::createMethodCall(kPortal, kPortalPath, kPortalSettings, QStringLiteral("Read"));
+            ask << kAppearance << kScheme;
+            const QDBusMessage answer = bus.call(ask, QDBus::Block, 300);
+            m_scheme = schemeOf(answer);
+            if (answer.type() == QDBusMessage::ErrorMessage && answer.errorName().endsWith(QLatin1String("NoReply"))) {
+                auto *later = new QDBusPendingCallWatcher(bus.asyncCall(ask), this);
+                connect(later, &QDBusPendingCallWatcher::finished, this, [this, later] {
+                    setScheme(schemeOf(later->reply()));
+                    later->deleteLater();
+                });
+            }
+        }
+    }
+    if (m_scheme < 0)
+        return QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+    return m_scheme == 1;
+}
+
+void Tools::setScheme(int scheme)
+{
+    if (scheme < 0 || scheme == m_scheme)
+        return;
+    m_scheme = scheme;
+    emit desktopDarkChanged();
+}
+
+void Tools::portalSaid(const QDBusMessage &signal)
+{
+    const QVariantList a = signal.arguments();
+    if (a.size() == 3 && a[0].toString() == kAppearance && a[1].toString() == kScheme)
+        setScheme(a[2].value<QDBusVariant>().variant().toInt());
 }

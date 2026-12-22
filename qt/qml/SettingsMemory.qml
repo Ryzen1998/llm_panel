@@ -333,7 +333,7 @@ SettingsSheet {
                 width: parent.width
                 height: Math.round(320 * Theme.zoom)
                 radius: Theme.radius
-                color: Theme.inset
+                color: Theme.field
                 border.color: noteText.activeFocus ? Theme.accent : Theme.lineStrong
 
                 ScrollView {

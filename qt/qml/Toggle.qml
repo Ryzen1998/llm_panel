@@ -33,7 +33,7 @@ AbstractButton {
             width: parent.height - 2 * inset
             height: width
             radius: width / 2
-            color: s.checked ? "#ffffff" : s.hovered ? Theme.textDim : Theme.textMuted
+            color: s.checked ? Theme.knobOn : s.hovered ? Theme.textDim : Theme.textMuted
 
             Behavior on x {
                 NumberAnimation {

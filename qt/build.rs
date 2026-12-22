@@ -21,7 +21,7 @@ fn main() {
         "Avatar", "ThoughtPill", "ThoughtText", "ProseText", "CodeBox", "MessageBody", "ChatList", "ChatHeader", "ChatView", "EmptyChat", "BlockFrame", "UserBlock", "TextBlock", "CodeBlock",
         "ArtifactCard", "Composer", "ChatMenu", "CommandPalette", "FindBar", "TestSteps", "ServerLog", "ContextMenu",
         // Settings (design/screens/settings-*.png)
-        "SettingsPage", "SettingsSheet", "SettingSection", "SettingHead", "SettingRow", "SettingsGeneral", "SettingsChat",
+        "SettingsPage", "SettingsSheet", "SettingSection", "SettingHead", "SettingRow", "SettingsGeneral", "ThemeCard", "ThemePicker", "SettingsChat",
         "SettingsModel", "SettingsMemory", "SettingsShortcuts", "SettingsAbout", "SettingsCode", "SettingsSearxng", "ProfileEditor",
         "PresetEditor",
         // Tools, and the quit prompt while something runs
@@ -71,6 +71,8 @@ fn main() {
     let mut builder = CxxQtBuilder::new_qml_module(QmlModule::new("LlmPanel").qml_files(qml))
         .files(files)
         .qt_module("Gui")
+        // the desktop portal, asked whether the desktop is dark (Tools.desktopDark)
+        .qt_module("DBus")
         .qt_module("Quick")
         .qt_module("QuickControls2")
         // the fonts (the same text on Linux and Windows) and the icon

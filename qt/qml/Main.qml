@@ -289,7 +289,7 @@ ApplicationWindow {
     palette.placeholderText: Theme.textMuted
     palette.toolTipBase: Theme.bg4
     palette.toolTipText: Theme.text
-    palette.link: Theme.accent
+    palette.link: Theme.link
     palette.disabled.button: Theme.bg2
     palette.disabled.buttonText: Theme.textFaint
     onArtifactChanged: if (artifact === null) {
@@ -297,6 +297,24 @@ ApplicationWindow {
         paneWide = false;
     }
     onTextSizeChanged: Theme.zoom = zoomFor(textSize)
+    // the theme to show: the settings', or with "system" the one for the desktop's dark or light
+    readonly property string theme: Theme.asked(settings, settings.theme === "system" && Tools.desktopDark)
+    onThemeChanged: showTheme()
+
+    // the Rust side first (the terminal, an artifact's page), then every colour of the window; what
+    // is on the screen already changes where it is
+    function showTheme() {
+        Backend.showTheme(theme);
+        Theme.apply(theme);
+    }
+
+    Connections {
+        function onLookChanged() {
+            win.messages.setLook(Prose.look);
+        }
+
+        target: Prose
+    }
     // a reply that ends while the window isn't in front may be told of (Settings › General)
     onActiveChanged: Backend.setWindowActive(active)
     // how much of the window the user sees: how often the model server and the card are looked at
@@ -379,6 +397,7 @@ ApplicationWindow {
 
     Component.onCompleted: {
         Theme.zoom = zoomFor(textSize);
+        showTheme();
         messages.setLook(Prose.look);
         Tools.watchExposed(win);
         chats.reload();
@@ -1259,6 +1278,10 @@ ApplicationWindow {
         chats: win.chats
         onChatPicked: (id, msg, query) => win.openChat(id, msg, query)
         onCommandPicked: key => {
+            if (key.startsWith("theme:")) {
+                Backend.setSetting("theme", JSON.stringify(key.slice(6)));
+                return;
+            }
             switch (key) {
             case "new":
                 win.newChat();

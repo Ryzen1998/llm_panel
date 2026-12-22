@@ -529,9 +529,11 @@ fn theme(name: &str) -> &'static Theme {
     static T: OnceLock<ThemeSet> = OnceLock::new();
     let ts = T.get_or_init(|| {
         let mut ts = ThemeSet::load_defaults();
-        // the design's own code colours (written by design/src/tokens.py), under the name Theme.syntaxTheme has
-        if let Ok(t) = ThemeSet::load_from_reader(&mut std::io::Cursor::new(include_str!("graphite.tmTheme"))) {
-            ts.themes.insert("graphite".into(), t);
+        // the design's own code colours (written by design/src/tokens.py), by the theme's name
+        for theme in &crate::themes::THEMES {
+            if let Ok(t) = ThemeSet::load_from_reader(&mut std::io::Cursor::new(theme.syntax)) {
+                ts.themes.insert(theme.key.into(), t);
+            }
         }
         ts
     });

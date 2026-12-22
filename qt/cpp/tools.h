@@ -1,6 +1,7 @@
 #pragma once
 // Tools: small things QML needs from C++ (the window grab for screenshots, the clipboard, frame
 // timing for the smoothness numbers, quitting with a code).
+#include <QDBusMessage>
 #include <QElapsedTimer>
 #include <QMutex>
 #include <QObject>
@@ -19,6 +20,10 @@ class Tools : public QObject
     // some of the watched window is on the screen: a compositor that hides a minimised or covered
     // window says so this way, not by the window's state
     Q_PROPERTY(bool exposed READ exposed NOTIFY exposedChanged)
+    // whether the desktop is set to dark, live. The desktop portal says it on Linux: "no preference"
+    // is GNOME's ordinary light mode, where Qt's own colorScheme says dark. Without a portal (and on
+    // Windows) Qt's answer counts. Nothing is asked before the first read.
+    Q_PROPERTY(bool desktopDark READ desktopDark NOTIFY desktopDarkChanged)
 
 public:
     explicit Tools(QObject *parent = nullptr);
@@ -43,13 +48,22 @@ public:
     Q_INVOKABLE void quit(int code);
     bool exposed() const { return m_exposed; }
     Q_INVOKABLE void watchExposed(QQuickWindow *window);
+    bool desktopDark();
     bool eventFilter(QObject *of, QEvent *event) override;
 
 signals:
     void exposedChanged();
+    void desktopDarkChanged();
+
+private slots:
+    void portalSaid(const QDBusMessage &signal);
 
 private:
+    void setScheme(int scheme);
+
     bool m_exposed = true;
+    bool m_asked = false;
+    int m_scheme = -1; // the portal's: 0 no preference, 1 dark, 2 light; -1 no answer
     QElapsedTimer m_clock;
     QMutex m_lock;
     std::vector<double> m_frames;

@@ -43,7 +43,7 @@ SettingsSheet {
                 width: parent.width
                 height: Math.min(Math.round(200 * Theme.zoom), Math.max(Math.round(58 * Theme.zoom), system.implicitHeight + 2))
                 radius: Theme.radius
-                color: Theme.inset
+                color: Theme.field
                 border.color: system.activeFocus ? Theme.accent : Theme.lineStrong
 
                 ScrollView {

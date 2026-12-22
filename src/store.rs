@@ -216,6 +216,12 @@ pub struct Settings {
     pub auto_compact: bool,
     pub compact_at: u32,
     pub text_size: f32,
+    /// The Qt window's theme (`design/system/themes`): one's name, or "system" to go with the
+    /// desktop's light or dark setting, with `theme_light` or `theme_dark`. A name nobody knows is
+    /// Graphite to the window. The egui app has its own look and leaves these alone.
+    pub theme: String,
+    pub theme_light: String,
+    pub theme_dark: String,
     #[serde(default = "default_true")]
     pub sidebar_open: bool,
     #[serde(default = "default_true")]
@@ -294,6 +300,9 @@ impl Default for Settings {
             auto_compact: true,
             compact_at: 85,
             text_size: 14.5,
+            theme: "graphite".into(),
+            theme_light: "chalk".into(),
+            theme_dark: "graphite".into(),
             sidebar_open: true,
             enter_sends: true,
             notify_done: true,
@@ -845,6 +854,16 @@ mod tests {
         assert_eq!((v["think_effort"].as_str(), v["code_effort"].as_str()), (Some("low"), Some("max")));
         let back: Settings = serde_json::from_value(v).unwrap();
         assert_eq!((back.think_effort, back.code_effort), (Effort::Low, Effort::Max));
+    }
+
+    #[test]
+    fn settings_from_before_the_themes_stay_graphite() {
+        let s: Settings = serde_json::from_str(r#"{"thinking": true}"#).unwrap();
+        assert_eq!((s.theme.as_str(), s.theme_light.as_str(), s.theme_dark.as_str()), ("graphite", "chalk", "graphite"));
+        // a name this version doesn't know is kept for the one that does (the window shows Graphite)
+        let s: Settings = serde_json::from_str(r#"{"theme": "system", "theme_light": "fog", "theme_dark": "later"}"#).unwrap();
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!((v["theme"].as_str(), v["theme_light"].as_str(), v["theme_dark"].as_str()), (Some("system"), Some("fog"), Some("later")));
     }
 }
 

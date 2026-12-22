@@ -400,11 +400,13 @@ Rectangle {
             Item {
                 visible: c.kind === "approval" || c.kind === "plan" || c.kind === "mcp"
                 width: parent.width
-                height: Theme.controlLg
+                height: Theme.controlLg + (covers.under ? covers.height + Theme.space4 : 0)
 
                 Row {
+                    id: answers
+
                     visible: c.kind === "approval"
-                    anchors.verticalCenter: parent.verticalCenter
+                    y: Math.round((Theme.controlLg - height) / 2)
                     spacing: Theme.space8
 
                     PushButton {
@@ -429,10 +431,17 @@ Rectangle {
                     }
                 }
 
+                // what Always allow covers: beside the buttons, or under them where there's no room
                 Text {
-                    visible: c.kind === "approval"
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
+                    id: covers
+
+                    readonly property bool under: visible && answers.width + Theme.space16 + implicitWidth > parent.width
+
+                    visible: c.kind === "approval" && text !== ""
+                    x: under ? 0 : parent.width - width
+                    y: under ? Theme.controlLg + Theme.space4 : Math.round((Theme.controlLg - height) / 2)
+                    width: under ? parent.width : implicitWidth
+                    wrapMode: under ? Text.Wrap : Text.NoWrap
                     text: c.kind === "approval" && c.card.always ? c.card.always : ""
                     color: Theme.textMuted
                     font.family: Theme.fontFamily
