@@ -9,11 +9,12 @@ use llm_panel_engine::store::{ModelProfile, Settings};
 use llm_panel_engine::vendor::api::{Trouble, check, list};
 use llm_panel_engine::vendor::{Think, Vendor};
 use serde_json::{Value, json};
+use std::io::BufRead;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const COMPANIES: [Vendor; 3] = Vendor::COMPANIES;
 
@@ -33,16 +34,15 @@ impl Drop for Fake {
 
 impl Fake {
     fn start(name: &str) -> Fake {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let log = std::env::temp_dir().join(format!("locallm-vendors-{}-{name}.jsonl", std::process::id()));
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/dsh/fake_vendors.py");
-        let child = Command::new("python3").arg("-B").arg(script).arg(port.to_string()).arg(&log).stdout(Stdio::null()).spawn().expect("python3 runs the scripted companies");
-        let t0 = Instant::now();
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-            assert!(t0.elapsed() < Duration::from_secs(20), "the scripted companies didn't start");
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        Fake { child, port, log }
+        let child = Command::new("python3").arg("-B").arg(script).arg("0").arg(&log).stdout(Stdio::piped()).spawn().expect("python3 runs the scripted companies");
+        // it takes a port itself and says which: one picked here could be another test's by then
+        let mut fake = Fake { child, port: 0, log };
+        let mut line = String::new();
+        std::io::BufReader::new(fake.child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+        fake.port = line.trim().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("the scripted companies didn't start: {line:?}"));
+        fake
     }
 
     fn profile(&self, v: Vendor, model: &str, key: &str) -> ModelProfile {

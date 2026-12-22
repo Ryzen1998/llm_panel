@@ -45,14 +45,22 @@ pub fn local_profile() -> ModelProfile {
     }
 }
 
-/// A port nothing listens on now (the system's pick, so not 8080 while that is in use).
+/// A port nothing listens on now, for a server started later: below those the system gives to
+/// whoever asks for any (32768 up on Linux), so no other program is handed it in between, and
+/// from a place of this process's own, so two test windows don't pick the same.
 pub fn free_port() -> u16 {
-    loop {
-        let port = TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).expect("a free local port");
-        if port != server::PORT {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    const FROM: u32 = 26000;
+    const COUNT: u32 = 6000;
+    for _ in 0..COUNT {
+        let n = std::process::id().wrapping_mul(7).wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+        let port = (FROM + n % COUNT) as u16;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
             return port;
         }
     }
+    panic!("no free local port");
 }
 
 /// Under test, what Start runs in the fake home: `start-server.sh` (a Basalt profile's launcher)
