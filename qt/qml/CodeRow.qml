@@ -221,7 +221,7 @@ Item {
             implicitHeight: modelWords.implicitHeight
 
             Icon {
-                y: Math.round((Theme.lineHeightCode - height) / 2)
+                y: Math.round((Theme.lineHeightCode - height) / 2) - 1
                 name: r.d.goesTo ? "globe" : "cpu"
                 size: Theme.iconSm
                 color: r.d.goesTo ? Theme.accent : Theme.textMuted

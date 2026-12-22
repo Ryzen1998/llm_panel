@@ -182,8 +182,8 @@ ApplicationWindow {
         if (screen === "code") {
             if (codeScreen.st.running)
                 codeScreen.act("stop", {});
-            else if (codePane)
-                codePane = false;
+            else if (win.codePane)
+                win.codePane = false;
             else
                 return false;
             return true;
