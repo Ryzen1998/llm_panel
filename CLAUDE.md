@@ -36,6 +36,7 @@ project; ignore it here.
   - `basalt/`, `models/`: the engine and model;
   - `jcode/`: the coding agent (`build/` holds LLM Panel's build of it, see "Code screen");
   - `code-review/`: Review mode's snapshots, one folder per project;
+  - `artifact-data/`: what artifacts saved in the Qt app's pane, one file each (see "Saved data");
   - `start-server.sh`: starts the model server.
 - Model server: Basalt v0.8.0 serving `~/local-llm/models/Qwen4-35B-A3B-Unbound-NVFP4.basalt` as **`qwen4-unbound`** at
   `http://127.0.0.1:8080/v1`.
@@ -627,10 +628,10 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/combine`: 850 passed, 12 ignored: 33 unit tests in the egui
-  app, one ignored (the terminal's memory use, run by hand); 485 in the engine, five ignored (among them
+  (as of 2026-12-22, `claude/combine`: 850 passed, 12 ignored; the counts here are of `claude/artifact-pages`: 33 unit tests in the egui
+  app, one ignored (the terminal's memory use, run by hand); 491 in the engine, five ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
-  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 129 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 156 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's), 3 in `cli/tests/command.rs` and 2 in `cli/tests/install.rs`; 40 in `tests/jcode_gate.rs`, 31 in
   `tests/plan_mcp.rs`, 41 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
@@ -1091,8 +1092,11 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   - `pages.rs` changes nothing that moves a line: an error's "line 10" is the page's own (`helper.js` is a file, not
     pasted in). `tailwind3.js` lets pages for Tailwind 3 (`tailwind.config`, `bg-opacity-50`) run on the built-in
     version 4. `react-boot.js` shows a component nobody exported. An SVG's small slips are repaired (`SVG_SLIPS`).
-  - Built in only: React, Babel, Chart.js, D3, Mermaid, Tailwind, Three and two of its controls. Any other address is said
-    to be blocked. A link to another file ("about.html") and a form nothing takes get a note, not an error page.
+  - Built in only (`qt/vendor/README.md` has the versions): React, Babel, Recharts, Lucide (plain and React), Chart.js, D3,
+    Mermaid, Tailwind, Three and two of its controls, jQuery, Bootstrap 5 and Font Awesome 6. Pages for Bootstrap 3 and 4
+    (`bootstrap4.js`, `.css`) and Font Awesome 4 and 5, and its "kit" scripts, work too. Beside Tailwind, Bootstrap and Font
+    Awesome lie in a CSS layer under Tailwind's utilities (`assets::made`). One React always: what needs it takes the page's.
+    Not here: jquery-ui, bootstrap-icons, react-icons. Any other address is said to be blocked. A link to another file ("about.html") and a form nothing takes get a note, not an error page.
 - **What a page asks its window for** (`PageAsks.qml`, for the pane and the apps; `artifacts.rs`, `cpp/artifacts.cpp`):
   - alert, confirm and prompt in our own `AskDialog`, plain text; the third in a run can end them. Copy, and a file to save,
     only after a click in the page: the page around it looks at its own `userActivation`, not at what the artifact says.
@@ -1102,8 +1106,21 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   - A page in a loop holds its process, and the next artifact would never show: `leave` asks it first and ends that
     process by pid (only one of ours) after 0.8 s. While the user is at it, "isn't answering" with Stop it after 5 s.
 - **Saved data (localStorage) is an artifact's own:** its frame's host is made of the chat and the artifact's id
-  (`artifacts::register`), so all its versions share it and no other artifact sees it. In the pane it lasts until LocalLM
-  quits (off the record). An installed app keeps `lpart://localhost` in a profile of its own: never change that.
+  (`artifacts::register`), so all its versions share it and no other artifact sees it. An installed app keeps
+  `lpart://localhost` in a profile of its own: never change that.
+  - **It stays after a quit, kept by LocalLM itself** (`qt/src/saved.rs`), not by the web engine: the pane's profile is off
+    the record as before, so no cookies, cache or IndexedDB reach the disk. One file an artifact,
+    `~/local-llm/artifact-data/<host>.json` (0600, folder 0700).
+  - A hidden frame of the same host (`artifact-keep.html`, `lpart://<host>/keep`) fills localStorage before the artifact's
+    frame loads and tells the page around it of each change, which goes by `POST llmpanel://localhost/keep/<host>/<turn>`.
+    A clear raises the turn, so a late write is refused. `/a/…` and `/keep` answer only the page around or the same host.
+  - Written about 0.3 s after a change (then every 2 s at most) and at quit, by rename. A damaged file is put aside; one
+    another program wrote is merged; a failed write is told once and tried again every 10 s.
+  - Limits: 20 MB an artifact (a page's own quota, about 5 million characters, comes first), 100 MB in all, the longest
+    unused going first. A temporary chat's stays in memory until the chat is saved; a deleted chat's goes at once.
+  - Clearing: the pane's database button (`ArtifactSaves.qml`, shown only when something is saved), Settings › Chat.
+  - Install as app copies it (`apps/<id>/start-data.json`, taken in at the first start, then removed); from then on the two
+    are apart. A saved page or one opened in the browser starts empty.
 - The pane goes by contents, not by number: Try again and an edit write "v2" anew (`messages::versions_of`), and then it
   says the chat no longer shows this one. An installed app is offered such a version too (`rewritten` in `apps.rs`).
 - An artifact outside the window (`qt/src/standalone.rs`, `standalone.html`; `Backend.saveArtifact`,
@@ -1194,7 +1211,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (129, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 3 (a full disk, steps on the
+  - Unit tests (156, among them `saved.rs`'s 10, the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 3 (a full disk, steps on the
     design's rows, times and sizes); `rows.rs`'s 7 (code that grows on screen against code set whole, in a child process with an offscreen window; streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 37 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
@@ -1213,6 +1230,10 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   - Artifact checks in drive.py: `wheelcheck` (one wheel notch, grabs before and after), `sandbox` (each Chromium
     process's seccomp, no_new_privs and namespaces), `canary` / `canaryreport` (`qt/kit/canary.html` tries every way
     out to a local listener, which must see nothing). The window's `card`, `where`, `hover` and `focus` steps help.
+  - Artifact scenarios (each header says what to seed): `artifact-libs.txt` (every built-in library in pages as a small model
+    writes them, and two that aren't there), `artifact-saves.sh` (a quit, a crash, odd strings, 1 MB, clearing, a
+    temporary and a deleted chat, and `saves-thief.html`, an artifact after another's data), `saves-look.txt` (its pictures).
+    A request's body is read in a loop (`takeBody` in `cpp/artifacts.cpp`): `readAll()` hangs the window from about 16 KB.
   - Code scenarios (`code-run.sh <scenario>`: the scripted model on its own port, a seeded project with git, the
     user's dsh with its own home in the fake one): `code-empty.txt` (`CODE_NO_DSH=1`), `code-task.txt`,
     `code-plan.txt`, `code-settings.txt`, `code-mcp.txt` (`CODE_MCP_ECHO=1`), `code-quit.txt`, `code-more.txt`,
@@ -1317,6 +1338,10 @@ Windows PC).
   own SearXNG): nothing that would hold up an install. A search takes 1.6 to 3.7 s; Plan searched, opened pages and planned with no card;
   an address of this computer asked first; an MCP server added while a session was open was used 2.6 s later. 804 workspace
   tests and 61 jail tests (with and without a saved key) pass. What it found is fixed on `claude/small-fixes-4`.
+- **2026-12-22, more for artifacts** (branch `claude/artifact-pages`, from `claude/combine`; not merged): Recharts, Lucide, jQuery,
+  Bootstrap and Font Awesome are built in (2.4 MB; the program goes from 43.7 to 46.5 MB), and what an artifact saves is
+  there after a quit (see "What models really write" and "Saved data" under "Qt app"). Start, memory and how fast a page
+  opens stay within the noise of the runs before. The canary hears nothing. Not tried: a real model, the real screen, Windows.
 - **2026-12-22, artifacts looked through** (branch `claude/artifacts-check`, in `claude/combine`, not in
   `main` yet):
   about twenty faults, see "What models really write", "What a page asks its window for" and "Saved data" under "Qt app".
