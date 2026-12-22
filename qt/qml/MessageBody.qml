@@ -12,9 +12,26 @@ Column {
     property bool writing: false
     property color ink: Theme.textProse
     readonly property var list: blocks !== "" ? JSON.parse(blocks) : []
+    readonly property int count: list.length
+
+    // one entry a block: a Repeater given a number makes every item again whenever it changes, a
+    // model only the ones that come or go
+    function fit() {
+        while (slots.count > count)
+            slots.remove(slots.count - 1);
+        while (slots.count < count)
+            slots.append({});
+    }
+
+    onCountChanged: fit()
+    Component.onCompleted: fit()
+
+    ListModel {
+        id: slots
+    }
 
     Repeater {
-        model: m.list.length
+        model: slots
 
         Item {
             id: one
@@ -22,7 +39,7 @@ Column {
             required property int index
             readonly property var block: m.list[index] || ({})
             readonly property bool code: block.k === "code"
-            readonly property bool last: index === m.list.length - 1
+            readonly property bool last: index === m.count - 1
             readonly property string html: block.html || ""
 
             width: m.width

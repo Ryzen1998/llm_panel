@@ -28,18 +28,24 @@ Item {
     readonly property int lastBelow: table ? Theme.blockGap + 1 : 0
     // where the lines under a table's rows go (Prose.table says why they are laid over the text)
     readonly property int columns: table ? (html.match(/<th /g) || []).length : 0
+    // (`length` tells of new words as `text` does; reading `text` would have Qt write the whole
+    // block out as HTML again at each one)
     readonly property var rowEnds: {
-        body.text;
+        if (!table)
+            return [];
+        body.length;
         body.width;
         body.contentHeight;
-        return table ? Prose.rowEnds(body, columns) : [];
+        return Prose.rowEnds(body, columns);
     }
     // where inline code stands, for the chips behind it
     readonly property var chips: {
-        body.text;
+        if (!html.includes("&nbsp;<code"))
+            return [];
+        body.length;
         body.width;
         body.contentHeight;
-        return html.includes("&nbsp;<code") ? Prose.chips(body) : [];
+        return Prose.chips(body);
     }
     // a table takes the width its words ask for, up to its place; past that each column keeps
     // enough for a few words and for its longest one, and the table scrolls. (`natural` and
@@ -179,7 +185,6 @@ Item {
         sourceComponent: Rectangle {
             // where the text ends now; it moves as the text grows
             readonly property rect end: {
-                body.text;
                 body.width;
                 body.contentHeight;
                 return b.html !== "" ? body.positionToRectangle(body.length) : Qt.rect(0, 0, 0, Theme.lineHeightProse);

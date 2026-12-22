@@ -948,6 +948,22 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     app's window and storage, Internet off and on against local canaries with a hosts file for rebinding,
     Remove from the window and from Settings); `apps_gallery.py` draws the screens from `qt/qml`;
     `apps/compare.py` puts the two side by side; `net_check.py` (curl) and `net_canary.py` check the proxy.
+- Shared look (polish, 2026-12-22; SPEC sections 3, 5 and 7):
+  - A message's words are drawn by shared parts: `MessageBody` (a whole message from `Backend.blocks(text, look)` or the
+    Code rows' `blocks` role), `ProseText` (rich text, tables that scroll sideways, code chips), `CodeBox`; `Avatar`,
+    `ThoughtPill`, `ThoughtText`. A user's message (`markdown::user_blocks`) stays as typed but for closed fences and
+    backticks. Inline code has a no-break space at each end, by which `Prose.chips` finds it: no `white-space:nowrap` there.
+  - `code_rows::places` works out what a row shows of its neighbours (`Place`: the head, the gap over it, a thought folded
+    into the head or the step after it, a blank one hidden), compared in `List::sync`.
+  - `Toast` is a stack: `show(words, bad, stay)`. Errors stay by their length with a ×; `stay` (the core's
+    `load_error`, sent through `Out::Toast`) until closed; the time runs only while the window is active and drawn.
+  - `StatusBar` says only what shows nowhere else; the git branch is read from `.git/HEAD` (`code::git_branch`, every 2 s
+    at most while the Code screen is open).
+  - A new chat's composer sits in the middle (`EmptyChat.composerY`, `Main.qml`'s `settle`), at the foot at once when the
+    system asks for less motion (`win.calm`).
+  - Narrow windows: hints, then words, then the thing itself go (`head.tight`, `bar.narrow` / `tiny`); a plan's card
+    scrolls in the `room` left. The rail's dot opens the model menu with Start and Stop, and `win.note` says so.
+  - Words are `textMuted` or lighter; `textFaint` is for disabled, decoration and line numbers.
 - Tests and test windows: a fake HOME always. `LLM_PANEL_QT_DEMO=1 HOME=<fake> locallm-app --demo-data` writes 12
   made-up chats (one of 500 messages, one with an artifact of each kind) and settings that name no model server; it
   refuses the real home or a folder with chats. `LLM_PANEL_QT_STEPS` (`;`-separated, then more on stdin) drives the
@@ -1004,6 +1020,11 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   - Company models: `CODE_VENDORS=PORT code-run.sh` starts `fake_vendors.py` too and turns the choice of models on
     (`LLM_PANEL_QT_CODE_VENDORS`): `profiles.txt` (the editor), `code-models.txt`, `code-models-more.txt`. Steps:
     `editor:ACT[=VALUE]`, `codemenu:model`, `codewait:server|waits|need`. Without it Code uses one scripted model.
+  - Polish scenarios: `polish-code.txt` (the transcript's rhythm, tables, plan; with `code-run.sh`), `polish-chat.txt`,
+    `polish-new.txt` (a new chat, the messages over the composer), `polish-models.txt` (40 models, less motion) and
+    `polish-rail.txt` (Start and Stop from the rail). Steps: `toast:!TEXT` (an error), `toast:!!TEXT` (stays),
+    `manymodels:N`, `calm:1`. `key` goes to the window with the focus and doesn't wait for `app` steps: put a `mark`
+    before it, and run scenarios with keys one at a time on a display.
   - Parity scenarios: `parity-temp.txt` (temporary chats, instructions, presets, Compact's menu), `parity-chat.txt` (on
     a home seeded by `parity-seed.py`, run with `design/qt/drive.py`: edit, Get a reply, files and summary in full,
     folders, text size, Esc, artifacts saved), `parity-code.txt` (with `code-run.sh`: the Code screen's keys).
@@ -1062,6 +1083,12 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, polish** (branch `claude/qt-polish`, not merged): the Code transcript has Chat's rhythm and drawing, blank
+  thoughts are gone and others fold into the head or a step, tables and inline code follow the design, small text is
+  12 px at 4.5 : 1 or better, the status bar repeats nothing and has the git branch, a new chat's composer starts in the
+  middle, errors stay until they can be read, menus stay in the window and scroll. In small windows the Code header,
+  cards, composer, MCP tabs and About no longer draw over themselves, and the model can be started from the rail (there
+  was no way before). See "Shared look" under "Qt app".
 - **2026-12-22, models from companies** (branch `claude/model-vendors`, not merged into main; it has `claude/qt-combine`
   `129971c` in it): DeepSeek, OpenAI and Anthropic with the user's own keys in Chat and Code, a key file, and a model for
   Plan and one for Build (see "Models from companies"). A plan's row now says "you approved it". 688 workspace tests, 46
