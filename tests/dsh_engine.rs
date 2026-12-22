@@ -2102,6 +2102,38 @@ mod backend {
         }
     }
 
+    /// The summary's request starts as the last step's did, its Think level too (dsh leaves that out:
+    /// `gate.mjs` puts it back). Else the model server's cache of the conversation is of no use to it.
+    #[test]
+    fn a_summary_is_asked_at_the_sessions_level() {
+        if !enabled("a_summary_is_asked_at_the_sessions_level") {
+            return;
+        }
+        for (level, wire) in [("low", "low"), ("off", "none"), ("max", "max")] {
+            let mut a = agent(&format!("backend-summary-{level}"));
+            let sid = a.session(ApprovalMode::Turbo);
+            a.send(Cmd::SetReasoningEffort { session_id: sid.clone(), effort: level.into() });
+            a.until(30, |e| matches!(e, Ev::ModelInfo { .. }));
+            let from = log_lines();
+            for words in ["Thanks, first question", "Thanks, second question"] {
+                a.say_to(&sid, words);
+                a.turn_done(&sid, 60);
+            }
+            a.send(Cmd::Compact { session_id: sid.clone() });
+            let Ev::Compacted { message, .. } = a.until(180, |e| matches!(e, Ev::Compacted { .. })) else { unreachable!() };
+            assert!(!message.starts_with("Cannot compact"), "{message}");
+            let reqs: Vec<serde_json::Value> = requests_since(from).into_iter().filter(|r| r.pointer("/body/tools").is_some()).map(|r| r["body"].clone()).collect();
+            let [.., step, summary] = &reqs[..] else { panic!("{} requests", reqs.len()) };
+            let (was, now) = (step["messages"].as_array().unwrap(), summary["messages"].as_array().unwrap());
+            assert!(now.last().unwrap().to_string().contains("CONTEXT CHECKPOINT COMPACTION"), "{:?}", now.last());
+            assert_eq!(now[..was.len()], was[..], "the same messages, then more");
+            for k in ["tools", "reasoning_effort", "chat_template_kwargs", "temperature", "top_p"] {
+                assert_eq!(summary[k], step[k], "{level}: {k}");
+            }
+            assert_eq!(summary["reasoning_effort"], wire);
+        }
+    }
+
     /// A step whose command goes on in the background is marked with its Running-list row, and
     /// when the command ends the step says how and after how long: an exit with its code, and a
     /// server ended by the row's Stop. The history keeps both.
