@@ -652,10 +652,10 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/combine`: @@PASSED@@: 33 unit tests in the egui
-  app, one ignored (the terminal's memory use, run by hand); @@ENGINE@@ in the engine, five ignored (among them
+  (as of 2026-12-22, `claude/combine`: 931 passed, 16 ignored: 33 unit tests in the egui
+  app, one ignored (the terminal's memory use, run by hand); 505 in the engine, five ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
-  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 168 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 169 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's), 3 in `cli/tests/command.rs` and 2 in `cli/tests/install.rs`; 40 in `tests/jcode_gate.rs`, 31 in
   `tests/plan_mcp.rs`, 41 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
