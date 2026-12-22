@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html><head><title>Landing page</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+tailwind.config = { darkMode: 'class', theme: { extend: { colors: { primary: '#ff0066', brand: { 500: '#00aa55', DEFAULT: '#112233' } }, fontFamily: { display: ['Georgia', 'serif'] }, borderRadius: { huge: '40px' },
+  animation: { float: 'float 3s ease-in-out infinite' }, keyframes: { float: { '0%, 100%': { transform: 'translateY(0)' }, '50%': { transform: 'translateY(-10px)' } } } } } }
+</script>
+</head><body class="p-8">
+<h1 id="a" class="text-3xl font-display text-primary">Acme</h1>
+<button id="b" class="bg-brand-500 text-white px-4 py-2 rounded-huge animate-float">Buy</button>
+<div id="c" class="border p-4 mt-4">A card with a border</div>
+<div id="d" class="bg-black bg-opacity-50 h-10 mt-4">An overlay</div>
+<div class="dark"><p id="e" class="text-black dark:text-white">x</p></div>
+<script>setTimeout(() => { const s = (i, p) => getComputedStyle(document.getElementById(i))[p];
+__lpReport("CHECK tailwind primary=" + s("a","color") + " font=" + s("a","fontFamily") + " brand=" + s("b","backgroundColor") + " radius=" + s("b","borderRadius") + " anim=" + s("b","animationName") + " border=" + s("c","borderTopColor") + " overlay=" + s("d","backgroundColor") + " dark=" + s("e","color")); }, 1500)</script>
+</body></html>

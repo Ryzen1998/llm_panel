@@ -8,7 +8,7 @@
 //!
 //! The helper script (`helper.js`) reports errors, blocked requests and link clicks to the window
 //! around the frame, which shows them; the frame can't open anything itself.
-use pulldown_cmark::{Options, Parser, html};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 use crate::theme::{self, Theme};
 use serde_json::{Map, Value, json};
 
@@ -69,6 +69,11 @@ pub struct Version {
 }
 
 impl Version {
+    /// The source as the file beside the page has it.
+    pub fn file_source(&self) -> String {
+        if self.kind == Kind::Svg { svg_source(&self.source) } else { self.source.clone() }
+    }
+
     /// Names the version's page and source (stable across runs, for the same text).
     pub fn hash(&self) -> String {
         // FNV-1a: a stable 64-bit name, no dependency needed
@@ -81,7 +86,11 @@ impl Version {
     }
 }
 
-const HELPER: &str = include_str!("helper.js");
+/// The helper (`helper.js`), as a file of its own: nothing of ours moves the lines of the
+/// artifact's source, so the line an error names is the source's.
+const HELPER: &str = "<script src=\"/lib/lp/helper.js\"></script>";
+/// Tailwind with version 3's config and defaults (`tailwind3.js`).
+const TAILWIND3: &str = "<script src=\"/lib/lp/tailwind3.js\"></script>";
 const REACT_BOOT: &str = include_str!("react-boot.js");
 
 /// Where bare module names point (merged into a page's own import map, if it has one).
@@ -196,23 +205,53 @@ addEventListener("message", (e) => {
 /// The model's page, made to work offline: CDN library URLs point at the built-in copies, bare
 /// imports resolve through an import map, and the helper script comes first.
 pub fn html_page(source: &str) -> String {
-    let mut doc = rewrite_urls(source);
+    let mut doc = drop_integrity(&rewrite_urls(source));
     let lower = doc.to_ascii_lowercase();
     // a fragment (no document around it) gets one, so it doesn't render in quirks mode
     if !lower.contains("<html") && !lower.contains("<body") && !lower.contains("<!doctype") {
         doc = format!(
-            "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n</head>\n<body>\n{doc}\n</body>\n</html>\n"
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"></head><body>{doc}\n</body>\n</html>\n"
         );
     }
-    let mut head = format!("<style>{SCROLLBAR_CSS}</style><script>{HELPER}</script>");
+    let mut head = format!("<style>{}</style>{HELPER}", SCROLLBAR_CSS.replace('\n', " "));
     match merge_import_map(&doc) {
         Some(merged) => doc = merged,
         None => head.push_str(&import_map()),
     }
-    if wants_tailwind_css(source) && !doc.contains("/lib/tailwind.js") {
+    let css = wants_tailwind_css(source) && !doc.contains("/lib/tailwind.js");
+    // a page that names version 4 is written for it
+    if (css || doc.contains("/lib/tailwind.js")) && !source.contains("@tailwindcss/browser") && !source.contains("@import \"tailwindcss\"") {
+        head.push_str(TAILWIND3);
+        // version 3's directives: the library brings its layers itself
+        for part in ["base", "components", "utilities"] {
+            doc = doc.replace(&format!("@tailwind {part};"), "");
+        }
+    }
+    if css {
         head.push_str("<script src=\"/lib/tailwind.js\"></script>");
     }
     inject_head(&doc, &head)
+}
+
+/// Without the `integrity="sha…"` of scripts and stylesheets: it is of the CDN's file, and the
+/// built-in copy, of another version, would be refused for it.
+fn drop_integrity(doc: &str) -> String {
+    let mut out = String::with_capacity(doc.len());
+    let mut rest = doc;
+    while let Some(i) = rest.find("integrity=") {
+        let value = &rest[i + "integrity=".len()..];
+        let end = value.chars().next().filter(|q| matches!(q, '"' | '\'') && value[1..].starts_with("sha")).and_then(|q| value[1..].find(q));
+        let in_tag = rest[..i].ends_with(char::is_whitespace);
+        out.push_str(&rest[..i]);
+        rest = match end {
+            Some(end) if in_tag => &value[end + 2..],
+            _ => {
+                out.push_str("integrity=");
+                value
+            }
+        };
+    }
+    out + rest
 }
 
 /// Puts `html` at the start of the page's head (or where it would be).
@@ -294,8 +333,10 @@ pub fn rewrite_urls(src: &str) -> String {
         let url = &src[i..end];
         let local = if is_rel_lib {
             Some(format!("/{}", url.trim_start_matches("./")))
+        } else if in_link(src, i) {
+            None
         } else {
-            local_for(url, in_module(src, i))
+            local_for(url, || in_module(src, i))
         };
         if let Some(local) = local {
             out.push_str(&src[last..i]);
@@ -306,6 +347,15 @@ pub fn rewrite_urls(src: &str) -> String {
     }
     out.push_str(&src[last..]);
     out
+}
+
+/// Whether the address at `at` is where an `<a>` or an `<area>` leads: a credit ("Made with D3"),
+/// not something the page loads.
+fn in_link(src: &str, at: usize) -> bool {
+    let Some(open) = src[..at].rfind('<') else { return false };
+    let tag = &src[open + 1..at];
+    let name = tag.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("");
+    !tag.contains('>') && (name.eq_ignore_ascii_case("a") || name.eq_ignore_ascii_case("area"))
 }
 
 /// Whether the text at `at` is in module code (or a module script's `src`, or an import map),
@@ -381,7 +431,8 @@ fn package_of(url: &str) -> Option<(String, String)> {
 }
 
 /// The built-in copy for a library URL, if there is one.
-fn local_for(url: &str, module: bool) -> Option<String> {
+/// `in_module` tells whether module code asks (looked at only for a library: it reads the page so far).
+fn local_for(url: &str, in_module: impl Fn() -> bool) -> Option<String> {
     let lower = url.to_ascii_lowercase();
     if lower.contains("fonts.googleapis.com/") {
         return Some("data:text/css,".into());
@@ -401,6 +452,13 @@ fn local_for(url: &str, module: bool) -> Option<String> {
         "d3" => "d3",
         p if p.starts_with("d3-") => "d3",
         "three" | "three.js" => {
+            // the plain scripts older pages load beside three.js; one that isn't built in stays as it
+            // is, to be reported
+            if let Some(i) = sub.find("examples/js/") {
+                let name = sub[i + "examples/js/".len()..].rsplit('/').next().unwrap_or("");
+                let path = format!("three/classic/{name}");
+                return crate::assets::lib(&path).map(|_| format!("/lib/{path}"));
+            }
             for marker in ["examples/jsm/", "addons/"] {
                 if let Some(i) = sub.find(marker) {
                     return Some(format!("/lib/three/addons/{}", &sub[i + marker.len()..]));
@@ -420,9 +478,13 @@ fn local_for(url: &str, module: bool) -> Option<String> {
         _ => return None,
     };
     // a module build by its name, even outside module code
-    let module = module || sub_lower.contains(".module.") || sub_lower.ends_with(".mjs") || sub_lower.contains("+esm") || sub_lower.contains("/esm");
+    let module = sub_lower.contains(".module.") || sub_lower.ends_with(".mjs") || sub_lower.contains("+esm") || sub_lower.contains("/esm");
     let module = module || url.contains("esm.sh/") || url.contains("skypack.dev/") || url.contains("esm.run/") || url.contains("jspm");
-    Some(if module { format!("/lib/esm/{lib}.js") } else { format!("/lib/{lib}.js") })
+    // the libraries' own sites have pages too: only a script is one
+    if (lower.contains("//d3js.org") || lower.contains("//threejs.org")) && !sub_lower.ends_with("js") {
+        return None;
+    }
+    Some(if module || in_module() { format!("/lib/esm/{lib}.js") } else { format!("/lib/{lib}.js") })
 }
 
 // ------------------------------------------------------------------ react
@@ -469,8 +531,9 @@ pub fn react_page(title: &str, source: &str) -> String {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
-<script>{HELPER}</script>
+{HELPER}
 {import_map}
+{TAILWIND3}
 <script src="/lib/tailwind.js"></script>
 <script src="/lib/react.js"></script>
 <script src="/lib/react-dom.js"></script>
@@ -499,6 +562,44 @@ body {{ font-family: Inter, system-ui, sans-serif; }}
 
 // ------------------------------------------------------------------ svg
 
+/// The image's source as it's shown: with the namespaces a model leaves out. In a page they aren't
+/// needed; in a file of its own the image is nothing without them.
+pub fn svg_source(source: &str) -> String {
+    let lower = source.to_ascii_lowercase();
+    let Some(at) = lower.find("<svg").map(|i| i + 4) else { return source.to_string() };
+    let tag = &lower[at..lower[at..].find('>').map_or(lower.len(), |i| at + i)];
+    let mut add = String::new();
+    if !tag.contains("xmlns=") {
+        add.push_str(" xmlns=\"http://www.w3.org/2000/svg\"");
+    }
+    if lower.contains("xlink:") && !tag.contains("xmlns:xlink") {
+        add.push_str(" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
+    }
+    format!("{}{add}{}", &source[..at], &source[at..])
+}
+
+/// An image with a slip in it (a bare `&`, a tag never closed) is read again as a web page would
+/// read it, which forgives those; what can't be shown even so says why.
+const SVG_SLIPS: &str = r#"<script>
+document.querySelector("img").addEventListener("error", async (e) => {
+  const img = e.target;
+  const source = await (await fetch("source.svg")).text();
+  const why = new DOMParser().parseFromString(source, "image/svg+xml").querySelector("parsererror");
+  const svg = new DOMParser().parseFromString(source, "text/html").querySelector("svg");
+  const words = "The image has an error" + (why ? ": " + ((why.querySelector("div") || why).textContent.trim().split("\n")[0]) : ".");
+  const fail = () => {
+    const box = document.createElement("div");
+    box.className = "lp-fail";
+    box.textContent = words;
+    img.replaceWith(box);
+    window.__lpReport && window.__lpReport(words);
+  };
+  if (!svg || !svg.childElementCount) return fail();
+  img.addEventListener("error", fail, { once: true });
+  img.src = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: "image/svg+xml" }));
+}, { once: true });
+</script>"#;
+
 pub fn svg_page(title: &str) -> String {
     format!(
         r#"<!DOCTYPE html>
@@ -506,7 +607,7 @@ pub fn svg_page(title: &str) -> String {
 <head>
 <meta charset="utf-8">
 <title>{title}</title>
-<script>{HELPER}</script>
+{HELPER}
 {FOLLOW}
 <style>
 {vars}{BASE_CSS}
@@ -517,9 +618,11 @@ html[data-lp-bg="light"] body {{ background: #ffffff; }}
 html[data-lp-bg="dark"] body {{ background: var(--bg); }}
 html[data-lp-bg="checker"] body {{ background: repeating-conic-gradient(#d9dce3 0% 25%, #ffffff 0% 50%) 0 0 / 20px 20px; }}
 img {{ width: 100%; height: 100%; object-fit: contain; display: block; }}
+.lp-fail {{ max-width: 720px; margin: 8vh auto 0; padding: 16px 18px; border-radius: 12px; border: 1px solid var(--err-line);
+  background: linear-gradient(var(--err-soft), var(--err-soft)), var(--bg); color: var(--text); }}
 </style>
 </head>
-<body><img src="source.svg" alt="{title}"></body>
+<body><img src="source.svg" alt="{title}">{SVG_SLIPS}</body>
 </html>
 "#,
         title = esc(title),
@@ -579,17 +682,95 @@ fn mermaid_vars(t: &Theme) -> Value {
         ("git1", "synFunction"),
         ("git2", "ok"),
         ("git3", "warn"),
+        ("git4", "synKeyword"),
+        ("git5", "bad"),
+        ("gitBranchLabel0", "bg1"),
+        ("gitBranchLabel1", "bg1"),
+        ("gitBranchLabel2", "bg1"),
+        ("gitBranchLabel3", "bg1"),
+        ("gitBranchLabel4", "bg1"),
+        ("gitBranchLabel5", "bg1"),
+        ("commitLabelColor", "textProse"),
+        ("commitLabelBackground", "bg2"),
+        ("tagLabelColor", "text"),
+        ("tagLabelBackground", "bg3"),
+        ("tagLabelBorder", "lineStrong"),
+        // tables (entities)
+        ("rowOdd", "bg2"),
+        ("rowEven", "bg3"),
+        ("attributeBackgroundColorOdd", "bg2"),
+        ("attributeBackgroundColorEven", "bg3"),
+        // gantt
+        ("sectionBkgColor", "bg2"),
+        ("sectionBkgColor2", "bg2"),
+        ("altSectionBkgColor", "bg1"),
+        ("gridColor", "line"),
+        ("taskBkgColor", "bg4"),
+        ("taskBorderColor", "lineStrong"),
+        ("taskTextColor", "text"),
+        ("taskTextLightColor", "text"),
+        ("taskTextDarkColor", "text"),
+        ("taskTextOutsideColor", "textProse"),
+        ("activeTaskBkgColor", "accentSoft"),
+        ("activeTaskBorderColor", "accent"),
+        ("doneTaskBkgColor", "bg3"),
+        ("doneTaskBorderColor", "lineStrong"),
+        ("critBkgColor", "badSoft"),
+        ("critBorderColor", "bad"),
+        ("todayLineColor", "accent"),
+        // quadrants
+        ("quadrant1Fill", "bg3"),
+        ("quadrant2Fill", "bg2"),
+        ("quadrant3Fill", "bg3"),
+        ("quadrant4Fill", "bg2"),
+        ("quadrant1TextFill", "textProse"),
+        ("quadrant2TextFill", "textProse"),
+        ("quadrant3TextFill", "textProse"),
+        ("quadrant4TextFill", "textProse"),
+        ("quadrantPointFill", "accent"),
+        ("quadrantPointTextFill", "text"),
+        ("quadrantXAxisTextFill", "textProse"),
+        ("quadrantYAxisTextFill", "textProse"),
+        ("quadrantTitleFill", "text"),
+        ("quadrantInternalBorderStrokeFill", "line"),
+        ("quadrantExternalBorderStrokeFill", "lineStrong"),
     ];
+    /// The colours of what a diagram tells apart (branches, periods, plots, people), in turn; the
+    /// words on them are the page's own background.
+    const TURNS: [&str; 6] = ["accent", "synFunction", "ok", "warn", "synKeyword", "bad"];
     let mut v = json!({"darkMode": t.dark, "fontFamily": "Inter, system-ui, sans-serif", "fontSize": "15px"});
     for (name, token) in OF {
         v[*name] = t.css(token).into();
     }
+    let turns = TURNS.map(|c| t.css(c));
+    // (the eyes and mouth on a journey's faces are always a middle grey)
+    v["faceColor"] = t.css(if t.dark { "warn" } else { "bg3" }).into();
+    for i in 0..12 {
+        v[format!("cScale{i}")] = turns[i % 6].into();
+        v[format!("cScalePeer{i}")] = turns[i % 6].into();
+        v[format!("cScaleInv{i}")] = t.css("lineStrong").into();
+        v[format!("cScaleLabel{i}")] = t.css("bg1").into();
+    }
+    for i in 0..8 {
+        v[format!("fillType{i}")] = t.css(if i % 2 == 0 { "bg3" } else { "bg4" }).into();
+    }
+    let (words, axis) = (t.css("textProse"), t.css("lineStrong"));
+    v["xyChart"] = json!({
+        "backgroundColor": t.css("bg1"), "titleColor": t.css("text"), "plotColorPalette": turns.join(","),
+        "xAxisLabelColor": words, "xAxisTitleColor": words, "xAxisTickColor": axis, "xAxisLineColor": axis,
+        "yAxisLabelColor": words, "yAxisTitleColor": words, "yAxisTickColor": axis, "yAxisLineColor": axis,
+    });
+    // (a setting of the journey's own, not a variable: `mermaid_init` takes it out)
+    v["lpJourney"] = json!({
+        "actorColours": turns, "sectionFills": [t.css("bg3"), t.css("bg4")], "sectionColours": [t.css("text")],
+    });
     v
 }
 
 fn mermaid_init(t: &Theme) -> String {
     format!(
-        r#"const lpMermaid = (vars) => mermaid.initialize({{
+        r#"const lpMermaid = ({{ lpJourney, ...vars }}) => mermaid.initialize({{
+  journey: lpJourney,
   startOnLoad: false,
   securityLevel: "strict",
   theme: "base",
@@ -608,7 +789,7 @@ pub fn mermaid_page(title: &str) -> String {
 <head>
 <meta charset="utf-8">
 <title>{title}</title>
-<script>{HELPER}</script>
+{HELPER}
 {FOLLOW}
 <style>
 {vars}{BASE_CSS}
@@ -658,6 +839,30 @@ window.lpDraw = (vars) => {{ lpMermaid(vars); draw(); }};
 
 // ------------------------------------------------------------------ markdown
 
+/// Gives each heading the name links in the document use for it, as on GitHub: "What's next?" is
+/// `#whats-next`, a second one `#whats-next-1`.
+fn name_headings(events: &mut [Event]) {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for i in 0..events.len() {
+        if !matches!(&events[i], Event::Start(Tag::Heading { id: None, .. })) {
+            continue;
+        }
+        let words: String = events[i + 1..]
+            .iter()
+            .take_while(|e| !matches!(e, Event::End(TagEnd::Heading(_))))
+            .filter_map(|e| if let Event::Text(t) | Event::Code(t) = e { Some(t.as_ref()) } else { None })
+            .collect();
+        let name: String =
+            words.trim().to_lowercase().chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).map(|c| if c == ' ' { '-' } else { c }).collect();
+        let n = seen.entry(name.clone()).or_insert(0);
+        let name = if *n == 0 { name } else { format!("{name}-{n}") };
+        *n += 1;
+        if let Event::Start(Tag::Heading { id, .. }) = &mut events[i] {
+            *id = Some(name.into());
+        }
+    }
+}
+
 pub fn markdown_html(source: &str) -> String {
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
@@ -665,7 +870,9 @@ pub fn markdown_html(source: &str) -> String {
     opts.insert(Options::ENABLE_TASKLISTS);
     opts.insert(Options::ENABLE_FOOTNOTES);
     let mut body = String::new();
-    html::push_html(&mut body, Parser::new_ext(source, opts));
+    let mut events: Vec<Event> = Parser::new_ext(source, opts).collect();
+    name_headings(&mut events);
+    html::push_html(&mut body, events.into_iter());
     // ```mermaid blocks become diagrams
     body.replace("<pre><code class=\"language-mermaid\">", "<pre class=\"mermaid\">")
         .split("<pre class=\"mermaid\">")
@@ -699,7 +906,7 @@ pub fn markdown_page(title: &str, source: &str) -> String {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
-<script>{HELPER}</script>
+{HELPER}
 {FOLLOW}
 <style>
 {vars}{BASE_CSS}
@@ -791,7 +998,7 @@ import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.mi
     #[test]
     fn the_helper_goes_first_in_the_head() {
         let out = html_page("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<title>x</title><header>h</header></head><body>b</body></html>");
-        let helper = out.find("__lpReport").unwrap();
+        let helper = out.find("lp/helper.js").unwrap();
         assert!(out.find("<head>").unwrap() < helper && helper < out.find("<title>").unwrap(), "{out}");
         assert!(out.contains("type=\"importmap\""));
         // `<header>` isn't the head
@@ -809,8 +1016,8 @@ import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.mi
     fn a_fragment_gets_a_document() {
         let out = html_page("<div id=app></div><script>app.textContent = 'hi'</script>");
         assert!(out.starts_with("<!DOCTYPE html>"));
-        assert!(out.contains("<body>\n<div id=app>"));
-        assert!(out.find("__lpReport").unwrap() < out.find("<body>").unwrap());
+        assert!(out.contains("<body><div id=app>"));
+        assert!(out.find("lp/helper.js").unwrap() < out.find("<body>").unwrap());
     }
 
     #[test]
@@ -833,12 +1040,81 @@ import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.mi
     #[test]
     fn markdown_documents_and_their_diagrams() {
         let page = markdown_page("Notes", "# Plan\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```mermaid\ngraph TD; A-->B\n```\n\n```rust\nfn main() {}\n```\n");
-        assert!(page.contains("<h1>Plan</h1>"));
+        assert!(page.contains("<h1 id=\"plan\">Plan</h1>"));
         assert!(page.contains("<table>"));
         assert!(page.contains("<pre class=\"mermaid\">graph TD; A--&gt;B\n</pre>"), "{page}");
         assert!(page.contains("<code class=\"language-rust\">"));
         assert!(page.contains("/lib/mermaid.js"));
         assert!(!markdown_page("x", "just text").contains("/lib/mermaid.js"));
+    }
+
+    #[test]
+    fn nothing_put_in_moves_the_lines_an_error_names() {
+        for source in ["<!DOCTYPE html>\n<html>\n<head>\n<script>\nMARK()\n</script></head></html>", "<p>x</p>\n<script>\nMARK()\n</script>", "<script src=\"https://cdn.tailwindcss.com\"></script>\n<script>\nMARK()\n</script>"] {
+            let line = |s: &str| s[..s.find("MARK").unwrap()].matches('\n').count();
+            assert_eq!(line(&html_page(source)), line(source), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_credit_links_where_it_says_and_only_scripts_are_libraries() {
+        for stays in [
+            r#"<a class="x" href="https://d3js.org/">D3</a>"#,
+            r#"<a href='https://unpkg.com/react@18/umd/react.production.min.js'>source</a>"#,
+            r#"<p>See https://threejs.org/docs for more</p>"#,
+        ] {
+            assert_eq!(rewrite_urls(stays), stays);
+        }
+        let old = r#"<script src="https://cdn.jsdelivr.net/npm/three@0.128/examples/js/controls/OrbitControls.js"></script>"#;
+        assert_eq!(rewrite_urls(old), r#"<script src="/lib/three/classic/OrbitControls.js"></script>"#);
+        // one that isn't built in is left, to be told of, and never three a second time
+        let other = old.replace("controls/OrbitControls", "loaders/GLTFLoader");
+        assert_eq!(rewrite_urls(&other), other);
+    }
+
+    #[test]
+    fn the_built_in_copy_isnt_held_to_the_cdns_checksum() {
+        let page = html_page("<script src=\"https://unpkg.com/react@18/umd/react.production.min.js\" integrity=\"sha512-abc==\" crossorigin></script><p>integrity=\"x\"</p>");
+        assert!(page.contains("<script src=\"/lib/react.js\"  crossorigin></script><p>integrity=\"x\"</p>"), "{page}");
+    }
+
+    #[test]
+    fn tailwind_pages_get_version_3s_ways_unless_they_name_version_4() {
+        let has = |s: &str| html_page(s).contains("/lib/lp/tailwind3.js");
+        let v3 = "<html><head><script src=\"https://cdn.tailwindcss.com\"></script><style type=\"text/tailwindcss\">@tailwind base; .x { @apply p-2; }</style></head></html>";
+        let page = html_page(v3);
+        assert!(has(v3) && !page.contains("@tailwind base"));
+        assert!(page.find("tailwind3.js").unwrap() < page.find("/lib/tailwind.js").unwrap());
+        assert!(!has("<script src=\"https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4\"></script>"));
+        assert!(!has("<p>no tailwind</p>"));
+        assert!(react_page("x", "export default 1").contains("/lib/lp/tailwind3.js"));
+    }
+
+    #[test]
+    fn an_image_gets_the_namespaces_it_needs() {
+        assert_eq!(svg_source("<svg viewBox=\"0 0 1 1\"/>"), "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"/>");
+        let whole = "<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        assert_eq!(svg_source(whole), whole);
+        assert!(svg_source("<svg xmlns='x'><use xlink:href=\"#a\"/></svg>").contains("xmlns:xlink="));
+    }
+
+    #[test]
+    fn a_documents_headings_can_be_linked_to() {
+        let h = markdown_html("# What's next?\n\n[go](#whats-next)\n\n## `cargo` run\n\n## `cargo` run\n\n## Über uns");
+        for id in ["whats-next", "cargo-run", "cargo-run-1", "über-uns"] {
+            assert!(h.contains(&format!(" id=\"{id}\"")), "{id}: {h}");
+        }
+    }
+
+    #[test]
+    fn every_colour_of_a_diagram_is_the_themes() {
+        for t in crate::themes::THEMES.iter() {
+            let v = mermaid_vars(t);
+            for name in ["cScale0", "cScale11", "cScaleLabel3", "rowOdd", "rowEven", "critBkgColor", "taskTextColor", "quadrant1Fill"] {
+                assert!(v[name].as_str().is_some_and(|c| c.starts_with('#') || c.starts_with("rgba")), "{name} in {}", t.key);
+            }
+            assert_eq!(v["xyChart"]["plotColorPalette"].as_str().unwrap().split(",#").count(), 6);
+        }
     }
 
     #[test]

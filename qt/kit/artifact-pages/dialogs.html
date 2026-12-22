@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html><head><title>Guess the number</title></head><body style="font:16px sans-serif">
+<button id="al" style="position:fixed;left:0;top:0;width:200px;height:60px" onclick="alert('You win! The number was 42.'); __lpReport('CHECK alert back')">Alert</button>
+<button id="co" style="position:fixed;left:0;top:70px;width:200px;height:60px" onclick="__lpReport('CHECK confirm ' + confirm('Delete all items?'))">Confirm</button>
+<button id="pr" style="position:fixed;left:0;top:140px;width:200px;height:60px" onclick="__lpReport('CHECK prompt ' + prompt('What is your name?', 'Sam'))">Prompt</button>
+<button id="cp" style="position:fixed;left:0;top:210px;width:200px;height:60px" onclick="navigator.clipboard.writeText('copied-text-1').then(() => __lpReport('CHECK clipboard ok'), e => __lpReport('CHECK clipboard ' + e.name))">Copy</button>
+<button id="ec" style="position:fixed;left:0;top:280px;width:200px;height:60px" onclick="const t=document.createElement('textarea');t.value='copied-text-2';document.body.append(t);t.select();__lpReport('CHECK execCommand ' + document.execCommand('copy'));t.remove()">Copy old</button>
+<button id="dl" style="position:fixed;left:220px;top:0;width:200px;height:60px" onclick="const a=document.createElement('a');a.href=window.URL.createObjectURL(new Blob(['a,b\n1,2'],{type:'text/csv'}));a.download='table.csv';a.click();__lpReport('CHECK download asked')">Export CSV</button>
+<input id="fi" type="file" style="position:fixed;left:220px;top:70px;width:200px;height:60px" onchange="__lpReport('CHECK file ' + this.files.length)">
+<button id="fs" style="position:fixed;left:220px;top:140px;width:200px;height:60px" onclick="document.documentElement.requestFullscreen().then(()=>__lpReport('CHECK fullscreen ok'),e=>__lpReport('CHECK fullscreen '+e.message))">Full screen</button>
+<button id="re" style="position:fixed;left:220px;top:210px;width:200px;height:60px" onclick="location.reload()">Restart</button>
+<button id="cam" style="position:fixed;left:220px;top:280px;width:200px;height:60px" onclick="navigator.mediaDevices.getUserMedia({video:true}).then(()=>__lpReport('CHECK camera ok'),e=>__lpReport('CHECK camera '+e.name))">Camera</button>
+<script>window.addEventListener("load", () => __lpReport("CHECK dialogs loaded"))</script>
+</body></html>

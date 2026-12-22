@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html><head><title>Snake</title><style>body{margin:0;background:#111;color:#eee;font-family:monospace}canvas{display:block;margin:20px auto;background:#222}</style></head>
+<body><canvas id="c" width="400" height="400"></canvas><p id="s">Arrow keys to move</p><div style="height:1500px"></div>
+<script>
+const x = document.getElementById("c").getContext("2d"); let px = 200, py = 200, keys = [];
+document.addEventListener("keydown", (e) => { keys.push(e.key); if (e.key.startsWith("Arrow") || e.key === " ") e.preventDefault(); if (e.key === "ArrowRight") px += 20; if (e.key === "ArrowLeft") px -= 20; draw(); __lpReport("CHECK key " + e.key + " focus " + document.hasFocus()); });
+function draw() { x.clearRect(0,0,400,400); x.fillStyle = "#4f4"; x.fillRect(px, py, 20, 20); } draw();
+window.addEventListener("load", () => __lpReport("CHECK game loaded"));
+</script></body></html>

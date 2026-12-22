@@ -186,7 +186,7 @@ fn serve_frame(path: &str) -> ffi::Reply {
                 return reply("text/html; charset=utf-8", page, Some(frame_csp()));
             }
             if file == v.kind.source_file() {
-                return reply(v.kind.source_mime(), v.source.into_bytes(), Some(frame_csp()));
+                return reply(v.kind.source_mime(), v.file_source().into_bytes(), Some(frame_csp()));
             }
             return not_found();
         }

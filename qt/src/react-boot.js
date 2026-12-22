@@ -56,6 +56,12 @@
   var builtIn = "React, ReactDOM, Chart.js, D3, Three.js, Mermaid and Tailwind classes";
   try {
     var source = await (await fetch("source.jsx")).text();
+    // a component never exported: the last one named at the start of a line, or App
+    if (!/\bexport\s+default\b|\bexport\s*\{|\bmodule\.exports\b|createRoot|ReactDOM\.render|\bexport\s+(?:const|function|class)\b/.test(source)) {
+      var named = [], find = /^(?:async\s+)?(?:function|class|const|let|var)\s+([A-Z]\w*)/gm, m;
+      while ((m = find.exec(source))) if (/[a-z]/.test(m[1]) || m[1].length === 1) named.push(m[1]);
+      if (named.length) source += "\nexport default " + (named.indexOf("App") >= 0 ? "App" : named[named.length - 1]) + ";";
+    }
     var code = Babel.transform(source, {
       filename: "App.tsx",
       presets: [["react", { runtime: "classic" }], "typescript"],
@@ -67,6 +73,8 @@
     for (var i = 0; i < specs.length; i++) {
       var s = specs[i];
       if (modules[s]) continue;
+      // a stylesheet beside the component: Tailwind is here without it
+      if (/\.(css|scss|sass|less)$/.test(s)) { modules[s] = {}; continue; }
       var addon = s.match(/^three\/(?:examples\/jsm|addons)\/(.+?)(?:\.js)?$/);
       if (addon) {
         try { modules[s] = await import("/lib/three/addons/" + addon[1] + ".js"); }
@@ -75,10 +83,14 @@
     }
     var require = function (name) {
       if (modules[name]) return modules[name];
+      if (/^[.@~]?\.?\//.test(name)) throw new Error("\"" + name + "\" is another file, and an artifact is one file: its parts belong in it.");
       throw new Error("\"" + name + "\" isn't available offline. Built in: " + builtIn + ".");
     };
     var module = { exports: {} };
-    new Function("require", "module", "exports", "React", code)(require, module, module.exports, React);
+    // hooks used without an import: there under their names, unless the component has its own
+    var hooks = Object.keys(React).filter(function (k) { return /^(use[A-Z]|Fragment$|memo$|forwardRef$|createContext$|Suspense$|lazy$)/.test(k); });
+    new Function("require", "module", "exports", "React", hooks.join(), "return (function () {" + code + "\n}).call(this);")
+      .apply(undefined, [require, module, module.exports, React].concat(hooks.map(function (k) { return React[k]; })));
     if (selfRendered) return;
     var exp = module.exports;
     var App = exp.default || exp.App;

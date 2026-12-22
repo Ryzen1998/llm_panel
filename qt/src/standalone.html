@@ -20,7 +20,7 @@
 </style>
 </head>
 <body>
-<div id="bar"><span></span><a target="_blank" rel="noopener noreferrer">Open the link</a><button>Dismiss</button></div>
+<div id="bar"><span></span><a rel="noopener noreferrer"></a><button>Dismiss</button></div>
 <script>
 "use strict";
 const bar = document.getElementById("bar"), open = bar.querySelector("a");
@@ -29,11 +29,34 @@ bar.querySelector("button").onclick = hide;
 open.addEventListener("click", hide);
 addEventListener("message", (e) => {
   const frame = document.querySelector("iframe");
-  if (!frame || e.source !== frame.contentWindow || !e.data || e.data.lp !== 1 || e.data.t !== "link") return;
+  if (!frame || e.source !== frame.contentWindow || !e.data || e.data.lp !== 1) return;
+  const d = e.data, words = bar.querySelector("span");
+  if (d.t === "copy") {
+    // only after a click in the page, as the browser sees it
+    const may = navigator.clipboard && navigator.userActivation && navigator.userActivation.isActive;
+    const say = (ok) => frame.contentWindow.postMessage({ lp: "copied", id: d.id, ok }, "*");
+    if (may) navigator.clipboard.writeText(String(d.text)).then(() => say(true), () => say(false));
+    else say(false);
+    return;
+  }
+  if (d.t === "save" && d.data instanceof ArrayBuffer) {
+    if (open.download) URL.revokeObjectURL(open.href);
+    open.download = String(d.name || "").slice(0, 200) || "file";
+    open.removeAttribute("target");
+    open.href = URL.createObjectURL(new Blob([d.data]));
+    open.textContent = "Save the file";
+    words.textContent = "This page made a file: " + open.download;
+    bar.classList.add("on");
+    return;
+  }
+  if (d.t !== "link") return;
   let u;
   try { u = new URL(String(e.data.url)); } catch (x) { return; }
   if (!/^(https?|mailto):$/.test(u.protocol)) return;
-  bar.querySelector("span").textContent = "This page wants to open " + u.href;
+  words.textContent = "This page wants to open " + u.href;
+  open.removeAttribute("download");
+  open.target = "_blank";
+  open.textContent = "Open the link";
   open.href = u.href;
   bar.classList.add("on");
 });

@@ -47,6 +47,9 @@ fn data(mime: &str, bytes: &[u8]) -> String {
 
 /// The library at `path` (under `/lib/`) as an address, with the modules it imports by path in it.
 fn lib(path: &str) -> Option<String> {
+    if path.starts_with("three/classic/") {
+        return assets::lib(path).map(|a| data(a.mime, a.bytes));
+    }
     let name = assets::canonical_lib(path.split(['?', '#']).next().unwrap_or(path))?;
     let a = assets::lib(name)?;
     if !name.starts_with("esm/") {
@@ -135,12 +138,13 @@ fn inner(v: &Version) -> String {
     let mut doc = pages::page(v);
     // what the pane serves beside the page
     let file = v.kind.source_file();
-    let source = data(v.kind.source_mime(), v.source.as_bytes());
+    let source = data(v.kind.source_mime(), v.file_source().as_bytes());
     match v.kind {
         // (its page has no words: no fonts to bring)
         Kind::Svg => {
             doc = doc.lines().filter(|l| !l.starts_with("@font-face")).collect::<Vec<_>>().join("\n");
             doc = doc.replacen(&format!("src=\"{file}\""), &format!("src=\"{source}\""), 1);
+            doc = doc.replacen(&format!("fetch(\"{file}\")"), &format!("fetch(\"{source}\")"), 1);
         }
         Kind::React | Kind::Mermaid => doc = doc.replacen(&format!("fetch(\"{file}\")"), &format!("fetch(\"{source}\")"), 1),
         Kind::Html | Kind::Markdown => {}
