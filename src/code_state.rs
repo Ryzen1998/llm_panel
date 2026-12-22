@@ -5106,7 +5106,7 @@ pub(crate) mod tests {
         c.session = Some("s".into());
         c.on_event(Ev::Attached { session: SessionInfo { session_id: "s".into(), title: None, working_dir: Some(a.clone()), status: "idle".into(), updated_at_ms: None } });
         c.set_approval_mode(ApprovalMode::Turbo);
-        let cmds = sent(&log, 3);
+        let cmds = sent(&log, 4);
         assert!(cmds.contains(&Cmd::SetApprovalMode { session_id: "s".into(), mode: ApprovalMode::Ask }), "a resumed session is told its mode: {cmds:?}");
         assert_eq!(cmds.last(), Some(&Cmd::SetApprovalMode { session_id: "s".into(), mode: ApprovalMode::Turbo }));
         let saved = c.take_out().into_iter().find_map(|o| if let Out::Modes(m) = o { Some(m) } else { None }).expect("saved");
@@ -5165,7 +5165,7 @@ pub(crate) mod tests {
         assert!(c.held.is_none() && c.review.armed);
         // no session yet: it's made, told the mode, then sent the message
         c.on_event(Ev::Attached { session: SessionInfo { session_id: "s".into(), title: None, working_dir: Some(dir.clone()), status: "idle".into(), updated_at_ms: None } });
-        let cmds = sent(&log, 5);
+        let cmds = sent(&log, 6);
         let at = |want: &dyn Fn(&Cmd) -> bool| cmds.iter().position(want).unwrap_or_else(|| panic!("{cmds:?}"));
         let mode_at = at(&|c| *c == Cmd::SetApprovalMode { session_id: "s".into(), mode: ApprovalMode::Review });
         let send_at = at(&|c| matches!(c, Cmd::SendMessage { content, .. } if content == "change things"));
@@ -5217,7 +5217,7 @@ pub(crate) mod tests {
         assert!(!c.running && c.held.is_none());
         settle(&mut c);
         assert!(!c.review.armed);
-        let cmds = sent(&log, 1);
+        let cmds = sent(&log, 2);
         assert!(!cmds.iter().any(|c| matches!(c, Cmd::SendMessage { .. })), "{cmds:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -5498,7 +5498,7 @@ pub(crate) mod tests {
         assert!(test_step(&mut c, "BUILD:review", &env));
         assert!(c.pending_build.is_some() && c.open_question().is_none());
         settle(&mut c);
-        let cmds = sent(&log, 3);
+        let cmds = sent(&log, 4);
         let at = |want: &dyn Fn(&Cmd) -> bool| cmds.iter().position(want).unwrap_or_else(|| panic!("{cmds:?}"));
         let mode_at = at(&|c| *c == Cmd::SetApprovalMode { session_id: "s".into(), mode: ApprovalMode::Review });
         let answer_at = at(&|c| *c == answer_cmd("c1", plan::approved(ApprovalMode::Review)));
