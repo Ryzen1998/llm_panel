@@ -61,7 +61,7 @@ project; ignore it here.
 | `app_net.rs` | An installed app's internet: the proxy that opens https and wss tunnels to public addresses only (names looked up once and checked, rebinding refused), the address rules, the app page's rules with the internet on. `platform::net`: this computer's addresses and networks. |
 | `old_artifacts.rs` | Artifact blocks: the parser (also while a block streams) and `to_markdown`. This app shows the blocks of chats from before artifacts were removed as titled code blocks (Chat, Copy, Export); the Qt app shows them as artifacts. |
 | `store.rs` | Settings, chats, attachments (JSON, backward compatible). |
-| `server.rs` | Finds the model server through `/proc` (`-m serve.server`), starts it detached, stops it with signals, polls its state. A profile's own server (Start's "already running", Stop's target, the status) is the one whose command line names the profile's port, `--port N` or `--port=N` (`profile_server_pid`); the whole model file name decides only for a server that names no port. `find_pid` (port or model file) is setup's "any server running". |
+| `server.rs` | Finds the model server through `/proc` (`-m serve.server`), starts it detached, stops it with signals, polls its state: every 1.5 s, 5 s while the window hasn't the keyboard, 10 s while it's hidden, without `nvidia-smi` then (`Seen`, `set_seen`: the Qt window only; a server that loads or stops is always watched at 1.5 s, and coming back looks at once). A profile's own server (Start's "already running", Stop's target, the status) is the one whose command line names the profile's port, `--port N` or `--port=N` (`profile_server_pid`); the whole model file name decides only for a server that names no port. `find_pid` (port or model file) is setup's "any server running". |
 | `setup.rs` | First-run installer: uv, Basalt, CUDA 13 cuBLAS, the model, OpenCode, the desktop entry. `setup_ui.rs`: the wizard's drawing. |
 | `keys.rs` | API keys: `~/local-llm/.keys/keys.json`, apart from the settings (see "Models from companies"), and the check that no call names them. |
 | `vendor.rs`, `vendor/api.rs`, `vendor/models.txt` | DeepSeek, OpenAI and Anthropic: their models' facts (one table), and Chat's requests in each one's own protocol, the list, Check, errors in plain words. |
@@ -202,8 +202,10 @@ project; ignore it here.
   anything put into a reply's request goes into the summary's too (`Core::reply_extra`; the egui app's
   `request_reply_for` and `start_compact`).
 - What the last reply was asked with is kept in memory per chat (`asked`). A local model's summary uses that system
-  message and level even if the note, the instructions or Think changed since; a remote one, another profile, a chat
-  compacted since or one not asked since the start gets the settings of now.
+  message and level even if the note, the instructions or Think changed since. A company's uses the level too
+  (`vendor::api::summary`: another effort or thinking makes Claude's prompt cache start over, and the whole chat is paid
+  for again), with the system message of now. Another profile, a chat compacted since or one not asked since the start
+  gets the settings of now.
 - The memory note stays out of the summary by a line in `COMPACT_PROMPT` ("Leave out the rest of the system message…"),
   no longer by leaving it out of the request. The same line has an earlier summary carried over.
 - The thinking is capped at 256 tokens (`SUMMARY_THINKING`, Basalt's `reasoning_budget_tokens`, which doesn't change the
@@ -553,14 +555,14 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/final-merge`: 763 passed, 11 ignored: 33 unit tests in the egui
-  app, one ignored (the terminal's memory use, run by hand); 423 in the engine, four ignored (among them
+  (as of 2026-12-22, `claude/speed-fixes`: 767 passed, 11 ignored: 33 unit tests in the egui
+  app, one ignored (the terminal's memory use, run by hand); 424 in the engine, four ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
-  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 113 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 115 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's), 3 in `cli/tests/command.rs` and 2 in `cli/tests/install.rs`; 39 in `tests/jcode_gate.rs`, 30 in
   `tests/plan_mcp.rs`, 40 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
-  `tests/platform_boundary.rs`, 10 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 57 in
+  `tests/platform_boundary.rs`, 11 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 57 in
   `tests/dsh_engine.rs` (two ignored; the real dsh, run in the jail by `tests/dsh/run-engine-tests.sh`; without the jail
   they pass without doing anything). `LLM_PANEL_DSH_TEST_OUT=<repo>/target/dsh-engine-test-<n>` gives a part of the jail
   suite a folder of its own, so parts run side by side (keep that name: some tests check it); run
@@ -739,7 +741,15 @@ dsh starts only when the Code screen opens.
     - `Code.state` is remade at each update, so nothing in it may grow with the session. `Code.review` and `Code.pics`
       are apart; Review's JSON is made from `Reviewed` alone: a new thing it shows goes in there.
     - `Pace`: what the user does shows at once; what the agent streams is joined to one update a frame, and waits for
-      the window to take the last one (a second at most). Work that must run at every wake goes outside `publish`.
+      the window to take the last one (a second at most), then five times as long as the window took for it (500 ms
+      at most; `session::rest`, Chat's updates too), so a long table leaves the window time for the user. A task's start
+      and end, a card and a question show at once (`pressing`). Work that must run at every wake goes outside `publish`.
+    - The growing message's blocks are made and coloured on the Code thread (`with_blocks`), not the window's.
+    - **Text that grows goes in through `Tools.show`** (`cpp/richtext.cpp`), never through a TextEdit's `text`: only a
+      code block's lines from the first new one on are laid out, and only those in view drawn (`ItemObservesViewport`;
+      `Tools.sideways` on whatever clips it sideways). A test holds the result to the block set whole. Line numbers
+      come in pieces of 100 (`Prose.numbers`). A table or a paragraph is still set whole.
+    - A list goes to its end by `Prose.toEnd`: `positionViewAtEnd` alone drops every row and makes them again.
     - The tests compare the rows with a full rebuild after each kind of change (add new kinds there) and count the rows
       and bytes a streamed word makes.
   - The tools the gate always refuses (`policy::REFUSED`: `plugin_manager`, `plugin_market`, `cordis_inspect`,
@@ -931,7 +941,13 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   a new remote profile in Settings › Model. The first run also has egui's Skip for now. The GPU is probed
   (nvidia-smi) only while the wizard shows. Under test nothing is downloaded or installed: `LLM_PANEL_QT_FAKE_SETUP`
   (`ok`, `fail`: the model's download stops at 41 %, `nogpu`) scripts the same events with made-up machines, and
-  `Start chatting` gives the profile a test port (39117), never 8080; `_SPEED` scales its pauses.
+  `Start chatting` gives the profile a test port (39117), never 8080; `_SPEED` scales its pauses, `_FREE` is the disk's
+  room in GB. Install and Try again ask first when what's missing doesn't fit on the disk (`too_full`; a partial
+  download counts as there).
+- Settings and the wizard keep Tab inside (`TabFence`, their first and last child); Esc closes them wherever the keyboard
+  is (`win.escaped`). Words that name Start go through `win.placed`: with the sidebar folded it's in the rail's menu.
+- `win.seen` ("inUse", "shown", "hidden") is what the user sees of the window. On Wayland a minimised window is told only
+  by its exposure (`Tools.exposed`), about 3 s late on mutter.
 - Tools (`ToolsMenu.qml`, `tools.rs`; the design has no picture: a menu in the kit's style): Hermes TUI, and
   OpenCode, DeepSeek Harness and Aider with a page of the recent projects (`Settings.recent`,
   `Core::remember_project`) and Open folder…, each in a terminal (`platform::desktop::launch_in_terminal`) wired to
@@ -1052,8 +1068,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (113, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 2 (steps on the
-    design's rows, times and sizes); `rows.rs`'s 6 (streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 35 run each in a child process with its own home (`target/qt-test/session/`) and
+  - Unit tests (115, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 3 (a full disk, steps on the
+    design's rows, times and sizes); `rows.rs`'s 7 (code that grows on screen against code set whole, in a child process with an offscreen window; streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 35 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
     send while busy, a 400-message chat streaming only its last rows, one window at a time; the scripted model
@@ -1091,6 +1107,10 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   - Company models: `CODE_VENDORS=PORT code-run.sh` starts `fake_vendors.py` too and turns the choice of models on
     (`LLM_PANEL_QT_CODE_VENDORS`): `profiles.txt` (the editor), `keynote.txt` (what protects the key, at 125 %), `code-models.txt`, `code-models-more.txt`. Steps:
     `editor:ACT[=VALUE]`, `codemenu:model`, `codewait:server|waits|need`. Without it Code uses one scripted model.
+  - `code-shapes.txt` and `chat-shapes.txt` measure long answers as they stream (code, tables, chips, words, thoughts:
+    "code 600 5" is 600 lines 5 ms apart; `spin:1` asks for every frame). `code-end.txt` (the transcript stays at its end; a
+    failed edit's name), `fix-focus.txt`, `fix-start.txt`, `setup-full.txt` and `seen.txt` (how often the card is looked at;
+    its header says what the home needs) fail the run by themselves: drive.py's `says TEXT` and `count FILE S MIN MAX`.
   - Polish scenarios: `polish-code.txt` (the transcript's rhythm, tables, plan; with `code-run.sh`), `polish-chat.txt`,
     `polish-new.txt` (a new chat, the messages over the composer), `polish-models.txt` (40 models, less motion) and
     `polish-rail.txt` (Start and Stop from the rail). Steps: `toast:!TEXT` (an error), `toast:!!TEXT` (stays),
@@ -1154,6 +1174,20 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, speed and small fixes after the audit** (branch `claude/speed-fixes`, from `claude/final-merge`; not merged
+  into main):
+  - Compacting a company's chat asks at the last reply's thinking level, so its cache holds. Made-up servers only.
+  - Long code blocks and tables stream smoothly again (software-rendered; the Code screen, frames a second): 600 lines 38
+    → 60, 1,500 lines 18 → 59, a table of 120 rows 43 → 56, of 300 rows 10 → 53. Left: single frames of 50 to 110 ms with
+    long tables, which Qt lays out whole.
+  - The Code transcript stays at its end when the composer grows or the window shrinks; a failed edit says which file
+    beside the open pane; Tab stays in Settings and the wizard; a refused send says where Start is with the sidebar folded;
+    no `nvidia-smi` while the window is hidden; setup asks before a download the disk has no room for.
+  - The design gallery has a stand-in for `Tools`.
+  - Known, left as they are: the first switch into Plan in a running session makes the model read the conversation again,
+    once (dsh adds `exit_plan_mode` to its tools, which stand at the start of the prompt; a session that starts in Plan
+    never pays). The model for Plan and Build is worked out again at each look, 0.4 s of the Code thread's time for 300 words with
+    40 profiles (70 to 80 ms with a few); kept answers could go stale and send words to the wrong model.
 - **2026-12-22, tonight's five branches in one** (branch `claude/final-merge`, not merged into main: `claude/safety-fixes`,
   `claude/guard-fixes`, `claude/review-fixes`, `claude/small-fixes-3`, `claude/qt-polish`, all from `a58c1b3`). Scripted models and
   made-up keys only, private displays and the jail only, this kernel (ptrace_scope 1) only; Windows not looked at.
