@@ -61,7 +61,7 @@ pub struct CodeModels {
     pub given: Option<Vec<String>>,
     /// The models of the task that runs (Plan's, Build's), as they were when it began; `None` when
     /// none runs. `busy`: when it was last seen at work.
-    held: Option<[Option<CodeModel>; 2]>,
+    pub(crate) held: Option<[Option<CodeModel>; 2]>,
     busy: Option<Instant>,
     /// The answer the engine has heard ([`CodeModels::answer`]).
     pub told: Option<[String; 2]>,

@@ -1793,7 +1793,9 @@ impl CodeState {
         self.build_pick = None;
         self.focus_input = true;
         self.scroll_bottom = true;
-        if mode == ApprovalMode::Review {
+        // (a snapshot this task has already covers the build too: another would take what the agent
+        // changed since for the user's)
+        if mode == ApprovalMode::Review && !self.review.armed {
             // the files as they are now, before the agent builds
             self.pending_build = Some(PendingBuild { call_id, ask, reply });
             self.queue_job(Job::Prepare(Then::Build));
@@ -6460,5 +6462,121 @@ mod review_safety {
             c.pump(&env());
             settle(&mut c);
         }
+    }
+
+    fn call(c: &mut CodeState, id: &str, name: &str, input: serde_json::Value) {
+        c.on_event(Ev::ToolCall { session_id: "s".into(), call_id: id.into(), name: name.into(), input });
+        c.on_event(Ev::ToolExec { session_id: "s".into(), call_id: id.into(), name: name.into() });
+    }
+    fn done(c: &mut CodeState, id: &str, name: &str) {
+        c.on_event(Ev::ToolDone { session_id: "s".into(), call_id: id.into(), name: name.into(), output: String::new(), error: None });
+    }
+    fn ends(c: &mut CodeState) {
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(false), stop_reason: None });
+        c.pump(&env());
+        settle(c);
+    }
+    fn listed(c: &CodeState) -> Vec<(String, bool)> {
+        c.review.rows.iter().map(|r| (r.change.path.clone(), r.yours)).collect()
+    }
+    fn plan_card(c: &mut CodeState) {
+        c.on_event(Ev::Question { session_id: "s".into(), request_id: "q".into(), call_id: Some("plan".into()), kind: QuestionKind::Plan, text: "Do it".into(), options: vec![] });
+    }
+
+    /// Settings turns the project to Review in the middle of a task: the snapshot is taken, the
+    /// trace begins with the command that runs already, and the user's own work is told apart. The
+    /// task then stops badly; its changes are listed all the same.
+    #[test]
+    fn review_set_in_settings_during_a_task_tells_whose_work_it_is() {
+        let (mut c, _log, d) = open("settings-mid");
+        let p = |f: &str| Path::new(&d).join(f);
+        std::fs::write(p("mine.txt"), "mine\n").unwrap();
+        c.set_approval_mode(ApprovalMode::Turbo);
+        c.input = "work".into();
+        c.send(&env());
+        assert!(c.running && !c.review.armed);
+        call(&mut c, "b1", "bash", serde_json::json!({"command": "make"}));
+        c.take_modes(vec![d.clone()], BTreeMap::from([(d.clone(), ApprovalMode::Review)]));
+        settle(&mut c);
+        assert!(c.review.armed && c.mode() == ApprovalMode::Review);
+        std::fs::write(p("a.txt"), "the agent's text\n").unwrap();
+        done(&mut c, "b1", "bash");
+        // (longer than the slack given to a command's end)
+        std::thread::sleep(Duration::from_millis(2100));
+        std::fs::write(p("mine.txt"), "mine, and more\n").unwrap();
+        ends(&mut c);
+        assert_eq!(listed(&c), [("a.txt".to_string(), false), ("mine.txt".to_string(), true)]);
+        assert_eq!(c.reject_all_files(), ["a.txt"]);
+    }
+
+    /// A plan approved for Review comes back because its model was refused, and is approved again:
+    /// one snapshot serves both, and so it does when the agent had changed files before the plan.
+    #[test]
+    fn a_plan_that_comes_back_keeps_the_tasks_snapshot() {
+        let (mut c, _log, d) = open("plan-back");
+        c.input = "work".into();
+        c.send(&env());
+        settle(&mut c);
+        assert!(c.review.armed);
+        call(&mut c, "w1", "write", serde_json::json!({"file_path": "a.txt", "content": "x"}));
+        std::fs::write(Path::new(&d).join("a.txt"), "the agent's text\n").unwrap();
+        done(&mut c, "w1", "write");
+        c.set_approval_mode(ApprovalMode::Plan);
+        for _ in 0..2 {
+            plan_card(&mut c);
+            assert!(c.mode() == ApprovalMode::Plan && c.build_mode() == ApprovalMode::Review);
+            c.build(c.open_question().unwrap().0);
+            settle(&mut c);
+            assert!(c.mode() == ApprovalMode::Review && c.review.armed && c.pending_build.is_none());
+        }
+        ends(&mut c);
+        assert_eq!(listed(&c), [("a.txt".to_string(), false)]);
+    }
+
+    /// A step the agent takes again after a change of model runs its calls under new ids, or the
+    /// same: either way a file is listed once, as the agent's.
+    #[test]
+    fn a_step_taken_again_is_listed_once() {
+        let (mut c, _log, d) = open("again");
+        c.input = "work".into();
+        c.send(&env());
+        settle(&mut c);
+        for id in ["b1", "b1", "b2"] {
+            call(&mut c, id, "bash", serde_json::json!({"command": "make"}));
+            std::fs::write(Path::new(&d).join("a.txt"), format!("the agent's text {id}\n")).unwrap();
+            done(&mut c, id, "bash");
+        }
+        ends(&mut c);
+        assert_eq!(listed(&c), [("a.txt".to_string(), false)]);
+    }
+
+    /// Quitting in a reviewed task whose model is held (Chat's changed since), with an approval that
+    /// waits for the model that builds: what the agent did is listed, and nothing waits on.
+    #[test]
+    fn quitting_with_a_held_model_lists_the_changes() {
+        use crate::code_models::CodeModel;
+        let (mut c, log, d) = open("held-quit");
+        let m = |id: &str| CodeModel { id: id.into(), name: id.into(), goes_to: Some(id.into()), levels: vec![], context: 1000, ours: false, off: String::new() };
+        c.models.list = vec![m("one"), m("two")];
+        c.input = "work".into();
+        c.send(&env());
+        settle(&mut c);
+        assert!(c.running && c.review.armed);
+        call(&mut c, "b1", "bash", serde_json::json!({"command": "make"}));
+        std::fs::write(Path::new(&d).join("a.txt"), "the agent's text\n").unwrap();
+        done(&mut c, "b1", "bash");
+        c.models.held = Some([Some(m("one")), Some(m("one"))]);
+        c.models.list.reverse();
+        c.set_approval_mode(ApprovalMode::Plan);
+        plan_card(&mut c);
+        c.models.building = Some(Instant::now());
+        c.shutdown();
+        let t0 = Instant::now();
+        c.end_review(Duration::from_secs(10));
+        assert!(t0.elapsed() < Duration::from_secs(5) && !c.review.armed && c.review_idle());
+        assert!(!log.lock().unwrap().iter().any(|c| matches!(c, Cmd::AnswerQuestion { .. })));
+        drop(c);
+        let (c, _log) = again(&d);
+        assert_eq!(listed(&c), [("a.txt".to_string(), false)]);
     }
 }
