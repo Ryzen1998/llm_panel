@@ -1,0 +1,67 @@
+# Servers added from On this machine while a Code session is open, with real clicks (two in Claude Code, on a home
+# seeded by `mcp-seed.py HOME code PORT KEY` with tests/dsh/mcp_http.py KEY on PORT; run with code-run.sh,
+# CODE_ENV="LLM_PANEL_DSH_LOG=1"): they reach the open session without a new one, their tools work, and the
+# remote one's key shows nowhere.
+start
+mark loaded
+app wait:600
+app resize:1440x900
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"turbo"}
+do codesend:Say hello
+do codewait:sent
+do wait:500
+do shot:SHOTS/mcp-page/code-before.png
+hoverlocate 960 500
+# the plug, with 0, leads to the offer whatever tab was open last
+app mcp
+app mcptab:catalog
+app settingsclose
+do wait:300
+find code-mcp
+click %code-mcp
+do wait:500
+do shot:SHOTS/mcp-page/code-plug-zero.png
+find mcp-add-echo
+click %mcp-add-echo
+do wait:200
+find mcp-add-pixels
+click %mcp-add-pixels
+do wait:100
+app settingsclose
+mark back
+do shot:SHOTS/mcp-page/code-just-added.png
+# straight after, in the session that was open: dsh takes about 2 s, so this one goes without them
+do codesend:Please run scenario:mcpcall tool mcp__echo__shout
+do codewait:sent
+do wait:3000
+do codesend:Please run scenario:mcpcall tool mcp__echo__shout
+do codewait:sent
+do wait:500
+do shot:SHOTS/mcp-page/code-after-add.png
+mark remote
+do codesend:Please run scenario:mcpcall tool mcp__pixels__shout
+do codewait:sent
+do wait:500
+do shot:SHOTS/mcp-page/code-remote.png
+# a new session's first message has them at once
+mark newsession
+do codeact:newSession
+do codesend:Please run scenario:mcpcall tool mcp__pixels__shout
+do codewait:sent
+app mcp
+do wait:300
+app mcpcheck:user:pixels
+do mcpwait
+do wait:300
+do shot:SHOTS/mcp-page/code-checked.png
+do mcpstate
+do running
+app settingsclose
+app mcpon:echo=0
+do wait:1500
+do shot:SHOTS/mcp-page/code-one-off.png
+mark done
+quit

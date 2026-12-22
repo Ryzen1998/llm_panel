@@ -852,7 +852,10 @@ dsh starts only when the Code screen opens.
     checks, so it isn't read or written without it).
   - The MCP page's Check goes through the running dsh (`mcpManager/probe`, `code::dsh_probe`) for a saved server; a
     draft, or no dsh, is probed by the engine itself (`mcp::probe`: stdio, Streamable HTTP or SSE; `initialize`,
-    `tools/list`, then the server's process group goes), with no jcode.
+    `tools/list`, then the server's process group goes), with no jcode. So is a saved one for 3 s after the list changed
+    (`dsh::mcp::Mcp::settling`): dsh may not have it yet.
+  - dsh gets the servers as a project opens and whenever the MCP page saves something (`Cmd::SetServers`), so an open
+    session has a new one, or loses one turned off, about 2 s later; its model is offered the tools at its next step.
 - Build: `cargo build --release -p llm-panel-qt` (artifacts through Qt WebEngine, the default feature `webengine`;
   `--no-default-features` leaves it out: chat only, and every start about 30 ms quicker). 0 warnings.
 - Layout: `src/main.rs` (entry; `--version`, `--demo-data`; the single window), `app.rs` (`Backend`: the status
@@ -958,7 +961,9 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   egui page's behaviour on the same files: the user's list `~/local-llm/mcp.json` (switch, Check, edit, remove, Add
   server, Paste JSON: one server opens in the editor, several are added at once), the Code screen's project's own
   servers (`mcp_page::project_of`) with their answers in `mcp-projects.json` (an answer now keeps its date,
-  `mcp::Answer::at`, "allowed on 21 Dec"), On this machine (other apps' settings, read only; Add copies), Catalog (the
+  `mcp::Answer::at`, "allowed on 21 Dec"), On this machine (other apps' settings, read only, looked for on a thread each
+  time the page opens; Add copies; while the user's own list is empty the Installed tab offers them too,
+  `mcp_page::offer_json`), Catalog (the
   registry, only when the tab opens; Install adds the server, its runtime fetches it on the first start). Check goes
   through the Code screen's dsh when it runs, else the engine's own probe (`mcp::probe`, no jcode). Under test the catalog is read from `LLM_PANEL_MCP_CATALOG` only
   (never the network) and Check probes a stand-in MCP server written into the fake home in place of every server (`test-bin/npx`: `filesystem` 14 tools, `fetch` 1,
@@ -1161,7 +1166,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     search, the editors, the memory note's two modes, a larger text, Enter sends off), `partc-tools.txt` (the Tools
     menu, tools opened as stand-ins, the quit prompt), `partc-fixes.txt`, and `partc-compare.py` (the compare sheets,
     into `design-shots/`); the MCP page's `mcp.txt` (on a home seeded by `mcp-seed.py` after `--demo-data`, the
-    catalog from `mcp-catalog.json`) and the wizard's `setup.txt`, `setup-fail.txt`, `setup-nogpu.txt`, with
+    catalog from `mcp-catalog.json`), `mcp-found.txt` and `mcp-many.txt` (`mcp-seed.py HOME found|many|none`: an empty list
+    beside other apps' servers), `code-mcp-add.txt` (servers added with a session open; its header says how) and the wizard's `setup.txt`, `setup-fail.txt`, `setup-nogpu.txt`, with
     `mcp-setup-compare.py` (sheets into `design-shots/qt-mcp-setup/compare/`); `QTKIT` in a scenario line is `qt/kit`; drive.py's `waitexit` waits for an app that quits by itself; `one-window.sh`: the egui and
     Qt apps both ways round, the second launch raising the first; `switch_drive.py`: the whole switch from LLM Panel in a home like the user's (install, start, raise, an app, the Code screen, the daemon, undo), in a wall with a process list and network of its own. drive.py types with `text WORDS`, right-clicks
     with `rclick`, and `key` takes any one character; the app's `rect:` step finds buttons in menus and dialogs too.
@@ -1212,6 +1218,12 @@ Windows PC).
   provider at all, and Plan refused `web_search` and `web_fetch`. Both work now, in every mode (see "Web search"). Checked with
   stand-ins for the three services, with the local and a company's model; `web_fetch` also on example.com and iana.org.
   Real results came only from curl (three DuckDuckGo requests, the third blocked), never through the app.
+- **2026-12-22, the MCP page says what it found** (branch `claude/mcp-page`, from main `07f1481`; not merged): an empty
+  Installed list names other apps' servers with an Add for each, "On this machine" has its number from the start, and
+  Code's plug opens Installed. A server added while a Code session is open reaches it about 2 s later (before: never, and
+  a new session's first request went without the tools). Nothing waits for a server: a message sent within those 2 s
+  goes without its tools. Jail test `a_server_added_reaches_the_open_session`, with a remote server that wants a key
+  (`tests/dsh/mcp_http.py`). 778 workspace tests and the jail suite (58) pass, the MCP and Settings scenarios with no QML warning.
 - **2026-12-22, last fixes before the install** (branch `claude/last-fixes`, from `claude/speed-fixes`; not merged into main):
   - A reply that starts with code or an artifact showed as empty until its chat was opened again: its first row began as
     an empty text, and a `DelegateChooser` never chooses again for a row it has. A row whose kind changes is taken out

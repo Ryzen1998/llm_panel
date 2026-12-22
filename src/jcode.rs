@@ -1473,7 +1473,7 @@ fn cmd_session(c: &Cmd) -> Option<&str> {
         | Cmd::SnapshotTaken { session_id, .. }
         | Cmd::ListTools { session_id }
         | Cmd::AnswerQuestion { session_id, .. } => Some(session_id),
-        Cmd::CreateSession { .. } | Cmd::ListSessions { .. } | Cmd::SetModels { .. } => None,
+        Cmd::CreateSession { .. } | Cmd::ListSessions { .. } | Cmd::SetModels { .. } | Cmd::SetServers { .. } => None,
     }
 }
 
@@ -1779,8 +1779,8 @@ impl Live {
         if self.dead {
             return;
         }
-        // jcode has one model
-        if matches!(cmd, Cmd::SetModels { .. }) {
+        // jcode has one model, and a session's MCP servers are the ones it started with
+        if matches!(cmd, Cmd::SetModels { .. } | Cmd::SetServers { .. }) {
             return;
         }
         // so is the mode: it applies from the session's next gate request

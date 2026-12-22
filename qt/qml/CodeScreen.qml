@@ -239,6 +239,7 @@ Item {
             AbstractButton {
                 id: mcpButton
 
+                objectName: "code-mcp"
                 visible: scr.hasProject && (!head.tight || scr.st.mcpBroken === true || mcpCount.text !== "0")
                 anchors.verticalCenter: parent.verticalCenter
                 width: mcpRow.implicitWidth + Theme.space8

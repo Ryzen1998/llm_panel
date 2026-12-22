@@ -6,7 +6,8 @@ import LlmPanel
 // Settings › MCP servers (design/screens/mcp.png, mcp-machine.png, mcp-catalog.png): three tabs over
 // the whole of Settings' content. Installed: the user's list (~/local-llm/mcp.json) and the project's
 // own servers with the user's answer for each. On this machine: what other apps have set up, read
-// only; Add copies one in. Catalog: the official MCP Registry, searched only when the tab is opened.
+// only, looked for each time the page opens; Add copies one in, and an empty Installed tab offers them
+// too. Catalog: the official MCP Registry, searched only when the tab is opened.
 // Paste JSON and Add server open their dialogs; the data and its files are `Mcp` (mcp_page.rs).
 Item {
     id: page
@@ -17,6 +18,13 @@ Item {
     readonly property var machine: JSON.parse(Mcp.machine !== "" ? Mcp.machine : "{}")
     readonly property var catalog: JSON.parse(Mcp.catalog !== "" ? Mcp.catalog : "{}")
     readonly property int count: installed.count || 0
+    // the user's own list is empty: other apps' servers are offered under it, and stay there while
+    // they are added one by one, until the page is opened again
+    readonly property bool bare: !installed.error && (installed.servers || []).length + (installed.broken || []).length === 0
+    property bool offering: false
+    readonly property var offer: machine.offer || ({count: 0, apps: "", rows: []})
+    // the most of them shown there
+    readonly property int offerMost: 6
     readonly property alias editor: editDialog
     readonly property alias paste: pasteDialog
     readonly property alias installer: installDialog
@@ -27,15 +35,20 @@ Item {
 
     signal toast(string words, bool bad)
 
+    onBareChanged: {
+        if (bare)
+            offering = true;
+    }
+
     function open() {
         Mcp.reload();
+        Mcp.scan();
+        offering = bare;
         pick(tab);
     }
 
     function pick(which: string) {
         tab = which;
-        if (which === "machine" && !machine.scanned)
-            Mcp.scan();
         if (which === "catalog" && !catalog.shown)
             Mcp.search(catalogSearch.text, false);
         if (which === "catalog")
@@ -391,6 +404,118 @@ Item {
         }
     }
 
+    // a server another app has: icon, name, what it runs, notes; at the right its app (where the rows
+    // are of several) and Add, or that it's in the list already
+    component FoundRow: Item {
+        id: found
+
+        required property var modelData
+        // its place in what Mcp found
+        property int section
+        property int server
+        property string app: ""
+        readonly property var row: modelData.row || modelData
+
+        width: parent ? parent.width : 0
+        height: Math.max(Math.round(52 * Theme.zoom), foundInfo.height + 2 * Theme.space10)
+
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: Theme.line
+        }
+
+        ServerIcon {
+            y: Theme.space12
+            name: found.row.icon
+        }
+
+        Column {
+            id: foundInfo
+
+            x: Math.round(40 * Theme.zoom)
+            y: Theme.space10
+            width: foundTools.x - x - Theme.space16
+            spacing: Theme.space2
+
+            Row {
+                spacing: Theme.space8
+
+                Text {
+                    text: found.row.name
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSize
+                    font.weight: Theme.weightStrong
+                }
+
+                Tag {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: found.row.off
+                    text: qsTr("off there")
+                }
+            }
+
+            Target {
+                width: parent.width
+                text: found.row.target
+            }
+
+            Repeater {
+                model: found.row.notes
+
+                Note {
+                    required property string modelData
+
+                    width: foundInfo.width
+                    tone: ""
+                    text: modelData
+                }
+            }
+
+            Note {
+                width: parent.width
+                text: found.row.problem
+            }
+        }
+
+        Row {
+            id: foundTools
+
+            anchors.right: parent.right
+            y: Math.round(14 * Theme.zoom)
+            height: addButton.height
+            spacing: Theme.space12
+
+            Target {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: found.app !== ""
+                text: found.app
+            }
+
+            InList {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: found.row.added
+            }
+
+            PushButton {
+                id: addButton
+
+                objectName: "mcp-add-" + found.row.name
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !found.row.added
+                size: "sm"
+                iconName: "plus"
+                text: qsTr("Add")
+                enabled: !found.row.problem && !page.installed.error
+                Accessible.name: qsTr("Add %1").arg(found.row.name)
+                onClicked: Mcp.addFound(found.section, found.server)
+            }
+        }
+    }
+
     // the tabs, and the buttons that add a server (Paste JSON by its icon where there is less room)
     Item {
         id: bar
@@ -514,7 +639,7 @@ Item {
 
             Text {
                 width: parent.width
-                visible: !page.installed.error && page.count === 0
+                visible: !page.installed.error && page.count === 0 && page.machine.scanned === true && page.offer.count === 0
                 topPadding: Theme.space12
                 bottomPadding: Theme.space12
                 wrapMode: Text.Wrap
@@ -596,6 +721,68 @@ Item {
                         iconName: "trash-2"
                         text: qsTr("Remove %1").arg(broken.modelData.name)
                         onClicked: removeDialog.confirm(broken.modelData.name)
+                    }
+                }
+            }
+
+            // an empty list: what other apps have, to add from here
+            Column {
+                width: parent.width
+                visible: page.offering && !page.installed.error && page.offer.count > 0
+
+                Text {
+                    objectName: "mcp-offer"
+                    width: parent.width
+                    topPadding: Theme.space12
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: (page.bare ? page.offer.count === 1 ? qsTr("1 server found in %2") : qsTr("%1 servers found in %2") : qsTr("%1 more found in %2")).replace("%1", page.offer.count).replace("%2", page.offer.apps)
+                    color: Theme.text
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSize
+                    font.weight: Theme.weightStrong
+                }
+
+                Text {
+                    width: parent.width
+                    topPadding: Theme.space2
+                    bottomPadding: Theme.space12
+                    wrapMode: Text.Wrap
+                    text: qsTr("LocalLM uses only the servers in your own list. Add copies one into it; the other app stays as it is.")
+                    color: Theme.textMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                }
+
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: Theme.line
+                }
+
+                Repeater {
+                    model: page.offering ? page.offer.rows.slice(0, page.offerMost) : []
+
+                    FoundRow {
+                        section: modelData.section
+                        server: modelData.server
+                        app: page.offer.rows.some(r => r.app !== page.offer.rows[0].app) ? modelData.app : ""
+                    }
+                }
+
+                Item {
+                    visible: page.offer.count > page.offerMost
+                    width: parent.width
+                    height: allButton.height + Theme.space8
+
+                    PushButton {
+                        id: allButton
+
+                        objectName: "mcp-offer-all"
+                        y: Theme.space8
+                        size: "sm"
+                        text: qsTr("Show all on this machine")
+                        onClicked: page.pick("machine")
                     }
                 }
             }
@@ -729,7 +916,7 @@ Item {
                 model: page.machine.sections || []
 
                 Column {
-                    id: section
+                    id: machineSection
 
                     required property var modelData
                     required property int index
@@ -738,8 +925,8 @@ Item {
                     bottomPadding: Theme.space12
 
                     Heading {
-                        title: section.modelData.app
-                        where: section.modelData.path + (section.modelData.scope ? " · " + section.modelData.scope : "")
+                        title: machineSection.modelData.app
+                        where: machineSection.modelData.path + (machineSection.modelData.scope ? " · " + machineSection.modelData.scope : "")
                     }
 
                     Rectangle {
@@ -752,99 +939,17 @@ Item {
                         width: parent.width
                         topPadding: Theme.space6
                         bottomPadding: Theme.space6
-                        text: section.modelData.error
+                        text: machineSection.modelData.error
                     }
 
                     Repeater {
-                        model: section.modelData.servers
+                        model: machineSection.modelData.servers
 
-                        Item {
-                            id: found
-
-                            required property var modelData
+                        FoundRow {
                             required property int index
 
-                            width: section.width
-                            height: Math.max(Math.round(52 * Theme.zoom), foundInfo.height + 2 * Theme.space10)
-
-                            Rectangle {
-                                anchors.bottom: parent.bottom
-                                width: parent.width
-                                height: 1
-                                color: Theme.line
-                            }
-
-                            ServerIcon {
-                                y: Theme.space12
-                                name: found.modelData.icon
-                            }
-
-                            Column {
-                                id: foundInfo
-
-                                x: Math.round(40 * Theme.zoom)
-                                y: Theme.space10
-                                width: parent.width - x - Math.round(140 * Theme.zoom)
-                                spacing: Theme.space2
-
-                                Row {
-                                    spacing: Theme.space8
-
-                                    Text {
-                                        text: found.modelData.name
-                                        textFormat: Text.PlainText
-                                        color: Theme.text
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontSize
-                                        font.weight: Theme.weightStrong
-                                    }
-
-                                    Tag {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        visible: found.modelData.off
-                                        text: qsTr("off there")
-                                    }
-                                }
-
-                                Target {
-                                    width: parent.width
-                                    text: found.modelData.target
-                                }
-
-                                Repeater {
-                                    model: found.modelData.notes
-
-                                    Note {
-                                        required property string modelData
-
-                                        width: foundInfo.width
-                                        tone: ""
-                                        text: modelData
-                                    }
-                                }
-
-                                Note {
-                                    width: parent.width
-                                    text: found.modelData.problem
-                                }
-                            }
-
-                            InList {
-                                anchors.right: parent.right
-                                y: Math.round(19 * Theme.zoom)
-                                visible: found.modelData.added
-                            }
-
-                            PushButton {
-                                anchors.right: parent.right
-                                y: Math.round(14 * Theme.zoom)
-                                visible: !found.modelData.added
-                                size: "sm"
-                                iconName: "plus"
-                                text: qsTr("Add")
-                                enabled: !found.modelData.problem && !page.installed.error
-                                onClicked: Mcp.addFound(section.index, found.index)
-                            }
+                            section: machineSection.index
+                            server: index
                         }
                     }
                 }

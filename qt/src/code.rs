@@ -162,6 +162,8 @@ pub mod qobject {
 
 pub enum Msg {
     Wake,
+    /// The MCP page saved something.
+    Servers,
     /// The chat thread's status: the model, its server, Think and memory.
     Status(Box<Shown>, Box<Settings>),
     Code(CxxQtThread<qobject::Code>),
@@ -207,9 +209,11 @@ pub fn dsh_client() -> Option<dsh::client::Client> {
 }
 
 /// The MCP page's Check through dsh (its mcp-manager's `probe`: connect, list the tools, close),
-/// for a server the running dsh was given; `None` when dsh isn't running or doesn't have it.
+/// for a server the running dsh was given; `None` when dsh isn't running or doesn't have it (or not
+/// yet, as it is now: the list changed a moment ago).
 pub fn dsh_probe(origin: &llm_panel_engine::mcp::Origin) -> Option<llm_panel_engine::mcp::Checked> {
-    let name = MCP.get()?.servers().into_iter().find(|(_, g)| &g.origin == origin && !g.stopped).map(|(n, _)| n)?;
+    let mcp = MCP.get().filter(|m| !m.settling())?;
+    let name = mcp.servers().into_iter().find(|(_, g)| &g.origin == origin && !g.stopped).map(|(n, _)| n)?;
     let client = dsh_client()?;
     let failed = |m: String| llm_panel_engine::mcp::Checked { ok: false, server: None, tools: vec![], message: m };
     let r = client.call("mcpManager/probe", json!({"name": name}), Duration::from_secs(60)).and_then(dsh::client::inner);
@@ -251,6 +255,13 @@ pub fn send(m: Msg) {
 pub fn nudge() {
     if let Some(h) = HUB.get() {
         let _ = h.tx.send(Msg::Wake);
+    }
+}
+
+/// The MCP page changed the user's list or an answer: the Code screen and its agent take it in.
+pub fn servers_changed() {
+    if let Some(h) = HUB.get() {
+        let _ = h.tx.send(Msg::Servers);
     }
 }
 
@@ -569,6 +580,7 @@ fn park(st: &mut CodeState) {
 fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &Env, m: Msg) {
     match m {
         Msg::Wake | Msg::Quit { .. } => {}
+        Msg::Servers => st.servers_changed(),
         Msg::Status(s, models) => {
             // (sent before the chat thread heard of what the user did here last: that stands)
             let old = s.code_wrote < v.wrote;

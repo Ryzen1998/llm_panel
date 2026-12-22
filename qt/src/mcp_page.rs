@@ -37,7 +37,8 @@ pub mod qobject {
         #[qml_singleton]
         // The Installed tab: JSON `{path, error, count, servers, broken, project}` (see `installed_json`).
         #[qproperty(QString, installed, READ, NOTIFY)]
-        // On this machine: JSON `{scanned, sections, nothing, count}`.
+        // On this machine: JSON `{scanned, sections, nothing, count, offer}` (`offer`: what can be added,
+        // for an empty Installed tab: `{count, apps, rows}`).
         #[qproperty(QString, machine, READ, NOTIFY)]
         // The catalog: JSON `{query, loading, error, results, more, shown}`.
         #[qproperty(QString, catalog, READ, NOTIFY)]
@@ -91,7 +92,7 @@ pub mod qobject {
         /// reviewed in the editor first) or `{error}`.
         #[qinvokable]
         fn paste_add(self: Pin<&mut Mcp>, text: &QString) -> QString;
-        /// Looks at other apps' settings (again).
+        /// Looks at other apps' settings (again), on a thread of its own.
         #[qinvokable]
         fn scan(self: Pin<&mut Mcp>);
         /// Copies server `server` of section `section` of On this machine into the user's list.
@@ -156,6 +157,8 @@ pub struct McpRust {
     checks: HashMap<String, Run>,
     draft: Option<Run>,
     found: Option<Vec<mcp::Found>>,
+    /// How many times other apps' settings were looked at: only the last look counts.
+    scans: u64,
     cat: Catalog,
     round: u64,
 }
@@ -175,6 +178,7 @@ impl Default for McpRust {
             checks: HashMap::new(),
             draft: None,
             found: None,
+            scans: 0,
             cat: Catalog::default(),
             round: 0,
         }
@@ -281,6 +285,7 @@ impl qobject::Mcp {
         match mcp::save_user(&list) {
             Ok(()) => {
                 self.as_mut().rust_mut().user = Ok(list);
+                crate::code::servers_changed();
                 self.as_mut().tell(said, false);
                 self.publish();
                 true
@@ -324,6 +329,7 @@ impl qobject::Mcp {
             Ok(()) => self.as_mut().tell(&format!("{name} is {} for this project.", if on { "allowed" } else { "not allowed" }), false),
             Err(e) => self.as_mut().tell(&e, true),
         }
+        crate::code::servers_changed();
         self.reload();
     }
 
@@ -515,11 +521,18 @@ impl qobject::Mcp {
 
     fn scan(mut self: Pin<&mut Self>) {
         let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-        let found = mcp::scan(&home, self.project.as_deref());
-        self.as_mut().rust_mut().found = Some(found);
-        let machine = q(&machine_json(&self));
-        self.as_mut().rust_mut().machine = machine;
-        self.as_mut().machine_changed();
+        let project = self.project.clone();
+        self.as_mut().rust_mut().scans += 1;
+        let (scan, qt) = (self.scans, self.qt_thread());
+        let _ = std::thread::Builder::new().name("mcp-scan".into()).spawn(move || {
+            let found = mcp::scan(&home, project.as_deref());
+            let _ = qt.queue(move |mut o| {
+                if o.scans == scan {
+                    o.as_mut().rust_mut().found = Some(found);
+                    o.publish();
+                }
+            });
+        });
     }
 
     fn add_found(self: Pin<&mut Self>, section: i32, server: i32) {
@@ -879,7 +892,28 @@ fn machine_json(m: &McpRust) -> String {
         nothing.push(format!("{more} other apps"));
     }
     let count: usize = shown.iter().map(|f| f.servers.len()).sum();
-    json!({"scanned": m.found.is_some(), "sections": sections, "nothing": and_list(&nothing), "count": count}).to_string()
+    let offer = m.list().map(|l| offer_json(&shown, &sections, l)).unwrap_or(json!({"count": 0, "apps": "", "rows": []}));
+    json!({"scanned": m.found.is_some(), "sections": sections, "nothing": and_list(&nothing), "count": count, "offer": offer}).to_string()
+}
+
+/// What an empty Installed tab offers of the servers found: how many, in which apps, and each one's
+/// row as On this machine has it, with its app and its place there.
+fn offer_json(shown: &[&mcp::Found], sections: &[Value], list: &mcp::UserList) -> Value {
+    let at = mcp::to_offer(shown, list);
+    let mut apps: Vec<&str> = vec![];
+    for (i, _) in &at {
+        if !apps.contains(&shown[*i].app) {
+            apps.push(shown[*i].app);
+        }
+    }
+    let rows: Vec<Value> = at.iter().map(|&(i, j)| json!({"app": shown[i].app, "section": i, "server": j, "row": sections[i]["servers"][j]})).collect();
+    let more = apps.len().saturating_sub(2);
+    let others = format!("{more} other apps");
+    if apps.len() > 3 {
+        apps.truncate(2);
+        apps.push(&others);
+    }
+    json!({"count": rows.len(), "apps": and_list(&apps), "rows": rows})
 }
 
 /// "time and git", "a, b and c"
@@ -1203,7 +1237,7 @@ cat > /dev/null
 
 #[cfg(test)]
 mod tests {
-    use super::{and_list, from_editor, icon_of, join_args, mcp, project_of, split_args, switched};
+    use super::{McpRust, and_list, from_editor, icon_of, join_args, machine_json, mcp, project_of, split_args, switched};
     use serde_json::json;
 
     /// A server added by hand while the page is open stays when a switch is used; a list being
@@ -1224,6 +1258,51 @@ mod tests {
         std::fs::write(&path, r#"{"mcpServers": {"a": "#).unwrap();
         assert!(switched("a", true).is_none());
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// An empty list says what other apps have: how many, where, and rows that Add finds again; what
+    /// a server carries in its environment and headers isn't in what the window gets.
+    #[test]
+    fn an_empty_list_offers_what_other_apps_have() {
+        let h = std::env::temp_dir().join(format!("lp-mcp-offer-{}", std::process::id()));
+        let write = |rel: &str, v: serde_json::Value| {
+            std::fs::create_dir_all(h.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(h.join(rel), v.to_string()).unwrap();
+        };
+        let page = |user: mcp::UserList| {
+            let mut m = McpRust::default();
+            m.user = Ok(user);
+            m.found = Some(mcp::scan(&h, None));
+            let text = machine_json(&m);
+            assert!(!text.contains("s3cret"), "{text}");
+            (serde_json::from_str::<serde_json::Value>(&text).unwrap(), m)
+        };
+        write(".cursor/mcp.json", json!({}));
+        let (v, _) = page(Default::default());
+        assert_eq!((&v["scanned"], &v["count"], &v["offer"]["count"]), (&json!(true), &json!(0), &json!(0)));
+        write(".claude.json", json!({"mcpServers": {
+            "local": {"command": "uvx", "args": ["x"], "env": {"TOKEN": "s3cret"}},
+            "pixels": {"type": "http", "url": "https://api.example/mcp", "headers": {"Authorization": "Bearer s3cret"}},
+        }}));
+        let (v, m) = page(Default::default());
+        assert_eq!((&v["offer"]["count"], &v["offer"]["apps"]), (&json!(2), &json!("Claude Code")));
+        let row = &v["offer"]["rows"][1];
+        let at = |k: &str| row[k].as_u64().unwrap() as usize;
+        let s = &super::shown_sections(m.found.as_ref().unwrap())[at("section")].servers[at("server")];
+        assert_eq!((row["row"]["name"].as_str(), s.server.headers["Authorization"].as_str()), (Some("pixels"), "Bearer s3cret"));
+        // one added: the other is left, and both stay on the other tab
+        let mut list = mcp::UserList::default();
+        list.put(None, mcp::copy_found(s, &list));
+        let (v, _) = page(list);
+        assert_eq!((&v["count"], &v["offer"]["count"], &v["offer"]["rows"][0]["row"]["name"]), (&json!(2), &json!(1), &json!("local")));
+        // many apps: two of them by name
+        let one = |n: &str| json!({"mcpServers": {n: {"command": n}}});
+        write(".cursor/mcp.json", one("a"));
+        write(".codeium/windsurf/mcp_config.json", one("b"));
+        assert_eq!(page(Default::default()).0["offer"]["apps"], "Claude Code, Cursor and Windsurf");
+        write(".lmstudio/mcp.json", one("c"));
+        assert_eq!(page(Default::default()).0["offer"]["apps"], "Claude Code, Cursor and 2 other apps");
+        let _ = std::fs::remove_dir_all(&h);
     }
 
     #[test]

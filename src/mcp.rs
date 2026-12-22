@@ -1292,7 +1292,25 @@ pub fn copy_found(f: &FoundServer, list: &UserList) -> Server {
 
 /// The server is already on the user's list (same command and arguments, or same URL).
 pub fn already_added(f: &FoundServer, list: &UserList) -> bool {
-    list.servers.iter().any(|s| s.kind() == f.server.kind() && s.command == f.server.command && s.args == f.server.args && s.url == f.server.url)
+    list.servers.iter().any(|s| same(s, &f.server))
+}
+
+fn same(a: &Server, b: &Server) -> bool {
+    a.kind() == b.kind() && a.command == b.command && a.args == b.args && a.url == b.url
+}
+
+/// What can be added of `found`, each server once however many apps or folders have it: where it is
+/// (its place in `found`, and in that one's servers).
+pub fn to_offer(found: &[&Found], list: &UserList) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = vec![];
+    for (i, f) in found.iter().enumerate() {
+        for (j, s) in f.servers.iter().enumerate() {
+            if s.server.problem().is_none() && !already_added(s, list) && !out.iter().any(|&(a, b)| same(&found[a].servers[b].server, &s.server)) {
+                out.push((i, j));
+            }
+        }
+    }
+    out
 }
 
 // ======================================================================= the official MCP Registry
@@ -2486,6 +2504,22 @@ mod tests {
         let fs = f.iter().flat_map(|x| &x.servers).find(|s| s.server.name == "fs").unwrap();
         assert_eq!(copy_found(fs, &list).name, "fs-2");
         assert!(!already_added(fs, &list));
+    }
+
+    #[test]
+    fn a_server_is_offered_once_and_only_if_it_can_be_added() {
+        let h = scratch("offer");
+        write(&h, ".config/Claude/claude_desktop_config.json", r#"{"mcpServers": {"fs": {"command": "npx", "args": ["fs"]}, "mine": {"command": "m"}}}"#);
+        write(&h, ".claude.json", r#"{"mcpServers": {"r": {"type": "http", "url": "https://api/mcp"}, "bad": {"url": "nowhere"}},
+            "projects": {"/a": {"mcpServers": {"r": {"type": "http", "url": "https://api/mcp"}}}, "/b": {"mcpServers": {"files": {"command": "npx", "args": ["fs"]}}}}}"#);
+        let f = scan(&h, None);
+        let f: Vec<&Found> = f.iter().collect();
+        let mut list = UserList::default();
+        list.put(None, Server::stdio("m", "m", &[]));
+        let names = |list: &UserList| to_offer(&f, list).into_iter().map(|(i, j)| (f[i].app, f[i].servers[j].server.name.clone())).collect::<Vec<_>>();
+        assert_eq!(names(&list), [("Claude Desktop", "fs".to_string()), ("Claude Code", "r".to_string())]);
+        list.put(None, copy_found(&f[0].servers[0], &list));
+        assert_eq!(names(&list), [("Claude Code", "r".to_string())]);
     }
 
     #[test]

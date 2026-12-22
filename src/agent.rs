@@ -401,6 +401,10 @@ pub enum Cmd {
         #[serde(default)]
         chosen: bool,
     },
+    /// The MCP servers' list or the project changed: the engine gives its sessions the servers that are
+    /// on for the project `working_dir`. Only the dsh engine takes it (jcode's are fixed when a session
+    /// starts). No reply but [`Ev::McpReady`] once they have started.
+    SetServers { working_dir: String },
     /// The answer to [`Ev::SnapshotNeeded`] with the same `n`: the files are noted (`ok`), so what
     /// waited may run; else it's refused. Only for the dsh engine. No reply.
     SnapshotTaken { session_id: String, n: u64, ok: bool },
@@ -770,7 +774,7 @@ impl Cmd {
             | SnapshotTaken { session_id, .. }
             | ListTools { session_id }
             | AnswerQuestion { session_id, .. } => session_id,
-            ListSessions { .. } | CreateSession { .. } | SetModels { .. } => return None,
+            ListSessions { .. } | CreateSession { .. } | SetModels { .. } | SetServers { .. } => return None,
         })
     }
 }
@@ -1476,7 +1480,7 @@ impl Mock {
             // the scripted engine has no MCP servers
             Cmd::ListTools { session_id } => link.emit(Ev::Tools { session_id, tools: vec![] }),
             // nothing is asking, or waits for a snapshot
-            Cmd::AnswerQuestion { .. } | Cmd::SetModels { .. } | Cmd::SnapshotTaken { .. } => true,
+            Cmd::AnswerQuestion { .. } | Cmd::SetModels { .. } | Cmd::SetServers { .. } | Cmd::SnapshotTaken { .. } => true,
             Cmd::SendMessage { .. } | Cmd::SoftInterrupt { .. } => unreachable!("handled by run"),
         }
     }
