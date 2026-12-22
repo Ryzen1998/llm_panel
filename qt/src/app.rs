@@ -108,9 +108,10 @@ pub mod qobject {
         fn artifact_file_name(self: &Backend, title: &QString) -> QString;
         /// Saves an artifact to `path` (a path or a file URL): as one page that keeps the pane's
         /// rules in a browser, or its source for a `.jsx`, `.mmd` or `.md` name of that kind.
-        /// JSON: `{path}` or `{error}`.
+        /// JSON: `{path}`, `{error}`, or `{exists}` when another file has the name it would get and
+        /// `replace` is off (`.html` was added after the dialog asked).
         #[qinvokable]
-        fn save_artifact(self: &Backend, kind: &QString, title: &QString, source: &QString, path: &QString) -> QString;
+        fn save_artifact(self: &Backend, kind: &QString, title: &QString, source: &QString, path: &QString, replace: bool) -> QString;
         /// Writes that page into LocalLM's folder and opens it with the system's browser;
         /// "" or what went wrong.
         #[qinvokable]
@@ -390,19 +391,18 @@ impl qobject::Backend {
     }
 
     #[cfg(feature = "webengine")]
-    fn save_artifact(&self, kind: &QString, title: &QString, source: &QString, path: &QString) -> QString {
+    fn save_artifact(&self, kind: &QString, title: &QString, source: &QString, path: &QString, replace: bool) -> QString {
         let Some(path) = crate::messages::local_path(&path.to_string()) else { return QString::from("{}") };
-        let (to, text) = crate::standalone::save_as(&version(kind, title, source), &path);
-        let r = std::fs::write(&to, text);
-        let v = match r {
-            Ok(()) => json!({"path": tilde(&to)}),
-            Err(e) => json!({"error": format!("Couldn't save {}: {e}", tilde(&to))}),
+        let v = match crate::standalone::save(&version(kind, title, source), &path, replace) {
+            Ok(to) => json!({"path": tilde(&to)}),
+            Err((to, None)) => json!({"exists": tilde(&to)}),
+            Err((to, Some(e))) => json!({"error": format!("Couldn't save {}: {e}", tilde(&to))}),
         };
         QString::from(v.to_string().as_str())
     }
 
     #[cfg(not(feature = "webengine"))]
-    fn save_artifact(&self, _: &QString, _: &QString, _: &QString, _: &QString) -> QString {
+    fn save_artifact(&self, _: &QString, _: &QString, _: &QString, _: &QString, _: bool) -> QString {
         QString::from("{}")
     }
 

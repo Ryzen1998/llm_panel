@@ -94,10 +94,15 @@ Rectangle {
         input.cursorPosition = input.length;
     }
 
-    // Puts words back (a message that wasn't sent): before what was typed since, if anything.
+    // Puts words back (a message that wasn't sent): before what was typed since, if anything. During
+    // an edit they wait with the draft, so that they don't get into the message edited.
     function restore(words: string) {
         if (words === "")
             return;
+        if (model.editing >= 0) {
+            draft = draft === "" ? words : words + "\n\n" + draft;
+            return;
+        }
         input.text = input.text.trim() === "" ? words : words + "\n\n" + input.text;
         focusInput();
     }

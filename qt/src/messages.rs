@@ -228,7 +228,7 @@ pub mod qobject {
         /// A message wasn't sent: its text, to put back in the composer (its attachments are back
         /// in `attachments`), and why.
         #[qsignal]
-        fn send_rejected(self: Pin<&mut MessageModel>, text: QString, reason: QString);
+        fn send_rejected(self: Pin<&mut MessageModel>, text: QString, reason: QString, edit: bool);
         /// The fact the model suggests for message `msg` (`suggestFact`).
         #[qsignal]
         fn fact_suggested(self: Pin<&mut MessageModel>, msg: i32, fact: QString);
@@ -946,7 +946,9 @@ impl qobject::MessageModel {
     /// From the chat thread: a message that wasn't sent. Its attachments go back to the composer.
     /// `edit`: it was to take the place of this message of this chat.
     pub fn rejected(mut self: Pin<&mut Self>, text: String, atts: Vec<Attachment>, edit: Option<(String, usize)>, reason: String) {
-        if let Some((_, msg)) = edit.filter(|(c, _)| self.editing < 0 && *c == self.chat_id.to_string()) {
+        let again = edit.filter(|(c, _)| self.editing < 0 && *c == self.chat_id.to_string());
+        let is_edit = again.is_some();
+        if let Some((_, msg)) = again {
             // still an edit of that message
             let mut r = self.as_mut().rust_mut();
             r.stash = std::mem::take(&mut r.pending);
@@ -955,12 +957,13 @@ impl qobject::MessageModel {
         }
         if !atts.is_empty() {
             let mut r = self.as_mut().rust_mut();
-            let later = std::mem::take(&mut r.pending);
-            r.pending = atts;
-            r.pending.extend(later);
+            // (while another message is edited they wait with the draft)
+            let other = r.editing >= 0 && !is_edit;
+            let to = if other { &mut r.stash } else { &mut r.pending };
+            to.splice(0..0, atts);
         }
         self.as_mut().put_attachments();
-        self.as_mut().send_rejected(QString::from(text.as_str()), QString::from(reason.as_str()));
+        self.as_mut().send_rejected(QString::from(text.as_str()), QString::from(reason.as_str()), is_edit);
     }
 
     /// From the chat thread: the fact suggested for a message.

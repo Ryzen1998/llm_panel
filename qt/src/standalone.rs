@@ -183,6 +183,19 @@ pub fn save_as(v: &Version, path: &std::path::Path) -> (std::path::PathBuf, Stri
     (to.into(), file(v))
 }
 
+/// Saves `v` as `path` says and gives the file. `Err(None)`: `.html` was added to the name, so the
+/// dialog never asked about the file that is there already (nothing is written unless `replace`).
+pub fn save(v: &Version, path: &std::path::Path, replace: bool) -> Result<std::path::PathBuf, (std::path::PathBuf, Option<String>)> {
+    let (to, text) = save_as(v, path);
+    let new = to != path && !replace;
+    let r = std::fs::OpenOptions::new().write(true).create(true).truncate(true).create_new(new).open(&to).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()));
+    match r {
+        Ok(()) => Ok(to),
+        Err(e) if new && e.kind() == std::io::ErrorKind::AlreadyExists => Err((to, None)),
+        Err(e) => Err((to, Some(e.to_string()))),
+    }
+}
+
 /// The ending of the source as a file, for the kinds that can be saved as it: a web page's or a
 /// picture's source would run in a browser without the rules.
 pub fn source_ext(kind: Kind) -> Option<&'static str> {
@@ -271,6 +284,25 @@ mod tests {
             assert!(RULES.contains(rule), "{rule}");
         }
         assert!(!RULES.contains("http") && !RULES.contains("'self'") && !RULES.contains("file:"));
+    }
+
+    /// The save dialog asks about the name typed; one that gets `.html` here may be another file's.
+    #[test]
+    fn a_file_the_dialog_didnt_ask_about_isnt_replaced() {
+        let d = std::env::temp_dir().join(format!("lp-save-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (x, there) = (v(Kind::Markdown, "# Hi"), d.join("Notes.html"));
+        std::fs::write(&there, "mine").unwrap();
+        assert_eq!(save(&x, &d.join("Notes"), false), Err((there.clone(), None)));
+        assert_eq!(std::fs::read_to_string(&there).unwrap(), "mine");
+        assert_eq!(save(&x, &d.join("Notes"), true), Ok(there.clone()));
+        assert!(std::fs::read_to_string(&there).unwrap().contains("Content-Security-Policy"));
+        // asked about by the dialog itself, and a new one
+        std::fs::write(&there, "mine").unwrap();
+        assert_eq!(save(&x, &there, false), Ok(there.clone()));
+        assert_eq!(save(&x, &d.join("Other"), false), Ok(d.join("Other.html")));
+        assert!(save(&x, &d.join("none/Notes"), false).is_err_and(|(_, e)| e.is_some()));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

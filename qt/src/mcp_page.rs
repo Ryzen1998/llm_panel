@@ -688,11 +688,14 @@ impl cxx_qt::Initialize for qobject::Mcp {
 
 // ================================================================ the JSON the page reads
 
-/// The project the page shows the own servers of: the last one opened (Tools, later the Code
-/// screen), if its folder is still there.
+/// The project the page shows the own servers of: the Code screen's (its servers are asked about
+/// and run there), else the last one opened from Tools, if its folder is still there.
 fn current_project() -> Option<PathBuf> {
-    let s = llm_panel_engine::store::Settings::load();
-    s.recent.first().map(PathBuf::from).filter(|p| p.is_dir())
+    project_of(&llm_panel_engine::store::Settings::load())
+}
+
+fn project_of(s: &llm_panel_engine::store::Settings) -> Option<PathBuf> {
+    [s.code_projects.first(), s.recent.first()].into_iter().flatten().map(PathBuf::from).find(|p| p.is_dir())
 }
 
 fn run_json(r: &Run) -> Value {
@@ -1200,7 +1203,7 @@ cat > /dev/null
 
 #[cfg(test)]
 mod tests {
-    use super::{and_list, from_editor, icon_of, join_args, mcp, split_args, switched};
+    use super::{and_list, from_editor, icon_of, join_args, mcp, project_of, split_args, switched};
     use serde_json::json;
 
     /// A server added by hand while the page is open stays when a switch is used; a list being
@@ -1221,6 +1224,21 @@ mod tests {
         std::fs::write(&path, r#"{"mcpServers": {"a": "#).unwrap();
         assert!(switched("a", true).is_none());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_page_shows_the_code_screens_project() {
+        let d = std::env::temp_dir().join(format!("lp-mcp-project-{}", std::process::id()));
+        let (tool, code) = (d.join("tool"), d.join("code"));
+        std::fs::create_dir_all(&tool).unwrap();
+        std::fs::create_dir_all(&code).unwrap();
+        let name = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let s = llm_panel_engine::store::Settings { code_projects: vec![name(&code)], recent: vec![name(&tool)], ..Default::default() };
+        assert_eq!(project_of(&s), Some(code.clone()));
+        // gone, or none yet: the last one from Tools
+        std::fs::remove_dir(&code).unwrap();
+        assert_eq!(project_of(&s), Some(tool));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
