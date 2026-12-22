@@ -68,18 +68,21 @@ The wizard shows live progress and logs, and needs no `sudo`. It:
 
 ## Features
 
-- **Native Rust + Qt Quick app**, with a dark graphite look.
+- **Native Rust + Qt Quick app**, dense and quick like a code editor.
+- **Six Themes** — Graphite, Umber and Onyx (dark), Chalk, Vellum and Fog (light), in **Settings → General** or from `Ctrl+K`. Or let LocalLM go with your desktop's light or dark setting.
 - **Artifacts**: pages, small apps, diagrams and documents the model writes open beside the chat, sandboxed and with no network. Any of them can be installed as an app of its own in your app menu.
 - **A terminal side**: `locallm tui`, `locallm daemon`, `locallm status` and `locallm stop` work without the window (and without Qt).
 - **One-Click Server Control** — Start, Stop, live RAM and VRAM meters, context switcher (`128K / 192K / 256K`), auto-start on first message, and smart idle auto-unload (automatically pauses while OpenCode is running).
 - **Built-in Coding Agent Launcher** — Open **OpenCode v2** directly in any project folder from **Tools → OpenCode** (with recent folders history). On Linux, **Tools** also installs and runs **Hermes Agent** and **DeepSeek Harness** (started so it sends nothing to DeepSeek: no telemetry, feedback uploads, DeepSeek account or DeepSeek web search).
 - **Rich Chat Workspace** — Markdown & syntax-highlighted code blocks, collapsible Thinking traces, a **Think** level picker for how hard the model thinks (Off · Low · High · Max, also on the Code screen), file/PDF/image attachments (`@` file picker, Ctrl+V for screenshots, copied images and copied files, or drag-and-drop), chat folders, pinning, search (`Ctrl+K`), auto-compaction.
-- **Code Screen (`Ctrl+2`)** — a coding agent (DeepSeek Harness, found in `~/local-llm/dsh`; not in the bundle) running on your local model in any project folder, with everything that reaches DeepSeek turned off: sessions, a list of what's running, diffs, a live plan checklist, steering mid-task, pictures in your messages (Ctrl+V a screenshot or copied picture, the paperclip, or drag-and-drop), a built-in terminal panel for running your project, and a screenshot tool so the agent can look at your screen (Ask mode asks first). Four modes:
+- **Code Screen (`Ctrl+2`)** — a coding agent (DeepSeek Harness, found in `~/local-llm/dsh`; not in the bundle) running on your local model in any project folder, with its telemetry, uploads and DeepSeek account turned off: sessions, a list of what's running, diffs, a live plan checklist, steering mid-task, pictures in your messages (Ctrl+V a screenshot or copied picture, the paperclip, or drag-and-drop), a built-in terminal panel for running your project, and a screenshot tool so the agent can look at your screen (Ask mode asks first). Four modes:
   - **Ask** — approve each edit and command before it runs.
   - **Review** — the agent works freely; afterwards you see each changed file as a diff and accept or reject it.
   - **Turbo** — no prompts, except for the few risky commands (such as deleting outside the project) that always ask.
-  - **Plan** (`Shift+Tab`) — read-only: the agent looks around, asks you questions with one-click answers, and proposes a plan. **Build it** switches to Ask, Review or Turbo and the agent builds it; **Keep planning** sends your changes back.
-- **MCP Servers** — add, check and switch MCP servers for the coding agent on the MCP page. A project's own `.mcp.json` servers are asked about the first time you open it and stay off until you allow them.
+  - **Plan** (`Shift+Tab`) — read-only: the agent looks around, searches the web, asks you questions with one-click answers, and proposes a plan. **Build it** switches to Ask, Review or Turbo and the agent builds it; **Keep planning** sends your changes back.
+- **Web Search for the Agent** — in every mode, Plan too. Uses your **Tavily** key, your own **SearXNG** server, or DuckDuckGo when neither is set up (it blocks automated searches easily). Set it up in **Settings → Code agent**. In Plan mode the agent opens public pages freely, but asks before it opens an address on your computer or your local network.
+- **Models from Companies** — optionally add DeepSeek, OpenAI, Anthropic or any OpenAI-style address with your own API key, and pick one model for **Plan** and another for building: a company's model can plan while your local one builds.
+- **MCP Servers** — add, check and switch MCP servers for the coding agent on the MCP page. It finds the servers other apps on your computer already use, such as Claude Code's, and offers to add them. A project's own `.mcp.json` servers are asked about the first time you open it and stay off until you allow them.
 - **Memory** — a memory note the model reads in Chat and in the Code screen; save any message with **Remember this**, and edit the note anytime.
 
 ---

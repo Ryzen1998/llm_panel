@@ -1241,27 +1241,32 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
-- **2026-12-22, selecting takes the line under the pointer** (branch `claude/select-fix`, from `claude/combine` `87c2994`; not
-  merged): on a line's lower edge (and the first line's upper one) a double click or drag took words of the next line, and
+`main` is `07f1481` (installed on the user's PC 2026-12-22, 09:23). What comes next is gathered on `claude/combine`.
+- **2026-12-22, checked with the real model** (`87c2994`: search, MCP page and themes together; Basalt, a test home, the user's
+  own SearXNG): nothing that would hold up an install. A search takes 1.6 to 3.7 s; Plan searched, opened pages and planned with no card;
+  an address of this computer asked first; an MCP server added while a session was open was used 2.6 s later. 804 workspace
+  tests and 61 jail tests (with and without a saved key) pass. What it found is being fixed on `claude/small-fixes-4`.
+- **2026-12-22, selecting takes the line under the pointer** (branch `claude/select-fix`, in `claude/combine`, not in
+  `main` yet): on a line's lower edge (and the first line's upper one) a double click or drag took words of the next line, and
   links didn't open, in every text with fixed lines. See "The pointer over a text" under "Qt app". The unit test
   `the_pointer_takes_the_line_it_is_on` double-clicks each row of pixels of 16 kinds of text at the four text sizes. Looks and frame times as
   before. Known, older: a table's words stay a little bolder after they were selected (Qt draws them twice).
-- **2026-12-22, web search** (branch `claude/web-search`, from main `07f1481`; not merged): the agent had no search
+- **2026-12-22, web search** (branch `claude/web-search`, in `claude/combine`, not in `main` yet): the agent had no search
   provider at all, and Plan refused `web_search` and `web_fetch`. Both work now, in every mode (see "Web search"). Checked with
   stand-ins for the three services, with the local and a company's model; `web_fetch` also on example.com and iana.org.
   Real results came only from curl (three DuckDuckGo requests, the third blocked), never through the app.
-- **2026-12-22, the MCP page says what it found** (branch `claude/mcp-page`, from main `07f1481`; not merged): an empty
+- **2026-12-22, the MCP page says what it found** (branch `claude/mcp-page`, in `claude/combine`, not in `main` yet): an empty
   Installed list names other apps' servers with an Add for each, "On this machine" has its number from the start, and
   Code's plug opens Installed. A server added while a Code session is open reaches it about 2 s later (before: never, and
   a new session's first request went without the tools). Nothing waits for a server: a message sent within those 2 s
   goes without its tools. Jail test `a_server_added_reaches_the_open_session`, with a remote server that wants a key
   (`tests/dsh/mcp_http.py`). 778 workspace tests and the jail suite (58) pass, the MCP and Settings scenarios with no QML warning.
-- **2026-12-22, themes** (branch `claude/themes`, from `main` `07f1481`; not merged): five beside Graphite, a picker, and
+- **2026-12-22, themes** (branch `claude/themes`, in `claude/combine`, not in `main` yet): five beside Graphite, a picker, and
   going with the desktop's light or dark setting (see "Themes" under "Qt app"). Graphite looks as before, pixel for pixel but
   for the new section in Settings. Checked on private headless displays with scripted models: every main screen in every
   theme, changes during a streaming reply, with a running command and with an artifact open; frame rates as before.
   "Go with the desktop" was tried with a stand-in portal only, never the real desktop. Windows not looked at.
-- **2026-12-22, last fixes before the install** (branch `claude/last-fixes`, from `claude/speed-fixes`; not merged into main):
+- **2026-12-22, last fixes before the install** (branch `claude/last-fixes`, from `claude/speed-fixes`; in `main`):
   - A reply that starts with code or an artifact showed as empty until its chat was opened again: its first row began as
     an empty text, and a `DelegateChooser` never chooses again for a row it has. A row whose kind changes is taken out
     and put in again (`rows::change`; the Code screen's list did so already). Kit: `first-rows.txt`, `first-place.txt`,
@@ -1279,8 +1284,7 @@ Windows PC).
     only, in words that hold for one file, all of them, or some after others. `split_rejected` still reads the old words
     and LLM Panel's name in older sessions.
   - The context meter shows the estimate while a chat's first reply streams (it read 0).
-- **2026-12-22, speed and small fixes after the audit** (branch `claude/speed-fixes`, from `claude/final-merge`; not merged
-  into main):
+- **2026-12-22, speed and small fixes after the audit** (branch `claude/speed-fixes`, from `claude/final-merge`; in `main`):
   - Compacting a company's chat asks at the last reply's thinking level, so its cache holds. Made-up servers only.
   - Long code blocks and tables stream smoothly again (software-rendered; the Code screen, frames a second): 600 lines 38
     → 60, 1,500 lines 18 → 59, a table of 120 rows 43 → 56, of 300 rows 10 → 53. Left: single frames of 50 to 110 ms with
@@ -1293,7 +1297,7 @@ Windows PC).
     once (dsh adds `exit_plan_mode` to its tools, which stand at the start of the prompt; a session that starts in Plan
     never pays). The model for Plan and Build is worked out again at each look, 0.4 s of the Code thread's time for 300 words with
     40 profiles (70 to 80 ms with a few); kept answers could go stale and send words to the wrong model.
-- **2026-12-22, tonight's five branches in one** (branch `claude/final-merge`, not merged into main: `claude/safety-fixes`,
+- **2026-12-22, tonight's five branches in one** (branch `claude/final-merge`, in `main`: `claude/safety-fixes`,
   `claude/guard-fixes`, `claude/review-fixes`, `claude/small-fixes-3`, `claude/qt-polish`, all from `a58c1b3`). Scripted models and
   made-up keys only, private displays and the jail only, this kernel (ptrace_scope 1) only; Windows not looked at.
   - **Which model, which mode:** the words could go to another model than the screen named; a mode set in Settings didn't
@@ -1328,11 +1332,11 @@ Windows PC).
   - Checked on the joined branch: 763 workspace tests, 57 jail tests three ways (no key, a key saved, scopes), every kit
     scenario, `switch_drive.py` and `apps_drive.py`, with no QML warning. `code-run.sh` resets the project at each
     launch, so a scenario about what a quit leaves must do both starts itself (as `code-review.txt` does).
-- **2026-12-22, models from companies** (branch `claude/model-vendors`, not merged into main; it has `claude/qt-combine`
+- **2026-12-22, models from companies** (branch `claude/model-vendors`, in `main`; it has `claude/qt-combine`
   `129971c` in it): DeepSeek, OpenAI and Anthropic with the user's own keys in Chat and Code, a key file, and a model for
   Plan and one for Build (see "Models from companies"). A plan's row now says "you approved it". 688 workspace tests, 46
   jail tests and 42 kit scenarios pass, with scripted companies only: no real key was used.
-- **2026-12-22, audit fixes** (branch `claude/audit-fixes`, not merged): the Qt audit's bugs B1 to B20, but B15 (it was
+- **2026-12-22, audit fixes** (branch `claude/audit-fixes`, in `main`): the Qt audit's bugs B1 to B20, but B15 (it was
   in the `Console` the new terminal replaced). Serious ones: the idle unload stopped a Code task; Review missed
   turns dsh starts itself; an indented patch header changed files outside the project; a plugin could be put into
   dsh's settings; a command typed into a terminal in parts got past Plan and Turbo; a browser the agent opened was
@@ -1341,28 +1345,28 @@ Windows PC).
   when Plan is picked, Hermes at quit, thinking in the context meter, the MCP list, NAT64, ended apps. The toast shows on every
   screen now (it was inside the chat, so errors in Settings and Code were never seen). Each has a test;
   the agent ones run against the real dsh in the jail and in scopes.
-- **2026-12-22, two Code screen fixes** (branch `claude/qt-combine`, not merged): after Rewind a server left running
+- **2026-12-22, two Code screen fixes** (branch `claude/qt-combine`, in `main`): after Rewind a server left running
   read "stopped with the agent" (dsh forks the session; the job stays the first session's, and its fork's
   `session/end-seed` says `inherited`). It reads "in background" now, and its end comes from the first session's
   events (`Worker::watch_inherited`); one that ends while the screen is left reads as ended at once
   (`CodeState::commands_ended`). And a killed dsh is no longer sometimes said to have "lost its gate": the gate's
   socket closes just before the process counts as ended (`platform::proc::ending` reads the kernel's exiting flag).
-- **2026-12-22, chat speed** (branch `claude/chat-speed`, not merged): four things that did work twice. A compaction's
+- **2026-12-22, chat speed** (branch `claude/chat-speed`, in `main`): four things that did work twice. A compaction's
   request now starts with the last reply's whole prompt (it shared 46 characters before), so the model server reads
   only the last answer and the question for the summary (see "Compaction"). A streaming code block colours only its
   new lines (20 KB of code: 35 → about 0.2 ms an update), and a finished reply keeps those colours, so the window's thread
   doesn't colour it again (30 ms for 20 KB). Four tools the agent may never use are no longer described to it (39.1 →
   31.5 KB of tool descriptions). Not tried with the real model: whether the memory note stays out of a summary, and the
   cache hit in `server.log`.
-- **2026-12-22, long Code sessions** (branch `claude/code-speed`, not merged): a session got slower as it grew: each
+- **2026-12-22, long Code sessions** (branch `claude/code-speed`, in `main`): a session got slower as it grew: each
   streamed word made every row again, and each edit rebuilt every diff of the hidden Changes tab. Now only changed rows
   are made (see "Long sessions stay quick" under "Qt app"). At 1,200 rows a streamed word costs the Code thread 17 to
   29 µs (was 30 to 34 ms, 49 to 56 with steps open); opening takes the window 0.15 to 0.18 s of CPU (was 3.9), ten
   edits 0.1 s (was over 47, not finished in a minute), and the app ended at 247 MB (was 6.8 GB).
-- **2026-12-22, MCP servers in the Running list** (branch `claude/qt-combine`, not merged): a server could read "exited"
+- **2026-12-22, MCP servers in the Running list** (branch `claude/qt-combine`, in `main`): a server could read "exited"
   for good while it ran: dsh starts it as a short probe, then for real, with one row id, and a scan between the two
   ended the row. A later process now brings it back (`watch::servers_back`), also after a Stop and turning it on again.
-- **2026-12-22, a full terminal in the Qt app** (branch `claude/qt-terminal`, not merged): the pane's Terminal is the
+- **2026-12-22, a full terminal in the Qt app** (branch `claude/qt-terminal`, in `main`): the pane's Terminal is the
   user's shell on a PTY, drawn by `TermView` (see "Qt app"); it replaces `Console`, which ran one command without
   input and left it running after a crash. The shell's life, its input bytes and their tests moved from egui's
   `terminal.rs` to the engine's `term_core`. Both apps' shells now end after a crash too, whatever handles the
@@ -1370,19 +1374,19 @@ Windows PC).
   prompt counts on its own clock. On a private headless mutter in the GPU wall with real keys: vim, nano, less, a
   resize, dead keys, `yes` at 60 fps with no frame over 25 ms, a crash of the app with nothing left but the detached
   `sleep`; no QML warning. Not looked at on Windows (the user put it aside), nor with a real input method.
-- **2026-12-22, LocalLM** (branch `claude/qt-switch`, not merged): the Qt window becomes the app on Linux, under a new
+- **2026-12-22, LocalLM** (branch `claude/qt-switch`, in `main`): the Qt window becomes the app on Linux, under a new
   name. `locallm` is a small command without Qt that runs `locallm-app`; setup, the bundle and `install-local.sh` install
   the two; the egui app stays for Windows only. The Code screen: a call Plan mode refused reads "refused · Plan mode",
   and one the user denied or stopped at its card reads as not run, live and reopened (reopened, a command read
   "exit 0"; `code_state::is_plan_refusal`, `USER_DENIED`). `switch_drive.py` passes (30 checks), and so do the kit's
   scenarios with no QML warning, on private headless displays in the GPU wall. Never tried on the real screen.
   Start to first frame, software-rendered: 386 ms through `locallm`, 390 ms direct; `locallm --version` 2 ms.
-- **2026-12-22, Qt parity with egui** (branch `claude/qt-parity`, not merged): what the egui app's Chat had and the Qt
+- **2026-12-22, Qt parity with egui** (branch `claude/qt-parity`, in `main`): what the egui app's Chat had and the Qt
   app didn't: temporary chats, a chat's instructions and presets, Compact by hand, editing a message, Get a reply,
   pictures, files and the summary in full, folders renamed and deleted, the missing keys; and the pane's Save as… and
   Open in the browser (see "Qt app"). `Placeholders.qml` is gone. Engine: `Cmd::NewTempChat`, `SaveChat`, `RenameFolder`, `Reply`, `Core::attachments`. Left out: Compare (the
   user's choice), what belongs to jcode only, installing or removing Hermes and dsh, the Hermes dashboard.
-- **2026-12-21, Code screen resume fixes** (branch `claude/code-resume-fixes-54ae54`, not merged): opening an older
+- **2026-12-21, Code screen resume fixes** (branch `claude/code-resume-fixes-54ae54`, in `main`): opening an older
   session failed with "Couldn't set the sandbox: permission: no live session" (dsh sets a preset only on a live
   session; the panel now resumes it first, and request ids no longer repeat from one start to the next, which made
   dsh skip the first prompt). After the agent died, Try again left the killed command "in background" and its
@@ -1390,7 +1394,7 @@ Windows PC).
   "not finished", and the session is listed again once live. Jail tests
   `a_saved_session_resumes_in_every_mode` and `a_session_cut_off_by_a_dying_dsh_reopens_clean` (jail and scopes);
   kit `code-resume.txt` and `code-error.txt` pass on a private headless mutter in the GPU wall with no QML warning.
-- **2026-12-21, Qt small fixes** (branch `claude/qt-small-fixes-df6c19`, not merged): the design gallery runs
+- **2026-12-21, Qt small fixes** (branch `claude/qt-small-fixes-df6c19`, in `main`): the design gallery runs
   again (stand-ins for `MessageModel` and `Backend` in `design/system/standin/`); the artifact pane's link and
   refused-load rows are `ArtifactBanner`s; the quit pictures are on the overview sheet; MCP Check without dsh
   probes the server itself (`mcp::probe`: stdio, Streamable HTTP, SSE; no jcode); recent projects say "N
@@ -1398,13 +1402,13 @@ Windows PC).
   Running list's failed count is the engine's; Ctrl+K's "MCP servers" opens the page. Settings › Code agent ›
   Limits still needs a running dsh (see "Qt app"). On a private headless mutter in the GPU wall: the touched
   scenarios pass with no QML warning.
-- **2026-12-21, artifact apps wired into the Qt app** (branch `claude/artifact-apps-2-aa8aa6`, not merged):
+- **2026-12-21, artifact apps wired into the Qt app** (branch `claude/artifact-apps-2-aa8aa6`, in `main`):
   Install as app in the pane, the update offer on a card, Settings › Apps, and `llm-panel-qt --app <id>`
   with its own profile, lock, socket and Internet switch (see "Qt app"). On a private headless mutter in
   the GPU wall, with a fake HOME and its XDG folders: `apps_drive.py`'s 85 checks pass with no QML
   warning (launchers only in the fake home; storage kept per app and across restarts; every canary row
   blocked off and on, the local listener heard nothing; nothing left after Remove).
-- **2026-12-21, Qt MCP page and setup wizard** (branch `claude/qt-mcp-setup-9dd9ce`, not merged): Settings › MCP
+- **2026-12-21, Qt MCP page and setup wizard** (branch `claude/qt-mcp-setup-9dd9ce`, in `main`): Settings › MCP
   servers is the real page (three tabs, the editor, Paste JSON, Install, the project's servers and answers) and the
   setup wizard runs at the first run and from Settings, every design state (see "Qt app"). Engine: `mcp::Answer::at`;
   a flag naming "path" is no longer masked as a secret (`secret_word`: "pat" only as a word, egui too);
@@ -1412,7 +1416,7 @@ Windows PC).
   On a private headless mutter in the GPU wall: the four scenarios pass with no QML warning, nothing reached the
   network or installed anything (catalog from a file, Check and every setup step scripted); compare sheets in
   `design-shots/qt-mcp-setup/compare/`.
-- **2026-12-21, Qt Settings, model card and Tools** (branch `claude/qt-foundation`, not merged): Settings as a page
+- **2026-12-21, Qt Settings, model card and Tools** (branch `claude/qt-foundation`, in `main`): Settings as a page
   with every setting the egui app has (Code agent and MCP servers stand-ins), the model card's Start and Stop, its
   two menus, the server log and the engine in the status bar, Tools (Hermes TUI, OpenCode, DeepSeek Harness with job
   1's privacy layer, Aider, each in a terminal for a project) and a quit prompt that handles what they leave running
@@ -1421,21 +1425,21 @@ Windows PC).
   `forget_project`; `text_size`, `enter_sends` and `presets` settable. Fixes: a numbered item after a code block keeps
   its number; search snippets drop artifact tags. On a private headless mutter: every scenario passes with no QML
   warning; tests never reached the owner's model server (a scripted one on its own port, stopped by its pid).
-- **2026-12-21, Qt Chat in Graphite** (branch `claude/qt-foundation`, not merged): the restyle (`claude/qt-redesign`)
+- **2026-12-21, Qt Chat in Graphite** (branch `claude/qt-foundation`, in `main`): the restyle (`claude/qt-redesign`)
   merged and wired to the Chat backend (see "Qt app"): the list's pins, folders and times, the reply's thought,
   speed, Copy, Remember this and Try again, the chat's menu, rename in place, Search in this chat, Ctrl+K, a message
   held during a reply, the Think menu, attachments, and artifact versions with a picker. Engine: artifact ids and
   versions are back in `src/old_artifacts.rs` (`Kind::key`, `index`, `index_by`), one copy for the Qt app and its
   apps. The artifact pages are Graphite (colours, Adwaita Mono, a neutral scroll bar). On a private headless mutter:
   the scenarios pass with no QML warning, the canary saw nothing, the first wheel notch scrolls with no click first.
-- **2026-12-21, Qt Chat backend** (branch `claude/qt-foundation`, not merged): Chat in the Qt app goes through the
+- **2026-12-21, Qt Chat backend** (branch `claude/qt-foundation`, in `main`): Chat in the Qt app goes through the
   engine's `Core`, on a chat thread of its own (see "Qt app"); the artifact rule is back, for the Qt app only, behind
   its Artifacts switch (`Settings.artifacts`); the egui and Qt apps share one lock and socket
   (`daemon::start_window`). Engine hooks for it: `Core::with`, `set_artifacts_rule`, `send_with`, `live_chat` /
   `pending_chat` / `compacting_chat` / `live_speed`; `think_effort` and `artifacts` settable; `SendRejected` carries
   attachments, `StateView` the RAM, `ChatMeta` the message count. On a private headless mutter: streaming into the
   500-message chat at 60 fps with no frame over 25 ms, both ways; the QML is the old one until the restyle lands.
-- **2026-12-21, Qt foundation** (branch `claude/qt-foundation`, not merged): the engine became a library both apps
+- **2026-12-21, Qt foundation** (branch `claude/qt-foundation`, in `main`): the engine became a library both apps
   use (no files moved; `egui::Context` became `Repaint`), and `qt/` is the start of the Qt Quick app (see "Qt app").
   On a private headless mutter, software-rendered: a reply streaming into the 500-message chat at 60 fps with no frame
   over 25 ms. Artifacts show in the window through Qt WebEngine (on by default): all five kinds render, the first
