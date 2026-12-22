@@ -16,6 +16,10 @@ QtObject {
     readonly property bool artifacts: true
     readonly property bool remote: false
     readonly property bool webengine: false
+    readonly property bool glimmer: false
+    readonly property string preset: ""
+    readonly property string presetNow: ""
+    readonly property string serverDetail: ""
 
     function openLink(url: string) {
     }

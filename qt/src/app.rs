@@ -866,6 +866,8 @@ fn model_path(file: &str) -> std::path::PathBuf {
     let p = std::path::PathBuf::from(file);
     if p.is_absolute() {
         p
+    } else if (store::ModelProfile { model: file.into(), ..Default::default() }).is_glimmer() {
+        store::root().join(p)
     } else if file.to_lowercase().ends_with(".basalt") {
         store::root().join("models").join(p)
     } else {

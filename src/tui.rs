@@ -1529,10 +1529,12 @@ impl Tui {
         let bin = crate::setup::opencode_bin().unwrap_or_else(|| PathBuf::from("opencode"));
         let (prof, base, model) = self.profile_endpoint();
         let key = Some(prof.request_key()).filter(|k| !k.is_empty()).unwrap_or_else(|| "local".into());
-        if let Err(e) = crate::setup::merge_opencode_config(&base, &key, &model, &prof.name, self.n_ctx()) {
+        if let Err(e) = crate::setup::merge_opencode(crate::setup::opencode_provider(&prof), &base, &key, &model, &prof.name, self.n_ctx()) {
             self.err(e);
         }
-        Some(Job { program: bin, args: vec![], env: ("OPENAI_API_KEY".into(), key), label: "OpenCode".into() })
+        // (OpenCode's own default stays; Glimmer is named for this start)
+        let args = if prof.is_glimmer() { vec!["--model".into(), format!("glimmer/{model}")] } else { vec![] };
+        Some(Job { program: bin, args, env: ("OPENAI_API_KEY".into(), key), label: "OpenCode".into() })
     }
 
     fn aider_job(&mut self) -> Option<Job> {

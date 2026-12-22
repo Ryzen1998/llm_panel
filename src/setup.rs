@@ -768,11 +768,22 @@ fn write_basalt_configs(ctx_size: u64, ple_io: &str, ram_reserve_mib: u64, resid
     Ok(kept)
 }
 
-/// Adds/updates the `basalt` provider in `~/.config/opencode/opencode.json`, keeping everything else.
+/// OpenCode's entry for a model and its shown name: Glimmer has one of its own, so each local model's
+/// stays right while the other one is in use.
+pub fn opencode_provider(prof: &ModelProfile) -> (&'static str, &'static str) {
+    if prof.is_glimmer() { ("glimmer", "Glimmer (Local)") } else { ("basalt", "Basalt (Local)") }
+}
+
+/// Adds/updates a model's provider (`basalt`, or [`opencode_provider`]'s) in `~/.config/opencode/opencode.json`, keeping everything else.
 /// If the existing file can't be read as a JSON object (e.g. it has comments), it is left untouched
 /// and an error is returned — never replaced with a fresh config. A real key isn't written there:
 /// OpenCode reads it from the environment it's started with (`{env:…}` in its config).
 pub fn merge_opencode_config(base_url: &str, api_key: &str, model_id: &str, model_name: &str, ctx_size: u64) -> Result<(), String> {
+    merge_opencode(("basalt", "Basalt (Local)"), base_url, api_key, model_id, model_name, ctx_size)
+}
+
+/// [`merge_opencode_config`] under the provider `(id, name)`.
+pub fn merge_opencode((provider, provider_name): (&str, &str), base_url: &str, api_key: &str, model_id: &str, model_name: &str, ctx_size: u64) -> Result<(), String> {
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
     let cfg_dir = home.join(".config/opencode");
     let _ = std::fs::create_dir_all(&cfg_dir);
@@ -786,7 +797,7 @@ pub fn merge_opencode_config(base_url: &str, api_key: &str, model_id: &str, mode
             Ok(v) if v.is_object() => v,
             _ => {
                 return Err(format!(
-                    "{} isn't plain JSON (comments?) — left it untouched; add the Basalt provider there by hand",
+                    "{} isn't plain JSON (comments?) — left it untouched; add the model there by hand",
                     cfg_path.display()
                 ));
             }
@@ -800,7 +811,7 @@ pub fn merge_opencode_config(base_url: &str, api_key: &str, model_id: &str, mode
     obj.entry("$schema")
         .or_insert_with(|| serde_json::json!("https://opencode.ai/config.json"));
     obj.entry("model")
-        .or_insert_with(|| serde_json::json!(format!("basalt/{model_id}")));
+        .or_insert_with(|| serde_json::json!(format!("{provider}/{model_id}")));
 
     let providers = obj
         .entry("provider")
@@ -809,10 +820,10 @@ pub fn merge_opencode_config(base_url: &str, api_key: &str, model_id: &str, mode
         *providers = serde_json::json!({});
     }
     providers.as_object_mut().unwrap().insert(
-        "basalt".into(),
+        provider.into(),
         serde_json::json!({
             "npm": "@ai-sdk/openai-compatible",
-            "name": "Basalt (Local)",
+            "name": provider_name,
             "options": {
                 "baseURL": base_url,
                 "apiKey": api_key

@@ -157,8 +157,12 @@ fn settings() -> Settings {
         Ok("local") => {
             let mut l = vec![fake_server::local_profile(), fake_server::profile()];
             // a home with a stand-in Glimmer (tests/glimmer/stand_in.py --make): on a port of its own
-            if llm_panel_engine::glimmer::missing(&llm_panel_engine::glimmer::folder()).is_empty() && !std::fs::symlink_metadata(llm_panel_engine::glimmer::folder()).is_ok_and(|m| m.is_symlink()) {
-                l.insert(1, ModelProfile { port: fake_server::free_port(), ..llm_panel_engine::glimmer::profile() });
+            // (a link leads to the real one: only to one that runs already, at the port named)
+            let dir = llm_panel_engine::glimmer::folder();
+            let real = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_symlink());
+            let port = crate::code_models::glimmer_port();
+            if llm_panel_engine::glimmer::missing(&dir).is_empty() && let Some(port) = port.or_else(|| (!real).then(fake_server::free_port)) {
+                l.insert(1, ModelProfile { port, ..llm_panel_engine::glimmer::profile() });
             }
             l
         }

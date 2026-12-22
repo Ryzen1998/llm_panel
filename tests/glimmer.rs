@@ -452,3 +452,57 @@ fn another_device_uses_it_with_its_own_key() {
         t.stop();
     });
 }
+
+/// Chat on a model elsewhere, Code on one here: a change of the Code screen's pick changes the local
+/// model that runs, never two at once.
+#[test]
+fn the_code_screens_local_model_takes_turns_too() {
+    alone("the_code_screens_local_model_takes_turns_too", |home| {
+        let local = |t: &T| t.st().local.map(|l| l.status);
+        let far = ModelProfile { id: "far".into(), name: "Far".into(), is_remote: true, base_url: "http://127.0.0.1:9/v1".into(), model: "x".into(), ..Default::default() };
+        let s = Settings { profiles: vec![far, basalt(), ModelProfile { port: port(), ..glimmer::profile() }], code_build_model: Some("qwen".into()), idle_unload_mins: 0, ..Default::default() };
+        let mut t = T::with(s);
+        t.cmd(Cmd::StartModel);
+        t.until("Qwen4", |t| local(t) == Some(Status::Ready));
+        assert_eq!(starts(home), ["basalt"]);
+        t.core.set_code_models(None, Some("glimmer".into()));
+        t.until("Glimmer", |t| { t.cmd(Cmd::StartModel); starts(home).len() == 2 && local(t) == Some(Status::Ready) });
+        assert_eq!(starts(home), ["basalt", "glimmer 262144 7"]);
+        t.cmd(Cmd::StopModel);
+        t.until("the stop", |t| local(t) == Some(Status::Stopped));
+    });
+}
+
+/// A settings file with Glimmer's parts in it is an ordinary one: nothing an older LocalLM can't read.
+#[test]
+fn new_settings_have_only_plain_additions() {
+    alone("new_settings_have_only_plain_additions", |home| {
+        let mut t = T::with(Settings { profiles: vec![basalt(), glimmer::profile()], idle_unload_mins: 0, ..Default::default() });
+        t.cmd(Cmd::SetPreset { id: "glimmer".into(), preset: "low".into() });
+        t.settle(100);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(home.join("local-llm/panel-state.json")).unwrap()).unwrap();
+        let g = &v["profiles"][1];
+        assert_eq!((g["preset"].as_str(), g["is_remote"].as_bool(), g["use_script"].as_bool(), g["port"].as_u64()), (Some("low"), Some(false), Some(false), Some(8099)));
+        assert_eq!(v["profiles"][0].get("preset"), None, "{v}");
+        assert!(!v.to_string().contains(KEY));
+    });
+}
+
+/// While it reads a long prompt it answers nobody: that isn't "loading" (the agent's task would end).
+#[test]
+fn busy_is_not_loading() {
+    alone("busy_is_not_loading", |home| {
+        let mut t = T::new();
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        t.cmd(Cmd::StartModel);
+        t.ready("Glimmer");
+        let from = t.evs.len();
+        t.send("[[read]]");
+        t.until("the reply", |t| t.evs.iter().any(|e| matches!(e, Ev::Chat { chat } if chat.messages.last().is_some_and(|m| m.content.contains("Hello there.")))));
+        t.settle(300);
+        assert!(!lines(home, "requests.jsonl").is_empty());
+        assert!(t.evs[from..].iter().all(|e| !matches!(e, Ev::State(s) if s.status != Status::Ready)), "it was said to be loading");
+        t.stop();
+        assert_eq!(t.st().status, Status::Stopped);
+    });
+}

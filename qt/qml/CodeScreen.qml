@@ -573,7 +573,7 @@ Item {
 
         delegate: CodeRow {
             writing: scr.st.running === true && index === list.count - 1
-            agent: scr.st.modelName ? scr.st.modelName.split(" ")[0] : qsTr("Agent")
+            agent: scr.st.modelShort || qsTr("Agent")
             onAct: (name, args) => scr.act(name, args)
         }
 

@@ -290,6 +290,21 @@ mod tests {
     use crate::agent::ApprovalMode;
 
     #[test]
+    fn glimmer_has_its_own_levels_and_no_key_in_the_patch() {
+        let g = ModelProfile { id: "glimmer".into(), ..crate::glimmer::profile() };
+        let q = ModelProfile { id: "qwen".into(), name: "Qwen4".into(), use_script: true, ..Default::default() };
+        let r = routes(&[&g], 262_144);
+        assert_eq!((r.len(), r[0].model.as_str(), r[0].context, r[0].local), (1, "honkware-uncensored-sc", 262_144, true));
+        assert!(r[0].key.is_some() && format!("{r:?}").contains("not shown"));
+        let text = endpoint(&g, &r[0], true);
+        assert!(text.contains("http://127.0.0.1:8099/v1") && text.contains("contextWindow: 262144") && text.contains(NO_KEY_ENV), "{text}");
+        assert!(text.contains("off: \"low\"") && text.contains("max: \"xhigh\"") && !text.contains("none"), "{text}");
+        // the one in use has nothing of it
+        let text = endpoint(&q, &routes(&[&q], 131_072)[0], true);
+        assert!(text.contains("off: \"none\"") && !text.contains(NO_KEY_ENV), "{text}");
+    }
+
+    #[test]
     fn only_the_modes_model_gets_a_request() {
         let r = |id: &str, provider: &str, goes: Option<&str>| Route { profile: id.into(), provider: provider.into(), model: "m".into(), name: id.into(), goes_to: goes.map(Into::into), context: 1, local: false, facts: None, key: None };
         let routes = [r("local", "llamacpp", None), r("claude", "anthropic", Some("Anthropic")), r("gpt", "openai", Some("OpenAI"))];

@@ -1,0 +1,49 @@
+# By hand: the window's Chat and Code screen on a real Glimmer that runs already (started from a terminal on port 18099;
+# the window itself never gets the graphics card). HOME/local-llm/glimmer-exl3-cpp is a link to its folder. With code-run.sh
+# and CODE_ENV="LLM_PANEL_QT_GLIMMER=18099 QT_SCALE_FACTOR=1". Two coding turns, about two minutes.
+start LLM_PANEL_QT_FAKE=local
+mark loaded
+do wait:600
+app resize:1442x902
+do profile:1
+do serverwait:ready
+says server ready
+do newchat
+do send:Draw me a small animated sine wave as an app, please.
+do wait:500
+do waitreply
+do wait:1500
+do shot:SHOTS/real/chat-artifact.png
+do screen:code
+do codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do codeact:newSession
+do codeact:think:{"level":"low"}
+do codeact:mode:{"mode":"plan"}
+do codesend:I want a small command line word counter in Python. Ask me one question about it with your question tool first, then present a short plan.
+do codewait:question
+do wait:400
+do shot:SHOTS/real/code-question.png
+do codeact:choose:{"n":0}
+do codewait:plan
+do wait:400
+do shot:SHOTS/real/code-plan.png
+do codeact:buildIn:{"mode":"turbo"}
+do codeact:build
+do codewait:idle
+do wait:500
+do codestate
+do shot:SHOTS/real/code-built.png
+do codeact:newSession
+do codeact:mode:{"mode":"turbo"}
+do codesend:In main.py write fib(n) and a test file test_main.py with three tests, run the tests, fix what fails, then tell me the result.
+do codewait:idle
+do wait:500
+do codestate
+do shot:SHOTS/real/code-task.png
+do codemenu:think
+do wait:400
+do shot:SHOTS/real/code-think.png
+app closeall
+mark end
+quit

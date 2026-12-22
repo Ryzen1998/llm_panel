@@ -134,6 +134,9 @@ def main():
             return False
 
         def do_GET(self):
+            # (the real one answers nothing while it reads a long prompt)
+            while glimmer and state.get("reading"):
+                time.sleep(0.05)
             if self.path == "/health":
                 return self.say(200, {"status": "ok"})
             if self.path == "/v1/models" and self.allowed():
@@ -175,6 +178,10 @@ def main():
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.close_connection = True
+                if "[[read]]" in last:
+                    state["reading"] = True
+                    time.sleep(7)
+                    state["reading"] = False
                 slow = "[[slow]]" in last
                 parts = [{"reasoning_content": "Hm."}] + [{"content": w} for w in (["word "] * 60 if slow else ["Hello ", "there."])]
                 for p in parts:

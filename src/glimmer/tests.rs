@@ -44,6 +44,8 @@ fn a_running_engine_is_known_by_its_command_line() {
 #[test]
 fn an_early_end_is_told_in_plain_words() {
     assert_eq!(fault("…\ntorch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2 GiB"), Fault::NoRoom);
+    // (what the loader says when the card fills up while it loads: seen with the real one)
+    assert_eq!(fault("RuntimeError: Insufficient VRAM in split for model and cache"), Fault::NoRoom);
     assert_eq!(fault("OSError: [Errno 98] Address already in use"), Fault::Port);
     let said = |log| match fault(log) {
         Fault::Said(s) => s,
@@ -106,4 +108,10 @@ fn the_profile_is_an_ordinary_one() {
     let safe = ModelProfile { preset: "safe".into(), ..profile() };
     assert_eq!(safe.start_ctx(1), 32_768);
     assert!(!ModelProfile { model: "glimmer-exl3-cpp-old/x".into(), ..profile() }.is_glimmer());
+}
+
+#[test]
+fn it_goes_by_its_own_name() {
+    let names = ["Muse Glimmer 1.5 30B", "Glimmer", "Qwen4 35B Unbound", "Muse Spark", ""];
+    assert_eq!(names.map(short_name), ["Glimmer", "Glimmer", "Qwen4", "Muse", ""]);
 }

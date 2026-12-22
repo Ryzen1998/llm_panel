@@ -33,7 +33,7 @@ do shot:SHOTS/glimmer/THEME-reply.png
 do settings:model
 app wait:400
 do shot:SHOTS/glimmer/THEME-settings.png
-do closesettings
+do settingsclose
 # a reply on its way: the change asks, and No leaves it
 do send:[[slow]] tell me more
 app wait:900
@@ -42,7 +42,7 @@ do profile:0
 app wait:900
 do shot:SHOTS/glimmer/THEME-asks.png
 do switch:no
-says switch Muse Glimmer
+says switch Stop Muse Glimmer 1.5 30B?
 do waitreply
 do serverwait:ready
 # none on its way: it says so in a line, and they change places

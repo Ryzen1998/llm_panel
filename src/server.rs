@@ -6,7 +6,7 @@ use crate::repaint::Repaint;
 use crate::store::{ModelProfile, models_dir, root};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -73,6 +73,9 @@ pub struct Server {
     stopping: Arc<Mutex<Option<Instant>>>,
     /// Cleared when `n_ctx`/`mtp` must be re-read from the running server (profile changed).
     ctx_known: Arc<AtomicBool>,
+    /// The Glimmer that has been ready (its pid, 0: none): it stays loaded until it ends, and can't
+    /// answer while it reads a long prompt.
+    was_up: Arc<AtomicI32>,
     /// Bumped (under the `info` lock) by `start`/`stop`/`set_profile`, so a poll that began before
     /// one of them doesn't overwrite the status it set with one computed from an older snapshot.
     epoch: Arc<AtomicU64>,
@@ -505,6 +508,7 @@ impl Server {
             child: Arc::new(Mutex::new(None)),
             stopping: Arc::new(Mutex::new(None)),
             ctx_known: Arc::new(AtomicBool::new(false)),
+            was_up: Arc::default(),
             epoch: Arc::new(AtomicU64::new(0)),
             by_panel: Arc::new(AtomicBool::new(false)),
             stop_kids: Arc::new(Mutex::new(Vec::new())),
@@ -540,6 +544,7 @@ impl Server {
             child: self.child.clone(),
             stopping: self.stopping.clone(),
             ctx_known: self.ctx_known.clone(),
+            was_up: self.was_up.clone(),
             epoch: self.epoch.clone(),
             by_panel: self.by_panel.clone(),
             stop_kids: self.stop_kids.clone(),
@@ -1061,16 +1066,19 @@ impl Server {
                 }
                 Status::Stopping
             }
-            (Some(_), None) if prof.is_glimmer() => {
+            (Some(pid), None) if prof.is_glimmer() => {
                 let list = glimmer::key().and_then(|k| http_get_with(prof.port, "/v1/models", Some(&k)));
                 match list {
                     Some((200, body)) => match glimmer::context_in(&body) {
                         Some(n) => {
                             glimmer_ctx = Some(n);
+                            self.was_up.store(pid, Ordering::Relaxed);
                             Status::Ready
                         }
                         None => Status::Loading,
                     },
+                    // busy, not loading: a task mustn't end over it
+                    _ if self.was_up.load(Ordering::Relaxed) == pid => Status::Ready,
                     _ => Status::Loading,
                 }
             }

@@ -1448,7 +1448,7 @@ impl Session {
             server_state: state_name(st.status).into(),
             server_note: self.server_note(),
             model_name: st.profile.clone(),
-            model_short: st.profile.split_whitespace().next().unwrap_or_default().to_string(),
+            model_short: llm_panel_engine::glimmer::short_name(&st.profile).to_string(),
             model_id: profile.api_model_id().to_string(),
             server_address: address(&profile),
             context_tokens: st.n_ctx,

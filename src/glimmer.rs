@@ -32,6 +32,12 @@ pub fn folder() -> PathBuf {
     root().join(FOLDER)
 }
 
+/// What a model goes by over its answers: its name's first word, Glimmer's second ("Muse" is a maker's name).
+pub fn short_name(name: &str) -> &str {
+    let w = |n| name.split_whitespace().nth(n);
+    w(1).filter(|g| *g == "Glimmer" && w(0) == Some("Muse")).or(w(0)).unwrap_or_default()
+}
+
 /// How it's started: its context, how the cache is kept, and whether the small drafter runs along.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Preset {
@@ -291,7 +297,7 @@ pub enum Fault {
 
 pub fn fault(log: &str) -> Fault {
     let has = |w: &str| log.contains(w);
-    if has("OutOfMemoryError") || has("CUDA out of memory") || has("CUDA_ERROR_OUT_OF_MEMORY") {
+    if has("OutOfMemoryError") || has("CUDA out of memory") || has("CUDA_ERROR_OUT_OF_MEMORY") || has("Insufficient VRAM") {
         Fault::NoRoom
     } else if has("Address already in use") {
         Fault::Port
