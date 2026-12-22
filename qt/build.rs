@@ -31,7 +31,7 @@ fn main() {
         "AppIcon", "MenuPopup", "ArtifactBanner", "InstallAppDialog", "AppTitleBar", "AppFrame",
         "InstalledAppRow", "InstalledApps", "AppUpdateOffer", "AppInstallButton", "SettingsApps",
         // the MCP page and the setup wizard
-        "McpPage", "McpEditor", "McpPaste", "McpInstall", "SetupPage",
+        "McpPage", "McpEditor", "McpPaste", "McpInstall", "SetupPage", "TabFence",
         // the Code screen (design/screens/code*.png)
         "CodeScreen", "CodeSide", "CodeRow", "CodeDiff", "CodeCard", "CodeModelMenu", "CodeComposer", "CodePane", "CodeConsole",
     ] {

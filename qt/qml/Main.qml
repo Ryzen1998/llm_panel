@@ -177,8 +177,10 @@ ApplicationWindow {
     // Esc that nothing under the pointer or the cursor took: what is on its way stops, else the
     // edit ends, else the pane closes.
     function escaped(): bool {
-        if (settingsPage.visible || setupPage.visible)
-            return false;
+        if (setupPage.visible || settingsPage.visible) {
+            (setupPage.visible ? setupPage : settingsPage).back();
+            return true;
+        }
         if (screen === "code") {
             if (codeScreen.st.running)
                 codeScreen.act("stop", {});

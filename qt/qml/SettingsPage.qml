@@ -95,13 +95,25 @@ Rectangle {
             mcpPg.open();
     }
 
-    color: Theme.bg1
-    visible: false
-    Keys.onEscapePressed: {
+    // Esc: the search is cleared, then the page closes
+    function back() {
         if (searchField.text !== "")
             searchField.clear();
         else
             page.closed();
+    }
+
+    color: Theme.bg1
+    visible: false
+    Keys.onEscapePressed: back()
+    // (from the page itself, which has the keys when it opens)
+    Keys.onTabPressed: firstFence.step(true)
+    Keys.onBacktabPressed: lastFence.step(false)
+
+    TabFence {
+        id: firstFence
+
+        other: lastFence
     }
 
     // a page in the list: its icon and name, a count or the version at the right
@@ -425,5 +437,12 @@ Rectangle {
         height: parent.height - y
         visible: page.mcpShown
         onToast: (words, bad) => page.toast(words, bad)
+    }
+
+    TabFence {
+        id: lastFence
+
+        last: true
+        other: firstFence
     }
 }

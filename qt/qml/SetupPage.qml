@@ -48,9 +48,21 @@ Rectangle {
         if (phase === "done")
             finish();
     }
-    Keys.onEscapePressed: {
+    Keys.onEscapePressed: back()
+    // (from the page itself, which has the keys when it opens)
+    Keys.onTabPressed: firstFence.step(true)
+    Keys.onBacktabPressed: lastFence.step(false)
+
+    // Esc: closes, but for the first run and while it works
+    function back() {
         if (phase !== "running" && phase !== "done" && !firstRun)
             closed();
+    }
+
+    TabFence {
+        id: firstFence
+
+        other: lastFence
     }
 
     Connections {
@@ -541,5 +553,12 @@ Rectangle {
                 }
             }
         }
+    }
+
+    TabFence {
+        id: lastFence
+
+        last: true
+        other: firstFence
     }
 }
