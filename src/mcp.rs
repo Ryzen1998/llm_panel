@@ -1910,6 +1910,10 @@ impl StdioLink<'_> {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+        // (its last words may still be on their way here)
+        while t0.elapsed() < Duration::from_millis(300) && self.said.lock().unwrap_or_else(|p| p.into_inner()).trim().is_empty() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let said = self.said.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let last = said.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default().to_string();
         let how = match code.and_then(|c| c.code()) {
