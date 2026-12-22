@@ -28,6 +28,10 @@ Rectangle {
     readonly property bool waits: !!maker && maker.waits
     property int waited: 0
 
+    // the question, or the plan (its own property: the card is read again at each update, and its
+    // words are laid out only when they change)
+    readonly property string words: kind === "plan" || kind === "question" ? card.text : ""
+
     signal act(string name, var args)
 
     onWaitsChanged: waited = 0
@@ -240,19 +244,12 @@ Rectangle {
 
                 ScrollBar.vertical: Scroller {}
 
-                TextEdit {
+                // set as a reply is: headings, lists and code with their room
+                MessageBody {
                     id: planText
 
-                    width: parent.width - Theme.space8
-                    readOnly: true
-                    selectByMouse: true
-                    wrapMode: Text.Wrap
-                    textFormat: c.kind === "plan" ? TextEdit.MarkdownText : TextEdit.PlainText
-                    text: c.kind === "plan" ? c.card.text.replace(/^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm, "**$1**") : c.kind === "question" ? c.card.text : ""
-                    color: Theme.textProse
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeProse
-                    selectionColor: Theme.selection
+                    width: parent.width - Theme.space12
+                    blocks: c.words !== "" ? Backend.blocks(c.words, Prose.look) : ""
                 }
             }
 

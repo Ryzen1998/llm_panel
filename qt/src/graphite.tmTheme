@@ -8,7 +8,7 @@
   <key>settings</key>
   <array>
     <dict><key>settings</key><dict><key>background</key><string>#0c0d0f</string><key>foreground</key><string>#d5d7dc</string><key>caret</key><string>#6e8bff</string><key>selection</key><string>#2b355c</string><key>lineHighlight</key><string>#17181b</string><key>gutterForeground</key><string>#5c616b</string></dict></dict>
-    <dict><key>name</key><string>Comment</string><key>scope</key><string>comment, punctuation.definition.comment</string><key>settings</key><dict><key>foreground</key><string>#6b707b</string></dict></dict>
+    <dict><key>name</key><string>Comment</string><key>scope</key><string>comment, punctuation.definition.comment</string><key>settings</key><dict><key>foreground</key><string>#7a7f8a</string></dict></dict>
     <dict><key>name</key><string>String</string><key>scope</key><string>string, punctuation.definition.string, markup.inline.raw, markup.raw</string><key>settings</key><dict><key>foreground</key><string>#9ad18b</string></dict></dict>
     <dict><key>name</key><string>Number, boolean</string><key>scope</key><string>constant.numeric, constant.language, constant.character</string><key>settings</key><dict><key>foreground</key><string>#f0a26b</string></dict></dict>
     <dict><key>name</key><string>Keyword</string><key>scope</key><string>keyword, storage, storage.type, storage.modifier, variable.language, entity.name.tag</string><key>settings</key><dict><key>foreground</key><string>#9aa9ff</string></dict></dict>

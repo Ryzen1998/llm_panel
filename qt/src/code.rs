@@ -12,6 +12,8 @@
 //! session shown back on.
 use crate::code_rows::{self as rows, List, Op, Row};
 use crate::hub;
+use crate::markdown::{self, Look};
+use crate::rows::Colours;
 use crate::running::qobject::ProcessListModel;
 use crate::session::{ServerAct, Status as Shown};
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
@@ -25,6 +27,7 @@ use llm_panel_engine::repaint::Repaint;
 use llm_panel_engine::server::Status;
 use llm_panel_engine::store::{self, ModelProfile, Settings};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -89,6 +92,9 @@ pub mod qobject {
         /// Fills this list from now on: "transcript", or "changes" (the Changes tab's).
         #[qinvokable]
         fn show(self: Pin<&mut CodeItems>, list: &QString);
+        /// The colours and fonts of the words' rich text (`Prose.look`), before `show`.
+        #[qinvokable]
+        fn set_look(self: Pin<&mut CodeItems>, json: &QString);
         /// What the composer holds now.
         #[qinvokable]
         fn set_input(self: Pin<&mut Code>, text: &QString);
@@ -1288,6 +1294,10 @@ impl qobject::Code {
 pub struct CodeItemsRust {
     count: i32,
     rows: Vec<Row>,
+    look: Look,
+    /// The colours of the code in the row asked for last: a message that streams code gets only
+    /// its new lines coloured.
+    colours: RefCell<(usize, Colours)>,
 }
 
 const KIND: i32 = 256;
@@ -1295,6 +1305,7 @@ const ROW: i32 = 257;
 const TEXT: i32 = 258;
 const PICS: i32 = 259;
 const DIFF: i32 = 260;
+const BLOCKS: i32 = 261;
 
 impl qobject::CodeItems {
     fn show(self: Pin<&mut Self>, list: &QString) {
@@ -1310,13 +1321,42 @@ impl qobject::CodeItems {
             TEXT => text(&r.text),
             PICS => text(&r.pics_json()),
             DIFF => text(&r.diff_json()),
+            BLOCKS => text(&self.blocks(index.row() as usize, r)),
             _ => QVariant::default(),
         }
     }
 
+    /// A message's words as the blocks `MessageBody` draws ("" for any other row): made when a row
+    /// on the screen asks, and kept until its words change.
+    fn blocks(&self, i: usize, r: &Row) -> String {
+        let mine = r.kind == "user";
+        if !(mine || r.kind == "text") || r.text.is_empty() {
+            return String::new();
+        }
+        r.blocks
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let mut kept = self.colours.borrow_mut();
+                if kept.0 != i {
+                    *kept = (i, Colours::default());
+                }
+                let mut n = 0;
+                let blocks = if mine { markdown::user_blocks(&r.text, &self.look) } else { markdown::prose_blocks(&r.text, &self.look) };
+                markdown::blocks_json(&blocks, mine, |b| {
+                    n += 1;
+                    kept.1.of(n - 1, b, &self.look)
+                })
+            })
+            .clone()
+    }
+
+    fn set_look(mut self: Pin<&mut Self>, json: &QString) {
+        self.as_mut().rust_mut().look = Look::from_json(&json.to_string());
+    }
+
     fn role_names(&self) -> QHash<QHashPair_i32_QByteArray> {
         let mut h = QHash::<QHashPair_i32_QByteArray>::default();
-        for (role, name) in [(KIND, "kind"), (ROW, "row"), (TEXT, "text"), (PICS, "pics"), (DIFF, "diff")] {
+        for (role, name) in [(KIND, "kind"), (ROW, "row"), (TEXT, "text"), (PICS, "pics"), (DIFF, "diff"), (BLOCKS, "blocks")] {
             h.insert(role, QByteArray::from(name));
         }
         h
@@ -1358,7 +1398,7 @@ impl qobject::CodeItems {
         let differs = self.rows[i].differs(&row);
         self.as_mut().rust_mut().rows[i] = row;
         let mut roles = cxx_qt_lib::QList::<i32>::default();
-        for (role, _) in [(ROW, differs.row), (TEXT, differs.text), (PICS, differs.pics), (DIFF, differs.diff)].into_iter().filter(|(_, d)| *d) {
+        for (role, _) in [(ROW, differs.row), (TEXT, differs.text), (BLOCKS, differs.text), (PICS, differs.pics), (DIFF, differs.diff)].into_iter().filter(|(_, d)| *d) {
             roles.append(role);
         }
         if differs.any() {

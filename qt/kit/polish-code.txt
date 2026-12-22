@@ -1,0 +1,47 @@
+# The Code transcript's look (run with code-run.sh): your message with a code block, thoughts with
+# and without words, steps of every kind, a plan, an answer with every Markdown block; the pane's
+# tabs, a step at work, both wide and at the smallest window, at 100 % and 125 %.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:newSession
+app codeact:mode:{"mode":"turbo"}
+app wait:300
+app codeact:send:{"text":"Please run scenario:prose and look at `try_take_n(n)` in here:\n\n```rust\nfn main() {\n    println!(\"tollbooth\");\n}\n```\n\nThen tell me what you found."}
+app codewait:running
+app codewait:idle
+app wait:500
+app shot:SHOTS/polish/code-end.png
+app codescroll:50:520
+app wait:400
+app shot:SHOTS/polish/code-middle.png
+app codescroll:50:2000
+app wait:400
+app shot:SHOTS/polish/code-top.png
+app codepane:changes
+app wait:400
+app shot:SHOTS/polish/code-pane.png
+app codepane:
+app codeend
+app theme:zoom=1.25
+app wait:500
+app shot:SHOTS/polish/code-end-125.png
+app theme:zoom=1
+app resize:760x520
+app wait:500
+app shot:SHOTS/polish/code-small.png
+app resize:1442x902
+app codeact:newSession
+app codesend:scenario:sleep secs 3
+app codewait:steps=1
+app wait:700
+app shot:SHOTS/polish/code-running-step.png
+app codewait:idle
+app codestate
+app log:SCENARIODONE
+waitfor SCENARIODONE 120
+quit

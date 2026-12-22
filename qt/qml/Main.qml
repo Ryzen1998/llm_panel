@@ -729,7 +729,7 @@ ApplicationWindow {
                             win.showFile(msg, extra.index, extra.files);
                             break;
                         case "summary":
-                            textView.showSummary(JSON.parse(win.messages.summary()), win.messages.summaryText());
+                            textView.showSummary(win.messages.summary(), win.messages.summaryText());
                             break;
                         case "branch":
                             win.leaveEdit();

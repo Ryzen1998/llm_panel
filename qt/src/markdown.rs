@@ -82,6 +82,10 @@ pub struct Block {
 }
 
 impl Block {
+    fn code(code: String, lang: String) -> Block {
+        Block { kind: Kind::Code, code, lang, ..Block::text(String::new()) }
+    }
+
     fn text(html: String) -> Block {
         Block { kind: Kind::Text, html, code: String::new(), lang: String::new(), title: String::new(), id: String::new(), state: "" }
     }
@@ -111,9 +115,92 @@ pub fn blocks(content: &str, streaming: bool, look: &Look) -> Vec<Block> {
     out
 }
 
-/// A user's message: their text as written (no Markdown), escaped, line breaks kept.
-pub fn plain_html(text: &str) -> String {
-    esc(text.trim_end()).replace('\n', "<br/>")
+/// A reply of the coding agent's: Markdown alone (it writes no artifact blocks, and one it quotes
+/// is text).
+pub fn prose_blocks(text: &str, look: &Look) -> Vec<Block> {
+    let mut out = Vec::new();
+    markdown_blocks(text, look, &mut out);
+    out
+}
+
+/// A user's message as blocks: their words as written, but for the two marks people type to set
+/// code apart. A fence that closes is a code block and `words` between backticks are code, as in a
+/// reply; everything else stays as typed (a `*`, a `#` or a list isn't Markdown here).
+pub fn user_blocks(text: &str, look: &Look) -> Vec<Block> {
+    let mut out: Vec<Block> = Vec::new();
+    let mut words = String::new();
+    let lines: Vec<&str> = text.trim_end().split('\n').collect();
+    let mut i = 0;
+    let flush = |words: &mut String, out: &mut Vec<Block>| {
+        // the blank lines around a code block are the gap it has anyway
+        let t = words.trim_matches('\n').trim_end();
+        if !t.trim().is_empty() {
+            out.push(Block::text(plain_html(t, look)));
+        }
+        words.clear();
+    };
+    while i < lines.len() {
+        if let Some((mark, lang)) = fence(lines[i]) {
+            let closes = |l: &&str| fence(l).is_some_and(|(m, rest)| m.starts_with(mark) && rest.is_empty());
+            if let Some(n) = lines[i + 1..].iter().position(closes) {
+                flush(&mut words, &mut out);
+                let code = lines[i + 1..i + 1 + n].iter().map(|l| l.strip_suffix('\r').unwrap_or(l)).collect::<Vec<_>>().join("\n");
+                out.push(Block::code(code, lang.split([' ', ',', '{']).next().unwrap_or("").to_string()));
+                i += n + 2;
+                continue;
+            }
+        }
+        words.push_str(lines[i]);
+        words.push('\n');
+        i += 1;
+    }
+    flush(&mut words, &mut out);
+    out
+}
+
+/// A line that opens or closes a code block: its run of ``` or ~~~, and what follows (the
+/// language).
+fn fence(line: &str) -> Option<(&str, &str)> {
+    let l = line.trim_end();
+    let t = l.trim_start_matches(' ');
+    let c = t.chars().next().filter(|c| matches!(c, '`' | '~') && l.len() - t.len() <= 3)?;
+    let n = t.len() - t.trim_start_matches(c).len();
+    let (mark, rest) = t.split_at(n);
+    (n >= 3 && !(c == '`' && rest.contains('`'))).then(|| (mark, rest.trim()))
+}
+
+/// Words as written: escaped, line breaks kept, `code` between single backticks on one line.
+fn plain_html(text: &str, look: &Look) -> String {
+    let mut out = String::with_capacity(text.len() + 32);
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push_str("<br/>");
+        }
+        let mut rest = line;
+        while let Some((before, code, after)) = rest.split_once('`').and_then(|(b, r)| r.split_once('`').map(|(c, a)| (b, c, a))) {
+            out.push_str(&prose_esc(before));
+            if code.trim().is_empty() {
+                out.push_str(&format!("`{}`", prose_esc(code)));
+            } else {
+                out.push_str(&inline_code(code, look));
+            }
+            rest = after;
+        }
+        out.push_str(&prose_esc(rest));
+    }
+    out
+}
+
+/// Code inside a line. The no-break spaces around it are its padding, and how the window finds
+/// where to draw the chip behind it (`Prose.chips`): so nothing else in a block's text is one
+/// (`prose_esc`). They copy as plain spaces.
+fn inline_code(code: &str, look: &Look) -> String {
+    format!("&nbsp;<code style=\"font-family:'{}'; color:{}\">{}</code>&nbsp;", look.mono, look.code_fg, prose_esc(code))
+}
+
+/// `esc` for words in a line: a no-break space is written as a narrow one (see `inline_code`).
+fn prose_esc(s: &str) -> String {
+    esc(s).replace('\u{a0}', "\u{202f}")
 }
 
 fn esc(s: &str) -> String {
@@ -199,6 +286,19 @@ impl Nest {
     }
 }
 
+/// Blocks as `MessageBody.qml` takes them: `[{"k": "text"|"plain"|"code", "html", "code", "lang"}]`;
+/// `colours`: a code block's rich text. `mine`: the user's words, as written.
+pub fn blocks_json(blocks: &[Block], mine: bool, mut colours: impl FnMut(&Block) -> String) -> String {
+    let rows: Vec<serde_json::Value> = blocks
+        .iter()
+        .map(|b| match b.kind {
+            Kind::Code => serde_json::json!({"k": "code", "code": b.code, "lang": b.lang, "html": colours(b)}),
+            _ => serde_json::json!({"k": if mine { "plain" } else { "text" }, "html": b.html}),
+        })
+        .collect();
+    serde_json::Value::from(rows).to_string()
+}
+
 fn close_tag(open: &Open) -> &'static str {
     match open {
         Open::Quote { .. } => "</blockquote>",
@@ -251,7 +351,7 @@ fn markdown_blocks(text: &str, look: &Look, out: &mut Vec<Block>) {
                         body.pop();
                     }
                     flush(&mut html, out);
-                    out.push(Block { kind: Kind::Code, html: String::new(), code: body, lang, title: String::new(), id: String::new(), state: "" });
+                    out.push(Block::code(body, lang));
                 }
                 _ => {}
             }
@@ -384,15 +484,9 @@ fn markdown_blocks(text: &str, look: &Look, out: &mut Vec<Block>) {
                 }
                 _ => {}
             },
-            Event::Text(t) => html.push_str(&esc(&t)),
-            Event::Code(c) => html.push_str(&format!(
-                "<code style=\"font-family:'{}'; background-color:{}; color:{}\">&#8201;{}&#8201;</code>",
-                look.mono,
-                look.code_bg,
-                look.code_fg,
-                esc(&c)
-            )),
-            Event::Html(h) | Event::InlineHtml(h) => html.push_str(&esc(&h)),
+            Event::Text(t) => html.push_str(&prose_esc(&t)),
+            Event::Code(c) => html.push_str(&inline_code(&c, look)),
+            Event::Html(h) | Event::InlineHtml(h) => html.push_str(&prose_esc(&h)),
             Event::SoftBreak => html.push(' '),
             Event::HardBreak => html.push_str("<br/>"),
             Event::Rule => {
@@ -415,7 +509,7 @@ fn markdown_blocks(text: &str, look: &Look, out: &mut Vec<Block>) {
     // a code block still streaming: what has come so far
     if let Some((lang, body)) = code.take() {
         flush(&mut html, out);
-        out.push(Block { kind: Kind::Code, html: String::new(), code: body, lang, title: String::new(), id: String::new(), state: "" });
+        out.push(Block::code(body, lang));
     }
     flush(&mut html, out);
 }

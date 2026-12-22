@@ -121,6 +121,9 @@ pub mod qobject {
         /// An artifact's source as highlighted rich text, for its Code view.
         #[qinvokable]
         fn highlight(self: &Backend, code: &QString, lang: &QString) -> QString;
+        /// Markdown as the blocks `MessageBody` draws, with `look` (`Prose.look`): a plan.
+        #[qinvokable]
+        fn blocks(self: &Backend, text: &QString, look: &QString) -> QString;
         /// Under test: reads steps from stdin, one per line, and hands each to QML (`step`).
         #[qinvokable]
         fn listen(self: Pin<&mut Backend>);
@@ -720,6 +723,12 @@ impl qobject::Backend {
             println!("toast: {}{text}", if err { "error: " } else { "" });
         }
         self.toast(QString::from(text.as_str()), err);
+    }
+
+    fn blocks(&self, text: &QString, look: &QString) -> QString {
+        use crate::markdown::{Look, blocks_json, highlight, prose_blocks};
+        let look = Look::from_json(&look.to_string());
+        QString::from(blocks_json(&prose_blocks(&text.to_string(), &look), false, |b| highlight(&b.code, &b.lang, &look)).as_str())
     }
 
     fn highlight(&self, code: &QString, lang: &QString) -> QString {

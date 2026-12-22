@@ -38,8 +38,8 @@ QtObject {
     readonly property color textProse: "#dcdde1" // the words of a message
     readonly property color textCode: "#d5d7dc" // code that has no colour of its own
     readonly property color textDim: "#a4a8b0" // secondary: unselected rows, descriptions' lead words
-    readonly property color textMuted: "#7b808a" // metadata, placeholders, descriptions (4.5:1 on bg1)
-    readonly property color textFaint: "#5c616b" // disabled text, line numbers, group headers (3:1)
+    readonly property color textMuted: "#8a8f99" // metadata, placeholders, descriptions, group headings (4.5:1 or better up to bg4)
+    readonly property color textFaint: "#5c616b" // disabled text, line numbers, decoration: never words to read (3:1)
 
     // Accent: One blue. It marks where you are (selection, focus) and the one main action.
     readonly property color accent: "#6e8bff" // the main button, the selection bar, links, focus
@@ -84,7 +84,7 @@ QtObject {
     readonly property color synType: "#e0b673" // types, classes, constants
     readonly property color synNumber: "#f0a26b" // numbers, booleans
     readonly property color synString: "#9ad18b" // strings
-    readonly property color synComment: "#6b707b" // comments (upright: no italic face is bundled)
+    readonly property color synComment: "#7a7f8a" // comments, 4.5:1 on inset (upright: no italic face is bundled)
 
     // Terminal colours: The 16 ANSI colours of the Code screen's terminal; its background is inset, its text textCode.
     readonly property color termBlack: "#1d1f23" // 0
@@ -119,7 +119,7 @@ QtObject {
     readonly property int fontSizeDisplay: Math.round(20 * zoom) // the one big line of an empty screen or the setup
     readonly property int monoSize: Math.round(12 * zoom) // code, diffs, the terminal, paths
     readonly property int monoSizeSmall: Math.round(11 * zoom) // metadata: times, counts, speeds, the status bar
-    readonly property int monoSizeCaps: Math.round(10 * zoom) // small caps labels: PINNED, READ, APPROVAL NEEDED
+    readonly property int monoSizeCaps: Math.round(11 * zoom) // small caps labels: PINNED, READ, APPROVAL NEEDED
     readonly property int lineHeightProse: Math.round(22 * zoom) // a message's line
     readonly property int lineHeightCode: Math.round(19 * zoom) // a line of code or of a diff
     readonly property real capsTracking: 0.9 * zoom // letter spacing of small caps labels (font.letterSpacing)
@@ -148,6 +148,7 @@ QtObject {
     readonly property int iconLg: Math.round(16 * zoom) // an icon standing alone: the rail, an empty state
     readonly property int avatar: Math.round(22 * zoom) // the square beside a message
     readonly property int blockGap: Math.round(10 * zoom) // between two blocks of one message
+    readonly property int verbWidth: Math.round(58 * zoom) // a step's verb column on the Code screen (the longest is CREATE)
     readonly property int messageGap: Math.round(13 * zoom) // above and below a message; a hairline sits between two
     readonly property int focusWidth: Math.round(2 * zoom) // the focus ring
 

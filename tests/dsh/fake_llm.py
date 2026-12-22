@@ -54,6 +54,9 @@ What it answers, by the words of the person's last message (case does not matter
     planbuild     in plan mode: looks around, presents a plan, and once it's approved writes built.txt,
                   runs a command and starts a subagent in the same turn
     env           prints the environment of a command and of a terminal, and what /proc says of dsh's
+    prose         every kind of thing a transcript holds: thoughts with and without words, steps of
+                  each kind (long verbs, a long path, one that fails), a plan, then an answer with
+                  headings, lists, inline code, a quote, a code block and a wide table
     keyfile       tries to read the file with the API keys five ways, then says what each answered
   anything else: a short answer in Markdown
 A request for a session title gets a title. Replies stream as server-sent events, as a llama.cpp
@@ -98,7 +101,7 @@ def last_user(messages):
 
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
              "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
-             "mcpcall", "mcpshot", "planbuild", "env", "keyfile", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout", "plug",
+             "mcpcall", "mcpshot", "planbuild", "env", "keyfile", "prose", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout", "plug",
              "openterm", "typeparts", "typekeys", "typeplan", "typeplain")
 
 
@@ -166,6 +169,40 @@ PLAN = """# Add a `--name` option to hello.py
 ## Not in this change
 - No packaging, no new dependencies.
 """
+
+
+PROSE_PLAN = ["Read the bucket and its tests", "Write down how the refill works", "Run the checks"]
+
+PROSE = """The refill is right. `try_take_n(n)` takes **all or nothing**, and `Bucket::refill()` runs before every take.
+
+## What I looked at
+
+- `src/main.rs` prints one line, and nothing else calls the bucket
+- `docs/notes` has the new note
+  - it names both files
+
+1. Read the crate
+2. Wrote the note
+
+### The numbers
+
+| File | What it does | Lines | Checked with |
+|:--|:--|--:|:--|
+| `src/main.rs` | prints the name | 3 | `cargo run` |
+| `docs/notes/how-the-token-bucket-refills-between-two-requests.md` | says how tokens come back after a request | 3 | read by hand |
+| `Cargo.toml` | names the crate | 4 | `cargo metadata --no-deps --format-version 1` |
+
+> Nothing in the project's own code changed.
+
+To run it yourself:
+
+```rust
+fn main() {
+    println!("tollbooth");
+}
+```
+
+Say so if you want a test for it."""
 
 
 def number_after(words, word, default):
@@ -304,6 +341,20 @@ def steps_for(kind, names, words="", messages=()):
                 ("A terminal's.", "", [(pick(names, "terminal_open"), {"type": "shell", "name": "env"})]),
                 ("", "", [(pick(names, "terminal_send"), {"sessionId": opened.group(1) if opened else "main", "text": "env; echo END-TERM"})]),
                 ("", "Showed the environments.", [])]
+    if kind == "prose":
+        bash, write = pick(names, "bash"), pick(names, "write")
+        todos = lambda *st: (pick(names, "todo_write"), {"todos": [{"content": c, "status": s} for c, s in zip(PROSE_PLAN, st)]})
+        return [("The person wants the refill checked. I should read the crate first, then the tests, and only then decide whether anything has to change.",
+                 "I'll read the crate first.",
+                 [(pick(names, "read"), {"file_path": "Cargo.toml"}), (pick(names, "read"), {"file_path": "src/main.rs"}),
+                  (pick(names, "grep"), {"pattern": "println", "path": "src"})]),
+                ("\n", "", [todos("completed", "in_progress", "pending")]),
+                ("\n", "", [(write, {"file_path": "docs/notes/how-the-token-bucket-refills-between-two-requests.md", "content": "# Refill\n\nTokens come back with time.\n"})]),
+                ("\n", "The note is in. Now a command that fails, and one that works:",
+                 [(bash, {"command": "cat no-such-file.txt", "description": "Read a file that isn't there"}),
+                  (bash, {"command": "printf 'one\\ntwo\\nthree\\n' && ls src", "description": "List the sources"})]),
+                ("\n", "", [todos("completed", "completed", "completed")]),
+                ("Sum it up.", PROSE, [])]
     if kind == "keyfile":
         bash = pick(names, "bash")
         f = "~/local-llm/.keys.json"

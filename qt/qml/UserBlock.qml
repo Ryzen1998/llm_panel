@@ -1,30 +1,22 @@
 import QtQuick
 import LlmPanel
 
-// A message the user wrote, as written. No bubble: it reads like the reply under it.
+// A message the user wrote, as written (a code block in it is a CodeBlock). No bubble: it reads
+// like the reply under it.
 BlockFrame {
     id: b
 
     required property string html
 
     user: true
-    contentHeight: body.height
+    contentHeight: html === "" ? 0 : body.implicitHeight
 
-    TextEdit {
+    ProseText {
         id: body
 
-        // Qt sets a fixed line's text a pixel lower than the design's pictures do
-        y: -1
+        visible: b.html !== ""
         width: parent.width
-        readOnly: true
-        selectByMouse: true
-        textFormat: TextEdit.RichText
-        wrapMode: TextEdit.Wrap
-        color: Theme.textProse
-        selectionColor: Theme.selection
-        selectedTextColor: Theme.text
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontSizeProse
-        text: Prose.plain(b.html)
+        plain: true
+        html: b.html
     }
 }

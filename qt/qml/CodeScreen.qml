@@ -86,7 +86,10 @@ Item {
     CodeItems {
         id: items
 
-        Component.onCompleted: show("transcript")
+        Component.onCompleted: {
+            setLook(Prose.look);
+            show("transcript");
+        }
     }
 
     Connections {
@@ -508,7 +511,6 @@ Item {
         model: items
         spacing: 0
         boundsBehavior: Flickable.StopAtBounds
-        topMargin: Theme.space16
         bottomMargin: Theme.space16
         property bool follow: true
         onMovementEnded: follow = atYEnd
@@ -520,6 +522,7 @@ Item {
         ScrollBar.vertical: Scroller {}
 
         delegate: CodeRow {
+            writing: scr.st.running === true && index === list.count - 1
             agent: scr.st.modelName ? scr.st.modelName.split(" ")[0] : qsTr("Agent")
             onAct: (name, args) => scr.act(name, args)
         }
@@ -542,7 +545,7 @@ Item {
         id: dock
 
         visible: scr.hasProject && (!scr.st.down || scr.stoppedHere)
-        width: Math.max(200, Math.min(Theme.contentWidth, parent.width - 2 * Theme.space16))
+        width: Math.max(200, Math.min(Theme.contentWidth, parent.width - 2 * Theme.pagePadding))
         x: Math.round((parent.width - width) / 2)
         y: parent.height - height - Theme.space12
         spacing: Theme.space8

@@ -15,19 +15,19 @@ Popup {
     property string iconName: "file-text"
     // the words Copy takes, and what a file shows
     property string text: ""
-    // the summary: its blocks, [{kind, html}]
-    property var blocks: []
+    // the summary, as MessageBody takes it
+    property string blocks: ""
 
     function showFile(name: string, words: string) {
         title = name;
         note = "";
         iconName = "file-text";
         text = words;
-        blocks = [];
+        blocks = "";
         open();
     }
 
-    function showSummary(rich, words: string) {
+    function showSummary(rich: string, words: string) {
         title = qsTr("Summary of earlier messages");
         note = qsTr("The model reads this in place of them");
         iconName = "layers";
@@ -150,13 +150,13 @@ Popup {
                     spacing: Theme.space8
 
                     TextEdit {
-                        visible: d.blocks.length === 0
+                        visible: d.blocks === ""
                         width: col.width - 2 * col.padding
                         readOnly: true
                         selectByMouse: true
                         wrapMode: TextEdit.Wrap
                         textFormat: TextEdit.PlainText
-                        text: d.blocks.length > 0 ? "" : d.text !== "" ? d.text : qsTr("Nothing in it that can be read.")
+                        text: d.blocks !== "" ? "" : d.text !== "" ? d.text : qsTr("Nothing in it that can be read.")
                         color: d.text !== "" ? Theme.textCode : Theme.textMuted
                         selectionColor: Theme.selection
                         selectedTextColor: Theme.text
@@ -164,26 +164,10 @@ Popup {
                         font.pixelSize: Theme.monoSize
                     }
 
-                    Repeater {
-                        model: d.blocks
-
-                        TextEdit {
-                            required property var modelData
-                            readonly property string html: modelData.html
-
-                            width: col.width - 2 * col.padding
-                            readOnly: true
-                            selectByMouse: true
-                            wrapMode: TextEdit.Wrap
-                            textFormat: TextEdit.RichText
-                            color: Theme.textProse
-                            selectionColor: Theme.selection
-                            selectedTextColor: Theme.text
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeProse
-                            text: modelData.kind === "code" ? Prose.codeSheet + html : Prose.sheet + (html.startsWith("<table") ? Prose.table(html) : html.startsWith("<ul") || html.startsWith("<ol") ? Prose.list(html) : html)
-                            onLinkActivated: link => Backend.openLink(link)
-                        }
+                    MessageBody {
+                        visible: d.blocks !== ""
+                        width: col.width - 2 * col.padding
+                        blocks: d.blocks
                     }
                 }
             }
