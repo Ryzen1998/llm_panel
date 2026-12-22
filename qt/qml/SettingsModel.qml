@@ -285,7 +285,7 @@ SettingsSheet {
 
         SettingRow {
             label: qsTr("Start the model when you send")
-            desc: qsTr("A message sent while the model is stopped starts it, then goes.")
+            desc: qsTr("A message sent while the model is stopped starts it, then goes. So does a request from another device.")
             why: pg.remote ? pg.localWhy : ""
             words: qsTr("auto start load")
 
@@ -490,7 +490,7 @@ SettingsSheet {
             const k = Backend.shareKey(true);
             if (k !== "") {
                 Tools.copy(k);
-                Backend.toast(qsTr("The new key is copied: paste it on your other devices."), false);
+                Backend.toast(qsTr("The new key is copied: paste it on your other devices."), false, false);
             }
         }
     }

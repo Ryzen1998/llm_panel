@@ -46,7 +46,13 @@ mark unloaded
 app sharenewkey
 app wait:400
 app shot:SHOTS/share/THEME-newkey.png
-app closeall
+do sharenewkey:yes
+run share_client.py HOMEDIR 127.0.0.5 models
+hoverlocate
+find Copy
+click %Copy
+app wait:300
+app shot:SHOTS/share/THEME-copied.png
 # a larger text, a narrow window
 app setting:text_size=18.125
 app resize:900x900
@@ -58,4 +64,12 @@ app resize:1442x1002
 app profile:1
 app wait:600
 app shot:SHOTS/share/THEME-remote.png
+quit
+# started again it's on as before; here with no Tailscale
+start LLM_PANEL_QT_FAKE=local
+mark again
+app resize:1442x1002
+app settings:model
+app wait:1500
+app shot:SHOTS/share/THEME-notailscale.png
 quit

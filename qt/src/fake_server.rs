@@ -255,7 +255,9 @@ fn messages(mut s: TcpStream, body: &[u8]) {
     }
     let _ = s.write_all(b"HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\n");
     let mut event = |v: Value| write!(s, "event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap_or_default()).is_ok();
-    let _ = event(json!({"type": "ping"}));
+    let start = json!({"id": "msg_1", "type": "message", "role": "assistant", "model": "scripted-model", "content": [], "stop_reason": null, "usage": usage});
+    let _ = event(json!({"type": "message_start", "message": start}));
+    let _ = event(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}));
     let pace = if last_user_text(&req).contains("[[slow]]") { 120 } else { pace() };
     for p in pieces_of(SHORT) {
         if !event(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": p}})) {
@@ -263,6 +265,8 @@ fn messages(mut s: TcpStream, body: &[u8]) {
         }
         std::thread::sleep(Duration::from_millis(pace));
     }
+    let _ = event(json!({"type": "content_block_stop", "index": 0}));
+    let _ = event(json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": usage}));
     let _ = event(json!({"type": "message_stop"}));
 }
 

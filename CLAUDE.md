@@ -66,6 +66,7 @@ project; ignore it here.
 | `setup.rs` | First-run installer: uv, Basalt, CUDA 13 cuBLAS, the model, OpenCode, the desktop entry. `setup_ui.rs`: the wizard's drawing. |
 | `keys.rs` | API keys: `~/local-llm/.keys/keys.json`, apart from the settings (see "Models from companies"), and the check that no call names them. |
 | `vendor.rs`, `vendor/api.rs`, `vendor/models.txt` | DeepSeek, OpenAI and Anthropic: their models' facts (one table), and Chat's requests in each one's own protocol, the list, Check, errors in plain words. |
+| `share.rs`, `share/` | "Use from my other devices": the forwarder that opens the local model to the user's Tailscale network (see there). `http.rs` (reading and writing requests), `serve.rs` (one connection), `key.rs`, `tailscale.rs`. |
 | `web_search.rs`, `web_search/searxng.rs` | The Code agent's web search (Qt app): Tavily, the user's own SearXNG server, DuckDuckGo (see "Web search"). |
 | `code_models.rs` | The Code screen's model for Plan and for Build: the picks, what a mode needs before it can work, a plan that waits for its builder. `dsh/models.rs`: the same for dsh (routes, the provider patch, which request may go out). |
 | `core.rs`, `daemon.rs`, `proto.rs` | Headless core, the daemon on a Unix socket, its line-JSON protocol. |
@@ -226,6 +227,32 @@ project; ignore it here.
 - **Tests:** `tests/dsh/fake_search.py` stands in for all three and for a page. `tests/web-search/` holds DuckDuckGo's
   real pages. In the jail a name that begins with "public." has a public address (`web_tests.rs`). A test app never asks the real
   services: `use_stand_in` is always on (`LLM_PANEL_QT_SEARCH`, else a dead port).
+
+## Use from my other devices (Qt app and daemon)
+- **Shape** (`share.rs`, run by `Core`): `Settings::share` (off by default) opens a forwarder on this computer's own
+  Tailscale addresses (IPv4 and IPv6), at the profile's port, to the model on 127.0.0.1. The model server isn't touched. It works
+  only while LocalLM (or its daemon) runs, and only for a local profile in use. Windows: "not available yet".
+- **Where it listens:** an address in 100.64.0.0/10 counts only on Tailscale's interface (its name, or its
+  fd7a:115c:a1e0::/48 address beside it); never 0.0.0.0. Only peers with a tailnet address are let in. The addresses are looked at
+  every 4 s: Tailscale off, another address, a taken port are said in Settings and come right by themselves. `tailscale status --json`
+  is asked for names only; nothing of Tailscale is changed.
+- **The key** (`share/key.rs`): `.keys/share-key`, 0600, not an entry of `keys.json`, so it does **not** put the agent behind the
+  wall (its `sudo` keeps working): it opens only the local model, which every program here reaches without a key. The word guard covers
+  the file (it lies in `.keys/`), and so does the wall when another key put it up. Never in `StateView`, a log or a command line; the window
+  asks for it to copy it (`Backend.shareKey`). A new key ends what is on its way.
+- **What passes:** POST chat/completions, completions, responses, messages, messages/count_tokens, tokenize, detokenize; GET models. The rest is
+  404. The key is looked at first (401 before the path or the body). The request is written anew with a list of headers, and
+  `X-Forwarded-For`, by which Basalt takes it for a remote one (`security.remote_reason`); pictures and files must be `data:`
+  (`http::fetches`, for every engine: llama.cpp would fetch them). Limits: head 32 KB in 10 s, body 64 MB, 64 connections, one request each.
+- **A stopped model:** `auto_start` on: a request with the key starts it and waits; off: 503. For 30 s after the user's Stop none starts it
+  (clients try again by themselves). The list of models is answered without it, and never counts as use.
+- **Idle:** a request on its way or a recent one keeps the model (`Share::unload` holds its lock around `AgentUse::unload`: no request slips
+  in between). **Other programs here** count too: `core.rs`' `Others` asks the server who uses it (`server::usage`: Basalt's
+  `/metrics`, llama.cpp's `/slots`) once an idle minute and right before an unload.
+- **Quitting** asks while a device's reply is on its way (`running()`'s `devices`): it ends with LocalLM even if the model is left running.
+- **Tests never open the real address:** `own_server_only` puts a stand-in in its place, loopback only. `LLM_PANEL_QT_SHARE_ADDR=127.0.0.5`,
+  `LLM_PANEL_QT_SHARE_STATUS=<file>` (what `tailscale status --json` says), `LLM_PANEL_QT_IDLE_MS` (the idle minute). Kit: `share.txt` with
+  `share_client.py` (curl, and the official OpenAI and Anthropic clients from dsh's folder); drive.py's `run`, `runbg`, `ran`.
 
 ## Compaction (Chat)
 - The summary's request starts exactly as the last reply's did (`api::summary_ask`, `api::Asked`): the same system
@@ -1235,6 +1262,10 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, use from my other devices** (branch `claude/share-model`, from `claude/combine` `87c2994`; not merged): Settings › Model opens
+  the local model to the user's Tailscale network (see "Use from my other devices"). The idle unload no longer stops the model under a
+  request from another device or from any program here (before: only a few known programs, by pid). Checked on loopback with scripted
+  models and the official clients; never on a real tailnet, nor with the real Basalt.
 - **2026-12-22, web search** (branch `claude/web-search`, from main `07f1481`; not merged): the agent had no search
   provider at all, and Plan refused `web_search` and `web_fetch`. Both work now, in every mode (see "Web search"). Checked with
   stand-ins for the three services, with the local and a company's model; `web_fetch` also on example.com and iana.org.

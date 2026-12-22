@@ -412,7 +412,7 @@ Popup {
 
                                 sign: "spin"
                                 title: qsTr("Reply to %1").arg(modelData)
-                                detail: qsTr("your other device · goes through LocalLM, so it is cut off")
+                                detail: qsTr("being written · is cut off when LocalLM quits")
                                 last: index === prompt.deviceCount - 1 && !prompt.task && prompt.processCount === 0 && prompt.serverNames.length === 0
                             }
                         }
