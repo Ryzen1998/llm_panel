@@ -53,7 +53,7 @@ struct PendingSend {
 }
 
 /// Settings a client may change with `Cmd::SetSetting`.
-const SETTABLE: [&str; 27] = [
+const SETTABLE: [&str; 30] = [
     "memory",
     "temperature",
     "top_p",
@@ -75,7 +75,7 @@ const SETTABLE: [&str; 27] = [
     // the sidebar's folded folders (the egui app saves them itself)
     "collapsed_folders",
     // the window's own: the text size, the send key, the prompt presets
-    "text_size",
+    "text_size", "theme", "theme_light", "theme_dark",
     "enter_sends",
     "presets",
     // the Qt app's Code screen (the egui app saves them itself)

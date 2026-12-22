@@ -167,7 +167,8 @@ pub struct Shared {
     copy: Mutex<Option<String>>,
     /// Something changed since the view last took a look ([`Shell::take_dirty`]).
     dirty: AtomicBool,
-    palette: Palette,
+    /// What a program is told when it asks for a colour.
+    palette: Mutex<Palette>,
     wake: Wake,
 }
 
@@ -190,7 +191,7 @@ impl EventListener for Listener {
         match ev {
             // answers to the shell's questions: device attributes, cursor position, colours, size
             TermEvent::PtyWrite(s) => self.write(s.into_bytes()),
-            TermEvent::ColorRequest(i, reply) => self.write(reply(self.shared.palette.color_of(i)).into_bytes()),
+            TermEvent::ColorRequest(i, reply) => self.write(reply(self.shared.palette.lock().unwrap_or_else(|e| e.into_inner()).color_of(i)).into_bytes()),
             TermEvent::TextAreaSizeRequest(reply) => {
                 let size = *self.shared.size.lock().unwrap_or_else(|e| e.into_inner());
                 self.write(reply(size).into_bytes());
@@ -275,7 +276,7 @@ impl Shell {
             ended: Mutex::new(None),
             copy: Mutex::new(None),
             dirty: AtomicBool::new(true),
-            palette,
+            palette: Mutex::new(palette),
             wake,
         });
         let listener = Listener { shared: shared.clone() };
@@ -409,6 +410,15 @@ impl Session {
     /// A session with no shell yet. `wake` is called on the PTY thread when the grid changes.
     pub fn new(palette: Palette, wake: Wake) -> Session {
         Session { dir: None, shell: None, failed: None, ending: vec![], run_cmd: None, pending: vec![], activity: 0, program: None, palette, wake }
+    }
+
+    /// Other colours, for the shell that runs too: it's drawn whole at the next look.
+    pub fn set_palette(&mut self, palette: Palette) {
+        self.palette = palette;
+        if let Some(sh) = &self.shell {
+            *sh.shared.palette.lock().unwrap_or_else(|e| e.into_inner()) = palette;
+            sh.touch();
+        }
     }
 
     /// The open project. The shell starts there the next time the view has a size; a shell
@@ -955,7 +965,7 @@ mod tests {
             ended: Mutex::new(None),
             copy: Mutex::new(None),
             dirty: AtomicBool::new(false),
-            palette: palette(),
+            palette: Mutex::new(palette()),
             wake: {
                 let sent = sent.clone();
                 Arc::new(move || *sent.lock().unwrap() += 1)
