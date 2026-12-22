@@ -28,12 +28,12 @@ fn main() {
         "ToolsMenu", "QuitPrompt",
         // artifacts installed as apps (CLAUDE.md, "Artifact apps"): their dialogs, Settings › Apps,
         // and the app's own window
-        "AppIcon", "MenuPopup", "ArtifactBanner", "InstallAppDialog", "AppTitleBar", "AppFrame",
+        "AppIcon", "MenuPopup", "ArtifactBanner", "PickButton", "InstallAppDialog", "AppTitleBar", "AppFrame",
         "InstalledAppRow", "InstalledApps", "AppUpdateOffer", "AppInstallButton", "SettingsApps",
         // the MCP page and the setup wizard
         "McpPage", "McpEditor", "McpPaste", "McpInstall", "SetupPage", "TabFence",
         // the Code screen (design/screens/code*.png)
-        "CodeScreen", "CodeSide", "CodeRow", "WebResults", "CodeDiff", "CodeCard", "CodeModelMenu", "CodeComposer", "CodePane", "CodeConsole",
+        "CodeScreen", "CodeSide", "CodeRow", "WebResults", "DiffLine", "CodeDiff", "CodeCompare", "CodeCard", "CodeModelMenu", "CodeComposer", "CodePane", "CodeConsole",
     ] {
         qml.push(format!("qml/{f}.qml").into());
     }
@@ -41,6 +41,7 @@ fn main() {
         qml.push("qml/ArtifactPane.qml".into());
         qml.push("qml/AppMain.qml".into());
         qml.push("qml/PageAsks.qml".into());
+        qml.push("qml/PageZoom.qml".into());
     }
     // What the coding agent left running (design/components/running.png): the Running list, the
     // status bar's item, its popover and the quit prompt, on the engine's list (src/running.rs).

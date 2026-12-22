@@ -12,7 +12,6 @@ Rectangle {
     // the lines a row may show before "show all"
     property bool framed: true
     readonly property var lines: diff && diff.lines ? diff.lines : []
-    readonly property real numWidth: Math.round(34 * Theme.zoom)
 
     signal showAll
 
@@ -30,58 +29,8 @@ Rectangle {
         Repeater {
             model: d.lines
 
-            Rectangle {
-                id: line
-
-                required property var modelData
-                readonly property string k: modelData.k
-
+            DiffLine {
                 width: col.width
-                height: Math.round(19 * Theme.zoom)
-                color: k === "a" ? Theme.okSoft : k === "d" ? Theme.badSoft : k === "h" ? Theme.bg2 : "transparent"
-
-                Rectangle {
-                    visible: line.k === "a" || line.k === "d"
-                    width: 2
-                    height: parent.height
-                    color: line.k === "a" ? Theme.ok : Theme.bad
-                }
-
-                Text {
-                    visible: line.k !== "h"
-                    x: 0
-                    width: d.numWidth
-                    anchors.verticalCenter: parent.verticalCenter
-                    horizontalAlignment: Text.AlignRight
-                    text: line.modelData.o >= 0 ? line.modelData.o : ""
-                    color: Theme.textFaint
-                    font.family: Theme.monoFamily
-                    font.pixelSize: Theme.monoSizeSmall
-                }
-
-                Text {
-                    visible: line.k !== "h"
-                    x: d.numWidth
-                    width: d.numWidth
-                    anchors.verticalCenter: parent.verticalCenter
-                    horizontalAlignment: Text.AlignRight
-                    text: line.modelData.n >= 0 ? line.modelData.n : ""
-                    color: Theme.textFaint
-                    font.family: Theme.monoFamily
-                    font.pixelSize: Theme.monoSizeSmall
-                }
-
-                Text {
-                    x: line.k === "h" ? Theme.space8 : 2 * d.numWidth + Theme.space6
-                    width: parent.width - x - Theme.space8
-                    anchors.verticalCenter: parent.verticalCenter
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    text: (line.k === "a" ? "+ " : line.k === "d" ? "− " : line.k === "h" ? "" : "  ") + line.modelData.t
-                    color: line.k === "h" ? Theme.textMuted : line.k === "a" ? Theme.ok : line.k === "d" ? Theme.bad : Theme.textCode
-                    font.family: Theme.monoFamily
-                    font.pixelSize: Theme.monoSizeSmall
-                }
             }
         }
 

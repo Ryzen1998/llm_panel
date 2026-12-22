@@ -1,0 +1,66 @@
+# The pane by keyboard alone: its page's zoom keys leave the window's text size, Tab reaches the size bar, the menu of
+# versions and the comparison, and the arrows move that. Seed the home first: pane-seed.py HOME.
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app resize:1442x902
+app wait:400
+mark sized
+hoverlocate
+app open:Pane
+app wait:600
+mark flow
+app openas:1
+says "mode":"width"
+app wait:400
+where
+click %web
+key ctrl+=
+says "mode":"free"
+app wait:200
+app zoom
+says zoom 90 free
+app wait:100
+mark tab
+key tab
+wait 0.2
+key tab
+wait 0.2
+app focus
+says zoomPercent
+key space
+says "z":100
+app shot:SHOTS/keys-bar.png
+# (the text size is still the window's own: Ctrl and + in the page never reached it)
+mark text
+app code:0
+app compare:1
+app wait:300
+mark there
+find codeCompare
+click %codeCompare
+wait 0.2
+app focus
+says item=CodeCompare
+mark rows
+app code:4
+app compare:1
+app wait:300
+mark end
+click %codeCompare
+key end
+app wait:200
+app shot:SHOTS/keys-end.png
+mark ended
+key home
+key pgdn
+app wait:200
+app shot:SHOTS/keys-compare.png
+mark paged
+mark size
+click %codeCompare
+key ctrl+=
+app wait:300
+app shot:SHOTS/keys-text.png
+mark sized2
+key ctrl+0
+quit

@@ -48,6 +48,7 @@ window.addEventListener("message", (e) => {
   else if (d.t === "link") m = { t: "link", url: String(d.url || "").slice(0, 2000) };
   else if (d.t === "start" || d.t === "form") m = { t: d.t };
   else if (d.t === "missing") m = { t: "missing", uri: String(d.uri || "").slice(0, 200) };
+  else if (d.t === "zoom") m = { t: "zoom", z: Math.round(Number(d.z)) || 0, mode: String(d.mode || "").slice(0, 10) };
   else if (d.t === "copy") copy(d);
   else if (d.t === "save") save(d);
   if (m) console.log("lp:" + JSON.stringify(m));
@@ -61,9 +62,18 @@ function copy(d) {
   if (ok) console.log("lp:" + JSON.stringify({ t: "copy", text }));
   frame.contentWindow.postMessage({ lp: "copied", id: d.id, ok }, "*");
 }
+// The window's buttons over a drawing (it calls these): its size, and a file of it, which the user
+// asked for there, so the save that comes next needs no click in the page.
+let asked = 0;
+function lpView(what) { frame.contentWindow.postMessage({ lp: "view", what }, "*"); }
+function lpExport(what) {
+  asked = Date.now() + 30000;
+  frame.contentWindow.postMessage({ lp: "export", what }, "*");
+}
 // a file's bytes go to the window by this page's own address, into memory; the window asks where to
 async function save(d) {
-  if (!clicked() || !(d.data instanceof ArrayBuffer)) return;
+  if (!(clicked() || Date.now() < asked) || !(d.data instanceof ArrayBuffer)) return;
+  asked = 0;
   const name = String(d.name || "").slice(0, 200);
   if (d.data.byteLength > 64 * 1024 * 1024) return console.log("lp:" + JSON.stringify({ t: "nosave" }));
   const r = await fetch("/save?" + d.data.byteLength, { method: "POST", body: d.data }).catch(() => null);

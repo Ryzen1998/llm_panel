@@ -110,6 +110,20 @@ Rectangle {
         focusInput();
     }
 
+    // Adds words of LocalLM's own (an artifact's error, to be fixed) after what is typed, once.
+    // During an edit they wait with the draft; then false.
+    function add(words: string): bool {
+        const into = model.editing >= 0 ? draft : input.text;
+        const all = into.includes(words) ? into : into.trim() === "" ? words : into.replace(/\s+$/, "") + "\n\n" + words;
+        if (model.editing >= 0) {
+            draft = all;
+            return false;
+        }
+        input.text = all;
+        focusInput();
+        return true;
+    }
+
     implicitHeight: box.height + Math.round(22 * Theme.zoom)
     color: Theme.bg
 

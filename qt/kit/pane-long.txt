@@ -1,0 +1,54 @@
+# The pane in a chat of 500 messages with artifacts, and while a reply streams. Seed the home first: pane-seed.py HOME.
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app resize:1442x902
+app wait:400
+mark sized
+hoverlocate
+app open:Pane long
+app wait:800
+mark open
+app openas:11
+says openas 12 html code:html:page timer v12/12
+app wait:500
+where
+move %web
+wheelcheck long-block
+mark art
+app art:11
+app wait:500
+app code:11
+app wait:200
+app compare:1
+app wait:60
+app compare
+says compare on=true v11 to v12 +2 -2
+# ---- while a reply streams: the pane works, its rows stay, the fix goes in and isn't sent
+mark stream
+app submit:[[slow]] go on
+app wait:700
+app compare:v2
+app wait:60
+app compare
+says compare on=true v2 to v12
+mark stream2
+app openas:3
+says html code:html:page timer v4/12
+app wait:500
+app zoom
+says zoom 100
+mark stream3
+app artbanners
+says row=
+app shot:SHOTS/long-stream.png
+app stop
+app wait:500
+# ---- a block that streams has its button once it's written, as the next version
+mark block
+app submit:[[say]]Here it is again:\n\n```html\n<!DOCTYPE html>\n<html><head><title>Page timer</title></head><body><h1>New</h1></body></html>\n```\n\nDone with it.
+app waitreply
+app openas:12
+says openas 13 html code:html:page timer v13/13
+app wait:300
+app shot:SHOTS/long-block.png
+quit
