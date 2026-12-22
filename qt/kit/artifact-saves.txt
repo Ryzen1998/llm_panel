@@ -1,0 +1,107 @@
+# What an artifact saved is there after a quit, a crash and in another version of it; a temporary chat's isn't, until
+# it's saved; clearing (its own button, Settings) and deleting its chat. Run by artifact-saves.sh, which seeds the home.
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app setting:theme="THEME"
+app resize:1442x902
+app open:Saved
+app wait:500
+mark first
+app art:0
+says CHECK saves had 0 named undefined odd false keys 0
+says CHECK big QuotaExceededError
+says {"t":"saved","some":true}
+wait 0.8
+mark large
+app open:Large
+app wait:500
+app art:0
+says CHECK large new
+says {"t":"saved","some":true}
+wait 1.5
+app open:Saved
+app wait:500
+app art:0
+wait 0.8
+mark written
+app saved
+says saved pane=true disk={"bytes":
+says "count":2
+app shot:SHOTS/saves-pane.png
+quit
+start LLM_PANEL_QT_FAKE=1
+mark large2
+app resize:1442x902
+app open:Large
+app wait:500
+app art:0
+says CHECK large same
+mark again
+app open:Saved
+app wait:500
+app art:0
+says CHECK saves had 2 named dark odd true keys 3
+wait 0.8
+killapp
+start LLM_PANEL_QT_FAKE=1
+mark crashed
+app resize:1442x902
+app open:Saved
+app wait:500
+app art:0
+says CHECK saves had 3 named dark odd true keys 3
+wait 0.5
+hoverlocate
+mark ask
+find clearSaved
+click %clearSaved
+wait 0.4
+app shot:SHOTS/saves-ask.png
+find Clear
+mark clear
+click %Clear
+says CHECK saves had 0 named undefined odd false keys 0
+wait 0.8
+mark install
+find installApp
+click %installApp
+wait 0.4
+app shot:SHOTS/saves-install.png
+key esc
+mark settings
+app settings:chat
+app wait:300
+app shot:SHOTS/saves-settings.png
+find clearAllSaved
+click %clearAllSaved
+wait 0.4
+app shot:SHOTS/saves-settings-ask.png
+find Clear
+mark clearall
+click %Clear
+wait 1.2
+app shot:SHOTS/saves-settings-none.png
+# the page in the pane started over, and saved again
+app saved
+app settingsclose
+app art:0
+wait 0.8
+mark temp
+app temp
+app wait:300
+app send:[[say]]Here:\n<artifact id="t" type="html" title="Temp">\n<h1>temp</h1><script>__lpReport("CHECK temp had " + localStorage.length); localStorage.setItem("n", "secret-of-a-temporary-chat");</script>\n</artifact>
+app waitreply
+app art:0
+says CHECK temp had 0
+wait 1
+run saves-look.py HOMEDIR absent secret-of-a-temporary-chat
+app savechat
+wait 1
+run saves-look.py HOMEDIR present secret-of-a-temporary-chat
+mark gone
+app deletechat:Saved
+wait 1
+run saves-look.py HOMEDIR absent todos
+run saves-look.py HOMEDIR only
+quit
+never .qml:

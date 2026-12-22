@@ -106,7 +106,19 @@ const IMPORTS: &[(&str, &str)] = &[
     ("react-dom/client", "/lib/esm/react-dom.js"),
     ("react/jsx-runtime", "/lib/esm/react-jsx-runtime.js"),
     ("mermaid", "/lib/esm/mermaid.js"),
+    ("recharts", "/lib/esm/recharts.js"),
+    ("lucide-react", "/lib/esm/lucide-react.js"),
+    ("lucide", "/lib/esm/lucide.js"),
+    ("jquery", "/lib/esm/jquery.js"),
+    ("bootstrap", "/lib/esm/bootstrap.js"),
 ];
+
+/// The order of the layers when Bootstrap or Font Awesome stand beside Tailwind (`assets::made`).
+const LAYERS: &str = "<style>@layer theme, base, lp, components, utilities;</style>";
+const FONT_AWESOME: &str = "<link rel=\"stylesheet\" href=\"/lib/fa/css/all.css\">";
+const FONT_AWESOME_4: &str = "<link rel=\"stylesheet\" href=\"/lib/fa/css/v4-shims.css\">";
+/// Version 3's and 4's ways for the built-in Bootstrap 5.
+const BOOTSTRAP4: &str = "<link rel=\"stylesheet\" href=\"/lib/lp/bootstrap4.css\"><script src=\"/lib/lp/bootstrap4.js\"></script>";
 
 fn import_map() -> String {
     let imports: Map<String, Value> = IMPORTS.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
@@ -230,7 +242,48 @@ pub fn html_page(source: &str) -> String {
     if css {
         head.push_str("<script src=\"/lib/tailwind.js\"></script>");
     }
-    inject_head(&doc, &head)
+    if names_script(source, is_font_awesome_script) {
+        head.push_str(FONT_AWESOME);
+    }
+    if names_script(source, |u| package_of(u).is_some_and(|(p, _)| p == "font-awesome") && u.contains("/4.") || u.contains("npm/font-awesome@4") || u.contains("unpkg.com/font-awesome@4")) {
+        head.push_str(FONT_AWESOME_4);
+    }
+    if doc.contains("/lib/bootstrap.") && wants_bootstrap_4(source) {
+        head.push_str(BOOTSTRAP4);
+    }
+    let mut doc = inject_head(&doc, &head);
+    if doc.contains("/lib/tailwind.js") && (doc.contains("/lib/bootstrap.css") || doc.contains("/lib/fa/css/all.css")) {
+        doc = inject_head(&under_tailwind(&doc), LAYERS);
+    }
+    doc
+}
+
+/// Bootstrap's and Font Awesome's stylesheets in the layer they have beside Tailwind.
+fn under_tailwind(html: &str) -> String {
+    html.replace("/lib/bootstrap.css", "/lib/bootstrap.layer.css").replace("/lib/fa/css/all.css", "/lib/fa/css/all.layer.css")
+}
+
+/// Whether one of the addresses in the page is what `is` looks for.
+fn names_script(source: &str, is: impl Fn(&str) -> bool) -> bool {
+    source.match_indices("https://").chain(source.match_indices("http://")).any(|(i, _)| {
+        let rest = &source[i..];
+        is(&rest[..rest.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | ')')).unwrap_or(rest.len())])
+    })
+}
+
+/// Font Awesome as a script (a kit, `all.min.js`) draws the icons as images; here its stylesheet
+/// does the same.
+fn is_font_awesome_script(url: &str) -> bool {
+    package_of(url).is_some_and(|(p, sub)| is_font_awesome(&p) && sub.to_ascii_lowercase().ends_with(".js"))
+}
+
+fn is_font_awesome(package: &str) -> bool {
+    matches!(package, "font-awesome" | "fontawesome" | "@fortawesome/fontawesome-free")
+}
+
+/// The page is written for Bootstrap 3 or 4: by the version it names, or `data-toggle`.
+fn wants_bootstrap_4(source: &str) -> bool {
+    ["bootstrap@4", "bootstrap@3", "bootstrap/4.", "bootstrap/3."].iter().any(|v| source.contains(v)) || source.contains(" data-toggle=")
 }
 
 /// Without the `integrity="sha…"` of scripts and stylesheets: it is of the CDN's file, and the
@@ -332,9 +385,17 @@ pub fn rewrite_urls(src: &str) -> String {
         let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | ')')).map_or(src.len(), |j| i + j);
         let url = &src[i..end];
         let local = if is_rel_lib {
-            Some(format!("/{}", url.trim_start_matches("./")))
+            // (a stylesheet by its own path: its fonts lie beside it)
+            let path = url.trim_start_matches("./");
+            Some(match crate::assets::canonical_lib(&path["lib/".len()..]).filter(|n| n.ends_with(".css")) {
+                Some(css) => format!("/lib/{css}"),
+                None => format!("/{path}"),
+            })
         } else if in_link(src, i) {
             None
+        } else if is_popper(url) && src.contains("bootstrap") {
+            // Bootstrap's built-in script brings it
+            Some("data:text/javascript,".into())
         } else {
             local_for(url, || in_module(src, i))
         };
@@ -417,7 +478,14 @@ fn package_of(url: &str) -> Option<(String, String)> {
         "unpkg.com" | "esm.sh" | "cdn.skypack.dev" | "esm.run" => npm(path),
         "cdn.jsdelivr.net" | "fastly.jsdelivr.net" => npm(path.strip_prefix("npm/")?),
         "ga.jspm.io" | "jspm.dev" => npm(path.strip_prefix("npm:").unwrap_or(path)),
-        "cdnjs.cloudflare.com" => {
+        "code.jquery.com" => (path.starts_with("jquery-") && crate::assets::canonical_lib(path).is_some()).then(|| ("jquery".into(), path.to_string())),
+        "stackpath.bootstrapcdn.com" | "maxcdn.bootstrapcdn.com" | "netdna.bootstrapcdn.com" => {
+            let (lib, rest) = path.split_once('/')?;
+            Some((lib.to_ascii_lowercase(), rest.split_once('/').map_or("", |(_, f)| f).to_string()))
+        }
+        "kit.fontawesome.com" => Some(("font-awesome".into(), path.to_string())),
+        "use.fontawesome.com" => Some(("font-awesome".into(), path.strip_prefix("releases/").and_then(|p| p.split_once('/')).map_or(path, |(_, f)| f).to_string())),
+        "cdnjs.cloudflare.com" | "ajax.googleapis.com" | "cdn.bootcdn.net" => {
             let rest = path.strip_prefix("ajax/libs/")?;
             let (lib, rest) = rest.split_once('/')?;
             let file = rest.split_once('/').map_or("", |(_, f)| f);
@@ -428,6 +496,10 @@ fn package_of(url: &str) -> Option<(String, String)> {
         "threejs.org" => Some(("three".into(), path.to_string())),
         _ => None,
     }
+}
+
+fn is_popper(url: &str) -> bool {
+    package_of(url).is_some_and(|(p, _)| matches!(p.as_str(), "popper.js" | "popper" | "@popperjs/core"))
 }
 
 /// The built-in copy for a library URL, if there is one.
@@ -475,6 +547,26 @@ fn local_for(url: &str, in_module: impl Fn() -> bool) -> Option<String> {
             return Some("/lib/tailwind.js".into());
         }
         "@babel/standalone" | "babel-standalone" => return Some("/lib/babel.js".into()),
+        "recharts" => "recharts",
+        "prop-types" => return Some("/lib/prop-types.js".into()),
+        "lucide" => "lucide",
+        "lucide-react" => "lucide-react",
+        "jquery" => "jquery",
+        "bootstrap" | "twitter-bootstrap" => {
+            // (its grid alone, its right-to-left build and its themes aren't here)
+            if sub_lower.ends_with(".css") {
+                return crate::assets::canonical_lib(&sub).filter(|n| *n == "bootstrap.css").map(|n| format!("/lib/{n}"));
+            }
+            "bootstrap"
+        }
+        p if is_font_awesome(p) => {
+            if sub_lower.ends_with(".js") {
+                // the page gets the stylesheet instead (`html_page`)
+                return Some("data:text/javascript,".into());
+            }
+            let file = if sub.is_empty() { "all.css" } else { sub.as_str() };
+            return crate::assets::canonical_lib(file).filter(|n| n.starts_with("fa/")).map(|n| format!("/lib/{n}"));
+        }
         _ => return None,
     };
     // a module build by its name, even outside module code
@@ -517,12 +609,34 @@ pub fn imports(source: &str) -> Vec<String> {
 /// Babel, and the boot script that compiles and renders it.
 pub fn react_page(title: &str, source: &str) -> String {
     let wanted = imports(source);
-    let uses = |names: &[&str]| wanted.iter().any(|w| names.iter().any(|n| w == n || w.starts_with(&format!("{n}/"))));
+    let uses = |n: &str| wanted.iter().any(|w| w == n || (w.starts_with(&format!("{n}/")) && !w.ends_with(".css")));
     let mut libs = String::new();
-    for (names, file) in [(&["chart.js"][..], "chart"), (&["d3"][..], "d3"), (&["three"][..], "three"), (&["mermaid"][..], "mermaid")] {
-        if uses(names) {
+    for (name, file) in [
+        ("chart.js", "chart"),
+        ("d3", "d3"),
+        ("three", "three"),
+        ("mermaid", "mermaid"),
+        ("recharts", "recharts"),
+        ("lucide-react", "lucide-react"),
+        ("lucide", "lucide"),
+        ("jquery", "jquery"),
+        ("bootstrap", "bootstrap"),
+    ] {
+        if uses(name) {
             libs.push_str(&format!("<script src=\"/lib/{file}.js\"></script>\n"));
         }
+    }
+    // stylesheets it imports, or icons it takes for granted (a component has no head to name them in)
+    let css = |name: &str| wanted.iter().any(|w| w.starts_with(name) && w.ends_with(".css"));
+    let mut styles = String::new();
+    if css("bootstrap/") {
+        styles.push_str("<link rel=\"stylesheet\" href=\"/lib/bootstrap.layer.css\">\n");
+    }
+    if css("@fortawesome/") || css("font-awesome/") || ["fa fa-", "fas fa-", "far fa-", "fab fa-", "fa-solid fa-", "fa-regular fa-", "fa-brands fa-"].iter().any(|c| source.contains(c)) {
+        styles.push_str("<link rel=\"stylesheet\" href=\"/lib/fa/css/all.layer.css\">\n");
+    }
+    if !styles.is_empty() {
+        styles = format!("{LAYERS}\n{styles}");
     }
     format!(
         r#"<!DOCTYPE html>
@@ -533,7 +647,7 @@ pub fn react_page(title: &str, source: &str) -> String {
 <title>{title}</title>
 {HELPER}
 {import_map}
-{TAILWIND3}
+{styles}{TAILWIND3}
 <script src="/lib/tailwind.js"></script>
 <script src="/lib/react.js"></script>
 <script src="/lib/react-dom.js"></script>
@@ -973,6 +1087,95 @@ mod tests {
     }
 
     #[test]
+    fn the_later_libraries_come_from_every_usual_address() {
+        for (url, want) in [
+            ("https://unpkg.com/recharts@2.12.7/umd/Recharts.js", "/lib/recharts.js"),
+            ("https://unpkg.com/prop-types@15/prop-types.min.js", "/lib/prop-types.js"),
+            ("https://unpkg.com/lucide@latest", "/lib/lucide.js"),
+            ("https://unpkg.com/lucide@0.263.0/dist/umd/lucide.min.js", "/lib/lucide.js"),
+            ("https://cdn.jsdelivr.net/npm/lucide-react@0.263.1/dist/umd/lucide-react.min.js", "/lib/lucide-react.js"),
+            ("https://code.jquery.com/jquery-3.6.0.min.js", "/lib/jquery.js"),
+            ("https://code.jquery.com/jquery-3.5.1.slim.min.js", "/lib/jquery.js"),
+            ("https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js", "/lib/jquery.js"),
+            ("https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.4/jquery.min.js", "/lib/jquery.js"),
+            ("https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js", "/lib/bootstrap.js"),
+            ("https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha1/dist/css/bootstrap.min.css", "/lib/bootstrap.css"),
+            ("https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/css/bootstrap.min.css", "/lib/bootstrap.css"),
+            ("https://maxcdn.bootstrapcdn.com/bootstrap/3.4.1/js/bootstrap.min.js", "/lib/bootstrap.js"),
+            ("https://cdnjs.cloudflare.com/ajax/libs/twitter-bootstrap/5.3.1/css/bootstrap.min.css", "/lib/bootstrap.css"),
+            ("https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css", "/lib/fa/css/all.css"),
+            ("https://use.fontawesome.com/releases/v5.15.4/css/all.css", "/lib/fa/css/all.css"),
+            ("https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.5.1/css/all.min.css", "/lib/fa/css/all.css"),
+            ("https://maxcdn.bootstrapcdn.com/font-awesome/4.7.0/css/font-awesome.min.css", "/lib/fa/css/all.css"),
+            ("https://kit.fontawesome.com/a076d05399.js", "data:text/javascript,"),
+        ] {
+            assert_eq!(local_for(url, || false).as_deref(), Some(want), "{url}");
+            if let Some(path) = want.strip_prefix("/lib/") {
+                assert!(crate::assets::lib(path).is_some(), "{path}");
+            }
+        }
+        for (url, want) in [
+            ("https://esm.sh/recharts@2.12.7?deps=react@18.2.0", "/lib/esm/recharts.js"),
+            ("https://esm.sh/lucide-react", "/lib/esm/lucide-react.js"),
+            ("https://cdn.jsdelivr.net/npm/jquery@3.7.1/+esm", "/lib/esm/jquery.js"),
+            ("https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.esm.min.js", "/lib/esm/bootstrap.js"),
+        ] {
+            assert_eq!(local_for(url, || true).as_deref(), Some(want), "{url}");
+        }
+        // not here: they stay, to be told of
+        for no in [
+            "https://code.jquery.com/ui/1.13.2/jquery-ui.min.js",
+            "https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.0/font/bootstrap-icons.css",
+            "https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap-grid.min.css",
+            "https://unpkg.com/lucide-static@0.263.0/font/lucide.css",
+            "https://unpkg.com/react-icons@4",
+        ] {
+            assert_eq!(local_for(no, || false), None, "{no}");
+        }
+        for (name, path) in IMPORTS.iter().filter(|(n, _)| !n.ends_with('/')) {
+            assert!(crate::assets::lib(&path["/lib/".len()..]).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn bootstrap_brings_popper_and_reads_version_4s_ways() {
+        let page = |css: &str, js: &str| format!("<html><head><link rel=\"stylesheet\" href=\"{css}\"></head><body>{js}</body></html>");
+        let four = html_page(&page(
+            "https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/css/bootstrap.min.css",
+            "<script src=\"https://cdn.jsdelivr.net/npm/popper.js@1.16.1/dist/umd/popper.min.js\"></script><button data-toggle=\"modal\">x</button>",
+        ));
+        assert!(four.contains("/lib/lp/bootstrap4.js") && four.contains("/lib/lp/bootstrap4.css") && four.contains("src=\"data:text/javascript,\""), "{four}");
+        let five = html_page(&page("https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css", "<button data-bs-toggle=\"modal\">x</button>"));
+        assert!(!five.contains("bootstrap4") && five.contains("href=\"/lib/bootstrap.css\""), "{five}");
+        // popper alone is a library that isn't here
+        assert!(rewrite_urls("<script src=\"https://unpkg.com/@popperjs/core@2\"></script>").contains("unpkg.com"));
+    }
+
+    #[test]
+    fn beside_tailwind_bootstrap_and_icons_lie_under_its_utilities() {
+        let boot = "<link rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css\">";
+        let both = html_page(&format!("<html><head><script src=\"https://cdn.tailwindcss.com\"></script>{boot}</head></html>"));
+        assert!(both.contains("/lib/bootstrap.layer.css") && !both.contains("/lib/bootstrap.css"));
+        assert!(both.find("@layer theme, base, lp, components, utilities;").unwrap() < both.find("tailwind3.js").unwrap(), "the order comes first: {both}");
+        let alone = html_page(&format!("<html><head>{boot}</head></html>"));
+        assert!(!alone.contains("@layer") && alone.contains("/lib/bootstrap.css"));
+        let react = react_page("x", "import 'bootstrap/dist/css/bootstrap.min.css';\nexport default () => <i className=\"fas fa-star\"/>");
+        assert!(react.contains("/lib/bootstrap.layer.css") && react.contains("/lib/fa/css/all.layer.css") && !react.contains("/lib/bootstrap.js"), "{react}");
+        assert!(!react_page("x", "import {Star} from 'lucide-react'; export default Star").contains("@layer theme"));
+    }
+
+    #[test]
+    fn font_awesome_comes_as_its_stylesheet_whichever_way_its_named() {
+        let kit = html_page("<html><head><script src=\"https://kit.fontawesome.com/a076d05399.js\" crossorigin=\"anonymous\"></script></head></html>");
+        assert!(kit.contains(FONT_AWESOME), "{kit}");
+        let old = html_page("<link rel=\"stylesheet\" href=\"https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css\">");
+        assert!(old.contains(FONT_AWESOME_4) && old.contains("\"/lib/fa/css/all.css\""), "{old}");
+        // by the name the prompt gives: at its own path, where its fonts are
+        assert!(html_page("<link rel=\"stylesheet\" href=\"lib/fontawesome.css\">").contains("href=\"/lib/fa/css/all.css\""));
+        assert!(!html_page("<p>x</p>").contains("/lib/fa/"));
+    }
+
+    #[test]
     fn module_code_gets_the_module_copies() {
         let page = r#"<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
 <script type="module">
@@ -1033,6 +1236,9 @@ import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.mi
         assert_eq!(imports(src), vec!["react", "chart.js/auto", "three"]);
         let page = react_page("Demo <1>", src);
         assert!(page.contains("/lib/chart.js") && page.contains("/lib/three.js") && !page.contains("/lib/d3.js"));
+        assert!(!page.contains("recharts.js\"></script>") && !page.contains("lucide-react.js\"></script>"), "only what it imports");
+        let icons = react_page("x", "import { LineChart } from 'recharts';\nimport { Star } from 'lucide-react';");
+        assert!(icons.find("\"/lib/react.js\"").unwrap() < icons.find("\"/lib/recharts.js\"").unwrap() && icons.contains("\"/lib/lucide-react.js\""));
         assert!(page.contains("<title>Demo &lt;1&gt;</title>"));
         assert!(page.find("/lib/react.js").unwrap() < page.find("/lib/babel.js").unwrap());
     }

@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<html><head><title>To-do list</title><style>body{font:16px system-ui;padding:24px}li{padding:4px}</style></head><body><h1>Tasks</h1><ul id="l"></ul><p id="s"></p>
+<script>
+const t = JSON.parse(localStorage.getItem("todos") || "[]");
+__lpReport("CHECK saves had " + t.length + " named " + localStorage.theme + " odd " + (localStorage.odd === "\ud800x") + " keys " + localStorage.length);
+t.push("Task " + (t.length + 1)); localStorage.setItem("todos", JSON.stringify(t));
+localStorage.theme = "dark"; localStorage.setItem("odd", "\ud800x"); localStorage.setItem("gone", "1"); localStorage.removeItem("gone");
+document.cookie = "canary-cookie=1; max-age=99999"; indexedDB.open("canary-db", 1);
+l.innerHTML = t.map(x => "<li>" + x + "</li>").join("");
+try { localStorage.setItem("big", "x".repeat(6e6)); __lpReport("CHECK big fitted"); } catch (e) { __lpReport("CHECK big " + e.name); }
+</script></body></html>

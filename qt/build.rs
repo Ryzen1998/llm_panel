@@ -41,6 +41,7 @@ fn main() {
         qml.push("qml/ArtifactPane.qml".into());
         qml.push("qml/AppMain.qml".into());
         qml.push("qml/PageAsks.qml".into());
+        qml.push("qml/ArtifactSaves.qml".into());
     }
     // What the coding agent left running (design/components/running.png): the Running list, the
     // status bar's item, its popover and the quit prompt, on the engine's list (src/running.rs).

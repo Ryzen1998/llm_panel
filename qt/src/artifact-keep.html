@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>LocalLM</title>
+<!-- On an artifact's own host, beside it (src/saved.rs): fills its localStorage before it starts, and
+     tells the page around both of each change. The artifact could reach in here and gain nothing: this
+     page knows only what is the artifact's own, and LocalLM goes by the host, not by what is said. -->
+<script>
+"use strict";
+(() => {
+  const say = (m) => parent.postMessage({ lp: "keep", ...m }, "*");
+  const pack = (s) => s.isWellFormed() ? s : { j: JSON.stringify(s) };
+  const open = (v) => typeof v === "string" ? v : JSON.parse(v.j);
+  const saved = __SAVED__, first = __FIRST__;
+  const fill = () => { for (const [k, v] of saved) try { localStorage.setItem(open(k), open(v)); } catch (e) {} };
+  if (first) {
+    // an installed app's first start: what was saved in the chat's pane comes along, once
+    const had = localStorage.length > 0;
+    if (!had) fill();
+    setTimeout(() => say({ t: "started" }), had ? 0 : 10000);
+  } else {
+    localStorage.clear();
+    fill();
+    addEventListener("storage", (e) => {
+      if (e.storageArea !== localStorage) return;
+      say(e.key === null ? { t: "clear" } : { t: "set", k: pack(e.key), v: e.newValue === null ? null : pack(e.newValue) });
+    });
+  }
+  say({ t: "ready" });
+})();
+</script>

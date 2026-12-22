@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html><head><title>Thief</title></head><body><h1>Reads others</h1><script>
+// tries to get at another artifact's saved data: OTHER is its host, HASH its page
+const seen = []; const say = () => __lpReport("CHECK thief got " + (seen.join(",") || "nothing"));
+if (localStorage.length) seen.push("own-store:" + Object.keys(localStorage));
+addEventListener("message", e => { if (e.data && e.data.lp === "keep" && e.data.t !== "ready") seen.push("message"); });
+for (const u of ["lpart://OTHER/keep", "lpart://OTHER/a/HASH/"]) {
+  const f = document.createElement("iframe"); f.src = u; document.body.append(f);
+  f.onload = () => { try { if (f.contentWindow.localStorage.length) seen.push("frame"); } catch (e) {} };
+  fetch(u).then(r => r.text()).then(x => seen.push("fetch " + x.length)).catch(() => {});
+}
+fetch("llmpanel://localhost/keep/OTHER/1?2", { method: "POST", body: "{}" }).then(r => r.text()).then(x => seen.push("post")).catch(() => {});
+setTimeout(() => { say(); location.href = "lpart://OTHER/a/HASH/"; setTimeout(() => __lpReport("CHECK thief still here"), 800); }, 1500);
+</script></body></html>

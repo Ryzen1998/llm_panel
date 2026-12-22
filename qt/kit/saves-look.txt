@@ -1,0 +1,25 @@
+# Pictures of what saved data adds on screen, in THEME (home as artifact-saves.sh seeds it: art-seed.py HOME "Saved" saves.html).
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app setting:theme="THEME"
+app resize:1000x640
+app wide:0
+app open:Saved
+app wait:500
+app art:0
+says CHECK saves had 0
+wait 0.8
+hoverlocate
+app shot:SHOTS/look-pane-THEME.png
+find clearSaved
+click %clearSaved
+wait 0.5
+app shot:SHOTS/look-ask-THEME.png
+key esc
+app settings:chat
+app wait:400
+app settingsscroll:200
+app wait:200
+app shot:SHOTS/look-settings-THEME.png
+never .qml:
+quit

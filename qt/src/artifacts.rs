@@ -35,7 +35,13 @@ mod ffi {
 
     extern "Rust" {
         /// The answer for an `llmpanel://` or `lpart://` address.
-        fn serve(url: &str) -> Reply;
+        /// `from`: the address of the page that asks ("" when the window itself does).
+        fn serve(url: &str, from: &str) -> Reply;
+        /// What an artifact saved, from the page around it (`POST /keep/HOST/TURN`): "some" or "none"
+        /// is saved now, or "" if it isn't taken.
+        fn keep_items(path: &str, data: &[u8]) -> String;
+        /// An installed app has what it started with.
+        fn app_started();
         /// Whether the artifact view may load this address at all.
         fn allowed(url: &str) -> bool;
         /// The interceptor's question: `allowed`, and in an installed app whose internet is on,
@@ -71,14 +77,22 @@ fn store() -> MutexGuard<'static, Store> {
     S.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Registers an artifact; the address of the page that shows it. `owner` is whose saved data the
-/// page gets (localStorage goes by the host): a chat's artifact, all its versions the same, and
-/// another artifact's never. An installed app has a profile of its own and gives none.
-pub fn register(kind: &str, title: &str, source: &str, owner: &str) -> String {
+/// Whose saved data a page gets (localStorage goes by the host): a chat's artifact, all its versions
+/// the same, and another artifact's never.
+pub struct Owner<'a> {
+    pub chat: &'a str,
+    pub artifact: &'a str,
+    /// A temporary chat: nothing of it goes to disk.
+    pub temporary: bool,
+}
+
+/// Registers an artifact; the address of the page that shows it. An installed app has a profile of
+/// its own and gives no owner.
+pub fn register(kind: &str, title: &str, source: &str, owner: Option<Owner>) -> String {
     let v = Version { title: title.to_string(), kind: Kind::parse(kind), source: source.to_string() };
     let hash = v.hash();
     store().known.insert(hash.clone(), v);
-    let host = if owner.is_empty() { "localhost".to_string() } else { format!("a{:016x}", owner.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))) };
+    let host = owner.map_or("localhost".to_string(), |o| crate::saved::open(o.chat, o.artifact, title, !o.temporary));
     format!("{CHROME}/show/{host}/{hash}")
 }
 
@@ -94,9 +108,55 @@ fn frame_path(url: &str) -> Option<&str> {
 pub fn page_allowed(url: &str) -> bool {
     if let Some(path) = frame_path(url) {
         let path = path.split(['?', '#']).next().unwrap_or("");
-        return path.strip_prefix("/a/").and_then(|p| p.split_once('/')).is_some_and(|(hash, file)| matches!(file, "" | "index.html") && store().known.contains_key(hash));
+        return path == "/keep" || path.strip_prefix("/a/").and_then(|p| p.split_once('/')).is_some_and(|(hash, file)| matches!(file, "" | "index.html") && store().known.contains_key(hash));
     }
     url.starts_with(&format!("{CHROME}/show/")) || ["about:", "data:", "blob:"].iter().any(|s| url.starts_with(s))
+}
+
+// ---- what a page saves (`saved.rs`)
+
+fn keep_items(path: &str, data: &[u8]) -> String {
+    match crate::saved::take(path, data) {
+        Some(true) => "some".into(),
+        Some(false) => "none".into(),
+        None => String::new(),
+    }
+}
+
+/// What an installed app starts with, until it has it: the data saved in the chat's pane.
+static APP_START: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// `file`: see `apps::START_DATA`.
+pub fn app_starts_with(file: std::path::PathBuf) {
+    if file.is_file() {
+        *APP_START.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+    }
+}
+
+fn app_start() -> Option<String> {
+    let file = APP_START.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    data.is_array().then(|| data.to_string())
+}
+
+fn app_started() {
+    if let Some(file) = APP_START.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// The page that keeps an artifact's saved data, if its host has one.
+fn keep_page(host: &str) -> Option<String> {
+    let (saved, first) = if host == "localhost" { (app_start()?, true) } else { (crate::saved::page(host)?.0, false) };
+    // (nothing in it ends the script)
+    Some(include_str!("artifact-keep.html").replace("__FIRST__", if first { "true" } else { "false" }).replace("__SAVED__", &saved.replace('<', "\\u003c")))
+}
+
+/// Whether `from` may have a page of `host`'s: the page around it, or itself. An artifact can't open
+/// another's page, which would run with the other's saved data.
+fn may_open(host: &str, from: &str) -> bool {
+    let from = from.strip_suffix('/').unwrap_or(from);
+    from.is_empty() || from == CHROME || from.starts_with("llmpanel://localhost/") || from.strip_prefix("lpart://").and_then(|r| r.split(['/', '?', '#']).next()) == Some(host)
 }
 
 // ---- what a page asks for (`qml/PageAsks.qml`)
@@ -273,7 +333,7 @@ fn not_found() -> ffi::Reply {
     ffi::Reply { status: 404, mime: "text/plain; charset=utf-8".into(), csp: String::new(), body: b"Not found".to_vec() }
 }
 
-fn serve(url: &str) -> ffi::Reply {
+fn serve(url: &str, from: &str) -> ffi::Reply {
     let url = url.split(['?', '#']).next().unwrap_or("");
     let (origin, path) = match url.find("://").and_then(|i| url[i + 3..].find('/').map(|j| i + 3 + j)) {
         Some(k) => (&url[..k], &url[k..]),
@@ -282,7 +342,7 @@ fn serve(url: &str) -> ffi::Reply {
     if origin == CHROME {
         serve_chrome(path)
     } else if frame_path(origin).is_some() {
-        serve_frame(path)
+        serve_frame(&origin["lpart://".len()..], path, from)
     } else {
         not_found()
     }
@@ -294,7 +354,12 @@ fn serve_chrome(path: &str) -> ffi::Reply {
         // white behind web pages and React, which may leave their background to the browser (as in
         // the viewer), the window's own colour behind the others
         let frame_bg = if matches!(kind, Kind::Html | Kind::React) { "#ffffff" } else { "var(--bg)" };
-        let html = FRAME_HTML.replace("__SRC__", &format!("lpart://{host}/a/{hash}/")).replace("__FRAME_BG__", frame_bg).replace("__BG__", theme::now().css("bg1"));
+        // (an app's own storage is the web engine's: only its first start has something to fill in)
+        let turn = if host == "localhost" { app_start().map(|_| 0) } else { crate::saved::turn(host) };
+        let html = FRAME_HTML
+            .replace("__SRC__", &format!("lpart://{host}/a/{hash}/"))
+            .replace("__HOST__", host)
+            .replace("__TURN__", &turn.map_or("null".to_string(), |t| t.to_string())).replace("__FRAME_BG__", frame_bg).replace("__BG__", theme::now().css("bg1"));
         return reply("text/html; charset=utf-8", html.into_bytes(), Some(chrome_csp()));
     }
     if let Some(f) = path.strip_prefix("/fonts/").and_then(assets::font) {
@@ -304,7 +369,13 @@ fn serve_chrome(path: &str) -> ffi::Reply {
 }
 
 /// The artifact origin: each page and its source by hash, the libraries and the fonts.
-fn serve_frame(path: &str) -> ffi::Reply {
+fn serve_frame(host: &str, path: &str, from: &str) -> ffi::Reply {
+    if (path == "/keep" || (path.starts_with("/a/") && !path.contains("/lib/"))) && !may_open(host, from) {
+        return not_found();
+    }
+    if path == "/keep" {
+        return keep_page(host).map_or_else(not_found, |p| reply("text/html; charset=utf-8", p.into_bytes(), Some(artifact_csp())));
+    }
     if let Some(rest) = path.strip_prefix("/a/") {
         let (hash, file) = rest.split_once('/').unwrap_or((rest, ""));
         if !file.contains("lib/") {
@@ -441,47 +512,68 @@ mod tests {
 
     #[test]
     fn pages_come_from_memory_with_the_viewers_rules() {
-        let url = register("markdown", "Doc", "# Hello\n\nworld", "");
+        let url = register("markdown", "Doc", "# Hello\n\nworld", None);
         let hash = url.rsplit('/').next().unwrap().to_string();
-        let chrome = serve(&url);
+        let chrome = serve(&url, "");
         assert_eq!(chrome.status, 200);
         let html = String::from_utf8(chrome.body).unwrap();
-        assert!(html.contains(&format!("src=\"lpart://localhost/a/{hash}/\"")), "{html}");
+        assert!(html.contains(&format!("const SRC = \"lpart://localhost/a/{hash}/\", HOST = \"localhost\", TURN = null;")), "{html}");
         assert!(html.contains("sandbox=\"allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock\""));
         assert!(chrome.csp.contains("frame-src lpart:") && chrome.csp.contains("form-action 'none'"), "{}", chrome.csp);
         assert!(html.contains(&format!("background: var(--bg); }}")) && !html.contains("__"), "a document's frame has the window's colour: {html}");
-        let react = String::from_utf8(serve(&register("react", "App", "export default () => null", "")).body).unwrap();
+        let react = String::from_utf8(serve(&register("react", "App", "export default () => null", None), "").body).unwrap();
         assert!(react.contains("background: #ffffff; }"), "a React page's frame is white, as in the viewer: {react}");
 
-        let page = serve(&format!("lpart://localhost/a/{hash}/?r=1"));
+        let page = serve(&format!("lpart://localhost/a/{hash}/?r=1"), "");
         assert_eq!(page.status, 200);
         assert!(String::from_utf8_lossy(&page.body).contains("Hello"));
         assert!(page.csp.starts_with("default-src 'self' lpart: data: blob:"), "{}", page.csp);
         assert!(page.csp.contains("connect-src 'self' lpart: data: blob:;"), "{}", page.csp);
 
-        assert_eq!(serve(&format!("lpart://localhost/a/{hash}/lib/react.js")).status, 200);
-        assert_eq!(serve("lpart://localhost/a/nope/").status, 404);
-        assert_eq!(serve("llmpanel://localhost/show/localhost/nope").status, 404);
-        assert_eq!(serve("https://example.com/").status, 404);
+        assert_eq!(serve(&format!("lpart://localhost/a/{hash}/lib/react.js"), "").status, 200);
+        assert_eq!(serve("lpart://localhost/a/nope/", "").status, 404);
+        assert_eq!(serve("llmpanel://localhost/show/localhost/nope", "").status, 404);
+        assert_eq!(serve("https://example.com/", "").status, 404);
     }
 
     #[test]
     fn an_artifacts_data_is_its_own_and_its_versions_share_it() {
-        let host = |source: &str, owner: &str| register("html", "T", source, owner).split('/').nth(4).unwrap().to_string();
-        assert_eq!(host("v1", "chat1/todo"), host("v2", "chat1/todo"), "the versions of one");
-        assert_ne!(host("v1", "chat1/todo"), host("v1", "chat1/list"), "another in the chat");
-        assert_ne!(host("v1", "chat1/todo"), host("v1", "chat2/todo"), "the same words in another chat");
-        assert_eq!(host("v1", ""), "localhost", "an installed app's saved data stays where it was");
-        let url = register("html", "T", "<p>x</p>", "chat1/todo");
+        // (temporary: nothing goes to disk)
+        fn own(artifact: &str) -> Option<Owner<'_>> {
+            let (chat, artifact) = artifact.split_once('/').unwrap();
+            Some(Owner { chat, artifact, temporary: true })
+        }
+        let host = |source: &str, owner: Option<Owner>| register("html", "T", source, owner).split('/').nth(4).unwrap().to_string();
+        assert_eq!(host("v1", own("chat1/todo")), host("v2", own("chat1/todo")), "the versions of one");
+        assert_ne!(host("v1", own("chat1/todo")), host("v1", own("chat1/list")), "another in the chat");
+        assert_ne!(host("v1", own("chat1/todo")), host("v1", own("chat2/todo")), "the same words in another chat");
+        assert_eq!(host("v1", None), "localhost", "an installed app's saved data stays where it was");
+        let url = register("html", "T", "<p>x</p>", own("chat1/todo"));
         let (h, hash) = url.rsplit_once('/').map(|(a, b)| (a.rsplit('/').next().unwrap().to_string(), b.to_string())).unwrap();
-        assert!(String::from_utf8_lossy(&serve(&url).body).contains(&format!("src=\"lpart://{h}/a/{hash}/\"")));
-        assert_eq!(serve(&format!("lpart://{h}/a/{hash}/")).status, 200);
-        assert_eq!(serve(&format!("lpart://{h}/lib/react.js")).status, 200);
+        assert!(String::from_utf8_lossy(&serve(&url, "").body).contains(&format!("const SRC = \"lpart://{h}/a/{hash}/\", HOST = \"{h}\", TURN = 1;")));
+        assert_eq!(serve(&format!("lpart://{h}/lib/react.js"), "").status, 200);
+
+        // saved, and there for its own page only
+        let keep = format!("lpart://{h}/keep");
+        assert_eq!(keep_items(&format!("/keep/{h}/1"), br#"{"items": [["note", "</script><b>"]]}"#), "some");
+        assert_eq!(keep_items(&format!("/keep/{h}/2"), br#"{"items": [["note", "x"]]}"#), "", "another turn's");
+        assert_eq!(keep_items("/keep/a1/1", br#"{"items": [["note", "x"]]}"#), "", "a host nobody opened");
+        let page = serve(&keep, "llmpanel://localhost");
+        assert!(page.csp == artifact_csp(), "no way out beside the artifact's own rules: {}", page.csp);
+        let page = String::from_utf8(page.body).unwrap();
+        assert!(page.contains(r#"[["note","\u003c/script>\u003cb>"]], first = false;"#), "{page}");
+        let other = host("v1", own("chat1/list"));
+        for (from, status) in [(format!("lpart://{h}"), 200), (format!("lpart://{h}/"), 200), (format!("lpart://{other}"), 404), ("lpart://localhost".into(), 404), ("null".into(), 404), ("https://example.com".into(), 404)] {
+            assert_eq!(serve(&keep, &from).status, status, "{from}");
+            assert_eq!(serve(&format!("lpart://{h}/a/{hash}/"), &from).status, status, "{from}");
+        }
+        assert!(!String::from_utf8_lossy(&serve(&format!("lpart://{other}/keep"), "").body).contains("note"));
+        assert_eq!(serve("lpart://localhost/keep", "").status, 404, "an app has no such page but at its first start");
     }
 
     #[test]
     fn a_page_can_go_nowhere_but_to_itself() {
-        let hash = register("html", "T", "<p>x</p>", "").rsplit('/').next().unwrap().to_string();
+        let hash = register("html", "T", "<p>x</p>", None).rsplit('/').next().unwrap().to_string();
         for ok in [format!("lpart://localhost/a/{hash}/"), format!("lpart://a1/a/{hash}/?q=1#x"), format!("llmpanel://localhost/show/localhost/{hash}"), "about:blank".into(), "blob:lpart://a1/x".into()] {
             assert!(page_allowed(&ok), "{ok}");
         }
@@ -536,18 +628,18 @@ mod tests {
     #[test]
     fn sources_libraries_and_fonts_are_served_by_path() {
         // what the viewer's own server test checked of this page code, through this server
-        let url = register("svg", "Dot", "<svg xmlns='http://www.w3.org/2000/svg'/>", "");
+        let url = register("svg", "Dot", "<svg xmlns='http://www.w3.org/2000/svg'/>", None);
         let hash = url.rsplit('/').next().unwrap().to_string();
-        assert!(String::from_utf8_lossy(&serve(&format!("lpart://localhost/a/{hash}/")).body).contains("source.svg"));
-        let src = serve(&format!("lpart://localhost/a/{hash}/source.svg"));
+        assert!(String::from_utf8_lossy(&serve(&format!("lpart://localhost/a/{hash}/"), "").body).contains("source.svg"));
+        let src = serve(&format!("lpart://localhost/a/{hash}/source.svg"), "");
         assert_eq!((src.status, src.mime.as_str()), (200, "image/svg+xml; charset=utf-8"));
         assert!(src.csp.starts_with("default-src 'self' lpart:"), "{}", src.csp);
-        assert_eq!(serve(&format!("lpart://localhost/a/{hash}/source.html")).status, 404, "only its own kind's source");
-        assert_eq!(serve(&format!("lpart://localhost/a/{hash}/lib/d3.js")).status, 200);
-        assert_eq!(serve("lpart://localhost/lib/esm/three.js").status, 200);
-        assert_eq!(serve("lpart://localhost/fonts/Inter-Regular.ttf").status, 200);
-        assert_eq!(serve("lpart://localhost/lib/nope.js").status, 404);
-        assert_eq!(serve("lpart://localhost/etc/passwd").status, 404);
+        assert_eq!(serve(&format!("lpart://localhost/a/{hash}/source.html"), "").status, 404, "only its own kind's source");
+        assert_eq!(serve(&format!("lpart://localhost/a/{hash}/lib/d3.js"), "").status, 200);
+        assert_eq!(serve("lpart://localhost/lib/esm/three.js", "").status, 200);
+        assert_eq!(serve("lpart://localhost/fonts/Inter-Regular.ttf", "").status, 200);
+        assert_eq!(serve("lpart://localhost/lib/nope.js", "").status, 404);
+        assert_eq!(serve("lpart://localhost/etc/passwd", "").status, 404);
     }
 
     #[test]

@@ -1,0 +1,66 @@
+# The built-in libraries in pages as a small model writes them: Recharts and Lucide in React, jQuery with Font Awesome 4,
+# Bootstrap 5, Bootstrap 4, Bootstrap beside Tailwind, modules from a CDN, a Font Awesome kit, and two that aren't there.
+# Seed the home first: art-seed.py HOME "Libs" lib-dashboard.jsx lib-jquery-todo.html lib-bootstrap5.html lib-bootstrap4.html \
+#   lib-tailwind-bootstrap.html lib-modules.html lib-kit.html lib-other.html lib-other-react.jsx recharts.jsx cdn-other.html
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app setting:theme="THEME"
+app resize:1442x902
+app open:Libs
+app wait:600
+mark at-dashboard
+app art:0
+says CHECK dash lines 2 bars 4 slices 3 icons 4 of 3
+app shot:SHOTS/lib-dashboard.png
+mark at-jquery
+app art:1
+says CHECK jquery items 1 glyph true fonts
+app shot:SHOTS/lib-jquery.png
+mark at-bs5
+app art:2
+says CHECK bs5 menu true nav rgb
+app shot:SHOTS/lib-bootstrap5.png
+mark at-bs4
+app art:3
+says CHECK bs4 modal true badge rgb(220, 53, 69)
+app shot:SHOTS/lib-bootstrap4.png
+mark at-both
+app art:4
+says CHECK both primary rgb
+says red oklch
+says px 40px icons 1
+app shot:SHOTS/lib-both.png
+mark at-modules
+app art:5
+says CHECK modules area 1 icon 1 oneReact true
+app shot:SHOTS/lib-modules.png
+mark at-kit
+app art:6
+says CHECK kit true true true fonts 3
+app shot:SHOTS/lib-kit.png
+mark at-other
+app art:7
+app wait:900
+app artbanners
+says vue
+app shot:SHOTS/lib-other.png
+mark at-other-jsx
+app art:8
+app wait:900
+app artbanners
+says framer-motion
+app shot:SHOTS/lib-other-react.jsx.png
+mark at-small
+app art:9
+app wait:2000
+app shot:SHOTS/lib-recharts.png
+app artbanners
+says problem= |
+mark at-cdn
+app art:10
+app wait:900
+app artbanners
+says problem= |
+mark end
+never .qml:
+quit

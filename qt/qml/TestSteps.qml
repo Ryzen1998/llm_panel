@@ -10,6 +10,7 @@ import LlmPanel
 //   card:N (where artifact N's Open button is)  where (the artifact's page and its link button)
 //   artlink:URL  artproblem:TEXT (the pane's two banners, as if its page had reported them)
 //   branch:MSG:N (version N of a reply, from 0)  artbanners (what they say, and the version shown)  runagain  stoppage (its buttons)
+//   saved (what the artifact in the pane, and all on disk, have saved)
 //   pagesave:PATH  pagefile:PATH (the answer to a page that saves or opens a file; "" cancels)
 //   focus (which item has the keyboard focus)  hover (where the pointer is, found without a click)
 //   resize:WxH (not under the smallest size)  newchat  type:TEXT (composer text, not sent)
@@ -62,7 +63,7 @@ import LlmPanel
 //   instructions)  instructions (its dialog)  instructionstext:TEXT  instructionssave  preset:NAME
 //   metermenu (the context meter's menu)  copylast (Ctrl+Shift+C)  compact
 //   msgreply (Get a reply)  edit:MSG  unfocus (the keyboard on the messages, not the composer)
-//   renamefolder:NAME  deletefolder:NAME  folderlist
+//   deletechat:TITLE  renamefolder:NAME  deletefolder:NAME  folderlist
 //   editing (logs the composer: the message edited, its words and files)  msgfile:MSG:N (its Nth
 //   file, large; -1 the composer's)  summary  foldermenu:NAME  views (logs which view is open)
 //   zoom (logs the text size)  savepage:N:PATH (artifact N saved there)  outside (the pane's
@@ -334,6 +335,9 @@ Item {
             break;
         case "artproblem":
             t.artifactPane.item.problem = arg;
+            break;
+        case "saved":
+            log("saved pane=" + (t.artifactPane.item ? t.artifactPane.item.saves.has : "-") + " disk=" + Backend.savedData());
             break;
         case "artbanners":
             {
@@ -1277,6 +1281,9 @@ Item {
             break;
         case "renamefolder":
             t.chatList.renameFolder(arg);
+            break;
+        case "deletechat":
+            t.win.chats.remove(t.win.chats.chatId(t.win.chats.find(arg)));
             break;
         case "deletefolder":
             t.win.chats.deleteFolder(arg);

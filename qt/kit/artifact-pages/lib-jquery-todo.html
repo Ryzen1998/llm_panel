@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><title>jQuery To-Do</title>
+<script src="https://ajax.googleapis.com/ajax/libs/jquery/3.6.0/jquery.min.js" integrity="sha256-wrongonpurpose" crossorigin="anonymous"></script>
+<link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css" rel="stylesheet">
+<style>body{font-family:Arial;padding:20px} li{padding:6px} .fa{color:#c0392b;margin-right:8px}</style></head>
+<body><h2><i class="fa fa-list-ul"></i>My tasks</h2><input id="new"><button id="add"><i class="fa fa-plus"></i>Add</button><ul id="list"></ul>
+<script>
+$(document).ready(function(){
+  $("#add").on("click", function(){ $("<li>").html('<i class="fa fa-trash-o"></i>' + $("#new").val()).hide().appendTo("#list").fadeIn(100); });
+  $("#new").val("Buy milk"); $("#add").click();
+  document.fonts.ready.then(() => setTimeout(() => __lpReport("CHECK jquery items " + $("#list li").length + " glyph " + (getComputedStyle($(".fa-trash-o")[0], "::before").content !== "none") + " fonts " + [...document.fonts].filter(f => f.status === "loaded").length), 500));
+});
+</script></body></html>

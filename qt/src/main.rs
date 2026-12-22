@@ -24,6 +24,8 @@ mod messages;
 #[cfg(any(feature = "webengine", test))]
 mod pages;
 mod running;
+#[cfg(any(feature = "webengine", test))]
+mod saved;
 mod agent_prefs;
 mod rows;
 mod session;
@@ -104,6 +106,8 @@ fn main() {
     // a logout, a shutdown or `kill` ends it as closing the window does (the chat thread sees to it)
     platform::signals::catch_stop_requests();
     let code = start::ffi::run();
+    #[cfg(feature = "webengine")]
+    saved::flush();
     // the coding agent ends, and what it started with it, whatever the quit prompt said
     code::shutdown();
     // a reply still streaming is saved as far as it came

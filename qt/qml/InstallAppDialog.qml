@@ -27,6 +27,8 @@ DialogPopup {
     property alias internet: net.checked
     readonly property string cleanName: field.text.trim().replace(/\s+/g, " ")
     readonly property string nameError: cleanName === "" ? qsTr("Give it a name.") : cleanName.length > 60 ? qsTr("A name can be 60 characters at most.") : ""
+    // the artifact has saved something in the pane
+    property bool hasSaved: false
     readonly property string menuWords: windows ? qsTr("the Start menu") : qsTr("your app menu")
 
     signal install(string name, bool desktop, bool internet)
@@ -151,7 +153,7 @@ DialogPopup {
     Text {
         visible: d.phase !== "done"
         width: d.bodyWidth
-        text: qsTr("It opens in its own window from %1, even when LocalLM is closed, and keeps its own saved data.").arg(d.menuWords)
+        text: qsTr("It opens in its own window from %1, even when LocalLM is closed, and keeps its own saved data.").arg(d.menuWords) + (d.hasSaved ? " " + qsTr("It starts with a copy of what's saved here.") : "")
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: Theme.textMuted

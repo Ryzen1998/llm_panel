@@ -46,26 +46,49 @@ fn data(mime: &str, bytes: &[u8]) -> String {
 }
 
 /// The library at `path` (under `/lib/`) as an address, with the modules it imports by path in it.
-fn lib(path: &str) -> Option<String> {
+fn lib(path: &str, source: &str) -> Option<String> {
     if path.starts_with("three/classic/") {
         return assets::lib(path).map(|a| data(a.mime, a.bytes));
     }
     let name = assets::canonical_lib(path.split(['?', '#']).next().unwrap_or(path))?;
     let a = assets::lib(name)?;
+    if name.starts_with("fa/css/") {
+        return Some(data(a.mime, pack_fonts(&String::from_utf8_lossy(a.bytes), source).as_bytes()));
+    }
     if !name.starts_with("esm/") {
         return Some(data(a.mime, a.bytes));
     }
-    // `import "../three.js"`, `import React from "./react.js"`: at the top of the generated modules
+    // `await import("../three.js")`, `import React from "./react.js"`: at the top of the generated modules
     let mut js = String::from_utf8_lossy(a.bytes).into_owned();
     for (from, dir) in [("\"../", ""), ("\"./", "esm/")] {
-        if let Some(i) = js.find(from).filter(|&i| js[..i].trim_end().ends_with("import") || js[..i].trim_end().ends_with("from")) {
+        if let Some(i) = js.find(from).filter(|&i| ["import", "import(", "from"].iter().any(|w| js[..i].trim_end().ends_with(w))) {
             let start = i + from.len();
             let end = start + js[start..].find('"')?;
-            let url = lib(&format!("{dir}{}", &js[start..end]))?;
+            let url = lib(&format!("{dir}{}", &js[start..end]), source)?;
             js.replace_range(i + 1..end, &url);
         }
     }
     Some(data(a.mime, js.as_bytes()))
+}
+
+/// Font Awesome's stylesheet with its fonts in it: once, under its own names. The names of versions
+/// 4 and 5 for the same fonts stay only where the page's own CSS uses them.
+fn pack_fonts(css: &str, source: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(i) = rest.find("@font-face{") {
+        let end = rest[i..].find('}').map_or(rest.len(), |j| i + j + 1);
+        out.push_str(&rest[..i]);
+        let face = &rest[i..end];
+        rest = &rest[end..];
+        let old = ["Font Awesome 5", "\"FontAwesome\""].iter().any(|n| face.contains(n) && !source.contains(n.trim_matches('"')));
+        let Some(name) = face.split("url(../webfonts/").nth(1).and_then(|r| r.split(')').next()).filter(|_| !old) else { continue };
+        let Some(font) = assets::lib(&format!("fa/webfonts/{name}")) else { continue };
+        let head = &face[..face.find("src:").unwrap_or(0)];
+        let range = face.find("unicode-range:").map_or("", |i| face[i..].trim_end_matches('}'));
+        out.push_str(&format!("{head}src:url({}) format(\"woff2\");{range}}}", data(font.mime, font.bytes)));
+    }
+    out + rest
 }
 
 /// The three add-ons built in, by their name under `three/addons/`.
@@ -84,14 +107,14 @@ fn pack_import_map(doc: &str, source: &str) -> String {
             // a folder: the add-ons in it that are named
             Some(dir) if k.ends_with('/') => {
                 for a in ADDONS.iter().filter(|a| source.contains(&format!("{k}{a}"))) {
-                    if let Some(url) = lib(&format!("{dir}{a}.js")) {
+                    if let Some(url) = lib(&format!("{dir}{a}.js"), source) {
                         out.insert(format!("{k}{a}.js"), json!(url));
                         out.insert(format!("{k}{a}"), json!(url));
                     }
                 }
             }
             Some(p) if names(k) || (k == "three" && addons) => {
-                if let Some(url) = lib(p) {
+                if let Some(url) = lib(p, source) {
                     out.insert(k.clone(), json!(url));
                 }
             }
@@ -106,7 +129,7 @@ fn pack_import_map(doc: &str, source: &str) -> String {
 }
 
 /// `"/lib/x.js"` and `/fonts/X.ttf` in the page as addresses of their own.
-fn pack_paths(doc: &str) -> String {
+fn pack_paths(doc: &str, source: &str) -> String {
     let mut out = String::with_capacity(doc.len());
     let mut last = 0;
     for (i, _) in doc.match_indices(['/']) {
@@ -117,7 +140,7 @@ fn pack_paths(doc: &str) -> String {
         let quoted = i > 0 && matches!(doc.as_bytes()[i - 1], b'"' | b'\'' | b'`');
         let end = || rest.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ')' | '<' | '>')).unwrap_or(rest.len());
         let url = if quoted && rest.starts_with("/lib/") {
-            lib(&rest[5..end()])
+            lib(&rest[5..end()], source)
         } else if rest.starts_with("/fonts/") {
             assets::font(&rest[7..end()]).map(|f| data(f.mime, f.bytes))
         } else {
@@ -152,13 +175,13 @@ fn inner(v: &Version) -> String {
     if v.kind == Kind::React {
         // the add-ons its boot script loads by name
         let used: Map<String, Value> =
-            ADDONS.iter().filter(|a| v.source.contains(*a)).filter_map(|a| Some((a.to_string(), json!(lib(&format!("three/addons/{a}.js"))?)))).collect();
+            ADDONS.iter().filter(|a| v.source.contains(*a)).filter_map(|a| Some((a.to_string(), json!(lib(&format!("three/addons/{a}.js"), &v.source)?)))).collect();
         doc = doc.replacen("import(\"/lib/three/addons/\" + addon[1] + \".js\")", &format!("import(({})[addon[1]])", Value::Object(used)), 1);
     }
     if matches!(v.kind, Kind::Html | Kind::React) {
         doc = pack_import_map(&doc, &v.source);
     }
-    pages::inject_head(&pack_paths(&doc), FIRST)
+    pages::inject_head(&pack_paths(&doc, &v.source), FIRST)
 }
 
 fn attr(s: &str) -> String {
@@ -272,6 +295,9 @@ mod tests {
             v(Kind::Html, "<script src=\"https://cdn.jsdelivr.net/npm/chart.js\"></script><canvas></canvas>"),
             v(Kind::Html, "<script type=\"module\">import * as THREE from 'three'; import { OrbitControls } from 'three/addons/controls/OrbitControls.js';</script>"),
             v(Kind::React, "import { useState } from 'react'; import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls'; export default () => null"),
+            v(Kind::Html, "<link rel=\"stylesheet\" href=\"https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css\"><link href=\"https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css\" rel=\"stylesheet\"><i class=\"fas fa-star\"></i>"),
+            v(Kind::Html, "<script type=\"module\">import { LineChart } from \"recharts\"; import $ from 'https://esm.sh/jquery@3.7.1'; import { Camera } from \"lucide-react\";</script>"),
+            v(Kind::React, "import { LineChart } from 'recharts'; import { Camera } from 'lucide-react'; import 'bootstrap/dist/css/bootstrap.min.css'; export default () => <i className=\"fas fa-star\"/>"),
             v(Kind::Svg, "<svg xmlns='http://www.w3.org/2000/svg'/>"),
             v(Kind::Mermaid, "graph TD; A-->B"),
             v(Kind::Markdown, "# Hi\n\n```mermaid\ngraph TD; A-->B\n```"),
@@ -329,9 +355,19 @@ mod tests {
         assert!(keys.contains(&"three") && keys.contains(&"three/addons/controls/OrbitControls.js"), "{keys:?}");
         assert!(m.values().all(|u| u.as_str().unwrap().starts_with("data:text/javascript;charset=utf-8;base64,")));
         // a module that imports another by path has it inside
-        let jsx = lib("esm/react-jsx-runtime.js").unwrap();
+        let jsx = lib("esm/react-jsx-runtime.js", "").unwrap();
         let js = base64::engine::general_purpose::STANDARD.decode(jsx.split_once("base64,").unwrap().1).unwrap();
         assert!(String::from_utf8(js).unwrap().contains("import React from \"data:text/javascript"));
+    }
+
+    /// Icons in a saved page have their fonts, each once.
+    #[test]
+    fn font_awesomes_fonts_are_in_the_file_once() {
+        let css = String::from_utf8_lossy(assets::lib("fa/css/all.css").unwrap().bytes).into_owned();
+        let packed = pack_fonts(&css, "<i class=\"fas fa-star\">");
+        assert_eq!(packed.matches("data:font/woff2;base64,").count(), 3, "solid, regular, brands");
+        assert!(!packed.contains("../webfonts") && packed.contains(".fa-star{"));
+        assert_eq!(pack_fonts(&css, "i { font-family: 'FontAwesome'; }").matches("data:font/woff2;base64,").count(), 7);
     }
 
     #[test]

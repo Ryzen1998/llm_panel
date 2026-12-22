@@ -5,6 +5,7 @@
 #include <QBuffer>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <functional>
 #include <memory>
 #include <QDir>
 #include <QVariantMap>
@@ -53,13 +54,21 @@ static QString str(const rust::String &s)
     return QString::fromUtf8(s.data(), qsizetype(s.size()));
 }
 
-// A file a page made, from the page around it (and from no other): `POST llmpanel://localhost/save?SIZE`.
-// It stays in memory (Rust) until the user says where to.
-static void keepFile(QWebEngineUrlRequestJob *job)
+// What the page around an artifact sends (and no other page): `POST llmpanel://localhost/save?SIZE`, a
+// file the artifact made, which stays in memory (Rust) until the user says where to; `/keep/…?SIZE`,
+// what it saved; `/started?0`. `take` gives the answer, empty for none.
+static void takeBody(QWebEngineUrlRequestJob *job, const std::function<QByteArray(rust::Slice<const std::uint8_t>)> &take)
 {
     bool ok = false;
     const qint64 size = job->requestUrl().query().toLongLong(&ok);
     QIODevice *body = job->requestBody();
+    if (ok && size == 0 && !body) {
+        auto *answer = new QBuffer(job);
+        answer->setData(take({}));
+        answer->open(QIODevice::ReadOnly);
+        job->reply(QByteArrayLiteral("text/plain"), answer);
+        return;
+    }
     if (!ok || size < 0 || size > 64 * 1024 * 1024 || !body) {
         job->fail(QWebEngineUrlRequestJob::RequestDenied);
         return;
@@ -68,19 +77,29 @@ static void keepFile(QWebEngineUrlRequestJob *job)
         body->open(QIODevice::ReadOnly);
     auto data = std::make_shared<QByteArray>();
     auto over = std::make_shared<bool>(false);
-    const auto read = [job, body, data, over, size] {
+    const auto read = [job, body, data, over, size, take] {
         if (*over)
             return;
-        data->append(body->readAll());
+        // (never readAll, nor more than is left: past the first 16 KB the device then gives bytes that
+        // aren't there, without an end, and the window hangs)
+        while (data->size() < size) {
+            const QByteArray more = body->read(size - data->size());
+            if (more.isEmpty())
+                break;
+            data->append(more);
+        }
         if (data->size() < size)
             return;
         *over = true;
-        if (data->size() > size || !lp::keep_file(rust::Slice<const std::uint8_t>(reinterpret_cast<const std::uint8_t *>(data->constData()), std::size_t(data->size())))) {
+        QByteArray said;
+        if (data->size() == size)
+            said = take(rust::Slice<const std::uint8_t>(reinterpret_cast<const std::uint8_t *>(data->constData()), std::size_t(data->size())));
+        if (said.isEmpty()) {
             job->fail(QWebEngineUrlRequestJob::RequestDenied);
             return;
         }
         auto *answer = new QBuffer(job);
-        answer->setData(QByteArrayLiteral("ok"));
+        answer->setData(said);
         answer->open(QIODevice::ReadOnly);
         job->reply(QByteArrayLiteral("text/plain"), answer);
     };
@@ -91,16 +110,34 @@ static void keepFile(QWebEngineUrlRequestJob *job)
 void ArtifactSchemeHandler::requestStarted(QWebEngineUrlRequestJob *job)
 {
     if (job->requestMethod() == QByteArrayLiteral("POST") && job->requestUrl().scheme() == QLatin1String("llmpanel")
-        && job->requestUrl().path() == QLatin1String("/save") && job->initiator().scheme() == QLatin1String("llmpanel")) {
-        keepFile(job);
-        return;
+        && job->initiator().scheme() == QLatin1String("llmpanel")) {
+        const QString path = job->requestUrl().path();
+        if (path == QLatin1String("/save")) {
+            takeBody(job, [](rust::Slice<const std::uint8_t> data) { return lp::keep_file(data) ? QByteArrayLiteral("ok") : QByteArray(); });
+            return;
+        }
+        if (path == QLatin1String("/started")) {
+            takeBody(job, [](rust::Slice<const std::uint8_t>) {
+                lp::app_started();
+                return QByteArrayLiteral("ok");
+            });
+            return;
+        }
+        if (path.startsWith(QLatin1String("/keep/"))) {
+            takeBody(job, [path = path.toUtf8()](rust::Slice<const std::uint8_t> data) {
+                const rust::String said = lp::keep_items(str(path), data);
+                return QByteArray(said.data(), qsizetype(said.size()));
+            });
+            return;
+        }
     }
     if (job->requestMethod() != QByteArrayLiteral("GET")) {
         job->fail(QWebEngineUrlRequestJob::RequestDenied);
         return;
     }
     const QByteArray url = job->requestUrl().toEncoded();
-    const lp::Reply r = lp::serve(str(url));
+    const QByteArray from = job->initiator().toEncoded();
+    const lp::Reply r = lp::serve(str(url), str(from));
     if (r.status != 200) {
         job->fail(QWebEngineUrlRequestJob::UrlNotFound);
         return;

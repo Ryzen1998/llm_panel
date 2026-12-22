@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html><head><title>Modules</title><script src="https://unpkg.com/react@18/umd/react.production.min.js"></script></head><body><div id="root"></div>
+<script type="module">
+import React, { useState } from "https://esm.sh/react@18.2.0";
+import { createRoot } from "https://esm.sh/react-dom@18.2.0/client";
+import { AreaChart, Area, XAxis } from "https://esm.sh/recharts@2.12.0?deps=react@18.2.0";
+import { Camera } from "https://esm.sh/lucide-react@0.300.0";
+import $ from "https://cdn.skypack.dev/jquery";
+const e = React.createElement;
+function App() { const [n] = useState(3); return e("div", null, e(Camera, { size: 40 }), e(AreaChart, { width: 500, height: 200, data: [{ x: 1, y: 2 }, { x: 2, y: n }] }, e(XAxis, { dataKey: "x" }), e(Area, { dataKey: "y" }))); }
+createRoot(document.getElementById("root")).render(e(App));
+setTimeout(() => __lpReport("CHECK modules area " + $(".recharts-area-area").length + " icon " + $("svg.lucide-camera").length + " oneReact " + (window.React.useState === useState)), 1800);
+</script></body></html>

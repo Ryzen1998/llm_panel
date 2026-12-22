@@ -23,7 +23,7 @@
       has: function (_, k) { return k === "default" || k === "__esModule" || k in lib; },
     });
   };
-  // lucide-react isn't built in: its icons draw as a small neutral glyph instead of failing
+  // an icon lucide doesn't have (or had under another name) draws as a small neutral glyph instead of failing
   var icon = function (props) {
     props = props || {};
     var size = props.size || 24;
@@ -32,8 +32,9 @@
       strokeWidth: props.strokeWidth || 2, strokeLinecap: "round", strokeLinejoin: "round", className: props.className, style: props.style,
     }, React.createElement("circle", { cx: 12, cy: 12, r: 9 }), React.createElement("circle", { cx: 12, cy: 12, r: 1.5, fill: "currentColor" }));
   };
+  var lucide = window.LucideReact || {};
   var icons = new Proxy({}, {
-    get: function (_, k) { return k === "__esModule" ? true : k === "default" ? icons : icon; },
+    get: function (_, k) { return k === "__esModule" ? true : k === "default" ? icons : k in lucide ? lucide[k] : /^[A-Z]/.test(k) ? icon : undefined; },
   });
   var jsx = function (type, props, key) {
     return React.createElement(type, key === undefined ? props : Object.assign({}, props, { key: key }));
@@ -53,7 +54,11 @@
   if (window.d3) modules["d3"] = mod(window.d3);
   if (window.THREE) modules["three"] = mod(window.THREE);
   if (window.mermaid) modules["mermaid"] = mod(window.mermaid);
-  var builtIn = "React, ReactDOM, Chart.js, D3, Three.js, Mermaid and Tailwind classes";
+  if (window.Recharts) modules["recharts"] = mod(window.Recharts);
+  if (window.lucide) modules["lucide"] = mod(window.lucide);
+  if (window.jQuery) modules["jquery"] = mod(window.jQuery, { $: window.jQuery, jQuery: window.jQuery });
+  if (window.bootstrap) modules["bootstrap"] = mod(window.bootstrap);
+  var builtIn = "React, ReactDOM, Recharts, lucide-react, Chart.js, D3, Three.js, Mermaid, jQuery, Bootstrap, Font Awesome's CSS and Tailwind classes";
   try {
     var source = await (await fetch("source.jsx")).text();
     // a component never exported: the last one named at the start of a line, or App
@@ -75,6 +80,9 @@
       if (modules[s]) continue;
       // a stylesheet beside the component: Tailwind is here without it
       if (/\.(css|scss|sass|less)$/.test(s)) { modules[s] = {}; continue; }
+      // `bootstrap/dist/js/bootstrap.bundle.min.js`
+      var file = s.match(/^(bootstrap|jquery|recharts)\/.+\.js$/);
+      if (file && modules[file[1]]) { modules[s] = modules[file[1]]; continue; }
       var addon = s.match(/^three\/(?:examples\/jsm|addons)\/(.+?)(?:\.js)?$/);
       if (addon) {
         try { modules[s] = await import("/lib/three/addons/" + addon[1] + ".js"); }

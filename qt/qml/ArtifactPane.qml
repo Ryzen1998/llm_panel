@@ -35,6 +35,7 @@ Rectangle {
     // what a click in the page couldn't do, and why; no fault of the page's
     property string note: ""
     readonly property alias pageAsks: pageAsks
+    readonly property alias saves: saves
     // the pane has the whole width beside the sidebar
     property bool wide: false
     // the chat the artifact is in, for an app made from it ("from “…”")
@@ -322,7 +323,7 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     visible: pane.artifact !== null && !!pane.artifact.id && !!pane.artifact.chat
                     // its icon alone where the words would run into Preview and Code
-                    tight: pane.width < Math.round((picker.visible ? 470 : 380) * Theme.zoom)
+                    tight: pane.width < Math.round(((picker.visible ? 470 : 380) + (saves.has ? 34 : 0)) * Theme.zoom)
                     installed: pane.app !== undefined
                     appVersion: pane.app !== undefined ? pane.app.version : 0
                     shownVersion: pane.current ? pane.current.version : pane.artifact ? pane.artifact.version || 1 : 0
@@ -359,6 +360,15 @@ Rectangle {
                         pane.clean();
                         pageAsks.leave(() => web.reload());
                     }
+                }
+
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: saves.has
+                    iconName: "database"
+                    text: qsTr("Clear its saved data")
+                    objectName: "clearSaved"
+                    onClicked: saves.ask()
                 }
 
                 IconButton {
@@ -625,6 +635,8 @@ Rectangle {
                     return;
                 if (m.t === "link")
                     pane.link = String(m.url);
+                else if (m.t === "saved")
+                    saves.has = m.some === true;
                 else if (m.t === "start") {
                     pane.clean();
                     pageAsks.loading = true;
@@ -676,6 +688,17 @@ Rectangle {
             testing: Backend.testing
             onSaid: (words, bad) => pane.said(words, bad)
             onLogged: line => Backend.log("qt: " + line)
+        }
+
+        ArtifactSaves {
+            id: saves
+
+            artifact: pane.artifact
+            onSaid: (words, bad) => pane.said(words, bad)
+            onCleared: if (pane.artifact !== null && web.safe) {
+                pane.clean();
+                pageAsks.leave(() => web.reload());
+            }
         }
 
         // the source, with line numbers that stay in view
@@ -794,6 +817,7 @@ Rectangle {
         version: pane.current ? pane.current.version : pane.artifact ? pane.artifact.version || 1 : 1
         versions: pane.versions.length || (pane.artifact ? pane.artifact.versions || 1 : 1)
         chatTitle: pane.chatTitle
+        hasSaved: saves.has
         windows: Apps.windows
         canDesktop: Apps.canDesktop
         onInstall: (name, desktop, internet) => {

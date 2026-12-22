@@ -21,10 +21,31 @@ Each file is the package's own build, unchanged, from the npm registry
 | `three.js` | three | 0.159.0 | `build/three.min.js` | MIT | `7b1c5d75b28d9de15042e2b374f83566d8c7146697af8fdeb4558b0fb528a585` |
 | `three/addons/controls/OrbitControls.js` | three | 0.159.0 | `examples/jsm/controls/OrbitControls.js` | MIT | `bda052b288b0ff16339a92728b99b3c21733109089bf7456f9010c56bee6ab53` |
 | `three/addons/controls/PointerLockControls.js` | three | 0.159.0 | `examples/jsm/controls/PointerLockControls.js` | MIT | `b6ac6e2331d02fc877c49727c879b3f78e974dc56f43f2fcb89b03230e1f52ca` |
+| `recharts.js` | recharts | 2.15.4 | `umd/Recharts.js` | MIT (bundled code: `licenses/recharts-third-party-notices.txt`) | `7eaf8c65bba4d3b6847bd00011c359605b528b5cb12e13fce09180bfa7bd456f` |
+| `prop-types.js` | prop-types (Recharts needs it) | 15.8.1 | `prop-types.min.js` | MIT | `e653471aba824786aee5dce1bcb5a86ed30c8518d346d2ace0460a5633a9cbdb` |
+| `lucide.js` | lucide | 0.577.0 | `dist/umd/lucide.min.js` | ISC | `0d4402f4813c6ea9d57db2b1cd7af54864e1a49aea5f1873635ed5a819df904b` |
+| `lucide-react.js` | lucide-react | 0.577.0 | `dist/umd/lucide-react.min.js` | ISC | `6c2e34e517072603f1133cf79383063d3c5ed98fbfb4f809a6ccc3c17df8fbe5` |
+| `jquery.js` | jquery | 3.8.0 | `dist/jquery.min.js` | MIT | `42c9beb67d11f78edb63796d0d9bfb074d0fc1a20b47ad72fcb7fb0f3dc6a6fe` |
+| `bootstrap.js` | bootstrap | 5.3.9 | `dist/js/bootstrap.bundle.min.js (with Popper)` | MIT | `4ad2ad30a7df1fa0a615c4cfeb1aeffbe92019a8dff0262c99464acbd56dca5c` |
+| `bootstrap.css` | bootstrap | 5.3.9 | `dist/css/bootstrap.min.css` | MIT | `9caac977a0af0c2229abd397eee3345899c4020da2a1a0b711c1cc543fe3719d` |
+| `fa/css/all.css` | @fortawesome/fontawesome-free | 6.7.2 | `css/all.min.css` | MIT (code), CC BY 4.0 (icons), OFL 1.1 (fonts) | `74005d7c17d4a02f2f25404ec0655d9bc2fdaa53166874c87d7b7eec69d9088a` |
+| `fa/css/v4-shims.css` | @fortawesome/fontawesome-free | 6.7.2 | `css/v4-shims.min.css` | as above | `6650a50d8591259400ed356b424ff4fe633bc0d1fc7be58e17c78fbb1312a707` |
+| `fa/webfonts/fa-brands-400.woff2` | @fortawesome/fontawesome-free | 6.7.2 | `webfonts/fa-brands-400.woff2` | as above | `d7236a19bf23cbb2027280e8f51dc99d6c45976a2ed60de73382b034b18a2b68` |
+| `fa/webfonts/fa-regular-400.woff2` | @fortawesome/fontawesome-free | 6.7.2 | `webfonts/fa-regular-400.woff2` | as above | `e3456d1283b9d75337a773dfd147bf908fd02c01b4bf48576d8603a69b13cbe5` |
+| `fa/webfonts/fa-solid-900.woff2` | @fortawesome/fontawesome-free | 6.7.2 | `webfonts/fa-solid-900.woff2` | as above | `aa75998623a391e61c6901794ace832e3ecdd288b56d608f21bea0411acc0b8e` |
+| `fa/webfonts/fa-v4compatibility.woff2` | @fortawesome/fontawesome-free | 6.7.2 | `webfonts/fa-v4compatibility.woff2` | as above | `0ce9033c69dc714f5f45ef9bf17d55e4c46bcdfad6799a4e92b38e7781bf86bd` |
 
 Three.js 0.159 is the last release with a plain-script build (`build/three.min.js`, which prints a
 deprecation warning in the console). Pages that load three as a module get `esm/three.js`, which
 re-exports that same build.
+
+The packages from Recharts on came on 2026-12-22, each `.tgz` checked against the registry's sha512.
+
+- Lucide 0.577 is the last 0.x: it still has the brand icons (Github, Twitter) and the older names models write.
+- Recharts 2 goes with React 18 and takes React and prop-types from the page (`assets.rs`, `made`): one React.
+- Bootstrap 5 also serves pages for Bootstrap 3 and 4 (`src/bootstrap4.js`, `src/bootstrap4.css`: their
+  `data-toggle` and the classes that were renamed). Beside Tailwind its rules lie in a layer under Tailwind's.
+- Font Awesome 6 with its v4 names also serves pages for 4 and 5, and the "kit" script addresses.
 
 ## `esm/`: the same libraries as modules
 

@@ -104,7 +104,19 @@ pub mod qobject {
         /// Registers an artifact with the in-memory web server; the address of its page, or "" when
         /// this build has no web engine.
         #[qinvokable]
-        fn show_artifact(self: &Backend, kind: &QString, title: &QString, source: &QString, owner: &QString) -> QString;
+        fn show_artifact(self: &Backend, kind: &QString, title: &QString, source: &QString, chat: &QString, artifact: &QString, temporary: bool) -> QString;
+        /// Whether a chat's artifact has something saved (localStorage; `src/saved.rs`).
+        #[qinvokable]
+        fn artifact_has_saved(self: &Backend, chat: &QString, artifact: &QString) -> bool;
+        /// What all artifacts have saved on disk: JSON `{count, bytes}`.
+        #[qinvokable]
+        fn saved_data(self: &Backend) -> QString;
+        /// Forgets what a chat's artifact saved, or with no chat what all did: "" or what went wrong.
+        #[qinvokable]
+        fn clear_saved(self: Pin<&mut Backend>, chat: &QString, artifact: &QString) -> QString;
+        /// Saved data was cleared: a page on show has to start over.
+        #[qsignal]
+        fn saved_cleared(self: Pin<&mut Backend>);
         /// Save as's name for an artifact with this title, without its ending.
         #[qinvokable]
         fn artifact_file_name(self: &Backend, title: &QString) -> QString;
@@ -392,16 +404,50 @@ impl qobject::Backend {
         llm_panel_engine::links::open_link(&url)
     }
 
-    fn show_artifact(&self, kind: &QString, title: &QString, source: &QString, owner: &QString) -> QString {
+    fn show_artifact(&self, kind: &QString, title: &QString, source: &QString, chat: &QString, artifact: &QString, temporary: bool) -> QString {
         #[cfg(feature = "webengine")]
         {
-            QString::from(crate::artifacts::register(&kind.to_string(), &title.to_string(), &source.to_string(), &owner.to_string()).as_str())
+            let (chat, artifact) = (chat.to_string(), artifact.to_string());
+            let owner = crate::artifacts::Owner { chat: &chat, artifact: &artifact, temporary };
+            QString::from(crate::artifacts::register(&kind.to_string(), &title.to_string(), &source.to_string(), Some(owner)).as_str())
         }
         #[cfg(not(feature = "webengine"))]
         {
-            let _ = (kind, title, source, owner);
+            let _ = (kind, title, source, chat, artifact, temporary);
             QString::default()
         }
+    }
+
+    #[cfg(feature = "webengine")]
+    fn artifact_has_saved(&self, chat: &QString, artifact: &QString) -> bool {
+        crate::saved::has(&chat.to_string(), &artifact.to_string())
+    }
+
+    #[cfg(feature = "webengine")]
+    fn saved_data(&self) -> QString {
+        QString::from(crate::saved::size().to_string().as_str())
+    }
+
+    #[cfg(feature = "webengine")]
+    fn clear_saved(self: Pin<&mut Self>, chat: &QString, artifact: &QString) -> QString {
+        let r = if chat.is_empty() { crate::saved::clear_all() } else { crate::saved::clear(&chat.to_string(), &artifact.to_string()) };
+        self.saved_cleared();
+        QString::from(r.err().map(|e| format!("Couldn't clear all of it: {e}")).unwrap_or_default().as_str())
+    }
+
+    #[cfg(not(feature = "webengine"))]
+    fn artifact_has_saved(&self, _: &QString, _: &QString) -> bool {
+        false
+    }
+
+    #[cfg(not(feature = "webengine"))]
+    fn saved_data(&self) -> QString {
+        QString::from(r#"{"count": 0, "bytes": 0}"#)
+    }
+
+    #[cfg(not(feature = "webengine"))]
+    fn clear_saved(self: Pin<&mut Self>, _: &QString, _: &QString) -> QString {
+        QString::default()
     }
 
     #[cfg(feature = "webengine")]

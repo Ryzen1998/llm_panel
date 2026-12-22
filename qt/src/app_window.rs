@@ -268,7 +268,8 @@ pub fn run(id: &str) -> i32 {
                 with_host(move |h| h.show_blocked(&host, false));
             }
         });
-        let url = artifacts::register(&m.kind, &m.title, &source, "");
+        artifacts::app_starts_with(places.dir(id).join(crate::apps::START_DATA));
+        let url = artifacts::register(&m.kind, &m.title, &source, None);
         let _ = CTX.set(Ctx { places: places.clone(), id: id.to_string(), url, first: m.clone(), proxy, exit: Mutex::new(Exit::Close) });
     }
 

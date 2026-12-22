@@ -290,7 +290,7 @@ def scenario_install():
     shot(m, "install-done")
     m.step("installopen", False)
     check(m.waitfor("app: first-frame", 40) is not None, "Open it started the app's window")
-    m.waitfor("STORE starts=1", 20)
+    m.waitfor("STORE starts=2", 20)
     m.step("wait:500")
     m.step("appbutton")
     check(bool(m.lines("qt: appbutton Open app")), "the pane says Open app once installed")
@@ -373,7 +373,8 @@ def scenario_storage():
     m.wait_exit()
     did = f"llm-panel-app-{counter}"
     a = App(home, counter, {"WAYLAND_DEBUG": "client"})
-    check(a.waitfor("STORE starts=1", 30) is not None, "first start: starts=1")
+    # (it ran in the pane once, and what it saved there came along: a copy)
+    check(a.waitfor("STORE starts=2", 30) is not None, "the app starts with what was saved in the pane (starts=2)")
     a.step("wait:600")
     check(any(f'set_app_id("{did}")' in s for s in a.seen), f"Wayland app id {did}")
     check(any(f'set_title("Start Counter")' in s for s in a.seen), "the window's title is the app's name")
@@ -402,8 +403,10 @@ def scenario_storage():
     check(any("Local Storage" in f for f in files), "localStorage is on disk in apps/<id>/web")
     check(not any("Cookies" == pathlib.Path(f).name for f in files), "no cookie file kept")
     a = App(home, counter)
-    check(a.waitfor("STORE starts=2", 30) is not None, "what it saved survives a restart (starts=2)")
-    st = a.lines("STORE starts=2")
+    check(a.waitfor("STORE starts=3", 30) is not None, "what it saved survives a restart (starts=3), and the pane's copy isn't put over it")
+    a.step("wait:600")
+    check(not (home / "local-llm/apps" / counter / "start-data.json").exists(), "the pane's copy is gone once the app has it")
+    st = a.lines("STORE starts=3")
     check(bool(st) and 'cookie=""' in st[-1], "cookies don't survive a restart")
     a.send("quit")
     a.wait_exit()
@@ -569,7 +572,7 @@ def scenario_remove():
     check(len(installed(home)) == 2 and len(launchers(home)) == 2 * 10, "two apps, each with a menu launcher, a desktop launcher and 8 icons")
     # from the app's own window
     a = App(home, first)
-    a.waitfor("STORE starts=1", 30)
+    a.waitfor("STORE starts=2", 30)
     a.step("removeask")
     a.step("wait:300")
     shot(a, "app-remove")
@@ -579,7 +582,7 @@ def scenario_remove():
     check(not any(f"llm-panel-app-{first}" in f for f in launchers(home)), "and its launchers and icons")
     # from Settings, while the app is open
     b = App(home, second)
-    b.waitfor("STORE starts=1", 30)
+    b.waitfor("STORE starts=2", 30)
     m = Main(home)
     m.step("settings:apps")
     m.step("wait:1500")
@@ -630,7 +633,7 @@ def scenario_versions():
     m.step("open:Apps check")
     app_id = install_from_pane(m, 0, "Counter", 0, 0)
     a = App(home, app_id)
-    a.waitfor("STORE starts=1", 30)
+    a.waitfor("STORE starts=2", 30)
 
     def entry():
         n = len(m.seen)
