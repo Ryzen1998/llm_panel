@@ -21,7 +21,7 @@
   /* Type: families and weights */
   --fontFamily:"Inter"; --monoFamily:"Adwaita Mono"; --weightRegular:400; --weightStrong:600; --iconStroke:1.75;
   /* Type: sizes */
-  --fontSize:13px; --fontSizeSmall:12px; --fontSizeProse:14px; --fontSizeTitle:15px; --fontSizeDisplay:20px; --monoSize:12px; --monoSizeSmall:11px; --monoSizeCaps:11px; --lineHeightProse:22px; --lineHeightCode:19px; --capsTracking:0.9px; --monoWordSpacing:-2.4px;
+  --fontSize:13px; --fontSizeSmall:12px; --fontSizeProse:14px; --fontSizeTitle:15px; --fontSizeDisplay:20px; --monoSize:12px; --monoSizeSmall:12px; --monoSizeCaps:11px; --lineHeightProse:22px; --lineHeightCode:19px; --capsTracking:0.9px; --monoWordSpacing:-2.4px;
   /* Sizes */
   --titleBarHeight:36px; --barHeight:36px; --subBarHeight:28px; --statusBarHeight:24px; --rowHeight:28px; --controlSm:22px; --control:24px; --controlLg:28px; --windowButtonWidth:46px; --resizeBorder:6px; --sidebarWidth:252px; --railWidth:44px; --dockWidth:620px; --dockMinWidth:380px; --contentWidth:800px; --pagePadding:20px; --settingsNavWidth:200px; --iconSm:12px; --icon:14px; --iconLg:16px; --avatar:22px; --blockGap:10px; --verbWidth:58px; --messageGap:13px; --focusWidth:2px;
   /* Spacing */

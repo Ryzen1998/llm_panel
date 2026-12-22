@@ -198,10 +198,12 @@ Item {
                     color: rulesButton.hovered ? Theme.bg3 : "transparent"
                 }
 
+                leftPadding: Theme.space4
+                rightPadding: Theme.space4
+
                 contentItem: Row {
                     id: rulesRow
 
-                    x: Theme.space4
                     spacing: Theme.space4
 
                     Icon {
@@ -236,10 +238,12 @@ Item {
                     color: mcpButton.hovered ? Theme.bg3 : "transparent"
                 }
 
+                leftPadding: Theme.space4
+                rightPadding: Theme.space4
+
                 contentItem: Row {
                     id: mcpRow
 
-                    x: Theme.space4
                     spacing: Theme.space4
 
                     Icon {
@@ -349,7 +353,7 @@ Item {
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: qsTr("or drop a folder on the window")
-            color: Theme.textFaint
+            color: Theme.textMuted
             font.family: Theme.monoFamily
             font.pixelSize: Theme.monoSizeSmall
         }
@@ -370,7 +374,7 @@ Item {
                 leftPadding: Theme.space4
                 verticalAlignment: Text.AlignVCenter
                 text: qsTr("Recent projects")
-                color: Theme.textFaint
+                color: Theme.textMuted
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.monoSizeCaps
                 font.capitalization: Font.AllUppercase
@@ -401,8 +405,9 @@ Item {
                         }
                     }
 
+                    leftPadding: Theme.space4
+
                     contentItem: Row {
-                        x: Theme.space4
                         spacing: Theme.space8
 
                         Icon {
@@ -439,7 +444,7 @@ Item {
                         anchors.rightMargin: Theme.space4
                         anchors.verticalCenter: parent.verticalCenter
                         text: proj.modelData.detail || ""
-                        color: Theme.textFaint
+                        color: Theme.textMuted
                         font.family: Theme.monoFamily
                         font.pixelSize: Theme.monoSizeSmall
                     }
@@ -758,7 +763,7 @@ Item {
             topPadding: Theme.space4
             bottomPadding: Theme.space4
             text: qsTr("Approval mode · this project")
-            color: Theme.textFaint
+            color: Theme.textMuted
             font.family: Theme.monoFamily
             font.pixelSize: Theme.monoSizeCaps
             font.capitalization: Font.AllUppercase
@@ -856,7 +861,7 @@ Item {
             topPadding: Theme.space4
             bottomPadding: Theme.space4
             text: (scr.st.rules || []).length > 0 ? qsTr("Always allowed in this session") : qsTr("Nothing is always allowed in this session")
-            color: Theme.textFaint
+            color: Theme.textMuted
             font.family: Theme.monoFamily
             font.pixelSize: Theme.monoSizeCaps
             font.capitalization: Font.AllUppercase

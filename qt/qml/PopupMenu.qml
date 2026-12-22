@@ -3,7 +3,8 @@ import QtQuick.Controls.Basic
 import LlmPanel
 
 // A menu (design/system/SPEC.md, "Menus and overlays"): a bg2 panel with the popup shadow and 4 px
-// of padding, holding MenuRows and MenuRules. The rows take the width of the widest. Arrows move
+// of padding, holding MenuRows and MenuRules. The rows take the width of the widest, `maxWidth` at
+// most (a longer name ends in "…"), and scroll when they are taller than the window. Arrows move
 // between the rows, Enter picks one, Esc or a click outside closes it. A row closes the menu itself
 // when it is picked (`menu.close()`), so a row can also change what the menu shows.
 Popup {
@@ -11,6 +12,7 @@ Popup {
 
     default property alias rows: col.data
     property int minWidth: Math.round(190 * Theme.zoom)
+    property int maxWidth: Math.round(440 * Theme.zoom)
     // opens with the current choice (the ticked row) lit, as the arrow keys would leave it
     property bool startAtTicked: false
 
@@ -58,6 +60,15 @@ Popup {
         const at = rs.findIndex(r => r.activeFocus);
         const next = at < 0 ? (by > 0 ? 0 : rs.length - 1) : (at + by + rs.length) % rs.length;
         rs[next].forceActiveFocus(Qt.TabFocusReason);
+        reveal(rs[next]);
+    }
+
+    // The row with the keyboard, inside what shows
+    function reveal(row) {
+        if (row.y < view.contentY)
+            view.contentY = row.y;
+        else if (row.y + row.height > view.contentY + view.height)
+            view.contentY = row.y + row.height - view.height;
     }
 
     parent: Overlay.overlay
@@ -65,6 +76,7 @@ Popup {
     // the widest row's, as it is once open (the column's own implicit width lags: a row with a
     // note or keys got cut)
     implicitWidth: col.widest + leftPadding + rightPadding
+    implicitHeight: Math.min(col.implicitHeight + topPadding + bottomPadding, parent ? parent.height - 2 * Theme.space4 : 10000)
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     onOpened: {
@@ -72,44 +84,59 @@ Popup {
         // without the keyboard's reason, and not light up)
         col.forceActiveFocus();
         const at = startAtTicked ? rowList().find(r => r.ticked) : undefined;
-        if (at)
+        if (at) {
             at.forceActiveFocus(Qt.TabFocusReason);
+            reveal(at);
+        }
     }
 
     background: Floating {
         level: "popup"
     }
 
-    contentItem: Column {
-        id: col
+    contentItem: Flickable {
+        id: view
 
-        readonly property real widest: {
-            let w = menu.minWidth;
-            for (const c of children)
-                if (c.visible)
-                    w = Math.max(w, c.implicitWidth);
-            return w;
+        clip: contentHeight > height
+        interactive: contentHeight > height
+        contentHeight: col.implicitHeight
+        boundsBehavior: Flickable.StopAtBounds
+
+        ScrollBar.vertical: Scroller {
+            visible: view.interactive
         }
 
-        function fit() {
-            for (const c of children)
-                c.width = Qt.binding(() => col.width);
-        }
+        Column {
+            id: col
 
-        width: widest
-        onChildrenChanged: fit()
-        Component.onCompleted: fit()
-        Keys.onUpPressed: menu.move(-1)
-        Keys.onDownPressed: menu.move(1)
-        Keys.onReturnPressed: {
-            const r = menu.rowList().find(r => r.activeFocus);
-            if (r)
-                r.clicked();
-        }
-        Keys.onEnterPressed: {
-            const r = menu.rowList().find(r => r.activeFocus);
-            if (r)
-                r.clicked();
+            readonly property real widest: {
+                let w = menu.minWidth;
+                for (const c of children)
+                    if (c.visible)
+                        w = Math.max(w, c.implicitWidth);
+                return Math.min(w, Math.max(menu.minWidth, menu.maxWidth));
+            }
+
+            function fit() {
+                for (const c of children)
+                    c.width = Qt.binding(() => col.width);
+            }
+
+            width: widest
+            onChildrenChanged: fit()
+            Component.onCompleted: fit()
+            Keys.onUpPressed: menu.move(-1)
+            Keys.onDownPressed: menu.move(1)
+            Keys.onReturnPressed: {
+                const r = menu.rowList().find(r => r.activeFocus);
+                if (r)
+                    r.clicked();
+            }
+            Keys.onEnterPressed: {
+                const r = menu.rowList().find(r => r.activeFocus);
+                if (r)
+                    r.clicked();
+            }
         }
     }
 }

@@ -48,7 +48,7 @@ Item {
             wrapMode: Text.Wrap
             maximumLineCount: row.mono ? 1 : 4
             elide: Text.ElideMiddle
-            color: row.why !== "" ? Theme.textFaint : Theme.textMuted
+            color: Theme.textMuted
             font.family: row.mono && row.why === "" ? Theme.monoFamily : Theme.fontFamily
             font.pixelSize: row.mono && row.why === "" ? Theme.monoSizeSmall : Theme.fontSizeSmall
             font.wordSpacing: row.mono && row.why === "" ? Theme.monoWordSpacing : 0

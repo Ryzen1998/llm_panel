@@ -52,7 +52,7 @@ PopupMenu {
         visible: m.page === "main"
         text: m.info.model === "" ? qsTr("In a terminal") : qsTr("In a terminal · %1").arg(m.info.model)
         elide: Text.ElideRight
-        color: Theme.textFaint
+        color: Theme.textMuted
         font.family: Theme.monoFamily
         font.pixelSize: Theme.monoSizeCaps
         font.capitalization: Font.AllUppercase
@@ -114,7 +114,7 @@ PopupMenu {
         bottomPadding: Theme.space4
         visible: m.page !== "main" && m.info.recent.length > 0
         text: qsTr("Recent projects")
-        color: Theme.textFaint
+        color: Theme.textMuted
         font.family: Theme.monoFamily
         font.pixelSize: Theme.monoSizeCaps
         font.capitalization: Font.AllUppercase

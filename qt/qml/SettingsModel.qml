@@ -54,7 +54,7 @@ SettingsSheet {
         Text {
             y: Math.round(14 * Theme.zoom)
             text: gauge.name
-            color: Theme.textFaint
+            color: Theme.textMuted
             font.family: Theme.monoFamily
             font.pixelSize: Theme.monoSizeCaps
             font.letterSpacing: Theme.capsTracking

@@ -457,7 +457,7 @@ Item {
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: parent.modelData.text
-                                color: parent.modelData.status === "completed" ? Theme.textMuted : parent.modelData.status === "cancelled" ? Theme.textFaint : Theme.textProse
+                                color: parent.modelData.status === "completed" ? Theme.textMuted : parent.modelData.status === "cancelled" ? Theme.textMuted : Theme.textProse
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontSizeSmall
                                 font.strikeout: parent.modelData.status === "cancelled"
@@ -468,7 +468,8 @@ Item {
 
                 // what it did, when open: the diff, or what it printed
                 Column {
-                    visible: r.d.open
+                    // (nothing yet: no room either)
+                    visible: r.d.open && (r.shownDiff !== null || (r.text !== "" && !(r.d.verb === "plan" && r.d.todos)) || !!r.d.error)
                     x: Theme.verbWidth
                     width: parent.width - x
                     spacing: Theme.space6
@@ -485,7 +486,8 @@ Item {
                     }
 
                     Rectangle {
-                        visible: r.d.open && r.text !== "" && r.shownDiff === null
+                        // (what the plan tool answers is for the model: the checklist says it)
+                        visible: r.d.open && r.text !== "" && r.shownDiff === null && !(r.d.verb === "plan" && r.d.todos)
                         width: parent.width
                         height: out.implicitHeight + 2 * Theme.space8
                         radius: Theme.radiusSm

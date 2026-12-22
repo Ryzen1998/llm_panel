@@ -51,7 +51,7 @@ QtObject {
         r.push("i,em{font-style:normal; " + text + "}");
         r.push("code{font-size:" + Theme.monoSize + "px}");
         // an item's colour is its marker's; list() gives the item's words the text's colour back
-        r.push("li{color:" + Theme.textFaint + "}");
+        r.push("li{color:" + Theme.textMuted + "}");
         r.push("ul{list-style-type:square; -qt-list-indent:0; margin-left:" + Math.round(18 * Theme.zoom) + "px}");
         r.push("ol{-qt-list-indent:0; margin-left:" + Math.round(20 * Theme.zoom) + "px}");
         r.push("td{font-size:" + Theme.fontSize + "px; " + lines(Math.round(18 * Theme.zoom)) + "}");

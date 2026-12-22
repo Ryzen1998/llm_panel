@@ -189,7 +189,7 @@ Popup {
         x: Theme.space12
         topPadding: Theme.space8
         bottomPadding: Theme.space4
-        color: Theme.textFaint
+        color: Theme.textMuted
         font.family: Theme.monoFamily
         font.pixelSize: Theme.monoSizeCaps
         font.capitalization: Font.AllUppercase
@@ -329,7 +329,7 @@ Popup {
                                 anchors.rightMargin: Theme.space12
                                 anchors.baseline: hitTitle.baseline
                                 text: hit.modelData.when || ""
-                                color: Theme.textFaint
+                                color: Theme.textMuted
                                 font.family: Theme.monoFamily
                                 font.pixelSize: Theme.monoSizeSmall
                                 font.wordSpacing: Theme.monoWordSpacing

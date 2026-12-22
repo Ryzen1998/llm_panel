@@ -118,7 +118,7 @@ QtObject {
     readonly property int fontSizeTitle: Math.round(15 * zoom) // a section's heading
     readonly property int fontSizeDisplay: Math.round(20 * zoom) // the one big line of an empty screen or the setup
     readonly property int monoSize: Math.round(12 * zoom) // code, diffs, the terminal, paths
-    readonly property int monoSizeSmall: Math.round(11 * zoom) // metadata: times, counts, speeds, the status bar
+    readonly property int monoSizeSmall: Math.round(12 * zoom) // metadata: times, counts, speeds, the status bar
     readonly property int monoSizeCaps: Math.round(11 * zoom) // small caps labels: PINNED, READ, APPROVAL NEEDED
     readonly property int lineHeightProse: Math.round(22 * zoom) // a message's line
     readonly property int lineHeightCode: Math.round(19 * zoom) // a line of code or of a diff

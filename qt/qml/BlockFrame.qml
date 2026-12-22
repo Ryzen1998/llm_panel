@@ -119,7 +119,7 @@ Item {
 
                 anchors.centerIn: parent
                 text: frame.msg === 1 ? qsTr("1 earlier message summarised") : qsTr("%1 earlier messages summarised").arg(frame.msg)
-                color: markButton.hovered || markButton.visualFocus ? Theme.accent : Theme.textFaint
+                color: markButton.hovered || markButton.visualFocus ? Theme.accent : Theme.textMuted
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.monoSizeCaps
                 font.capitalization: Font.AllUppercase

@@ -73,7 +73,7 @@ Item {
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: Theme.space6
                 text: parent.section
-                color: Theme.textFaint
+                color: Theme.textMuted
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.monoSizeCaps
                 font.capitalization: Font.AllUppercase
@@ -186,7 +186,7 @@ Item {
         x: Theme.space12
         y: Theme.space12
         text: qsTr("No chats yet")
-        color: Theme.textFaint
+        color: Theme.textMuted
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSize
     }

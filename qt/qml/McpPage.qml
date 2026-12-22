@@ -304,7 +304,7 @@ Item {
             Target {
                 width: parent.width
                 text: row.server.target
-                color: row.on ? Theme.textMuted : Theme.textFaint
+                color: Theme.textMuted
             }
 
             Note {

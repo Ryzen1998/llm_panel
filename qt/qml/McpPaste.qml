@@ -99,7 +99,7 @@ DialogPopup {
                 selectionColor: Theme.selection
                 selectedTextColor: Theme.text
                 placeholderText: "{ \"mcpServers\": { … } }"
-                placeholderTextColor: Theme.textFaint
+                placeholderTextColor: Theme.textMuted
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.monoSizeSmall + 1
                 background: null

@@ -51,7 +51,7 @@ SettingsSheet {
             topPadding: Math.round(14 * Theme.zoom)
             bottomPadding: Theme.space8
             text: group.modelData.group
-            color: Theme.textFaint
+            color: Theme.textMuted
             font.family: Theme.monoFamily
             font.pixelSize: Theme.monoSizeCaps
             font.capitalization: Font.AllUppercase

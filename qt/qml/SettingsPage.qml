@@ -156,7 +156,7 @@ Rectangle {
                 anchors.rightMargin: Theme.space12
                 anchors.verticalCenter: parent.verticalCenter
                 text: nav.count
-                color: Theme.textFaint
+                color: Theme.textMuted
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.monoSizeSmall
             }

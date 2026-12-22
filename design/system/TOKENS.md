@@ -163,7 +163,7 @@ Whole pixels only (QML's font.pixelSize is an integer).
 | `fontSizeTitle` | 15 px | a section's heading |
 | `fontSizeDisplay` | 20 px | the one big line of an empty screen or the setup |
 | `monoSize` | 12 px | code, diffs, the terminal, paths |
-| `monoSizeSmall` | 11 px | metadata: times, counts, speeds, the status bar |
+| `monoSizeSmall` | 12 px | metadata: times, counts, speeds, the status bar |
 | `monoSizeCaps` | 11 px | small caps labels: PINNED, READ, APPROVAL NEEDED |
 | `lineHeightProse` | 22 px | a message's line |
 | `lineHeightCode` | 19 px | a line of code or of a diff |

@@ -42,9 +42,24 @@ Item {
         return html.includes("&nbsp;<code") ? Prose.chips(body) : [];
     }
     // a table takes the width its words ask for, up to its place; past that each column keeps
-    // enough for a few words, and the table scrolls
-    readonly property real tableWidth: !table ? 0 : body.implicitWidth <= width ? width : Math.max(width, Math.min(body.implicitWidth, columns * Math.round(170 * Theme.zoom)))
+    // enough for a few words and for its longest one, and the table scrolls. (`natural` and
+    // `least` are set from the text's layout, not bound to it: the width it gets depends on them)
+    property real natural: 0
+    property real least: 0
+    readonly property real tableWidth: !table ? 0 : natural <= width ? width : Math.max(width, least, Math.min(natural, columns * Math.round(170 * Theme.zoom)))
     readonly property bool wide: table && tableWidth > width + 1
+
+    function measure() {
+        if (table && body.contentWidth > body.width + 1)
+            least = Math.ceil(body.contentWidth);
+    }
+
+    onHtmlChanged: if (least > 0)
+        least = 0
+    onWidthChanged: if (table) {
+        least = 0;
+        Qt.callLater(measure);
+    }
 
     implicitHeight: rule ? 1 : html === "" ? Theme.lineHeightProse : body.height
 
@@ -98,13 +113,16 @@ Item {
                 readOnly: true
                 selectByMouse: true
                 textFormat: TextEdit.RichText
-                wrapMode: TextEdit.Wrap
+                wrapMode: b.table ? TextEdit.WordWrap : TextEdit.Wrap
                 color: b.ink
                 selectionColor: Theme.selection
                 selectedTextColor: Theme.text
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeProse
                 text: b.html === "" ? "" : b.plain ? Prose.plain(b.html) : Prose.sheet + (b.table ? Prose.table(b.html) : b.list ? Prose.list(b.html) : b.html)
+                onImplicitWidthChanged: if (b.table)
+                    b.natural = implicitWidth
+                onContentWidthChanged: b.measure()
                 onLinkActivated: link => Backend.openLink(link)
 
                 HoverHandler {

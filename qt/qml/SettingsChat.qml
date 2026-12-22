@@ -64,7 +64,7 @@ SettingsSheet {
                         selectionColor: Theme.selection
                         selectedTextColor: Theme.text
                         placeholderText: qsTr("Nothing: the model's own manners.")
-                        placeholderTextColor: Theme.textFaint
+                        placeholderTextColor: Theme.textMuted
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSize
                         background: null

@@ -141,7 +141,7 @@ Rectangle {
                 anchors.rightMargin: Theme.space12
                 anchors.verticalCenter: parent.verticalCenter
                 text: c.kind === "plan" ? qsTr("Plan mode · nothing changes until you say so") : c.kind === "question" ? qsTr("pick one, or type your own answer") : c.kind === "mcp" ? qsTr("nothing starts before you answer") : c.card && c.card.reason ? qsTr("asks in every mode") : c.mode === "ask" ? qsTr("Ask mode · asks before every change") : ""
-                color: Theme.textFaint
+                color: Theme.textMuted
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.monoSizeSmall
             }
@@ -293,7 +293,7 @@ Rectangle {
                         anchors.right: parent.right
                         anchors.baseline: srvName.baseline
                         text: srv.modelData.file
-                        color: Theme.textFaint
+                        color: Theme.textMuted
                         font.family: Theme.monoFamily
                         font.pixelSize: Theme.monoSizeSmall
                     }
