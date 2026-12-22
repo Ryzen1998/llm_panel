@@ -9,6 +9,8 @@ import LlmPanel
 //   shot:PATH  art:N  closeart  max  min  normal  size  log:TEXT  proxy  spin:1|0  quit
 //   card:N (where artifact N's Open button is)  where (the artifact's page and its link button)
 //   artlink:URL  artproblem:TEXT (the pane's two banners, as if its page had reported them)
+//   branch:MSG:N (version N of a reply, from 0)  artbanners (what they say, and the version shown)  runagain  stoppage (its buttons)
+//   pagesave:PATH  pagefile:PATH (the answer to a page that saves or opens a file; "" cancels)
 //   focus (which item has the keyboard focus)  hover (where the pointer is, found without a click)
 //   resize:WxH (not under the smallest size)  newchat  type:TEXT (composer text, not sent)
 //   fold:1|0 (the sidebar)  code:N (artifact N's source)  wide:1|0 (the pane)  toast:TEXT (!TEXT an error, !!TEXT one that stays)
@@ -30,7 +32,7 @@ import LlmPanel
 //   websearch:ACT (Settings > Code agent > Web search: key=TEXT, server=URL,USER,PASSWORD, dialog,
 //   dropkey, dropserver, test, state)
 //   quitchoice:cancel|leave|stop (the quit prompt's answer)
-//   apps (logs Apps.list)  appbutton (the pane's Install as app / Open app / Update app)
+//   apps (logs Apps.list)  appsrefresh (reads them and their chats again)  appbutton (the pane's Install as app / Open app / Update app)
 //   appclick (presses it)  installask:NAME (the install dialog open, with a name)
 //   installgo:DESK:NET (0|1 each: ticked, then Install)  installopen (the dialog's Open it)
 //   appsop:OP:ID[:ARG] (Apps.OP(ID[, ARG]): open, remove, updateFromChat, undoUpdate,
@@ -333,6 +335,30 @@ Item {
         case "artproblem":
             t.artifactPane.item.problem = arg;
             break;
+        case "artbanners":
+            {
+                const a = t.artifactPane.item;
+                log("banners problem=" + a.problem + " | note=" + a.note + " | link=" + a.link + " | stuck=" + a.pageAsks.stuck + " | version=" + (a.gone ? "gone" : a.current ? a.current.version : "-") + "/" + a.versions.length + " row=" + a.artifact.row + " | whole=" + a.pageAsks.wholeScreen + " vis=" + t.win.visibility);
+                break;
+            }
+        case "branch":
+            {
+                const [m, by] = arg.split(":").map(Number);
+                t.win.messages.switchBranch(m, by);
+                break;
+            }
+        case "runagain":
+            named(t.artifactPane.item, "runAgain").clicked();
+            break;
+        case "stoppage":
+            named(t.artifactPane.item, "stopPage").clicked();
+            break;
+        case "pagesave":
+            t.artifactPane.item.pageAsks.saveFile(arg);
+            break;
+        case "pagefile":
+            t.artifactPane.item.pageAsks.answerFile(arg === "" ? [] : [arg]);
+            break;
         case "closeart":
             t.win.artifact = null;
             break;
@@ -544,6 +570,9 @@ Item {
             break;
         case "apps":
             log("apps " + Apps.list);
+            break;
+        case "appsrefresh":
+            Apps.refresh();
             break;
         case "appbutton":
             {

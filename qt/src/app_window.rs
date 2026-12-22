@@ -39,6 +39,8 @@ pub mod qobject {
         // "app", "page", "image", "diagram", "document"
         #[qproperty(QString, kind_word, READ, NOTIFY)]
         #[qproperty(i32, version, READ, NOTIFY)]
+        // the version installed since this window opened (it runs at the next start), or 0
+        #[qproperty(i32, new_version, READ, NOTIFY)]
         #[qproperty(QString, chat_title, READ, CONSTANT)]
         #[qproperty(QString, installed_on, READ, CONSTANT)]
         #[qproperty(QString, folder, READ, CONSTANT)]
@@ -265,7 +267,7 @@ pub fn run(id: &str) -> i32 {
                 with_host(move |h| h.show_blocked(&host, false));
             }
         });
-        let url = artifacts::register(&m.kind, &m.title, &source);
+        let url = artifacts::register(&m.kind, &m.title, &source, "");
         let _ = CTX.set(Ctx { places: places.clone(), id: id.to_string(), url, first: m.clone(), proxy, exit: Mutex::new(Exit::Close) });
     }
 
@@ -366,6 +368,7 @@ pub struct AppHostRust {
     name: QString,
     kind_word: QString,
     version: i32,
+    new_version: i32,
     chat_title: QString,
     installed_on: QString,
     folder: QString,
@@ -389,6 +392,7 @@ impl Default for AppHostRust {
                 name: QString::default(),
                 kind_word: QString::default(),
                 version: 0,
+                new_version: 0,
                 chat_title: QString::default(),
                 installed_on: QString::default(),
                 folder: QString::default(),
@@ -412,6 +416,7 @@ impl Default for AppHostRust {
             name: QString::from(m.name.as_str()),
             kind_word: QString::from(kind_word(&m.kind)),
             version: m.version.max(1) as i32,
+            new_version: 0,
             chat_title: QString::from(m.origin.as_ref().map(|o| o.chat_title.as_str()).unwrap_or("")),
             installed_on: QString::from(installed.as_str()),
             folder: QString::from(llm_panel_engine::store::tilde(&cx.places.dir(&cx.id).to_string_lossy()).as_str()),
@@ -450,7 +455,8 @@ impl qobject::AppHost {
         let Ok((m, _)) = artifact_apps::load(&cx.places, &cx.id) else { return };
         put!(self, name, name_changed, QString::from(m.name.as_str()));
         put!(self, kind_word, kind_word_changed, QString::from(kind_word(&m.kind)));
-        put!(self, version, version_changed, m.version.max(1) as i32);
+        // the page on show is the version the window started with
+        put!(self, new_version, new_version_changed, if m.hash == cx.first.hash { 0 } else { m.version.max(1) as i32 });
         put!(self, on_desktop, on_desktop_changed, m.desktop);
         put!(self, saved_size, saved_size_changed, QString::from(size_words(artifact_apps::data_size(&cx.places, &cx.id)).as_str()));
         self.apply_internet(m.internet);
@@ -529,7 +535,7 @@ impl qobject::AppHost {
     fn url_allowed(&self, url: &QString) -> bool {
         #[cfg(feature = "webengine")]
         {
-            crate::artifacts::allowed(&url.to_string())
+            crate::artifacts::page_allowed(&url.to_string())
         }
         #[cfg(not(feature = "webengine"))]
         {

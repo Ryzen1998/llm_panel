@@ -28,6 +28,15 @@ Popup {
     property string extraIcon: ""
     property bool extraBusy: false
 
+    // a page's words: never read as rich text (it would load what an <img> in them names), and a long
+    // text scrolls
+    property bool plain: false
+    property real maxTextHeight: Infinity
+    // an empty value is an answer too, and is given as it was typed
+    property bool blankOk: false
+    // nothing to cancel: a word to the user
+    property bool cancels: true
+
     signal accepted(string value)
     signal extra
 
@@ -36,9 +45,9 @@ Popup {
     }
 
     function accept() {
-        if (asks && input.text.trim() === "")
+        if (asks && !blankOk && input.text.trim() === "")
             return;
-        const v = input.text.trim();
+        const v = blankOk ? input.text : input.text.trim();
         close();
         accepted(v);
     }
@@ -92,6 +101,9 @@ Popup {
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     text: d.title
+                    textFormat: d.plain ? Text.PlainText : Text.AutoText
+                    width: Math.min(implicitWidth, d.width - Math.round(90 * Theme.zoom))
+                    elide: Text.ElideRight
                     color: Theme.text
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize
@@ -123,15 +135,28 @@ Popup {
             bottomPadding: Theme.space16
             spacing: Theme.space8
 
-            Text {
+            Flickable {
                 visible: d.text !== ""
                 width: parent.width
-                text: d.text
-                wrapMode: Text.Wrap
-                color: Theme.textDim
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSize
-                lineHeight: 1.35
+                height: Math.min(words.implicitHeight, d.maxTextHeight)
+                contentHeight: words.implicitHeight
+                interactive: contentHeight > height
+                clip: interactive
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: Scroller {}
+
+                Text {
+                    id: words
+
+                    width: parent.width
+                    text: d.text
+                    textFormat: d.plain ? Text.PlainText : Text.AutoText
+                    wrapMode: Text.Wrap
+                    color: Theme.textDim
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSize
+                    lineHeight: 1.35
+                }
             }
 
             Field {
@@ -168,7 +193,7 @@ Popup {
                 iconName: d.extraIcon
                 text: d.extraText
                 loading: d.extraBusy
-                enabled: !d.extraBusy && input.text.trim() !== ""
+                enabled: !d.extraBusy && (!d.asks || d.blankOk || input.text.trim() !== "")
                 onClicked: d.extra()
             }
 
@@ -181,7 +206,11 @@ Popup {
                 PushButton {
                     id: cancel
 
+                    visible: d.cancels
                     text: d.cancelText
+                    // (a button takes the space bar only by itself)
+                    Keys.onReturnPressed: d.close()
+                    Keys.onEnterPressed: d.close()
                     onClicked: d.close()
                 }
 
@@ -190,8 +219,10 @@ Popup {
 
                     kind: d.danger ? "danger" : "primary"
                     text: d.okText
+                    Keys.onReturnPressed: d.accept()
+                    Keys.onEnterPressed: d.accept()
                     hintIcon: d.danger ? "" : "corner-down-left"
-                    enabled: !d.asks || input.text.trim() !== ""
+                    enabled: !d.asks || d.blankOk || input.text.trim() !== ""
                     onClicked: d.accept()
                 }
             }

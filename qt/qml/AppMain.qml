@@ -25,7 +25,10 @@ ApplicationWindow {
     property bool frameGone: false
     // the profile keeps the app's data in its folder and nowhere else, cookies and cache in memory
     readonly property bool safe: ArtifactWeb.appMode && ArtifactWeb.appProfileSafe && ArtifactWeb.profile !== null
-    property string problem: safe ? "" : qsTr("This app can't be shown: its web profile isn't kept in its own folder.")
+    readonly property string unsafe: safe ? "" : qsTr("This app can't be shown: its web profile isn't kept in its own folder.")
+    property string problem: unsafe
+    // what a click in the page couldn't do, and why
+    property string note: ""
     // the window closes for Remove or Restart now: nothing more to ask
     property bool leaving: false
 
@@ -53,8 +56,10 @@ ApplicationWindow {
     function reload() {
         frameGone = false;
         link = "";
+        note = "";
+        problem = unsafe;
         AppHost.dismissProblem();
-        web.reload();
+        pageAsks.leave(() => web.reload());
     }
 
     function leave(how) {
@@ -109,6 +114,9 @@ ApplicationWindow {
         internet: AppHost.internet
         online: AppHost.online
         link: win.link
+        note: win.note
+        stuck: pageAsks.stuck
+        newVersion: AppHost.newVersion
         blocked: AppHost.blocked
         blockedLocal: AppHost.blockedLocal
         onReload: win.reload()
@@ -117,6 +125,11 @@ ApplicationWindow {
             win.link = "";
         }
         onDismissLink: win.link = ""
+        onDismissNote: win.note = ""
+        onStopPage: {
+            pageAsks.end();
+            win.problem = qsTr("The page was stopped: it didn't answer any more. Reload starts it over.");
+        }
         onDismissProblem: AppHost.dismissProblem()
         onRemoveApp: win.leave("remove")
         onShowFolder: AppHost.showFolder()
@@ -164,21 +177,22 @@ ApplicationWindow {
             onNewWindowRequested: request => {}
             onPermissionRequested: permission => permission.deny()
             onContextMenuRequested: request => request.accepted = true
-            onFileDialogRequested: request => {
-                request.accepted = true;
-                request.dialogReject();
-            }
+            onJavaScriptDialogRequested: request => pageAsks.dialog(request)
+            onFileDialogRequested: request => pageAsks.file(request)
             onAuthenticationDialogRequested: request => {
                 request.accepted = true;
                 request.dialogReject();
             }
-            onFullScreenRequested: request => request.reject()
+            onFullScreenRequested: request => pageAsks.fullScreen(request)
             onRegisterProtocolHandlerRequested: request => request.reject()
             onDesktopMediaRequested: request => request.cancel()
             onWebAuthUxRequested: request => request.cancel()
             onSelectClientCertificate: selection => selection.selectNone()
             onCertificateError: error => error.rejectCertificate()
-            onRenderProcessTerminated: (status, code) => win.problem = qsTr("The app's page stopped (%1).").arg(code)
+            onRenderProcessTerminated: (status, code) => {
+                if (!pageAsks.ended())
+                    win.problem = qsTr("The app's page stopped (%1). Reload starts it over.").arg(code);
+            }
             onLoadingChanged: info => {
                 if (AppHost.testing && info.status === WebEngineView.LoadSucceededStatus)
                     AppHost.log("app: loaded " + info.url);
@@ -199,8 +213,18 @@ ApplicationWindow {
                     return;
                 }
                 if (AppHost.testing)
-                    AppHost.log("app " + message.slice(3));
-                if (m.t === "link")
+                    AppHost.log("app " + message.slice(3, 1000));
+                if (pageAsks.message(m))
+                    return;
+                if (m.t === "start")
+                    pageAsks.loading = true;
+                else if (m.t === "loaded")
+                    pageAsks.loading = false;
+                else if (m.t === "missing")
+                    win.note = qsTr("“%1” isn't here: the app is one page.").arg(m.uri);
+                else if (m.t === "form")
+                    win.note = qsTr("The form's answers went nowhere: the app has no code that takes them.");
+                else if (m.t === "link")
                     win.link = String(m.url);
                 else if (m.t === "blocked")
                     AppHost.pageBlocked(String(m.uri));
@@ -210,6 +234,18 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    PageAsks {
+        id: pageAsks
+
+        web: web
+        home: frame.pageHome
+        window: win
+        pageName: AppHost.name
+        testing: AppHost.testing
+        onSaid: (words, bad) => win.note = words
+        onLogged: line => AppHost.log("app: " + line)
     }
 
     // why nothing is shown, over where the page would be
@@ -303,7 +339,13 @@ ApplicationWindow {
                 win.reload();
                 break;
             case "state":
-                log("state name=" + AppHost.name + " id=" + AppHost.appId + " internet=" + AppHost.internet + " online=" + AppHost.online + " blocked=" + AppHost.blocked + " local=" + AppHost.blockedLocal + " restartBanner=" + frame.restartToApply + " link=" + win.link + " title=" + win.title + " saved=" + AppHost.savedSize);
+                log("state name=" + AppHost.name + " id=" + AppHost.appId + " internet=" + AppHost.internet + " online=" + AppHost.online + " blocked=" + AppHost.blocked + " local=" + AppHost.blockedLocal + " restartBanner=" + frame.restartToApply + " link=" + win.link + " title=" + win.title + " saved=" + AppHost.savedSize + " version=" + AppHost.version + " newVersion=" + AppHost.newVersion + " stuck=" + pageAsks.stuck + " problem=" + win.problem + " note=" + win.note);
+                break;
+            case "pagesave":
+                pageAsks.saveFile(arg);
+                break;
+            case "pagefile":
+                pageAsks.answerFile(arg === "" ? [] : [arg]);
                 break;
             case "storage":
                 log("storage path=" + ArtifactWeb.storagePath + " profile=" + (ArtifactWeb.profile ? ArtifactWeb.profile.persistentStoragePath : "none") + " offTheRecord=" + (ArtifactWeb.profile ? ArtifactWeb.profile.offTheRecord : "-") + " safe=" + win.safe);

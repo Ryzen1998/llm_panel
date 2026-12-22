@@ -102,7 +102,7 @@ pub mod qobject {
         /// Registers an artifact with the in-memory web server; the address of its page, or "" when
         /// this build has no web engine.
         #[qinvokable]
-        fn show_artifact(self: &Backend, kind: &QString, title: &QString, source: &QString) -> QString;
+        fn show_artifact(self: &Backend, kind: &QString, title: &QString, source: &QString, owner: &QString) -> QString;
         /// Save as's name for an artifact with this title, without its ending.
         #[qinvokable]
         fn artifact_file_name(self: &Backend, title: &QString) -> QString;
@@ -384,14 +384,14 @@ impl qobject::Backend {
         llm_panel_engine::links::open_link(&url)
     }
 
-    fn show_artifact(&self, kind: &QString, title: &QString, source: &QString) -> QString {
+    fn show_artifact(&self, kind: &QString, title: &QString, source: &QString, owner: &QString) -> QString {
         #[cfg(feature = "webengine")]
         {
-            QString::from(crate::artifacts::register(&kind.to_string(), &title.to_string(), &source.to_string()).as_str())
+            QString::from(crate::artifacts::register(&kind.to_string(), &title.to_string(), &source.to_string(), &owner.to_string()).as_str())
         }
         #[cfg(not(feature = "webengine"))]
         {
-            let _ = (kind, title, source);
+            let _ = (kind, title, source, owner);
             QString::default()
         }
     }
@@ -448,7 +448,7 @@ impl qobject::Backend {
     fn artifact_url_allowed(&self, url: &QString) -> bool {
         #[cfg(feature = "webengine")]
         {
-            crate::artifacts::allowed(&url.to_string())
+            crate::artifacts::page_allowed(&url.to_string())
         }
         #[cfg(not(feature = "webengine"))]
         {

@@ -17,7 +17,8 @@ Rectangle {
 
     // {kind, title, source, state, id, version, versions, row, url, code}; `code` opens it on its source
     property var artifact: null
-    // the versions of this artifact in the chat, [{row, version}] (the window keeps it current)
+    // the versions of this artifact in the chat, [{row, version, done, shown}] (the window keeps it
+    // current), and whether none of them is the one here (its reply was written again)
     property var versions: []
     readonly property var current: artifact !== null ? versions.find(v => v.row === artifact.row) : undefined
     readonly property bool hasVersions: current !== undefined && versions.length > 1
@@ -30,6 +31,9 @@ Rectangle {
     // the last link the page asked to open; opened only from the button below
     property string link: ""
     property string problem: ""
+    // what a click in the page couldn't do, and why; no fault of the page's
+    property string note: ""
+    readonly property alias pageAsks: pageAsks
     // the pane has the whole width beside the sidebar
     property bool wide: false
     // the chat the artifact is in, for an app made from it ("from “…”")
@@ -93,10 +97,24 @@ Rectangle {
 
     color: Theme.bg1
     onArtifactChanged: {
-        frameGone = false;
-        // a link is the page's that asked for it, not the next one's
-        link = "";
         showCode = artifact !== null && artifact.code === true;
+        web.show();
+    }
+
+    // What the page before said is over: its link, its errors, its questions.
+    function clean() {
+        frameGone = false;
+        link = "";
+        note = "";
+        if (web.safe)
+            problem = "";
+    }
+
+    // While a page loads the first thing that goes wrong is the one to know (a library that's
+    // blocked, not the ten errors for want of it); after that the latest is.
+    function wentWrong(words) {
+        if (!pageAsks.loading || problem === "")
+            problem = words;
     }
 
     Rectangle {
@@ -334,10 +352,10 @@ Rectangle {
                     iconName: "rotate-cw"
                     text: qsTr("Run it again")
                     enabled: !pane.showCode && web.safe
+                    objectName: "runAgain"
                     onClicked: {
-                        pane.frameGone = false;
-                        pane.link = "";
-                        web.reload();
+                        pane.clean();
+                        pageAsks.leave(() => web.reload());
                     }
                 }
 
@@ -455,6 +473,35 @@ Rectangle {
             ]
         }
 
+        ArtifactBanner {
+            objectName: "artifactNote"
+            width: parent.width
+            visible: pane.note !== ""
+            tone: "info"
+            text: AppText.esc(pane.note)
+            closable: true
+            onClosed: pane.note = ""
+        }
+
+        ArtifactBanner {
+            objectName: "artifactStuck"
+            width: parent.width
+            visible: pageAsks.stuck
+            text: qsTr("The page isn't answering. It may be in a loop that never ends.")
+            buttons: [
+                PushButton {
+                    objectName: "stopPage"
+                    size: "sm"
+                    text: qsTr("Stop it")
+                    onClicked: {
+                        pane.clean();
+                        pageAsks.end();
+                        pane.problem = qsTr("The page was stopped: it didn't answer any more. Run it again starts it over.");
+                    }
+                }
+            ]
+        }
+
         // what went wrong in the artifact, or why it isn't shown: why nothing is shown stays, what a
         // page reported can be put away. The page's words are shown escaped.
         ArtifactBanner {
@@ -486,9 +533,24 @@ Rectangle {
             backgroundColor: Theme.bg1
             // nothing unless the profile keeps nothing on disk
             readonly property bool safe: ArtifactWeb.profile !== null && ArtifactWeb.profile.offTheRecord
-            url: pane.artifact && safe ? pane.artifact.url : "about:blank"
-            Component.onCompleted: if (!safe)
-                pane.problem = qsTr("Artifacts can't be shown: the web profile would keep their data on disk.")
+            // (set, not bound: a page that is stuck has to be ended before another can show)
+            url: "about:blank"
+            Component.onCompleted: {
+                if (!safe)
+                    pane.problem = qsTr("Artifacts can't be shown: the web profile would keep their data on disk.");
+                show();
+            }
+
+            function show() {
+                const to = pane.artifact && safe ? pane.artifact.url : "about:blank";
+                if (to === url.toString())
+                    return;
+                pane.clean();
+                pageAsks.leave(() => {
+                    // (the one asked for last, if another was picked meanwhile)
+                    url = pane.artifact && safe ? pane.artifact.url : "about:blank";
+                });
+            }
 
             settings.javascriptCanOpenWindows: false
             settings.javascriptCanAccessClipboard: false
@@ -516,28 +578,32 @@ Rectangle {
                 const allowed = Backend.artifactUrlAllowed(request.url.toString());
                 if (Backend.testing)
                     Backend.log("artifact navigation " + request.url + " main=" + request.isMainFrame + (allowed ? " allowed" : " rejected"));
-                if (!allowed)
+                if (!allowed) {
                     request.reject();
+                    if (request.url.toString().startsWith("lpart:"))
+                        pane.note = qsTr("“%1” isn't here: an artifact is one page.").arg(request.url.toString().replace(/^lpart:\/\/[^/]*(\/a\/[^/]*)?\/?/, "/"));
+                }
             }
             // no new windows (a request nobody opens is dropped)
             onNewWindowRequested: request => {}
             onPermissionRequested: permission => permission.deny()
             onContextMenuRequested: request => request.accepted = true
-            onFileDialogRequested: request => {
-                request.accepted = true;
-                request.dialogReject();
-            }
+            onJavaScriptDialogRequested: request => pageAsks.dialog(request)
+            onFileDialogRequested: request => pageAsks.file(request)
             onAuthenticationDialogRequested: request => {
                 request.accepted = true;
                 request.dialogReject();
             }
-            onFullScreenRequested: request => request.reject()
+            onFullScreenRequested: request => pageAsks.fullScreen(request)
             onRegisterProtocolHandlerRequested: request => request.reject()
             onDesktopMediaRequested: request => request.cancel()
             onWebAuthUxRequested: request => request.cancel()
             onSelectClientCertificate: selection => selection.selectNone()
             onCertificateError: error => error.rejectCertificate()
-            onRenderProcessTerminated: (status, code) => pane.problem = qsTr("The artifact's page stopped (%1).").arg(code)
+            onRenderProcessTerminated: (status, code) => {
+                if (!pageAsks.ended())
+                    pane.problem = qsTr("The artifact's page stopped (%1). Run it again starts it over.").arg(code);
+            }
 
             // what the page around the artifact reports (errors, blocked requests, link clicks),
             // from that page only and for showing only
@@ -551,19 +617,27 @@ Rectangle {
                     return;
                 }
                 if (Backend.testing)
-                    Backend.log("artifact " + message.slice(3));
+                    Backend.log("artifact " + message.slice(3, 1000));
+                if (pageAsks.message(m))
+                    return;
                 if (m.t === "link")
                     pane.link = String(m.url);
-                else if (m.t === "error")
-                    pane.problem = String(m.message);
+                else if (m.t === "start") {
+                    pane.clean();
+                    pageAsks.loading = true;
+                } else if (m.t === "error")
+                    pane.wentWrong(String(m.message) + (m.where ? " (" + m.where + ")" : ""));
+                else if (m.t === "missing")
+                    pane.note = qsTr("“%1” isn't here: an artifact is one page.").arg(m.uri);
+                else if (m.t === "form")
+                    pane.note = qsTr("The form's answers went nowhere: the page has no code that takes them, and artifacts can't reach a server.");
                 else if (m.t === "blocked")
-                    pane.problem = qsTr("The artifact tried to load %1, which artifacts can't: they have no access to the internet.").arg(m.uri);
+                    pane.wentWrong(qsTr("The artifact tried to load %1, which artifacts can't: they have no access to the internet.").arg(m.uri));
                 else if (m.t === "left") {
                     pane.frameGone = true;
                     pane.problem = qsTr("The artifact tried to go to %1, which artifacts can't.").arg(m.uri);
                 } else if (m.t === "loaded") {
-                    if (!pane.frameGone)
-                        pane.problem = "";
+                    pageAsks.loading = false;
                     // the theme changed while the page was on its way
                     if (madeIn !== Theme.key)
                         tellTheme();
@@ -587,6 +661,18 @@ Rectangle {
 
                 target: Theme
             }
+        }
+
+        PageAsks {
+            id: pageAsks
+
+            web: web
+            home: stage
+            window: pane.Window.window
+            pageName: pane.artifact ? pane.artifact.title : ""
+            testing: Backend.testing
+            onSaid: (words, bad) => pane.said(words, bad)
+            onLogged: line => Backend.log("qt: " + line)
         }
 
         // the source, with line numbers that stay in view

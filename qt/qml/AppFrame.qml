@@ -27,6 +27,11 @@ Rectangle {
     // the page, and what it asked for
     property alias page: pageSlot.data
     property string link
+    // what a click in it couldn't do; it doesn't answer; the version installed since it opened
+    property string note
+    property bool stuck: false
+    property int newVersion: 0
+    readonly property alias pageHome: pageSlot
     // internet access: the switch as saved, and whether this window has it now (it started with
     // it on, and it wasn't turned off since)
     property bool internet: false
@@ -44,6 +49,8 @@ Rectangle {
     signal reload
     signal openLink(string url)
     signal dismissLink
+    signal dismissNote
+    signal stopPage
     signal dismissProblem
     signal removeApp
     signal showFolder
@@ -86,6 +93,44 @@ Rectangle {
                     kind: "ghost"
                     text: qsTr("Dismiss")
                     onClicked: f.dismissLink()
+                }
+            ]
+        }
+
+        ArtifactBanner {
+            width: parent.width
+            visible: f.note !== ""
+            tone: "info"
+            text: AppText.esc(f.note)
+            closable: true
+            onClosed: f.dismissNote()
+        }
+
+        ArtifactBanner {
+            width: parent.width
+            visible: f.stuck
+            text: qsTr("The page isn't answering. It may be in a loop that never ends.")
+            buttons: [
+                PushButton {
+                    size: "sm"
+                    text: qsTr("Stop it")
+                    onClicked: f.stopPage()
+                }
+            ]
+        }
+
+        ArtifactBanner {
+            width: parent.width
+            visible: f.newVersion > 0
+            tone: "info"
+            iconName: "arrow-up"
+            text: qsTr("v%1 is installed. It starts when the app restarts.").arg(f.newVersion)
+            buttons: [
+                PushButton {
+                    size: "sm"
+                    iconName: "rotate-cw"
+                    text: qsTr("Restart now")
+                    onClicked: f.restart()
                 }
             ]
         }

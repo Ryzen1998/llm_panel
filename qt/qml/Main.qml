@@ -96,16 +96,18 @@ ApplicationWindow {
             return;
         }
         const a = JSON.parse(json);
-        a.url = Backend.showArtifact(a.kind, a.title, a.source);
         a.code = code;
         a.chat = messages.chatId;
+        // what its page saves is the artifact's own, the same for all its versions
+        a.url = Backend.showArtifact(a.kind, a.title, a.source, a.chat + "/" + (a.id || a.title));
         artifact = a;
         lastArtifact = a;
         chatView.openRow = row;
         refreshVersions();
     }
 
-    // The versions of the artifact in the pane, while its chat is the one in the window.
+    // The versions of the artifact in the pane, while its chat is the one in the window; which of
+    // them it is goes by what it holds, as Try again and an edit write a version anew.
     function refreshVersions() {
         const a = artifact;
         artVersions = a !== null && a.id && a.chat === messages.chatId ? JSON.parse(messages.artifactVersions(a.id)) : [];
