@@ -19,7 +19,7 @@ app shot:SHOTS/polish/code-end.png
 app codescroll:50:520
 app wait:400
 app shot:SHOTS/polish/code-middle.png
-app codescroll:50:2000
+app codescroll:50:300
 app wait:400
 app shot:SHOTS/polish/code-top.png
 app codepane:changes

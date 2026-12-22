@@ -26,6 +26,8 @@ ApplicationWindow {
     property bool codePane: false
     readonly property alias code: codeScreen
     readonly property alias instructionsDialog: instructionsDialog
+    // the system asks for less motion: nothing glides
+    readonly property bool calm: Application.styleHints.accessibility.motionPreference === Qt.MotionPreference.ReducedMotion
     readonly property bool narrow: width <= Math.round(1000 * Theme.zoom)
     // the pane takes all the room beside the sidebar
     property bool paneWide: false
@@ -295,6 +297,7 @@ ApplicationWindow {
     // Quitting asks while something LLM Panel started runs, or a reply is on its way (QuitPrompt):
     // `quitting` once it was asked.
     property bool quitting: false
+    property bool drawn: false
 
     onClosing: close => {
         if (quitting)
@@ -401,7 +404,7 @@ ApplicationWindow {
         function onSendRejected(text, reason) {
             composer.restore(text);
             if (reason !== "")
-                toast.show(reason);
+                toast.show(reason, true);
         }
 
         function onFactSuggested(msg, fact) {
@@ -412,12 +415,31 @@ ApplicationWindow {
                 rememberDialog.value = fact;
         }
 
+        // (the status comes first)
+        function onStatusChanged() {
+            statusBar.failed = false;
+        }
+
+        function onReplyDone(error) {
+            statusBar.failed = error !== "";
+        }
+
         target: win.messages
     }
 
+    // the window has been drawn once: a message's time starts no sooner
     Connections {
-        function onToast(text, error) {
-            toast.show(text, error);
+        function onFrameSwapped() {
+            win.drawn = true;
+        }
+
+        target: win
+        enabled: !win.drawn
+    }
+
+    Connections {
+        function onToast(text, error, stay) {
+            toast.show(text, error, stay);
         }
 
         target: Backend
@@ -700,7 +722,8 @@ ApplicationWindow {
 
                     y: chatHeader.height
                     width: parent.width
-                    height: composer.y - y
+                    // (to the composer's place at the foot, also while it's still on its way there)
+                    height: parent.height - composer.height - y
                     visible: win.messages.messages > 0 || win.messages.streaming
                     model: win.messages
                     onOpenArtifact: row => win.openArtifact(row)
@@ -743,9 +766,13 @@ ApplicationWindow {
                 }
 
                 EmptyChat {
+                    id: emptyChat
+
                     y: chatHeader.height
                     width: parent.width
-                    height: composer.y - y
+                    height: parent.height - y
+                    composerHeight: composer.height
+                    boxWidth: composer.boxWidth
                     visible: !chatView.visible
                     line: {
                         if (!Backend.canSend)
@@ -784,7 +811,23 @@ ApplicationWindow {
                 Composer {
                     id: composer
 
-                    y: parent.height - height
+                    // In a new chat it stands in the middle, under the greeting; the first message
+                    // sends it to the foot (at once with the system's reduced motion on, or when
+                    // another chat opens).
+                    readonly property bool fresh: !chatView.visible
+                    property bool sent: false
+                    // where it left from, and how far it has come (0 to 1)
+                    property real from: 0
+                    property real way: 1
+
+                    onFreshChanged: {
+                        if (!fresh && sent && !win.calm)
+                            settle.restart();
+                        else
+                            settle.stop();
+                        sent = false;
+                    }
+                    y: Math.round(settle.running ? from + (parent.height - height - from) * way : fresh ? emptyChat.y + emptyChat.composerY : parent.height - height)
                     width: parent.width
                     model: win.messages
                     // with the model stopped and nothing here to start it, it sinks and says why
@@ -797,6 +840,8 @@ ApplicationWindow {
                     memory: Backend.memory
                     artifacts: Backend.artifacts
                     onSend: text => {
+                        composer.sent = fresh;
+                        composer.from = y;
                         composer.clear();
                         chatView.follow = true;
                         win.messages.send(text);
@@ -808,6 +853,17 @@ ApplicationWindow {
                     onThinkMenuRequested: thinkMenu.openUnder(composer.thinkChip)
                     onMemoryClicked: Backend.setMemory(!Backend.memory)
                     onArtifactsClicked: Backend.setArtifacts(!Backend.artifacts)
+
+                    NumberAnimation {
+                        id: settle
+
+                        target: composer
+                        property: "way"
+                        from: 0
+                        to: 1
+                        duration: Theme.durSlow
+                        easing.type: Theme.easeMove
+                    }
                 }
 
                 Binding {
@@ -909,10 +965,12 @@ ApplicationWindow {
             Toast {
                 id: toast
 
+                seen: win.drawn && win.visibility !== Window.Minimized && !setupPage.visible
                 readonly property Item over: chatPane.visible ? chatPane : codeScreen.visible ? codeScreen : settingsPage
 
+                width: Math.min(implicitWidth, over.width - 2 * Theme.space12)
                 x: over.x + Math.round((over.width - width) / 2)
-                y: (chatPane.visible ? composer.y : codeScreen.visible ? codeScreen.height - codeScreen.composer.height : settingsPage.height - Theme.space12) - height - Theme.space6
+                y: (chatPane.visible ? (composer.fresh ? chatPane.height - Theme.space6 : composer.y) : codeScreen.visible ? codeScreen.height - codeScreen.composer.height : settingsPage.height - Theme.space12) - height - Theme.space6
                 z: 5
             }
 
@@ -927,19 +985,16 @@ ApplicationWindow {
 
                 y: parent.height - height
                 width: parent.width
-                model: worker ? worker.name : Backend.modelId
+                showModel: sidebar.folded
+                model: worker ? worker.name : Backend.modelName !== "" ? Backend.modelName : Backend.modelId
                 server: !worker ? Backend.serverState : worker.off !== "" ? "stopped" : worker.ours ? Backend.sideState || "stopped" : "ready"
-                address: !worker ? Backend.serverAddress : worker.ours ? qsTr("this computer") : worker.goesTo || ""
-                engine: worker ? "" : Backend.engine
                 streaming: win.messages.streaming
                 status: win.messages.status
                 speed: win.messages.streaming ? Backend.liveSpeed : win.messages.messages > 0 ? Backend.lastSpeed : ""
                 thinkSecs: Backend.thinkSecs
-                think: win.screen === "code" && !settingsPage.visible ? ((codeScreen.st.models ? codeScreen.st.models.think : codeScreen.st.think) || "high") : Backend.thinkLevel
-                memory: Backend.memory
-                screen: settingsPage.visible ? "chat" : win.screen
-                mode: codeScreen.st.mode || ""
-                agent: codeScreen.st.engine || ""
+                switches: composer.hiddenSwitches
+                screen: settingsPage.visible ? "settings" : win.screen
+                branch: codeScreen.st.branch || ""
                 agentStopped: !!codeScreen.st.down && codeScreen.st.down.reason !== "notInstalled"
                 watch: running
                 onRunningClicked: chip => {
@@ -1032,7 +1087,7 @@ ApplicationWindow {
             topPadding: Theme.space4
             bottomPadding: Theme.space4
             text: qsTr("Context · %1 of %2").arg(chatHeader.amount(win.messages.chatTokens)).arg(Backend.contextSize)
-            color: Theme.textFaint
+            color: Theme.textMuted
             font.family: Theme.monoFamily
             font.pixelSize: Theme.monoSizeCaps
             font.capitalization: Font.AllUppercase
@@ -1065,7 +1120,7 @@ ApplicationWindow {
             topPadding: Theme.space4
             bottomPadding: Theme.space4
             text: qsTr("Thinking effort")
-            color: Theme.textFaint
+            color: Theme.textMuted
             font.family: Theme.monoFamily
             font.pixelSize: Theme.monoSizeCaps
             font.capitalization: Font.AllUppercase

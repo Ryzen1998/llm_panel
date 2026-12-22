@@ -11,7 +11,7 @@ import LlmPanel
 //   artlink:URL  artproblem:TEXT (the pane's two banners, as if its page had reported them)
 //   focus (which item has the keyboard focus)  hover (where the pointer is, found without a click)
 //   resize:WxH (not under the smallest size)  newchat  type:TEXT (composer text, not sent)
-//   fold:1|0 (the sidebar)  code:N (artifact N's source)  wide:1|0 (the pane)  toast:TEXT
+//   fold:1|0 (the sidebar)  code:N (artifact N's source)  wide:1|0 (the pane)  toast:TEXT (!TEXT an error, !!TEXT one that stays)
 //   theme:NAME=VALUE (a Theme value, e.g. zoom=1.25)
 //   rect:TEXT[:N] (where the Nth button named TEXT is: a button's name is its text or tooltip)
 //   submit:TEXT (typed and sent from the composer)  held (the message waiting for the reply)
@@ -275,7 +275,8 @@ Item {
             t.win.paneWide = arg === "1";
             break;
         case "toast":
-            t.toast.show(arg);
+            // "!" first: an error; "!!": one that stays until it is closed
+            t.toast.show(arg.replace(/^!+/, ""), arg.startsWith("!"), arg.startsWith("!!"));
             break;
         case "theme":
             {

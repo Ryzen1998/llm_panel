@@ -34,6 +34,9 @@ Rectangle {
             return [];
         }
     }
+    readonly property alias boxWidth: box.width
+    // the switches there's no room for, for the status bar: "memory on"
+    readonly property string hiddenSwitches: [chips.switches < 1 ? (memory ? qsTr("memory on") : qsTr("memory off")) : "", chips.switches < 2 ? (artifacts ? qsTr("artifacts on") : qsTr("artifacts off")) : ""].filter(w => w !== "").join(" · ")
     readonly property bool hasFiles: files.length > 0 || model.attaching
 
     // the words to send; whoever takes them calls clear()
@@ -306,14 +309,19 @@ Rectangle {
 
                             x: parent.width - width / 2 - Theme.space2
                             y: -height / 2 + Theme.space2
-                            implicitWidth: Math.round(16 * Theme.zoom)
+                            implicitWidth: Theme.control
                             implicitHeight: implicitWidth
                             hoverEnabled: true
                             focusPolicy: Qt.TabFocus
                             Accessible.name: qsTr("Take %1 off").arg(chip.modelData.name)
                             onClicked: c.model.removeAttachment(chip.index)
 
+                            // the disc is smaller than what takes the click
                             background: Rectangle {
+                                x: Theme.space4
+                                y: Theme.space4
+                                width: Math.round(16 * Theme.zoom)
+                                height: width
                                 radius: width / 2
                                 color: dropButton.hovered ? Theme.bg5 : Theme.bg4
                                 border.color: dropButton.visualFocus ? Theme.accent : Theme.lineStrong

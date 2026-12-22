@@ -356,6 +356,10 @@ fn make_agent(repaint: Repaint) -> Agent {
 /// What the screen's composer remembers between frames on its own (the egui view's part).
 #[derive(Default)]
 struct View {
+    /// The project's git branch, for which project, and when it was read.
+    branch: Option<String>,
+    branch_of: Option<String>,
+    branch_at: Option<Instant>,
     code: Option<CxxQtThread<qobject::Code>>,
     items: Option<CxxQtThread<qobject::CodeItems>>,
     changes: Option<CxxQtThread<qobject::CodeItems>>,
@@ -433,6 +437,11 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
             }
             now |= !matches!(m, Msg::Wake);
             handle(&mut st, &mut v, &watch, &env, m);
+        }
+        if v.open && (v.branch_of != st.project || v.branch_at.is_none_or(|t| t.elapsed() > Duration::from_secs(2))) {
+            v.branch = st.project.as_deref().and_then(|p| git_branch(std::path::Path::new(p)));
+            v.branch_of = st.project.clone();
+            v.branch_at = Some(Instant::now());
         }
         v.term = crate::terminal::sync(st.project.as_deref(), st.run_command());
         st.term = cs::TermInfo { activity: v.term.activity, busy: v.term.busy };
@@ -651,6 +660,24 @@ fn starts_local(st: &CodeState, a: &Act, env: &Env) -> bool {
     match (st.models.of(mode), &st.models.local) {
         (Some(m), local) => m.ours && local.as_ref().is_some_and(|l| l.id == m.id && l.status == Status::Ready),
         (None, _) => !env.remote && env.status == Status::Ready,
+    }
+}
+
+/// The git branch the project is on (a detached one: the commit's first seven), read from the
+/// repository's own HEAD: no git is run. The project may be a folder inside the repository.
+fn git_branch(project: &std::path::Path) -> Option<String> {
+    let small = |p: std::path::PathBuf| std::fs::metadata(&p).ok().filter(|m| m.is_file() && m.len() < 4096).and_then(|_| std::fs::read_to_string(&p).ok());
+    let dot = project.ancestors().map(|d| d.join(".git")).find(|g| g.exists())?;
+    // a worktree's or a submodule's .git is a file that names the real one
+    let dir = match small(dot.clone()) {
+        Some(f) => dot.parent()?.join(f.trim().strip_prefix("gitdir:")?.trim()),
+        None => dot,
+    };
+    let head = small(dir.join("HEAD"))?;
+    let head = head.trim();
+    match head.strip_prefix("ref:") {
+        Some(r) => Some(r.trim().trim_start_matches("refs/heads/").to_string()),
+        None => (head.len() >= 7 && head.is_ascii()).then(|| head[..7].to_string()),
     }
 }
 
@@ -1124,6 +1151,7 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "project": st.project,
         "projectName": st.project.as_deref().map(name),
         "projectShort": st.project.as_deref().map(short),
+        "branch": v.branch,
         "projects": st.projects.iter().map(|p| json!({"dir": p, "name": name(p), "short": short(p), "detail": st.project_detail(p)})).collect::<Vec<_>>(),
         "sessions": sessions,
         "session": st.session,
