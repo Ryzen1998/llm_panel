@@ -9,8 +9,9 @@ count HOMEDIR/looks 6 3 9
 mark hides
 do min
 says seen hidden
-count HOMEDIR/looks 1 0 2
-count HOMEDIR/looks 11 0 0
+# (the compositor says so within about 3 s; until then the window counts as shown)
+count HOMEDIR/looks 5 0 3
+count HOMEDIR/looks 12 0 0
 mark back
 key alt+tab
 says seen inUse
