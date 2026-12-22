@@ -1015,14 +1015,25 @@ pub fn run_job(store: &Mutex<Option<review::Store>>, project: &str, job: &Job) -
 pub const REJECTED_TAG: &str = "\n\n[LocalLM: the user rejected your changes to ";
 
 pub fn rejected_note(files: &[String]) -> String {
-    format!("{REJECTED_TAG}{}. Those files are back as they were before you changed them, and files you created are gone.]", files.join(", "))
+    // (true of one file, of all of them, and beside files rejected in an earlier message)
+    format!("{REJECTED_TAG}{}. Only those files: each is back as it was before you changed it, or gone if you created it. This undid none of your other changes.]", files.join(", "))
+}
+
+/// The note as sessions from before LocalLM's name have it.
+const OLD_REJECTED_TAG: &str = "\n\n[LLM Panel: the user rejected your changes to ";
+
+/// A message's own text and the files its note names, whichever words the note was sent with.
+fn split_rejected(content: &str) -> Option<(&str, Vec<String>)> {
+    let (text, rest) = content.split_once(REJECTED_TAG).or_else(|| content.split_once(OLD_REJECTED_TAG))?;
+    let files = [". Only those files: ", ". Those files are "].iter().find_map(|end| rest.rsplit_once(end)).map_or(rest, |(f, _)| f);
+    Some((text, files.split(", ").map(String::from).collect()))
 }
 
 /// What the user typed, from a message as jcode keeps it: without LLM Panel's notes (Plan mode,
 /// rejected files).
 pub fn typed_part(content: &str) -> &str {
     let content = plan::strip_note(content).unwrap_or(content);
-    content.split_once(REJECTED_TAG).map_or(content, |(text, _)| text)
+    split_rejected(content).map_or(content, |(text, _)| text)
 }
 
 /// `a`, `a and b`, `a, b and 2 more`.
@@ -3255,9 +3266,8 @@ impl CodeState {
                 "user" if !m.content.trim().is_empty() || !m.images.is_empty() => {
                     let pics: Vec<Pic> = m.images.into_iter().map(|(mime, data)| Pic::new(mime, data)).collect();
                     let content = plan::strip_note(&m.content).unwrap_or(&m.content);
-                    match content.split_once(REJECTED_TAG) {
-                        Some((text, rest)) => {
-                            let files: Vec<String> = rest.split_once(". Those files").map_or(rest, |(f, _)| f).split(", ").map(String::from).collect();
+                    match split_rejected(content) {
+                        Some((text, files)) => {
                             let text = typed_with_pics(text, pics.len()).to_string();
                             self.items.push(Item::User { text, pics, steer: false, queued: false });
                             self.note(Glyph::Undo, told_rejected(&files), Tone::Faint);
@@ -5514,6 +5524,22 @@ pub(crate) mod tests {
             let Item::Step(s) = &c.items[2] else { panic!() };
             assert!(s.state == StepState::Done && !s.refused_in_plan());
         }
+    }
+
+    /// One file rejected, another accepted: the agent took the accepted one for gone too.
+    #[test]
+    fn the_rejected_note_speaks_of_those_files_only() {
+        let note = rejected_note(&["a.py".into(), "b.py".into()]);
+        assert!(note.contains("a.py, b.py. Only those files: each is back as it was before you changed it, or gone if you created it."), "{note}");
+        assert!(note.contains("none of your other changes"), "{note}");
+        // sessions from before keep their notes: other words, and LLM Panel's name
+        let old = "a.py, b.py. Those files are back as they were before you changed them, and files you created are gone.]";
+        for note in [note, format!("{REJECTED_TAG}{old}"), format!("{OLD_REJECTED_TAG}{old}")] {
+            let message = format!("fix it{note}");
+            assert_eq!(split_rejected(&message), Some(("fix it", vec!["a.py".to_string(), "b.py".to_string()])), "{note}");
+            assert_eq!(typed_part(&message), "fix it");
+        }
+        assert_eq!(split_rejected("fix it"), None);
     }
 
     #[test]

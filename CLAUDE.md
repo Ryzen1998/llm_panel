@@ -1188,6 +1188,9 @@ Windows PC).
     engine's changes to the composer reach the window as `Code.words(was, now)`, so words typed since stay. Kit: `code-enter.txt`.
   - A task in Review mode that ends with files listed opens the pane on them (`CodeState::review_ends`), once per end; a
     pane that's open already keeps its tab. Closed, its button carries the count of files that wait. Kit: `code-reviewpane.txt`.
+  - The note about rejected files told the model that every file it had created was gone. It speaks of the files it names
+    only, in words that hold for one file, all of them, or some after others. `split_rejected` still reads the old words
+    and LLM Panel's name in older sessions.
 - **2026-12-22, speed and small fixes after the audit** (branch `claude/speed-fixes`, from `claude/final-merge`; not merged
   into main):
   - Compacting a company's chat asks at the last reply's thinking level, so its cache holds. Made-up servers only.
