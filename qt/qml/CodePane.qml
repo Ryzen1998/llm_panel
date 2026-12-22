@@ -6,7 +6,8 @@ import LlmPanel
 // The Code screen's docked pane: Changes (Review in Review mode) · Terminal · Running.
 // - Changes: what the session's steps changed, newest first, each with its diff.
 // - Review: the files the task changed, each with Accept and Reject, Accept all and Reject all; a
-//   file that may hold your own work (the terminal was used during the task) asks before Reject.
+//   file that may hold your own work (tagged, with a line over the list that says why) asks
+//   before Reject.
 // - Terminal: your shell in the project folder, and the project's Run command (CodeConsole). A green
 //   dot on its tab while a command runs in it.
 // - Running: every process the coding agent started (RunningPane).
@@ -265,7 +266,7 @@ Rectangle {
 
                 width: parent.width
 
-                // the terminal was used during the task
+                // some files may be the user's own work
                 Rectangle {
                     visible: pane.review && pane.rows.some(r => r.yours)
                     width: parent.width
@@ -287,7 +288,7 @@ Rectangle {
                         y: Theme.space8
                         width: parent.width - x - Theme.space12
                         wrapMode: Text.Wrap
-                        text: qsTr("Files marked TERMINAL changed while you were using the terminal, so they may be your own work. Reject all leaves them alone.")
+                        text: pane.st.review ? pane.st.review.banner : ""
                         color: Theme.warn
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSizeSmall
@@ -356,7 +357,7 @@ Rectangle {
                                     anchors.left: path.right
                                     anchors.leftMargin: Theme.space8
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: qsTr("terminal")
+                                    text: rv.modelData.tag || ""
                                     tone: "warn"
                                 }
 
@@ -547,15 +548,26 @@ Rectangle {
         okText: qsTr("Reject anyway")
         cancelText: qsTr("Keep it")
         danger: true
-        onAccepted: pane.act("reject", {"files": [pane.st.review.confirm]})
-        onClosed: pane.act("rejectCancel", {})
+        // (it closes, then says yes; a file that changed meanwhile is asked about again, which a
+        // cancel sent after the yes would undo)
+        property bool yes: false
+
+        onAccepted: {
+            yes = true;
+            pane.act("reject", {"files": [pane.st.review.confirm]});
+        }
+        onClosed: Qt.callLater(() => {
+            if (!rejectAsk.yes)
+                pane.act("rejectCancel", {});
+            rejectAsk.yes = false;
+        })
     }
 
     Connections {
         function onStChanged() {
             const want = pane.st.review ? pane.st.review.confirm : null;
             if (want && !rejectAsk.opened) {
-                rejectAsk.text = qsTr("%1 changed while you were using the terminal, so it may hold your own work. Rejecting puts it back as it was before the task.").arg(want);
+                rejectAsk.text = pane.st.review.question || "";
                 rejectAsk.ask();
             }
         }

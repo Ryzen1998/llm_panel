@@ -18,7 +18,7 @@ use crate::server::Status;
 use crate::shot::Phase;
 use crate::transcript::Items;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -809,11 +809,8 @@ pub struct Review {
     pub asked: Option<u64>,
     /// When the last reviewed turn ended.
     pub last_end: Option<Instant>,
-    /// Where the transcript of the task in flight begins.
-    pub turn_from: usize,
-    /// The files the agent named in edit, write and patch calls during the tasks in the list,
-    /// relative to the project.
-    pub agent_files: BTreeSet<String>,
+    /// What the agent did in the task in flight, to tell its changes from the user's.
+    pub trace: review::Trace,
     /// The terminal was used during a task in the list (Enter, a paste, Run, or a command
     /// running when it began or ended): files the agent didn't name may hold the user's changes.
     pub term_used: bool,
@@ -821,8 +818,13 @@ pub struct Review {
     pub term_mark: Option<u64>,
     /// The file whose Reject waits for the user's yes.
     pub confirm_reject: Option<String>,
+    /// The version of it the user is asked about.
+    pub confirm_mark: Option<review::Mark>,
     /// Files the user put back, for the agent's next message in this session.
     pub rejected: Vec<String>,
+    /// The same for other sessions, whose agents hear of it when they're back on (kept on disk too:
+    /// [`review::save_unheard`]).
+    pub unheard: BTreeMap<String, Vec<String>>,
     pub collapsed: bool,
 }
 
@@ -833,9 +835,28 @@ pub struct Row {
     pub diff: Option<Arc<Diff>>,
     pub open: bool,
     pub all: bool,
-    /// Changed while the user used the terminal, and not by an edit of the agent's: it may hold
-    /// the user's own changes.
+    /// It may hold the user's own changes ([`review::Change::doubt`]): Reject all leaves it, and
+    /// rejecting it asks first.
     pub yours: bool,
+}
+
+impl Review {
+    /// The line over the list when some of it may be the user's own work, else empty.
+    pub fn banner(&self) -> String {
+        review::Doubt::banner(&self.rows.iter().filter_map(|r| r.change.doubt).collect())
+    }
+
+    /// What the user is asked before the file waiting for a yes is rejected.
+    pub fn question(&self) -> Option<String> {
+        let row = self.rows.iter().find(|r| Some(&r.change.path) == self.confirm_reject.as_ref())?;
+        let file = &row.change.path;
+        let why = row.change.doubt.unwrap_or(review::Doubt::Since).why(file);
+        let what = if row.change.kind == review::ChangeKind::Added { "takes it out of the project" } else { "puts it back as it was before the task" };
+        Some(match row.change.mark {
+            Some(_) => format!("{why} Rejecting {what}. The version there is now goes to LocalLM's review folder."),
+            None => format!("{why} Rejecting {what}."),
+        })
+    }
 }
 
 impl Row {
@@ -847,7 +868,8 @@ impl Row {
             (Text(a), Missing) => Some(unified(a, "", true)),
             _ => None,
         };
-        Row { change, diff: diff.map(Arc::new), open: false, all: false, yours: false }
+        let yours = change.doubt.is_some();
+        Row { change, diff: diff.map(Arc::new), open: false, all: false, yours }
     }
 }
 
@@ -857,11 +879,13 @@ pub enum Job {
     /// see end.
     Load,
     Prepare(Then),
-    Finish,
+    /// List what a task changed; `more`: a subagent of it works on.
+    Finish { trace: Box<review::Trace>, more: bool },
     /// List the changes again (files may have changed since).
     List,
     Accept(Vec<String>),
-    Reject(Vec<String>),
+    /// Each file with the version the user was shown.
+    Reject(Vec<(String, review::Mark)>),
     /// A snapshot no task follows.
     Disarm,
 }
@@ -883,12 +907,26 @@ pub struct JobDone {
     pub result: Result<(), String>,
     /// The files it accepted or rejected.
     pub done: Vec<String>,
+    /// Files a Reject left as they are, because they had changed since they were listed.
+    pub changed: Vec<String>,
+    /// Where the versions a Reject took out are kept.
+    pub kept: Option<PathBuf>,
     pub rows: Vec<Row>,
+}
+
+impl JobDone {
+    fn of(result: Result<(), String>) -> JobDone {
+        JobDone { result, done: vec![], changed: vec![], kept: None, rows: vec![] }
+    }
 }
 
 /// Runs a store job (on a worker thread).
 pub fn run_job(store: &Mutex<Option<review::Store>>, project: &str, job: &Job) -> JobDone {
     let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
+    // (a project closed and opened again has a second store on the same files, and the first may
+    // still be at work)
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     if g.is_none() {
         // only Review mode makes a store
         let opened = match job {
@@ -897,32 +935,42 @@ pub fn run_job(store: &Mutex<Option<review::Store>>, project: &str, job: &Job) -
         };
         match opened {
             Ok(Some(st)) => *g = Some(st),
-            Ok(None) => return JobDone { result: Ok(()), done: vec![], rows: vec![] },
-            Err(e) => return JobDone { result: Err(e), done: vec![], rows: vec![] },
+            Ok(None) => return JobDone::of(Ok(())),
+            Err(e) => return JobDone::of(Err(e)),
         }
     }
-    let Some(st) = g.as_mut() else { return JobDone { result: Ok(()), done: vec![], rows: vec![] } };
-    let mut done = vec![];
-    let result = match job {
-        Job::Load if st.active() => st.finish(),
-        Job::Load | Job::List => Ok(()),
+    let Some(st) = g.as_mut() else { return JobDone::of(Ok(())) };
+    let mut out = JobDone::of(Ok(()));
+    out.result = match job {
+        Job::Load | Job::List => {
+            let r = if st.owed() && *job == Job::Load { st.finish_unseen() } else { Ok(()) };
+            st.refresh();
+            r
+        }
         Job::Prepare(_) => st.prepare(),
-        Job::Finish => st.finish(),
+        Job::Finish { trace, more } => st.finish(trace, *more),
         Job::Disarm => st.disarm(),
-        Job::Accept(files) | Job::Reject(files) => {
+        Job::Accept(files) => {
+            let (done, r) = st.accept(files);
+            out.done = done;
+            r
+        }
+        Job::Reject(files) => {
+            let r = st.reject(files);
+            (out.done, out.kept) = (r.done, r.kept);
             let mut first = Ok(());
-            for f in files {
-                let r = if matches!(job, Job::Accept(_)) { st.accept(f) } else { st.reject(f) };
-                match r {
-                    Ok(()) => done.push(f.clone()),
-                    Err(e) if first.is_ok() => first = Err(e),
-                    Err(_) => {}
+            for (f, why) in r.left {
+                match why {
+                    review::Refused::Changed => out.changed.push(f),
+                    review::Refused::Failed(e) if first.is_ok() => first = Err(e),
+                    review::Refused::Failed(_) => {}
                 }
             }
-            first
+            first.and(r.saved)
         }
     };
-    JobDone { result, done, rows: st.changes().into_iter().map(Row::new).collect() }
+    out.rows = st.changes().into_iter().map(Row::new).collect();
+    out
 }
 
 /// What the agent is told with its next message about files the user put back.
@@ -1137,6 +1185,30 @@ impl CodeState {
         self.engine = None;
     }
 
+    /// At quit, once the agent and all it started have ended: lists what a reviewed task changed, so
+    /// what the user does afterwards isn't taken for the agent's. Waits `within` at most; what isn't
+    /// done by then is worked out at the next start, with every file nobody can vouch for marked.
+    pub fn end_review(&mut self, within: Duration) {
+        let end = Instant::now() + within;
+        // (a message or a plan still waiting for its snapshot never goes)
+        self.held = None;
+        self.pending_build = None;
+        self.settle_review(end);
+        if std::mem::take(&mut self.review.armed) {
+            self.review.helper = false;
+            self.list_changes(false);
+            self.settle_review(end);
+        }
+    }
+
+    fn settle_review(&mut self, end: Instant) {
+        self.pump_review();
+        while !self.review_idle() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+            self.pump_review();
+        }
+    }
+
 
 
 
@@ -1207,7 +1279,7 @@ impl CodeState {
         self.projects.truncate(MAX_PROJECTS);
         self.out.push(Out::Projects(self.projects.clone()));
         self.project = Some(dir.clone());
-        self.review = Review { project: Some(dir), ..Review::default() };
+        self.review = Review { unheard: review::load_unheard(Path::new(&dir)), project: Some(dir), ..Review::default() };
         self.queue_job(Job::Load);
         self.send_cmd(Cmd::ListSessions { limit: Some(200) });
         self.focus_input = true;
@@ -1268,6 +1340,11 @@ impl CodeState {
 
     /// Stops what runs in the current session and clears the transcript.
     pub fn leave_session(&mut self) {
+        // the note about rejected files is for the session that made them: it hears when it's back
+        if let Some(sid) = self.session.clone().or(self.reattach.clone()) {
+            self.keep_rejected(&sid);
+        }
+        self.review.rejected.clear();
         if let Some(sid) = self.session.take() {
             if self.running {
                 self.send_cmd(Cmd::Cancel { session_id: sid.clone() });
@@ -1298,8 +1375,31 @@ impl CodeState {
         self.msg_count = 0;
         self.todos = None;
         self.stopping = false;
-        // the note about rejected files is for the session that made them
-        self.review.rejected.clear();
+    }
+
+    /// Puts the files rejected in session `sid`, not told yet, with those that wait for it.
+    fn keep_rejected(&mut self, sid: &str) {
+        for f in std::mem::take(&mut self.review.rejected) {
+            self.tell_later(sid, f);
+        }
+        self.save_unheard();
+    }
+
+    fn tell_later(&mut self, sid: &str, file: String) {
+        let list = self.review.unheard.entry(sid.to_string()).or_default();
+        if !list.contains(&file) {
+            list.push(file);
+        }
+    }
+
+    /// Keeps on disk what no agent has heard yet of the files rejected.
+    fn save_unheard(&self) {
+        let Some(project) = &self.review.project else { return };
+        let mut all = self.review.unheard.clone();
+        if let Some(sid) = self.session.as_ref().or(self.reattach.as_ref()).filter(|_| !self.review.rejected.is_empty()) {
+            all.entry(sid.clone()).or_default().extend(self.review.rejected.iter().cloned());
+        }
+        review::save_unheard(Path::new(project), &all);
     }
 
     /// A fresh session, created on the first message.
@@ -1323,6 +1423,7 @@ impl CodeState {
         self.leave_session();
         self.title = self.sessions.iter().find(|s| s.session_id == id).and_then(|s| s.title.clone());
         self.session = Some(id.clone());
+        self.review.rejected = self.review.unheard.remove(&id).unwrap_or_default();
         self.send_cmd(Cmd::AttachSession { session_id: id.clone() });
         self.get_history(&id, Hist::Rebuild);
         self.send_cmd(Cmd::GetTodoState { session_id: id });
@@ -1489,6 +1590,7 @@ impl CodeState {
         if !rejected.is_empty() {
             content.push_str(&rejected_note(&rejected));
             self.note(Glyph::Undo, told_rejected(&rejected), Tone::Faint);
+            self.save_unheard();
         }
         // in Plan mode the agent hears, with each task, that it only reads and plans
         if self.mode() == ApprovalMode::Plan {
@@ -1516,8 +1618,7 @@ impl CodeState {
             // (what a subagent changed since the last turn is listed first: a snapshot on its own
             // would take it for the user's)
             if std::mem::take(&mut self.review.helper) && std::mem::take(&mut self.review.armed) {
-                self.note_review_task();
-                self.queue_job(Job::Finish);
+                self.list_changes(false);
             }
             self.queue_job(Job::Prepare(Then::Send(id)));
             return;
@@ -1585,7 +1686,12 @@ impl CodeState {
         let mut pics = h.pics;
         pics.append(&mut self.pics);
         self.pics = pics;
-        self.review.rejected = h.rejected;
+        for f in h.rejected {
+            if !self.review.rejected.contains(&f) {
+                self.review.rejected.push(f);
+            }
+        }
+        self.save_unheard();
         self.focus_input = true;
     }
 
@@ -1610,6 +1716,10 @@ impl CodeState {
                 s.open = s.kind() == Kind::Run;
             } else {
                 s.open = false;
+            }
+            let runs = (s.state == StepState::Running && reach(s).is_some_and(|r| r != Reach::Named)).then(|| s.call_id.clone());
+            if let Some(id) = runs {
+                self.trace(|t, _| t.starts(&id));
             }
             self.send_cmd(Cmd::PermissionResponse { session_id: sid, request_id: rid, decision: d });
         }
@@ -1836,7 +1946,7 @@ impl CodeState {
                 let done = match rx.try_recv() {
                     Ok(d) => d,
                     Err(TryRecvError::Empty) => return,
-                    Err(TryRecvError::Disconnected) => JobDone { result: Err("The review store stopped unexpectedly.".into()), done: vec![], rows: vec![] },
+                    Err(TryRecvError::Disconnected) => JobDone::of(Err("The review store stopped unexpectedly.".into())),
                 };
                 let job = job.clone();
                 self.review.running = None;
@@ -1854,7 +1964,7 @@ impl CodeState {
                 ctx.request_repaint();
             });
             if started.is_err() {
-                self.job_done(job, JobDone { result: Err("Couldn't start the review store.".into()), done: vec![], rows: vec![] });
+                self.job_done(job, JobDone::of(Err("Couldn't start the review store.".into())));
                 continue;
             }
             self.review.running = Some((job, rx));
@@ -1898,49 +2008,97 @@ impl CodeState {
         }
         self.review.armed = true;
         if self.review.rows.is_empty() {
-            self.review.agent_files.clear();
             self.review.term_used = false;
         }
-        self.review.turn_from = self.items.len();
         self.review.term_mark = Some(self.term.activity);
         if self.term.busy {
             self.review.term_used = true;
         }
-    }
-
-    /// A reviewed task ended: the files the agent's edits named, and whether the terminal was used.
-    pub fn note_review_task(&mut self) {
-        let project = self.review.project.clone().unwrap_or_default();
-        let from = self.review.turn_from.min(self.items.len());
-        let named: Vec<String> = self.items[from..]
+        // what of the agent's runs already: this turn's first call, commands in the background, its
+        // terminals
+        let on: Vec<String> = self
+            .items
             .iter()
             .filter_map(|it| match it {
-                Item::Step(s) if !matches!(s.state, StepState::Denied | StepState::Waiting) => Some(files_named(s, &project)),
+                Item::Step(s) if s.background.as_ref().is_some_and(agent::Background::running) || (s.name == "terminal_open" && s.state == StepState::Done) => Some(s.call_id.clone()),
+                Item::Step(s) if s.state == StepState::Running && reach(s).is_some_and(|r| r != Reach::Named) => Some(s.call_id.clone()),
                 _ => None,
             })
-            .flatten()
             .collect();
-        self.review.agent_files.extend(named);
+        self.review.trace = review::Trace::default();
+        let helper = self.review.helper;
+        self.trace(|t, _| {
+            on.iter().for_each(|id| t.starts(id));
+            if helper {
+                t.starts(HELPER);
+            }
+        });
+    }
+
+    /// Notes something of the reviewed task in flight, on disk too.
+    fn trace(&mut self, f: impl FnOnce(&mut review::Trace, &Path)) {
+        let Some(project) = self.review.project.as_ref().filter(|_| self.review.armed) else { return };
+        let project = Path::new(project);
+        let t = &mut self.review.trace;
+        f(t, project);
+        t.session = self.session.clone().or(self.reattach.clone());
+        t.term |= self.term.busy || self.review.term_mark.is_some_and(|m| m != self.term.activity);
+        review::save_trace(project, t);
+    }
+
+    /// A call of the reviewed task ended: the files it wrote, or when it ran.
+    fn trace_done(&mut self, call_id: &str) {
+        if !self.review.armed {
+            return;
+        }
+        let Some(Item::Step(s)) = self.step_at(call_id).map(|i| &self.items[i]) else { return };
+        let (id, secs, done, how) = (s.call_id.clone(), s.secs.unwrap_or(0.0), s.state == StepState::Done, reach(s));
+        if s.state == StepState::Denied {
+            return self.trace(|t, _| t.waits(&id));
+        }
+        let project = self.review.project.clone().unwrap_or_default();
+        let files = files_named(s, &project);
+        match how {
+            // (an edit that failed may have written something, and one that names no file of the
+            // project may have reached one another way)
+            Some(Reach::Named) if done && !files.is_empty() => self.trace(|t, p| files.iter().for_each(|f| t.wrote(p, f))),
+            Some(Reach::Named | Reach::While) => self.trace(|t, _| t.ends(&id, secs)),
+            Some(Reach::On) => self.trace(|t, _| t.starts(&id)),
+            None => {}
+        }
+    }
+
+    /// A reviewed task ended (`more`: but a subagent of it works on): lists what it changed.
+    pub fn list_changes(&mut self, more: bool) {
         if self.review.term_mark.take().is_some_and(|m| m != self.term.activity) || self.term.busy {
             self.review.term_used = true;
+            self.review.trace.term = true;
+        }
+        let t = &mut self.review.trace;
+        if let Some(sid) = self.session.as_ref().or(self.reattach.as_ref()) {
+            t.session = Some(sid.clone());
+        }
+        let trace = Box::new(if more { t.clone() } else { std::mem::take(t) });
+        self.queue_job(Job::Finish { trace, more });
+        if more {
+            self.review.trace.term = false;
+            self.review.term_mark = Some(self.term.activity);
         }
     }
 
     pub fn job_done(&mut self, job: Job, done: JobDone) {
         // the rows keep their open diffs
-        let was: HashMap<String, (bool, bool)> = self.review.rows.iter().map(|r| (r.change.path.clone(), (r.open, r.all))).collect();
+        let was: HashMap<String, (bool, bool, Option<String>)> = self.review.rows.iter().map(|r| (r.change.path.clone(), (r.open, r.all, r.change.by.clone()))).collect();
         self.review.rows = done.rows;
         // a few files show their diffs straight away
         let few = self.review.rows.len() <= 3;
-        let used = self.review.term_used;
         for r in &mut self.review.rows {
-            (r.open, r.all) = was.get(&r.change.path).copied().unwrap_or((few, false));
-            r.yours = used && !self.review.agent_files.contains(&r.change.path);
+            (r.open, r.all) = was.get(&r.change.path).map_or((few, false), |(open, all, _)| (*open, *all));
         }
         if self.review.confirm_reject.as_ref().is_some_and(|f| !self.review.rows.iter().any(|r| &r.change.path == f)) {
-            self.review.confirm_reject = None;
+            (self.review.confirm_reject, self.review.confirm_mark) = (None, None);
         }
-        if matches!(job, Job::Finish | Job::Load) && !self.review.rows.is_empty() {
+        if matches!(job, Job::Finish { .. } | Job::Load) && !self.review.rows.is_empty() {
             self.review.collapsed = false;
         }
         let noted = matches!(job, Job::Prepare(_)).then_some(done.result.is_ok());
@@ -1957,16 +2115,10 @@ impl CodeState {
             },
             (Job::Prepare(Then::Send(id)), Err(e)) => {
                 if let Some(h) = self.held.take_if(|h| h.id == id) {
-                    self.items.truncate(h.at);
-                    self.input = h.text;
-                    if self.pics.is_empty() {
-                        self.pics = h.pics;
-                    }
-                    self.review.rejected = h.rejected;
                     self.running = false;
                     self.phase.clear();
                     self.turn_t0 = None;
-                    self.focus_input = true;
+                    self.give_back(h);
                 }
                 // (a message sent since waits for its own snapshot)
                 if self.held.is_none() {
@@ -2018,11 +2170,31 @@ impl CodeState {
                 let what = if self.engine.as_ref().is_some_and(|e| e.name == "dsh") { "the agent can't change anything in this turn" } else { "this turn's changes can't be reviewed" };
                 self.note(Glyph::Warning, format!("Review mode couldn't take its snapshot, so {what}. {e}"), Tone::Err);
             }
-            (Job::Reject(_), r) => {
-                for f in done.done {
-                    if !self.review.rejected.contains(&f) {
-                        self.review.rejected.push(f);
+            (Job::Reject(asked), r) => {
+                // the agent that made each hears of it: this session's, or another's when it's back
+                let here = self.session.clone().or(self.reattach.clone());
+                for f in &done.done {
+                    match was.get(f).and_then(|(_, _, by)| by.clone()) {
+                        Some(by) if Some(&by) != here.as_ref() => self.tell_later(&by, f.clone()),
+                        _ if self.review.rejected.contains(f) => {}
+                        _ => self.review.rejected.push(f.clone()),
                     }
+                }
+                self.save_unheard();
+                match &done.changed[..] {
+                    [] => {}
+                    // one the user picked: they're asked about the version there is now
+                    [f] if asked.len() == 1 => {
+                        self.review.confirm_reject = Some(f.clone());
+                        self.review.confirm_mark = self.review.rows.iter().find(|r| &r.change.path == f).map(|r| r.change.mark);
+                    }
+                    files => {
+                        let (it, was) = if files.len() == 1 { ("it was", "it") } else { ("they were", "them") };
+                        self.out.push(Out::ToastErr(format!("{} changed after {it} listed, so nothing was done to {was}. Look again, then reject one by one.", file_list(files))));
+                    }
+                }
+                if let (Some(dir), true) = (done.kept, r.is_ok() && done.changed.is_empty()) {
+                    self.out.push(Out::Toast(format!("Rejected {}. What was there is kept for 30 days in {}", file_list(&done.done), dir.display())));
                 }
                 if let Err(e) = r {
                     self.out.push(Out::ToastErr(e));
@@ -2051,16 +2223,20 @@ impl CodeState {
         self.pump_pics(env);
         let evs = match self.engine.as_mut() {
             Some(e) => e.poll(),
-            None => return,
+            // (the screen was left: no agent runs, but a review may have to end)
+            None => {
+                if self.review.armed && !self.running {
+                    self.review.helper = false;
+                    self.end_reviewed_task();
+                }
+                return self.pump_review();
+            }
         };
         for ev in evs {
             self.on_event(ev);
         }
         if self.review.armed && !self.running && !self.review.helper {
-            self.review.armed = false;
-            self.review.last_end = Some(Instant::now());
-            self.note_review_task();
-            self.queue_job(Job::Finish);
+            self.end_reviewed_task();
         }
         self.pump_review();
         if self.running {
@@ -2069,6 +2245,12 @@ impl CodeState {
         self.pump_models();
         self.poll_compaction();
         self.poll_ctx_query();
+    }
+
+    fn end_reviewed_task(&mut self) {
+        self.review.armed = false;
+        self.review.last_end = Some(Instant::now());
+        self.list_changes(false);
     }
 
     pub fn poll_ctx_query(&mut self) {
@@ -2141,6 +2323,7 @@ impl CodeState {
                 // as it would have. If it can't yet (MCP servers wait for an answer), it leaves the
                 // screen instead: what's sent next starts another session.
                 if let Some(id) = self.reattach.take().filter(|_| self.held.is_none() && self.queued_send.is_none()) {
+                    self.keep_rejected(&id);
                     self.resume(id.clone());
                     if self.session.as_deref() != Some(id.as_str()) {
                         self.leave_session();
@@ -2393,8 +2576,10 @@ impl CodeState {
             Ev::TextDone { .. } | Ev::MessageAccepted { .. } | Ev::Ok | Ev::Unknown => {}
             // (dsh only; the egui screen runs jcode)
             Ev::ToolBackground { call_id, background, .. } => {
+                let runs = background.running();
                 if let Some(s) = self.step_mut(&call_id) {
                     s.background = Some(background);
+                    self.trace(|t, _| if runs { t.starts(&call_id) } else { t.ends(&call_id, 0.0) });
                 }
             }
             Ev::ReasoningDelta { text, .. } => match self.items.last_mut() {
@@ -2444,6 +2629,9 @@ impl CodeState {
                     if s.request.is_none() {
                         s.state = StepState::Running;
                         s.t0.get_or_insert_with(Instant::now);
+                        if reach(s).is_some_and(|r| r != Reach::Named) {
+                            self.trace(|t, _| t.starts(&call_id));
+                        }
                     }
                 }
             }
@@ -2501,6 +2689,7 @@ impl CodeState {
                         self.turn_steps = self.turn_steps.saturating_sub(dropped);
                     }
                 }
+                self.trace_done(&call_id);
                 self.count_failure(failed);
             }
             Ev::PermissionRequest { request_id, tool_name, description, call_id, input, reason, .. } => {
@@ -2539,6 +2728,8 @@ impl CodeState {
                     s.description = description;
                     s.reason = reason;
                     s.open = true;
+                    let id = s.call_id.clone();
+                    self.trace(|t, _| t.waits(&id));
                 }
                 if self.input.trim().is_empty() {
                     self.blur_input = true;
@@ -2607,9 +2798,8 @@ impl CodeState {
                 self.review.helper = std::mem::take(&mut self.review.stays) && self.review.armed;
                 if self.review.helper {
                     // what's changed so far is listed; the next end of a turn lists the rest
-                    self.note_review_task();
-                    self.review.term_mark = Some(self.term.activity);
-                    self.queue_job(Job::Finish);
+                    self.trace(|t, _| t.starts(HELPER));
+                    self.list_changes(true);
                 }
                 self.close_thinking(None);
                 // anything still waiting or running won't finish now
@@ -3011,11 +3201,20 @@ impl CodeState {
             Act::Mode(m) => self.set_approval_mode(m),
             Act::Accept(files) => self.queue_job(Job::Accept(files)),
             Act::Reject(files) => {
-                self.review.confirm_reject = None;
+                let (asked, mark) = (self.review.confirm_reject.take(), self.review.confirm_mark.take());
+                let shown = |f: &String| match mark {
+                    // the version the user said yes to, not one listed since
+                    Some(m) if asked.as_ref() == Some(f) => Some(m),
+                    _ => self.review.rows.iter().find(|r| &r.change.path == f).map(|r| r.change.mark),
+                };
+                let files = files.into_iter().filter_map(|f| shown(&f).map(|m| (f, m))).collect();
                 self.queue_job(Job::Reject(files));
             }
-            Act::RejectAsk(file) => self.review.confirm_reject = Some(file),
-            Act::RejectCancel => self.review.confirm_reject = None,
+            Act::RejectAsk(file) => {
+                self.review.confirm_mark = self.review.rows.iter().find(|r| r.change.path == file).map(|r| r.change.mark);
+                self.review.confirm_reject = Some(file);
+            }
+            Act::RejectCancel => (self.review.confirm_reject, self.review.confirm_mark) = (None, None),
             Act::ReviewToggle(i) => {
                 if let Some(r) = self.review.rows.get_mut(i) {
                     r.open = !r.open;
@@ -3048,7 +3247,7 @@ impl CodeState {
     }
 
     /// The files "Reject all" puts back: those that can be, but not files that may hold the user's
-    /// own changes from the terminal (each of those asks first).
+    /// own changes (each of those asks first).
     pub fn reject_all_files(&self) -> Vec<String> {
         self.review.rows.iter().filter(|r| r.change.can_reject && !r.yours).map(|r| r.change.path.clone()).collect()
     }
@@ -3098,6 +3297,33 @@ pub fn resolve(project: Option<&str>, file: &str) -> PathBuf {
     match project {
         Some(dir) if p.is_relative() => Path::new(dir).join(p),
         _ => p.to_path_buf(),
+    }
+}
+
+/// The name a review's trace has for subagents that work on after their turn.
+const HELPER: &str = "subagents";
+
+/// Which files a call may change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// Those it names.
+    Named,
+    /// Any, while it runs.
+    While,
+    /// Any, and what it started goes on after it: a terminal, a subagent.
+    On,
+}
+
+/// `None`: the call changes nothing.
+fn reach(s: &Step) -> Option<Reach> {
+    match s.kind() {
+        Kind::Edit | Kind::Write | Kind::Patch => Some(Reach::Named),
+        Kind::Read | Kind::Search | Kind::Todo | Kind::Web => None,
+        _ if panel_tool(s).is_some() => None,
+        Kind::Run | Kind::Mcp => Some(Reach::While),
+        Kind::Other if ["subagent", "subagent_fork", "send_message"].contains(&s.name.as_str()) => Some(Reach::On),
+        Kind::Other if crate::dsh::policy::FREE.contains(&s.name.as_str()) || ["web_fetch", "web_search"].contains(&s.name.as_str()) => None,
+        Kind::Other => Some(Reach::On),
     }
 }
 
@@ -3801,10 +4027,6 @@ mod tests {
         Item::Step(Box::new(s))
     }
 
-    fn changed(path: &str) -> review::Change {
-        review::Change { path: path.into(), kind: review::ChangeKind::Modified, before: review::Content::Text("a\n".into()), after: review::Content::Text("b\n".into()), can_reject: true }
-    }
-
     #[test]
     fn files_the_agents_edits_name_are_found_relative_to_the_project() {
         let p = "/home/u/proj";
@@ -3825,46 +4047,120 @@ mod tests {
         assert!(named(step("bash", json!({"command": "touch x"}), StepState::Done)).is_empty());
     }
 
+    /// The agent's command `id` runs, and does `work`.
+    fn command(c: &mut CodeState, id: &str, work: impl FnOnce()) {
+        let sid = c.session.clone().unwrap();
+        c.on_event(Ev::ToolCall { session_id: sid.clone(), call_id: id.into(), name: "bash".into(), input: json!({"command": "make"}) });
+        c.on_event(Ev::ToolExec { session_id: sid.clone(), call_id: id.into(), name: "bash".into() });
+        work();
+        c.on_event(Ev::ToolDone { session_id: sid, call_id: id.into(), name: "bash".into(), output: String::new(), error: None });
+    }
+
+    /// The agent writes `file` with its own tool.
+    fn agent_writes(c: &mut CodeState, id: &str, file: &Path, text: &str) {
+        let sid = c.session.clone().unwrap();
+        c.on_event(Ev::ToolCall { session_id: sid.clone(), call_id: id.into(), name: "write".into(), input: json!({"file_path": file, "content": text}) });
+        c.on_event(Ev::ToolExec { session_id: sid.clone(), call_id: id.into(), name: "write".into() });
+        std::fs::write(file, text).unwrap();
+        c.on_event(Ev::ToolDone { session_id: sid, call_id: id.into(), name: "write".into(), output: String::new(), error: None });
+    }
+
     #[test]
     fn review_marks_files_changed_while_the_terminal_was_used() {
-        let mut c = screen();
-        c.review.project = Some("/home/u/proj".into());
-        let finish = |c: &mut CodeState| {
-            let rows = vec![Row::new(changed("src/a.rs")), Row::new(changed("notes.txt")), Row::new(changed("denied.rs"))];
-            c.job_done(Job::Finish, JobDone { result: Ok(()), done: vec![], rows });
-        };
+        let dir = project_dir("review-terminal");
+        let path = |f: &str| Path::new(&dir).join(f);
+        std::fs::create_dir_all(path("src")).unwrap();
+        for f in ["src/a.rs", "notes.txt", "denied.rs"] {
+            std::fs::write(path(f), "a\n").unwrap();
+        }
+        let env = test_env();
+        let (mut c, _log) = recorded();
+        c.projects = vec![dir.clone()];
+        c.open_project(dir.clone());
+        c.set_approval_mode(ApprovalMode::Review);
+        c.session = Some("s".into());
         let yours = |c: &CodeState| c.review.rows.iter().filter(|r| r.yours).map(|r| r.change.path.clone()).collect::<Vec<_>>();
         let task = |c: &mut CodeState, during: &dyn Fn(&mut CodeState)| {
-            c.arm_review();
+            c.input = "work".into();
+            c.send(&env);
+            settle(c);
             during(c);
-            c.review.armed = false;
-            c.note_review_task();
-            finish(c);
+            c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+            c.pump(&env);
+            settle(c);
         };
 
         // a task without the terminal: nothing is marked
-        task(&mut c, &|c| c.items.push(step("edit", json!({"file_path": "src/a.rs", "old_string": "a", "new_string": "b"}), StepState::Done)));
-        assert!(yours(&c).is_empty());
+        task(&mut c, &|c| {
+            agent_writes(c, "w1", &path("src/a.rs"), "b\n");
+            command(c, "b1", || std::fs::write(path("made.txt"), "b\n").unwrap());
+        });
+        assert_eq!(c.review.rows.len(), 2);
+        assert!(yours(&c).is_empty(), "{:?}", yours(&c));
+        assert_eq!(c.review.banner(), "");
 
         // Enter in the terminal during the next one: the files the agent's edits didn't name are
-        // marked (a denied edit isn't the agent's change)
+        // marked (a denied edit isn't the agent's change), but not those of the task before
         task(&mut c, &|c| {
-            c.items.push(step("edit", json!({"file_path": "/home/u/proj/denied.rs", "old_string": "a", "new_string": "b"}), StepState::Denied));
+            agent_writes(c, "w2", &path("src/a.rs"), "c\n");
+            command(c, "b2", || {
+                std::fs::write(path("notes.txt"), "b\n").unwrap();
+                std::fs::write(path("denied.rs"), "b\n").unwrap();
+            });
             // (Enter in the terminal)
             c.term.activity += 1;
         });
-        assert_eq!(yours(&c), ["notes.txt", "denied.rs"]);
+        assert_eq!(yours(&c), ["denied.rs", "notes.txt"]);
+        assert!(c.review.banner().contains("TERMINAL"));
+        assert_eq!(c.reject_all_files(), ["made.txt", "src/a.rs"]);
         // rejecting one of them asks first
-        c.act(Act::RejectAsk("notes.txt".into()), &test_env());
+        c.act(Act::RejectAsk("notes.txt".into()), &env);
         assert_eq!(c.review.confirm_reject.as_deref(), Some("notes.txt"));
+        assert!(c.review.question().unwrap().contains("terminal"));
         assert!(c.review.jobs.is_empty(), "nothing is rejected before the yes");
 
-        // typing without Enter isn't use; a list emptied by accepting or rejecting starts afresh
-        c.job_done(Job::List, JobDone { result: Ok(()), done: vec![], rows: vec![] });
+        // the marks outlive the app: they're there when the project opens again
+        let mut c = CodeState::new(Repaint::default(), jcode_starter(), vec![dir.clone()], &BTreeMap::new(), &BTreeMap::new());
+        c.open_project(dir.clone());
+        settle(&mut c);
+        assert_eq!(yours(&c), ["denied.rs", "notes.txt"]);
+        c.job_done(Job::List, JobDone { result: Ok(()), done: vec![], changed: vec![], kept: None, rows: vec![] });
         assert_eq!(c.review.confirm_reject, None);
-        // (typing without Enter)
-        task(&mut c, &|_| {});
-        assert!(yours(&c).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The user edits in their own editor while the agent works: nothing of the agent's ran that
+    /// could have written those files, so Reject all leaves them.
+    #[test]
+    fn what_the_user_edits_beside_the_agent_isnt_the_agents() {
+        let dir = project_dir("review-beside");
+        let path = |f: &str| Path::new(&dir).join(f);
+        std::fs::write(path("a.txt"), "a\n").unwrap();
+        std::fs::write(path("notes.txt"), "notes\n").unwrap();
+        let env = test_env();
+        let (mut c, _log) = recorded();
+        c.projects = vec![dir.clone()];
+        c.open_project(dir.clone());
+        c.set_approval_mode(ApprovalMode::Review);
+        c.session = Some("s".into());
+        c.input = "work".into();
+        c.send(&env);
+        settle(&mut c);
+        agent_writes(&mut c, "w1", &path("a.txt"), "the agent's\n");
+        std::fs::write(path("notes.txt"), "an hour of the user's\n").unwrap();
+        std::fs::write(path("mine.txt"), "the user's\n").unwrap();
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env);
+        settle(&mut c);
+        assert_eq!(c.review.rows.len(), 3);
+        assert_eq!(c.reject_all_files(), ["a.txt"]);
+        c.act(Act::Reject(c.reject_all_files()), &env);
+        settle(&mut c);
+        assert_eq!(std::fs::read_to_string(path("a.txt")).unwrap(), "a\n");
+        assert_eq!(std::fs::read_to_string(path("notes.txt")).unwrap(), "an hour of the user's\n");
+        assert!(path("mine.txt").exists());
+        assert!(c.review.banner().contains("YOURS?"), "{}", c.review.banner());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -4545,9 +4841,11 @@ mod tests {
         let send_at = at(&|c| matches!(c, Cmd::SendMessage { content, .. } if content == "change things"));
         assert!(mode_at < send_at);
         // the agent's work
-        std::fs::write(path("a.txt"), "two\n").unwrap();
-        std::fs::remove_file(path("b.txt")).unwrap();
-        std::fs::write(path("c.txt"), "new\n").unwrap();
+        command(&mut c, "b1", || {
+            std::fs::write(path("a.txt"), "two\n").unwrap();
+            std::fs::remove_file(path("b.txt")).unwrap();
+            std::fs::write(path("c.txt"), "new\n").unwrap();
+        });
         c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
         c.pump(&env);
         settle(&mut c);
@@ -5443,8 +5741,10 @@ mod tests {
         assert_eq!(messages(&log), ["second try"]);
         assert!(c.review.armed);
         // the agent's work
-        std::fs::write(path("a.txt"), "the agent's text\n").unwrap();
-        std::fs::write(path("new.txt"), "the agent's file\n").unwrap();
+        command(&mut c, "b1", || {
+            std::fs::write(path("a.txt"), "the agent's text\n").unwrap();
+            std::fs::write(path("new.txt"), "the agent's file\n").unwrap();
+        });
         c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
         c.pump(&env);
         settle(&mut c);
@@ -5686,5 +5986,348 @@ mod own_turns {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(answers(&log).last(), Some(&(9, false)));
         assert!(!c.review.armed && !c.review.helper);
+    }
+}
+
+/// Audit (safety, merges): what Review may do to the user's files. (Each failed on a58c1b3.)
+#[cfg(test)]
+mod review_safety {
+    use super::*;
+
+    struct Recorder(Arc<Mutex<Vec<Cmd>>>);
+    impl agent::Backend for Recorder {
+        fn name(&self) -> &'static str {
+            "dsh"
+        }
+        fn run(self: Box<Self>, link: agent::Link) {
+            while let Ok(c) = link.recv() {
+                self.0.lock().unwrap().push(c);
+            }
+        }
+    }
+    fn env() -> Env {
+        Env { status: Status::Ready, n_ctx: 32_768, model_name: "m".into(), model_id: "x".into(), sizes: (14.0, 13.0, 12.0), sidebar_open: true, port: 18099, remote: false, think: Effort::High, memory: false }
+    }
+    fn settle(c: &mut CodeState) {
+        let t0 = Instant::now();
+        while !c.review_idle() && t0.elapsed() < Duration::from_secs(10) {
+            c.pump_review();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(c.review_idle());
+    }
+    fn dir(n: &str) -> String {
+        let d = std::env::temp_dir().join(format!("lp-am-{n}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        crate::platform::fs::canonicalize(&d).unwrap().to_string_lossy().into_owned()
+    }
+    fn open(n: &str) -> (CodeState, Arc<Mutex<Vec<Cmd>>>, String) {
+        let d = dir(n);
+        std::fs::write(Path::new(&d).join("a.txt"), "the user's text\n").unwrap();
+        let log = Arc::new(Mutex::new(vec![]));
+        let mut c = CodeState::new(Repaint::default(), jcode_starter(), vec![], &BTreeMap::new(), &BTreeMap::new());
+        c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), Repaint::default()));
+        c.server = Some("recorder".into());
+        c.projects = vec![d.clone()];
+        c.open_project(d.clone());
+        settle(&mut c);
+        c.set_approval_mode(ApprovalMode::Review);
+        c.session = Some("s".into());
+        (c, log, d)
+    }
+    /// The next start of the program, with the same project.
+    fn again(d: &str) -> (CodeState, Arc<Mutex<Vec<Cmd>>>) {
+        let log = Arc::new(Mutex::new(vec![]));
+        let mut c = CodeState::new(Repaint::default(), jcode_starter(), vec![d.to_string()], &BTreeMap::new(), &BTreeMap::new());
+        c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), Repaint::default()));
+        c.server = Some("recorder".into());
+        c.open_project(d.to_string());
+        settle(&mut c);
+        (c, log)
+    }
+    fn hello() -> Ev {
+        Ev::HelloOk { version: 1, server: "recorder".into(), capabilities: vec![] }
+    }
+    /// The session's transcript arrives (nothing is sent before it).
+    fn transcript(c: &mut CodeState) {
+        let session_id = c.session.clone().unwrap();
+        c.on_event(Ev::History { session_id, messages: vec![] });
+    }
+    fn messages(log: &Arc<Mutex<Vec<Cmd>>>) -> Vec<String> {
+        std::thread::sleep(Duration::from_millis(80));
+        log.lock().unwrap().iter().filter_map(|c| if let Cmd::SendMessage { content, .. } = c { Some(content.clone()) } else { None }).collect()
+    }
+    fn task_and_reject(c: &mut CodeState, d: &str) {
+        c.input = "work".into();
+        c.send(&env());
+        settle(c);
+        std::fs::write(Path::new(d).join("a.txt"), "the agent's text\n").unwrap();
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env());
+        settle(c);
+        c.act(Act::Reject(vec!["a.txt".into()]), &env());
+        settle(c);
+        assert_eq!(std::fs::read_to_string(Path::new(d).join("a.txt")).unwrap(), "the user's text\n");
+    }
+
+    #[test]
+    fn control_the_agent_hears_of_a_rejected_file() {
+        let (mut c, log, d) = open("ctl");
+        task_and_reject(&mut c, &d);
+        c.input = "go on".into();
+        c.send(&env());
+        settle(&mut c);
+        assert!(messages(&log).last().unwrap().contains("a.txt"));
+    }
+
+    /// The Code screen is left (Ctrl+1) and opened again: qt/src/code.rs `park`, then HelloOk.
+    #[test]
+    fn the_agent_hears_of_a_rejected_file_after_the_screen_was_left() {
+        let (mut c, log, d) = open("park");
+        task_and_reject(&mut c, &d);
+        // park()
+        c.reattach = c.session.take();
+        c.server = None;
+        c.hist.clear();
+        // the next engine
+        c.on_event(hello());
+        assert_eq!(c.session.as_deref(), Some("s"), "the same session is back");
+        transcript(&mut c);
+        c.input = "go on".into();
+        c.send(&env());
+        settle(&mut c);
+        let m = messages(&log);
+        assert!(m.last().unwrap().contains("a.txt"), "the agent isn't told its change was put back: {m:?}");
+    }
+
+    /// A snapshot that fails gives the message back over what was typed since.
+    #[test]
+    fn a_failed_snapshot_keeps_what_was_typed_since() {
+        let (mut c, _log, d) = open("typed");
+        c.input = "first".into();
+        // the store can't be written
+        let root = crate::store::root().join("code-review");
+        let name = Path::new(&d).file_name().unwrap().to_string_lossy().into_owned();
+        let store = std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with(&name));
+        if let Some(s) = &store {
+            std::fs::remove_dir_all(s).unwrap();
+            std::fs::write(s, "a file").unwrap();
+        } else {
+            // made on first use: put files in place of the whole folder's children by making the project unreadable
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+        c.send(&env());
+        c.input = "typed while the snapshot was taken".into();
+        settle(&mut c);
+        assert!(!c.running, "the snapshot failed");
+        assert!(c.input.contains("first") && c.input.contains("typed while"), "composer now holds only: {:?}", c.input);
+        if let Some(s) = store { let _ = std::fs::remove_file(s); }
+    }
+
+    /// LocalLM is quit in the middle of a reviewed task (`shutdown`, as qt/src/code.rs' `Msg::Quit`).
+    /// The user goes on by hand; the next time the project opens, their work isn't the agent's.
+    #[test]
+    fn work_after_quitting_mid_task_isnt_the_agents() {
+        let (mut c, _log, d) = open("quit");
+        let p = |f: &str| Path::new(&d).join(f);
+        std::fs::write(p("b.txt"), "b\n").unwrap();
+        c.input = "work".into();
+        c.send(&env());
+        settle(&mut c);
+        std::fs::write(p("a.txt"), "the agent's text\n").unwrap();
+        assert!(c.running);
+        c.shutdown();
+        drop(c);
+        // days later, in an editor
+        std::fs::write(p("b.txt"), "a day's work of the user's\n").unwrap();
+        std::fs::write(p("mine.txt"), "a new file of the user's\n").unwrap();
+        let mut c = CodeState::new(Repaint::default(), jcode_starter(), vec![d.clone()], &BTreeMap::new(), &BTreeMap::new());
+        c.open_project(d.clone());
+        settle(&mut c);
+        let rows: Vec<(String, bool)> = c.review.rows.iter().map(|r| (r.change.path.clone(), r.yours)).collect();
+        let all = c.reject_all_files();
+        c.act(Act::Reject(all.clone()), &env());
+        settle(&mut c);
+        assert!(
+            p("mine.txt").exists() && std::fs::read_to_string(p("b.txt")).unwrap().contains("day's work"),
+            "listed (path, tagged as the user's): {rows:?}; Reject all took {all:?}; b.txt is now {:?}, mine.txt exists: {}",
+            std::fs::read_to_string(p("b.txt")).unwrap(),
+            p("mine.txt").exists()
+        );
+    }
+
+    /// The user edits a listed file after the task ended (in an editor), then rejects it.
+    #[test]
+    fn reject_says_when_the_file_changed_since_it_was_listed() {
+        let (mut c, _log, d) = open("since");
+        let a = Path::new(&d).join("a.txt");
+        c.input = "work".into();
+        c.send(&env());
+        settle(&mut c);
+        std::fs::write(&a, "the agent's text\n").unwrap();
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env());
+        settle(&mut c);
+        std::fs::write(&a, "the agent's text\nand an hour of the user's\n").unwrap();
+        let shown = format!("{:?}", c.review.rows[0].change.after);
+        c.act(Act::Reject(c.reject_all_files()), &env());
+        settle(&mut c);
+        assert!(std::fs::read_to_string(&a).unwrap().contains("hour of the user's"), "gone unasked; the diff on show had {shown}");
+    }
+
+    /// Leaving in the middle of a task, as the Qt window does it: its changes are listed before the
+    /// program goes, so the user's later work is told apart, and what the agent did can be rejected.
+    #[test]
+    fn quitting_mid_task_lists_what_the_agent_did() {
+        let (mut c, _log, d) = open("quit-list");
+        let p = |f: &str| Path::new(&d).join(f);
+        std::fs::write(p("b.txt"), "b\n").unwrap();
+        c.input = "work".into();
+        c.send(&env());
+        settle(&mut c);
+        c.on_event(Ev::ToolCall { session_id: "s".into(), call_id: "c1".into(), name: "bash".into(), input: serde_json::json!({"command": "make"}) });
+        c.on_event(Ev::ToolExec { session_id: "s".into(), call_id: "c1".into(), name: "bash".into() });
+        std::fs::write(p("a.txt"), "the agent's text\n").unwrap();
+        c.shutdown();
+        c.end_review(Duration::from_secs(10));
+        drop(c);
+        std::fs::write(p("b.txt"), "a day's work of the user's\n").unwrap();
+        std::fs::write(p("mine.txt"), "a new file of the user's\n").unwrap();
+        let (mut c, _log) = again(&d);
+        let rows: Vec<(String, bool)> = c.review.rows.iter().map(|r| (r.change.path.clone(), r.yours)).collect();
+        assert_eq!(rows, [("a.txt".to_string(), false)]);
+        c.act(Act::Reject(c.reject_all_files()), &env());
+        settle(&mut c);
+        assert_eq!(std::fs::read_to_string(p("a.txt")).unwrap(), "the user's text\n");
+        // the session that made it hears of it when it's opened again, also after another start
+        drop(c);
+        let (mut c, log) = again(&d);
+        c.resume("s".into());
+        transcript(&mut c);
+        c.input = "go on".into();
+        c.send(&env());
+        assert!(messages(&log).last().unwrap().contains("a.txt"));
+        // once
+        drop(c);
+        let (mut c, log) = again(&d);
+        c.resume("s".into());
+        transcript(&mut c);
+        c.input = "go on".into();
+        c.send(&env());
+        assert_eq!(messages(&log), ["go on"]);
+    }
+
+    /// The program is killed in the middle: the trace on disk still tells what the agent's own edits
+    /// wrote from what nobody can vouch for.
+    #[test]
+    fn a_crash_mid_task_knows_what_the_agents_edits_wrote() {
+        let (mut c, _log, d) = open("crash");
+        let p = |f: &str| Path::new(&d).join(f);
+        std::fs::write(p("b.txt"), "b\n").unwrap();
+        c.input = "work".into();
+        c.send(&env());
+        settle(&mut c);
+        for f in ["a.txt", "b.txt"] {
+            c.on_event(Ev::ToolCall { session_id: "s".into(), call_id: f.into(), name: "write".into(), input: serde_json::json!({"file_path": f, "content": "x"}) });
+            std::fs::write(p(f), "the agent's text\n").unwrap();
+            c.on_event(Ev::ToolDone { session_id: "s".into(), call_id: f.into(), name: "write".into(), output: String::new(), error: None });
+        }
+        drop(c);
+        std::fs::write(p("b.txt"), "the agent's text\nand the user's\n").unwrap();
+        std::fs::write(p("mine.txt"), "a new file of the user's\n").unwrap();
+        let (c, _log) = again(&d);
+        let rows: Vec<(String, bool)> = c.review.rows.iter().map(|r| (r.change.path.clone(), r.yours)).collect();
+        assert_eq!(rows, [("a.txt".to_string(), false), ("b.txt".to_string(), true), ("mine.txt".to_string(), true)]);
+        assert!(c.review.banner().contains("LocalLM closed before this task ended"), "{}", c.review.banner());
+    }
+
+    /// One file rejected after it changed again: nothing is done, and the user is asked about the
+    /// version there is now. A yes puts it back, unless it changed once more; what was there is kept.
+    #[test]
+    fn a_file_changed_since_it_was_listed_is_asked_about() {
+        let (mut c, _log, d) = open("asked");
+        let a = Path::new(&d).join("a.txt");
+        let now = || std::fs::read_to_string(&a).unwrap();
+        c.input = "work".into();
+        c.send(&env());
+        settle(&mut c);
+        std::fs::write(&a, "the agent's text\n").unwrap();
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env());
+        settle(&mut c);
+        std::fs::write(&a, "the user's hour\n").unwrap();
+        c.act(Act::Reject(vec!["a.txt".into()]), &env());
+        settle(&mut c);
+        assert_eq!((now().as_str(), c.review.confirm_reject.as_deref()), ("the user's hour\n", Some("a.txt")));
+        assert!(c.review.question().is_some());
+        // it changes again, and the list is even made again, while the question is up
+        std::fs::write(&a, "the user's second hour\n").unwrap();
+        c.queue_job(Job::List);
+        settle(&mut c);
+        c.act(Act::Reject(vec!["a.txt".into()]), &env());
+        settle(&mut c);
+        assert_eq!((now().as_str(), c.review.confirm_reject.as_deref()), ("the user's second hour\n", Some("a.txt")));
+        c.act(Act::Reject(vec!["a.txt".into()]), &env());
+        settle(&mut c);
+        assert_eq!(now(), "the user's text\n");
+        let kept = c.take_out().into_iter().find_map(|o| if let Out::Toast(t) = o { t.split_once("days in ").map(|(_, d)| d.to_string()) } else { None }).expect("says where it's kept");
+        assert_eq!(std::fs::read_to_string(Path::new(&kept).join("a.txt")).unwrap(), "the user's second hour\n");
+    }
+
+    /// The screen is left while a subagent works on: the engine goes, and the review ends then, not
+    /// when the screen is next opened.
+    #[test]
+    fn leaving_the_screen_ends_the_review() {
+        let (mut c, _log, d) = open("left");
+        c.input = "work".into();
+        c.send(&env());
+        settle(&mut c);
+        c.on_event(Ev::HelpersWork { session_id: "s".into() });
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env());
+        settle(&mut c);
+        assert!(c.review.armed);
+        std::fs::write(Path::new(&d).join("a.txt"), "the subagent's text\n").unwrap();
+        c.reattach = c.session.take();
+        c.engine = None;
+        c.pump(&env());
+        assert!(!c.review.armed);
+        settle(&mut c);
+        assert_eq!(c.reject_all_files(), ["a.txt"]);
+        std::fs::write(Path::new(&d).join("mine.txt"), "the user's\n").unwrap();
+        c.on_event(hello());
+        c.pump(&env());
+        settle(&mut c);
+        assert_eq!(c.review.rows.len(), 1);
+    }
+
+    /// A file one session's task changed, rejected while another session is open: the one that made
+    /// the change hears of it.
+    #[test]
+    fn the_session_that_made_a_change_hears_it_was_rejected() {
+        let (mut c, log, d) = open("two");
+        c.input = "work".into();
+        c.send(&env());
+        settle(&mut c);
+        std::fs::write(Path::new(&d).join("a.txt"), "the agent's text\n").unwrap();
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        c.pump(&env());
+        settle(&mut c);
+        c.resume("other".into());
+        c.act(Act::Reject(vec!["a.txt".into()]), &env());
+        settle(&mut c);
+        for (sid, hears) in [("other", false), ("s", true)] {
+            c.resume(sid.into());
+            transcript(&mut c);
+            c.input = format!("on in {sid}");
+            c.send(&env());
+            settle(&mut c);
+            let m = messages(&log).last().unwrap().clone();
+            assert!(m.starts_with(&format!("on in {sid}")) && m.contains("a.txt") == hears, "{sid}: {m}");
+            c.on_event(Ev::TurnDone { session_id: sid.into(), success: Some(true), stop_reason: None });
+            c.pump(&env());
+            settle(&mut c);
+        }
     }
 }
