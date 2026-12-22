@@ -166,6 +166,8 @@ Rectangle {
             vramUsed: Backend.vramUsed
             vramTotal: Backend.vramTotal
             remote: Backend.remote
+            detail: Backend.serverDetail
+            preset: Backend.presetNow
             sideName: Backend.sideName
             sideState: Backend.sideState
             onSidePowerClicked: sideRunning ? Backend.stopModel() : Backend.startModel()

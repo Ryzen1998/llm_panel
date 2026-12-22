@@ -103,8 +103,8 @@ pub fn base_url(prof: &ModelProfile) -> String {
 }
 
 fn key_or(prof: &ModelProfile, none: &str) -> String {
-    let k = prof.api_key.trim();
-    if k.is_empty() { none.to_string() } else { k.to_string() }
+    let k = prof.request_key();
+    if k.is_empty() { none.to_string() } else { k }
 }
 
 /// What `tool` runs in `dir` for the model of `prof` with an `n_ctx`-token context. Writes the
@@ -118,7 +118,7 @@ pub fn plan(tool: Tool, dir: &str, prof: &ModelProfile, n_ctx: u64) -> Result<La
     let model_id = prof.api_model_id().to_string();
     let mut warning = None;
     let (args, env): (Vec<String>, Vec<(String, String)>) = match tool {
-        Tool::Hermes => (vec![], vec![("OPENAI_API_KEY".into(), "local".into())]),
+        Tool::Hermes => (vec![], vec![("OPENAI_API_KEY".into(), if prof.is_glimmer() { key_or(prof, "local") } else { "local".into() })]),
         Tool::OpenCode => {
             let key = key_or(prof, "local");
             if let Err(e) = setup::merge_opencode_config(&base_url(prof), &key, &model_id, &prof.name, n_ctx) {
@@ -129,7 +129,7 @@ pub fn plan(tool: Tool, dir: &str, prof: &ModelProfile, n_ctx: u64) -> Result<La
         Tool::Dsh => {
             let patch = store::root().join("dsh-patch.yml");
             store::write_atomic(&patch, dsh::launch_patch(prof, n_ctx).as_bytes()).map_err(|e| format!("Couldn't write {}: {e}", patch.display()))?;
-            let env = dsh::launch_env(prof).into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let env = dsh::launch_env(prof).into_iter().map(|(k, v)| (k.to_string(), v)).collect();
             (vec!["web".into(), "--patch".into(), patch.to_string_lossy().into_owned()], env)
         }
         Tool::Aider => {
@@ -314,7 +314,7 @@ mod tests {
             let patch = home.join("local-llm/dsh-patch.yml");
             assert_eq!(d.args, ["web", "--patch", &patch.to_string_lossy()]);
             assert_eq!(std::fs::read_to_string(&patch).unwrap(), dsh::launch_patch(&local, 65536), "the model, then the privacy layer");
-            let want: Vec<(String, String)> = dsh::launch_env(&local).into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let want: Vec<(String, String)> = dsh::launch_env(&local).into_iter().map(|(k, v)| (k.to_string(), v)).collect();
             assert_eq!(d.env, want);
 
             let a = plan(Tool::Aider, &dir, &local, 32768).unwrap();

@@ -2,7 +2,8 @@ import QtQuick
 import LlmPanel
 
 // The context sizes, largest first, the one picked ticked (the model card's and Settings, Model's):
-// picked while the model runs, it reloads with it.
+// picked while the model runs, it reloads with it. Glimmer has presets in their place: its context goes
+// with how much of the card it takes.
 PopupMenu {
     id: menu
 
@@ -16,7 +17,7 @@ PopupMenu {
         leftPadding: Theme.space8
         topPadding: Theme.space4
         bottomPadding: Theme.space4
-        text: menu.running ? qsTr("Context · reloads the model") : qsTr("Context · for the next start")
+        text: Backend.glimmer ? (menu.running ? qsTr("How it runs · reloads the model") : qsTr("How it runs · for the next start")) : menu.running ? qsTr("Context · reloads the model") : qsTr("Context · for the next start")
         color: Theme.textMuted
         font.family: Theme.monoFamily
         font.pixelSize: Theme.monoSizeCaps
@@ -26,7 +27,25 @@ PopupMenu {
     }
 
     Repeater {
-        model: menu.choices
+        model: Backend.glimmer ? JSON.parse(Backend.presetChoices()) : []
+
+        MenuRow {
+            required property var modelData
+
+            text: qsTr("%1 · %2").arg(modelData.label).arg(modelData.context)
+            note: modelData.hint
+            ticked: Backend.preset === modelData.key
+            tickSpace: true
+            enabled: Backend.serverState !== "stopping"
+            onClicked: {
+                menu.close();
+                Backend.setPreset(modelData.key);
+            }
+        }
+    }
+
+    Repeater {
+        model: Backend.glimmer ? [] : menu.choices
 
         MenuRow {
             required property var modelData

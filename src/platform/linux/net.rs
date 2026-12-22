@@ -147,9 +147,39 @@ fn route_v6(line: &str) -> Option<(IpAddr, u8)> {
     Some((IpAddr::V6(Ipv6Addr::from(dest)), len))
 }
 
+/// How many connections to `port` of this computer (IPv4) are open, seen from the side that listens.
+pub fn connections_to(port: u16) -> usize {
+    std::fs::read_to_string("/proc/net/tcp").map_or(0, |t| open_to(&t, port))
+}
+
+fn open_to(text: &str, port: u16) -> usize {
+    let end = format!(":{port:04X}");
+    text.lines()
+        .skip(1)
+        .filter(|l| {
+            let mut f = l.split_whitespace().skip(1);
+            // 01: TCP_ESTABLISHED
+            f.next().is_some_and(|a| a.ends_with(&end)) && f.nth(1) == Some("01")
+        })
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_connections_are_counted_on_the_side_that_listens() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert_eq!(connections_to(port), 0, "listening alone is no connection");
+        let c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let held = l.accept().unwrap();
+        assert_eq!(connections_to(port), 1);
+        drop(held);
+        drop(c);
+        assert_eq!(connections_to(port), 0);
+    }
 
     #[test]
     fn routes_without_a_gateway_are_read_as_the_kernel_prints_them() {

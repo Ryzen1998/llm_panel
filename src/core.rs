@@ -92,6 +92,28 @@ const SETTABLE: [&str; 31] = [
 /// the status poll (every 1.5 s) can still report the state from before the launch.
 const START_GRACE: Duration = Duration::from_secs(4);
 
+/// One local model on its way out for another: both don't fit on the card.
+struct Swap {
+    /// Who asked; `None`: another device's request.
+    client: Option<u64>,
+    /// The profiles' ids.
+    to: String,
+    from: String,
+    stage: Stage,
+}
+
+enum Stage {
+    /// The one that runs is asked whether anybody uses it.
+    Check(Receiver<Option<server::Usage>>),
+    /// It was told to stop.
+    Leaving(Instant),
+    /// It's gone: the card's memory comes back.
+    Settling(Receiver<Option<u64>>),
+}
+
+/// How long a model may take to stop for another, its kill included.
+const LEAVE_TIME: Duration = Duration::from_secs(20);
+
 pub struct Core {
     s: Settings,
     chats: Vec<Chat>,
@@ -99,6 +121,9 @@ pub struct Core {
     /// The local model the Code screen works with while the profile in use is elsewhere
     /// (`code_models::wants_local`): its profile's id and its server.
     side: Option<(String, Server)>,
+    swap: Option<Swap>,
+    /// Models that stop for another, until they're gone.
+    leaving: Vec<Server>,
     own_only: bool,
     ctx: Repaint,
     ctx_sel: u64,
@@ -160,18 +185,19 @@ struct Others {
 const FRESH: Duration = Duration::from_secs(2);
 
 impl Others {
-    fn ask(&mut self, port: u16) {
+    fn ask(&mut self, p: &ModelProfile) {
         if self.asking.is_none() {
             let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || tx.send(server::usage(port)));
+            let p = p.clone();
+            std::thread::spawn(move || tx.send(server::usage_of(&p)));
             self.asking = Some(rx);
         }
     }
 
-    fn ask_now_and_then(&mut self, port: u16, every: Duration) {
+    fn ask_now_and_then(&mut self, p: &ModelProfile, every: Duration) {
         self.take();
         if self.answer.as_ref().is_none_or(|(t, _)| t.elapsed() >= every) {
-            self.ask(port);
+            self.ask(p);
         }
     }
 
@@ -202,12 +228,14 @@ impl Others {
     }
 
     /// Whether the server said just now that nobody uses the model, or can't say; else it's asked.
-    fn sure_idle(&mut self, port: Option<u16>) -> bool {
-        let Some(port) = port else { return true };
-        if self.answer.as_ref().is_some_and(|(t, u)| t.elapsed() < FRESH && !u.as_ref().is_some_and(|u| u.busy)) {
+    fn sure_idle(&mut self, p: Option<&ModelProfile>) -> bool {
+        let Some(p) = p else { return true };
+        // (a request may have come since that answer: Glimmer's connections can be counted on the spot)
+        let came = p.is_glimmer() && crate::platform::net::connections_to(p.port) > 0;
+        if !came && self.answer.as_ref().is_some_and(|(t, u)| t.elapsed() < FRESH && !u.as_ref().is_some_and(|u| u.busy)) {
             return true;
         }
-        self.ask(port);
+        self.ask(p);
         false
     }
 }
@@ -236,12 +264,14 @@ impl Core {
     /// of a reply, a server status): an in-process client's way to call `tick` without polling.
     pub fn with(s: Settings, ctx: Repaint) -> Self {
         let ctx_sel = if CTX_CHOICES.iter().any(|c| c.0 == s.ctx) { s.ctx } else { 131072 };
-        let server = Server::new(ctx.clone(), s.profile().clone(), ctx_sel);
+        let server = Server::new(ctx.clone(), s.profile().clone(), s.profile().start_ctx(ctx_sel));
         let mut core = Core {
             chats: Chat::load_all(),
             s,
             server,
             side: None,
+            swap: None,
+            leaving: Vec::new(),
             own_only: false,
             ctx: ctx.clone(),
             ctx_sel,
@@ -280,7 +310,7 @@ impl Core {
     fn tell_share(&self) {
         let p = self.s.profile();
         if !p.is_remote {
-            self.share.set_model(share::Model { port: p.port, id: p.api_model_id().to_string(), status: self.server.info().status, auto_start: self.s.auto_start });
+            self.share.set_model(share::Model { port: p.port, id: p.api_model_id().to_string(), status: self.server.info().status, auto_start: self.s.auto_start, glimmer: p.is_glimmer() });
         }
         self.share.set_on(self.s.share, p.is_remote);
     }
@@ -311,7 +341,7 @@ impl Core {
         if status == Status::Ready || self.s.profile().is_remote {
             self.share_start = None;
         } else if matches!(status, Status::Stopped | Status::Crashed) {
-            match self.server.start(self.ctx_sel) {
+            match self.start_local(None) {
                 Ok(()) => {
                     self.last_activity = Instant::now();
                     self.share_start = Some(Instant::now());
@@ -345,11 +375,7 @@ impl Core {
                 *id = p.id;
             }
             (Some(p), None) => {
-                let server = Server::new(self.ctx.clone(), p.clone(), self.ctx_sel);
-                if self.own_only {
-                    server.own_only();
-                }
-                self.side = Some((p.id, server));
+                self.side = Some((p.id.clone(), self.new_server(&p)));
             }
         }
     }
@@ -359,17 +385,222 @@ impl Core {
         if self.s.profile().is_remote { self.side.as_ref().map(|(_, s)| s) } else { Some(&self.server) }
     }
 
-    fn local_port(&self) -> Option<u16> {
+    /// The profile of [`Self::local_server`].
+    fn local_profile(&self) -> Option<&ModelProfile> {
         let id = self.side.as_ref().map(|(id, _)| id);
-        let p = if self.s.profile().is_remote { self.s.profiles.iter().find(|p| Some(&p.id) == id)? } else { self.s.profile() };
-        Some(p.port)
+        if self.s.profile().is_remote { self.s.profiles.iter().find(|p| Some(&p.id) == id) } else { Some(self.s.profile()) }
+    }
+
+    fn profile_of(&self, id: &str) -> Option<&ModelProfile> {
+        self.s.profiles.iter().find(|p| p.id == id)
+    }
+
+    fn new_server(&self, p: &ModelProfile) -> Server {
+        let server = Server::new(self.ctx.clone(), p.clone(), p.start_ctx(self.ctx_sel));
+        if self.own_only {
+            server.own_only();
+        }
+        server
+    }
+
+    // ------------------------------------------------------------ one local model at a time
+    /// The local model to start: the one in use, or what the Code screen works with beside it.
+    fn local_target(&self) -> Option<&ModelProfile> {
+        if self.s.profile().is_remote {
+            crate::code_models::local_of(&self.s).filter(|_| crate::code_models::wants_local(&self.s)).or_else(|| self.local_profile())
+        } else {
+            Some(self.s.profile())
+        }
+    }
+
+    /// Another local model than `to` that runs: one LocalLM has, or one started some other way that a
+    /// profile in the list names.
+    fn other_running(&self, to: &ModelProfile) -> Option<String> {
+        if let (Some(p), Some(s)) = (self.local_profile(), self.local_server())
+            && p.id != to.id
+            && s.info().status.running()
+        {
+            return Some(p.id.clone());
+        }
+        if self.own_only {
+            return None;
+        }
+        let same = |p: &ModelProfile| p.port == to.port && p.is_glimmer() == to.is_glimmer();
+        let gone = |p: &ModelProfile| self.leaving.iter().any(|s| s.profile().id == p.id);
+        self.s.profiles.iter().find(|p| !p.is_remote && p.id != to.id && !same(p) && !gone(p) && server::server_pid(p).is_some()).map(|p| p.id.clone())
+    }
+
+    /// Starts the local model; when another runs, that one goes first. `Ok` also when it's only on
+    /// its way.
+    fn start_local(&mut self, client: Option<u64>) -> Result<(), String> {
+        let Some(to) = self.local_target().cloned() else { return Err("no local model is set up".into()) };
+        if self.swap.as_ref().is_some_and(|w| w.to == to.id) {
+            return Ok(());
+        }
+        if let Some(from) = self.other_running(&to) {
+            self.swap_to(client, &to.id, &from, false);
+            return Ok(());
+        }
+        if !self.leaving.is_empty() {
+            // (its start was taken back while the one before was still stopping)
+            if let Some(s) = self.local_server() {
+                s.hold("waiting for the other model to stop");
+            }
+            self.swap = Some(Swap { client, to: to.id, from: String::new(), stage: Stage::Leaving(Instant::now()) });
+            return Ok(());
+        }
+        let ctx = to.start_ctx(self.ctx_sel);
+        self.local_server().map_or(Err("no local model is set up".into()), |s| s.start(ctx))
+    }
+
+    /// `to` comes in place of `from`, which runs. Asks first when somebody is using it, unless `force`.
+    fn swap_to(&mut self, client: Option<u64>, to: &str, from: &str, force: bool) {
+        let mut w = Swap { client, to: to.into(), from: from.into(), stage: Stage::Leaving(Instant::now()) };
+        if force {
+            return self.swap_now(w);
+        }
+        let chat = self.s.profile().id == from && self.busy();
+        let why = if chat {
+            "It's answering in Chat."
+        } else if self.agent.task() {
+            "The coding agent is using it."
+        } else if !self.share.active().is_empty() {
+            "Another device is using it."
+        } else {
+            ""
+        };
+        if !why.is_empty() {
+            return self.ask_swap(w, why);
+        }
+        let Some(p) = self.profile_of(from).cloned() else { return };
+        if self.local_target().is_some_and(|t| t.id == to)
+            && let Some(s) = self.local_server().filter(|_| self.local_profile().is_some_and(|p| p.id == to))
+        {
+            s.hold(&format!("{} stops first", p.name));
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let repaint = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(server::usage_of(&p));
+            repaint.request_repaint();
+        });
+        w.stage = Stage::Check(rx);
+        self.swap = Some(w);
+    }
+
+    /// Nothing is stopped before the user says so. A message that waited for it goes back.
+    fn ask_swap(&mut self, w: Swap, why: &str) {
+        let name = |id: &str| self.profile_of(id).map(|p| p.name.clone()).unwrap_or_default();
+        let (from, to) = (name(&w.from), name(&w.to));
+        if self.local_profile().is_some_and(|p| p.id == w.to) {
+            if let Some(s) = self.local_server().filter(|s| s.held()) {
+                s.stop();
+            }
+            self.drop_pending(&format!("{from} is in use, so {to} wasn't started — message not sent"));
+        }
+        if self.share_start.take().is_some() {
+            self.share.start_failed("Another model is in use on this computer.");
+        }
+        if let Some(client) = w.client {
+            self.out.push((self.connected.contains(&client).then_some(client), Ev::AskSwitch { id: w.to, from, to, why: why.into() }));
+        }
+    }
+
+    /// Stops `from` and shows `to` as the one that loads.
+    fn swap_now(&mut self, mut w: Swap) {
+        let (Some(to), Some(from)) = (self.profile_of(&w.to).cloned(), self.profile_of(&w.from).cloned()) else { return };
+        let in_use = self.s.profile().id == from.id;
+        if in_use {
+            // what's on its way with it ends, as with Stop
+            self.drop_pending("The model was changed — message not sent");
+            if let Some(l) = &self.live {
+                l.stream.cancel.store(true, Ordering::Relaxed);
+            }
+            self.cancel_compact();
+        }
+        self.share_start = self.share_start.filter(|_| !in_use);
+        let side = self.side.as_ref().is_some_and(|(id, _)| *id == from.id);
+        let old = if in_use {
+            let new = self.new_server(&to);
+            std::mem::replace(&mut self.server, new)
+        } else if side {
+            self.side.take().map(|(_, s)| s).unwrap_or_else(|| self.new_server(&from))
+        } else {
+            self.new_server(&from)
+        };
+        if in_use || !self.s.profile().is_remote {
+            if let Some(i) = self.s.profiles.iter().position(|p| p.id == to.id).filter(|i| *i != self.s.active_profile) {
+                if !in_use {
+                    self.server.set_profile(to.clone());
+                }
+                self.s.active_profile = i;
+            }
+        } else if self.side.as_ref().is_none_or(|(id, _)| *id != to.id) {
+            self.side = Some((to.id.clone(), self.new_server(&to)));
+        }
+        old.stop();
+        self.leaving.push(old);
+        if let Some(s) = self.local_server() {
+            s.hold(&format!("{} stops first", from.name));
+        }
+        w.stage = Stage::Leaving(Instant::now());
+        self.swap = Some(w);
+        self.others = Others::default();
+        self.toast(format!("{} stops, then {} starts.", from.name, to.name));
+        self.save_settings();
+    }
+
+    fn pump_swap(&mut self) {
+        self.leaving.retain(|s| s.info().status.running());
+        let Some(mut w) = self.swap.take() else { return };
+        let held = self.local_server().is_some_and(Server::held);
+        match &w.stage {
+            Stage::Check(rx) => match rx.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.swap = Some(w),
+                Ok(Some(u)) if u.busy => self.ask_swap(w, "Another program on this computer is using it."),
+                // (the user stopped the start, or something came up meanwhile)
+                _ if self.local_profile().is_some_and(|p| p.id == w.to) && !held => {}
+                _ if self.s.profile().id == w.from && self.busy() => self.ask_swap(w, "It's answering in Chat."),
+                _ => self.swap_now(w),
+            },
+            // taken back with Stop: the one before goes on stopping
+            _ if !held => {}
+            Stage::Leaving(since) => {
+                if self.leaving.is_empty() {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let repaint = self.ctx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(server::settled_vram());
+                        repaint.request_repaint();
+                    });
+                    w.stage = Stage::Settling(rx);
+                } else if since.elapsed() > LEAVE_TIME {
+                    if let Some(s) = self.local_server() {
+                        s.stop();
+                    }
+                    self.toast_err("The other model didn't stop, so this one wasn't started.");
+                    return;
+                }
+                self.swap = Some(w);
+            }
+            Stage::Settling(rx) => {
+                if matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                    self.swap = Some(w);
+                    return;
+                }
+                self.last_activity = Instant::now();
+                let ctx = self.local_profile().map_or(self.ctx_sel, |p| p.start_ctx(self.ctx_sel));
+                // (what went wrong is told as any failed start is: `tick`)
+                let _ = self.local_server().map(|s| s.start_held(ctx));
+            }
+        }
     }
 
     fn local_view(&self) -> Option<LocalView> {
         let id = if self.s.profile().is_remote { self.side.as_ref()?.0.clone() } else { self.s.profile().id.clone() };
         let name = self.s.profiles.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
         let info = self.local_server()?.info();
-        Some(LocalView { id, name, status: info.status, n_ctx: info.n_ctx })
+        Some(LocalView { id, name, status: info.status, n_ctx: info.n_ctx, note: info.note })
     }
 
     /// The profile at `idx` comes into use. The local model running now stays with the Code screen
@@ -382,10 +613,8 @@ impl Core {
             if !shared {
                 return Err("Stop the model before switching profile".into());
             }
-            let server = std::mem::replace(&mut self.server, Server::new(self.ctx.clone(), to, self.ctx_sel));
-            if self.own_only {
-                self.server.own_only();
-            }
+            let new = self.new_server(&to);
+            let server = std::mem::replace(&mut self.server, new);
             self.side = Some((was.id, server));
         } else if !to.is_remote && self.side.as_ref().is_some_and(|(id, _)| *id == to.id) {
             if let Some((_, server)) = self.side.take() {
@@ -420,7 +649,7 @@ impl Core {
             active_profile: self.s.active_profile,
             code_plan_model: self.s.code_plan_model.clone(),
             code_build_model: self.s.code_build_model.clone(),
-            ctx: self.ctx_sel,
+            ctx: crate::code_models::local_of(&self.s).map_or(self.ctx_sel, |p| p.start_ctx(self.ctx_sel)),
             auto_start: self.s.auto_start,
             ..Settings::default()
         }
@@ -478,8 +707,11 @@ impl Core {
         {
             return Err("The Code screen's model on this computer is running. Stop it before changing its profile".into());
         }
+        let had = self.s.profiles.iter().any(ModelProfile::is_glimmer);
         self.s.profiles = profiles;
         self.s.active_profile = active;
+        // taken out by hand, it stays out
+        self.s.glimmer_removed = !self.s.profiles.iter().any(ModelProfile::is_glimmer) && (had || self.s.glimmer_removed);
         crate::keys::settle(&mut self.s);
         if *self.s.profile() != before {
             self.server.set_profile(self.s.profile().clone());
@@ -687,7 +919,10 @@ impl Core {
             version: env!("CARGO_PKG_VERSION").to_string(),
             status: info.status,
             n_ctx: info.n_ctx,
-            ctx_sel: self.ctx_sel,
+            ctx_sel: self.local_target().map_or(self.ctx_sel, |p| p.start_ctx(self.ctx_sel)),
+            note: info.note.clone(),
+            preset: self.local_target().filter(|p| p.is_glimmer()).map(|p| p.preset().key().to_string()),
+            preset_now: self.local_server().map(|s| s.info().preset.to_string()).unwrap_or_default(),
             vram: info.vram,
             ram: info.ram,
             mtp: info.mtp,
@@ -1105,11 +1340,51 @@ impl Core {
             }
             Cmd::SelectProfile { idx } => {
                 if idx < self.s.profiles.len() && idx != self.s.active_profile {
+                    let to = self.s.profiles[idx].clone();
+                    // the other one of this computer's: they change places
+                    let runs = self.local_profile().filter(|p| p.id != to.id).map(|p| p.id.clone()).filter(|_| self.local_server().is_some_and(|s| s.info().status.running()));
+                    if let Some(from) = runs.filter(|_| !to.is_remote) {
+                        self.swap_to(Some(client), &to.id, &from, false);
+                        return;
+                    }
                     match self.activate(idx) {
                         Ok(()) => drop(self.save_settings()),
                         Err(e) => self.err(client, e),
                     }
                 }
+            }
+            Cmd::SwitchModel { id } => {
+                let Some(to) = self.profile_of(&id).filter(|p| !p.is_remote).cloned() else { return };
+                match self.other_running(&to) {
+                    Some(from) => self.swap_to(Some(client), &id, &from, true),
+                    // (it stopped by itself meanwhile)
+                    None => {
+                        if let Some(idx) = self.s.profiles.iter().position(|p| p.id == id).filter(|i| *i != self.s.active_profile && !self.s.profile().is_remote) {
+                            if let Err(e) = self.activate(idx) {
+                                return self.err(client, e);
+                            }
+                            self.save_settings();
+                        }
+                        self.start_model(client);
+                    }
+                }
+            }
+            Cmd::SetPreset { id, preset } => {
+                let preset = crate::glimmer::Preset::parse(&preset);
+                let runs = self.local_profile().is_some_and(|p| p.id == id) && self.local_server().is_some_and(|s| s.info().status.running());
+                let Some(i) = self.s.profiles.iter().position(|p| p.id == id && p.is_glimmer()) else { return };
+                if runs {
+                    return self.err(client, "Stop the model before changing how it runs");
+                }
+                let p = &mut self.s.profiles[i];
+                (p.preset, p.default_ctx) = (preset.key().into(), preset.ctx());
+                let p = p.clone();
+                if self.local_profile().is_some_and(|l| l.id == id)
+                    && let Some(s) = self.local_server()
+                {
+                    s.set_profile(p);
+                }
+                self.save_settings();
             }
             Cmd::SetSetting { key, value } => {
                 if !SETTABLE.contains(&key.as_str()) {
@@ -1241,7 +1516,7 @@ impl Core {
             if let Some((_, s)) = &self.side {
                 s.stop();
             }
-            self.stopping_model = self.local_server().is_some();
+            self.stopping_model = self.local_server().is_some() || !self.leaving.is_empty();
         }
         self.save_settings();
         self.out.push((None, Ev::Bye));
@@ -1252,7 +1527,7 @@ impl Core {
     /// status poll's SIGKILL (10 s after the SIGINT) still happens if it ignores the SIGINT.
     pub fn wait_model_gone(&self) {
         let t0 = Instant::now();
-        while self.stopping_model && t0.elapsed() < Duration::from_secs(14) && self.local_server().is_some_and(|s| s.info().status.running()) {
+        while self.stopping_model && t0.elapsed() < Duration::from_secs(14) && self.local_server().into_iter().chain(&self.leaving).any(|s| s.info().status.running()) {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
@@ -1286,8 +1561,13 @@ impl Core {
     }
 
     fn start_model(&mut self, client: u64) {
-        let Some(server) = self.local_server().filter(|s| !s.info().status.running()) else { return };
-        let started = server.start(self.ctx_sel);
+        // (running, unless the Code screen wants another one than the one that does)
+        let want = self.local_target().map(|p| p.id.clone());
+        let there = self.local_profile().map(|p| p.id.clone());
+        if self.local_server().is_none_or(|s| s.info().status.running()) && want == there {
+            return;
+        }
+        let started = self.start_local(Some(client));
         self.s.ctx = self.ctx_sel;
         self.save_settings();
         self.last_activity = Instant::now();
@@ -1331,7 +1611,8 @@ impl Core {
             if !self.s.profile().is_remote && self.s.auto_start && matches!(st, Status::Stopped | Status::Crashed) {
                 self.s.ctx = self.ctx_sel;
                 self.save_settings();
-                match self.server.start(self.ctx_sel) {
+                let r = self.start_local(Some(p.client));
+                match r {
                     Err(e) if !already_starting(&e) => self.reject(p, e),
                     _ => {
                         self.last_activity = Instant::now();
@@ -1640,12 +1921,19 @@ impl Core {
                 // it died — once the poll has had time to see the launch at all
                 Status::Stopped | Status::Crashed if waited > START_GRACE => {
                     let (p, _) = self.queued.take().unwrap();
-                    self.reject(p, "The model didn't start — message not sent (see the log)");
+                    let note = self.server.info().note;
+                    let why = if note.is_empty() { "The model didn't start — message not sent (see the log)".into() } else { note };
+                    self.reject(p, why);
                 }
                 _ => {}
             }
         }
 
+        self.pump_swap();
+        let said: Vec<String> = [Some(&self.server), self.side.as_ref().map(|(_, s)| s)].into_iter().flatten().flat_map(Server::take_said).collect();
+        for t in said {
+            self.toast(t);
+        }
         self.tell_share();
         self.start_for_share();
 
@@ -1661,8 +1949,8 @@ impl Core {
         // was started some other way (it may be serving other clients)
         let limit = self.idle_minute * self.s.idle_unload_mins;
         if self.s.idle_unload_mins > 0 && ready {
-            if let Some(port) = self.local_port() {
-                self.others.ask_now_and_then(port, self.idle_minute);
+            if let Some(p) = self.local_profile().cloned() {
+                self.others.ask_now_and_then(&p, self.idle_minute);
             }
             // a device's last request, and other programs' on this computer, count as the app's own do
             for used in [self.share.last_used(), self.others.last_used()].into_iter().flatten() {
@@ -1684,7 +1972,7 @@ impl Core {
                 || !aider_pids().is_empty();
             if external {
                 self.last_activity = Instant::now();
-            } else if !self.others.sure_idle(self.local_port()) {
+            } else if !self.others.sure_idle(self.local_profile().cloned().as_ref()) {
                 // asked just now: the next look has the answer
             } else if self.share.unload(limit, || {
                 self.agent.unload(limit, || {
@@ -1705,7 +1993,8 @@ impl Core {
         let st = self.state();
         if self.last_state.as_ref() != Some(&st) {
             if st.status == Status::Crashed && self.last_state.as_ref().is_some_and(|l| l.status != Status::Crashed) {
-                self.toast_err("The model stopped unexpectedly — see the log");
+                let why = if st.note.is_empty() { "The model stopped unexpectedly — see the log" } else { &st.note };
+                self.toast_err(why);
             }
             self.last_state = Some(st.clone());
             self.out.push((None, Ev::State(st)));

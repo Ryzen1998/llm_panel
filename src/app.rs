@@ -1482,6 +1482,7 @@ impl App {
         let patch_str = patch.to_string_lossy().into_owned();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let env = crate::dsh::launch_env(&prof);
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         match launch_in_terminal(&dir, &format!("DeepSeek Harness — {name}"), &dsh_bin, &["web", "--patch", &patch_str], &env) {
             Ok(child) => self.spawned_tools.push((format!("DeepSeek Harness — {name}"), child)),
             Err(e) => {

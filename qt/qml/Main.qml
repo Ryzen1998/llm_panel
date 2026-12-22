@@ -507,6 +507,15 @@ ApplicationWindow {
             toast.show(win.placed(text), error, stay);
         }
 
+        // one local model has to stop for another, and someone is using it
+        function onSwitchAsked(id, from, to, why) {
+            switchDialog.model = id;
+            switchDialog.title = qsTr("Stop %1?").arg(from);
+            switchDialog.text = qsTr("%1 Both models don't fit on the graphics card, so %2 stops before %3 starts. What it's doing ends there.").arg(why).arg(from).arg(to);
+            switchDialog.okText = qsTr("Stop it and switch");
+            switchDialog.ask();
+        }
+
         target: Backend
     }
 
@@ -847,7 +856,7 @@ ApplicationWindow {
                         if (Backend.serverState === "ready")
                             s = Backend.contextSize !== "" ? qsTr("%1 is ready, with a %2 context.").arg(name).arg(Backend.contextSize) : qsTr("%1 is ready.").arg(name);
                         else if (Backend.serverState === "loading")
-                            s = qsTr("%1 is loading.").arg(name);
+                            s = Backend.serverDetail !== "" ? qsTr("%1 is loading: %2.").arg(name).arg(Backend.serverDetail) : qsTr("%1 is loading.").arg(name);
                         else if (Backend.serverState === "stopping")
                             s = qsTr("%1 is stopping.").arg(name);
                         else
@@ -1211,7 +1220,7 @@ ApplicationWindow {
                 {
                     "level": "Off",
                     "name": qsTr("Off"),
-                    "note": qsTr("answers at once"),
+                    "note": Backend.glimmer && !Backend.remote ? qsTr("not quite: thinks a word or two") : qsTr("answers at once"),
                     "bars": 0
                 },
                 {
@@ -1351,6 +1360,18 @@ ApplicationWindow {
     }
 
     AskDialog {
+        id: switchDialog
+
+        property string model
+
+        objectName: "switch-dialog"
+        iconName: "cpu"
+        cancelText: qsTr("Keep it running")
+        danger: true
+        onAccepted: Backend.switchModel(model)
+    }
+
+    AskDialog {
         id: deleteDialog
 
         property string chatId
@@ -1486,6 +1507,7 @@ ApplicationWindow {
         chatMenu: chatMenu
         thinkMenu: thinkMenu
         rememberDialog: rememberDialog
+        switchDialog: switchDialog
         chatHeader: chatHeader
         sidebar: sidebar
         serverLog: serverLog

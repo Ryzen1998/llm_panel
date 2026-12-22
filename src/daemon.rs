@@ -446,6 +446,12 @@ pub fn cli_status() -> Result<(), String> {
         if let Ok(Some(Ev::State(s))) = rx.recv_timeout(Duration::from_millis(500)) {
             println!("daemon     running (v{}), {} client(s) attached", s.version, s.clients.saturating_sub(1));
             println!("model      {} — {}", s.profile, s.status.label());
+            if !s.note.is_empty() {
+                println!("           {}", s.note);
+            }
+            if !s.preset_now.is_empty() {
+                println!("preset     {}", s.preset_now);
+            }
             println!("context    {} tokens", s.n_ctx);
             if let Some((used, total)) = s.vram {
                 println!("vram       {:.1} / {:.1} GB", used as f64 / 1024.0, total as f64 / 1024.0);

@@ -8,7 +8,7 @@
 mod tui;
 
 // the engine's modules under the names `tui.rs` uses (`crate::store` and so on)
-use llm_panel_engine::{daemon, md_parse as md, memory, plan, platform, programs, proto, server, setup, store};
+use llm_panel_engine::{daemon, glimmer, md_parse as md, memory, plan, platform, programs, proto, server, setup, store};
 
 const USAGE: &str = "\
 locallm                  open LocalLM's window

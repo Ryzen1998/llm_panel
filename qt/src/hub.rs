@@ -385,6 +385,11 @@ impl Qt {
                         let _ = t.queue(move |m| m.fact(msg, fact));
                     }
                 }
+                Out::AskSwitch { id, from, to, why } => {
+                    if let Some(t) = &self.backend {
+                        let _ = t.queue(move |b| b.ask_switch(id, from, to, why));
+                    }
+                }
                 Out::Found { query, hits } => {
                     if let Some(t) = &self.list {
                         let _ = t.queue(move |m| m.show_found(query, hits));

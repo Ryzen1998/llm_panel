@@ -71,9 +71,9 @@ pub fn code_patches(profs: &[&ModelProfile], n_ctx: u64) -> [(&'static str, Stri
 }
 
 /// The key dsh gets: the profile's, or "local" (dsh wants one; a local server ignores it).
-pub fn api_key(prof: &ModelProfile) -> &str {
-    let key = prof.api_key.trim();
-    if key.is_empty() { "local" } else { key }
+pub fn api_key(prof: &ModelProfile) -> String {
+    let key = prof.request_key();
+    if key.is_empty() { "local".into() } else { key }
 }
 
 /// The profile's address (`…/v1` for an OpenAI-compatible one).
@@ -98,9 +98,9 @@ pub fn launch_patch(prof: &ModelProfile, n_ctx: u64) -> String {
 
 /// The environment the launcher button's dsh is started with: the key, then `PRIVACY_ENV`. (The Code
 /// screen's gets no key: [`code_env`].)
-pub fn launch_env(prof: &ModelProfile) -> Vec<(&'static str, &str)> {
+pub fn launch_env(prof: &ModelProfile) -> Vec<(&'static str, String)> {
     let name = prof.company().and_then(|v| v.key_name()).unwrap_or(API_KEY_ENV);
-    std::iter::once((name, api_key(prof))).chain(PRIVACY_ENV.iter().copied()).collect()
+    std::iter::once((name, api_key(prof))).chain(PRIVACY_ENV.iter().map(|(k, v)| (*k, v.to_string()))).collect()
 }
 
 /// What the Code screen's dsh is started with besides what jcode keeps: "local" as the key of an
@@ -277,9 +277,9 @@ mod tests {
         assert_eq!(unique.len(), ids.len(), "a row named twice: {ids:?}");
 
         let env = launch_env(&prof);
-        assert_eq!(env[0], (API_KEY_ENV, "local"));
+        assert_eq!(env[0], (API_KEY_ENV, "local".to_string()));
         for (k, v) in [("DSH_TELEMETRY_DISABLED", "1"), ("DSH_TELEMETRY_MODE", "DISABLED"), ("NO_UPDATE_NOTIFIER", "1"), ("npm_config_update_notifier", "false")] {
-            assert!(env.contains(&(k, v)), "{k}={v} missing: {env:?}");
+            assert!(env.contains(&(k, v.to_string())), "{k}={v} missing: {env:?}");
         }
     }
 }

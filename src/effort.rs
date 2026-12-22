@@ -86,6 +86,15 @@ impl Effort {
         }
     }
 
+    /// The level for Glimmer: it knows low, medium, high and xhigh, and always thinks a little.
+    pub fn glimmer(self) -> &'static str {
+        match self {
+            Effort::Off | Effort::Low => "low",
+            Effort::High => "high",
+            Effort::Max => "xhigh",
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Effort::Off => "Off",

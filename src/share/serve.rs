@@ -22,6 +22,9 @@ const LOAD: Duration = Duration::from_secs(600);
 /// writes, only one of these goes on.
 const PASSED: [&str; 7] = ["/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages", "/v1/messages/count_tokens", "/tokenize", "/detokenize"];
 
+/// Those of them Glimmer's engine has.
+const GLIMMERS: [&str; 2] = ["/v1/chat/completions", "/v1/completions"];
+
 #[derive(Debug, PartialEq)]
 enum Route {
     /// The list of models, or one of them.
@@ -88,7 +91,20 @@ fn request(share: &Share, id: u64, sock: &TcpStream, peer: IpAddr, path: &mut St
         return Err(Refusal(401, "The key is missing or wrong. It's in LocalLM on the computer with the model: Settings, Model, Use from my other devices.".into()).into());
     }
     let route = route(&head.method, path)?;
+    // (only what its engine has: another protocol would end there with a bare "not found")
+    let glimmer = share.state().model.glimmer;
+    if glimmer && matches!(route, Route::Pass(p) if !GLIMMERS.contains(&p)) {
+        return Err(Refusal(404, "Glimmer takes only OpenAI's chat completions and completions. Choose the other model in LocalLM for this program.".into()).into());
+    }
     let (method, target) = match route {
+        // (its engine has the list only)
+        Route::Models(Some(w)) if glimmer => {
+            let id = share.state().model.id.clone();
+            if w != id {
+                return Err(Refusal(404, "There's no model of that name here.".into()).into());
+            }
+            return Ok(http::answer(sock, 200, &json!({"id": id, "object": "model", "created": 0, "owned_by": "local"}))?);
+        }
         Route::Models(which) => {
             // asked for often and by themselves, by some programs: it neither starts the model nor
             // counts as using it
@@ -127,6 +143,11 @@ fn request(share: &Share, id: u64, sock: &TcpStream, peer: IpAddr, path: &mut St
     // X-Forwarded-For also tells Basalt that this didn't come from a program of this computer, which
     // it would trust with local files (its `security.remote_reason`)
     let mut out = format!("{method} {target} HTTP/{version}\r\nHost: 127.0.0.1:{port}\r\nX-Forwarded-For: {peer}\r\nConnection: close\r\n");
+    // Glimmer's own key takes the place of the one the device sent, and is read now
+    if glimmer {
+        let k = crate::glimmer::key().ok_or_else(|| Refusal(503, "Glimmer's key can't be read on the computer with the model.".into()))?;
+        out.push_str(&format!("Authorization: Bearer {k}\r\n"));
+    }
     for (n, v) in head.passed() {
         out.push_str(&format!("{n}: {v}\r\n"));
     }

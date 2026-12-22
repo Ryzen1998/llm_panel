@@ -72,7 +72,7 @@ struct T {
 static KEY: Mutex<()> = Mutex::new(());
 
 fn model(port: u16, status: Status, auto_start: bool) -> Model {
-    Model { port, id: "test-model".into(), status, auto_start }
+    Model { port, id: "test-model".into(), status, auto_start, glimmer: false }
 }
 
 fn open() -> T {

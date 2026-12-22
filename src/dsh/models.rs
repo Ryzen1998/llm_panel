@@ -24,20 +24,25 @@ pub const NO_KEY_ENV: &str = "LOCALLM_NO_KEY";
 pub struct Key {
     base: String,
     header: &'static str,
-    value: String,
+    /// `None`: Glimmer's, read from its file for each request.
+    value: Option<String>,
 }
 
 impl Key {
     /// `None` for a profile with no key.
     fn of(p: &ModelProfile) -> Option<Key> {
+        if p.is_glimmer() {
+            return Some(Key { base: base_url(p), header: "authorization", value: None });
+        }
         let k = p.api_key.trim();
         let (header, value) = if p.company() == Some(Vendor::Anthropic) { ("x-api-key", k.to_string()) } else { ("authorization", format!("Bearer {k}")) };
-        (!k.is_empty()).then(|| Key { base: base_url(p), header, value })
+        (!k.is_empty()).then(|| Key { base: base_url(p), header, value: Some(value) })
     }
 
     /// As the gate's plugin takes it.
     pub fn for_gate(&self) -> Value {
-        json!({"base": self.base, "header": self.header, "value": self.value})
+        let value = self.value.clone().unwrap_or_else(|| format!("Bearer {}", crate::glimmer::key().unwrap_or_default()));
+        json!({"base": self.base, "header": self.header, "value": value})
     }
 }
 
@@ -138,6 +143,9 @@ fn endpoint(p: &ModelProfile, r: &Route, gated: bool) -> String {
     // gets none of it, as in Chat
     let (route, levels) = if p.is_remote {
         ("", "")
+    } else if p.is_glimmer() {
+        // (its own words for them; it has no "off")
+        ("        reasoning: \"high\"\n", "            reasoningEfforts:\n              off: \"low\"\n              low: \"low\"\n              high: \"high\"\n              max: \"xhigh\"\n")
     } else {
         ("        reasoning: \"high\"\n", "            reasoningEfforts:\n              off: \"none\"\n              low: \"low\"\n              high: \"high\"\n              max: \"max\"\n")
     };

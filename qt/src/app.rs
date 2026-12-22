@@ -35,6 +35,12 @@ pub mod qobject {
         #[qproperty(QString, server_address, READ, NOTIFY)]
         // The local model's server when the profile in use is elsewhere and the Code screen works
         // with one here: its profile's name ("" for none) and its state, as serverState says it.
+        // what a model that loads waits for, or why it didn't start ("": nothing more to say)
+        #[qproperty(QString, server_detail, READ, NOTIFY)]
+        // the local model is Glimmer: its preset's key as picked, and the name of the one it runs with
+        #[qproperty(bool, glimmer, READ, NOTIFY)]
+        #[qproperty(QString, preset, READ, NOTIFY)]
+        #[qproperty(QString, preset_now, READ, NOTIFY)]
         #[qproperty(QString, side_name, READ, NOTIFY)]
         #[qproperty(QString, side_state, READ, NOTIFY)]
         // The profile's name ("Qwen4 35B Unbound"), its first word, and the model id requests use.
@@ -160,6 +166,18 @@ pub mod qobject {
         /// This context size for the local model; while it runs, it reloads with it.
         #[qinvokable]
         fn set_context(self: &Backend, tokens: i32);
+        /// Glimmer's preset, by its key; while it runs, it reloads with it.
+        #[qinvokable]
+        fn set_preset(self: &Backend, key: &QString);
+        /// The presets: JSON `[{key, label, hint, context}]`.
+        #[qinvokable]
+        fn preset_choices(self: &Backend) -> QString;
+        /// `switchAsked`'s yes: the model that runs stops, whoever uses it, and this one starts.
+        #[qinvokable]
+        fn switch_model(self: &Backend, id: &QString);
+        /// One local model has to stop for another while someone is using it (`why`).
+        #[qsignal]
+        fn switch_asked(self: Pin<&mut Backend>, id: QString, from: QString, to: QString, why: QString);
         /// The context sizes: JSON `[{tokens, label, hint}]`, largest first.
         #[qinvokable]
         fn context_choices(self: &Backend) -> QString;
@@ -276,6 +294,10 @@ pub struct BackendRust {
     server_state: QString,
     server_note: QString,
     server_address: QString,
+    server_detail: QString,
+    glimmer: bool,
+    preset: QString,
+    preset_now: QString,
     side_name: QString,
     side_state: QString,
     model_name: QString,
@@ -316,6 +338,10 @@ impl Default for BackendRust {
             server_state: QString::from("stopped"),
             server_note: QString::default(),
             server_address: QString::default(),
+            server_detail: QString::default(),
+            glimmer: false,
+            preset: QString::default(),
+            preset_now: QString::default(),
             side_name: QString::default(),
             side_state: QString::default(),
             model_name: QString::default(),
@@ -526,6 +552,29 @@ impl qobject::Backend {
         if let Ok(t) = u64::try_from(tokens) {
             hub().send(Msg::Server(ServerAct::Context(t)));
         }
+    }
+
+    fn set_preset(&self, key: &QString) {
+        hub().send(Msg::Server(ServerAct::Preset(key.to_string())));
+    }
+
+    fn preset_choices(&self) -> QString {
+        use llm_panel_engine::glimmer::Preset;
+        let list: Vec<Value> = Preset::ALL.iter().map(|p| json!({"key": p.key(), "label": p.name(), "hint": p.hint(), "context": store::fmt_k(p.ctx())})).collect();
+        QString::from(Value::Array(list).to_string().as_str())
+    }
+
+    fn switch_model(&self, id: &QString) {
+        hub().send(Msg::Server(ServerAct::Switch(id.to_string())));
+    }
+
+    /// From the chat thread: the question before one local model stops for another.
+    pub fn ask_switch(self: Pin<&mut Self>, id: String, from: String, to: String, why: String) {
+        if self.testing {
+            println!("switch asked: {from} -> {to}: {why}");
+        }
+        let q = |s: String| QString::from(s.as_str());
+        self.switch_asked(q(id), q(from), q(to), q(why));
     }
 
     fn context_choices(&self) -> QString {
@@ -756,6 +805,10 @@ impl qobject::Backend {
         put!(self, server_note, server_note_changed, q(&st.server_note));
         put!(self, server_address, server_address_changed, q(&st.server_address));
         let side = |s: &str| if st.remote { q(s) } else { QString::default() };
+        put!(self, server_detail, server_detail_changed, q(&st.server_detail));
+        put!(self, glimmer, glimmer_changed, st.glimmer);
+        put!(self, preset, preset_changed, q(&st.preset));
+        put!(self, preset_now, preset_now_changed, q(&st.preset_now));
         put!(self, side_name, side_name_changed, side(&st.local_name));
         put!(self, side_state, side_state_changed, side(&st.local_state));
         put!(self, model_name, model_name_changed, q(&st.model_name));

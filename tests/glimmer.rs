@@ -1,0 +1,454 @@
+//! Glimmer beside Basalt, through the core as the window drives it, against stand-ins for both engines
+//! and for the graphics card (`tests/glimmer/stand_in.py`). Each test runs in a process of its own
+//! with a home of its own, and ends what it started.
+#![cfg(target_os = "linux")]
+use llm_panel_engine::core::Core;
+use llm_panel_engine::glimmer;
+use llm_panel_engine::proto::{Cmd, Ev, StateView};
+use llm_panel_engine::repaint::Repaint;
+use llm_panel_engine::server::Status;
+use llm_panel_engine::store::{ModelProfile, Settings};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const KEY: &str = "stand-in-key-0123456789";
+const STAND_IN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/glimmer/stand_in.py");
+const ME: u64 = 1;
+
+/// Runs `f` in a child whose HOME is a fresh stand-in home, with the stand-in `nvidia-smi` first.
+fn alone(name: &str, f: impl FnOnce(&Path)) {
+    if std::env::var("GLIMMER_TEST").as_deref() == Ok(name) {
+        f(Path::new(&std::env::var("HOME").unwrap()));
+        return;
+    }
+    let home = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/glimmer-test").join(name);
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    assert!(Command::new("python3").args(["-B", STAND_IN, "--make"]).arg(&home).status().unwrap().success());
+    let path = format!("{}:{}", home.join("bin").display(), std::env::var("PATH").unwrap());
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("GLIMMER_TEST", name)
+        .env("HOME", &home)
+        .env("XDG_RUNTIME_DIR", &home)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    // whatever it left running from its own home
+    for e in std::fs::read_dir(home.join("on-card")).into_iter().flatten().flatten() {
+        let pid = e.file_name().to_string_lossy().into_owned();
+        let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        if String::from_utf8_lossy(&line).contains("stand_in.py") {
+            let _ = Command::new("kill").args(["-9", &pid]).status();
+        }
+    }
+    assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+fn port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+fn basalt() -> ModelProfile {
+    ModelProfile { id: "qwen".into(), name: "Qwen4".into(), model: "q.basalt".into(), use_script: true, port: port(), ..Default::default() }
+}
+
+struct T {
+    core: Core,
+    evs: Vec<Ev>,
+}
+
+impl T {
+    /// Basalt (in use) and Glimmer, on ports of their own.
+    fn new() -> T {
+        T::with(Settings { profiles: vec![basalt(), ModelProfile { port: port(), ..glimmer::profile() }], idle_unload_mins: 0, auto_title: true, ..Default::default() })
+    }
+
+    fn with(s: Settings) -> T {
+        let mut core = Core::with(s, Repaint::default());
+        core.hello(ME);
+        let mut t = T { core, evs: vec![] };
+        t.pump();
+        t
+    }
+
+    fn pump(&mut self) {
+        self.core.tick();
+        self.evs.extend(self.core.take_out().into_iter().map(|(_, e)| e));
+    }
+
+    fn until(&mut self, what: &str, mut ok: impl FnMut(&mut T) -> bool) {
+        let t0 = Instant::now();
+        while !ok(self) {
+            assert!(t0.elapsed() < Duration::from_secs(25), "waited for {what}: {:?} {:?}", self.st(), self.toasts());
+            std::thread::sleep(Duration::from_millis(20));
+            self.pump();
+        }
+    }
+
+    fn settle(&mut self, ms: u64) {
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(ms) {
+            self.pump();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn st(&self) -> StateView {
+        self.evs.iter().rev().find_map(|e| if let Ev::State(s) = e { Some(s.clone()) } else { None }).expect("a state")
+    }
+
+    fn ready(&mut self, name: &str) {
+        self.until(name, |t| t.st().status == Status::Ready && t.st().profile.contains(name));
+    }
+
+    fn toasts(&self) -> Vec<String> {
+        self.evs.iter().filter_map(|e| if let Ev::Toast { text, .. } = e { Some(text.clone()) } else { None }).collect()
+    }
+
+    fn asked(&self) -> Vec<(String, String)> {
+        self.evs.iter().filter_map(|e| if let Ev::AskSwitch { id, why, .. } = e { Some((id.clone(), why.clone())) } else { None }).collect()
+    }
+
+    fn cmd(&mut self, c: Cmd) {
+        self.core.handle(ME, c);
+        self.pump();
+    }
+
+    fn send(&mut self, text: &str) {
+        self.cmd(Cmd::NewChat);
+        let id = self.evs.iter().rev().find_map(|e| if let Ev::Created { id } = e { Some(id.clone()) } else { None }).unwrap();
+        self.core.send_with(ME, id, text.into(), vec![], None);
+        self.pump();
+    }
+
+    fn stop(&mut self) {
+        self.cmd(Cmd::StopModel);
+        self.until("the model to stop", |t| !t.st().status.running());
+    }
+}
+
+fn lines(home: &Path, file: &str) -> Vec<Value> {
+    std::fs::read_to_string(home.join(file)).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+/// The engines started so far, and that no two ever ran at once.
+fn starts(home: &Path) -> Vec<String> {
+    let s = lines(home, "starts.jsonl");
+    assert!(s.iter().all(|s| s["others"].as_array().unwrap().is_empty()), "two models at once: {s:?}");
+    s.iter().map(|s| if s["kind"] == "basalt" { "basalt".into() } else { format!("glimmer {} {}", s["ctx"], s["draft"].as_str().unwrap()) }).collect()
+}
+
+fn put(home: &Path, file: &str, text: &str) {
+    std::fs::write(home.join(file), text).unwrap();
+}
+
+#[test]
+fn it_is_in_the_list_when_its_folder_is_whole() {
+    alone("it_is_in_the_list_when_its_folder_is_whole", |home| {
+        let file = home.join("local-llm/panel-state.json");
+        std::fs::write(&file, r#"{"profiles":[{"id":"qwen","name":"Qwen4","model":"q.basalt","use_script":true,"port":8080}],"active_profile":0,"ctx":131072}"#).unwrap();
+        let shard = home.join("local-llm/glimmer-exl3-cpp/models/honkware-uncensored-sc/model-2.safetensors");
+        let whole = std::fs::read(&shard).unwrap();
+        std::fs::write(&shard, b"half").unwrap();
+        assert_eq!(Settings::load().profiles.len(), 1, "an incomplete folder isn't offered");
+        std::fs::write(&shard, whole).unwrap();
+        let s = Settings::load();
+        assert_eq!((s.profiles.len(), s.profiles[1].name.as_str(), s.active_profile, s.ctx), (2, glimmer::NAME, 0, 131072));
+        // taken out, it stays out, also after a restart
+        let mut t = T::with(s);
+        let keep = vec![t.core.profiles().0[0].clone()];
+        t.core.set_profiles(keep, 0).unwrap();
+        assert_eq!(Settings::load().profiles.len(), 1);
+        // added again, it's back for good
+        let both = vec![t.core.profiles().0[0].clone(), glimmer::profile()];
+        t.core.set_profiles(both, 0).unwrap();
+        assert_eq!(Settings::load().profiles.len(), 2);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("glimmer_removed"));
+    });
+}
+
+#[test]
+fn it_starts_answers_and_stops() {
+    alone("it_starts_answers_and_stops", |home| {
+        let mut t = T::new();
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        assert_eq!((t.st().n_ctx, t.st().ctx_sel, t.st().preset.as_deref()), (262144, 262144, Some("")));
+        t.cmd(Cmd::StartModel);
+        // a second start changes nothing
+        t.cmd(Cmd::StartModel);
+        t.ready("Glimmer");
+        assert_eq!((t.st().preset_now.as_str(), t.st().n_ctx), ("Fast", 262144));
+        assert_eq!(starts(home), ["glimmer 262144 7"]);
+        t.send("Hello");
+        t.until("a reply", |t| t.evs.iter().any(|e| matches!(e, Ev::Chat { chat } if chat.messages.last().is_some_and(|m| m.role == "assistant" && m.content.contains("Hello there.")))));
+        t.until("the title", |_| lines(home, "requests.jsonl").len() >= 2);
+        t.settle(200);
+        for r in lines(home, "requests.jsonl") {
+            assert_eq!((r["auth"].as_str(), r["body"]["reasoning_effort"].is_string()), (Some(format!("Bearer {KEY}").as_str()), true), "{r}");
+            assert!(r["body"].get("chat_template_kwargs").is_none(), "{r}");
+            // its own sampling in a reply (a title has LocalLM's, as with every model)
+            assert!(r["body"]["stream"] == false || r["body"].get("temperature").is_none() && r["body"].get("top_p").is_none() && r["body"].get("min_p").is_none(), "{r}");
+        }
+        // its presets wait for a stop
+        t.cmd(Cmd::SetPreset { id: "glimmer".into(), preset: "safe".into() });
+        assert_eq!(t.st().preset.as_deref(), Some(""));
+        t.stop();
+        t.cmd(Cmd::SetPreset { id: "glimmer".into(), preset: "safe".into() });
+        t.settle(50);
+        assert_eq!((t.st().ctx_sel, t.st().preset.as_deref()), (32768, Some("safe")));
+        t.cmd(Cmd::StartModel);
+        t.ready("Glimmer");
+        assert_eq!((t.st().n_ctx, t.st().preset_now.as_str()), (32768, "Safe"));
+        t.stop();
+        // the key is nowhere but in the engine's own file
+        let out = Command::new("grep").args(["-rl", KEY]).arg(home.join("local-llm")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), home.join("local-llm/glimmer-exl3-cpp/.work/tabby/api_tokens.yml").display().to_string());
+        assert!(!format!("{:?}", t.evs).contains(KEY));
+    });
+}
+
+#[test]
+fn automatic_takes_what_fits() {
+    alone("automatic_takes_what_fits", |home| {
+        let mut t = T::new();
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        put(home, "card", "13500");
+        t.cmd(Cmd::StartModel);
+        t.ready("Glimmer");
+        assert_eq!((t.st().preset_now.as_str(), t.st().n_ctx), ("Low memory", 262144));
+        assert!(t.toasts().iter().any(|t| t == "Glimmer starts in Low memory: 13.2 GB of the card is free. It writes slower."), "{:?}", t.toasts());
+        t.stop();
+        put(home, "card", "9000");
+        t.cmd(Cmd::StartModel);
+        t.until("the reason", |t| t.st().status == Status::Crashed);
+        assert!(t.st().note.starts_with("Not enough memory on the graphics card: Low memory needs about 12.4 GB and 8.8 GB is free."), "{}", t.st().note);
+        // it looked as if Fast fitted, and didn't: once more in Low memory
+        put(home, "card", "15000");
+        put(home, "behave", "oom=fast");
+        t.cmd(Cmd::StartModel);
+        t.ready("Glimmer");
+        assert_eq!(t.st().preset_now, "Low memory");
+        assert!(t.toasts().iter().any(|t| t.contains("too full for Glimmer in Fast")));
+        t.stop();
+        // not a third time
+        put(home, "behave", "oom=all");
+        t.cmd(Cmd::StartModel);
+        t.until("the reason", |t| t.st().status == Status::Crashed);
+        assert!(t.st().note.contains("Low memory needs about"), "{}", t.st().note);
+        t.settle(1000);
+        assert_eq!(starts(home), ["glimmer 262144 0", "glimmer 262144 7", "glimmer 262144 0", "glimmer 262144 7", "glimmer 262144 0"]);
+        // one the user picked isn't changed for them
+        put(home, "behave", "oom=fast");
+        t.cmd(Cmd::SetPreset { id: "glimmer".into(), preset: "fast".into() });
+        t.cmd(Cmd::StartModel);
+        t.until("the start", |_| starts(home).len() == 6);
+        t.until("the reason", |t| t.st().status == Status::Crashed);
+        assert!(t.st().note.contains("Fast needs about") && t.st().note.contains("pick Low memory"), "{}", t.st().note);
+        t.settle(1000);
+        assert_eq!(starts(home).len(), 6);
+    });
+}
+
+#[test]
+fn what_keeps_it_from_starting_is_said() {
+    alone("what_keeps_it_from_starting_is_said", |home| {
+        let mut t = T::new();
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        let p = t.core.profiles().0[1].port;
+        let other = std::net::TcpListener::bind(("127.0.0.1", p)).unwrap();
+        t.cmd(Cmd::StartModel);
+        t.until("the reason", |t| t.st().status == Status::Crashed);
+        assert_eq!(t.st().note, format!("Port {p} is taken by another program. Stop it, or give Glimmer another port in Settings."));
+        drop(other);
+        // a port nobody listens on that can't be had yet is waited for, and Stop ends the wait
+        let mut holds = Command::new("python3").args(["-c", &format!("import socket,sys;s=socket.socket();s.bind(('127.0.0.1',{p}));print(1,flush=True);sys.stdin.read()")]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        std::io::Read::read_exact(holds.stdout.as_mut().unwrap(), &mut [0]).unwrap();
+        t.cmd(Cmd::StartModel);
+        t.until("the wait", |t| t.st().status == Status::Loading && t.st().note.contains("waiting for its port"));
+        t.cmd(Cmd::StopModel);
+        t.until("the stop", |t| t.st().status == Status::Stopped);
+        t.cmd(Cmd::StartModel);
+        t.settle(700);
+        drop(holds.stdin.take());
+        holds.wait().unwrap();
+        t.ready("Glimmer");
+        assert_eq!(starts(home).len(), 1);
+        t.stop();
+        put(home, "behave", "silent");
+        t.send("Hello");
+        t.until("the message back", |t| t.evs.iter().any(|e| matches!(e, Ev::SendRejected { .. })));
+        let why = t.evs.iter().rev().find_map(|e| if let Ev::SendRejected { reason, .. } = e { Some(reason.clone()) } else { None }).unwrap();
+        assert_eq!(why, "Glimmer stopped while it was loading. The log says why.");
+        std::fs::remove_file(home.join("local-llm/glimmer-exl3-cpp/drafts/assistant/model.safetensors")).unwrap();
+        t.cmd(Cmd::StartModel);
+        t.settle(100);
+        assert!(t.toasts().iter().any(|t| t.contains("the drafter is missing")), "{:?}", t.toasts());
+    });
+}
+
+#[test]
+fn one_model_makes_room_for_the_other() {
+    alone("one_model_makes_room_for_the_other", |home| {
+        let mut t = T::new();
+        t.cmd(Cmd::StartModel);
+        t.ready("Qwen4");
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        // nothing is told before it's known that nobody uses it
+        t.until("the switch", |t| t.st().profile.contains("Glimmer"));
+        assert_eq!(t.st().status, Status::Loading);
+        // a message meanwhile waits for it, and a second start changes nothing
+        t.send("Hello");
+        t.cmd(Cmd::StartModel);
+        t.ready("Glimmer");
+        assert!(t.asked().is_empty());
+        assert!(t.toasts().iter().any(|t| t == "Qwen4 stops, then Muse Glimmer 1.5 30B starts."), "{:?}", t.toasts());
+        t.until("the reply", |t| t.evs.iter().any(|e| matches!(e, Ev::Chat { chat } if chat.messages.last().is_some_and(|m| m.content.contains("Hello there.")))));
+        assert_eq!(starts(home), ["basalt", "glimmer 262144 7"]);
+        t.settle(300);
+        // and back
+        t.cmd(Cmd::SelectProfile { idx: 0 });
+        t.ready("Qwen4");
+        assert_eq!(starts(home), ["basalt", "glimmer 262144 7", "basalt"]);
+        // Stop during the change takes the start back
+        put(home, "behave", "stubborn load=0.1");
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        t.until("the switch", |t| t.st().profile.contains("Glimmer"));
+        t.cmd(Cmd::StopModel);
+        t.settle(2500);
+        assert_eq!((t.st().status, starts(home).len()), (Status::Stopped, 3));
+    });
+}
+
+#[test]
+fn a_model_in_use_is_asked_about_first() {
+    alone("a_model_in_use_is_asked_about_first", |home| {
+        let mut t = T::new();
+        t.cmd(Cmd::StartModel);
+        t.ready("Qwen4");
+        let at = t.core.profiles().0[0].port;
+        // the chat's own reply
+        t.send("[[slow]]");
+        t.until("the reply to start", |t| t.core.streaming() && !lines(home, "requests.jsonl").is_empty());
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        assert_eq!(t.asked(), [("glimmer".to_string(), "It's answering in Chat.".to_string())]);
+        t.settle(500);
+        assert!(t.core.streaming() && t.st().profile == "Qwen4" && starts(home).len() == 1);
+        t.until("its end", |t| !t.core.streaming());
+        t.settle(500);
+        // another program's
+        let client = std::thread::spawn(move || {
+            let r = Command::new("curl").args(["-sN", "-d", r#"{"stream":true,"messages":[{"role":"user","content":"[[slow]]"}]}"#]).arg(format!("http://127.0.0.1:{at}/v1/chat/completions")).output().unwrap();
+            String::from_utf8_lossy(&r.stdout).contains("[DONE]")
+        });
+        let n = lines(home, "requests.jsonl").len();
+        t.until("its request", |_| lines(home, "requests.jsonl").len() > n);
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        t.until("the question", |t| t.asked().len() == 2);
+        assert_eq!(t.asked()[1].1, "Another program on this computer is using it.");
+        assert_eq!((t.st().profile.as_str(), t.st().status), ("Qwen4", Status::Ready));
+        assert!(client.join().unwrap(), "the answer it was giving was cut off");
+        // the agent's task
+        t.core.agent.set(true, true);
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        assert_eq!(t.asked()[2].1, "The coding agent is using it.");
+        // yes
+        t.cmd(Cmd::SwitchModel { id: "glimmer".into() });
+        t.ready("Glimmer");
+        assert_eq!(starts(home), ["basalt", "glimmer 262144 7"]);
+        t.stop();
+    });
+}
+
+#[test]
+fn one_started_by_hand_is_found() {
+    alone("one_started_by_hand_is_found", |home| {
+        let mut t = T::new();
+        let p = t.core.profiles().0[1].port;
+        // something that only bears its name
+        let mut names = Command::new("bash").args(["-c", "exec -a glimmer-exl3-cpp sleep 60"]).spawn().unwrap();
+        let mut by_hand = Command::new(home.join("local-llm/glimmer-exl3-cpp/start-glimmer.sh")).env("PORT", p.to_string()).env("DRAFT_MAX", "0").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        // (its parent takes note of its end at once, as a terminal does)
+        let ended = std::thread::spawn(move || by_hand.wait().unwrap());
+        // starting the other one finds it, and it makes room
+        t.until("it", |_| glimmer::key().is_some());
+        t.cmd(Cmd::StartModel);
+        t.ready("Qwen4");
+        ended.join().unwrap();
+        assert_eq!(starts(home), ["glimmer 262144 0", "basalt"]);
+        t.stop();
+        let mut by_hand = Command::new(home.join("local-llm/glimmer-exl3-cpp/start-glimmer.sh")).env("PORT", p.to_string()).env("CTX", "32768").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        t.ready("Glimmer");
+        assert_eq!((t.st().n_ctx, t.st().preset_now.as_str()), (32768, "Safe"));
+        let reaped = std::thread::spawn(move || by_hand.wait().unwrap());
+        t.stop();
+        reaped.join().unwrap();
+        assert!(names.try_wait().unwrap().is_none(), "a program that only bears its name was stopped");
+        names.kill().unwrap();
+        names.wait().unwrap();
+    });
+}
+
+#[test]
+fn it_is_not_unloaded_while_a_program_uses_it() {
+    alone("it_is_not_unloaded_while_a_program_uses_it", |home| {
+        let mut t = T::new();
+        t.core.idle_minute = Duration::from_millis(1500);
+        t.cmd(Cmd::SetSetting { key: "idle_unload_mins".into(), value: 1.into() });
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        t.cmd(Cmd::StartModel);
+        t.ready("Glimmer");
+        let at = t.core.profiles().0[1].port;
+        let client = std::thread::spawn(move || {
+            let r = Command::new("curl").args(["-sN", "-H", &format!("Authorization: Bearer {KEY}"), "-d", r#"{"stream":true,"messages":[{"role":"user","content":"[[slow]]"}]}"#]).arg(format!("http://127.0.0.1:{at}/v1/chat/completions")).output().unwrap();
+            String::from_utf8_lossy(&r.stdout).contains("[DONE]")
+        });
+        t.until("the request", |_| !lines(home, "requests.jsonl").is_empty());
+        while !client.is_finished() {
+            t.settle(100);
+            assert_eq!(t.st().status, Status::Ready, "it was stopped under a request");
+        }
+        assert!(client.join().unwrap());
+        // left alone it goes
+        t.until("the idle stop", |t| t.st().status == Status::Stopped);
+    });
+}
+
+#[test]
+fn another_device_uses_it_with_its_own_key() {
+    alone("another_device_uses_it_with_its_own_key", |home| {
+        let mut t = T::new();
+        t.core.share_stand_in(Some("127.0.0.7".parse().unwrap()), None);
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        t.cmd(Cmd::SetSetting { key: "share".into(), value: true.into() });
+        t.cmd(Cmd::StartModel);
+        t.ready("Glimmer");
+        let (key, at) = (t.core.share_key(false).unwrap(), t.core.profiles().0[1].port);
+        t.until("the address", |_| std::net::TcpStream::connect(("127.0.0.7", at)).is_ok());
+        let ask = |key: &str, path: &str, body: Option<&str>| {
+            let mut c = Command::new("curl");
+            c.args(["-si", "-H", &format!("Authorization: Bearer {key}")]).arg(format!("http://127.0.0.7:{at}{path}"));
+            if let Some(b) = body {
+                c.args(["-H", "Content-Type: application/json", "-d", b]);
+            }
+            let out = String::from_utf8_lossy(&c.output().unwrap().stdout).into_owned();
+            assert!(!out.contains(KEY), "Glimmer's key went out: {out}");
+            out
+        };
+        let chat = Some(r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#);
+        assert!(ask(&key, "/v1/chat/completions", chat).contains("there."));
+        let r = lines(home, "requests.jsonl");
+        assert_eq!(r.last().unwrap()["auth"], format!("Bearer {KEY}"));
+        assert!(!format!("{r:?}").contains(&key), "the share key went to the engine");
+        // Glimmer's own key opens nothing from outside
+        assert!(ask(KEY, "/v1/chat/completions", chat).starts_with("HTTP/1.1 401"));
+        assert!(ask(&key, "/v1/models", None).contains("honkware-uncensored-sc"));
+        let no = ask(&key, "/v1/messages", Some("{}"));
+        assert!(no.starts_with("HTTP/1.1 404") && no.contains("OpenAI"), "{no}");
+        assert_eq!(lines(home, "requests.jsonl").len(), r.len());
+        t.stop();
+    });
+}

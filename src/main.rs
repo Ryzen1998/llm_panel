@@ -15,7 +15,7 @@ mod theme;
 mod tui;
 
 // the engine's modules, under the names the screens have always used (`crate::store` and so on)
-use llm_panel_engine::{agent, api, apps, code_state, daemon, dsh, effort, jcode, links, mcp, md_parse, memory, old_artifacts, plan, platform, programs, proto, repaint, review, search, server, setup, store};
+use llm_panel_engine::{agent, api, apps, code_state, daemon, dsh, effort, glimmer, jcode, links, mcp, md_parse, memory, old_artifacts, plan, platform, programs, proto, repaint, review, search, server, setup, store};
 
 /// What the engine calls when something changed: a repaint of this window.
 fn waker(ctx: &egui::Context) -> repaint::Repaint {

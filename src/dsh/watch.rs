@@ -227,7 +227,7 @@ pub fn models_context(settings: &crate::store::Settings, profs: &[&crate::store:
     match profs.iter().find(|p| !p.is_remote) {
         Some(p) => {
             let mut p = (*p).clone();
-            p.default_ctx = if settings.ctx > 0 { settings.ctx } else { p.default_ctx };
+            p.default_ctx = if p.is_glimmer() { p.preset().ctx() } else if settings.ctx > 0 { settings.ctx } else { p.default_ctx };
             context_size(&p)
         }
         None => profs.first().map_or(0, |p| context_size(p)),
@@ -238,6 +238,10 @@ pub fn models_context(settings: &crate::store::Settings, profs: &[&crate::store:
 pub fn context_size(prof: &crate::store::ModelProfile) -> u64 {
     if prof.is_remote {
         return prof.far_context();
+    }
+    if prof.is_glimmer() {
+        // (its preset has it, whether it runs or not)
+        return prof.preset().ctx();
     }
     let ask = || -> Option<u64> {
         let (_, _, body) = super::client::http(prof.port, "GET", "/props", &[], "", Duration::from_millis(1500)).ok()?;

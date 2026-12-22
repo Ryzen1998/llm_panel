@@ -85,6 +85,7 @@ Item {
     required property var chatMenu
     required property var thinkMenu
     required property var rememberDialog
+    required property var switchDialog
     required property Item chatHeader
     required property Item sidebar
     required property var serverLog
@@ -479,6 +480,7 @@ Item {
             t.settingsPage.modelSheet.newKey.close();
             t.commandPalette.close();
             t.rememberDialog.close();
+            t.switchDialog.close();
             t.findBar.hide();
             t.settingsPage.mcp.editor.close();
             t.settingsPage.mcp.paste.close();
@@ -538,6 +540,17 @@ Item {
             break;
         case "ctxmenu":
             t.sidebar.contextMenu.openUnder(t.sidebar.modelCard.contextItem);
+            break;
+        // preset:KEY  Glimmer's ("auto" for Automatic); switch:yes|no  the question before a change of models
+        case "preset":
+            Backend.setPreset(arg === "auto" ? "" : arg);
+            break;
+        case "switch":
+            log("switch " + (t.switchDialog.visible ? t.switchDialog.title + " " + t.switchDialog.text : "not asked"));
+            if (arg === "yes")
+                t.switchDialog.accept();
+            else if (arg === "no")
+                t.switchDialog.close();
             break;
         case "ctx":
             Backend.setContext(parseInt(arg));

@@ -150,6 +150,11 @@ pub fn shut_listener(_l: &TcpListener) {}
 /// See Linux's.
 pub fn watch_peer(_s: &TcpStream) {}
 
+/// (Glimmer, which this is for, isn't there on Windows.)
+pub fn connections_to(_port: u16) -> usize {
+    0
+}
+
 fn adapters() -> Vec<(IpAddr, u8)> {
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME;
     let mut size: u32 = 16 * 1024;
