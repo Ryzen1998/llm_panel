@@ -21,7 +21,7 @@ fn main() {
         "Avatar", "ThoughtPill", "ThoughtText", "ProseText", "CodeBox", "MessageBody", "ChatList", "ChatHeader", "ChatView", "EmptyChat", "BlockFrame", "UserBlock", "TextBlock", "CodeBlock",
         "ArtifactCard", "Composer", "ChatMenu", "CommandPalette", "FindBar", "TestSteps", "ServerLog", "ContextMenu",
         // Settings (design/screens/settings-*.png)
-        "SettingsPage", "SettingsSheet", "SettingSection", "SettingHead", "SettingRow", "SettingsGeneral", "SettingsChat",
+        "SettingsPage", "SettingsSheet", "SettingSection", "SettingHead", "SettingRow", "SettingsGeneral", "ThemeCard", "ThemePicker", "SettingsChat",
         "SettingsModel", "SettingsMemory", "SettingsShortcuts", "SettingsAbout", "SettingsCode", "ProfileEditor",
         "PresetEditor",
         // Tools, and the quit prompt while something runs

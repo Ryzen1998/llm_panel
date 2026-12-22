@@ -1,7 +1,7 @@
 import QtQuick
 import LlmPanel
 
-// Settings › General (design/screens/settings-general.png): the text size, the send key, the
+// Settings › General (design/screens/settings-general.png): the theme, the text size, the send key, the
 // notification and the chats' titles; where the data is.
 SettingsSheet {
     id: pg
@@ -34,9 +34,53 @@ SettingsSheet {
         refresh()
 
     SettingSection {
+        title: qsTr("Theme")
+        caption: qsTr("applies at once, everywhere")
+        first: true
+
+        SettingRow {
+            label: qsTr("Go with the desktop")
+            desc: qsTr("Follows the desktop's light or dark setting, with a theme for each.")
+            words: qsTr("theme appearance system light dark automatic night")
+
+            Toggle {
+                objectName: "followDesktop"
+                checkable: false
+                checked: pg.s.theme === "system"
+                // turned off, the theme on show stays; turned on, it's the one for its own half
+                onClicked: {
+                    if (checked) {
+                        pg.set("theme", Theme.key);
+                        return;
+                    }
+                    pg.set(Theme.dark ? "theme_dark" : "theme_light", Theme.key);
+                    pg.set("theme", "system");
+                }
+            }
+        }
+
+        Item {
+            // (as SettingRow's: found by its words)
+            readonly property bool hit: SettingsSearch.shows(this, [qsTr("theme appearance colours light dark"), ...Theme.list.map(t => t.name)])
+
+            visible: hit
+            width: parent ? parent.width : 0
+            implicitHeight: picker.height + Theme.space16 + Theme.space12
+
+            ThemePicker {
+                id: picker
+
+                y: Theme.space16
+                width: parent.width
+                settings: pg.s
+                onChanged: (name, value) => pg.set(name, value)
+            }
+        }
+    }
+
+    SettingSection {
         title: qsTr("General")
         caption: qsTr("how LocalLM looks and behaves")
-        first: true
 
         SettingRow {
             label: qsTr("Text size")
