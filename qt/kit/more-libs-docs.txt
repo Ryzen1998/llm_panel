@@ -1,5 +1,5 @@
 # The wider libraries in pages as a small model writes them: Markdown, maths, data, office files, QR codes, a map, an editor, a chosen .md file, our own document, and what isn't there.
-# Seed the home first: art-seed.py HOME "More" more-docs.html more-data.html more-office.html more-bits.html more-editor.html more-mdfile.html notes.md more-missing.html more-missing-module.html
+# Seed the home first: art-seed.py HOME "More" more-docs.html more-data.html more-office.html more-bits.html more-editor.html more-mdfile.html notes.md more-missing.html more-missing-module.html (and copy notes.md into HOME: a page opens it)
 start LLM_PANEL_QT_FAKE=1
 mark loaded
 app setting:theme="THEME"
