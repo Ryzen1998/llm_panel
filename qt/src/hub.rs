@@ -220,6 +220,18 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
             let _ = done.send(());
             return;
         }
+        if llm_panel_engine::platform::signals::stop_requested() {
+            // told to end from outside: the reply so far is saved first, there may be little time
+            s.shutdown(false);
+            qt.dispatch(&mut s);
+            crate::start::ffi::leave();
+            // (longer than the coding agent gets to end, for a window that no longer answers)
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_secs(40));
+                std::process::exit(143);
+            });
+            return;
+        }
         s.tick();
         qt.dispatch(&mut s);
     }
