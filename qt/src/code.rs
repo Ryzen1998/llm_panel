@@ -374,8 +374,9 @@ struct View {
     settings: Settings,
     /// What the agent's models come from (`crate::code_models`).
     models: Settings,
-    /// The user's last pick of models, until the chat thread's settings have it.
-    picked: Option<(Option<String>, Option<String>)>,
+    /// How many times this thread has written settings: a status from before the last one doesn't
+    /// have it, so what it says of them is old.
+    wrote: u64,
     /// When dsh was last asked to start again with other models.
     renewed: Option<Instant>,
     open: bool,
@@ -537,22 +538,14 @@ fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &En
     match m {
         Msg::Wake | Msg::Quit { .. } => {}
         Msg::Status(s, models) => {
+            // (sent before the chat thread heard of what the user did here last: that stands)
+            let old = s.code_wrote < v.wrote;
+            let picks = (v.models.code_plan_model.take(), v.models.code_build_model.take());
             v.models = *models;
-            // (sent before the chat thread heard of the user's last pick: the pick stands)
-            if let Some((plan, build)) = &v.picked {
-                if (&v.models.code_plan_model, &v.models.code_build_model) == (plan, build) {
-                    v.picked = None;
-                } else {
-                    (v.models.code_plan_model, v.models.code_build_model) = (plan.clone(), build.clone());
-                }
+            if old {
+                (v.models.code_plan_model, v.models.code_build_model) = picks;
             }
             if let Ok(f) = serde_json::from_str::<Value>(&s.settings) {
-                if let Some(b) = f["code_think"].as_bool() {
-                    v.settings.code_think = b;
-                }
-                if let Some(e) = f["code_effort"].as_str().and_then(Effort::parse) {
-                    v.settings.code_effort = e;
-                }
                 if let Some(b) = f["memory"].as_bool() {
                     v.settings.memory = b;
                 }
@@ -560,18 +553,19 @@ fn handle(st: &mut CodeState, v: &mut View, watch: &Arc<watch::Engine>, env: &En
                     v.settings.auto_start = b;
                 }
                 // Settings › Code agent changes these too: the screen takes them as they are saved
-                if let Ok(m) = serde_json::from_value::<BTreeMap<String, String>>(f["code_modes"].clone()) {
-                    let modes: BTreeMap<String, ApprovalMode> =
-                        m.iter().map(|(p, k)| (p.clone(), ApprovalMode::from_key(k))).filter(|(_, m)| *m != ApprovalMode::Ask).collect();
-                    if modes != st.modes {
-                        st.modes = modes;
+                if !old {
+                    if let Some(b) = f["code_think"].as_bool() {
+                        v.settings.code_think = b;
                     }
-                }
-                if let Ok(r) = serde_json::from_value::<BTreeMap<String, String>>(f["code_run"].clone()) {
-                    st.run_cmds = r;
-                }
-                if let Ok(p) = serde_json::from_value::<Vec<String>>(f["code_projects"].clone()) {
-                    st.projects = p;
+                    if let Some(e) = f["code_effort"].as_str().and_then(Effort::parse) {
+                        v.settings.code_effort = e;
+                    }
+                    if let (Ok(m), Ok(p)) = (serde_json::from_value::<BTreeMap<String, String>>(f["code_modes"].clone()), serde_json::from_value::<Vec<String>>(f["code_projects"].clone())) {
+                        st.take_modes(p, m.iter().map(|(p, k)| (p.clone(), ApprovalMode::from_key(k))).collect());
+                    }
+                    if let Ok(r) = serde_json::from_value::<BTreeMap<String, String>>(f["code_run"].clone()) {
+                        st.run_cmds = r;
+                    }
                 }
             }
             v.shown = Some(*s);
@@ -775,7 +769,11 @@ fn mode_key(m: ApprovalMode) -> &'static str {
 
 /// What the state asks of the rest of the app.
 fn outs(st: &mut CodeState, v: &mut View) {
-    let setting = |k: &str, val: Value| hub::post(hub::Msg::Setting(k.into(), val));
+    let wrote = std::cell::Cell::new(false);
+    let setting = |k: &str, val: Value| {
+        wrote.set(true);
+        hub::post(hub::Msg::Setting(k.into(), val))
+    };
     for o in st.take_out() {
         match o {
             Out::StartModel => hub::post(hub::Msg::Server(ServerAct::Start)),
@@ -793,7 +791,7 @@ fn outs(st: &mut CodeState, v: &mut View) {
             }
             Out::Models(plan, build) => {
                 (v.models.code_plan_model, v.models.code_build_model) = (plan.clone(), build.clone());
-                v.picked = Some((plan.clone(), build.clone()));
+                wrote.set(true);
                 hub::post(hub::Msg::CodeModels(plan, build));
             }
             Out::Modes(m) => setting("code_modes", json!(m)),
@@ -814,6 +812,10 @@ fn outs(st: &mut CodeState, v: &mut View) {
                 }
             }
         }
+    }
+    if wrote.get() {
+        v.wrote += 1;
+        hub::post(hub::Msg::CodeWrote(v.wrote));
     }
 }
 

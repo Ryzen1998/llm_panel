@@ -1,0 +1,65 @@
+# The approval mode, changed in Settings › Code agent (as SettingsCode.qml writes it) and by the chip
+# with the open project taken off Settings' list: the gate has the mode the screen shows. Run with
+# code-run.sh. Each part must log "codewait approval ok" (Ask), or no in.txt written (Plan).
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"turbo"}
+app codesend:please say hello
+app codewait:idle
+app log:TURBO-TO-ASK
+app setting:code_modes={}
+app wait:500
+app codesend:Please run scenario:patchin
+app codewait:approval
+app codestate
+app codeact:stop
+app codewait:idle
+app log:REVIEW-TO-ASK
+app codeact:mode:{"mode":"review"}
+app wait:300
+app setting:code_modes={}
+app wait:500
+app codesend:Please run scenario:patchin
+app codewait:approval
+app codestate
+app codeact:stop
+app codewait:idle
+app log:MID-TASK
+app codeact:mode:{"mode":"turbo"}
+app codesend:Please run scenario:sleep secs 3
+app wait:1500
+app setting:code_modes={}
+app codewait:idle
+app codesend:Please run scenario:patchin
+app codewait:approval
+app codestate
+app codeact:stop
+app codewait:idle
+app log:TURBO-TO-PLAN
+app codeact:mode:{"mode":"turbo"}
+app wait:300
+app setting:code_modes={"HOMEDIR/proj/tollbooth":"plan"}
+app wait:500
+app codesend:Please run scenario:patchin
+app codewait:idle
+app codestate
+app log:FORGOTTEN
+app setting:code_projects=[]
+app setting:code_modes={}
+app wait:500
+app codestate
+app codesend:Please run scenario:patchin
+app codewait:approval
+app codeact:stop
+app codewait:idle
+app codeact:mode:{"mode":"turbo"}
+app wait:500
+app codestate
+app shot:SHOTS/code-modes.png
+mark done 200
+quit

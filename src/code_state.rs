@@ -703,6 +703,8 @@ pub struct CodeState {
     pub scroll_to_item: Option<usize>,
     /// Each project's approval mode, by folder (Ask when not set).
     pub modes: BTreeMap<String, ApprovalMode>,
+    /// The mode the gate was last given, and for which session (`sync_gate`).
+    gate_mode: std::cell::RefCell<Option<(String, ApprovalMode)>>,
     /// Review mode for the open project: its snapshot and the changes waiting for the user.
     pub review: Review,
     /// A message held back while Review mode takes its snapshot.
@@ -1031,6 +1033,7 @@ impl CodeState {
             out: vec![],
             visible: false,
             scroll_to_item: None,
+            gate_mode: Default::default(),
             modes: modes.iter().map(|(p, m)| (p.clone(), ApprovalMode::from_key(m))).filter(|(_, m)| *m != ApprovalMode::Ask).collect(),
             review: Review::default(),
             held: None,
@@ -1068,6 +1071,9 @@ impl CodeState {
 
     pub fn send_cmd(&self, cmd: Cmd) {
         if let Some(e) = &self.engine {
+            if let Cmd::SetApprovalMode { session_id, mode } = &cmd {
+                *self.gate_mode.borrow_mut() = Some((session_id.clone(), *mode));
+            }
             e.send(cmd);
         }
     }
@@ -1792,7 +1798,7 @@ impl CodeState {
             self.out.push(Out::ToastErr(why));
             return;
         }
-        let Some(was) = self.store_mode(m) else { return };
+        let Some(was) = self.store_mode(m) else { return self.sync_gate() };
         // during a task (a new session's first message, waiting for its session, included) the
         // snapshot comes first: the gate hears of Review once it's taken. A snapshot this task
         // already has, or one being taken, covers it: another would take the agent's changes
@@ -1808,6 +1814,46 @@ impl CodeState {
         }
     }
 
+    /// The gate has the mode the screen shows: whatever changed `modes`, and by whichever way, a
+    /// difference is sent. (A switch to Review during a task takes its snapshot first.)
+    fn sync_gate(&mut self) {
+        let Some(sid) = self.session.clone() else { return };
+        // (a session being opened gets its mode once it's attached)
+        let Some(has) = self.gate_mode.borrow().as_ref().filter(|(s, _)| *s == sid).map(|(_, m)| *m) else { return };
+        if has == self.mode() || self.mode_snapshot().is_some_and(|was| was == has) {
+            return;
+        }
+        if self.mode() == ApprovalMode::Review && self.running && self.held.is_none() && !self.review.armed {
+            if self.mode_snapshot().is_none() {
+                self.queue_job(Job::Prepare(Then::Mode(has)));
+            }
+            return;
+        }
+        self.send_cmd(Cmd::SetApprovalMode { session_id: sid, mode: self.mode() });
+    }
+
+    /// The projects and their modes as Settings has them. The open project's mode changes as a pick
+    /// on this screen does, with all it takes; one that can't be taken now is told, and put back.
+    pub fn take_modes(&mut self, projects: Vec<String>, mut modes: BTreeMap<String, ApprovalMode>) {
+        modes.retain(|_, m| *m != ApprovalMode::Ask);
+        self.projects = projects;
+        let Some(open) = self.project.clone() else {
+            self.modes = modes;
+            return;
+        };
+        let (is, to) = (self.mode(), modes.remove(&open).unwrap_or_default());
+        if is != ApprovalMode::Ask {
+            modes.insert(open, is);
+        }
+        self.modes = modes;
+        if to != is {
+            self.set_approval_mode(to);
+            if self.mode() != to {
+                self.save_modes();
+            }
+        }
+    }
+
     /// While the snapshot for a switch to Review during a task is taken: the mode before it.
     pub fn mode_snapshot(&self) -> Option<ApprovalMode> {
         self.review.running.iter().map(|(j, _)| j).chain(&self.review.jobs).find_map(|j| match j {
@@ -1817,8 +1863,9 @@ impl CodeState {
     }
 
     pub fn save_modes(&mut self) {
-        let projects = &self.projects;
-        self.modes.retain(|p, _| projects.contains(p));
+        // (the open one keeps its mode though Settings took it off the list)
+        let (projects, open) = (&self.projects, &self.project);
+        self.modes.retain(|p, _| projects.contains(p) || Some(p) == open.as_ref());
         self.out.push(Out::Modes(self.modes.iter().map(|(p, m)| (p.clone(), m.key().to_string())).collect()));
     }
 
@@ -2063,6 +2110,7 @@ impl CodeState {
             self.queue_job(Job::Finish);
         }
         self.pump_review();
+        self.sync_gate();
         if self.running {
             self.wake_in(Duration::from_millis(250));
         }
@@ -5397,6 +5445,71 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         log.lock().unwrap().clone()
+    }
+
+    /// A plan approved that the agent couldn't be given the model for: its card is back, in Plan,
+    /// with the way to build that was picked.
+    #[test]
+    fn a_plan_that_comes_back_can_be_answered_again() {
+        let (mut c, log) = recorded();
+        two_models(&mut c, Status::Ready);
+        c.set_approval_mode(ApprovalMode::Turbo);
+        c.toggle_plan();
+        c.running = true;
+        let ask = |c: &mut CodeState| c.on_event(Ev::Question { session_id: "s".into(), request_id: "q-c1".into(), call_id: Some("c1".into()), kind: QuestionKind::Plan, text: "Do it".into(), options: vec![] });
+        ask(&mut c);
+        c.build(0);
+        assert!(c.mode() == ApprovalMode::Turbo && c.open_question().is_none());
+        ask(&mut c);
+        assert_eq!((c.mode(), c.build_mode(), c.open_question()), (ApprovalMode::Plan, ApprovalMode::Turbo, Some((0, QuestionKind::Plan))));
+        assert!(matches!(c.items.get(0), Some(Item::Step(s)) if s.reply.is_none() && s.open));
+        let cmds = sent_until(&log, |l| modes(l).last() == Some(&ApprovalMode::Plan));
+        assert_eq!(modes(&cmds).last(), Some(&ApprovalMode::Plan), "the gate stays in Turbo");
+        c.build(0);
+        assert!(c.mode() == ApprovalMode::Turbo && c.open_question().is_none());
+    }
+
+    /// A mode changed in Settings reaches the gate as one picked on the screen does; the two can't
+    /// differ, the project's place on Settings' list or not.
+    #[test]
+    fn a_mode_set_in_settings_reaches_the_gate() {
+        use ApprovalMode::*;
+        let (mut c, log) = recorded();
+        let p = "/work/a".to_string();
+        c.project = Some(p.clone());
+        c.projects = vec![p.clone()];
+        c.session = Some("s".into());
+        let map = |m: ApprovalMode| BTreeMap::from([(p.clone(), m)]);
+        c.set_approval_mode(Turbo);
+        let last = |want: ApprovalMode| modes(&sent_until(&log, |l| modes(l).last() == Some(&want))).last().copied();
+        assert_eq!(last(Turbo), Some(Turbo));
+        for (from, to) in [(Turbo, Ask), (Turbo, Plan), (Review, Ask), (Ask, Turbo)] {
+            for running in [false, true] {
+                c.running = false;
+                c.set_approval_mode(from);
+                assert_eq!(last(from), Some(from));
+                c.running = running;
+                c.take_modes(vec![p.clone()], map(to));
+                assert_eq!((c.mode(), last(to)), (to, Some(to)), "{from:?} to {to:?}, running: {running}");
+            }
+        }
+        c.running = false;
+        // forgotten: Ask; and a pick made after that is the gate's too, and stays the screen's
+        c.set_approval_mode(Turbo);
+        c.take_modes(vec![], BTreeMap::new());
+        assert_eq!((c.mode(), last(Ask)), (Ask, Some(Ask)));
+        c.set_approval_mode(Turbo);
+        assert_eq!((c.mode(), last(Turbo)), (Turbo, Some(Turbo)));
+        // the map changed behind its back, or the shown mode picked again
+        c.modes.clear();
+        c.sync_gate();
+        assert_eq!(last(Ask), Some(Ask));
+        // the same again sends nothing
+        let n = log.lock().unwrap().len();
+        c.take_modes(vec![p.clone()], BTreeMap::new());
+        c.sync_gate();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(log.lock().unwrap().len(), n);
     }
 
     /// The approval modes the gate was told, in order.

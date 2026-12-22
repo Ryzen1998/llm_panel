@@ -58,6 +58,8 @@ pub enum Msg {
     /// The Code screen's agent works, or not any more (its local model isn't idle).
     /// The models picked for the Code screen's Plan and Build (profile ids).
     CodeModels(Option<String>, Option<String>),
+    /// The Code screen's settings sent before this one are in: its `n`th lot (`Status::code_wrote`).
+    CodeWrote(u64),
     /// The memory note's new text.
     SetMemory(String),
     /// Whether the window is in front.
@@ -287,6 +289,7 @@ impl Qt {
                 let _ = reply.send(s.profiles());
             }
             Msg::CodeModels(plan, build) => s.set_code_models(plan, build),
+            Msg::CodeWrote(n) => s.code_wrote = n,
             Msg::SetProfiles { profiles, keys, active, seen, reply } => {
                 let _ = reply.send(s.edit_profiles(profiles, &keys, active, &seen));
             }

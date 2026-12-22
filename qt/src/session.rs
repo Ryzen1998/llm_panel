@@ -144,6 +144,8 @@ pub struct Status {
     pub local_name: String,
     pub local_state: String,
     pub local_ctx: u64,
+    /// The Code screen's last write to the settings that `settings` holds (`hub::Msg::CodeWrote`).
+    pub code_wrote: u64,
 }
 
 fn state_name(s: Server) -> &'static str {
@@ -385,6 +387,8 @@ pub struct Session {
     live: Option<Live>,
     last_speed: Option<f64>,
     sent: Option<Status>,
+    /// `Status::code_wrote`.
+    pub code_wrote: u64,
     status_at: Instant,
     /// The view in front (the last that opened, started or sent to a chat).
     focus: Option<u64>,
@@ -422,6 +426,7 @@ impl Session {
             state: None,
             live: None,
             last_speed: None,
+            code_wrote: 0,
             sent: None,
             status_at: Instant::now(),
             focus: None,
@@ -1398,6 +1403,7 @@ impl Session {
             local_name: st.local.as_ref().map(|l| l.name.clone()).unwrap_or_default(),
             local_state: st.local.as_ref().map(|l| state_name(l.status)).unwrap_or_default().into(),
             local_ctx: st.local.as_ref().map(|l| l.n_ctx).unwrap_or_default(),
+            code_wrote: self.code_wrote,
         }
     }
 
