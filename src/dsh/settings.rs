@@ -177,7 +177,7 @@ pub const FIELDS: &[Field] = &[
         section: Section::Web,
         key: "searchProvider",
         label: "Search provider",
-        hint: "What searches the web for the agent. None is installed here: DeepSeek's search providers are off, so web search is unavailable.",
+        hint: "What searches the web for the agent. It's always LocalLM, which asks the service set up under General, Web search. DeepSeek's search providers are off.",
         kind: Kind::Provider(Capability::Search),
         unit: None,
     },
@@ -392,6 +392,7 @@ impl Providers {
 fn provider_name(id: &str) -> String {
     match id {
         "http" => "Direct fetch".into(),
+        super::gate::SEARCH => "LocalLM web search".into(),
         "deepseek-fetch-api" => "DeepSeek Fetch API".into(),
         "deepseek-search-api" => "DeepSeek Search API".into(),
         "deepseek-official" => "DeepSeek server-side search".into(),

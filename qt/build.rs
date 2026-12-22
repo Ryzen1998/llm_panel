@@ -22,7 +22,7 @@ fn main() {
         "ArtifactCard", "Composer", "ChatMenu", "CommandPalette", "FindBar", "TestSteps", "ServerLog", "ContextMenu",
         // Settings (design/screens/settings-*.png)
         "SettingsPage", "SettingsSheet", "SettingSection", "SettingHead", "SettingRow", "SettingsGeneral", "SettingsChat",
-        "SettingsModel", "SettingsMemory", "SettingsShortcuts", "SettingsAbout", "SettingsCode", "ProfileEditor",
+        "SettingsModel", "SettingsMemory", "SettingsShortcuts", "SettingsAbout", "SettingsCode", "SettingsSearxng", "ProfileEditor",
         "PresetEditor",
         // Tools, and the quit prompt while something runs
         "ToolsMenu", "QuitPrompt",
@@ -33,7 +33,7 @@ fn main() {
         // the MCP page and the setup wizard
         "McpPage", "McpEditor", "McpPaste", "McpInstall", "SetupPage", "TabFence",
         // the Code screen (design/screens/code*.png)
-        "CodeScreen", "CodeSide", "CodeRow", "CodeDiff", "CodeCard", "CodeModelMenu", "CodeComposer", "CodePane", "CodeConsole",
+        "CodeScreen", "CodeSide", "CodeRow", "WebResults", "CodeDiff", "CodeCard", "CodeModelMenu", "CodeComposer", "CodePane", "CodeConsole",
     ] {
         qml.push(format!("qml/{f}.qml").into());
     }

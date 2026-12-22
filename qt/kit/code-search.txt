@@ -1,0 +1,60 @@
+# The agent searches the web (run with CODE_SEARCH=18095 code-run.sh): in Plan with DuckDuckGo's saved
+# page, then the page itself, with no card; a page of the local network, which asks; Build with the
+# user's own server; Ask's card; one query blocked, then the quiet after it.
+start
+mark loaded
+app wait:600
+app resize:1440x1000
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"plan"}
+app codesend:Please run scenario:lookup for tomato pests | balcony soil; url http://example.com/tomatoes
+app codewait:text=The page said
+app codewait:idle
+app codestate
+app shot:SHOTS/web-search/rows-closed.png
+app codeact:toggle:{"i":3}
+app wait:500
+app shot:SHOTS/web-search/rows-open.png
+app codesend:Please run scenario:openpage url http://127.0.0.1:18095/page
+app codewait:approval
+app wait:400
+app shot:SHOTS/web-search/card-local.png
+app codeall:deny
+app codewait:idle
+app settings:code
+app websearch:server=http://127.0.0.1:18095/sx,ann,sx-test-secret
+app wait:900
+app websearch:state
+app screen:code
+app codeact:mode:{"mode":"turbo"}
+app codesend:Please run scenario:lookup for own server; url http://example.com/missing
+app codewait:idle
+app codestate
+app shot:SHOTS/web-search/rows-build.png
+app codeact:mode:{"mode":"ask"}
+app codesend:Please run scenario:lookup for first thing | second thing; url http://example.com/
+app codewait:approval
+app wait:400
+app shot:SHOTS/web-search/card-ask.png
+app codeall:allow
+app codewait:idle
+app settings:code
+app websearch:dropserver
+app wait:700
+app screen:code
+app codeact:mode:{"mode":"turbo"}
+app codesend:Please run scenario:lookup for fine | blocked now | never sent; url http://example.com/
+app codewait:idle
+app codesend:Please run scenario:searches times 3
+app codewait:text=Went on without it
+app codewait:idle
+app codestate
+app shot:SHOTS/web-search/rows-blocked.png
+app resize:900x700
+app wait:500
+app shot:SHOTS/web-search/rows-narrow.png
+app log:SCENARIODONE
+waitfor SCENARIODONE 90
+quit

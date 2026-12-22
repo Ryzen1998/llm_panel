@@ -30,7 +30,7 @@ KEYS = ["maxParallelToolCalls", "maxDepth", "maxActiveSubagents", "defaultModel"
 QWEN = '{"provider":"llamacpp","model":"qwen4-unbound"}'
 CODER = '{"provider":"llamacpp","model":"qwen4-9b-coder"}'
 DEVSTRAL = '{"provider":"llamacpp","model":"devstral-24b"}'
-WEB = "Web pages are fetched directly from this computer. Web search isn't available: DeepSeek's search is off."
+WEB = "Web pages are fetched directly from this computer. Web searches go through LocalLM, to the service set up under General."
 NEED = "Choose at least one model below first."
 
 

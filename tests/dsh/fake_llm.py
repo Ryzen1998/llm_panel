@@ -103,7 +103,7 @@ def last_user(messages):
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
              "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
              "mcpcall", "mcpshot", "planbuild", "env", "auditkeys", "auditkeyword", "wall", "keyfile", "sudo", "prose", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout", "plug",
-             "openterm", "typeparts", "typekeys", "typeplan", "typeplain")
+             "openterm", "typeparts", "typekeys", "typeplan", "typeplain", "lookup", "openpage", "searches", "curl")
 
 
 def kind_of(words):
@@ -286,6 +286,21 @@ def steps_for(kind, names, words="", messages=()):
     if kind == "models":
         return [("Which models may subagents use?", "", [(pick(names, "list_subagent_models"), {})]),
                 ("", "The models tool said: " + last_tool_text(messages)[:300], [])]
+    # "for A | B; url U": one search for all of A and B, then the page U
+    url = (re.search(r"url (\S+)", words) or [None, "https://example.com/"])[1]
+    if kind == "lookup":
+        asked = re.search(r" for (.+?);", words)
+        queries = [q.strip() for q in (asked.group(1) if asked else "tomato pests").split("|")]
+        return [("I should look this up.", "Looking it up.", [(pick(names, "web_search"), {"queries": queries})]),
+                ("That page looks right.", "", [(pick(names, "web_fetch"), {"url": url})]),
+                ("", "The page said: " + last_tool_text(messages)[-120:], [])]
+    if kind == "openpage":
+        return [("Open it.", "", [(pick(names, "web_fetch"), {"url": url})]), ("", "The page said: " + last_tool_text(messages)[-120:], [])]
+    if kind == "curl":
+        return [("From a command.", "", [(pick(names, "bash"), {"command": f"curl -sS {url}", "description": "Get the page"})]), ("", "Tried.", [])]
+    if kind == "searches":
+        calls = [(pick(names, "web_search"), {"queries": [f"question {i + 1}"]}) for i in range(number_after(words, "times", 3))]
+        return [("Search for all of it at once.", "", calls), ("", "Went on without it.", [])]
     if kind == "search":
         return [("Search for it.", "", [(pick(names, "web_search"), {"queries": ["LocalLM"]})]),
                 ("", "The search tool said: " + last_tool_text(messages)[:300], [])]

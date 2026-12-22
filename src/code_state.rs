@@ -449,7 +449,8 @@ pub fn kind_of(name: &str) -> Kind {
         "bash" | "shell" | "run" | "exec" => Kind::Run,
         "agentgrep" | "grep" | "glob" | "ls" | "find" | "search" => Kind::Search,
         "todo" | "todowrite" | "plan" => Kind::Todo,
-        "webfetch" | "websearch" | "fetch" => Kind::Web,
+        // (dsh's names, then jcode's)
+        "web_search" | "web_fetch" | "webfetch" | "websearch" | "fetch" => Kind::Web,
         "mcp" | "mcp_call" | "mcp_search" => Kind::Mcp,
         _ => Kind::Other,
     }
@@ -633,6 +634,8 @@ pub struct CodeState {
     pub turn_steps: usize,
     /// The turn's latest failed call, as [`failure_key`] says, and how many times in a row it failed.
     pub stuck: Option<(String, u32)>,
+    /// When that was: web calls begun before it were made together with it.
+    pub stuck_at: Option<Instant>,
     pub compacting: bool,
     pub phase: String,
     pub ctx_used: Option<u64>,
@@ -1086,6 +1089,7 @@ impl CodeState {
             turn_t0: None,
             turn_steps: 0,
             stuck: None,
+            stuck_at: None,
             compacting: false,
             phase: String::new(),
             ctx_used: None,
@@ -2924,6 +2928,7 @@ impl CodeState {
             Ev::ToolDone { call_id, output, error, .. } => {
                 let stopping = self.stopping;
                 let mut failed = None;
+                let mut web_since = None;
                 if let Some(s) = self.step_mut(&call_id) {
                     // jcode ends a command it was told to stop as if it had finished
                     let cut_short = stopping && error.is_none() && s.state == StepState::Running;
@@ -2959,6 +2964,7 @@ impl CodeState {
                     let refused = s.state == StepState::Failed && error.as_deref().is_some_and(is_plan_refusal);
                     s.error = error;
                     if s.state == StepState::Failed {
+                        web_since = s.t0.filter(|_| s.kind() == Kind::Web);
                         failed = Some((failure_key(s), failed_what(s), s.kind() == Kind::Todo));
                     }
                     if refused {
@@ -2971,7 +2977,11 @@ impl CodeState {
                     }
                 }
                 self.trace_done(&call_id);
-                self.count_failure(failed);
+                // (searches asked at once all fail alike when the service is down: that's one try)
+                let together = web_since.zip(self.stuck_at).is_some_and(|(a, b)| a < b) && self.stuck.as_ref().zip(failed.as_ref()).is_some_and(|(s, f)| s.0 == f.0);
+                if !together {
+                    self.count_failure(failed);
+                }
             }
             Ev::PermissionRequest { request_id, tool_name, description, call_id, input, reason, .. } => {
                 let reason = reason.map(|r| format!("Asks even in {} mode, because {r}.", mode_text(self.mode()).0));
@@ -3244,6 +3254,7 @@ impl CodeState {
             _ => 1,
         };
         self.stuck = Some((key.clone(), n));
+        self.stuck_at = Some(Instant::now());
         if n < STUCK_AFTER || !self.running || self.stopping || self.session.is_none() {
             return;
         }
@@ -3251,7 +3262,8 @@ impl CodeState {
         // update), else the last of the streak
         let dropped = match plan {
             true => drop_failed(&mut self.items, |s| s.kind() == Kind::Todo, usize::MAX),
-            false => drop_failed(&mut self.items, |s| failure_key(s) == key, n as usize),
+            // (web calls made together count as one try but are a row each)
+            false => drop_failed(&mut self.items, |s| failure_key(s) == key, if what.contains(" web_") { usize::MAX } else { n as usize }),
         };
         self.turn_steps = self.turn_steps.saturating_sub(dropped);
         self.note(Glyph::Warning, format!("Stopped: {what} failed {n} times in a row with the same error, so the agent was stuck in a loop."), Tone::Warn);
@@ -3611,9 +3623,19 @@ fn reach(s: &Step) -> Option<Reach> {
         _ if panel_tool(s).is_some() => None,
         Kind::Run | Kind::Mcp => Some(Reach::While),
         Kind::Other if ["subagent", "subagent_fork", "send_message"].contains(&s.name.as_str()) => Some(Reach::On),
-        Kind::Other if crate::dsh::policy::FREE.contains(&s.name.as_str()) || ["web_fetch", "web_search"].contains(&s.name.as_str()) => None,
+        Kind::Other if crate::dsh::policy::FREE.contains(&s.name.as_str()) => None,
         Kind::Other => Some(Reach::On),
     }
+}
+
+pub fn is_web_search(s: &Step) -> bool {
+    matches!(s.name.as_str(), "web_search" | "websearch")
+}
+
+/// What a web search looks for: one call of dsh's `web_search` may ask several things.
+pub fn web_queries(s: &Step) -> Vec<String> {
+    let list = s.input["queries"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    list.map(|q| q.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|q| !q.is_empty()).collect()
 }
 
 /// The files an edit, write or patch call names, relative to the project (as the review list
@@ -4047,8 +4069,9 @@ pub fn step_label(s: &Step, project: Option<&str>) -> (Glyph, String, String) {
         }
         Kind::Todo => (Glyph::Todo, pick("Updating the plan", "Update the plan", "Updated the plan", "Plan update failed", "Didn't update the plan"), String::new()),
         Kind::Web => {
-            let target = str_arg(&["url", "query"]);
-            let verb = if s.name == "websearch" { pick("Searching the web for", "Search the web for", "Searched the web for", "Web search failed:", "Didn't search") } else { pick("Fetching", "Fetch", "Fetched", "Couldn't fetch", "Didn't fetch") };
+            let queries = web_queries(s);
+            let target = if queries.is_empty() { str_arg(&["url", "query"]) } else { first_line(&queries.join(" · "), 200) };
+            let verb = if is_web_search(s) { pick("Searching the web for", "Search the web for", "Searched the web for", "Web search failed:", "Didn't search") } else { pick("Fetching", "Fetch", "Fetched", "Couldn't fetch", "Didn't fetch") };
             (Glyph::Web, verb, target)
         }
         Kind::Mcp if panel_tool(s) == Some(plan::SHOT_TOOL) => {
@@ -5590,6 +5613,32 @@ pub(crate) mod tests {
         assert_eq!(steps(&c).len(), before - 3, "t3 to t8 went, t9 came");
         assert!(matches!(c.items.last(), Some(Item::Note { text, .. })
             if text == "Stopped: the plan update failed 3 times in a row with the same error, so the agent was stuck in a loop."));
+        // searches made at once that fail alike are one try, not a loop
+        c.stopping = false;
+        c.stuck = None;
+        let start = |c: &mut CodeState, id: &str| {
+            c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: "web_search".into() });
+            c.on_event(Ev::ToolCall { session_id: "s".into(), call_id: id.into(), name: "web_search".into(), input: json!({"queries": ["a", "b  c"]}) });
+            c.on_event(Ev::ToolExec { session_id: "s".into(), call_id: id.into(), name: "web_search".into() });
+        };
+        let fail = |c: &mut CodeState, id: &str| c.on_event(Ev::ToolDone { session_id: "s".into(), call_id: id.into(), name: "web_search".into(), output: String::new(), error: Some("down".into()) });
+        for id in ["w1", "w2", "w3", "w4"] {
+            start(&mut c, id);
+        }
+        let s = steps(&c).into_iter().find(|s| s.call_id == "w1").unwrap();
+        assert!(s.kind() == Kind::Web && step_label(s, None).2 == "a · b c");
+        for id in ["w1", "w2", "w3", "w4"] {
+            fail(&mut c, id);
+        }
+        assert!(!c.stopping);
+        // one after another is a loop, and leaves one row
+        for id in ["w5", "w6"] {
+            assert!(!c.stopping);
+            start(&mut c, id);
+            fail(&mut c, id);
+        }
+        assert!(c.stopping);
+        assert_eq!(steps(&c).iter().filter(|s| s.kind() == Kind::Web).map(|s| s.call_id.as_str()).collect::<Vec<_>>(), ["w6"]);
         // the same command failing the same way is stuck too
         c.stopping = false;
         c.stuck = None;

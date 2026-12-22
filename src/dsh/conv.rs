@@ -165,6 +165,9 @@ pub struct Conv {
     called: HashSet<String>,
     /// Their inputs (the loop guard compares commands).
     inputs: HashMap<String, Value>,
+    /// Which one each call was, counted as they began, and how many had begun at the last failure.
+    begun: HashMap<String, usize>,
+    begun_at_failure: usize,
     /// Calls that have their result.
     done: HashSet<String>,
     /// The highest durable seq seen (records at or below it are skipped when a snapshot repeats them).
@@ -218,9 +221,9 @@ pub struct Noted {
     pub turn_ended: bool,
     /// Steering reached the model (a `next-step` item was taken).
     pub steered: bool,
-    /// Tool calls that ended, in order: (tool, its error if it failed, its input), for the loop
-    /// guard.
-    pub ended: Vec<(String, Option<String>, Value)>,
+    /// Tool calls that ended, in order: (tool, its error if it failed, its input, whether it began
+    /// before the last failure was known, as calls made together do), for the loop guard.
+    pub ended: Vec<(String, Option<String>, Value, bool)>,
     /// Compaction ran (manual or automatic): its summary was committed.
     pub compacted: bool,
 }
@@ -641,6 +644,8 @@ impl Conv {
                 }
                 let input = screen_input(&name, d["arguments"].as_str().unwrap_or(""));
                 self.inputs.insert(id.clone(), input.clone());
+                let n = self.begun.len() + 1;
+                self.begun.entry(id.clone()).or_insert(n);
                 if self.called.insert(id.clone()) {
                     out.push(Ev::ToolCall { session_id: sid.into(), call_id: id.clone(), name: screen_tool(&name).to_string(), input });
                 }
@@ -661,7 +666,11 @@ impl Conv {
                     let t = text.strip_prefix("Error: ").unwrap_or(&text).trim().to_string();
                     if t.is_empty() { d.pointer("/error/code").and_then(Value::as_str).unwrap_or("failed").to_string() } else { t }
                 });
-                noted.ended.push((name.clone(), error.clone(), self.inputs.get(&id).cloned().unwrap_or(Value::Null)));
+                let together = failed && self.begun.get(&id).is_some_and(|n| *n <= self.begun_at_failure);
+                if failed {
+                    self.begun_at_failure = self.begun.len();
+                }
+                noted.ended.push((name.clone(), error.clone(), self.inputs.get(&id).cloned().unwrap_or(Value::Null), together));
                 out.push(Ev::ToolDone { session_id: sid.into(), call_id: id, name: screen_tool(&name).to_string(), output: if failed { String::new() } else { text }, error });
             }
             Some("todo/write") => {
@@ -1138,7 +1147,7 @@ mod tests {
         // an error result: the error without dsh's "Error: ", and noted for the loop guard
         c.frame("s", &ev(1, "tool/call", json!({"callId": "c1", "name": "web_fetch", "arguments": "{\"url\":\"http://x\"}"})), &mut out);
         let n = c.frame("s", &ev(2, "tool/result", json!({"message": {"toolCallId": "c1", "isError": true, "content": [{"type": "text", "text": "Error: refused"}]}})), &mut out);
-        assert_eq!(n.ended, [("web_fetch".to_string(), Some("refused".to_string()), json!({"url": "http://x"}))]);
+        assert_eq!(n.ended, [("web_fetch".to_string(), Some("refused".to_string()), json!({"url": "http://x"}), false)]);
         assert!(matches!(&out[..], [Ev::ToolStart { .. }, Ev::ToolCall { .. }, Ev::ToolExec { .. }, Ev::ToolDone { error: Some(e), .. }] if e == "refused"));
         // a turn stopped with a call still running: the call is closed, the turn says why
         out.clear();
@@ -1160,6 +1169,20 @@ mod tests {
         c.frame("s", &chunk(json!({"type": "text-delta", "text": "Par"})), &mut out);
         c.frame("s", &st("end", json!({"outcome": {"kind": "abandoned"}})), &mut out);
         assert!(matches!(&out[..], [Ev::TextDelta { .. }, Ev::TextReplace { text, .. }, Ev::TextDone { .. }] if text.is_empty()));
+    }
+
+    #[test]
+    fn calls_made_together_that_fail_are_one_failure() {
+        let (mut c, mut rest) = (Conv::default(), vec![]);
+        // three at once that fail alike are one failure for the loop guard; one made after they were
+        // known is the next
+        let call = |n: u64, id: &str| ev(n, "tool/call", json!({"callId": id, "name": "web_search", "arguments": "{\"queries\":[\"a\"]}"}));
+        let fail = |n: u64, id: &str| ev(n, "tool/result", json!({"message": {"toolCallId": id, "content": [{"type": "text", "text": "Error: no"}], "isError": true}}));
+        let mut seen = vec![];
+        for f in [call(101, "p1"), call(102, "p2"), call(103, "p3"), fail(104, "p2"), fail(105, "p1"), fail(106, "p3"), call(107, "p4"), fail(108, "p4")] {
+            seen.extend(c.frame("s", &f, &mut rest).ended.into_iter().map(|e| e.3));
+        }
+        assert_eq!(seen, [false, true, true, false]);
     }
 
     /// Opened while a reply streams: the snapshot's compact stream gives what came so far, and the

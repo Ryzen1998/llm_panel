@@ -41,3 +41,4 @@ pub mod shot;
 pub mod store;
 pub mod term_core;
 pub mod vendor;
+pub mod web_search;

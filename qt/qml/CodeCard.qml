@@ -148,7 +148,7 @@ Rectangle {
                 anchors.rightMargin: Theme.space12
                 anchors.verticalCenter: parent.verticalCenter
                 visible: x >= what.x + what.width + Theme.space12
-                text: c.kind === "plan" ? qsTr("Plan mode · nothing changes until you say so") : c.kind === "question" ? qsTr("pick one, or type your own answer") : c.kind === "mcp" ? qsTr("nothing starts before you answer") : c.card && c.card.reason ? qsTr("asks in every mode") : c.mode === "ask" ? qsTr("Ask mode · asks before every change") : ""
+                text: c.kind === "plan" ? qsTr("Plan mode · nothing changes until you say so") : c.kind === "question" ? qsTr("pick one, or type your own answer") : c.kind === "mcp" ? qsTr("nothing starts before you answer") : c.card && c.card.reason && c.mode === "plan" ? qsTr("Plan mode · asks for this one") : c.card && c.card.reason ? qsTr("asks in every mode") : c.mode === "ask" ? qsTr("Ask mode · asks before every change") : ""
                 color: Theme.textMuted
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.monoSizeSmall

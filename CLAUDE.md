@@ -31,6 +31,7 @@ project; ignore it here.
   - `panel-state.json`: settings;
   - `chats/*.json`: chats;
   - `memory.md`: the memory note (see "Memory" below);
+  - `web-search.json`: the user's SearXNG server, address and user name (its password is with the API keys);
   - `mcp.json`: the MCP servers set up in LLM Panel; `mcp-projects.json`: the answers about projects' own servers;
   - `basalt/`, `models/`: the engine and model;
   - `jcode/`: the coding agent (`build/` holds LLM Panel's build of it, see "Code screen");
@@ -65,6 +66,7 @@ project; ignore it here.
 | `setup.rs` | First-run installer: uv, Basalt, CUDA 13 cuBLAS, the model, OpenCode, the desktop entry. `setup_ui.rs`: the wizard's drawing. |
 | `keys.rs` | API keys: `~/local-llm/.keys/keys.json`, apart from the settings (see "Models from companies"), and the check that no call names them. |
 | `vendor.rs`, `vendor/api.rs`, `vendor/models.txt` | DeepSeek, OpenAI and Anthropic: their models' facts (one table), and Chat's requests in each one's own protocol, the list, Check, errors in plain words. |
+| `web_search.rs`, `web_search/searxng.rs` | The Code agent's web search (Qt app): Tavily, the user's own SearXNG server, DuckDuckGo (see "Web search"). |
 | `code_models.rs` | The Code screen's model for Plan and for Build: the picks, what a mode needs before it can work, a plan that waits for its builder. `dsh/models.rs`: the same for dsh (routes, the provider patch, which request may go out). |
 | `core.rs`, `daemon.rs`, `proto.rs` | Headless core, the daemon on a Unix socket, its line-JSON protocol. |
 | `tui.rs` | Terminal client of the daemon. |
@@ -86,7 +88,7 @@ project; ignore it here.
 | `shot.rs` | The Code agent's `screenshot` tool: the delay, taking it (`platform::screen`), saving the full size and a small copy, the texts the agent gets back. |
 | `review.rs` | Review mode's snapshot store: the snapshot before a task, the changed files, Accept / Reject, recovery. |
 | `dsh.rs` | DeepSeek Harness as the launcher button starts it: the patch rewritten at each launch (the profile's model, then `dsh/privacy.patch.yml`) and its environment (`PRIVACY_ENV`). |
-| `dsh/` | The Qt Code screen's engine: `run.rs` (starts dsh), `home.rs` (its settings folder: what may be there), `gate.rs` / `gate.mjs`, `policy.rs` (what a call may do), `typed.rs` (what a terminal's line holds), `backend.rs`, `watch.rs` / `procs.rs` (the Running list), `opened.rs` (apps the agent opened on the desktop), `mcp.rs`, `settings.rs`. |
+| `dsh/` | The Qt Code screen's engine: `run.rs` (starts dsh), `home.rs` (its settings folder: what may be there), `gate.rs` / `gate.mjs`, `policy.rs` (what a call may do), `address.rs` (whether `web_fetch`'s address is of the public internet), `typed.rs` (what a terminal's line holds), `backend.rs`, `watch.rs` / `procs.rs` (the Running list), `opened.rs` (apps the agent opened on the desktop), `mcp.rs`, `settings.rs`. |
 | `agent_use.rs` | Whether the Code screen's agent is using the model: it isn't unloaded for idleness then. |
 | `platform/` | All OS code: `mod.rs` picks `linux/*.rs` or `windows/*.rs` for each area (ipc, proc, fs, signals, user, sys, desktop, term, screen, wall). `linux/wall.rs`: the namespace that hides the API keys from dsh. `linux/screen/`: Wayland screen copy, X11, the desktop portal and the small D-Bus client it uses. |
 | `qt/` | LocalLM's window, `locallm-app` (see "Qt app"). |
@@ -194,6 +196,36 @@ project; ignore it here.
   are off for all of Anthropic's (`supportsMessageThreads: false`): no test can see them.
 - **Tests never reach a company:** `tests/dsh/fake_vendors.py` speaks the three protocols and refuses what the
   documentation says the real ones refuse; no real key was ever tried.
+
+## Web search (Qt app; the Code agent)
+- **Shape:** `gate.mjs` registers one dsh search provider, `locallm`, always there, and the gate's patch pins it
+  (`searchProvider`), so the tools offered never change in a session (the prompt cache). It passes the queries over the
+  gate's socket (`type: "search"`) and `web_search::run` makes the requests: no key ever enters dsh. A key, a server or a
+  change of either counts from the next search. DeepSeek's own provider stays off (`privacy.patch.yml`).
+- **Order:** Tavily (a key is saved; basic search, 1 credit), then the user's SearXNG server (if set up), then DuckDuckGo.
+  - Tavily is passed over only when it refuses the key or the credits are used up (then not asked for a while); a timeout or
+    a 5xx is a failure. SearXNG is passed over when it can't be reached, refuses, or all its engines failed, and isn't
+    asked again for 5 min. No results is an answer. A real one gives results without a host (`http:///go/v1/…`, its Brave
+    engine): dropped, before the count, for every service; only such results is a failure. Suspended engines beside
+    results are normal. It takes 1 to 2 s; the limit is 10.
+  - DuckDuckGo has no API: its plain HTML page, one request at a time, 5 s apart. Its puzzle (HTTP 202) is a failure,
+    never something to get around, and it isn't asked for 15 min after. It blocked the third of three test searches
+    (2026-12-22), so Settings calls a Tavily key the dependable way. **Tests never ask it, Tavily or a public SearXNG.**
+  - A failure is one message: why, don't search again for now, go on or open a known page. Searches made together that fail
+    count once for the loop guard.
+- **Secrets:** `keys.rs`, `TAVILY_API_KEY` and `SEARXNG_PASSWORD`; both count for the wall. The password is kept with its
+  server and goes to no other; only over https, or over http to this computer, the local network or Tailscale (looked up,
+  and the request goes to the addresses checked). No redirects. What SearXNG needs: `search: formats: [html, json]`,
+  and `server: limiter: false` or LocalLM's address let through.
+- **Plan mode** (`policy.rs`): `web_search` runs; `web_fetch` runs for a public address and asks for one of this computer or
+  the local network, by address or by name (looked up before the answer), and for one that can be read two ways. Review and
+  Turbo run both, Ask asks for both. Left: dsh looks the name up again itself, so a name that changes in between
+  (DNS rebinding) gets past Plan's card.
+- **Settings › Code agent › Web search** (`SettingsCode.qml`, `SettingsSearxng.qml`; `agent_prefs.rs`' `search`): the
+  service used now and why, the key, the server with Test. Rows: `code_rows.rs`' `step_text`, `WebResults.qml`.
+- **Tests:** `tests/dsh/fake_search.py` stands in for all three and for a page. `tests/web-search/` holds DuckDuckGo's
+  real pages. In the jail a name that begins with "public." has a public address (`web_tests.rs`). A test app never asks the real
+  services: `use_stand_in` is always on (`LLM_PANEL_QT_SEARCH`, else a dead port).
 
 ## Compaction (Chat)
 - The summary's request starts exactly as the last reply's did (`api::summary_ask`, `api::Asked`): the same system
@@ -555,14 +587,14 @@ project; ignore it here.
 - Build: `cargo build --release`. Expect 0 warnings.
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (as of 2026-12-22, `claude/speed-fixes`: 767 passed, 11 ignored: 33 unit tests in the egui
-  app, one ignored (the terminal's memory use, run by hand); 424 in the engine, four ignored (among them
+  (as of 2026-12-22, `claude/web-search`: 796 passed, 11 ignored: 33 unit tests in the egui
+  app, one ignored (the terminal's memory use, run by hand); 446 in the engine, four ignored (among them
   `dsh::tests::write_a_launch`, under Platform, and `a_disk_that_fills_up_during_a_reject`, which wants two small
-  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 115 in the Qt app, three ignored (`standalone.rs` writes the canary page;
+  disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`); 119 in the Qt app, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; 11 in `locallm` (the TUI's), 3 in `cli/tests/command.rs` and 2 in `cli/tests/install.rs`; 39 in `tests/jcode_gate.rs`, 30 in
   `tests/plan_mcp.rs`, 40 in `tests/platform.rs` (one ignored: a real screenshot, below), 2 in
-  `tests/platform_boundary.rs`, 11 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 57 in
+  `tests/platform_boundary.rs`, 11 in `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`) and 60 in
   `tests/dsh_engine.rs` (two ignored; the real dsh, run in the jail by `tests/dsh/run-engine-tests.sh`; without the jail
   they pass without doing anything). `LLM_PANEL_DSH_TEST_OUT=<repo>/target/dsh-engine-test-<n>` gives a part of the jail
   suite a folder of its own, so parts run side by side (keep that name: some tests check it); run
@@ -1068,7 +1100,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     a stand-in (this program with `LLM_PANEL_QT_TOOL`) that goes with the window; quitting skips the scans for coding
     agents, so "Stop them" stops only what the test started. `LLM_PANEL_QT_FAKE_TOOLS=1` makes the four tools look
     installed (stubs in the fake home, never run).
-  - Unit tests (115, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 3 (a full disk, steps on the
+  - Unit tests (119, among them the thoughts' places, a failed command's code, your words' code and the git branch): `standalone.rs`'s 6, `code.rs`'s 8 (one ignored), `apps.rs`'s 1, `code_rows.rs`'s 7, `terminal.rs`'s 4 (the design's colours, keys, a row's pieces, lines that meet), `agent_prefs.rs`'s 1, `mcp_page.rs`'s 5 (arguments, the editor, the rows' icons, a list changed by hand), `setup_page.rs`'s 3 (a full disk, steps on the
     design's rows, times and sizes); `rows.rs`'s 7 (code that grows on screen against code set whole, in a child process with an offscreen window; streaming code's colours against a colouring from the start, the lines coloured, kept colours); `session.rs`'s 35 run each in a child process with its own home (`target/qt-test/session/`) and
     runtime folder, against the scripted server: streaming, stop, retry and versions, errors, a stopped server,
     thinking, the chips, memory, compaction (by hand, and before a long message), attachments and pasted pictures, a
@@ -1111,6 +1143,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     "code 600 5" is 600 lines 5 ms apart; `spin:1` asks for every frame). `code-end.txt` (the transcript stays at its end; a
     failed edit's name), `fix-focus.txt`, `fix-start.txt`, `setup-full.txt` and `seen.txt` (how often the card is looked at;
     its header says what the home needs) fail the run by themselves: drive.py's `says TEXT` and `count FILE S MIN MAX`.
+  - Web search: `CODE_SEARCH=18095 code-run.sh` starts `fake_search.py` (dsh's proxy then too, so plain http pages open):
+    `web-search.txt` (Settings), `code-search.txt` (the rows and cards). Step `websearch:…`.
   - Polish scenarios: `polish-code.txt` (the transcript's rhythm, tables, plan; with `code-run.sh`), `polish-chat.txt`,
     `polish-new.txt` (a new chat, the messages over the composer), `polish-models.txt` (40 models, less motion) and
     `polish-rail.txt` (Start and Stop from the rail). Steps: `toast:!TEXT` (an error), `toast:!!TEXT` (stays),
@@ -1174,6 +1208,10 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, web search** (branch `claude/web-search`, from main `07f1481`; not merged): the agent had no search
+  provider at all, and Plan refused `web_search` and `web_fetch`. Both work now, in every mode (see "Web search"). Checked with
+  stand-ins for the three services, with the local and a company's model; `web_fetch` also on example.com and iana.org.
+  Real results came only from curl (three DuckDuckGo requests, the third blocked), never through the app.
 - **2026-12-22, last fixes before the install** (branch `claude/last-fixes`, from `claude/speed-fixes`; not merged into main):
   - A reply that starts with code or an artifact showed as empty until its chat was opened again: its first row began as
     an empty text, and a `DelegateChooser` never chooses again for a row it has. A row whose kind changes is taken out

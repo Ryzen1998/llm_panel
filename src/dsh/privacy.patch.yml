@@ -50,7 +50,8 @@
   disabled: true
 
 # --- DeepSeek's web search and speech ----------------------------------------------------------
-# web_search through DeepSeek's API (api.deepseek.com/v1/tools). web-fetch-http stays.
+# web_search through DeepSeek's API (api.deepseek.com/v1/tools). web-fetch-http stays, and the Code
+# screen's web_search is LocalLM's own (gate.mjs, web_search.rs).
 - id: web-search-deepseek
   disabled: true
 - id: web-deepseek-api

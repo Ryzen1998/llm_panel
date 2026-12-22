@@ -18,7 +18,7 @@ const KEY: &str = "sk-test-secret-good";
 /// The local model's context: dsh's own instructions and tools take about 50,000 tokens of it.
 const LOCAL_CTX: u64 = 131_072;
 
-fn on(test: &str) -> bool {
+pub fn on(test: &str) -> bool {
     if enabled(test) && scope_mode() {
         eprintln!("{test}: left out (in the jail only)");
         return false;
@@ -56,7 +56,7 @@ fn profiles() -> Vec<ModelProfile> {
 }
 
 /// dsh with those models, their keys in LocalLM's own file, as `Setup::for_panel` starts it.
-fn models(cfg: &mut Config) {
+pub fn models(cfg: &mut Config) {
     let s = Settings { profiles: profiles(), ..Settings::load() };
     s.save().expect("saved");
     let refs: Vec<&ModelProfile> = s.profiles.iter().collect();
@@ -71,7 +71,7 @@ fn agent(name: &str, plan: &str, build: &str) -> Agent {
     a
 }
 
-fn pick(a: &Agent, plan: &str, build: &str) {
+pub fn pick(a: &Agent, plan: &str, build: &str) {
     a.send(Cmd::SetModels { plan: Some(plan.into()), build: Some(build.into()), chosen: true });
 }
 
@@ -81,11 +81,11 @@ fn log(var: &str) -> Vec<Value> {
     text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
-fn here() -> Vec<Value> {
+pub fn here() -> Vec<Value> {
     log("LLM_PANEL_DSH_LLM_LOG").into_iter().filter(|v| v["method"] == "POST").collect()
 }
 
-fn away() -> Vec<Value> {
+pub fn away() -> Vec<Value> {
     log("LLM_PANEL_DSH_VENDOR_LOG").into_iter().filter(|v| v["method"] == "POST" || v.get("refused").is_some()).collect()
 }
 

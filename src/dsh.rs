@@ -11,6 +11,7 @@
 use crate::store::{self, ModelProfile};
 use std::path::PathBuf;
 
+pub mod address;
 pub mod backend;
 pub mod client;
 pub mod conv;

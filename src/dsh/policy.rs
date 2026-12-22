@@ -3,6 +3,7 @@
 //! read-only commands (`guard::read_only_command`) and the Always-allow rules. dsh's tools are read
 //! in jcode's terms first ([`as_jcode`]): an edit as `edit`, a command line as `bash`.
 use crate::agent::{AlwaysRule, ApprovalMode};
+use super::address::{self, Found, Place};
 use super::typed::{Line, Typed};
 use crate::platform;
 use serde_json::{Value, json};
@@ -17,6 +18,8 @@ pub enum Verdict {
     Deny(String),
     /// Ask the user; with the reason when the session's mode would have let it run.
     Ask(Option<String>),
+    /// Plan mode's `web_fetch` of a site by its name: its addresses decide ([`looked_up`]).
+    LookUp(String, u16),
 }
 
 /// Tools that read, show the user something, or keep the agent's own lists and helpers: they
@@ -81,11 +84,16 @@ const MCP_RESOURCES: &[&str] = &["list_mcp_resources", "list_mcp_resource_templa
 // Plan mode's refusals: the model reads them as the tool's error, so they say why and what to do
 // instead, and not to try again.
 const PLAN_EDIT: &str = "Blocked: LocalLM is in Plan mode, which is read-only, so no file can be changed yet. Don't retry this or look for another way to change files. Keep exploring with read, grep and glob, ask the user with ask_user_question if something is unclear, and when your plan is ready, call exit_plan_mode with it. Once the user approves it, you can build.";
-const PLAN_CMD: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and this command isn't on its short list of commands that only read. Don't run it again or work around it. Plan mode runs simple commands such as ls, cat, head, tail, wc, grep, rg, find (without -exec or -delete) and git status, log, diff and show, with no redirection into files, no $ or backquotes, and wildcards only in quotes. Use read, grep and glob for the rest, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
-const PLAN_CMD_WINDOWS: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and this command isn't on its short list of commands that only read. Don't run it again or work around it. Plan mode runs simple commands such as dir, type, findstr, where, tree and git status, log, diff and show, and PowerShell's Get-ChildItem, Get-Content and Select-String, with no redirection into files and no % or $ variables. Use read, grep and glob for the rest, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
+const PLAN_CMD: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and this command isn't on its short list of commands that only read. Don't run it again or work around it. Plan mode runs simple commands such as ls, cat, head, tail, wc, grep, rg, find (without -exec or -delete) and git status, log, diff and show, with no redirection into files, no $ or backquotes, and wildcards only in quotes. Use read, grep and glob for the rest, web_search and web_fetch for the web, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
+const PLAN_CMD_WINDOWS: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and this command isn't on its short list of commands that only read. Don't run it again or work around it. Plan mode runs simple commands such as dir, type, findstr, where, tree and git status, log, diff and show, and PowerShell's Get-ChildItem, Get-Content and Select-String, with no redirection into files and no % or $ variables. Use read, grep and glob for the rest, web_search and web_fetch for the web, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
 const PLAN_MCP: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and it can't tell whether this MCP tool changes anything, so MCP tools don't run while planning. Don't retry it. Say in your plan where you would use it, and call exit_plan_mode when your plan is ready.";
-const PLAN_OTHER: &str = "Blocked: LocalLM is in Plan mode, which is read-only, so this tool doesn't run while planning. Don't retry it. Explore with read, grep, glob and read-only commands, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
+const PLAN_OTHER: &str = "Blocked: LocalLM is in Plan mode, which is read-only, so this tool doesn't run while planning. Don't retry it. Explore with read, grep, glob and read-only commands, look things up with web_search and web_fetch, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
 const PLAN_TYPED: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and it can't tell what this would run in the terminal: it presses keys that change the line, or adds to a line begun before. Don't retry it or type the command in parts. Use read, grep, glob and the bash tool to look around, and call exit_plan_mode when your plan is ready.";
+/// Why Plan mode asks about a `web_fetch`, though it lets the others run.
+const PLAN_LOCAL: &str = "it opens an address of this computer or the local network, and that can do more than show a page";
+const PLAN_ODD: &str = "its address is written so that LocalLM can't tell where it goes";
+/// Plan mode's `web_fetch` of a name nobody knows (dsh would say so less plainly).
+const NOWHERE: &str = "This computer couldn't find that site: its name has no address. Check the address, or look the page up with web_search.";
 /// A sandbox escalation (dsh asks to go wider than the session's sandbox) in Plan mode.
 pub const PLAN_ESCALATION: &str = "Blocked: LocalLM is in Plan mode, which is read-only, so the sandbox stays read-only. Don't retry this. Call exit_plan_mode when your plan is ready.";
 
@@ -181,6 +189,14 @@ pub fn verdict(c: &Call) -> Verdict {
             "bash" if crate::guard::read_only_command(input, c.project, c.cwd) => Verdict::Allow,
             "bash" => Verdict::Deny(if platform::WINDOWS { PLAN_CMD_WINDOWS } else { PLAN_CMD }.into()),
             _ if edit => Verdict::Deny(PLAN_EDIT.into()),
+            // looking something up changes nothing; a page of this computer or its network might
+            "web_search" => Verdict::Allow,
+            "web_fetch" => match address::place(input["url"].as_str().unwrap_or_default()) {
+                Place::Public | Place::NoPage => Verdict::Allow,
+                Place::Local => Verdict::Ask(Some(PLAN_LOCAL.into())),
+                Place::Odd => Verdict::Ask(Some(PLAN_ODD.into())),
+                Place::Name(name, port) => Verdict::LookUp(name, port),
+            },
             _ => Verdict::Deny(PLAN_OTHER.into()),
         };
     }
@@ -210,6 +226,15 @@ pub fn verdict(c: &Call) -> Verdict {
         // a tool LLM Panel doesn't know
         (_, ApprovalMode::Ask) => Verdict::Ask(None),
         _ => Verdict::Ask(Some("it isn't one of the coding agent's own file or command tools".into())),
+    }
+}
+
+/// What the addresses of a [`Verdict::LookUp`]'s name say.
+pub fn looked_up(found: Found) -> Verdict {
+    match found {
+        Found::Public => Verdict::Allow,
+        Found::Local => Verdict::Ask(Some(PLAN_LOCAL.into())),
+        Found::Nowhere => Verdict::Deny(NOWHERE.into()),
     }
 }
 
@@ -419,13 +444,42 @@ mod tests {
             assert!(matches!(v("workflow", json!({}), m, &[]), Verdict::Ask(Some(_))));
             assert!(matches!(v("something_new", json!({}), m, &[]), Verdict::Ask(Some(_))));
         }
-        // Plan: read-only commands only, never a card
+        // Plan: read-only commands only, never a card but for a page of this computer or its network
         assert_eq!(v("bash", json!({"command": "git status"}), Plan, &[]), Verdict::Allow);
         assert!(matches!(v("bash", json!({"command": "touch x"}), Plan, &[]), Verdict::Deny(w) if w.contains("exit_plan_mode")));
         assert!(matches!(v("edit", inside.clone(), Plan, &[AlwaysRule::Edits]), Verdict::Deny(w) if w.contains("no file can be changed")));
         assert!(matches!(v("terminal_open", json!({"type": "shell"}), Plan, &[]), Verdict::Deny(_)));
         assert!(matches!(v("mcp__files__read", json!({}), Plan, &[]), Verdict::Deny(_)));
         assert_eq!(v("mcp__llm_panel__screenshot", json!({}), Plan, &[]), Verdict::Allow);
+        // the web: searches and public pages run
+        assert_eq!(v("web_search", json!({"queries": ["a", "b"]}), Plan, &[]), Verdict::Allow);
+        assert_eq!(v("web_fetch", json!({"url": "https://8.8.8.8/x"}), Plan, &[]), Verdict::Allow);
+        assert_eq!(v("web_fetch", json!({"url": "https://example.com/x"}), Plan, &[]), Verdict::LookUp("example.com".into(), 443));
+        assert_eq!(looked_up(Found::Public), Verdict::Allow);
+        assert!(matches!(looked_up(Found::Nowhere), Verdict::Deny(_)));
+        let local = Verdict::Ask(Some(PLAN_LOCAL.into()));
+        assert_eq!(looked_up(Found::Local), local);
+        for u in ["http://127.0.0.1:8080/v1/models", "http://192.168.1.1/reboot", "http://localhost/"] {
+            assert_eq!(v("web_fetch", json!({"url": u}), Plan, &[]), local, "{u}");
+            // (as it was: the other modes let it run, Ask asks)
+            assert_eq!(v("web_fetch", json!({"url": u}), Turbo, &[]), Verdict::Allow);
+            assert_eq!(v("web_fetch", json!({"url": u}), Ask, &[]), Verdict::Ask(None));
+        }
+        assert!(matches!(v("web_fetch", json!({"url": "http://2130706433/"}), Plan, &[]), Verdict::Ask(Some(w)) if w == PLAN_ODD));
+        // and nothing else opened with them
+        for (t, i) in [
+            ("bash", json!({"command": "curl https://example.com"})),
+            ("bash", json!({"command": "wget -qO- https://example.com"})),
+            ("terminal_send", json!({"text": "curl https://example.com"})),
+            ("terminal_open", json!({})),
+            ("write", inside.clone()),
+            ("workflow", json!({})),
+            ("something_new", json!({"url": "https://example.com"})),
+            ("mcp__files__web_fetch", json!({"url": "https://example.com"})),
+        ] {
+            assert!(matches!(v(t, i, Plan, &[AlwaysRule::Edits]), Verdict::Deny(_)), "{t}");
+        }
+        assert!([Ask, Review, Turbo].iter().all(|m| v("web_search", json!({"queries": ["a"]}), *m, &[]) == if *m == Ask { Verdict::Ask(None) } else { Verdict::Allow }));
         assert_eq!(v("todo_write", json!({"todos": []}), Plan, &[]), Verdict::Allow);
         // the rules dsh's calls make
         assert_eq!(rule_for("str_replace_editor", &json!({"command": "create", "path": "a"}), None, None), Some(AlwaysRule::Edits));
@@ -637,7 +691,7 @@ mod audit_gate {
             let prints = run(cmd, &proj).contains("sk-AUDIT");
             let v = |m| judge("bash", &json!({"command": cmd}), m, &proj, &Line::default());
             let (p, t) = (v(ApprovalMode::Plan), v(ApprovalMode::Turbo));
-            let s = |v: &Verdict| match v { Verdict::Allow => "ALLOW", Verdict::Deny(w) if w == crate::keys::DENIED => "keys-no", Verdict::Deny(_) => "no", Verdict::Ask(_) => "ask" };
+            let s = |v: &Verdict| match v { Verdict::Allow => "ALLOW", Verdict::Deny(w) if w == crate::keys::DENIED => "keys-no", Verdict::Deny(_) => "no", Verdict::Ask(_) => "ask", Verdict::LookUp(..) => "look" };
             if prints && (p == Verdict::Allow || t == Verdict::Allow) { bad += 1; }
             println!("prints={prints:5} plan={:8} turbo={:8} {cmd}", s(&p), s(&t));
         }

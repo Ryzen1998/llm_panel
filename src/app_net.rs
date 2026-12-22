@@ -381,7 +381,7 @@ fn parse_target(t: &str) -> Option<(Host, u16)> {
 }
 
 /// A host name as DNS has it (a web engine sends internationalised names in their ASCII form).
-fn host_name(h: &str) -> Option<String> {
+pub(crate) fn host_name(h: &str) -> Option<String> {
     let h = h.to_ascii_lowercase();
     let ok = !h.is_empty()
         && h.len() <= 253
@@ -392,19 +392,19 @@ fn host_name(h: &str) -> Option<String> {
 }
 
 /// Whether a name can only mean this computer or the local network.
-fn local_name(name: &str) -> bool {
+pub(crate) fn local_name(name: &str) -> bool {
     let bare = name.trim_end_matches('.');
     LOCAL_NAMES.iter().any(|n| bare == *n || bare.ends_with(&format!(".{n}")))
 }
 
 /// Every address a name has, as the system finds them (hosts file, DNS…).
-fn lookup(name: &str, port: u16) -> io::Result<Vec<IpAddr>> {
+pub(crate) fn lookup(name: &str, port: u16) -> io::Result<Vec<IpAddr>> {
     Ok((name, port).to_socket_addrs()?.map(|a| a.ip()).collect())
 }
 
 /// Whether every address is public and none is this computer's or on a network it reaches
 /// directly (`nets`: addresses with their prefix lengths).
-fn internet_allows(ips: &[IpAddr], nets: &[(IpAddr, u8)]) -> bool {
+pub(crate) fn internet_allows(ips: &[IpAddr], nets: &[(IpAddr, u8)]) -> bool {
     !ips.is_empty() && ips.iter().all(|&ip| is_public(ip) && !nets.iter().any(|&(net, len)| same_network(ip, net, len)))
 }
 
