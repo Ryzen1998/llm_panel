@@ -18,6 +18,8 @@ ApplicationWindow {
     property var lastArtifact: null
     // the versions of the artifact in the pane, in this chat: [{row, version}]
     property var artVersions: []
+    // the chat it's from doesn't show it any more
+    property bool artGone: false
     // the sidebar is a rail: the user folded it, or the window is narrow
     property bool sidebarFolded: false
     // "chat" | "code" (Ctrl+1, Ctrl+2, the sidebar's tabs)
@@ -110,7 +112,18 @@ ApplicationWindow {
     // them it is goes by what it holds, as Try again and an edit write a version anew.
     function refreshVersions() {
         const a = artifact;
-        artVersions = a !== null && a.id && a.chat === messages.chatId ? JSON.parse(messages.artifactVersions(a.id)) : [];
+        if (a === null || !a.id || a.chat !== messages.chatId) {
+            artVersions = [];
+            artGone = false;
+            return;
+        }
+        const all = JSON.parse(messages.artifactVersions(a.id, a.source)), same = all.filter(v => v.same);
+        const now = same.find(v => v.row === a.row) || same[same.length - 1];
+        if (now)
+            now.shown = true;
+        artGone = now === undefined;
+        artVersions = all;
+        chatView.openRow = now ? now.row : -1;
     }
 
     function newChat() {
@@ -430,6 +443,11 @@ ApplicationWindow {
             Qt.callLater(win.showPending);
         }
 
+        // (it can change after the rows do)
+        function onChatIdChanged() {
+            win.refreshVersions();
+        }
+
         // a new version of the artifact in the pane, or one gone
         function onRowsInserted() {
             if (win.artifact !== null)
@@ -466,6 +484,7 @@ ApplicationWindow {
         }
 
         function onReplyDone(error) {
+            win.refreshVersions();
             statusBar.failed = error !== "";
         }
 
@@ -940,6 +959,7 @@ ApplicationWindow {
                     onLoaded: {
                         item.artifact = Qt.binding(() => win.artifact);
                         item.versions = Qt.binding(() => win.artVersions);
+                        item.gone = Qt.binding(() => win.artGone);
                         item.wide = Qt.binding(() => win.paneWide);
                         item.chatTitle = Qt.binding(() => win.messages.title);
                         item.closed.connect(() => {

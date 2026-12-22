@@ -13,7 +13,7 @@ Item {
 
     required property var app
     property bool windows: false
-    readonly property bool hasUpdate: app.latest > app.version
+    readonly property bool hasUpdate: app.latest > app.version || app.rewritten === true
     readonly property alias menuButton: more
 
     signal open

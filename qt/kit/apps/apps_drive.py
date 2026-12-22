@@ -17,6 +17,7 @@ stdin (TestSteps.qml, AppMain.qml); every line they print is logged to $T/apps-r
   internet  the network canaries installed as apps: off (dead proxy) and on (the filtering proxy, with a hosts
             file where rebind.lp-test is 127.0.0.1), every row blocked, the listener hears nothing; on while
             running: the restart banner, Restart now; off while online: the proxy closes at once
+  versions  updated while its window is open, a version written again, its chat deleted
   remove    Remove from the app's window; Remove from Settings while the app is open (it closes first);
             nothing left in the fake home's menu, icons, desktop or apps folder
 
@@ -613,7 +614,61 @@ def scenario_remove():
     return m
 
 
-SCENARIOS = {"install": scenario_install, "storage": scenario_storage, "internet": scenario_internet, "remove": scenario_remove}
+def scenario_versions():
+    """An app updated while its window is open, its version written again in the chat, its chat deleted."""
+    page_of = lambda v: COUNTER.replace("VERSION", v)
+    says = lambda v: {"role": "assistant", "content": artifact("counter", "html", "Counter", page_of(v))}
+    home = make_home("versions", [{"role": "user", "content": "A counter."}, says("v1")])
+    chat = home / "local-llm/chats/apps-check-0001.json"
+
+    def write(*replies):
+        c = json.loads(chat.read_text())
+        c["messages"] = [{"role": "user", "content": "A counter."}, *replies]
+        chat.write_text(json.dumps(c))
+
+    m = Main(home)
+    m.step("open:Apps check")
+    app_id = install_from_pane(m, 0, "Counter", 0, 0)
+    a = App(home, app_id)
+    a.waitfor("STORE starts=1", 30)
+
+    def entry():
+        n = len(m.seen)
+        m.step("settings:apps")
+        m.step("appsrefresh")
+        m.step("wait:500")
+        m.step("apps")
+        return json.loads(m.lines("qt: apps [", n)[-1].split("qt: apps ", 1)[1])[0]
+
+    cut = {"role": "assistant", "content": '<artifact id="counter" type="html" title="Counter">\n<h1>cut'}
+    write(says("v1"), cut, says("v3"))
+    e = entry()
+    check(e["latest"] == 3 and not e["rewritten"], "a version that was never finished keeps its number: v3 is the latest")
+    n = len(m.seen)
+    m.send(f"appsop:updateFromChat:{app_id}")
+    check(m.waitfor("apps finished update", 20, n) is not None and not m.lines("error:", n), "updated to it")
+    a.step("wait:500")
+    a.step("state")
+    check("version=1 newVersion=3" in a.lines("app: state ")[-1], "the open window says v3 starts with the next start")
+    shot(a, "app-new-version")
+    a.send("quit")
+    a.wait_exit()
+    write(says("v1"), cut, says("v3, again"))
+    e = entry()
+    check(e["version"] == 3 and e["latest"] == 3 and e["rewritten"], "v3 written again in the chat is an update too")
+    chat.unlink()
+    e = entry()
+    check(not e["rewritten"] and e["latest"] == 3, "with its chat deleted there's nothing to update to")
+    b = App(home, app_id)
+    check(b.waitfor("STORE starts=", 30) is not None, "and the app still runs")
+    m.send("quit")
+    m.wait_exit()
+    b.send("quit")
+    b.wait_exit()
+    return m
+
+
+SCENARIOS = {"versions": scenario_versions, "install": scenario_install, "storage": scenario_storage, "internet": scenario_internet, "remove": scenario_remove}
 
 
 def main():

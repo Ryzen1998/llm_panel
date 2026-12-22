@@ -1031,6 +1031,26 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     connection without a request (no CSP covers it): only the dead proxy stops that one.
   - The page around the artifact and the artifact share one renderer process (no site isolation for custom schemes),
     as in the viewer.
+- What models really write (`tests/artifact-replies/`: good ones and look-alikes, test data for `old_artifacts.rs`;
+  `qt/kit/artifact-pages/`: pages with a small model's slips). Add a case there for each new slip.
+  - `pages.rs` changes nothing that moves a line: an error's "line 10" is the page's own (`helper.js` is a file, not
+    pasted in). `tailwind3.js` lets pages for Tailwind 3 (`tailwind.config`, `bg-opacity-50`) run on the built-in
+    version 4. `react-boot.js` shows a component nobody exported. An SVG's small slips are repaired (`SVG_SLIPS`).
+  - Built in only: React, Babel, Chart.js, D3, Mermaid, Tailwind, Three and two of its controls. Any other address is said
+    to be blocked. A link to another file ("about.html") and a form nothing takes get a note, not an error page.
+- **What a page asks its window for** (`PageAsks.qml`, for the pane and the apps; `artifacts.rs`, `cpp/artifacts.cpp`):
+  - alert, confirm and prompt in our own `AskDialog`, plain text; the third in a run can end them. Copy, and a file to save,
+    only after a click in the page: the page around it looks at its own `userActivation`, not at what the artifact says.
+    The clipboard is never read. A file's bytes come by `POST llmpanel://localhost/save?SIZE` (from that page only, 64 MB)
+    into memory, and are written only where the save dialog says; the profile still cancels every download. A file
+    picker gives the page the picked file only. Full screen lies under a bar of ours, and Esc (an event filter) ends it.
+  - A page in a loop holds its process, and the next artifact would never show: `leave` asks it first and ends that
+    process by pid (only one of ours) after 0.8 s. While the user is at it, "isn't answering" with Stop it after 5 s.
+- **Saved data (localStorage) is an artifact's own:** its frame's host is made of the chat and the artifact's id
+  (`artifacts::register`), so all its versions share it and no other artifact sees it. In the pane it lasts until LocalLM
+  quits (off the record). An installed app keeps `lpart://localhost` in a profile of its own: never change that.
+- The pane goes by contents, not by number: Try again and an edit write "v2" anew (`messages::versions_of`), and then it
+  says the chat no longer shows this one. An installed app is offered such a version too (`rewritten` in `apps.rs`).
 - An artifact outside the window (`qt/src/standalone.rs`, `standalone.html`; `Backend.saveArtifact`,
   `openArtifactOutside`): Save as… writes one HTML file (or the source, for .jsx, .mmd and .md) and Open in the browser
   the same file into `~/local-llm/artifact-pages/` (the newest 20 kept). The file holds the pane's wall itself: the
@@ -1235,6 +1255,14 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, artifacts looked through** (branch `claude/artifacts-check`, from `claude/combine` `87c2994`; not merged):
+  about twenty faults, see "What models really write", "What a page asks its window for" and "Saved data" under "Qt app".
+  Main ones: blocks with slips weren't read, and Maven's `<artifact>` became one; an error while a page loaded was wiped at
+  once; a page in an endless loop kept the pane; all artifacts shared one localStorage; copy, save, file pickers and full
+  screen did nothing; dialogs were black on black; Enter didn't press a dialog's button (`AskDialog`, everywhere);
+  diagrams didn't follow the theme; the pane showed a replaced version as the chat's. Kit: `artifact-slips.txt`,
+  `artifact-asks.txt`, `artifact-versions.txt`, `apps_drive.py versions`. The canary still hears nothing. Not tried: the real file
+  dialogs (tests answer for them), a real model, Windows.
 - **2026-12-22, web search** (branch `claude/web-search`, from main `07f1481`; not merged): the agent had no search
   provider at all, and Plan refused `web_search` and `web_fetch`. Both work now, in every mode (see "Web search"). Checked with
   stand-ins for the three services, with the local and a company's model; `web_fetch` also on example.com and iana.org.

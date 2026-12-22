@@ -20,10 +20,11 @@ Rectangle {
     // the versions of this artifact in the chat, [{row, version, done, shown}] (the window keeps it
     // current), and whether none of them is the one here (its reply was written again)
     property var versions: []
-    readonly property var current: artifact !== null ? versions.find(v => v.row === artifact.row) : undefined
+    property bool gone: false
+    readonly property var current: versions.find(v => v.shown)
     readonly property bool hasVersions: current !== undefined && versions.length > 1
     readonly property var latest: versions.length > 0 ? versions[versions.length - 1] : undefined
-    readonly property bool older: hasVersions && current.version < latest.version
+    readonly property bool older: current !== undefined && latest !== undefined && current.version < latest.version
     // set once the artifact tried to send its frame elsewhere: an error page stands in its place,
     // and that page's load mustn't clear the problem that says why
     property bool frameGone: false
@@ -260,7 +261,7 @@ Rectangle {
 
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
-                            text: pane.hasVersions ? qsTr("v%1 of %2").arg(pane.current.version).arg(pane.latest.version) : ""
+                            text: pane.hasVersions && pane.current && pane.latest ? qsTr("v%1 of %2").arg(pane.current.version).arg(pane.latest.version) : ""
                             color: Theme.textDim
                             font.family: Theme.monoFamily
                             font.pixelSize: Theme.monoSizeSmall
@@ -324,7 +325,8 @@ Rectangle {
                     tight: pane.width < Math.round((picker.visible ? 470 : 380) * Theme.zoom)
                     installed: pane.app !== undefined
                     appVersion: pane.app !== undefined ? pane.app.version : 0
-                    shownVersion: pane.artifact ? pane.artifact.version || 1 : 0
+                    shownVersion: pane.current ? pane.current.version : pane.artifact ? pane.artifact.version || 1 : 0
+                    rewritten: pane.app !== undefined && pane.app.rewritten
                     onClicked: {
                         const a = pane.artifact;
                         if (!installed) {
@@ -397,7 +399,7 @@ Rectangle {
 
         // an earlier version: which, and the way to the latest
         Rectangle {
-            visible: pane.older
+            visible: pane.older || pane.gone
             width: parent.width
             height: Math.round(31 * Theme.zoom) + 1
             color: Qt.tint(Theme.bg1, Theme.accentSoft)
@@ -422,7 +424,7 @@ Rectangle {
                 verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight
                 // (a message's time isn't kept, so not "v1, from 13:58")
-                text: pane.older ? qsTr("This is v%1. The latest is v%2.").arg(pane.current.version).arg(pane.latest.version) : ""
+                text: pane.older && pane.current && pane.latest ? qsTr("This is v%1. The latest is v%2.").arg(pane.current.version).arg(pane.latest.version) : qsTr("This is from an answer the chat no longer shows.")
                 color: Theme.text
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeSmall
@@ -436,7 +438,8 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.verticalCenterOffset: -1
                 size: "sm"
-                text: pane.older ? qsTr("Show v%1").arg(pane.latest.version) : ""
+                visible: pane.latest !== undefined && pane.latest.done
+                text: pane.latest ? qsTr("Show v%1").arg(pane.latest.version) : ""
                 onClicked: pane.versionPicked(pane.latest.row)
             }
 
@@ -786,8 +789,8 @@ Rectangle {
 
         artifactTitle: pane.artifact ? pane.artifact.title : ""
         kindWord: pane.kindWord
-        version: pane.artifact ? pane.artifact.version || 1 : 1
-        versions: pane.artifact ? pane.artifact.versions || 1 : 1
+        version: pane.current ? pane.current.version : pane.artifact ? pane.artifact.version || 1 : 1
+        versions: pane.versions.length || (pane.artifact ? pane.artifact.versions || 1 : 1)
         chatTitle: pane.chatTitle
         windows: Apps.windows
         canDesktop: Apps.canDesktop

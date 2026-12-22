@@ -129,28 +129,37 @@ fn program() -> PathBuf {
     programs::beside_me(programs::COMMAND).unwrap_or(me)
 }
 
-/// The versions of an artifact in a chat, as the chat window numbers them: (number, artifact),
-/// the last one the latest.
-fn versions_in_chat(chat: &str, artifact: &str) -> Vec<old_artifacts::Artifact> {
-    if chat.is_empty() || !chat.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-        return Vec::new();
-    }
-    let Ok(text) = std::fs::read_to_string(store::chat_dir().join(format!("{chat}.json"))) else { return Vec::new() };
-    let Ok(c) = serde_json::from_str::<store::Chat>(&text) else { return Vec::new() };
-    c.messages
+/// The latest finished version of an artifact in a chat, and its number as the chat window counts
+/// them: a block that was never finished has a number too.
+fn latest_in(messages: &[store::Message], artifact: &str) -> Option<(u32, old_artifacts::Artifact)> {
+    messages
         .iter()
         .filter(|m| m.role == "assistant" && old_artifacts::may_have(&m.content))
         .flat_map(|m| old_artifacts::split(&m.content, false))
         .filter_map(|s| match s {
-            Seg::Art(a) if a.id == artifact && a.state == State::Done => Some(a),
+            Seg::Art(a) if a.id == artifact => Some(a),
             _ => None,
         })
-        .collect()
+        .zip(1..)
+        .filter(|(a, _)| a.state == State::Done)
+        .last()
+        .map(|(a, n)| (n, a))
+}
+
+fn latest_in_chat(chat: &str, artifact: &str) -> Option<(u32, old_artifacts::Artifact)> {
+    if chat.is_empty() || !chat.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return None;
+    }
+    let text = std::fs::read_to_string(store::chat_dir().join(format!("{chat}.json"))).ok()?;
+    latest_in(&serde_json::from_str::<store::Chat>(&text).ok()?.messages, artifact)
 }
 
 fn entry(places: &Places, m: &Manifest) -> Value {
     let (chat, artifact, chat_title) = m.origin.as_ref().map(|o| (o.chat.as_str(), o.artifact.as_str(), o.chat_title.as_str())).unwrap_or(("", "", ""));
-    let latest = versions_in_chat(chat, artifact).len() as u32;
+    let found = latest_in_chat(chat, artifact);
+    let latest = found.as_ref().map_or(0, |f| f.0);
+    // its own version, written again since (Try again gives a reply the same number)
+    let rewritten = found.is_some_and(|(n, a)| n == m.version && artifact_apps::hash(&a.source) != m.hash);
     // the window's answer: whether it runs, and whether it has the internet the switch says
     let state = app_window::ask(&m.id, "state");
     json!({
@@ -160,6 +169,7 @@ fn entry(places: &Places, m: &Manifest) -> Value {
         "kindWord": kind_word(&m.kind),
         "version": m.version,
         "latest": latest.max(m.version),
+        "rewritten": rewritten,
         "chat": chat,
         "artifact": artifact,
         "chatTitle": chat_title,
@@ -288,9 +298,8 @@ impl qobject::Apps {
         self.work("update", id.clone(), move |places| {
             let (m, _) = artifact_apps::load(places, &id)?;
             let o = m.origin.as_ref().ok_or("It doesn't know the chat it came from.")?;
-            let versions = versions_in_chat(&o.chat, &o.artifact);
-            let latest = versions.last().ok_or("Its chat doesn't have the artifact any more.")?;
-            artifact_apps::update(places, &id, latest.kind.key(), &latest.title, &latest.source, versions.len() as u32)?;
+            let (number, latest) = latest_in_chat(&o.chat, &o.artifact).ok_or("Its chat doesn't have the artifact any more.")?;
+            artifact_apps::update(places, &id, latest.kind.key(), &latest.title, &latest.source, number)?;
             Ok(String::new())
         });
     }
@@ -371,6 +380,19 @@ impl qobject::Apps {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn the_latest_version_has_the_number_the_chat_shows() {
+        let says = |role: &str, content: &str| super::store::Message { role: role.into(), content: content.into(), ..Default::default() };
+        let art = |words: &str| format!("Here:\n<artifact id=\"t\" type=\"html\" title=\"T\">\n{words}\n</artifact>");
+        let cut = says("assistant", "<artifact id=\"t\" type=\"html\" title=\"T\">\n<p>cut");
+        let mut chat = vec![says("assistant", &art("<p>1</p>")), cut.clone(), says("user", &art("<p>mine</p>")), says("assistant", &art("<p>3</p>"))];
+        let latest = |chat: &[super::store::Message]| super::latest_in(chat, "t").map(|(n, a)| (n, a.source.trim().to_string()));
+        assert_eq!(latest(&chat), Some((3, "<p>3</p>".into())));
+        chat.push(cut);
+        assert_eq!(latest(&chat), Some((3, "<p>3</p>".into())), "one that was never finished is no update");
+        assert_eq!(super::latest_in(&chat, "other").map(|f| f.0), None);
+    }
+
     #[test]
     fn an_app_that_ended_leaves_nothing_in_the_process_list() {
         let pid = super::start(std::process::Command::new("true")).unwrap();

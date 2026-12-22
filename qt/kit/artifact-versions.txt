@@ -1,0 +1,84 @@
+# The pane and the chat's versions: a second one, Try again, an edit, a reply without it, another chat while a reply
+# streams. No page to seed.
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app resize:1442x902
+app newchat
+app wait:300
+app send:[[say]]Here:\n<artifact id="t" type="html" title="Timer">\n<h1>one</h1>\n</artifact>
+app waitreply
+app art:0
+app wait:900
+mark b0
+app artbanners
+says version=1/1
+app send:[[say]]Blue:\n<artifact id="t" type="html" title="Timer">\n<h1 style="color:blue">two</h1>\n</artifact>
+app wait:200
+app waitreply
+app wait:300
+mark b1
+app artbanners
+says version=1/2
+app art:1
+app wait:700
+mark b2
+app artbanners
+says version=2/2
+app shot:SHOTS/v-two.png
+app retry:3
+app wait:60
+mark b3
+app artbanners
+app waitreply
+app wait:500
+mark b4
+app artbanners
+says version=2/2
+app log:EDIT
+app edit:2
+app wait:300
+app submit:[[say]]Red:\n<artifact id="t" type="html" title="Timer">\n<h1 style="color:red">two again</h1>\n</artifact>
+app wait:200
+app waitreply
+app wait:500
+mark b5
+app artbanners
+says version=gone/2
+app shot:SHOTS/v-gone.png
+app art:1
+app wait:600
+mark b6
+app artbanners
+says version=2/2
+app branch:2:0
+app wait:600
+mark b7
+app artbanners
+says version=2/2
+app log:EDIT-AWAY
+app edit:0
+app wait:300
+app submit:[[short]] no page now
+app wait:200
+app waitreply
+app wait:500
+mark b8
+app artbanners
+says version=gone/0
+app shot:SHOTS/v-away.png
+app branch:0:0
+app wait:500
+mark b9
+app artbanners
+app log:OPEN-WHILE-STREAMING
+app send:[[slow]] say more
+app wait:900
+app open:Artifacts: one
+app wait:500
+app art:0
+app wait:900
+mark b10
+app artbanners
+app log:DONE
+mark m9
+quit
