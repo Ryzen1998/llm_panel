@@ -35,7 +35,7 @@ FormDialog {
     // the key: saved (`hasKey`), being typed, or to be removed when the profile is saved
     property bool replacing: false
     property bool dropping: false
-    readonly property bool ownKey: !company && index >= 0 && index < profiles.length && profiles[index].is_remote && profiles[index].vendor === "other" && profiles[index].keySet
+    readonly property bool ownKey: !company && index >= 0 && index < profiles.length && profiles[index].is_remote && (profiles[index].vendor || "other") === "other" && profiles[index].keySet
     // the address was changed to another server: the key saved for the old one doesn't go there
     readonly property bool moved: ownKey && !Backend.sameServer(profiles[index].base_url, baseField.text)
     readonly property bool hasKey: !dropping && !replacing && (company ? company.keySet : ownKey && !moved)

@@ -66,5 +66,30 @@ app editor:remote
 app editor:vendor=other
 app wait:300
 app shot:SHOTS/model-vendors/add-other.png
+# another endpoint with a key: the same server with another path keeps it, another server asks again
+app editprofile:-1
+app editor:remote
+app editor:vendor=other
+app editor:name=Box
+app editor:base=http://127.0.0.1:9/v1
+app editor:model=m
+app editor:key=sk-made-up-box
+app editor:save
+app wait:600
+app editprofile:4
+app wait:300
+app editor:state
+app editor:base=http://127.0.0.1:9/other
+app editor:state
+app editor:base=http://127.0.0.1:19/v1
+app wait:200
+app editor:state
+app shot:SHOTS/small-fixes-3/key-stays-with-its-server.png
+app editor:save
+app wait:600
+app editprofile:4
+app wait:300
+app editor:state
+app closeall
 mark done
 quit
