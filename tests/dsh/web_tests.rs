@@ -255,6 +255,16 @@ fn a_search_that_fails_says_so_once_and_isnt_asked_again() {
     assert!(done.len() == 3 && done.iter().all(|d| d.1.as_deref().is_some_and(|e| e.contains("Don't") || e.contains("don't"))), "{done:?}");
     assert_eq!(asked().len(), from);
     assert!(said(&evs).contains("Went on without it"), "stopped as a loop: {}", said(&evs));
+    // meanwhile a search engine's own page isn't opened, in any mode and with no card; another page is
+    for mode in [ApprovalMode::Turbo, ApprovalMode::Review, ApprovalMode::Ask, ApprovalMode::Plan] {
+        a.send(Cmd::SetApprovalMode { session_id: sid.clone(), mode });
+        let evs = turn(&mut a, &sid, "Please run scenario:openpage url http://html.duckduckgo.com/html/?q=tomatoes");
+        let done = tool_dones(&evs);
+        assert!(cards(&evs).is_empty() && done[0].1.as_deref().is_some_and(|e| e.contains("blocked for longer")), "{} {done:?}", mode.key());
+    }
+    assert_eq!(asked().len(), from);
+    let evs = turn(&mut a, &sid, "Please run scenario:openpage url http://public.garden.example/");
+    assert!(outputs(&evs)[0].1.contains("water them in the morning"), "{:?}", outputs(&evs));
 }
 
 /// A long page comes in parts: the menus (150,000 characters before the first word, more than dsh

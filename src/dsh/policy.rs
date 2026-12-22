@@ -147,6 +147,10 @@ pub fn verdict(c: &Call) -> Verdict {
     if crate::keys::named_by(tool, input, c.project, c.cwd) || (c.tool == "terminal_send" && types_keys(c)) {
         return Verdict::Deny(crate::keys::DENIED.into());
     }
+    // a search engine's own page while searching fails, in every mode
+    if tool == "web_fetch" && let Some(why) = crate::web_search::page_refused(input["url"].as_str().unwrap_or_default()) {
+        return Verdict::Deny(why);
+    }
     if FREE.contains(&tool) || (c.tool == "str_replace_editor" && input["command"] == "view") {
         return Verdict::Allow;
     }
