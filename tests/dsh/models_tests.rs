@@ -340,6 +340,22 @@ fn the_keys_folder_is_empty_for_the_agent() {
         agent("models-wall", "claude", "claude")
     };
     assert!(a.watch.view().walled);
+    // the user's own terminal isn't behind it: sudo works there
+    let marks = |p: String| {
+        let ns = |n: &str| std::fs::read_link(format!("/proc/{p}/ns/{n}")).unwrap();
+        let status = std::fs::read_to_string(format!("/proc/{p}/status")).unwrap();
+        (ns("user"), ns("mnt"), status.lines().find(|l| l.starts_with("NoNewPrivs")).unwrap().to_string())
+    };
+    use llm_panel_engine::term_core::{GridSize, Palette, Session};
+    let grey = alacritty_terminal::vte::ansi::Rgb { r: 9, g: 9, b: 9 };
+    let mut term = Session::new(Palette { ansi: [grey; 16], fg: grey, bg: grey, cursor: grey, bright_fg: grey }, std::sync::Arc::new(|| {}));
+    term.set_project(a.project.to_str());
+    term.ensure(GridSize { cols: 80, lines: 24, cell_w: 8.0, cell_h: 16.0 });
+    let shell = term.shell().expect("a shell").pid().to_string();
+    assert_eq!(marks(shell), marks("self".into()));
+    let dsh = marks(a.watch.view().pid.to_string());
+    assert!(dsh.0 != marks("self".into()).0 && dsh.2.ends_with('1'));
+    term.shutdown();
     let asked = || if scope_mode() { here() } else { away() };
     for mode in [ApprovalMode::Review, ApprovalMode::Turbo] {
         let n = asked().len();
@@ -350,6 +366,11 @@ fn the_keys_folder_is_empty_for_the_agent() {
         assert!(seen.contains("END-ONE") && seen.contains("END-TWO"), "{mode:?}: it ran");
         let looks: Vec<&str> = seen.split("WALL [").skip(1).collect();
         assert!(looks.len() >= 2 && looks.iter().all(|l| l.starts_with("] 0 [] ")), "{mode:?}: {looks:.300?}");
+        // dsh holds a key while a request goes out: its memory is closed to what it starts (in
+        // Review the sandbox doesn't even show it)
+        let mems: Vec<&str> = seen.split("MEM ").skip(1).filter_map(|l| l.split(" END").next()).collect();
+        assert!(mems.len() >= 2 && mems.iter().all(|m| m.ends_with(" False")), "{mode:?}: {mems:?}");
+        assert!(mode == ApprovalMode::Review || mems.iter().all(|m| m.contains(&format!("-{}-", a.watch.view().pid))), "{mode:?}: dsh wasn't found: {mems:?}");
         assert!(!seen.contains("sk-test"), "{mode:?}: the key reached the model");
         assert!(std::fs::read_to_string(&file).unwrap().contains("sk-test"));
     }

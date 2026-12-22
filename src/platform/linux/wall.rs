@@ -7,7 +7,11 @@
 //! What it costs inside: programs that get their rights from their file don't (`sudo`, `pkexec`,
 //! `fusermount`, rootless `podman`), and other users' files, root's too, show as `nobody`'s. OpenSSH
 //! refuses a configuration of `nobody`'s, so the system's files that its own includes are covered
-//! with copies of this user's.
+//! with copies of this user's. Nothing inside leaves a core dump.
+//!
+//! The program's own memory is another matter: what it starts is in here with it. Linux keeps a
+//! process from reading its parent's only while `kernel.yama.ptrace_scope` isn't 0
+//! ([`memory_guarded`]).
 //!
 //! A folder, not a file: a rename onto a file takes away what is mounted over it elsewhere.
 
@@ -78,6 +82,9 @@ impl Plan {
             if self.inside.as_ref().is_some_and(|f| libc::access(f.as_ptr(), libc::F_OK) == 0) {
                 return Err(Error::from_raw_os_error(libc::EEXIST));
             }
+            // a crash of the program (any of its children can cause one) leaves no copy of its memory
+            // where this user's programs can read it
+            check(libc::setrlimit(libc::RLIMIT_CORE, &libc::rlimit { rlim_cur: 0, rlim_max: 0 }))?;
             // a program's own rights (file capabilities) could take it down again
             check(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
         }
@@ -148,6 +155,11 @@ pub fn spawn_owned_without(cmd: &mut Command, dir: &Path) -> Result<Child> {
     }
     // (after it, so that nothing the wall does clears the wish to end with this process)
     super::proc::spawn_owned(cmd)
+}
+
+/// Whether a process may not read the memory of the program that started it.
+pub fn memory_guarded() -> bool {
+    std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope").is_ok_and(|s| s.trim() != "0")
 }
 
 /// Whether this computer lets a program be started so (some distributions forbid it), and why not.

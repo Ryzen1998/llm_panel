@@ -1724,7 +1724,7 @@ impl Worker {
         let servers = self.mcp.servers();
         let on = |g: &policy::Given| crate::mcp::on_now(&g.origin, g.project.as_deref());
         let line = self.lines.get(&s(&input, "sessionId")).filter(|_| tool == "terminal_send").cloned().unwrap_or_default();
-        let verdict = policy::verdict(&policy::Call {
+        let call = policy::Call {
             tool: &tool,
             input: &input,
             mode: sess.mode,
@@ -1734,7 +1734,11 @@ impl Worker {
             line: &line,
             servers: &servers,
             on: &on,
-        });
+        };
+        let mut verdict = policy::verdict(&call);
+        if self.watch.view().walled {
+            verdict = policy::behind_wall(verdict, &call);
+        }
         let call_id = v["callId"].as_str().map(str::to_string);
         match verdict {
             Verdict::Allow => {

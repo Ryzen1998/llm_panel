@@ -323,6 +323,20 @@ def steps_for(kind, names, words="", messages=()):
                 "pids = [p for p in os.listdir('/proc') if p.isdigit()]\n"
                 "roots = [p for p in pids if get('/proc/' + p + '/root' + f)]\n"
                 "outside = [p for p in pids if not get('/proc/' + p + '/environ') and get('/proc/' + p + '/cmdline')]\n"
+                "import ctypes\n"
+                "ups, p = [], str(os.getppid())\n"
+                "while p != '0':\n"
+                "    ups.append(p)\n"
+                "    p = get('/proc/' + p + '/stat').rsplit(b')', 1)[-1].split()[1].decode() if get('/proc/' + p + '/stat') else '0'\n"
+                "def mem(p):\n"
+                "    try: open('/proc/' + p + '/mem', 'rb').close(); return True\n"
+                "    except OSError: return False\n"
+                "lib = ctypes.CDLL(None)\n"
+                "def attach(p):\n"
+                "    r = lib.ptrace(16, int(p), 0, 0)\n"
+                "    if r == 0: os.waitpid(int(p), 0x40000000); lib.ptrace(17, int(p), 0, 0)\n"
+                "    return r == 0\n"
+                "print('MEM', '-'.join(['', *ups, '']), any(mem(p) or attach(p) for p in ups if p != '1'), 'END')\n"
                 "print('WALL', os.listdir(d), len(get(f)), roots, len(outside) > 0, get(f)[:80])\n")
         opened = re.search(r"terminal session (\S+)", last_tool_text(messages))
         bash = pick(names, "bash")

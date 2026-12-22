@@ -547,6 +547,11 @@ fn a_folder_is_hidden_from_a_program_and_all_it_starts() {
     // nothing of this process's own
     let o = out("for f in environ maps mem; do head -c1 /proc/$4/$f >/dev/null 2>&1 && echo GOT $f; done; for f in /proc/$4/fd/*; do readlink $f; head -c1 $f 2>/dev/null; done; readlink /proc/$4/cwd /proc/$4/root");
     assert_eq!(o, "", "of LocalLM's process");
+    // nothing of the program that started it either: not its memory, and no core dump of it
+    if platform::wall::memory_guarded() {
+        assert_eq!(out("sh -c 'head -c1 /proc/$PPID/mem >/dev/null 2>&1 && echo GOT; :'; :"), "");
+    }
+    assert_eq!(out("ulimit -Sc; ulimit -Hc; ulimit -c 100 2>/dev/null && echo RAISED").trim(), "0\n0");
     assert!(out("echo x > \"$1/new\"").contains("Read-only"), "{}", out("echo x > \"$1/new\""));
     for f in ["/usr/lib/systemd/ssh_config.d/20-systemd-ssh-proxy.conf"].iter().filter(|f| std::path::Path::new(f).exists()) {
         assert!(out(&format!("cat {f}; echo x >> {f}")).contains("Read-only"), "the copies can't be changed");

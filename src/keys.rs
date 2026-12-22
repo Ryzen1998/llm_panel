@@ -56,8 +56,10 @@ pub fn any() -> bool {
 
 /// What keeps the keys from the coding agent, in words for beside a key.
 pub fn protection() -> &'static str {
-    if walls() {
+    if walls() && platform::wall::memory_guarded() {
         "The coding agent can't open that file. While a key is saved, sudo doesn't work for it."
+    } else if walls() {
+        "The coding agent can't open that file, but this computer lets a script it writes read a key from memory while one is in use (kernel.yama.ptrace_scope is 0). While a key is saved, sudo doesn't work for it."
     } else {
         "This computer can't hide that file from the coding agent: commands that name it are blocked, but a script the agent writes could read it."
     }

@@ -215,6 +215,24 @@ fn command_risk(line: &str, project: Option<&Path>, cwd: Option<PathBuf>) -> Opt
     shell::walk(line, vec![cwd], &mut Risk { project })
 }
 
+/// The program in `line` that needs a file's own rights (`sudo`): it can't work for an agent behind
+/// the wall around the API keys (`platform::wall`). `run0` asks systemd, so it isn't one.
+pub fn needs_setuid(line: &str, project: Option<&Path>, cwd: Option<&Path>) -> Option<String> {
+    struct Find;
+    impl shell::See for Find {
+        fn words(&mut self, _: &[String], _: &shell::Dirs) -> Option<String> {
+            None
+        }
+        fn program(&mut self, name: &str, _: &[String], _: bool, _: &shell::Dirs) -> Option<String> {
+            matches!(name, "sudo" | "sudoedit" | "doas" | "pkexec" | "su").then(|| name.to_string())
+        }
+        fn unreadable(&mut self, _: &str) -> Option<String> {
+            None
+        }
+    }
+    if platform::WINDOWS { None } else { shell::walk(line, vec![cwd.or(project).map(Path::to_path_buf)], &mut Find) }
+}
+
 struct Risk<'a> {
     project: Option<&'a Path>,
 }

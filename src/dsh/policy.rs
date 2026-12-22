@@ -254,6 +254,30 @@ fn typed(c: &Call, covered: bool) -> Verdict {
     }
 }
 
+/// For an agent behind the wall around the API keys: a card for `sudo` and the like says that it
+/// won't work, so nobody approves it for nothing.
+pub fn behind_wall(v: Verdict, c: &Call) -> Verdict {
+    let Verdict::Ask(why) = v else { return v };
+    let (tool, input) = as_jcode(c.tool, c.input);
+    let lines = if c.tool == "terminal_send" {
+        match c.line.with(input["command"].as_str().unwrap_or_default(), submits(c.input)) {
+            Typed::Lines(l) => l,
+            _ => vec![],
+        }
+    } else if tool == "bash" {
+        vec![input["command"].as_str().unwrap_or_default().to_string()]
+    } else {
+        vec![]
+    };
+    match lines.iter().find_map(|l| crate::guard::needs_setuid(l, c.project, c.cwd)) {
+        Some(name) => {
+            let why = why.unwrap_or_else(|| format!("it runs a command as another user ({name})"));
+            Verdict::Ask(Some(format!("{why}. {name} won't work: it's off for the coding agent while an API key is saved. Run it in your own terminal instead")))
+        }
+        None => Verdict::Ask(why),
+    }
+}
+
 /// The keys' file in a line typed in parts, or from a folder the terminal was moved to.
 fn types_keys(c: &Call) -> bool {
     let Typed::Lines(lines) = c.line.with(c.input["text"].as_str().unwrap_or_default(), submits(c.input)) else { return false };
@@ -286,6 +310,33 @@ fn at_home(rule: &AlwaysRule, input: &Value, project: Option<&Path>, cwd: Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Behind the wall around the keys `sudo` can't work: its card says so, in every mode that asks.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_card_for_sudo_says_it_wont_work_behind_the_wall() {
+        let (servers, on, proj) = (Servers::default(), |_: &Given| true, Path::new("/home/u/proj"));
+        let see = |tool: &str, input: Value, mode, line: &Line| {
+            let c = Call { tool, input: &input, mode, rules: &[], project: Some(proj), cwd: Some(proj), line, servers: &servers, on: &on };
+            behind_wall(verdict(&c), &c)
+        };
+        let none = Line::default();
+        for mode in [ApprovalMode::Ask, ApprovalMode::Review, ApprovalMode::Turbo] {
+            for (tool, input) in [
+                ("bash", json!({"command": "sudo pacman -S x"})),
+                ("bash", json!({"command": "cd src && if true; then sudo -E make install; fi"})),
+                ("bash", json!({"command": "rm -rf /srv/x; sudo ls"})),
+                ("terminal_send", json!({"sessionId": "t", "text": "sudo ls"})),
+            ] {
+                let v = see(tool, input.clone(), mode, &none);
+                assert!(matches!(&v, Verdict::Ask(Some(w)) if w.contains("sudo won't work") && w.contains("API key")), "{mode:?} {input}: {v:?}");
+            }
+            assert!(!matches!(see("bash", json!({"command": "echo sudo; run0 ls"}), mode, &none), Verdict::Ask(Some(w)) if w.contains("won't work")));
+        }
+        assert_eq!(see("bash", json!({"command": "make"}), ApprovalMode::Ask, &none), Verdict::Ask(None));
+        assert_eq!(see("bash", json!({"command": "make"}), ApprovalMode::Turbo, &none), Verdict::Allow);
+        assert!(matches!(see("bash", json!({"command": "sudo ls"}), ApprovalMode::Plan, &none), Verdict::Deny(_)));
+    }
 
     #[test]
     fn the_modes_hold_for_dshs_tools() {
