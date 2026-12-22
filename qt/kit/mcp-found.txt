@@ -1,0 +1,49 @@
+# The MCP page finds other apps' servers as it opens (homes seeded by `mcp-seed.py HOME found`, `many` or `none`
+# after --demo-data): an empty Installed tab names them and adds them by a click, the tab has its number before
+# it is ever clicked, and nothing is added without a click. This one is for `found`: three in Claude Code.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app wait:300
+mark page
+app mcp
+do wait:500
+do shot:SHOTS/mcp-page/found-empty.png
+do mcpstate
+says "count":3
+holds HOMEDIR/local-llm/mcp.json gone
+hoverlocate 960 540
+find mcp-add-blender
+click %mcp-add-blender
+do wait:300
+mark one
+do shot:SHOTS/mcp-page/found-one-added.png
+holds HOMEDIR/local-llm/mcp.json "BLENDER_PORT": "9876"
+# the next Add is where it was
+find mcp-add-pixellab
+click %mcp-add-pixellab
+do wait:300
+holds HOMEDIR/local-llm/mcp.json "Authorization": "Bearer made-up-test-key"
+find mcp-tab-machine
+click %mcp-tab-machine
+do wait:300
+do shot:SHOTS/mcp-page/found-machine.png
+find mcp-add-blender
+find mcp-add-godot
+# opened again, with servers in the list: the tab's number is enough
+app settingsclose
+do wait:200
+app mcp
+app mcptab:installed
+do wait:400
+do shot:SHOTS/mcp-page/found-some.png
+find mcp-offer
+# the last ones removed: offered again
+app mcpremove:blender
+app mcpremove:pixellab
+do wait:300
+do shot:SHOTS/mcp-page/found-again.png
+find mcp-add-blender
+mark done
+quit

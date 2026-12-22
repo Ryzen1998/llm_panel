@@ -950,7 +950,11 @@ ApplicationWindow {
                     codePane.tab = "changes";
                     win.codePane = true;
                 }
-                onMcpRequested: win.openSettings("mcp")
+                // (the servers it has, whatever tab was open last; with none, what other apps have)
+                onMcpRequested: {
+                    settingsPage.mcp.tab = "installed";
+                    win.openSettings("mcp");
+                }
                 onMemoryRequested: win.openSettings("memory")
                 onModelsRequested: win.openSettings("model")
                 onToast: (words, bad) => toast.show(words, bad)

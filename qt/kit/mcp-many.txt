@@ -1,0 +1,24 @@
+# The same page on a home seeded by `mcp-seed.py HOME many`: twelve servers in five apps, some of them the same or not
+# addable, so eight are offered, six at once; then a narrow window and larger text.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app mcp
+do wait:500
+do shot:SHOTS/mcp-page/many-empty.png
+do mcpstate
+hoverlocate 960 540
+find mcp-offer-all
+click %mcp-offer-all
+do wait:300
+do shot:SHOTS/mcp-page/many-machine.png
+app resize:900x640
+app mcptab:installed
+do wait:400
+do shot:SHOTS/mcp-page/many-narrow.png
+app setting:text_size=18.125
+do wait:500
+do shot:SHOTS/mcp-page/many-125.png
+mark done
+quit
