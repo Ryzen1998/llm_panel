@@ -27,4 +27,10 @@ bool aimEvent(QObject *edit, QEvent *event);
 // module, U+0001, its properties as JSON. `with` off takes the filter away. A line each: the name, the
 // lines' height, how many rows were tried, how many took another word, and the first of those.
 rust::String rows_picked(rust::Str items, double zoom, bool with);
+
+// Tests: selects words of a text, clears the selection and compares its pixels with those of one that
+// never had any. `items`, apart by U+0000: name, U+0001, a type, U+0001, its properties as JSON; then,
+// if it changes with words selected, U+0001, the new properties, U+0001, the theme by then. What
+// differs, "" if nothing does.
+rust::String marks_left(rust::Str items);
 }

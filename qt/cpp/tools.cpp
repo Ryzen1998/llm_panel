@@ -55,6 +55,17 @@ void Tools::aim(QQuickItem *edit)
         edit->installEventFilter(this);
 }
 
+void Tools::redraw(QQuickItem *edit)
+{
+    if (!edit)
+        return;
+    // Qt has no call for it, but a new selection colour has it draw everything again; it's put back
+    // before anything is drawn. (Written from here, the property keeps its binding.)
+    const QColor c = edit->property("selectionColor").value<QColor>();
+    edit->setProperty("selectionColor", QColor(c.red() ^ 1, c.green(), c.blue(), c.alpha()));
+    edit->setProperty("selectionColor", c);
+}
+
 double Tools::now() const
 {
     return double(m_clock.nsecsElapsed()) / 1e6;

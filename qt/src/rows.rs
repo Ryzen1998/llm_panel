@@ -411,6 +411,59 @@ mod tests {
         assert_eq!(bad, "");
     }
 
+    /// A selection leaves nothing behind once it's cleared, also when the text grew or the theme changed
+    /// under it (`Tools.redraw`). In a process of its own, since it needs Qt's application object.
+    #[test]
+    fn a_cleared_selection_leaves_no_mark() {
+        const MARK: &str = "LP_TEST_MARKS";
+        if std::env::var_os(MARK).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "rows::tests::a_cleared_selection_leaves_no_mark", "--nocapture"])
+                .env(MARK, "1")
+                .env("QT_QPA_PLATFORM", "offscreen")
+                .env("QT_QUICK_BACKEND", "software")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let in_theme = |key: &str| {
+            let t = crate::themes::THEMES.iter().find(|t| t.key == key).unwrap();
+            Look {
+                text: t.css("textCode").into(),
+                dim: t.css("textDim").into(),
+                link: t.css("link").into(),
+                code_bg: t.css("bg3").into(),
+                code_fg: t.css("text").into(),
+                border: t.css("lineStrong").into(),
+                syntax: t.key.into(),
+                ..Default::default()
+            }
+        };
+        let prose = |md: &str, theme: &str| serde_json::json!({"html": markdown::blocks(md, false, &in_theme(theme))[0].html, "width": 460}).to_string();
+        let code = |n: usize, theme: &str| {
+            let text = "fn alpha() {\n    let bravo = charlie(delta);\n\n    echo(foxtrot);\n}\n".repeat(n);
+            serde_json::json!({"code": text, "codeHtml": markdown::highlight(&text, "rust", &in_theme(theme)), "lang": "rust", "width": 460}).to_string()
+        };
+        let table = "| Planet | Moons | Words |\n|:--|--:|:--|\n| Mars | 2 | dusty and `red` |\n| [Jupiter](https://example.com) | 97 | striped and **large** |\n";
+        let kinds = [
+            ("paragraph", "Alpha bravo charlie delta echo foxtrot golf hotel `india` juliet kilo lima mike november oscar papa quebec romeo", " sierra tango"),
+            ("heading", "# Alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima", " mike"),
+            ("list", "- alpha bravo charlie\n- delta echo\n  - foxtrot golf\n- hotel india", "\n- juliet kilo"),
+            ("quote", "> alpha bravo charlie\n>\n> delta echo foxtrot golf", " hotel"),
+            ("table", table, "| Saturn | 274 | ringed and pale |\n"),
+        ];
+        let mut items = Vec::new();
+        for (name, md, more) in kinds {
+            let now = prose(md, "graphite");
+            items.push(format!("{name}, grown\u{1}ProseText\u{1}{now}\u{1}{}", prose(&format!("{md}{more}"), "graphite")));
+            items.push(format!("{name}, in another theme\u{1}ProseText\u{1}{now}\u{1}{}\u{1}chalk", prose(md, "chalk")));
+        }
+        items.push(format!("code, grown\u{1}CodeBox\u{1}{}\u{1}{}", code(2, "graphite"), code(3, "graphite")));
+        items.push(format!("code, in another theme\u{1}CodeBox\u{1}{}\u{1}{}\u{1}chalk", code(2, "graphite"), code(2, "chalk")));
+        assert_eq!(crate::start::ffi::marks_left(&items.join("\0")), "");
+    }
+
     /// Every text the user can select has the filter that test tries: a new one mustn't miss it.
     #[test]
     fn every_text_that_can_be_selected_has_the_pointer_right() {

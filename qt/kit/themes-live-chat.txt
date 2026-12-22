@@ -1,7 +1,8 @@
-# The theme changed under Chat, on a home with the demo chats: with words selected in
+# The theme changed under Chat, on a home with the demo chats and qt_twin.py's (design/src): with words selected in
 # a paragraph, during a streaming reply, with an artifact open. The place, the selection and the words must stay
 # (`says`), and what is drawn must be what a chat opened in that theme draws: THEME-less pairs of pictures
 # SHOTS/live-*.png and SHOTS/fresh-*.png, compared by themes-same.py. THEME: the theme it ends in.
+# (without qt_twin.py's chats another chat is open, and the first check fails)
 start LLM_PANEL_QT_FAKE=1
 mark loaded
 app resize:1442x902
@@ -13,6 +14,7 @@ app top
 app wait:500
 mark top
 locate
+click @680 @369
 wait 1
 wait 0.6
 app stay:select

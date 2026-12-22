@@ -40,6 +40,9 @@ public:
     // The pointer over a TextEdit means the line nearest to it (aim.h). For every text that can be
     // selected.
     Q_INVOKABLE void aim(QQuickItem *edit);
+    // Draws all of a TextEdit again. A table needs it when its selection changes: Qt then draws only
+    // some of its words again and leaves the old ones under them, so they look bold.
+    Q_INVOKABLE void redraw(QQuickItem *edit);
     // Milliseconds on a steady clock since the app started.
     Q_INVOKABLE double now() const;
     // Records the time of every frame the window shows (from Qt's render thread).

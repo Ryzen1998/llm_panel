@@ -14,6 +14,8 @@ QtObject {
     }
     function aim(edit) {
     }
+    function redraw(edit) {
+    }
     function copy(text: string) {
     }
 }
