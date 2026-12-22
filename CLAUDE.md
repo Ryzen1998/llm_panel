@@ -174,6 +174,13 @@ project; ignore it here.
   switches the model inside the same turn (`session/selectModel`; dsh reads the model at each step). dsh compacts first
   when the new window is too small, with the model that planned. dsh's own prompt and tools take ~50,000 tokens, so a local context
   of 32K can't take over. Never a fallback to another model: a pick that can't work asks for another.
+  - **One answer to "which model":** `CodeModels::answer` (nothing picked: Chat's profile) is what the screen shows, and
+    the engine is told the same (`Cmd::SetModels`), so the words go where the screen says. While a task is on, Chat's
+    profile changing doesn't move it. A turn the agent starts itself goes only where the user last sent something.
+  - **A step caught by a change:** dsh fixes a step's model when it prepares it. The panel refuses the old one and names
+    the new (`now`); `gate.mjs` waits until dsh has it (`MOVED_WAIT`, 5 s; Stop ends the wait) and takes the same step
+    again, subagents' too. The model before never gets the conversation's own step, not even a local one.
+  - A plan whose model dsh refuses comes back as a card, in Plan, with the reason.
   - A local builder starts loading when planning starts, if `auto_start` is on. Approved too early, the card waits
     (`models.building`) and the gate stays in Plan until the model is ready.
   - Idle unload: `AgentUse` gets the task only when the local model has a part in it (`CodeState::concerns_local`: it
@@ -784,6 +791,12 @@ dsh starts only when the Code screen opens.
     `patch-cases.mjs` from dsh's code; run it again when dsh changes). An edit whose files can't be told asks.
   - An app the agent opened through `xdg-open` or `gio open` is the user's: a "desktop" row with its own Stop, which
     nothing else ends. KDE's launcher leaves no mark, so apps it starts still end with the command.
+  - **The mode has one way in:** the chip, Shift+Tab, a plan's Build and Settings all go through `set_approval_mode`;
+    `CodeState::sync_gate` compares what the gate was last given with what the screen shows, at each look. A status older
+    than the screen's own last write doesn't undo it (`View::wrote`, `hub::Msg::CodeWrote`): so for Think, the run
+    commands, the projects and the models too.
+  - **The memory note** goes into dsh's `AGENTS.md` before each task (`code.rs`' `note`, `run::write_note`), never during
+    one. dsh reads it per session: a new one gets the note as it is, one that had an older note keeps that in its history.
   - Picking Plan judges the calls still waiting on a card again. A message isn't sent until dsh took the mode's sandbox.
   - The model isn't unloaded for idleness during a turn, a subagent or a compaction (`agent_use.rs`); a card left open
     past the idle time does let it go.
@@ -1119,6 +1132,13 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
+- **2026-12-22, safety fixes** (branch `claude/safety-fixes`, cut from `claude/model-vendors`, not merged): the words
+  could go to another model than the screen named; a mode set in Settings didn't reach the gate; a step prepared as the
+  model changed ended the turn; a plan whose model was refused left the agent waiting; memory turned off still went out
+  in new Code sessions; a file taken off an edited message was sent; the local model never unloaded after dsh died with a
+  plan waiting; Esc didn't close the Code pane. See "Models from companies" and the Code screen's notes. New kit
+  scenarios: `code-models-follow.txt`, `code-modes.txt`, `code-memory.txt`. 701 workspace tests, 53 jail tests and all
+  45 kit scenarios pass, with scripted models only.
 - **2026-12-22, the guard and the API keys** (branch `claude/guard-fixes`, not merged): from a safety audit. The agent
   could read the keys' file (`xargs`, `git diff --no-index`, a failed `cd`, any script): it's in a folder of its own now,
   hidden by a namespace (see "The wall"). In Turbo and Review a keyword (`if …; then rm -rf ../x; fi`), a failed `cd` or
