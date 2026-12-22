@@ -46,7 +46,7 @@ fn main() {
         // the window
         "Main", "TitleBar", "WindowButton", "ResizeEdges", "Sidebar", "SidebarTabs", "ModelCard", "StatusBar", "Toast",
         // Chat
-        "Avatar", "ThoughtPill", "ThoughtText", "ProseText", "CodeBox", "MessageBody", "ChatList", "ChatHeader", "ChatView", "EmptyChat", "BlockFrame", "UserBlock", "TextBlock", "CodeBlock",
+        "Avatar", "ThoughtPill", "ThoughtText", "ProseText", "CodeBox", "MessageBody", "ChatList", "ChatHeader", "ChatView", "CompactingRow", "EmptyChat", "BlockFrame", "UserBlock", "TextBlock", "CodeBlock",
         "ArtifactCard", "Composer", "ChatMenu", "CommandPalette", "FindBar", "TestSteps", "ServerLog", "ContextMenu",
         // Settings (design/screens/settings-*.png)
         "SettingsPage", "SettingsSheet", "SettingSection", "SettingHead", "SettingRow", "SettingsGeneral", "ThemeCard", "ThemePicker", "SettingsChat",

@@ -271,6 +271,7 @@ const ART_VERSION: i32 = 281;
 const ART_VERSIONS: i32 = 282;
 const MINE: i32 = 283;
 const OPENS_AS: i32 = 284;
+const WHO: i32 = 285;
 
 pub struct MessageRust {
     title: QString,
@@ -429,6 +430,7 @@ impl qobject::MessageModel {
             ERROR => s(&h.error),
             STOPPED => QVariant::from(&h.stopped),
             COMPACTED => QVariant::from(&h.compacted),
+            WHO => s(&h.who),
             ART_ID => s(&r.block.id),
             ART_VERSION => QVariant::from(&(r.art_version as i32)),
             ART_VERSIONS => QVariant::from(&(r.art_versions as i32)),
@@ -464,6 +466,7 @@ impl qobject::MessageModel {
             (ERROR, "error"),
             (STOPPED, "stopped"),
             (COMPACTED, "compacted"),
+            (WHO, "who"),
             (ART_ID, "artId"),
             (ART_VERSION, "artVersion"),
             (ART_VERSIONS, "artVersions"),

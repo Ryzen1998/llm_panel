@@ -109,6 +109,12 @@ ListView {
         target: view.model
     }
 
+    footer: CompactingRow {
+        width: view.width
+        on: view.model ? view.model.compacting === true : false
+        words: qsTr("Compacting: the older messages become a short summary")
+    }
+
     delegate: DelegateChooser {
         role: "kind"
 

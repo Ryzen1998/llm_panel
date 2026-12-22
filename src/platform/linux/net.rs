@@ -178,6 +178,11 @@ mod tests {
         assert_eq!(connections_to(port), 1);
         drop(held);
         drop(c);
+        // (another test's child may hold them for a moment, between fork and exec)
+        let t0 = std::time::Instant::now();
+        while connections_to(port) != 0 && t0.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert_eq!(connections_to(port), 0);
     }
 

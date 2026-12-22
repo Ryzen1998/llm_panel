@@ -18,6 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+/// A reply with nothing but a thought, though Think is off.
+pub const ONLY_THOUGHT: &str = "The model only thought about it and gave no answer. Its thought is above. Try again, or pick a higher Think level.";
+
 struct Live {
     chat_id: String,
     stream: Stream,
@@ -25,6 +28,9 @@ struct Live {
     t_answer: Option<Instant>,
     usage: Option<(u64, u64)>,
     speed: Option<f64>,
+    /// With Think off: what a model that can't leave it altogether thought all the same. Shown only
+    /// if nothing else comes.
+    hushed: Option<String>,
 }
 
 struct Compacting {
@@ -1579,7 +1585,7 @@ impl Core {
         let c = &self.chats[ci];
         let mut md = format!("# {}\n\n", c.title);
         for m in &c.messages {
-            md.push_str(if m.role == "user" { "## You\n\n" } else { "## Assistant\n\n" });
+            md.push_str(&format!("## {}\n\n", if m.role == "user" { "You" } else { m.by() }));
             for a in &m.attachments {
                 md.push_str(&format!("*Attached: {}*\n\n", a.name));
             }
@@ -1742,7 +1748,7 @@ impl Core {
         let Some(ci) = self.idx(&chat_id) else { return };
         let sampling = Sampling::from_settings(&self.s);
         let profile = self.s.profile().clone();
-        let blank = Message { role: "assistant".into(), ..Default::default() };
+        let blank = Message { role: "assistant".into(), model: profile.name.clone(), ..Default::default() };
         match branch_at_idx {
             Some(i) => self.chats[ci].branch_at(i, blank),
             None => self.chats[ci].messages.push(blank),
@@ -1756,8 +1762,10 @@ impl Core {
         let msgs = api::api_messages(&self.s, &self.chats[ci], &self.chats[ci].messages[start..n - 1], self.reply_extra().as_deref());
         self.asked.retain(|id, _| self.chats.iter().any(|c| c.id == *id));
         self.asked.insert(chat_id.clone(), api::Asked::new(&profile, &self.chats[ci], &msgs, &sampling));
+        // (Think is off, but Glimmer can't leave thinking altogether: its scrap isn't shown)
+        let hushed = (profile.is_glimmer() && !sampling.thinking).then(String::new);
         let stream = api::stream_reply(profile, msgs, sampling, self.ctx.clone());
-        self.live = Some(Live { chat_id, stream, t0: Instant::now(), t_answer: None, usage: None, speed: None });
+        self.live = Some(Live { chat_id, stream, hushed, t0: Instant::now(), t_answer: None, usage: None, speed: None });
         self.changed(ci);
     }
 
@@ -1789,6 +1797,9 @@ impl Core {
                 Event::Done(r) => done = Some(r),
             }
         }
+        if let Some(h) = &mut live.hushed {
+            h.push_str(&std::mem::take(&mut reasoning));
+        }
         let id = live.chat_id.clone();
         let Some(ci) = self.idx(&id) else {
             if let Some(l) = self.live.take() {
@@ -1818,6 +1829,11 @@ impl Core {
                 }
                 if let Err(e) = &r {
                     m.error = Some(e.clone());
+                }
+                // the thought is all there is: better than an empty reply
+                if let Some(h) = live.hushed.filter(|h| !cancelled && !h.trim().is_empty() && m.content.trim().is_empty()) {
+                    m.reasoning = h;
+                    m.error.get_or_insert_with(|| ONLY_THOUGHT.into());
                 }
                 if !m.reasoning.is_empty() {
                     let end = live.t_answer.unwrap_or_else(Instant::now);

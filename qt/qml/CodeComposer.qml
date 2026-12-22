@@ -20,6 +20,10 @@ Rectangle {
     readonly property var worker: models ? models.now : null
     readonly property alias field: input
     readonly property bool running: st.running === true
+    // a compaction the user asked for: Stop ends it, and what's sent waits for it
+    readonly property bool compacting: st.compacting === true && !running
+    // how long the older messages have been summed up, in seconds
+    readonly property int summed: st.summingAt ? Math.max(0, Math.floor((Date.now() - st.summingAt) / 1000)) + clock * 0 : 0
     readonly property var card: st.card || null
     property int clock: 0
     readonly property var pics: st.pics || []
@@ -91,7 +95,7 @@ Rectangle {
     Timer {
         interval: 1000
         repeat: true
-        running: c.running
+        running: c.running || (c.st.summingAt || 0) > 0
         onTriggered: c.clock++
     }
 
@@ -202,9 +206,9 @@ Rectangle {
                         event.accepted = true;
                         c.submit();
                     } else if (event.key === Qt.Key_Escape) {
-                        if (c.running || c.waits !== "") {
+                        if (c.running || c.compacting || c.waits !== "") {
                             event.accepted = true;
-                            c.act(c.running ? "stop" : "unsend", {});
+                            c.act(c.running || c.waits === "" ? "stop" : "unsend", {});
                         }
                     } else if (event.key === Qt.Key_Backtab) {
                         event.accepted = true;
@@ -258,6 +262,9 @@ Rectangle {
                     readonly property string level: {
                         // (the level the model at work has, nearest to the one picked)
                         const t = (c.models ? c.models.think : c.st.think) || "high";
+                        // (Glimmer has no Off: the menu says it's the same as Low)
+                        if (t === "off" && c.worker && c.worker.glimmer)
+                            return qsTr("Low");
                         return t === "off" ? qsTr("Off") : t === "low" ? qsTr("Low") : t === "max" ? qsTr("Max") : qsTr("High");
                     }
                     menu: true
@@ -319,7 +326,7 @@ Rectangle {
                 Row {
                     id: doing
 
-                    visible: (c.running || c.card !== null) && bar.width - chips.x - chips.width - 3 * Theme.space10 - Theme.space8 - (c.running ? stopButton.width : sendButton.width) >= implicitWidth
+                    visible: (c.running || c.card !== null || (c.compacting && c.waits === "")) && bar.width - chips.x - chips.width - 3 * Theme.space10 - Theme.space8 - (c.running ? stopButton.width : c.compacting ? stopButton.width + Theme.space10 + sendButton.width : sendButton.width) >= implicitWidth
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: Theme.space6
 
@@ -340,6 +347,8 @@ Rectangle {
                                 return c.waitText;
                             if (c.st.stopping)
                                 return qsTr("stopping…");
+                            if (c.st.summingAt)
+                                return qsTr("compacting") + " · " + c.since(c.summed);
                             return (c.st.phase && c.st.phase !== "" ? c.st.phase : qsTr("working")) + " · " + t;
                         }
                         color: c.card && c.card.kind === "approval" ? Theme.warn : c.card ? Theme.accent : Theme.textMuted
@@ -351,18 +360,20 @@ Rectangle {
                 PushButton {
                     id: stopButton
 
-                    visible: c.running
+                    objectName: "code-stop"
+                    visible: c.running || c.compacting
+                    enabled: !c.compacting || c.st.stopping !== true
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "octagon-pause"
                     text: qsTr("Stop")
-                    hint: bar.units < 330 ? "" : "Esc"
+                    hint: bar.units < 330 || (c.compacting && c.waits !== "") ? "" : "Esc"
                     onClicked: c.act("stop", {})
                 }
 
                 Text {
                     id: waitWords
 
-                    visible: !c.running && c.waits !== "" && bar.width - chips.x - chips.width - 3 * Theme.space10 - Theme.space8 - unsendButton.width >= implicitWidth
+                    visible: !c.running && c.waits !== "" && bar.width - chips.x - chips.width - 3 * Theme.space10 - Theme.space8 - unsendButton.width - (stopButton.visible ? stopButton.width + Theme.space10 : 0) >= implicitWidth
                     anchors.verticalCenter: parent.verticalCenter
                     text: c.waitText
                     color: Theme.textMuted

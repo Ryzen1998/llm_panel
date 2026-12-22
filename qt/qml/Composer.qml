@@ -180,7 +180,7 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
-                    text: qsTr("Sent when this reply ends: %1").arg(c.model.held.replace(/\s+/g, " "))
+                    text: (c.model.compacting ? qsTr("Sent after the compaction: %1") : qsTr("Sent when this reply ends: %1")).arg(c.model.held.replace(/\s+/g, " "))
                     color: Theme.textDim
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSizeSmall

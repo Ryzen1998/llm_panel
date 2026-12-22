@@ -41,6 +41,8 @@ impl RowKind {
 /// What every row of a message knows about the message.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Head {
+    /// Whose words a reply is: the model's name, or "Assistant" where the chat doesn't say.
+    pub who: String,
     /// The model's thinking, and how long it thought (once it answered or stopped).
     pub reasoning: String,
     pub think_secs: Option<f64>,
@@ -136,6 +138,7 @@ fn head_of(m: &Message, streaming: bool, compacted: bool) -> Head {
         .map(|a| json!({"name": a.name, "kind": a.kind, "size": if a.kind == "text" { a.text.len() } else { 0 }}))
         .collect();
     Head {
+        who: if m.role == "user" { String::new() } else { m.by().to_string() },
         reasoning: m.reasoning.clone(),
         think_secs: m.think_secs,
         thinking: streaming && m.content.is_empty() && !m.reasoning.is_empty(),
@@ -158,7 +161,7 @@ pub fn speed(tps: f64) -> String {
 /// What decides a message's rows: when this is the same, its rows are too.
 pub fn key(m: &Message, msg: usize, streaming: bool, compacted: bool) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (m.role.as_str(), m.content.as_str(), m.reasoning.as_str(), m.stopped, m.error.as_deref()).hash(&mut h);
+    (m.role.as_str(), m.content.as_str(), m.reasoning.as_str(), m.stopped, m.error.as_deref(), m.model.as_str()).hash(&mut h);
     (m.siblings.len(), m.sibling_idx, &m.remembered, msg, streaming, compacted).hash(&mut h);
     (m.think_secs.map(f64::to_bits), m.tps.map(f64::to_bits)).hash(&mut h);
     for a in &m.attachments {
@@ -374,7 +377,7 @@ mod tests {
         };
         let coloured = |wrap: bool| serde_json::json!({"code": code.repeat(3), "codeHtml": markdown::highlight(&code.repeat(3), "rust", &look), "lang": "rust", "wrap": wrap, "width": 220});
         let mine = |t: &str| serde_json::json!({"html": markdown::user_blocks(t, &look)[0].html, "plain": true, "width": 330});
-        let whole = markdown::blocks_json(&markdown::prose_blocks(&format!("{long}\n\n```rust\n{code}```\n\n- {long}"), &look), false, |b| markdown::highlight(&b.code, &b.lang, &look));
+        let whole = markdown::blocks_json(&markdown::prose_blocks(&format!("{long}\n\n```rust\n{code}```\n\n- {long}"), false, &look), false, |b| markdown::highlight(&b.code, &b.lang, &look));
         let kinds = [
             ("paragraph", "ProseText", text(long)),
             ("heading 1", "ProseText", text(&format!("# {long}"))),

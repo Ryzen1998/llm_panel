@@ -183,7 +183,8 @@ def main():
                     time.sleep(7)
                     state["reading"] = False
                 slow = "[[slow]]" in last
-                parts = [{"reasoning_content": "Hm."}] + [{"content": w} for w in (["word "] * 60 if slow else ["Hello ", "there."])]
+                only = "[[only thinks]]" in last
+                parts = [{"reasoning_content": "Hm."}] + ([] if only else [{"content": w} for w in (["word "] * 60 if slow else ["Hello ", "there."])])
                 for p in parts:
                     self.wfile.write(b"data: " + json.dumps({"choices": [{"index": 0, "delta": p}]}).encode() + b"\n\n")
                     self.wfile.flush()

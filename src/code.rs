@@ -1615,7 +1615,7 @@ impl CodeScreen {
                         ui.set_width(w);
                         ui.spacing_mut().item_spacing.y = 8.0;
                         match it {
-                            Item::User { text, pics, steer, queued } => user_bubble(ui, i, text, pics, *steer, *queued, w, sizes, thumbs, acts),
+                            Item::User { text, pics, steer, queued, .. } => user_bubble(ui, i, text, pics, *steer, *queued, w, sizes, thumbs, acts),
                             Item::Thinking { text, secs, live, t0, open } => thinking(ui, i, text, *secs, *live, *t0, *open, sizes, acts),
                             Item::Text { text, .. } => md.show(ui, text, theme::TEXT),
                             Item::Step(s) => match panel_kind(s) {
@@ -3170,7 +3170,7 @@ mod tests {
         c.server = Some("jcode".into());
         c.session = Some("s".into());
         c.title = Some("Fix the parser".into());
-        c.items.push(Item::User { text: "Fix the parser".into(), pics: vec![], steer: false, queued: false });
+        c.items.push(Item::User { text: "Fix the parser".into(), pics: vec![], steer: false, queued: false, by: None });
         c.compacting = true;
         c.compaction = Some(Compaction { mark: None, t0: Instant::now(), next: Instant::now() });
         // it stops, and stops again while starting

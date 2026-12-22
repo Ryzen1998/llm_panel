@@ -214,11 +214,24 @@ export function apply(ctx, config) {
     }
     return undefined
   }, { prepend: true })
+  // dsh asks for a summary with the conversation's own words, but leaves out its Think level: it then
+  // goes out at the provider's usual one. The level is written at the start of the prompt (Qwen4's,
+  // Glimmer's), and Claude's cache goes by it too, so at any other level the whole conversation was
+  // read again. It's asked for at the level the last step had.
+  const sameLevel = (options, session) => {
+    try {
+      const last = session?.requestHeader()?.config
+      if (last?.reasoningEffort && options.reasoningEffort === undefined && last.provider === options.provider && last.model === options.model) {
+        options.reasoningEffort = last.reasoningEffort
+      }
+    } catch {}
+  }
   ctx.on('llm/stream', (options, next) => (async function* () {
     let answer
     try {
       let session
       try { session = ctx.get('sessions')?.get(options.sessionId) } catch {}
+      if (options.purpose === 'compaction') sameLevel(options, session)
       answer = await ask({
         type: 'model',
         provider: options.provider,

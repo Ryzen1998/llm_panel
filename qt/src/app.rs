@@ -903,7 +903,7 @@ impl qobject::Backend {
     fn blocks(&self, text: &QString, look: &QString) -> QString {
         use crate::markdown::{Look, blocks_json, highlight, prose_blocks};
         let look = Look::from_json(&look.to_string());
-        QString::from(blocks_json(&prose_blocks(&text.to_string(), &look), false, |b| highlight(&b.code, &b.lang, &look)).as_str())
+        QString::from(blocks_json(&prose_blocks(&text.to_string(), false, &look), false, |b| highlight(&b.code, &b.lang, &look)).as_str())
     }
 
     fn fix_request(&self, about: &QString) -> QString {

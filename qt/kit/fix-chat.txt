@@ -1,0 +1,53 @@
+# Formulas as text, and whose words a reply is (THEME; DRIVE_ENV="QT_SCALE_FACTOR=1.5" for the other scale). On a home
+# with the demo chats: their replies are from before names were kept, so they say "Assistant".
+start LLM_PANEL_QT_FAKE=1
+mark loaded
+app setting:theme="THEME"
+app wait:500
+app resize:1100x860
+app open:Explain TCP slow start
+app wait:800
+app shot:SHOTS/THEME-old-name.png
+app newchat
+app send:[[say]]Simplify first:\n\n$$ \frac{18}{12} = \frac{3}{2} $$\n\nSo \( x_1 = \sqrt{b^2 - 4ac} \) and $e^{i\pi} + 1 = 0$, for every $\alpha \in \mathbb{R}$.\n\n\[\n\begin{aligned}\nf(x) &= x^2 + 2x + 1 \\\n&= (x + 1)^2\n\end{aligned}\n\]\n\n- The sum is $\sum_{i=1}^{n} i = \frac{n(n+1)}{2}$\n- It costs $5 to $10, and `$HOME` stays\n\n| Angle | Sine |\n|---|---|\n| $\pi/6$ | $\frac{1}{2}$ |\n| $90^\circ$ | $1$ |\n\n$$\boxed{x = \pm 3 \text{ if } x^2 \le 9}$$\n\nNot known here: $\begin{tikzcd} A \arrow[r] & B \end{tikzcd}$\n\n```sh\necho "$$ \frac{1}{2} $$"\n```
+app waitreply
+app wait:500
+app top
+app wait:400
+app shot:SHOTS/THEME-formulas-top.png
+app end
+app wait:400
+app shot:SHOTS/THEME-formulas-end.png
+# as it streams: no half formula, no dollar that comes and goes
+app newchat
+app send:[[slow]] [[say]]Then \( \frac{a}{b} \) and\n\n$$\n\begin{aligned}\na &= \frac{1}{2} \\\nb &= \sqrt{2} \\\nc &= a + b\n\end{aligned}\n$$\n\nand that is all.
+app wait:900
+app shot:SHOTS/THEME-stream-1.png
+app wait:1500
+app shot:SHOTS/THEME-stream-2.png
+app wait:1500
+app shot:SHOTS/THEME-stream-3.png
+app waitreply
+app wait:300
+app shot:SHOTS/THEME-stream-4.png
+# Chat's own Compact says so while it works (a chat with [[slow]] in it gets a slow summary)
+app compact
+app wait:900
+app shot:SHOTS/THEME-chat-compacting.png
+app submit:And one more
+app wait:300
+app shot:SHOTS/THEME-chat-compacting-held.png
+app waitreply
+app wait:300
+# the same at the foot of a long chat
+app open:Long chat (500 messages)
+app wait:600
+app send:[[slow]] [[say]]Yes.
+app waitreply
+app compact
+app wait:900
+app shot:SHOTS/THEME-chat-compacting-long.png
+app waitreply
+app wait:300
+mark end
+quit

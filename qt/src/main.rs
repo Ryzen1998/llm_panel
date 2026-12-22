@@ -19,6 +19,7 @@ mod code_rows;
 mod code_script;
 mod demo;
 mod fake_server;
+mod formula;
 mod hub;
 mod markdown;
 mod mcp_page;

@@ -1064,10 +1064,9 @@ fn publish(st: &mut CodeState, v: &mut View, env: &Env) {
     let mut went = false;
     let mut begun = None;
     v.pressing = pressing(st);
-    let picked = st.models.plan.is_some() || st.models.build.is_some();
     let (items, changes) = (v.items.clone(), v.changes.clone());
     for (list, to, mut ops) in [
-        (0, items, v.transcript.transcript(&st.items, st.project.as_deref(), picked)),
+        (0, items, v.transcript.transcript(&st.items, st.project.as_deref(), st.running)),
         (1, changes, v.changed.changes(&st.items, st.project.as_deref())),
     ] {
         if ops.is_empty() {
@@ -1286,6 +1285,8 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "running": st.running,
         "stopping": st.stopping,
         "compacting": st.compacting,
+        // the older messages are being summed up, by hand or by itself, since then (ms since 1970)
+        "summingAt": st.summing.unwrap_or(0),
         "phase": st.phase,
         // when the turn started, in ms since 1970 (the composer counts from it)
         "turnAt": v.turn.map(|(_, at)| at),
@@ -1604,7 +1605,7 @@ fn blocks_of(i: usize, r: &Row, kept: &mut (usize, Colours), look: &Look) -> Str
         *kept = (i, Colours::default());
     }
     let mine = r.kind == "user";
-    let blocks = if mine { markdown::user_blocks(&r.text, look) } else { markdown::prose_blocks(&r.text, look) };
+    let blocks = if mine { markdown::user_blocks(&r.text, look) } else { markdown::prose_blocks(&r.text, r.growing, look) };
     let mut n = 0;
     markdown::blocks_json(&blocks, mine, |b| {
         n += 1;
@@ -1659,7 +1660,7 @@ pub(crate) mod tests {
         st.session = Some("s".into());
         for i in 0..rows / 3 {
             let pics = if i < pics { vec![Pic { mime: "image/jpeg".into(), data: "A".repeat(300_000).into(), key: i as u64, size: [1280, 800] }] } else { vec![] };
-            st.items.push(Item::User { text: format!("Please change file {i}"), pics, steer: false, queued: false });
+            st.items.push(Item::User { text: format!("Please change file {i}"), pics, steer: false, queued: false, by: None });
             let new: String = (0..60).map(|k| format!("let value_{k} = compute({i}, {k}); // a line of the file\n")).collect();
             let mut s = Step::new(format!("c{i}"), "write".into());
             s.input = json!({"file_path": format!("src/file_{i}.rs"), "content": new});

@@ -3,7 +3,8 @@ import LlmPanel
 
 // The status bar: only what shows nowhere else on the screen.
 //   left   the model and its state while the sidebar is a rail (else its card says it); on the Code
-//          screen the project's git branch, and in red that the coding agent stopped
+//          screen the project's git branch, and in red that the coding agent stopped, or that
+//          it's compacting the session
 //   right  how the last reply went and its speed; a switch the narrow composer had no room for;
 //          last, on every screen, what the coding agent left running (RunningChip)
 Rectangle {
@@ -28,6 +29,8 @@ Rectangle {
     // the project's git branch
     property string branch
     property bool agentStopped: false
+    // the chat's or the session's older messages are being summed up
+    property bool compacting: false
     property RunningWatch watch: null
     readonly property alias runningChip: chip
 
@@ -108,6 +111,12 @@ Rectangle {
             visible: bar.screen === "code" && bar.agentStopped
             text: qsTr("agent stopped")
             color: Theme.bad
+        }
+
+        Dim {
+            visible: bar.compacting && (bar.screen === "chat" || bar.screen === "code" && !bar.agentStopped)
+            text: qsTr("compacting")
+            color: Theme.warn
         }
     }
 

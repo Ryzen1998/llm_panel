@@ -172,8 +172,10 @@ Item {
 
             contentItem: Item {
                 Text {
+                    objectName: "session-title"
                     x: Theme.space12
-                    width: parent.width - x - Theme.space32
+                    // up to its time or its dot, whichever shows, with a gap
+                    width: (s.modelData.live ? dot.x : when.x) - x - Theme.space8
                     anchors.verticalCenter: parent.verticalCenter
                     elide: Text.ElideRight
                     text: s.modelData.title
@@ -183,6 +185,8 @@ Item {
                 }
 
                 StatusDot {
+                    id: dot
+
                     visible: s.modelData.live
                     anchors.right: parent.right
                     anchors.rightMargin: Theme.space12
@@ -191,6 +195,9 @@ Item {
                 }
 
                 Text {
+                    id: when
+
+                    objectName: "session-when"
                     visible: !s.modelData.live
                     anchors.right: parent.right
                     anchors.rightMargin: Theme.space10

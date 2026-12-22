@@ -711,6 +711,7 @@ Window {
                         files: ""
                         remembered: ""
                         compacted: false
+                        who: "Qwen4"
                         html: "Make the focus sessions 50 minutes."
                     }
 

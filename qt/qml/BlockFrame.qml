@@ -35,8 +35,8 @@ Item {
     required property string remembered
     required property bool compacted
     property bool user: false
-    // the model's name in the head
-    property string who: Backend.modelShort
+    // in the head: the model that wrote it (not the one in use now)
+    required property string who
     // the pointer is on one of this message's rows (the list says so)
     property bool hot: false
     // the block's own height, and the room over and under it; `lastBelow` is what stays under it

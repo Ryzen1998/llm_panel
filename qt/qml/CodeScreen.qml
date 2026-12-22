@@ -33,6 +33,8 @@ Item {
     // (design/screens/code-error.png); with nothing to show, the error takes the screen
     readonly property bool stoppedHere: !!st.down && st.down.reason !== "notInstalled" && hasProject && items.count > 0
     property bool paneOpen: false
+    // the session is being compacted, by hand or by itself in a task
+    readonly property bool summing: (st.summingAt || 0) > 0
     // Review's files that wait for a yes or no
     readonly property int toReview: st.review ? st.review.rows.length : 0
     property int reviewEnds: 0
@@ -573,8 +575,15 @@ Item {
 
         delegate: CodeRow {
             writing: scr.st.running === true && index === list.count - 1
-            agent: scr.st.modelShort || qsTr("Agent")
             onAct: (name, args) => scr.act(name, args)
+        }
+
+        // the older messages are being summed up, by hand or by itself in a task
+        footer: CompactingRow {
+            width: list.width
+            objectName: "code-summing"
+            on: scr.summing
+            words: scr.st.stopping ? qsTr("Stopping…") : qsTr("Compacting: the older messages become a short summary · %1").arg(composer.since(composer.summed))
         }
 
         Text {
