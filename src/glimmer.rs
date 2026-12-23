@@ -112,14 +112,14 @@ impl Preset {
     /// for the limit. It goes by the preset picked, never by what the card has free at the moment, so
     /// a picture stays the same through its whole conversation.
     ///
-    /// NOT MEASURED YET: careful guesses. Fast failed on 4,050 blocks (3.2 megapixels) at a step that
-    /// asked for 380 MiB with 120 MiB free; at 1,200 the same step asks for 113 MiB. Low memory and
-    /// Safe leave about 1,700 and 800 MiB more. `tests/glimmer_pictures.rs` measures them.
+    /// Measured on 2026-12-23 on a card with 16 GB (`tests/glimmer_pictures.rs`), with an empty and with
+    /// a long conversation, the least the card had free at each size: Fast 476 MiB at 2,340 blocks,
+    /// 206 at 3,150, and 4,080 didn't fit; Low memory 1,446 and Safe 722 at 4,080, about the most the
+    /// engine itself takes (4,096). Fast stays below what would fit, for what else is open.
     pub fn picture_blocks(self) -> u32 {
         match self {
-            Preset::Auto | Preset::Fast => 1200, // 0.94 megapixels
-            Preset::Low => 2400,                 // 1.9
-            Preset::Safe => 1800,                // 1.4
+            Preset::Auto | Preset::Fast => 2400, // 1.9 megapixels
+            Preset::Low | Preset::Safe => 4000,  // 3.1
         }
     }
 

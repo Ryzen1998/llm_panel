@@ -317,9 +317,9 @@ mod tests {
         assert!(text.contains("http://127.0.0.1:8099/v1") && text.contains("contextWindow: 262144") && text.contains(NO_KEY_ENV), "{text}");
         assert!(text.contains("off: \"low\"") && text.contains("max: \"xhigh\"") && !text.contains("none"), "{text}");
         // its pictures' limit, by the preset
-        assert!(text.contains("\n        requestImagePixelBudget: 882000\n"), "{text}");
+        assert!(text.contains("\n        requestImagePixelBudget: 1764000\n"), "{text}");
         let low = ModelProfile { preset: "low".into(), ..g.clone() };
-        assert!(endpoint(&low, &routes(&[&low], 1)[0], true).contains("requestImagePixelBudget: 1764000\n"));
+        assert!(endpoint(&low, &routes(&[&low], 1)[0], true).contains("requestImagePixelBudget: 2940000\n"));
         // the one in use has nothing of it
         let text = endpoint(&q, &routes(&[&q], 131_072)[0], true);
         assert!(!text.contains("requestImage"), "{text}");

@@ -747,7 +747,7 @@ fn from_a_device(home: &Path, at: &str, key: &str, body: &str) -> String {
 #[test]
 fn pictures_are_made_to_fit_glimmer() {
     alone("pictures_are_made_to_fit_glimmer", |home| {
-        std::fs::write(home.join("behave"), "pictures=1200").unwrap();
+        std::fs::write(home.join("behave"), "pictures=2400").unwrap();
         let mut t = T::new();
         t.cmd(Cmd::SetSetting { key: "auto_title".into(), value: false.into() });
         t.core.share_stand_in(Some("127.0.0.11".parse().unwrap()), None);
@@ -755,14 +755,14 @@ fn pictures_are_made_to_fit_glimmer() {
         t.cmd(Cmd::SelectProfile { idx: 1 });
         t.cmd(Cmd::StartModel);
         t.ready("Glimmer");
-        // Chat: a square one of its largest size, and one that fits already
+        // Chat: its largest are small enough
         let (large, small) = (chat_picture(1280, 1280), chat_picture(800, 600));
         t.cmd(Cmd::NewChat);
         let id = t.evs.iter().rev().find_map(|e| if let Ev::Created { id } = e { Some(id.clone()) } else { None }).unwrap();
         t.core.send_with(ME, id.clone(), "What is this?".into(), vec![large.clone(), small.clone()], None);
         t.ended();
         let first = last_pictures(home);
-        assert_eq!(read_picture(&first[0]), (34 * 28, 34 * 28, "data:image/jpeg;base64".into()));
+        assert_eq!(first[0], format!("data:image/jpeg;base64,{}", large.data));
         assert_eq!(first[1], format!("data:image/jpeg;base64,{}", small.data));
         t.core.send_with(ME, id.clone(), "And now?".into(), vec![], None);
         t.ended();
@@ -791,8 +791,8 @@ fn pictures_are_made_to_fit_glimmer() {
         let r = lines(home, "requests.jsonl");
         assert_eq!(r[r.len() - 2]["body"], r[r.len() - 1]["body"]);
         let got = last_pictures(home);
-        assert_eq!(read_picture(&got[0]), (46 * 28, 26 * 28, "data:image/png;base64".into()));
-        assert_eq!(read_picture(&got[1]), (23 * 28, 50 * 28, "data:image/png;base64".into()));
+        assert_eq!(read_picture(&got[0]), (65 * 28, 36 * 28, "data:image/png;base64".into()));
+        assert_eq!(read_picture(&got[1]), (33 * 28, 72 * 28, "data:image/png;base64".into()));
         assert_eq!(got[2], fits);
         // a file of a few bytes that unfolds to gigabytes, and one that can't be read
         let mut huge = png(1, 1).into_bytes();

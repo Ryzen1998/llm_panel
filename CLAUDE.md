@@ -112,7 +112,7 @@ project; ignore it here.
 - **Think:** Off and Low are `low` (Chat's Off also caps the thought at 0 tokens; dsh can't), High `high`, Max `xhigh`. With Off, Chat keeps the scrap it
   thinks all the same to itself (`Live::hushed` in `core.rs`): never shown, stored or timed, unless it's all that came (`ONLY_THOUGHT`). Code's chip says Low there. LocalLM sends no sampling of its own.
 - **Pictures:** its engine reads one in a single go on the card, up to 3.2 megapixels, which Fast has no room for: a bare 500, its reason only in `server.log`,
-  a moment later. So none above `Preset::picture_blocks` (blocks of 28 x 28 pixels; **the one table, careful guesses, not measured yet**) reaches it.
+  a moment later. So none above `Preset::picture_blocks` (blocks of 28 x 28 pixels; **the one table**, measured on the real card on 2026-12-23: Fast and Automatic 2,400, 1.9 megapixels; Low memory and Safe 4,000) reaches it.
   - By the preset picked, never by what's free: a picture must give the same bytes in every request, or the engine reads the conversation again. Automatic has Fast's.
   - Chat (`api::fit_pictures`) and the share switch (`serve::smaller`) go through `pictures::fit`: whole blocks as the engine cuts them (`muse_smart_resize`), PNG stays
     PNG and JPEG JPEG, one at a time, results kept (128 MB). One within the limit or that can't be read goes on as it came; one above 64 megapixels is refused.
@@ -120,7 +120,7 @@ project; ignore it here.
   - One that doesn't fit all the same (`glimmer::picture_didnt_fit` reads the log): plain words, once. Another device gets a 400, since programs try a 500 again;
     the Code screen's comes through `gate.mjs` (`failed`). Any other failure stays as it is.
   - Not covered: programs on this computer that ask port 8099 themselves (Hermes, OpenCode, Aider), and films.
-  - **To measure** (15 minutes, the real card, LocalLM's model stopped): `tests/glimmer_pictures.rs`, its header has the command. It says which numbers to put into the table.
+  - **To measure** (11 minutes, the real card, LocalLM's model stopped): `tests/glimmer_pictures.rs`, its header has the command. It says which numbers to put into the table.
 - **Setup** (`setup/glimmer.rs`; see "Setup"): the engine at a pinned commit, PyTorch for the toolkit there is (cu130 for 13, cu128 for 12.8), the build, model and
   drafter at pinned revisions with SHA-256 (`glimmer-files.txt`). `.locallm-setup.json` marks a folder setup made; any other is only looked at. Run with stand-ins only, never whole for real.
 - **Tests:** `tests/glimmer.rs` (core, `tests/glimmer/stand_in.py`), `tests/glimmer_setup.rs` (`sources.py` for GitHub, the package index and Hugging Face; wants uv and Python 3.12),
@@ -1202,7 +1202,7 @@ Installed on the user's PC: the code of `82c5001` (2026-12-23, 11:29). `main` ha
 whole story; here is what is still worth knowing.
 - **2026-12-23, pictures fit Glimmer** (`claude/glimmer-pictures`): a 3.2 megapixel picture from another device ran out of the card's memory, and its
   program tried it again for ever. Pictures are made smaller before Glimmer gets them, on all three ways in, and one that doesn't fit is told once, in words (see "Pictures"
-  under "Glimmer"). Stand-in engines and the real dsh in the jail only: the limits are guesses until `tests/glimmer_pictures.rs` has run on the real card. Seen and left: Chat's
+  under "Glimmer"). The limits were measured on the real Glimmer in its three presets (`tests/glimmer_pictures.rs`, 11 minutes): text of 13 px in a 2560 x 1440 picture is still read at 1,800 blocks, partly at 1,200. The rest ran on stand-in engines and the real dsh in the jail. Seen and left: Chat's
   attaching ignores a photo's EXIF turn, for every model.
 - **2026-12-23, one app** (`claude/one-app`): LLM Panel (egui), its agent jcode and its Windows zip are out of the repo. What
   LocalLM does is unchanged.

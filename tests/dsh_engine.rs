@@ -2018,7 +2018,7 @@ mod backend {
             requests_since(from).iter().filter(|r| r.pointer("/body/tools").is_some()).map(|r| pictures_sent(r).concat()).collect()
         };
         let from = log_lines();
-        a.send(Cmd::SendMessage { session_id: sid.clone(), content: "Thanks, what are these?".into(), images: vec![picture(1280, 1280), picture(300, 200)] });
+        a.send(Cmd::SendMessage { session_id: sid.clone(), content: "Thanks, what are these?".into(), images: vec![picture(1600, 1600), picture(300, 200)] });
         a.turn_done(&sid, 60);
         a.send(Cmd::SendMessage { session_id: sid.clone(), content: "Thanks, and now?".into(), images: vec![] });
         a.turn_done(&sid, 60);
@@ -2029,7 +2029,7 @@ mod backend {
         };
         let (large, small) = (size(&all[0][0]), size(&all[0][1]));
         say(&format!("pictures for Glimmer: {large:?} {small:?}"));
-        assert!(large.0 * large.1 <= 882_000 && large.0 * large.1 > 800_000 && large.0 == large.1, "{large:?}");
+        assert!(large.0 * large.1 <= 1_764_000 && large.0 * large.1 > 1_650_000 && large.0 == large.1, "{large:?}");
         assert_eq!(small, (300, 200));
         assert!(all.len() >= 2 && all.iter().all(|p| *p == all[0]), "not the same each time");
 
