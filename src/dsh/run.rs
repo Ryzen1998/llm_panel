@@ -165,6 +165,11 @@ impl Instance {
         if !cfg.program.is_file() {
             return Err(format!("DeepSeek Harness isn't installed at {}.", cfg.program.display()));
         }
+        // (it runs on Node.js, which the system may have lost or updated since)
+        let path = cfg.env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.as_os_str());
+        if let Some(why) = crate::setup::agent::cant_run(&cfg.program, path) {
+            return Err(why);
+        }
         let patches = write_patches(cfg)?;
         super::home::check(&cfg.home)?;
         let port = free_port().ok_or("No free local port for DeepSeek Harness.")?;

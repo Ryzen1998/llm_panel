@@ -516,7 +516,7 @@ Item {
 
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: !scr.st.down ? "" : scr.st.down.reason === "notInstalled" ? qsTr("Install the coding agent") : scr.st.down.reason === "exited" ? qsTr("The coding agent stopped") : qsTr("The coding agent isn't available")
+            text: !scr.st.down ? "" : scr.st.down.reason === "notInstalled" ? (!agentPart.agent.here ? qsTr("Install the coding agent") : scr.st.down.text.includes("Node.js") ? qsTr("The coding agent needs Node.js") : qsTr("The coding agent is installed")) : scr.st.down.reason === "exited" ? qsTr("The coding agent stopped") : qsTr("The coding agent isn't available")
             color: Theme.text
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeTitle
@@ -527,14 +527,23 @@ Item {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            text: !scr.st.down ? "" : scr.st.down.reason === "notInstalled" ? qsTr("The Code screen's agent is DeepSeek Harness, which isn't installed in LocalLM's folder yet (%1). It runs on your model, on this computer.").arg("~/local-llm/dsh") : scr.st.down.text
+            text: !scr.st.down ? "" : scr.st.down.reason === "notInstalled" && !agentPart.agent.here ? qsTr("The Code screen's agent is DeepSeek Harness. It runs on your model, on this computer, and takes about 0.9 GB in %1.").arg("~/local-llm/dsh") : scr.st.down.reason === "notInstalled" && !scr.st.down.text.includes("Node.js") ? qsTr("Try again starts it.") : scr.st.down.text
             color: Theme.textMuted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize
         }
 
+        AgentInstall {
+            id: agentPart
+
+            visible: !!scr.st.down && scr.st.down.reason === "notInstalled"
+            width: parent.width
+            onReady: scr.act("retry", {})
+        }
+
         PushButton {
             anchors.horizontalCenter: parent.horizontalCenter
+            visible: !agentPart.visible
             kind: "primary"
             iconName: "refresh-cw"
             text: qsTr("Try again")

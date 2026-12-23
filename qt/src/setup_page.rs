@@ -1,21 +1,21 @@
-//! `Setup`: the first-run wizard (design/screens/setup*.png), the egui app's (`setup_ui.rs`) on
-//! the engine's install (`setup::run_setup`): Basalt, CUDA 13's cuBLAS, the model and OpenCode
-//! into `~/local-llm`, with no administrator rights. The window shows it on a first run (the
-//! engine's `needs_setup`) and from Settings › Setup wizard…
+//! `Setup`: the setup page, on the engine's setup as one (`setup::all`): which models, the coding agent and
+//! OpenCode, what's missing for them on this computer, and the install with one progress. The window shows
+//! it at the first run (`all::first_page`) and from Settings › Setup wizard…; the Code screen installs the
+//! agent alone through it (`install_agent`).
 //!
-//! The install reports steps, progress and log lines; here they become the design's four rows,
-//! each waiting, running (with its progress), done (with its time) or failed (with why).
-//!
-//! Under test (`LLM_PANEL_QT_FAKE`) nothing is downloaded or installed, ever: a scripted install
-//! (`fake_run`) sends the same events, and the graphics card is made up too
-//! (`LLM_PANEL_QT_FAKE_SETUP`: `ok`, `fail` (the model's download stops at 41 %) or `nogpu`).
+//! Under test (`LLM_PANEL_QT_FAKE`) nothing is looked at, downloaded or installed: the computer and the install
+//! are made up. `LLM_PANEL_QT_FAKE_SETUP` holds words with commas between: `ok`; `fail` (Qwen4's download stops at
+//! 41 %); `nogpu`, `small` (12 GB), `old` (RTX 4090); `needs` (CUDA, a compiler, Node.js; there once HOME/fixed is),
+//! `oldnode`, `ubuntu`, `gentoo`; `foreign` (somebody else's Glimmer); `qwen`, `glimmer`, `agent` (here already);
+//! `_SPEED`; `_FREE` (GB). Only `LLM_PANEL_QT_FAKE=own` runs the real one, on the tests' sources and in a
+//! network of its own (`main.rs`).
 use crate::hub::{Msg, hub};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
-use llm_panel_engine::repaint::Repaint;
-use llm_panel_engine::setup::{self, SetupEvent};
+use llm_panel_engine::setup::all::{self, Choice, Ev, Look, Part, Sources};
+use llm_panel_engine::setup::{self, CANCELLED, agent, glimmer};
 use llm_panel_engine::store::{self, ModelProfile};
-use llm_panel_engine::{platform, server};
+use llm_panel_engine::server;
 use serde_json::{Value, json};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -35,33 +35,42 @@ pub mod qobject {
         #[qobject]
         #[qml_element]
         #[qml_singleton]
-        // The window opens on the wizard: nothing is set up yet (under test: when
-        // LLM_PANEL_QT_FAKE_SETUP says so).
+        // The window opens on the page (under test: when LLM_PANEL_QT_FAKE_SETUP says something).
         #[qproperty(bool, first_run, READ, CONSTANT)]
-        // What the page shows: JSON (see `SetupRust::view`).
+        // What the page shows: JSON (see `SetupRust::view_json`).
         #[qproperty(QString, view, READ, NOTIFY)]
         type Setup = super::SetupRust;
     }
 
     impl cxx_qt::Threading for Setup {}
-    impl cxx_qt::Initialize for Setup {}
 
     #[auto_cxx_name]
     extern "RustQt" {
-        /// Looks at the machine again: the graphics card, RAM, what's installed, the disk.
+        /// The page opens: from the start, unless an install runs. `also`: a part to tick ("glimmer"), or "".
+        #[qinvokable]
+        fn open(self: Pin<&mut Setup>, also: &QString);
+        /// Looks at this computer again; what's ticked stays.
         #[qinvokable]
         fn look(self: Pin<&mut Setup>);
-        /// Starts the install, with OpenCode or not, for this context size.
+        /// Ticks a part, or not.
         #[qinvokable]
-        fn begin(self: Pin<&mut Setup>, opencode: bool, ctx: i32);
+        fn choose(self: Pin<&mut Setup>, part: &QString, on: bool);
+        /// Qwen4's context size.
+        #[qinvokable]
+        fn set_context(self: Pin<&mut Setup>, tokens: i32);
+        /// Starts the install, or carries on.
+        #[qinvokable]
+        fn begin(self: Pin<&mut Setup>);
+        /// The coding agent alone (the Code screen).
+        #[qinvokable]
+        fn install_agent(self: Pin<&mut Setup>);
         /// Stops the install (what's downloaded is kept).
         #[qinvokable]
         fn cancel(self: &Setup);
-        /// After a finished install: the model profile it made becomes the one in use, with its
-        /// context size; false if the settings didn't take it (the toast says why).
+        /// The first run ends without an install: LocalLM still gets its place in the app menu.
         #[qinvokable]
-        fn apply(self: Pin<&mut Setup>) -> bool;
-        /// The context sizes the wizard offers: JSON `[{tokens, label, hint}]`.
+        fn skip(self: Pin<&mut Setup>);
+        /// The context sizes on offer: JSON `[{tokens, label, hint}]`.
         #[qinvokable]
         fn context_choices(self: &Setup) -> QString;
         /// Something to tell the user for a moment.
@@ -70,181 +79,185 @@ pub mod qobject {
     }
 }
 
-
-/// The design's four rows: Basalt, cuBLAS, the model, OpenCode.
-const ROWS: [(&str, &str); 4] = [
-    ("basalt", "Basalt inference engine"),
-    ("cublas", "CUDA 13 cuBLAS"),
-    ("model", "Qwen4 35B-A3B Unbound (NVFP4)"),
-    ("opencode", "OpenCode coding agent"),
-];
-
-/// What each row needs on disk, roughly (GB): the engine's environment, the libraries, the model,
-/// OpenCode.
-const NEEDS_GB: [f64; 4] = [1.0, 0.6, server::MODEL_FILE_BYTES as f64 / 1e9, 0.15];
-
 #[derive(Clone, Default)]
 struct Row {
-    /// "todo", "already", "waiting", "running", "done", "failed", "off"
-    state: String,
+    /// "", "waiting", "running", "done", "stopped", "failed"
+    state: &'static str,
     detail: String,
-    /// The model's download, 0–1 (-1: no bar).
     frac: f64,
     started: Option<Instant>,
-    secs: Option<u64>,
-}
-
-#[derive(Default)]
-struct Machine {
-    gpu: Option<(String, u64, String)>,
-    blackwell: bool,
-    ram_gb: u64,
-    have: [bool; 4],
-    free: Option<u64>,
-    /// How much of the model's download is here already (bytes).
-    part: u64,
-    ctx: u64,
-}
-
-/// The disk space the rest of an install needs, in GB: what isn't there yet (`have`), less the part
-/// of the model that is.
-fn room_needed(have: [bool; 4], opencode: bool, part: u64) -> f64 {
-    let all: f64 = (0..4).filter(|&i| !have[i] && (i != 3 || opencode)).map(|i| NEEDS_GB[i]).sum();
-    if have[2] { all } else { (all - part as f64 / 1e9).max(0.0) }
-}
-
-/// What to ask before an install that won't fit on the disk ("" when it does, or nobody knows).
-fn too_full(need: f64, free: Option<u64>) -> String {
-    match free.map(|f| f as f64 / 1e9) {
-        Some(free) if free < need => format!(
-            "Setup needs about {need:.0} GB, and this disk has {free:.0} GB free. The download would stop when the disk is full. What's downloaded is kept, so you can also make room first and carry on later."
-        ),
-        _ => String::new(),
-    }
+    secs: u64,
 }
 
 pub struct SetupRust {
     first_run: bool,
     view: QString,
-    machine: Option<Machine>,
+    seen: Option<Look>,
+    choice: Choice,
+    /// To tick once the computer was looked at.
+    also: Option<Part>,
     /// "start", "running", "error", "done"
-    phase: String,
-    rows: [Row; 4],
-    /// The row the install is on.
-    at: usize,
-    opencode: bool,
+    phase: &'static str,
+    /// In the order of `Part::ALL`.
+    rows: [Row; 5],
+    /// What the install that runs, or ran last, is for.
+    doing: Choice,
     log: Vec<String>,
-    error: String,
-    /// The model's download had come this far when it stopped (bytes).
-    saved: u64,
-    finished: Option<(ModelProfile, u64)>,
-    began: Option<Instant>,
-    took: Option<u64>,
-    used: Option<u64>,
     cancel: Arc<AtomicBool>,
 }
 
 impl Default for SetupRust {
     fn default() -> Self {
         Self {
-            first_run: first_run(),
+            first_run: if real() { all::first_page() } else { !fake("") },
             view: QString::from("{}"),
-            machine: None,
-            phase: "start".into(),
+            seen: None,
+            choice: Choice::default(),
+            also: None,
+            phase: "start",
             rows: Default::default(),
-            at: 0,
-            opencode: true,
+            doing: Choice::default(),
             log: vec![],
-            error: String::new(),
-            saved: 0,
-            finished: None,
-            began: None,
-            took: None,
-            used: None,
-            cancel: Arc::new(AtomicBool::new(false)),
+            cancel: Default::default(),
         }
     }
 }
 
-fn testing() -> bool {
-    std::env::var_os("LLM_PANEL_QT_FAKE").is_some()
+/// The computer is really looked at, and the install is the real one.
+fn real() -> bool {
+    std::env::var("LLM_PANEL_QT_FAKE").map_or(true, |f| f == "own")
 }
 
-/// Under test, what the scripted install does: "ok", "fail" or "nogpu" ("" when unset).
-fn fake_setup() -> String {
-    std::env::var("LLM_PANEL_QT_FAKE_SETUP").unwrap_or_default()
+/// Under test: whether the made-up computer is of this kind ("": nothing was said).
+fn fake(word: &str) -> bool {
+    std::env::var("LLM_PANEL_QT_FAKE_SETUP").unwrap_or_default().split(',').any(|w| w == word)
 }
 
-fn first_run() -> bool {
-    if testing() { !fake_setup().is_empty() } else { setup::needs_setup() }
+fn sources() -> Result<Sources, String> {
+    if real() { Sources::here() } else { Ok(Sources::real()) }
 }
 
-impl cxx_qt::Initialize for qobject::Setup {
-    fn initialize(self: Pin<&mut Self>) {
-        // nvidia-smi only when the wizard is shown: the page looks again whenever it opens
-        if self.first_run {
-            self.look();
-        }
-    }
+fn part(key: &str) -> Option<Part> {
+    Part::ALL.into_iter().find(|p| p.key() == key)
+}
+
+fn at(p: Part) -> usize {
+    Part::ALL.iter().position(|x| *x == p).unwrap_or(0)
 }
 
 impl qobject::Setup {
+    fn open(mut self: Pin<&mut Self>, also: &QString) {
+        if self.phase != "running" {
+            let mut r = self.as_mut().rust_mut();
+            r.also = part(&also.to_string());
+            r.seen = None;
+            r.choice = Choice::default();
+            r.phase = "start";
+            r.rows = Default::default();
+            r.log.clear();
+            self.as_mut().publish();
+        }
+        self.look();
+    }
+
     fn look(self: Pin<&mut Self>) {
+        self.look_then(|_| {});
+    }
+
+    fn look_then(self: Pin<&mut Self>, then: impl FnOnce(Pin<&mut Self>) + Send + 'static) {
         if self.phase == "running" {
             return;
         }
         let qt = self.qt_thread();
-        // (nvidia-smi takes a moment: not on the window's thread)
+        // (nvidia-smi, nvcc and node take a moment: not on the window's thread)
         let _ = std::thread::Builder::new().name("setup-look".into()).spawn(move || {
-            let m = if testing() { fake_machine() } else { real_machine() };
+            let seen = match sources() {
+                Ok(src) if real() => Ok(Look::now(&src)),
+                Ok(_) => Ok(fake_look()),
+                Err(e) => Err(e),
+            };
             let _ = qt.queue(move |mut o| {
-                let mut r = o.as_mut().rust_mut();
-                r.rows = Default::default();
-                for (i, row) in r.rows.iter_mut().enumerate() {
-                    row.state = if m.have[i] { "already".into() } else { "todo".into() };
-                    row.frac = -1.0;
+                if o.phase == "running" {
+                    return;
                 }
-                r.machine = Some(m);
-                r.phase = "start".into();
-                r.error.clear();
-                r.log.clear();
-                o.publish();
+                let mut seen = match seen {
+                    Ok(l) => l,
+                    Err(e) => return o.said(QString::from(e.as_str()), true),
+                };
+                let mut r = o.as_mut().rust_mut();
+                match &r.seen {
+                    None => {
+                        r.choice = seen.first_choice();
+                        if let Some(p) = r.also.take() {
+                            r.choice.set(p, true);
+                        }
+                    }
+                    // (a made-up install leaves nothing to find)
+                    Some(was) if !real() => seen.here = was.here,
+                    _ => {}
+                }
+                r.seen = Some(seen);
+                o.as_mut().publish();
+                then(o);
             });
         });
     }
 
-    fn begin(mut self: Pin<&mut Self>, opencode: bool, ctx: i32) {
-        let Some(m) = &self.machine else { return };
-        if self.phase == "running" || !m.blackwell {
+    fn choose(mut self: Pin<&mut Self>, key: &QString, on: bool) {
+        if self.phase == "running" {
             return;
         }
-        let ctx = u64::try_from(ctx).ok().filter(|c| *c >= 4096).unwrap_or(m.ctx);
-        let ram_gb = m.ram_gb;
-        let have = m.have;
+        if let Some(p) = part(&key.to_string()) {
+            self.as_mut().rust_mut().choice.set(p, on);
+            self.publish();
+        }
+    }
+
+    fn set_context(mut self: Pin<&mut Self>, tokens: i32) {
+        if let Some(n) = u64::try_from(tokens).ok().filter(|n| *n >= 4096) {
+            self.as_mut().rust_mut().choice.ctx = n;
+            self.publish();
+        }
+    }
+
+    fn begin(self: Pin<&mut Self>) {
+        let Some(l) = &self.seen else { return };
+        let c = l.possible(&self.choice);
+        if !l.blocked(&c) {
+            self.start(c, Choice::default());
+        }
+    }
+
+    fn install_agent(self: Pin<&mut Self>) {
+        // (looked at first: Node.js may have come since)
+        self.look_then(|o| {
+            let Some(l) = &o.seen else { return };
+            let c = l.possible(&Choice { agent: true, ..Choice::default() });
+            if !l.blocked(&c) {
+                let rest = l.unfinished.clone().unwrap_or_default();
+                o.start(c, rest);
+            }
+        });
+    }
+
+    fn start(mut self: Pin<&mut Self>, c: Choice, rest: Choice) {
+        if self.phase == "running" {
+            return;
+        }
+        let src = match sources() {
+            Ok(s) => s,
+            Err(e) => return self.said(QString::from(e.as_str()), true),
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut r = self.as_mut().rust_mut();
             r.cancel = cancel.clone();
-            r.phase = "running".into();
-            r.opencode = opencode;
-            r.error.clear();
+            r.phase = "running";
             r.log.clear();
-            r.saved = 0;
-            r.finished = None;
-            r.began = Some(Instant::now());
-            r.took = None;
-            r.used = None;
-            if let Some(m) = r.machine.as_mut() {
-                m.ctx = ctx;
-            }
-            for (i, row) in r.rows.iter_mut().enumerate() {
-                *row = Row { frac: -1.0, ..Row::default() };
-                row.state = if have[i] && (i != 3 || opencode) { "already".into() } else if i == 3 && !opencode { "off".into() } else { "waiting".into() };
-            }
-            r.at = 0;
+            r.rows = std::array::from_fn(|i| Row { state: if c.has(Part::ALL[i]) { "waiting" } else { "" }, ..Row::default() });
+            r.doing = c.clone();
         }
-        self.as_mut().go_to(0);
-        let (tx, rx) = channel::<SetupEvent>();
+        let (tx, rx) = channel::<Ev>();
         let qt = self.qt_thread();
         // the events, one call each on the window's thread
         let _ = std::thread::Builder::new().name("setup-events".into()).spawn(move || {
@@ -255,14 +268,11 @@ impl qobject::Setup {
             }
         });
         let _ = std::thread::Builder::new().name("setup".into()).spawn(move || {
-            let res = if testing() {
-                fake_run(&tx, &cancel, opencode, ctx)
+            if real() {
+                all::run(&c, &rest, &src, &tx, &cancel);
             } else {
-                // (LocalLM's programs go into ~/local-llm/bin first, with the launcher: from a
-                // bundle, the wizard is the install)
-                setup::run_setup(&tx, &cancel, &Repaint::default(), opencode, ctx, ram_gb, true)
-            };
-            let _ = tx.send(SetupEvent::Done(res));
+                fake_run(&c, &tx, &cancel);
+            }
         });
         self.publish();
     }
@@ -271,116 +281,96 @@ impl qobject::Setup {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
-    /// The install is on row `i` now: the rows before it that ran are done.
-    fn go_to(mut self: Pin<&mut Self>, i: usize) {
-        let mut r = self.as_mut().rust_mut();
-        let i = i.min(3);
-        for j in 0..i {
-            finish_row(&mut r.rows[j]);
+    fn skip(self: Pin<&mut Self>) {
+        if !real() {
+            return;
         }
-        r.at = i;
-        let row = &mut r.rows[i];
-        if row.state == "waiting" {
-            row.state = "running".into();
-            row.started = Some(Instant::now());
-            row.detail.clear();
-        }
+        let qt = self.qt_thread();
+        let _ = std::thread::Builder::new().name("setup-self".into()).spawn(move || {
+            if setup::install_self_once() {
+                let _ = qt.queue(|o| o.said(QString::from("LocalLM is in your app menu now. Settings › Setup wizard installs a model later."), false));
+            }
+        });
     }
 
-    fn event(mut self: Pin<&mut Self>, ev: SetupEvent) {
-        if testing() {
-            match &ev {
-                SetupEvent::Step(s) => println!("setup: step {s}"),
-                SetupEvent::Log(l) => println!("setup: log {l}"),
-                SetupEvent::Done(Ok(_)) => println!("setup: done"),
-                SetupEvent::Done(Err(e)) => println!("setup: failed {e}"),
-                SetupEvent::Progress(..) => {}
-            }
-        }
+    fn event(mut self: Pin<&mut Self>, ev: Ev) {
+        let testing = std::env::var_os("LLM_PANEL_QT_FAKE").is_some();
+        let mut r = self.as_mut().rust_mut();
         match ev {
-            SetupEvent::Step(s) => {
-                if let Some(i) = row_of_step(&s) {
-                    self.as_mut().go_to(i);
-                }
+            Ev::Began(p) => {
+                let row = &mut r.rows[at(p)];
+                row.state = "running";
+                row.started = Some(Instant::now());
             }
-            SetupEvent::Progress(p, d) => {
-                let mut r = self.as_mut().rust_mut();
-                let at = r.at;
-                // the model's part of the whole is 0.14–0.92 (`setup::download_model`)
-                if at == 2 && r.rows[2].state == "running" {
-                    r.rows[2].frac = ((p as f64 - 0.14) / 0.78).clamp(0.0, 1.0);
-                    if let Some(got) = saved_of(&d) {
-                        r.saved = got;
-                    }
-                }
-                if r.rows[at].state == "running" {
-                    r.rows[at].detail = d;
-                }
+            Ev::At(p, f, d) => {
+                let row = &mut r.rows[at(p)];
+                row.frac = f.clamp(0.0, 1.0);
+                row.detail = d;
             }
-            SetupEvent::Log(l) => {
-                let mut r = self.as_mut().rust_mut();
+            Ev::Log(l) => {
+                if testing {
+                    println!("setup: log {l}");
+                }
                 r.log.push(l);
                 if r.log.len() > 80 {
                     r.log.remove(0);
                 }
             }
-            SetupEvent::Done(Ok(pair)) => {
-                let mut r = self.as_mut().rust_mut();
-                for row in r.rows.iter_mut() {
-                    finish_row(row);
+            Ev::Ended(p, res) => {
+                if testing {
+                    println!("setup: ended {} {res:?}", p.key());
                 }
-                r.phase = "done".into();
-                r.finished = Some(pair);
-                r.took = r.began.map(|t| t.elapsed().as_secs());
-                // (the scripted install puts nothing there: it says what the real one would)
-                r.used = Some(if testing() { 36_400_000_000 } else { folder_size(&store::root()) });
+                let row = &mut r.rows[at(p)];
+                row.secs = row.started.map_or(0, |t| t.elapsed().as_secs());
+                match res {
+                    Ok(()) => {
+                        row.state = "done";
+                        r.choice.set(p, false);
+                        if let Some(l) = r.seen.as_mut() {
+                            l.here[at(p)] = true;
+                        }
+                    }
+                    Err(e) if e == CANCELLED => {
+                        row.state = "stopped";
+                        row.detail = "Stopped. What's here is kept.".into();
+                    }
+                    Err(e) => {
+                        row.state = "failed";
+                        row.detail = e;
+                    }
+                }
             }
-            SetupEvent::Done(Err(e)) => {
-                let mut r = self.as_mut().rust_mut();
-                let at = r.at;
-                let row = &mut r.rows[at];
-                if row.state == "running" {
-                    row.state = "failed".into();
-                    row.secs = row.started.map(|t| t.elapsed().as_secs());
+            Ev::Qwen(mut profile, ctx) => {
+                if !real() {
+                    // under test no local profile may use the model server's port
+                    profile.port = 39117;
                 }
-                r.phase = "error".into();
-                r.error = e;
-                // Try again looks at the room there is now
-                let saved = r.saved;
-                if let Some(m) = r.machine.as_mut() {
-                    m.part = m.part.max(saved);
-                    m.free = free();
+                // (at once: LocalLM may be closed while the rest is installed)
+                let (reply, answer) = channel();
+                hub().send(Msg::SetupDone { profile, ctx, reply });
+                let qt = self.qt_thread();
+                let _ = std::thread::Builder::new().name("setup-profile".into()).spawn(move || {
+                    if let Ok(Err(e)) = answer.recv_timeout(Duration::from_secs(10)) {
+                        let _ = qt.queue(move |o| o.said(QString::from(e.as_str()), true));
+                    }
+                });
+            }
+            Ev::Glimmer => hub().send(Msg::GlimmerDone),
+            Ev::Finished => {
+                let fine = r.rows.iter().all(|w| matches!(w.state, "" | "done"));
+                r.phase = if fine { "done" } else { "error" };
+                for row in r.rows.iter_mut().filter(|w| w.state == "waiting") {
+                    row.state = "";
                 }
+                // the room there is now, and what may have come meanwhile
+                self.as_mut().look();
             }
         }
         self.publish();
     }
 
-    fn apply(mut self: Pin<&mut Self>) -> bool {
-        let Some((mut profile, ctx)) = self.finished.clone() else { return false };
-        if testing() {
-            // under test no local profile may use the model server's port
-            profile.port = 39117;
-        }
-        let r = hub().ask(|reply| Msg::SetupDone { profile, ctx, reply }, Duration::from_secs(5));
-        match r {
-            Some(Ok(())) => {
-                self.as_mut().said(QString::from("Setup is done: the model is ready to start."), false);
-                true
-            }
-            Some(Err(e)) => {
-                self.as_mut().said(QString::from(e.as_str()), true);
-                false
-            }
-            None => false,
-        }
-    }
-
     fn context_choices(&self) -> QString {
-        let list: Vec<Value> = CTX
-            .iter()
-            .map(|&(tokens, label, hint)| json!({"tokens": tokens, "label": format!("{label} tokens"), "hint": hint}))
-            .collect();
+        let list: Vec<Value> = CTX.iter().map(|&(tokens, label, hint)| json!({"tokens": tokens, "label": format!("{label} tokens"), "hint": hint})).collect();
         QString::from(Value::Array(list).to_string().as_str())
     }
 
@@ -391,96 +381,9 @@ impl qobject::Setup {
             self.as_mut().view_changed();
         }
     }
-
-    /// `{phase, gpu: {name, tag, line, ok}, rows: [{key, title, state, detail, right, frac}],
-    /// opencode, ctx, ctxLabel, foot, error, log, home}`
-    fn view_json(&self) -> Value {
-        let Some(m) = &self.machine else { return json!({"phase": "looking"}) };
-        let gpu = match &m.gpu {
-            Some((name, mib, _)) if m.blackwell => json!({
-                "ok": true,
-                "name": name,
-                "tag": "RTX 50-series · Blackwell",
-                "line": format!("{} GB of video memory. The model uses about 12 GB of it, and about 7 GB of RAM.", (*mib as f64 / 1024.0).round()),
-            }),
-            other => json!({
-                "ok": false,
-                "name": "No NVIDIA Blackwell GPU detected",
-                "tag": "Unsupported GPU",
-                "line": format!("The engine needs an RTX 50-series card. Found: {}.", match other {
-                    Some((name, _, _)) => name.clone(),
-                    None => "no NVIDIA card".into(),
-                }),
-            }),
-        };
-        let running = self.phase == "running";
-        let rows: Vec<Value> = ROWS
-            .iter()
-            .enumerate()
-            .map(|(i, (key, title))| {
-                let row = &self.rows[i];
-                let state = if row.state.is_empty() { "todo" } else { row.state.as_str() };
-                let detail = match state {
-                    "off" => "Left out: you can set it up later from Settings.".into(),
-                    "todo" if i == 3 => "Optional. Wired to this model; your other providers stay as they are.".to_string(),
-                    "todo" => ["The latest Linux x64 release, with its own Python environment.", "Self-contained libraries, kept inside the data folder.", "The model: uncensored, reads pictures, DFlash 2.", ""][i].to_string(),
-                    "already" => "Already installed.".into(),
-                    "waiting" => format!("Waiting for {}.", ["", "Basalt", "cuBLAS", "the model"][i.min(3)]),
-                    "running" if row.detail.is_empty() => "Starting…".into(),
-                    "running" => row.detail.clone(),
-                    "done" => ["Installed, with its Python environment.", "Installed.", "Downloaded and checked.", "Installed and wired to this model."][i].into(),
-                    "failed" => self.error.clone(),
-                    _ => String::new(),
-                };
-                let size = if i == 2 { format!("{:.1} GiB", server::MODEL_FILE_BYTES as f64 / (1u64 << 30) as f64) } else { String::new() };
-                let right = match state {
-                    "running" | "failed" if row.frac >= 0.0 => format!("{:.0} %", row.frac * 100.0),
-                    "done" if self.phase == "done" && i == 2 => format!("{size} · {}", took(row.secs.unwrap_or(0))),
-                    "done" if self.phase == "done" => took(row.secs.unwrap_or(0)),
-                    "done" => format!("done · {}", took(row.secs.unwrap_or(0))),
-                    "todo" if i == 2 && m.blackwell => format!("{size} · resumable"),
-                    "todo" if i == 2 => size,
-                    _ => String::new(),
-                };
-                json!({"key": key, "title": title, "state": state, "detail": detail, "right": right, "frac": if running || state == "failed" { row.frac } else { -1.0 }})
-            })
-            .collect();
-        let have = std::array::from_fn(|i| m.have[i] || self.rows[i].state == "done");
-        let need = room_needed(have, self.opencode, m.part);
-        let full = if matches!(self.phase.as_str(), "start" | "error") { too_full(need, m.free) } else { String::new() };
-        let gb = |b: u64| b as f64 / 1e9;
-        let foot = match self.phase.as_str() {
-            "start" if need < 0.05 => format!("everything is here{}", m.free.map(|f| format!(" · {:.0} GB free on this disk", gb(f))).unwrap_or_default()),
-            "start" => format!("needs {need:.0} GB{}", m.free.map(|f| format!(" · {:.0} GB free on this disk", gb(f))).unwrap_or_default()),
-            "running" => "Downloads are kept: you can stop now and carry on any time.".into(),
-            "error" if self.saved > 0 && self.rows[2].state == "failed" => format!("Nothing is lost: it carries on from {:.1} GiB.", self.saved as f64 / (1u64 << 30) as f64),
-            "error" => "Nothing is lost: setup carries on from where it stopped.".into(),
-            "done" => {
-                let used = self.used.unwrap_or(0);
-                let size = if used >= 1_000_000_000 { format!("{:.1} GB", gb(used)) } else { format!("{:.0} MB", used as f64 / 1e6) };
-                format!("{size} in {} · took {}", crate::app::tilde(&store::root()), took_long(self.took.unwrap_or(0)))
-            }
-            _ => String::new(),
-        };
-        let ctx_label = CTX.iter().find(|c| c.0 == m.ctx).map(|c| format!("{} tokens", c.1)).unwrap_or_else(|| store::fmt_k(m.ctx));
-        json!({
-            "phase": self.phase,
-            "gpu": gpu,
-            "rows": rows,
-            "opencode": self.opencode,
-            "windows": platform::WINDOWS,
-            "ctx": m.ctx,
-            "ctxLabel": ctx_label,
-            "foot": foot,
-            "full": full,
-            "error": self.error,
-            "log": self.log.iter().rev().take(5).rev().cloned().collect::<Vec<_>>(),
-            "home": crate::app::tilde(&store::root()),
-        })
-    }
 }
 
-/// The wizard's context sizes (the egui app's): tokens, label, who it's for.
+/// Qwen4's context sizes: tokens, label, who it's for.
 const CTX: [(u64, &str, &str); 5] = [
     (32768, "32K", "under 12 GB of video memory"),
     (65536, "64K", "RTX 5070, 12 GB"),
@@ -489,36 +392,116 @@ const CTX: [(u64, &str, &str); 5] = [
     (262144, "256K", "the most"),
 ];
 
-/// A row the install has gone past: done if it ran; one it never ran was there already.
-fn finish_row(row: &mut Row) {
-    match row.state.as_str() {
-        "running" => {
-            row.state = "done".into();
-            row.secs = Some(row.started.map(|t| t.elapsed().as_secs()).unwrap_or(0));
-            row.detail.clear();
-            row.frac = -1.0;
+impl SetupRust {
+    /// `{phase, card, parts: [{key, title, state, on, can, detail, right}], needs: [{name, detail, fix, link, page}], command,
+    /// blocked, empty, foot, full, frac, log, home, ctx, ctxLabel, models (one is here), possible (one can be had),
+    /// terms, engine, model, agent: {here, node (what's missing: detail, fix, link), state, detail, frac}}`
+    fn view_json(&self) -> Value {
+        let Some(l) = &self.seen else { return json!({"phase": "looking"}) };
+        let gb = |b: u64| b as f64 / 1e9;
+        let c = l.possible(if self.phase == "running" { &self.doing } else { &self.choice });
+        let parts: Vec<Value> = Part::ALL
+            .into_iter()
+            .zip(&self.rows)
+            // (its own programs are copied in a blink: only worth a row when that fails)
+            .filter(|(p, row)| *p != Part::Own || row.state == "failed")
+            // (what wasn't chosen would look as if it still waited)
+            .filter(|(p, row)| self.phase != "running" && self.phase != "done" || !row.state.is_empty() || l.has(*p))
+            .map(|(p, row)| {
+                let refused = l.refused(p);
+                let state = match row.state {
+                    "" if l.has(p) => "already",
+                    "" if !refused.is_empty() => "refused",
+                    "" => "todo",
+                    s => s,
+                };
+                let detail = match state {
+                    "running" if row.detail.is_empty() => "Starting…",
+                    "running" | "stopped" | "failed" => &row.detail,
+                    "waiting" => "Waiting for its turn.",
+                    "refused" => &refused,
+                    _ => p.what(),
+                };
+                let right = match state {
+                    "running" => format!("{:.0} %", row.frac * 100.0),
+                    "done" => took(row.secs),
+                    "already" => "installed".into(),
+                    "todo" | "stopped" => size(p.size()),
+                    _ => String::new(),
+                };
+                json!({"key": p.key(), "title": p.name(), "state": state, "on": c.has(p), "can": matches!(state, "todo" | "stopped") || state == "failed" && p != Part::Own, "detail": detail, "right": right})
+            })
+            .collect();
+        let need = |n: &glimmer::Need| json!({"name": n.name, "detail": n.detail, "fix": n.fix, "link": n.link, "page": match n.link { "" => "", agent::NODE_URL => "Node.js's page", _ => "NVIDIA's page" }});
+        let asks = self.phase != "running" && self.phase != "done";
+        let missing = if asks { l.missing(&c) } else { vec![] };
+        let room = l.room_for(&c);
+        let full = if asks { glimmer::no_room(room, l.machine.free).unwrap_or_default() } else { String::new() };
+        let free = l.machine.free.map(|f| format!(" · {:.0} GB free on this disk", gb(f).floor())).unwrap_or_default();
+        let foot = match self.phase {
+            "running" => "You can stop, or close LocalLM, and carry on any time.".into(),
+            "done" => String::new(),
+            _ if c.is_empty() => "nothing chosen".into(),
+            _ => format!("needs {:.0} GB{free}", gb(room).ceil()),
+        };
+        let card = l.machine.gpu.as_ref().map_or("No NVIDIA card found".into(), |(n, mib, _)| format!("{n} · {:.0} GB", *mib as f64 / 1024.0));
+        let ctx = self.choice.ctx;
+        let node = l.node.need(&l.machine.distro);
+        let own = &self.rows[at(Part::Agent)];
+        let possible = [Part::Qwen, Part::Glimmer].iter().any(|p| l.has(*p) || l.refused(*p).is_empty());
+        json!({
+            "phase": self.phase,
+            "card": format!("{card} · {} GB of memory", l.ram_gb),
+            "parts": parts,
+            "needs": missing.iter().map(need).collect::<Vec<_>>(),
+            "command": l.command(&c),
+            "blocked": l.blocked(&c),
+            "empty": c.is_empty(),
+            "foot": foot,
+            "full": full,
+            "frac": self.whole(),
+            "log": self.log.iter().rev().take(4).rev().collect::<Vec<_>>(),
+            "home": crate::app::tilde(&store::root()),
+            "ctx": ctx,
+            "ctxLabel": CTX.iter().find(|c| c.0 == ctx).map(|c| format!("{} tokens", c.1)).unwrap_or_else(|| store::fmt_k(ctx)),
+            "models": l.has(Part::Qwen) || l.has(Part::Glimmer),
+            "possible": possible,
+            "terms": asks && c.glimmer,
+            "engine": glimmer::ENGINE_URL,
+            "model": glimmer::MODEL_URL,
+            "agent": {
+                "here": l.has(Part::Agent),
+                "refused": l.refused(Part::Agent),
+                "node": if node.state == "missing" { need(&node) } else { Value::Null },
+                "state": own.state,
+                "detail": own.detail,
+                "frac": own.frac,
+            },
+        })
+    }
+
+    /// How far the whole install is, each part counting by its size.
+    fn whole(&self) -> f64 {
+        let (mut all, mut done) = (0.0, 0.0);
+        for (p, row) in Part::ALL.into_iter().zip(&self.rows).filter(|(p, _)| self.doing.has(*p)) {
+            let w = p.size().max(1) as f64;
+            all += w;
+            done += w * match row.state {
+                "done" | "failed" | "stopped" => 1.0,
+                "running" => row.frac,
+                _ => 0.0,
+            };
         }
-        "waiting" => row.state = "already".into(),
-        _ => {}
+        if all > 0.0 { done / all } else { 0.0 }
     }
 }
 
-/// The row a step of the install is on: "2/5 · Installing Basalt engine…" → Basalt.
-fn row_of_step(step: &str) -> Option<usize> {
-    let n: usize = step.split('/').next()?.trim().parse().ok()?;
-    Some(match n {
-        1 | 2 => 0,
-        3 => 1,
-        4 => 2,
-        _ => 3,
-    })
-}
-
-/// The bytes a download's progress line says are saved: "Downloading · 13.2 of 32.0 GiB · …".
-fn saved_of(detail: &str) -> Option<u64> {
-    let rest = detail.split("Downloading · ").nth(1)?;
-    let gib: f64 = rest.split(' ').next()?.parse().ok()?;
-    Some((gib * (1u64 << 30) as f64) as u64)
+fn size(b: u64) -> String {
+    if b >= 10_000_000_000 {
+        format!("{:.0} GB", b as f64 / 1e9)
+    } else {
+        format!("{:.1} GB", b as f64 / 1e9)
+    }
 }
 
 /// "48 s", "19 min"
@@ -526,173 +509,131 @@ fn took(secs: u64) -> String {
     if secs < 120 { format!("{secs} s") } else { format!("{} min", (secs + 30) / 60) }
 }
 
-/// "21 minutes", "1 hour 5 minutes", "40 seconds"
-fn took_long(secs: u64) -> String {
-    match secs {
-        s if s < 60 => format!("{s} seconds"),
-        s if s < 3600 => {
-            let m = (s + 30) / 60;
-            if m == 1 { "1 minute".into() } else { format!("{m} minutes") }
-        }
-        s => format!("{} h {} min", s / 3600, (s % 3600) / 60),
-    }
-}
-
-/// The bytes in a folder and under it (links not followed).
-fn folder_size(dir: &std::path::Path) -> u64 {
-    let mut total = 0;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            let Ok(t) = e.file_type() else { continue };
-            if t.is_dir() {
-                stack.push(e.path());
-            } else if t.is_file() {
-                total += e.metadata().map(|m| m.len()).unwrap_or(0);
-            }
-        }
-    }
-    total
-}
-
-/// The room left on the data folder's disk (under test, `LLM_PANEL_QT_FAKE_SETUP_FREE` GB).
-fn free() -> Option<u64> {
-    let fake = std::env::var("LLM_PANEL_QT_FAKE_SETUP_FREE").ok().filter(|_| testing());
-    match fake.and_then(|s| s.parse::<u64>().ok()) {
-        Some(gb) => Some(gb * 1_000_000_000),
-        None => platform::sys::disk_free(&store::root()),
-    }
-}
-
-fn real_machine() -> Machine {
-    // the engine's own look (`SetupWizard::new`): the card, RAM, what's there, the context size
-    let w = setup::SetupWizard::new();
-    Machine {
-        blackwell: w.blackwell_ok,
-        gpu: w.gpu,
-        ram_gb: w.ram_gb,
-        have: [w.has_basalt, w.has_cublas, w.has_model, w.has_opencode],
-        free: free(),
-        part: std::fs::metadata(store::root().join("models").join(format!("{}.part", server::MODEL_FILE))).map_or(0, |m| m.len()),
-        ctx: w.ctx_size,
-    }
-}
-
-/// Under test: a made-up card (an RTX 5070 Ti, or for `nogpu` an RTX 4070, which Basalt can't
-/// use) and nothing installed. Nothing on the machine is asked but the disk's free space.
-fn fake_machine() -> Machine {
-    let gpu = if fake_setup() == "nogpu" { ("NVIDIA GeForce RTX 4070".to_string(), 12282, "8.9".to_string()) } else { ("NVIDIA GeForce RTX 5070 Ti".to_string(), 16303, "12.0".to_string()) };
-    Machine {
-        blackwell: setup::is_blackwell(&gpu.2, &gpu.0),
-        gpu: Some(gpu),
-        ram_gb: 64,
-        have: [false; 4],
-        free: free(),
-        part: 0,
-        ctx: 262144,
-    }
-}
-
-/// Under test: the install, scripted. It sends what `run_setup` sends, in its order and with its
-/// words, and touches nothing: no download, no install, no file. `fail` stops the model's
-/// download at 41 %, as a lost connection would.
-fn fake_run(tx: &Sender<SetupEvent>, cancel: &AtomicBool, opencode: bool, ctx: u64) -> Result<(ModelProfile, u64), String> {
-    let fail = fake_setup() == "fail";
-    let speed: f64 = std::env::var("LLM_PANEL_QT_FAKE_SETUP_SPEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
-    let send = |ev: SetupEvent| {
-        let _ = tx.send(ev);
+/// Under test: a made-up computer. Nothing on this one is asked.
+fn fake_look() -> Look {
+    let gpu = |n: &str, mib, cap: &str| Some((format!("NVIDIA GeForce {n}"), mib, cap.to_string()));
+    let needs = fake("needs") && !std::path::Path::new(&std::env::var("HOME").unwrap_or_default()).join("fixed").exists();
+    let machine = glimmer::Machine {
+        gpu: if fake("nogpu") {
+            None
+        } else if fake("small") {
+            gpu("RTX 5070", 12227, "12.0")
+        } else if fake("old") {
+            gpu("RTX 4090", 24564, "8.9")
+        } else {
+            gpu("RTX 5070 Ti", 16303, "12.0")
+        },
+        cuda: (!needs).then(|| ("/opt/cuda".into(), if fake("old") { (12, 8) } else { (13, 5) })),
+        compiler: !needs,
+        git: true,
+        curl: true,
+        uv: true,
+        ffmpeg: true,
+        distro: if fake("ubuntu") { "ubuntu debian" } else if fake("gentoo") { "gentoo" } else { "arch" }.into(),
+        free: Some(std::env::var("LLM_PANEL_QT_FAKE_SETUP_FREE").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(412) * 1_000_000_000),
     };
-    let pause = |ms: u64| -> Result<(), String> {
+    let node = if needs { agent::Node::Missing } else if fake("oldnode") { agent::Node::Old("22.4.0".into()) } else { agent::Node::Ok("26.15.0".into()) };
+    let mut l = Look::made_up(machine, node);
+    l.here = [false, fake("qwen"), fake("glimmer"), fake("agent"), false];
+    if fake("foreign") {
+        l.glimmer = glimmer::State::Foreign(vec!["the built engine", "the drafter"]);
+    }
+    l
+}
+
+/// Under test: what the install sends, and nothing else.
+fn fake_run(c: &Choice, tx: &Sender<Ev>, cancel: &AtomicBool) {
+    let speed: f64 = std::env::var("LLM_PANEL_QT_FAKE_SETUP_SPEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let send = |e| {
+        let _ = tx.send(e);
+    };
+    let pause = |ms: u64| {
         let end = Instant::now() + Duration::from_millis((ms as f64 / speed.max(0.01)) as u64);
-        while Instant::now() < end {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(setup::CANCELLED.into());
-            }
+        while Instant::now() < end && !cancel.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(20));
+        }
+        if cancel.load(Ordering::Relaxed) { Err(CANCELLED.to_string()) } else { Ok(()) }
+    };
+    let download = |p: Part, from: f64, to: f64, total: u64, stop: Option<u64>| {
+        for pct in 0..=100u64 {
+            send(Ev::At(p, from + (to - from) * pct as f64 / 100.0, setup::download_detail(total / 100 * pct, total, 28.0)));
+            if stop == Some(pct) {
+                pause(300)?;
+                return Err("Model download failed (exit status: 56): curl: (56) Recv failure: Connection reset by peer".to_string());
+            }
+            pause(40)?;
         }
         Ok(())
     };
-    send(SetupEvent::Log("Found uv: ~/.local/bin/uv (test: made up)".into()));
-    send(SetupEvent::Step("2/5 · Installing Basalt engine…".into()));
-    send(SetupEvent::Progress(0.06, "Fetching latest Basalt Linux x64 release…".into()));
-    send(SetupEvent::Log("Fetching latest Basalt Linux x64 release…".into()));
-    pause(900)?;
-    send(SetupEvent::Log("Checksum verified.".into()));
-    send(SetupEvent::Progress(0.08, "Syncing Basalt Python environment (uv sync)…".into()));
-    send(SetupEvent::Log("Syncing Basalt Python environment (uv sync)…".into()));
-    pause(1100)?;
-    send(SetupEvent::Step("3/5 · Fetching CUDA 13 cuBLAS libraries…".into()));
-    send(SetupEvent::Progress(0.11, "Downloading nvidia-cublas (CUDA 13) wheel…".into()));
-    send(SetupEvent::Log("Downloading nvidia-cublas (CUDA 13) wheel…".into()));
-    pause(1200)?;
-    send(SetupEvent::Step("4/5 · Downloading Qwen4 35B-A3B Unbound (NVFP4)…".into()));
-    send(SetupEvent::Log(format!("Downloading {} (~32.0 GiB, resumable)…", server::MODEL_FILE)));
-    let total = server::MODEL_FILE_BYTES;
-    // 28 MB/s, made up; 2 % a tick
-    for pct in 0..=100u64 {
-        let cur = total / 100 * pct;
-        send(SetupEvent::Progress(0.14 + pct as f32 / 100.0 * 0.78, setup::download_detail(cur, total, 28.0)));
-        if fail && pct == 41 {
-            pause(400)?;
-            return Err(format!("The download stopped: the connection was lost. {:.1} of {:.1} GiB are saved.", cur as f64 / (1u64 << 30) as f64, total as f64 / (1u64 << 30) as f64));
+    for p in Part::ALL.into_iter().filter(|p| c.has(*p)) {
+        if cancel.load(Ordering::Relaxed) {
+            break;
         }
-        pause(if (38..=44).contains(&pct) { 450 } else { 60 })?;
+        send(Ev::Began(p));
+        let r = (|| match p {
+            Part::Own => {
+                send(Ev::Log("LocalLM is in the app menu.".into()));
+                Ok(())
+            }
+            Part::Qwen => {
+                for (f, l) in [(0.06, "Fetching latest Basalt Linux x64 release…"), (0.09, "Running uv sync --locked…"), (0.11, "Downloading nvidia-cublas (CUDA 13) wheel…")] {
+                    send(Ev::Log(l.into()));
+                    send(Ev::At(p, f, l.into()));
+                    pause(500)?;
+                }
+                download(p, 0.14, 0.92, server::MODEL_FILE_BYTES, fake("fail").then_some(41))?;
+                let profile = ModelProfile { name: server::MODEL_NAME.into(), model: server::MODEL_FILE.into(), use_script: true, port: server::PORT, default_ctx: c.ctx, ..ModelProfile::default() };
+                send(Ev::Qwen(profile, c.ctx));
+                Ok(())
+            }
+            Part::Glimmer => {
+                send(Ev::Log(format!("Fetching the engine: {} at {}", glimmer::ENGINE_URL, &glimmer::ENGINE_COMMIT[..10])));
+                pause(300)?;
+                send(Ev::At(p, 0.05, "Installing PyTorch, about 4 GB · 2 min 10 s".into()));
+                pause(500)?;
+                for i in 1..=8u32 {
+                    send(Ev::Log(format!("[{i}/8] Building CXX object part{i}.o")));
+                    send(Ev::At(p, 0.2 + f64::from(i) * 0.015, format!("Building · {} min 4 s", i + 1)));
+                    pause(150)?;
+                }
+                download(p, 0.32, 1.0, glimmer::sizes(&glimmer::Source::real())[3], None)?;
+                send(Ev::Glimmer);
+                Ok(())
+            }
+            Part::Agent | Part::OpenCode => {
+                for i in (0..=667u32).step_by(35) {
+                    send(Ev::At(p, f64::from(i) / 667.0, format!("Downloading · {i} of 667 packages")));
+                    pause(60)?;
+                }
+                Ok(())
+            }
+        })();
+        send(Ev::Ended(p, r));
     }
-    send(SetupEvent::Step("5/5 · Configuring Basalt & OpenCode…".into()));
-    send(SetupEvent::Progress(0.94, "Writing Basalt launcher and config…".into()));
-    send(SetupEvent::Log(format!("Configured Basalt (ctx={ctx}, kv=int8, ple-io=ram, ram-cap=20GiB, vision=dynamic).")));
-    if opencode {
-        send(SetupEvent::Progress(0.96, "Installing OpenCode coding agent…".into()));
-        send(SetupEvent::Log("Installing OpenCode…".into()));
-        pause(900)?;
-        send(SetupEvent::Log("OpenCode installed.".into()));
-    }
-    send(SetupEvent::Progress(1.0, "Setup complete! Ready to chat.".into()));
-    let profile = ModelProfile {
-        name: "Qwen4 35B Unbound".into(),
-        is_remote: false,
-        model: server::MODEL_FILE.into(),
-        use_script: true,
-        port: server::PORT,
-        default_ctx: ctx,
-        ..ModelProfile::default()
-    };
-    Ok((profile, ctx))
+    send(Ev::Finished);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{room_needed, row_of_step, saved_of, too_full, took, took_long};
+    use super::*;
 
     #[test]
-    fn an_install_that_wont_fit_on_the_disk_is_asked_about_first() {
-        let all = room_needed([false; 4], true, 0);
-        assert_eq!(format!("{all:.0}"), "36");
-        assert!(too_full(all, Some(16_000_000_000)).starts_with("Setup needs about 36 GB, and this disk has 16 GB free."));
-        assert_eq!(too_full(all, Some(40_000_000_000)), "");
-        assert_eq!(too_full(all, None), "", "a disk that doesn't say isn't asked about");
-        // most of the model is here already: what's left fits
-        assert_eq!(too_full(room_needed([false; 4], true, 30_000_000_000), Some(16_000_000_000)), "");
-        // the model is there: only the small parts are missing, whatever a stray part file holds
-        assert!(room_needed([false, false, true, false], true, 30_000_000_000) > 1.0);
-        assert_eq!(room_needed([true; 4], true, 0), 0.0);
+    fn the_whole_is_counted_by_size() {
+        let mut s = SetupRust { doing: Choice { qwen: true, agent: true, ..Choice::default() }, ..Default::default() };
+        assert_eq!(s.whole(), 0.0);
+        s.rows[at(Part::Qwen)] = Row { state: "running", frac: 0.5, ..Row::default() };
+        let half = s.whole();
+        assert!(half > 0.47 && half < 0.5, "{half}");
+        s.rows[at(Part::Qwen)].state = "done";
+        s.rows[at(Part::Own)].state = "done";
+        assert!(s.whole() > 0.95 && s.whole() < 1.0);
+        s.rows[at(Part::Agent)].state = "done";
+        assert_eq!(s.whole(), 1.0);
     }
 
     #[test]
-    fn the_installs_steps_land_on_the_designs_rows() {
-        assert_eq!(row_of_step("1/5 · Installing uv Python manager…"), Some(0));
-        assert_eq!(row_of_step("2/5 · Repairing Basalt engine…"), Some(0));
-        assert_eq!(row_of_step("3/5 · Fetching CUDA 13 cuBLAS libraries…"), Some(1));
-        assert_eq!(row_of_step("4/5 · Downloading Qwen4 35B-A3B Unbound (NVFP4)…"), Some(2));
-        assert_eq!(row_of_step("5/5 · Configuring Basalt & OpenCode…"), Some(3));
-        assert_eq!(row_of_step("Starting setup…"), None);
-    }
-
-    #[test]
-    fn times_and_sizes_read_as_the_design_writes_them() {
-        assert_eq!((took(48), took(21), took(19 * 60 + 10)), ("48 s".into(), "21 s".into(), "19 min".into()));
-        assert_eq!(took_long(21 * 60), "21 minutes");
-        assert_eq!(saved_of("Downloading · 13.2 of 32.0 GiB · 28 MB/s · about 11 minutes left"), Some((13.2 * (1u64 << 30) as f64) as u64));
-        assert_eq!(saved_of("Fetching…"), None);
+    fn times_and_sizes_read_well() {
+        assert_eq!((took(48), took(19 * 60 + 10)), ("48 s".into(), "19 min".into()));
+        assert_eq!((size(860_000_000), size(35_984_000_000)), ("0.9 GB".into(), "36 GB".into()));
     }
 }

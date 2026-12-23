@@ -503,7 +503,7 @@ impl Worker {
             Phase::Starting { since, ready_at } => {
                 match self.watch.view().dsh {
                     DshState::Failed(why) => {
-                        let reason = if why.contains("isn't installed") || why.contains("not found") { DownReason::NotInstalled } else { DownReason::Unreachable };
+                        let reason = if why.contains("isn't installed") || why.contains("not found") || why.contains("needs Node.js") { DownReason::NotInstalled } else { DownReason::Unreachable };
                         self.down(reason, why);
                     }
                     DshState::Ready => {

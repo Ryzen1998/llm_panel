@@ -22,7 +22,7 @@
 mod http;
 pub mod key;
 mod serve;
-mod tailscale;
+pub(crate) mod tailscale;
 
 pub use tailscale::looks as real_looks;
 

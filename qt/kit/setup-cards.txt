@@ -1,0 +1,81 @@
+# The setup page by the card (none, 12 GB, a 40-series one), on a full disk, in small windows, at the largest text, with
+# the keyboard alone, and Skip for now. Made up, as in setup.txt.
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=nogpu
+mark loaded
+app setting:theme="THEME"
+app resize:1240x860
+do setupwait:start
+mark none
+do setupstate
+says "possible":false
+app wait:300
+do shot:SHOTS/setup/THEME-nogpu.png
+do setupremote
+app wait:500
+do shot:SHOTS/setup/THEME-remote.png
+quit
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=small
+app resize:1240x860
+do setupwait:start
+app wait:300
+do shot:SHOTS/setup/THEME-small-card.png
+quit
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=old
+app resize:1240x860
+do setupwait:start
+app wait:300
+do shot:SHOTS/setup/THEME-old-card.png
+quit
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=ok LLM_PANEL_QT_FAKE_SETUP_FREE=16
+mark full
+app resize:1240x860
+do setupwait:start
+do setupinstall
+says setup phase start asked true
+app wait:400
+do shot:SHOTS/setup/THEME-full.png
+key shift
+mark notnow
+key space
+wait 0.4
+do setupstate
+says "phase":"start"
+do setupinstall
+app wait:400
+key tab
+mark anyway
+key space
+wait 0.4
+do setupstate
+says "phase":"running"
+do setupcancel
+do setupwait:error
+quit
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=ok
+mark keys
+app resize:760x520
+do setupwait:start
+app wait:300
+key tab
+key space
+wait 0.3
+do setupstate
+says "qwen","on":false
+app wait:200
+do shot:SHOTS/setup/THEME-760.png
+key tab
+key space
+key tab
+key tab
+key tab
+key tab
+key tab
+app wait:300
+do shot:SHOTS/setup/THEME-760-foot.png
+do theme:zoom=1.25
+app wait:300
+do shot:SHOTS/setup/THEME-760-large.png
+mark skip
+do setupstate
+says "glimmer","on":true
+quit

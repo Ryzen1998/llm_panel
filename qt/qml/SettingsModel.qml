@@ -144,7 +144,7 @@ SettingsSheet {
             // the second model, while it isn't in the list
             PushButton {
                 objectName: "model-glimmer"
-                visible: GlimmerSetup.offered && !pg.profiles.some(p => p.glimmer)
+                visible: Qt.platform.os === "linux" && !pg.profiles.some(p => p.glimmer)
                 iconName: "download"
                 text: qsTr("Set up Glimmer…")
                 onClicked: pg.glimmerAsked()

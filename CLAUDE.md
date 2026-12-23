@@ -64,7 +64,7 @@ project; ignore it here.
 | `store.rs` | Settings, chats, attachments (JSON, backward compatible). |
 | `server.rs` | Finds the model server through `/proc` (`-m serve.server`), starts it detached, stops it with signals, polls its state: every 1.5 s, 5 s while the window hasn't the keyboard, 10 s while it's hidden, without `nvidia-smi` then (`Seen`, `set_seen`: the Qt window only; a server that loads or stops is always watched at 1.5 s, and coming back looks at once). A profile's own server (Start's "already running", Stop's target, the status) is the one whose command line names the profile's port, `--port N` or `--port=N` (`profile_server_pid`); the whole model file name decides only for a server that names no port. `find_pid` (port or model file) is setup's "any server running". |
 | `glimmer.rs` | Glimmer, the second local model: its folder, presets, key, what a failed load says, who uses it (see "Glimmer"). `setup/glimmer.rs`: its setup. |
-| `setup.rs` | First-run installer: uv, Basalt, CUDA 13 cuBLAS, the model, OpenCode, the desktop entry. |
+| `setup.rs`, `setup/` | Setup (see there). `all.rs`: the choice, what's missing, the run, for the window and the terminal (`all/cli.rs`); `setup.rs`: LocalLM itself, Basalt, cuBLAS, Qwen4, OpenCode; `glimmer.rs`; `agent.rs`: dsh. |
 | `keys.rs` | API keys: `~/local-llm/.keys/keys.json`, apart from the settings (see "Models from companies"), and the check that no call names them. |
 | `vendor.rs`, `vendor/api.rs`, `vendor/models.txt` | DeepSeek, OpenAI and Anthropic: their models' facts (one table), and Chat's requests in each one's own protocol, the list, Check, errors in plain words. |
 | `share.rs`, `share/` | "Use from my other devices": the forwarder that opens the local model to the user's Tailscale network (see there). `http.rs` (reading and writing requests), `serve.rs` (one connection), `key.rs`, `tailscale.rs`. |
@@ -110,11 +110,27 @@ project; ignore it here.
 - **In use** (idle stop, the question): its open connections and the last request in its log (`glimmer::usage`).
 - **Think:** Off and Low are `low` (Chat's Off also caps the thought at 0 tokens; dsh can't), High `high`, Max `xhigh`. With Off, Chat keeps the scrap it
   thinks all the same to itself (`Live::hushed` in `core.rs`): never shown, stored or timed, unless it's all that came (`ONLY_THOUGHT`). Code's chip says Low there. LocalLM sends no sampling of its own.
-- **Setup** (`setup/glimmer.rs`, the wizard's second page, `locallm setup glimmer`): what's needed with the command for it (never `sudo`), then the engine at a pinned
-  commit, PyTorch for the toolkit there is (cu130 for 13, cu128 for 12.8), the build, model and drafter at pinned revisions with SHA-256 (`glimmer-files.txt`). Cancel and
-  carry on. `.locallm-setup.json` marks a folder setup made; any other is only looked at. Run with stand-ins only, never whole for real.
+- **Setup** (`setup/glimmer.rs`; see "Setup"): the engine at a pinned commit, PyTorch for the toolkit there is (cu130 for 13, cu128 for 12.8), the build, model and
+  drafter at pinned revisions with SHA-256 (`glimmer-files.txt`). `.locallm-setup.json` marks a folder setup made; any other is only looked at. Run with stand-ins only, never whole for real.
 - **Tests:** `tests/glimmer.rs` (core, `tests/glimmer/stand_in.py`), `tests/glimmer_setup.rs` (`sources.py` for GitHub, the package index and Hugging Face; wants uv and Python 3.12),
-  `tests/glimmer_real.rs` (ignored: the real engine and card, by hand). Kit: `glimmer.txt`, `glimmer-setup.txt`, `glimmer-real.txt` (the window on one that runs; headers say how).
+  `tests/glimmer_real.rs` (ignored: the real engine and card, by hand). Kit: `glimmer.txt`, `glimmer-real.txt` (the window on one that runs; headers say how).
+
+## Setup (Linux)
+- **One run for everything** (`setup/all.rs`): `Part`s in order (LocalLM itself, Qwen4, Glimmer, the agent, OpenCode), one `Choice`, events. The window's page
+  (`qt/src/setup_page.rs`, `SetupPage.qml`) and `locallm setup` (asks, or `--model qwen|glimmer|both|none`, `--no-agent`, `--opencode`, `--ctx N`, `--yes`, `--force`; `locallm setup glimmer`) both run it.
+  A part that fails doesn't stop the next. Each model gets its profile the moment it's there; Qwen4 is in use if both are.
+- **LocalLM itself** goes into `~/local-llm/bin`, the menu (the icon is written from the program) and `~/.local/bin` whatever is chosen, and at Skip for now.
+- **Carry on:** the choice is in `~/local-llm/.setup.json` until all of it is done; a run that was cut off opens the page at the next start (`first_page`).
+- **Never `sudo`:** what's missing is one command to copy (`glimmer::command`: pacman, apt, dnf, zypper; CUDA and Node.js only for Arch, else a link). The page looks again when the
+  window is in front again. Beside Qwen4 the rest can still be missing: it's looked at again when its turn comes.
+- **The agent** (`setup/agent.rs`): dsh `0.3.0-rc.2` by `npm ci --ignore-scripts` with our lock file (`setup/dsh/`, 665 packages on Linux x64), made in `~/local-llm/.dsh-setup`, tried with
+  `--version`, then renamed to `dsh`. No install script is needed (compared with an install that ran them: the same files). A `dsh` folder that's there is never touched. A new version: both files in
+  `setup/dsh/`, `agent::VERSION`, and see that it still runs without scripts. The Code screen installs it too (`AgentInstall.qml`), and says when Node.js is missing or too old (`agent::cant_run`).
+- **Somebody else's folder** (`basalt`, `glimmer-exl3-cpp`, `dsh` not made by setup) is refused with a reason and left as it is.
+- **Tests:** `tests/setup_all.rs` on `tests/glimmer/sources.py` (every place it fetches from, on loopback; `LLM_PANEL_SETUP_SOURCES`, refused in the account's own home), with the real curl, git, uv, npm, node.
+  Kit: `side-by-side.sh setup.txt setup-more.txt setup-cards.txt` (made-up computers, `LLM_PANEL_QT_FAKE_SETUP`), `code-install.txt`, and `setup-real.py glimmer|qwen|both`: an empty home to a first chat
+  with setup's own code and stand-in engines, in a network of its own (`LLM_PANEL_QT_FAKE=own`, refused anywhere else).
+- **Not known without the real downloads:** a whole Basalt, cuBLAS, CUDA build or model; `npm ci` from the real registry; any distribution but Arch.
 
 ## Memory (Chat)
 - **The note:** `~/local-llm/memory.md`, plain Markdown, one fact per line as `- fact` (on reading, the marker is
@@ -512,12 +528,12 @@ The state and its rules are the engine's (`code_state.rs`); the agent is dsh (`s
   `engine/`, `cli/`, `qt/`; the engine's sources stay in `src/`, the test files in `tests/` (named in `engine/Cargo.toml` and `cli/Cargo.toml`).
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (810 passed, 15 ignored, as of 2026-12-23: the engine's own, among the ignored `dsh::tests::write_a_launch`, under Platform, and
+  (PASSED passed, 15 ignored, as of 2026-12-23: the engine's own, among the ignored `dsh::tests::write_a_launch`, under Platform, and
   `a_disk_that_fills_up_during_a_reject`, which wants two small
   disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`; the window's, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; the command's (`cli/tests/`: `command.rs`, `install.rs`, `plan_mcp.rs`); `tests/platform.rs` (one ignored: a real screenshot, below),
-  `tests/platform_boundary.rs`, `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`), `tests/glimmer*.rs` and 64 in
+  `tests/platform_boundary.rs`, `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`), `tests/glimmer*.rs`, `tests/setup_all.rs` and 64 in
   `tests/dsh_engine.rs` (two ignored; the real dsh, run in the jail by `tests/dsh/run-engine-tests.sh`; without the jail
   they pass without doing anything). `LLM_PANEL_DSH_TEST_OUT=<repo>/target/dsh-engine-test-<n>` gives a part of the jail
   suite a folder of its own, so parts run side by side (keep that name: some tests check it); run
@@ -826,19 +842,10 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   through the Code screen's dsh when it runs, else the engine's own probe (`mcp::probe`). Under test the catalog is read from `LLM_PANEL_MCP_CATALOG` only
   (never the network) and Check probes a stand-in MCP server written into the fake home in place of every server (`test-bin/npx`: `filesystem` 14 tools, `fetch` 1,
   `sqlite` 30 s, `playwright`/`fail` don't start).
-- The setup wizard (`SetupPage.qml`; `setup_page.rs`, the QML singleton `Setup`; `design/screens/setup*.png`): over
-  the window below the title bar (no search there), at the first run (`setup::needs_setup`) and from Settings ›
-  Setup wizard… and About. It runs the engine's `setup::run_setup` with `install_self` true (LocalLM's two programs go
-  into `~/local-llm/bin`, with the launcher and the link), with the design's
-  four rows (Basalt, cuBLAS, the model with its bar, OpenCode), the last five log lines, Cancel (downloads kept), Try
-  again, and Start chatting, which puts the new profile in place (`setup::place_setup_profile`, through
-  the chat thread: `hub::Msg::SetupDone`). Without an RTX 50-series card: "Use a model on another computer…" opens
-  a new remote profile in Settings › Model. The first run also has Skip for now. The GPU is probed
-  (nvidia-smi) only while the wizard shows. Under test nothing is downloaded or installed: `LLM_PANEL_QT_FAKE_SETUP`
-  (`ok`, `fail`: the model's download stops at 41 %, `nogpu`) scripts the same events with made-up machines, and
-  `Start chatting` gives the profile a test port (39117), never 8080; `_SPEED` scales its pauses, `_FREE` is the disk's
-  room in GB. Install and Try again ask first when what's missing doesn't fit on the disk (`too_full`; a partial
-  download counts as there).
+- The setup page (`SetupPage.qml`, `SetupNeeds.qml`; `setup_page.rs`, the QML singleton `Setup`): over the window below the title bar (no search there), at the
+  first run (Skip for now) and from Settings › Setup wizard…, About and Settings › Model (see "Setup"). `Setup.view` is all it shows; ticks go through `Setup.choose`.
+  The GPU is probed (nvidia-smi) only while it shows. A disk without the room asks first. Without a card that will do: "Use a model on another computer…".
+  Under test nothing is looked at, downloaded or installed (`setup_page.rs`' head has the words for `LLM_PANEL_QT_FAKE_SETUP`), and the profile gets a test port (39117), never 8080.
 - Settings and the wizard keep Tab inside (`TabFence`, their first and last child); Esc closes them wherever the keyboard
   is (`win.escaped`). Words that name Start go through `win.placed`: with the sidebar folded it's in the rail's menu.
 - `win.seen` ("inUse", "shown", "hidden") is what the user sees of the window. On Wayland a minimised window is told only
@@ -1101,7 +1108,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     `editor:ACT[=VALUE]`, `codemenu:model`, `codewait:server|waits|need`. Without it Code uses one scripted model.
   - `code-shapes.txt` and `chat-shapes.txt` measure long answers as they stream (code, tables, chips, words, thoughts:
     "code 600 5" is 600 lines 5 ms apart; `spin:1` asks for every frame). `code-end.txt` (the transcript stays at its end; a
-    failed edit's name), `fix-focus.txt`, `fix-start.txt`, `setup-full.txt` and `seen.txt` (how often the card is looked at;
+    failed edit's name), `fix-focus.txt`, `fix-start.txt` and `seen.txt` (how often the card is looked at;
     its header says what the home needs) fail the run by themselves: drive.py's `says TEXT` and `count FILE S MIN MAX`.
   - `select.txt` (`MON=1920x1300`): selecting, links and copying with a real pointer on the lines' lower edges; fails by itself.
   - Web search: `CODE_SEARCH=18095 code-run.sh` starts `fake_search.py` (dsh's proxy then too, so plain http pages open):
@@ -1131,7 +1138,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     menu, tools opened as stand-ins, the quit prompt), `partc-fixes.txt`, and `partc-compare.py` (the compare sheets,
     into `design-shots/`); the MCP page's `mcp.txt` (on a home seeded by `mcp-seed.py` after `--demo-data`, the
     catalog from `mcp-catalog.json`), `mcp-found.txt` and `mcp-many.txt` (`mcp-seed.py HOME found|many|none`: an empty list
-    beside other apps' servers), `code-mcp-add.txt` (servers added with a session open; its header says how) and the wizard's `setup.txt`, `setup-fail.txt`, `setup-nogpu.txt`, with
+    beside other apps' servers), `code-mcp-add.txt` (servers added with a session open; its header says how) and the setup page's (see "Setup"), with
     `mcp-setup-compare.py` (sheets into `design-shots/qt-mcp-setup/compare/`); `QTKIT` in a scenario line is `qt/kit`; drive.py's `waitexit` waits for an app that quits by itself; `one-window.sh`: a second
     launch raises the first (`OTHER=` a build of LLM Panel tries it both ways round); `switch_drive.py` (`LLM_PANEL=` its program, built from the tag): the whole switch from LLM Panel in a home like the user's (install, start, raise, an app, the Code screen, the daemon, undo), in a wall with a process list and network of its own. drive.py types with `text WORDS`, right-clicks
     with `rclick`, and `key` takes any one character; the app's `rect:` step finds buttons in menus and dialogs too.
@@ -1182,13 +1189,14 @@ Linux x64 is what ships. The Windows bodies (10 from 1903 on, 11) are kept for t
 ## Recent changes
 Installed on the user's PC: the code of `82c5001` (2026-12-23, 11:29). `main` has everything below, but for branches said to be not merged. Git has the
 whole story; here is what is still worth knowing.
-- **2026-12-23, one app** (branch `claude/one-app`, not merged): LLM Panel (egui), its agent jcode and its Windows zip are out of the repo. What
+- **2026-12-23, one app** (`claude/one-app`): LLM Panel (egui), its agent jcode and its Windows zip are out of the repo. What
   LocalLM does is unchanged.
+- **2026-12-23, setup as one** (`claude/setup-all`): Qwen4, Glimmer or both, the coding agent and OpenCode (no longer ticked) on one page and in one run, also in the
+  terminal; LocalLM is in the menu with its icon whatever is chosen; the Code screen installs its agent (see "Setup"). Before, Glimmer alone left LocalLM out of the menu, and a card Basalt
+  can't use had no way on. Tried with stand-ins only, on this computer (Arch); the real dsh, from its real packages on loopback, took a message on Glimmer's stand-in.
 - **2026-12-23, README and licence** (branch `claude/readme`): the README is written anew for LocalLM, with new pictures (see "README pictures"); the old
   one's speeds and benchmarks had no source and are gone. LocalLM's own code is under MIT (the user's decision). The GitHub releases hold no files now, so
   Linux is built from source: a new computer runs `target/release/locallm`, whose wizard installs it (`install-local.sh` wants `~/local-llm` to be there).
-  Glimmer alone is a whole setup too (its tab is there at the first run, and it's in use when there's no Qwen), but only Qwen's setup copies LocalLM itself
-  into `~/local-llm/bin`: after Glimmer alone, `install-local.sh` does. The wizard doesn't install dsh; the README gives the npm command, not tried on an empty computer.
 - **2026-12-23, the model's name and context for other devices** (`82c5001`): the list of models says both in every state and for
   both engines, and Settings › Model shows them with Copy (see "The list of models"). `SettingRow` has a `note` (a plain line under a value), and a value too
   long for its row loses its middle, not its end without a sign (Model file in a narrow window). Stand-in engines on loopback only; not tried: the real engines, another device, Windows.

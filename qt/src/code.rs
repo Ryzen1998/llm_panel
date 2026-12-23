@@ -358,7 +358,7 @@ fn make_agent(repaint: Repaint) -> Agent {
     let panel = gate.as_ref().map(|g| dsh::mcp::Panel { program: program(), socket: g.panel_address() });
     let mcp = Arc::new(Mcp::new(&home, panel));
     let _ = MCP.set(mcp.clone());
-    let mut setup = if hub::testing() { test_config(home.clone()) } else { watch::Setup::for_panel(repaint.clone()) };
+    let mut setup = if hub::scripted() { test_config(home.clone()) } else { watch::Setup::for_panel(repaint.clone()) };
     setup.repaint = repaint;
     if let Some(g) = gate.clone() {
         setup = setup.with_patch(move || g.patch());

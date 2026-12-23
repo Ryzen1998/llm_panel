@@ -45,8 +45,8 @@ fn what_is_missing_comes_with_the_command_for_it() {
     let bare = |distro: &str| needs(&Machine { gpu: machine().gpu, distro: distro.into(), ..Machine::default() });
     let of = |l: &[Need], k: &str| l.iter().find(|n| n.key == k).cloned().unwrap();
     let arch = bare("cachyos arch");
-    assert_eq!((of(&arch, "cuda").state, of(&arch, "cuda").fix.as_str()), ("missing", "sudo pacman -S cuda"));
-    assert_eq!(of(&arch, "compiler").fix, "sudo pacman -S gcc");
+    assert_eq!((of(&arch, "cuda").state, of(&arch, "cuda").fix.as_str()), ("missing", "sudo pacman -S --needed cuda"));
+    assert_eq!(of(&arch, "compiler").fix, "sudo pacman -S --needed gcc");
     assert_eq!((of(&arch, "uv").state, of(&arch, "ffmpeg").state), ("later", "optional"), "neither holds it up");
     let debian = bare("ubuntu debian");
     assert_eq!((of(&debian, "compiler").fix.as_str(), of(&debian, "cuda").fix.as_str()), ("sudo apt install build-essential", ""));

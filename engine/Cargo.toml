@@ -92,5 +92,9 @@ name = "platform_boundary"
 path = "../tests/platform_boundary.rs"
 
 [[test]]
+name = "setup_all"
+path = "../tests/setup_all.rs"
+
+[[test]]
 name = "vendors"
 path = "../tests/vendors.rs"

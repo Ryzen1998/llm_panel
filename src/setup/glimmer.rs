@@ -12,15 +12,15 @@
 //! - The engine is under the AGPL and the model has terms of its own: LocalLM links both, fetches
 //!   them from where they are published and starts them.
 use super::{CANCELLED, download_detail, find_uv, is_blackwell, run_installer, tail, verify_sha256};
-use crate::glimmer::{DRAFTER, FOLDER, MODEL, PROGRAM, missing, missing_words};
-use crate::platform::{self, Sig};
-use crate::store::root;
+use crate::glimmer::{DRAFTER, MODEL, PROGRAM, missing, missing_words};
+use crate::platform;
+use crate::store::{ModelProfile, root};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::Sender;
+use std::time::Instant;
 
 pub const ENGINE_URL: &str = "https://github.com/snirjhar-colab/glimmer-exl3-cpp";
 pub const ENGINE_COMMIT: &str = "04113b912328e2f0ce182750cb45cc2c0e1572ed";
@@ -28,12 +28,12 @@ pub const MODEL_URL: &str = "https://huggingface.co/Honkware/Muse-Glimmer-1.5-30
 const MODEL_REVISION: &str = "929df756def2321d221f77672d0e8fb30ec1442b";
 pub const DRAFTER_URL: &str = "https://huggingface.co/aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed";
 const DRAFTER_REVISION: &str = "8412b274ab5db8d7e8ef2603a87ad240fed26adb";
-const CUDA_URL: &str = "https://developer.nvidia.com/cuda-downloads";
+pub const CUDA_URL: &str = "https://developer.nvidia.com/cuda-downloads";
 
 /// The file by which setup knows a folder it made.
 pub const MARK: &str = ".locallm-setup.json";
 /// Less memory on the card than this and not even Low memory fits.
-const CARD_MIB: u64 = 15_000;
+pub const CARD_MIB: u64 = 15_000;
 
 /// The parts, in the order they're done: key, name.
 pub const ROWS: [(&str, &str); 5] = [("engine", "Glimmer's engine"), ("python", "Python packages"), ("build", "Build for this card"), ("model", "Muse Glimmer 1.5 30B Uncensored"), ("drafter", "Drafter, for speed")];
@@ -243,26 +243,34 @@ pub struct Need {
     pub link: &'static str,
 }
 
-/// The command that installs `what` here ("" when the distribution isn't one of these).
-fn fix(distro: &str, what: &str) -> String {
+/// The distribution's package tool and its names for what setup may ask for (None: not one of these).
+/// "": it has no package that does.
+fn packages(distro: &str) -> Option<(&'static str, [(&'static str, &'static str); 6])> {
     let is = |names: &[&str]| distro.split_whitespace().any(|d| names.contains(&d));
-    let (tool, names): (&str, [(&str, &str); 5]) = if is(&["arch"]) {
-        ("pacman -S", [("cuda", "cuda"), ("compiler", "gcc"), ("git", "git"), ("curl", "curl"), ("ffmpeg", "ffmpeg")])
+    // (only Arch's Node.js is sure to be new enough for the coding agent)
+    Some(if is(&["arch"]) {
+        ("pacman -S --needed", [("cuda", "cuda"), ("compiler", "gcc"), ("git", "git"), ("curl", "curl"), ("node", "nodejs npm"), ("ffmpeg", "ffmpeg")])
     } else if is(&["debian", "ubuntu"]) {
-        ("apt install", [("cuda", ""), ("compiler", "build-essential"), ("git", "git"), ("curl", "curl"), ("ffmpeg", "ffmpeg")])
+        ("apt install", [("cuda", ""), ("compiler", "build-essential"), ("git", "git"), ("curl", "curl"), ("node", ""), ("ffmpeg", "ffmpeg")])
     } else if is(&["fedora", "rhel"]) {
-        ("dnf install", [("cuda", ""), ("compiler", "gcc-c++"), ("git", "git"), ("curl", "curl"), ("ffmpeg", "ffmpeg-free")])
+        ("dnf install", [("cuda", ""), ("compiler", "gcc-c++"), ("git", "git"), ("curl", "curl"), ("node", ""), ("ffmpeg", "ffmpeg-free")])
     } else if is(&["suse", "opensuse"]) {
-        ("zypper install", [("cuda", ""), ("compiler", "gcc-c++"), ("git", "git"), ("curl", "curl"), ("ffmpeg", "ffmpeg")])
+        ("zypper install", [("cuda", ""), ("compiler", "gcc-c++"), ("git", "git"), ("curl", "curl"), ("node", ""), ("ffmpeg", "ffmpeg")])
     } else {
-        return String::new();
-    };
-    names.iter().find(|n| n.0 == what && !n.1.is_empty()).map(|n| format!("sudo {tool} {}", n.1)).unwrap_or_default()
+        return None;
+    })
+}
+
+/// The one command that installs all of `what` it can here ("" when there's none).
+pub fn command(distro: &str, what: &[&str]) -> String {
+    let Some((tool, names)) = packages(distro) else { return String::new() };
+    let list: Vec<&str> = names.iter().filter(|n| what.contains(&n.0) && !n.1.is_empty()).map(|n| n.1).collect();
+    if list.is_empty() { String::new() } else { format!("sudo {tool} {}", list.join(" ")) }
 }
 
 pub fn needs(m: &Machine) -> Vec<Need> {
     let plan = plan(m);
-    let need = |key, name, ok: bool, detail: &str, or: &str| Need { key, name, state: if ok { "ok" } else { "missing" }, detail: if ok { detail } else { or }.into(), fix: if ok { String::new() } else { fix(&m.distro, key) }, link: "" };
+    let need = |key, name, ok: bool, detail: &str, or: &str| Need { key, name, state: if ok { "ok" } else { "missing" }, detail: if ok { detail } else { or }.into(), fix: if ok { String::new() } else { command(&m.distro, &[key]) }, link: "" };
     let mut out = Vec::new();
     let card = m.gpu.as_ref().map(|(n, mib, _)| format!("{n}, {:.0} GB", *mib as f64 / 1024.0));
     out.push(need("card", "Graphics card", m.gpu.as_ref().is_some_and(|g| g.1 >= CARD_MIB), card.as_deref().unwrap_or(""), &match &card {
@@ -324,7 +332,6 @@ pub enum Event {
     /// How far the row is (0–1, or below 0 when nobody knows), in words.
     Progress(f64, String),
     Log(String),
-    Done(Result<(), String>),
 }
 
 fn len(p: &Path) -> u64 {
@@ -591,76 +598,19 @@ impl Run<'_> {
     }
 
     /// Runs a program to its end: its lines go to the log, "[12/45]" in one is how far it is, and the
-    /// time goes on in the row. On Cancel its whole group ends. `failed` starts the error.
+    /// time goes on in the row. `failed` starts the error.
     fn watch(&self, cmd: &mut Command, doing: &str, failed: &str) -> Result<(), String> {
-        use std::io::{BufRead, BufReader, Read};
-        if self.cancel.load(Ordering::Relaxed) {
-            return Err(CANCELLED.into());
-        }
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = platform::proc::spawn_owned(cmd).map_err(|e| format!("{failed} couldn't be run: {e}"))?;
-        let group = child.id() as i32;
-        let (tx, rx) = channel::<String>();
-        let pipes: [Option<Box<dyn Read + Send>>; 2] = [child.stdout.take().map(|p| Box::new(p) as _), child.stderr.take().map(|p| Box::new(p) as _)];
-        for p in pipes.into_iter().flatten() {
-            let tx = tx.clone();
-            std::thread::spawn(move || {
-                let mut r = BufReader::new(p);
-                let mut line = Vec::new();
-                while r.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-                    let text = String::from_utf8_lossy(&line).trim_end().to_string();
-                    line.clear();
-                    if !text.trim().is_empty() && tx.send(text).is_err() {
-                        return;
-                    }
-                }
-            });
-        }
-        drop(tx);
         let t0 = Instant::now();
-        let mut last: std::collections::VecDeque<String> = Default::default();
         let mut frac = -1.0;
-        let mut take = |line: String, frac: &mut f64| {
-            if let Some(f) = ninja(&line) {
-                *frac = f;
-            }
-            self.log(tail(&line, 300));
-            last.push_back(line);
-            if last.len() > 25 {
-                last.pop_front();
-            }
-        };
-        let status = loop {
-            if self.cancel.load(Ordering::Relaxed) {
-                platform::proc::signal_group(group, Sig::Kill);
-                let _ = child.wait();
-                return Err(CANCELLED.into());
-            }
-            match rx.recv_timeout(Duration::from_millis(250)) {
-                Ok(l) => take(l, &mut frac),
-                Err(RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(50)),
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-            if !doing.is_empty() {
+        super::run_lines(cmd, failed, self.cancel, |line| {
+            if let Some(l) = line {
+                frac = ninja(l).unwrap_or(frac);
+                self.log(tail(l, 300));
+            } else if !doing.is_empty() {
                 self.progress(frac, format!("{doing} · {}", so_far(t0.elapsed().as_secs())));
             }
-            match child.try_wait() {
-                Ok(None) => {}
-                Ok(Some(s)) => break s,
-                Err(e) => {
-                    platform::proc::signal_group(group, Sig::Kill);
-                    return Err(format!("{failed} failed: {e}"));
-                }
-            }
-        };
-        while let Ok(l) = rx.recv_timeout(Duration::from_millis(500)) {
-            take(l, &mut frac);
-        }
-        if status.success() {
-            return Ok(());
-        }
-        let said = last.into_iter().collect::<Vec<_>>().join("\n");
-        Err(format!("{failed} failed: {}", if said.is_empty() { status.to_string() } else { tail(&said, 600) }))
+            true
+        })
     }
 }
 
@@ -675,98 +625,20 @@ fn so_far(secs: u64) -> String {
     if secs < 60 { format!("{secs} s") } else { format!("{} min {} s", secs / 60, secs % 60) }
 }
 
-/// `locallm setup glimmer [--yes]`
-pub fn run_cli(args: &[String]) -> Result<(), String> {
-    use std::io::{BufRead, Write};
-    if let Some(a) = args.iter().find(|a| *a != "--yes") {
-        return Err(format!("unknown option {a} (use --yes)"));
-    }
-    let _lock = crate::daemon::take_lock().ok_or("LocalLM is running (the window or the daemon): close it first, or use Settings › Setup wizard there")?;
-    let dir = crate::glimmer::folder();
-    match state(&dir) {
-        State::Installed => {
-            println!("Glimmer is installed in {}. Nothing to do.", dir.display());
-            return Ok(());
-        }
-        State::Foreign(l) => return Err(foreign_words(&l)),
-        State::Absent | State::Begun => {}
-    }
-    let (m, src) = (Machine::look(), Source::real());
-    println!("Muse Glimmer 1.5 30B Uncensored, into ~/local-llm/{FOLDER}\n");
-    for ((_, name), b) in ROWS.iter().zip(sizes(&src)).filter(|(_, b)| *b > 0) {
-        println!("  {name:<34}{:>6.1} GB", b as f64 / 1e9);
-    }
-    println!();
-    for n in needs(&m) {
-        println!("  {:<9}{:<16}{}", n.state, n.name, n.detail);
-        if !n.fix.is_empty() {
-            println!("{:27}{}", "", n.fix);
-        }
-        if !n.link.is_empty() {
-            println!("{:27}{}", "", n.link);
-        }
-    }
-    let need = room_needed(&src, &dir);
-    println!("\n  Disk: about {:.0} GB needed{}", need as f64 / 1e9, m.free.map(|f| format!(", {:.0} GB free", f as f64 / 1e9)).unwrap_or_default());
-    println!("  The engine is under the AGPL-3.0: {ENGINE_URL}\n  The model has its own terms: {MODEL_URL}\n");
-    if needs(&m).iter().any(|n| n.state == "missing") {
-        return Err("something is missing (above). Install it and run this again.".into());
-    }
-    let plan = plan(&m)?;
-    if let Some(e) = no_room(need, m.free) {
-        return Err(e);
-    }
-    if !args.iter().any(|a| a == "--yes") {
-        print!("Download and build it now? [y/N] ");
-        let _ = std::io::stdout().flush();
-        let mut l = String::new();
-        let _ = std::io::stdin().lock().read_line(&mut l);
-        if !matches!(l.trim(), "y" | "Y" | "yes") {
-            println!("Nothing was changed.");
-            return Ok(());
-        }
-    }
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        let r = run(&src, &plan, &dir, &tx, &AtomicBool::new(false));
-        let _ = tx.send(Event::Done(r));
-    });
-    let mut open = false;
-    for ev in rx {
-        if open && !matches!(ev, Event::Progress(..)) {
-            println!();
-            open = false;
-        }
-        match ev {
-            Event::Row(i) => println!("{}/{} · {}", i + 1, ROWS.len(), ROWS[i].1),
-            Event::Log(l) => println!("  {l}"),
-            Event::Progress(f, d) => {
-                print!("\r  {}{d}\x1b[K", if f >= 0.0 { format!("{:>3.0} %  ", f * 100.0) } else { String::new() });
-                let _ = std::io::stdout().flush();
-                open = true;
-            }
-            Event::Done(r) => {
-                r?;
-                let mut s = crate::store::Settings::load();
-                installed(&mut s);
-                s.save()?;
-                println!("Glimmer is ready. Pick it with: {} tui", super::CLI);
-                return Ok(());
-            }
-        }
-    }
-    Err("setup stopped unexpectedly".into())
-}
-
-/// After an install: Glimmer is in the list, and in use if there's no other local model to start.
+/// After an install: Glimmer is in the list, and in use unless Qwen4 is here too.
 pub fn installed(s: &mut crate::store::Settings) {
     s.glimmer_removed = false;
     crate::glimmer::list_in(s);
-    let other = crate::server::has_basalt() && super::has_basalt_model();
-    if !other && s.profiles.get(s.active_profile).is_none_or(|p| !p.is_remote)
-        && let Some(i) = s.profiles.iter().position(|p| p.is_glimmer())
-    {
-        s.active_profile = i;
+    if crate::server::has_basalt() && super::has_basalt_model() {
+        return;
+    }
+    // the entry a new LocalLM starts with, for a Qwen4 that isn't here: it could only fail to start
+    let first = ModelProfile::default();
+    let scripted = super::start_script().is_file();
+    let gone = |p: &ModelProfile| !scripted && p.use_script && !p.is_remote && p.name == first.name && p.model == first.model;
+    if let Some(i) = s.profiles.iter().position(|p| p.is_glimmer()) {
+        s.active_profile = i - s.profiles[..i].iter().filter(|p| gone(p)).count();
+        s.profiles.retain(|p| !gone(p));
     }
 }
 
