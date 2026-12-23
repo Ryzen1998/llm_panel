@@ -1426,8 +1426,8 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
-Installed on the user's PC: the code of `3e546dd` (2026-12-22, 19:45). `main` has everything below since 2026-12-22, about 19:15, but for branches said to be not merged; the others named here are merged and deleted.
-- **2026-12-23, the model's name and context for other devices** (branch `claude/share-info`, not merged): the list of models says both in every state and for
+Installed on the user's PC: the code of `82c5001` (2026-12-23, 11:29). `main` has everything below, but for branches said to be not merged.
+- **2026-12-23, the model's name and context for other devices** (`82c5001`): the list of models says both in every state and for
   both engines, and Settings › Model shows them with Copy (see "The list of models"). `SettingRow` has a `note` (a plain line under a value), and a value too
   long for its row loses its middle, not its end without a sign (Model file in a narrow window). Stand-in engines on loopback only; not tried: the real engines, another device, Windows.
 - **2026-12-22, Think's menu** (`3e546dd`): Glimmer's note for Off ran over "Off" and out of the menu. A row that puts something of its own at
