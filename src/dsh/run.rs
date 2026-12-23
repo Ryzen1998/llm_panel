@@ -2,7 +2,7 @@
 //! signed in with the token it prints, and stopped so that its own clean-up runs.
 //!
 //! - **Memory:** the memory note goes into `DSH_HOME`'s `AGENTS.md` (dsh gives it to a session's
-//!   first request, as a note); `DSH_AGENTS_HOME` is a folder of LLM Panel's, so the user's
+//!   first request, as a note); `DSH_AGENTS_HOME` is a folder of LocalLM's, so the user's
 //!   `~/.agents` (another app's instructions and skills) stays out.
 //! - **Start:** the patches (model, privacy, terminals) are written into `DSH_HOME`, then
 //!   `dsh web --patch … --host 127.0.0.1 --port <free> --no-open` starts with a cleared
@@ -56,7 +56,7 @@ pub struct Config {
 }
 
 impl Config {
-    /// The Code screen's dsh for a model profile: LLM Panel's patches and environment.
+    /// The Code screen's dsh for a model profile: LocalLM's patches and environment.
     pub fn for_profile(prof: &crate::store::ModelProfile, n_ctx: u64) -> Config {
         Config::for_profiles(&[prof], n_ctx)
     }
@@ -122,7 +122,7 @@ pub fn hide_token(line: &str) -> String {
 
 /// The file of `home` dsh reads the memory note from.
 pub const AGENTS_FILE: &str = "AGENTS.md";
-/// The folder `DSH_AGENTS_HOME` names (in `home`; LLM Panel puts nothing there).
+/// The folder `DSH_AGENTS_HOME` names (in `home`; LocalLM puts nothing there).
 pub const AGENTS_HOME: &str = "agents";
 
 /// The memory note as `home`'s `AGENTS.md`, or no such file. dsh looks at it before each turn: a

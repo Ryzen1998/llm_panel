@@ -17,7 +17,7 @@ fn profile() -> Option<PathBuf> {
     Some(PathBuf::from(p))
 }
 
-/// LLM Panel keeps its data under `HOME` (`~/local-llm`), which Windows doesn't set: it becomes
+/// LocalLM keeps its data under `HOME` (`~/local-llm`), which Windows doesn't set: it becomes
 /// the profile folder when it's missing, so the data folder is `%USERPROFILE%\local-llm` and
 /// every path the app builds from `HOME` works as it is. Called first thing in `main`, before any
 /// thread starts. (A `HOME` that is already set, by Git Bash for one, is kept.)

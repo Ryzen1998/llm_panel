@@ -1,4 +1,4 @@
-//! LLM Panel's gate inside dsh, the panel's side. dsh loads the plugin (`gate.mjs`) from a patch
+//! LocalLM's gate inside dsh, the panel's side. dsh loads the plugin (`gate.mjs`) from a patch
 //! the panel writes at each start ([`Gate::patch`]), with the socket to ask on and a fresh nonce.
 //! The plugin says hello with the nonce, then asks about every tool call, sandbox escalation and
 //! question; the backend ([`super::backend`]) answers. dsh only warns when a plugin fails to load,
@@ -46,7 +46,7 @@ pub enum Msg {
     Req(Value),
     /// Its connection closed: the plugin now says no to everything.
     Closed,
-    /// A call of LLM Panel's own MCP server, on the panel socket (the number is 0).
+    /// A call of LocalLM's own MCP server, on the panel socket (the number is 0).
     Panel(PanelAsk),
 }
 
@@ -65,7 +65,7 @@ impl std::fmt::Debug for PanelAsk {
     }
 }
 
-/// The answer to LLM Panel's own MCP server when no Code screen listens.
+/// The answer to LocalLM's own MCP server when no Code screen listens.
 pub const NO_SCREEN_PANEL: &str = "LocalLM's Code screen isn't open, so this call was not answered.";
 
 struct Inner {
@@ -85,7 +85,7 @@ pub type Sink = Box<dyn Fn(u64, Msg) -> bool + Send>;
 pub struct Gate {
     dir: PathBuf,
     sock: PathBuf,
-    /// Beside it: where LLM Panel's own MCP server's calls come.
+    /// Beside it: where LocalLM's own MCP server's calls come.
     panel_sock: PathBuf,
     /// A folder made for the socket only (a short path), removed with the gate.
     sock_dir: Option<PathBuf>,
@@ -158,7 +158,7 @@ impl Gate {
         Ok(gate)
     }
 
-    /// Where LLM Panel's own MCP server sends its calls ([`crate::plan::SOCK_ENV`]).
+    /// Where LocalLM's own MCP server sends its calls ([`crate::plan::SOCK_ENV`]).
     pub fn panel_address(&self) -> String {
         if platform::WINDOWS { platform::pipe_name(&self.panel_sock) } else { self.panel_sock.to_string_lossy().into_owned() }
     }
@@ -315,7 +315,7 @@ fn serve(conn: Stream, inner: Arc<Mutex<Inner>>) {
     }
 }
 
-/// LLM Panel's own MCP server's calls: one request per connection, passed on to the backend.
+/// LocalLM's own MCP server's calls: one request per connection, passed on to the backend.
 fn accept_panel(listener: Listener, inner: Arc<Mutex<Inner>>, stop: Arc<AtomicBool>) {
     for conn in listener.incoming() {
         if stop.load(Ordering::SeqCst) {

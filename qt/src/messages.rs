@@ -125,7 +125,7 @@ pub mod qobject {
         #[qinvokable]
         fn copy_text(self: &MessageModel, msg: i32) -> QString;
         /// What Remember this starts from: the words of message `msg` (its prose: not its code or an
-        /// artifact's source) made one line, cut as the egui app cuts it.
+        /// artifact's source) made one line, and cut.
         #[qinvokable]
         fn draft_fact(self: &MessageModel, msg: i32) -> QString;
         /// The versions of the artifact with this id, in order: JSON `[{"row", "version", "same",
@@ -265,7 +265,7 @@ const ERROR: i32 = 277;
 const STOPPED: i32 = 278;
 const COMPACTED: i32 = 279;
 const ART_ID: i32 = 280;
-/// Remember this starts from at most this much of the message (as in the egui app).
+/// Remember this starts from at most this much of the message.
 const DRAFT_CHARS: usize = 280;
 const ART_VERSION: i32 = 281;
 const ART_VERSIONS: i32 = 282;
@@ -652,7 +652,7 @@ impl qobject::MessageModel {
 
     fn draft_fact(&self, msg: i32) -> QString {
         let Ok(m) = usize::try_from(msg) else { return QString::default() };
-        // a message of nothing but code: all of it, as the egui app drafts
+        // a message of nothing but code: all of it
         let text = draft_words(&self.rows, m).unwrap_or_else(|| self.copy_text(msg).to_string());
         QString::from(llm_panel_engine::memory::draft_from(&text, DRAFT_CHARS).as_str())
     }
@@ -771,7 +771,7 @@ impl qobject::MessageModel {
         std::thread::spawn(move || {
             let got: Vec<Result<Attachment, String>> = match src {
                 Source::Files(paths) => paths.iter().map(|p| store::attachment_from_path(p)).collect(),
-                // (the egui app's name for a pasted picture: it is sent as a JPEG)
+                // (a pasted picture's name: it is sent as a JPEG)
                 Source::Png(bytes) => vec![store::image_attachment_from_bytes(&bytes, "pasted image.jpg".into())],
             };
             let _ = qt.queue(move |m| m.attachments_loaded(got));

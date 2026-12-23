@@ -121,7 +121,7 @@ pub struct Call<'a> {
     /// What the terminal the call types in may hold already (`terminal_send`).
     pub line: &'a Line,
     pub servers: &'a Servers,
-    /// Whether a server given to dsh is still on, as LLM Panel's files say now
+    /// Whether a server given to dsh is still on, as LocalLM's files say now
     /// ([`crate::mcp::on_now`]): turned off on the MCP page, it's refused at once.
     pub on: &'a dyn Fn(&Given) -> bool,
 }
@@ -163,7 +163,7 @@ pub fn verdict(c: &Call) -> Verdict {
         let server = c.servers.keys().filter(|s| rest.starts_with(&format!("{s}__"))).max_by_key(|s| s.len());
         return match server.map(|s| (s, &c.servers[s])) {
             None => Verdict::Deny(MCP_UNKNOWN.into()),
-            // LLM Panel's own: the screenshot shows the agent the user's screen, so Ask asks
+            // LocalLM's own: the screenshot shows the agent the user's screen, so Ask asks
             Some((s, _)) if s == crate::plan::SERVER => match mode {
                 ApprovalMode::Ask if !covered() => Verdict::Ask(None),
                 _ => Verdict::Allow,
@@ -207,7 +207,7 @@ pub fn verdict(c: &Call) -> Verdict {
     if edit || tool == "bash" {
         let why = crate::guard::still_asks(tool, input, c.project, c.cwd);
         return match mode {
-            // "Always allow" for edits covers the project: an edit outside it, or in LLM Panel's own
+            // "Always allow" for edits covers the project: an edit outside it, or in LocalLM's own
             // folder, asks with the reason, so with no Always allow
             ApprovalMode::Ask => match why.filter(|_| edit) {
                 Some(why) => Verdict::Ask(Some(why)),
@@ -224,10 +224,10 @@ pub fn verdict(c: &Call) -> Verdict {
             crate::guard::terminal_folder(input["cwd"].as_str().unwrap_or_default(), c.project, c.cwd).map_or(Verdict::Allow, |w| Verdict::Ask(Some(w)))
         }
         ("web_fetch" | "web_search" | "terminal_open", _) => Verdict::Allow,
-        // a JavaScript script that runs inside the coding agent, where LLM Panel can't see it
+        // a JavaScript script that runs inside the coding agent, where LocalLM can't see it
         ("workflow", ApprovalMode::Ask) => Verdict::Ask(None),
         ("workflow", _) => Verdict::Ask(Some("it runs a JavaScript workflow script inside the coding agent".into())),
-        // a tool LLM Panel doesn't know
+        // a tool LocalLM doesn't know
         (_, ApprovalMode::Ask) => Verdict::Ask(None),
         _ => Verdict::Ask(Some("it isn't one of the coding agent's own file or command tools".into())),
     }

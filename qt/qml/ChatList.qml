@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import LlmPanel
 
-// The saved chats as the egui sidebar lists them: the pinned ones, the folders (a click folds or
+// The saved chats: the pinned ones, the folders (a click folds or
 // unfolds one), then the rest by day. The chat in the window is lit; a chat with a reply on its
 // way has a dot. F2 or a double click renames a chat in place; a right click opens its menu.
 // F2 renames a folder too, and a right click opens its own menu.

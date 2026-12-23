@@ -1,6 +1,5 @@
 //! The Code screen (design/screens/code*.png): a coding agent at work in a project folder, on
-//! DeepSeek Harness. The screen's state and rules are the engine's (`code_state.rs`, shared with
-//! the egui app's Code screen); the agent is `dsh::Dsh` behind `agent::Engine`, with the same
+//! DeepSeek Harness. The screen's state and rules are the engine's (`code_state.rs`); the agent is `dsh::Dsh` behind `agent::Engine`, with the same
 //! `watch::Engine` the Running list reads (`running.rs`).
 //!
 //! A thread of its own (the Code thread) owns the state. The QObjects send it [`Msg`]s; it answers
@@ -369,7 +368,7 @@ fn make_agent(repaint: Repaint) -> Agent {
     Agent { watch, gate, mcp, gate_err }
 }
 
-/// What the screen's composer remembers between frames on its own (the egui view's part).
+/// What the screen's composer remembers between frames on its own.
 #[derive(Default)]
 struct View {
     /// The project's git branch, for which project, and when it was read.
@@ -1133,7 +1132,7 @@ fn procs(watch: &watch::Engine, v: &mut View) {
     v.procs_seq = view.seq;
     let counts = view.counts();
     {
-        // (an app the agent opened on the desktop stays when LLM Panel quits)
+        // (an app the agent opened on the desktop stays when LocalLM quits)
         let live = || view.rows.iter().filter(|r| r.status.live() && !r.desktop_app());
         let processes: Vec<Value> = live().filter(|r| r.mcp_server().is_none()).map(crate::running::row_json).collect();
         let mut servers: Vec<&str> = live().filter_map(|r| r.mcp_server()).collect();

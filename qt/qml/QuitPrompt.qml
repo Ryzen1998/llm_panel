@@ -11,8 +11,8 @@ import LlmPanel
 // What it lists falls in two groups, and the prompt says which is which:
 // - what stops whatever the user picks: the coding agent's task, the processes it started (its
 //   commands, terminals and anything they left, "from last time" ones too), its MCP servers, and a
-//   reply on its way. The agent (DeepSeek Harness) ends with LLM Panel, and these with it;
-// - what can keep running after LLM Panel quits: the local model server and the tools LLM Panel
+//   reply on its way. The agent (DeepSeek Harness) ends with LocalLM, and these with it;
+// - what can keep running after LocalLM quits: the local model server and the tools LocalLM
 //   launched (OpenCode, Aider, Hermes…), each its own program.
 // "Leave them and quit" is there only while the second group has something: with nothing to
 // leave it would do what "Stop them and quit" does.
@@ -42,7 +42,7 @@ Popup {
     // The user's other devices with a reply on its way from this computer's model: it goes through
     // LocalLM, so it ends with it, whatever happens to the model.
     property var devices: []
-    // What can keep running after LLM Panel quits: the local model server, the tools LLM Panel
+    // What can keep running after LocalLM quits: the local model server, the tools LocalLM
     // launched. A string each ("OpenCode — panel-rs"), or {label, detail}: {label: "Qwen4 35B
     // Unbound", detail: "local model · localhost:8080"}.
     property var keeps: []

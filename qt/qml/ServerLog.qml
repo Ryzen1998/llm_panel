@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import LlmPanel
 
-// The model server's log (the egui app's Server log, Ctrl+L): its last 400 lines, read again every
+// The model server's log (Ctrl+L): its last 400 lines, read again every
 // second while it is open, staying at the end unless scrolled up. The design has no picture of it:
 // it is the kit's dialog (AskDialog's header and buttons), wide enough for a log's lines, with the
 // text in mono on the well (bg1), as output reads elsewhere.

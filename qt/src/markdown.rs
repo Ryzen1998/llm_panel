@@ -2,7 +2,7 @@
 //! text items draw, styled inline), code (shown in its own box, highlighted on demand) and
 //! artifact cards. Raw HTML in a reply shows as text, and images as links: Qt's text items would
 //! otherwise fetch an `<img>` from the network.
-// the engine's parser for artifact blocks (named for the egui app, which shows them only as code)
+// the engine's parser for artifact blocks
 use crate::formula::{self, Formula};
 use llm_panel_engine::old_artifacts::{self as artifact, Seg, State};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};

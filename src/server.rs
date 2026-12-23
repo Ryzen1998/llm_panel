@@ -150,7 +150,7 @@ pub fn log_file() -> PathBuf {
     root().join("server.log")
 }
 
-/// Records which model server LLM Panel launched: one line `"<pid> <start time>\n"`, the start time
+/// Records which model server LocalLM launched: one line `"<pid> <start time>\n"`, the start time
 /// being field 22 of `/proc/<pid>/stat` (clock ticks after boot), so a reused pid doesn't match.
 fn launch_record() -> PathBuf {
     root().join(".llm-panel-server.pid")
@@ -158,7 +158,7 @@ fn launch_record() -> PathBuf {
 
 use platform::proc::{descendants, descends_from, same_process};
 
-/// The server process `pid` found now was launched by LLM Panel (it is, or descends from, the
+/// The server process `pid` found now was launched by LocalLM (it is, or descends from, the
 /// process recorded in [`launch_record`]).
 fn launched_by_panel(pid: i32) -> bool {
     let Ok(s) = std::fs::read_to_string(launch_record()) else { return false };
@@ -269,7 +269,7 @@ pub fn discover_ggufs() -> Vec<String> {
 
 /// The bundled model's server: `start-server.sh` on Linux. On Windows, Basalt itself with the
 /// settings setup wrote to `basalt_config.json` (the command line wins over the file), so no
-/// cmd.exe sits between LLM Panel and the server, and a Ctrl+C on its console stops it cleanly.
+/// cmd.exe sits between LocalLM and the server, and a Ctrl+C on its console stops it cleanly.
 fn basalt_command(ctx: u64, port: u16) -> std::process::Command {
     if platform::WINDOWS {
         let b = root().join("basalt");
@@ -335,7 +335,7 @@ pub fn find_pid(port: u16, model_file: &str) -> Option<i32> {
 
 /// The model server of a local profile: the one on its `port`, which Stop signals and the status
 /// is read from. A server whose command line names another port isn't it, even when it runs the same
-/// model file (another LLM Panel's, or one started by hand); one that names no port is known by its
+/// model file (another LocalLM's, or one started by hand); one that names no port is known by its
 /// model file.
 fn profile_server_pid(port: u16, model_file: &str) -> Option<i32> {
     let port = port.to_string();
@@ -578,7 +578,7 @@ impl Server {
         !self.own_only.load(Ordering::Relaxed) || self.child_alive().is_some_and(|c| c as i32 == pid)
     }
 
-    /// True when the model server that is currently running (or loading) was launched by LLM Panel
+    /// True when the model server that is currently running (or loading) was launched by LocalLM
     /// (this process or an earlier run of the GUI/daemon), false if it was started some other way.
     /// Survives a restart of the panel: start() records the launched server's pid in a file under
     /// store::root(), and this compares it with the server process found now.

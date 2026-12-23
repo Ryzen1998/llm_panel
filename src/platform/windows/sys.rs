@@ -112,7 +112,7 @@ pub fn venv_python(venv: &Path) -> PathBuf {
 }
 
 /// Points a missing standard handle at the console (`CONOUT$` / `CONIN$`). Handles the parent
-/// redirected (`llm-panel status > file.txt`) are kept.
+/// redirected (`locallm status > file.txt`) are kept.
 fn std_to_console(which: STD_HANDLE, device: &str, write: bool) {
     use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
     // SAFETY: plain handle queries and a CreateFileW of a console device
@@ -131,7 +131,7 @@ fn std_to_console(which: STD_HANDLE, device: &str, write: bool) {
     }
 }
 
-/// For a subcommand run from a terminal (`llm-panel status`): LLM Panel is a windowed program,
+/// For a subcommand run from a terminal (`locallm status`): LocalLM is a windowed program,
 /// which Windows starts without a console, so it prints to the terminal it was started from.
 /// Started any other way, there is none, and it prints nowhere.
 pub fn attach_console() {

@@ -48,8 +48,7 @@ const STATUS_EVERY: Duration = Duration::from_millis(250);
 /// the settings). Views have theirs, from 1.
 pub const SELF: u64 = 0;
 
-/// The Qt app's rule for artifacts, in the system prompt while the Artifacts switch is on. (The
-/// egui app's, from before it dropped artifacts, with the pane in place of the viewer.)
+/// The rule for artifacts, in the system prompt while the Artifacts switch is on.
 pub const ARTIFACT_RULE: &str = "Artifacts: for something the user will look at, run or keep (a web page, a small \
 app or game, a chart, a diagram, an SVG image, a long document), write an artifact. LocalLM shows it as a card in the \
 chat that opens in a pane beside it. Reply normally, without one, for explanations, short code snippets and conversation.
@@ -70,7 +69,7 @@ react-router-dom and shadcn's @/components/ui/*, and use Tailwind classes. Nothi
 data from the internet.
 - To change an artifact, write the whole new version with the same id. Don't repeat its code outside the block.";
 
-/// A row of the chat list: a saved chat, or a folder. As in the egui sidebar: the pinned chats,
+/// A row of the chat list: a saved chat, or a folder. The pinned chats,
 /// then the folders, each followed by its chats unless it is folded, then the other chats by day.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatItem {
@@ -758,8 +757,7 @@ impl Session {
         self.set_profiles(profiles, active)
     }
 
-    /// Setup's finished profile becomes the one in use (`setup::place_setup_profile`, as the egui
-    /// app puts it), and the model gets setup's context size.
+    /// Setup's finished profile becomes the one in use (`setup::place_setup_profile`), and the model gets setup's context size.
     pub fn apply_setup(&mut self, profile: ModelProfile, ctx: u64) -> Result<(), String> {
         let (mut profiles, _) = self.profiles();
         let active = llm_panel_engine::setup::place_setup_profile(&mut profiles, profile);
@@ -816,7 +814,7 @@ impl Session {
     }
 
     /// Opens `tool` in a terminal, in the folder `dir` (`~` is the home folder; Hermes Agent's
-    /// screen opens in the home folder), wired to the model in use, as the egui app does.
+    /// screen opens in the home folder), wired to the model in use.
     pub fn open_tool(&mut self, key: &str, dir: &str) {
         let Some(tool) = Tool::from_key(key) else { return };
         let home = tools::home();
@@ -924,7 +922,7 @@ impl Session {
                 if !up {
                     self.core.handle(SELF, Cmd::SetCtx { ctx });
                 } else if st.is_some_and(|s| s.ctx_sel != ctx) && self.core.agent.task() {
-                    // (egui has the model stopped first; here the reload would end the task)
+                    // (the reload would end the task)
                     let text = "The coding agent is using the model. Change the context size when its task ends, or stop the task first.".into();
                     self.out.push(Out::Toast { text, err: true, stay: false });
                 } else if st.is_some_and(|s| s.ctx_sel != ctx) {
@@ -949,7 +947,7 @@ impl Session {
     }
 
     /// Message `msg` of the view's chat as the user would copy it: a reply as Markdown, its
-    /// artifacts as code blocks (as the egui app copies them); `None` if there is no such message.
+    /// artifacts as code blocks; `None` if there is no such message.
     pub fn message_text(&self, view: u64, msg: usize) -> Option<String> {
         let m = self.views.get(&view)?.chat.as_ref()?.messages.get(msg)?;
         Some(if m.role == "user" { m.content.clone() } else { llm_panel_engine::old_artifacts::to_markdown(&m.content).into_owned() })
@@ -1027,7 +1025,7 @@ impl Session {
     /// is left as it is.
     /// The window closed: what's on its way stops and is saved as far as it came. `stop_all`
     /// (the quit prompt's "Quit and stop them"): the local model, the tools this window opened and
-    /// the coding agents the panel launched stop too, as the egui app's "Stop all & quit" does;
+    /// the coding agents the panel launched stop too;
     /// under test only what this session started.
     pub fn shutdown(&mut self, stop_all: bool) {
         let stopped = if stop_all { self.running()["items"].as_array().cloned().unwrap_or_default() } else { Vec::new() };
@@ -1554,8 +1552,7 @@ impl Session {
         Value::Array(list).to_string()
     }
 
-    /// The reply's speed as the server reports it, else an estimate from its length ("~"), as the
-    /// egui app shows it.
+    /// The reply's speed as the server reports it, else an estimate from its length ("~").
     fn live_speed(&self, l: &Live) -> String {
         if let Some(t) = self.core.live_speed() {
             return rows::speed(t);
@@ -1617,7 +1614,7 @@ fn address(p: &ModelProfile) -> String {
     rest.split('/').next().unwrap_or_default().to_string()
 }
 
-/// The list as the egui sidebar has it: the pinned chats; the folders, each with its chats (not the
+/// The list as the sidebar has it: the pinned chats; the folders, each with its chats (not the
 /// pinned ones) unless it is folded; then the other chats by day. Newest first in each; chats with
 /// no message yet are left out.
 fn items(chats: &[ChatMeta], folders: &[String], collapsed: &[String], live: &[String]) -> Vec<ChatItem> {
@@ -1684,7 +1681,7 @@ pub fn short_time(now: chrono::DateTime<chrono::Local>, ts: f64) -> String {
     }
 }
 
-/// The sidebar's day groups (the egui app's `day_group`).
+/// The sidebar's day groups.
 pub fn day_group(today: chrono::NaiveDate, ts: f64) -> &'static str {
     let then = chrono::DateTime::from_timestamp(ts as i64, 0).map(|d| d.with_timezone(&chrono::Local));
     let Some(then) = then else { return "Older" };

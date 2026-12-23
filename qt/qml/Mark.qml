@@ -1,7 +1,7 @@
 import QtQuick
 import LlmPanel
 
-// LLM Panel's mark: a prompt on an accent square. 18 px in the title bar, 36 px on an empty screen.
+// LocalLM's mark: a prompt on an accent square. 18 px in the title bar, 36 px on an empty screen.
 // `dim`: the window isn't the active one.
 Rectangle {
     id: m

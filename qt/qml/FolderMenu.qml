@@ -1,8 +1,7 @@
 import QtQuick
 import LlmPanel
 
-// A folder's menu in the sidebar (a right click or the Menu key on its row), as the egui
-// sidebar's: Rename, and Delete, which keeps its chats. The chat menu's parts.
+// A folder's menu in the sidebar (a right click or the Menu key on its row): Rename, and Delete, which keeps its chats. The chat menu's parts.
 PopupMenu {
     id: m
 

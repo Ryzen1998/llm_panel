@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import LlmPanel
 
-// A chat's menu, as the egui sidebar's: Pin, Move to folder (a page of the folders), Rename, and
+// A chat's menu: Pin, Move to folder (a page of the folders), Rename, and
 // Delete last. For the chat in the window (`inView`) also a temporary chat, the chat's own
 // instructions, a preset (a page of them), Make a title and Export as Markdown; a chat the list
 // doesn't have yet (a new one, a temporary one) has only those. It opens from the "…" in the

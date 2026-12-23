@@ -15,7 +15,7 @@
 //! "Stopping…" until its processes are gone.
 //!
 //! **Crash safety:** the list's processes (pid, start time, group, scope) are kept in a small file
-//! in LLM Panel's data folder; when the screen next opens, those still running are listed as
+//! in LocalLM's data folder; when the screen next opens, those still running are listed as
 //! "from last time", with Stop, and so is anything else carrying the Code screen's dsh marks.
 use super::client::{Client, Mux, StreamMsg};
 use super::mcp::Mcp;
@@ -200,7 +200,7 @@ impl Setup {
         self.with_patch(move || mcp.patch())
     }
 
-    /// The Code screen's: LLM Panel's settings and data folder.
+    /// The Code screen's: LocalLM's settings and data folder.
     pub fn for_panel(repaint: Repaint) -> Setup {
         Setup {
             config: Box::new(|| {

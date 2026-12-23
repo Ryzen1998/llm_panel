@@ -36,7 +36,7 @@ const TAKEN_IN: Duration = Duration::from_secs(3);
 const ROW: &str = "mcp-manager";
 /// The longest a tool call may take in dsh: Node's longest timer.
 const MAX_CALL_MS: u64 = (1 << 31) - 1;
-/// LLM Panel's own server waits for the user (a screenshot's desktop question): a day.
+/// LocalLM's own server waits for the user (a screenshot's desktop question): a day.
 const PANEL_CALL_MS: u64 = 86_400_000;
 
 /// A server dsh was given, by its name there.
@@ -107,7 +107,7 @@ pub struct Mcp {
 }
 
 impl Mcp {
-    /// For dsh with `DSH_HOME` `home`; `panel`, LLM Panel's own server, if it can run.
+    /// For dsh with `DSH_HOME` `home`; `panel`, LocalLM's own server, if it can run.
     pub fn new(home: &Path, panel: Option<Panel>) -> Mcp {
         Mcp {
             home: home.to_path_buf(),
@@ -243,7 +243,7 @@ fn text(entries: &Map<String, Value>) -> String {
     format!("# Written by LocalLM: the Code screen's MCP servers. Changes here are overwritten.\n- id: {ROW}\n  config: {}\n", json!({ "servers": entries }))
 }
 
-/// LLM Panel's own server's entry.
+/// LocalLM's own server's entry.
 fn panel_entry(p: &Panel) -> Value {
     json!({
         "transport": "stdio",
@@ -403,7 +403,7 @@ mod tests {
         assert!(s["github_tools"].get("cwd").is_none());
         assert_eq!(s["docs"], json!({"transport": "streamable-http", "url": "https://example.invalid/mcp", "headers": {"Authorization": "Bearer x"}}));
         assert_eq!(s["slow"]["toolCallTimeoutMs"], 600_000);
-        // LLM Panel's own is ours, with the screenshot tool only; the user's of that name gets another
+        // LocalLM's own is ours, with the screenshot tool only; the user's of that name gets another
         assert_eq!(s["llm_panel"]["command"], "/opt/llm-panel");
         assert_eq!(s["llm_panel"]["args"], json!([plan::MCP_ARG]));
         assert_eq!(s["llm_panel"]["env"], json!({ plan::SOCK_ENV: "/run/x/panel.sock" }));

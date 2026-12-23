@@ -44,7 +44,7 @@ pub fn open_link(url: &str) -> bool {
     link_command(url).is_some_and(run_opener)
 }
 
-/// Starts the opener in a session of its own, so a browser it starts outlives LLM Panel and the
+/// Starts the opener in a session of its own, so a browser it starts outlives LocalLM and the
 /// terminal it runs in, and reaps it off the UI thread (`xdg-open` can wait for that browser).
 fn run_opener(mut cmd: std::process::Command) -> bool {
     crate::platform::desktop::allow_raise();

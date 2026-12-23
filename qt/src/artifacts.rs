@@ -1,9 +1,8 @@
-//! Artifacts inside the window (feature `webengine`), contained as the egui app's viewer kept them
-//! (CLAUDE.md, "Qt app"): the pages are made by `pages.rs` with the libraries in `assets.rs` (the
-//! viewer's page code, moved here when the viewer was removed) and served from memory on two schemes
-//! of LLM Panel's own: the page around the
+//! Artifacts inside the window (feature `webengine`), contained (CLAUDE.md,
+//! "Qt app"): the pages are made by `pages.rs` with the libraries in `assets.rs` and served from memory on two schemes
+//! of LocalLM's own: the page around the
 //! artifact on `llmpanel://localhost`, the artifact in a sandboxed frame on `lpart://localhost`,
-//! each with the viewer's CSP. The web engine may load nothing else (`allowed`, checked for every
+//! each with a CSP of its own. The web engine may load nothing else (`allowed`, checked for every
 //! request by `cpp/artifacts.cpp`), its proxy is a dead local port, and there's no channel from a
 //! page to the app.
 //!

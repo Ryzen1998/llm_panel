@@ -18,7 +18,7 @@ pub fn notify(title: &str, body: &str) {
     });
 }
 
-/// A message the user must see before LLM Panel exits ("LLM Panel didn't open").
+/// A message the user must see before LocalLM exits ("LocalLM didn't open").
 pub fn alert(title: &str, body: &str) {
     let _ = Command::new("notify-send").args(["-a", "LocalLM", title, body]).spawn();
 }
@@ -106,7 +106,7 @@ pub fn terminal_command(dir: &str, title: &str, program: &Path, args: &[&str], h
 }
 
 /// Puts LocalLM in the desktop's app list and on the user's `PATH`: a link `~/.local/bin/locallm`
-/// and `locallm.desktop`. `exe` is the installed command, `icon` its icon. The egui app's link and
+/// and `locallm.desktop`. `exe` is the installed command, `icon` its icon. LLM Panel's link and
 /// entry (`llm-panel`, `llm-panel.desktop`) go when they start a program in `exe`'s folder, so
 /// the menu shows one app, not two.
 pub fn install_launcher(home: &Path, exe: &Path, icon: &Path) {

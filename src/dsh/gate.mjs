@@ -1,7 +1,7 @@
-// LLM Panel's gate inside DeepSeek Harness (dsh), loaded from a --patch row that LLM Panel writes
+// LocalLM's gate inside DeepSeek Harness (dsh), loaded from a --patch row that LocalLM writes
 // at each start (src/dsh/gate.rs). Every tool call of every session (subagents included), every
-// question to the user and every sandbox escalation goes to LLM Panel over its socket, and a call
-// runs only on its explicit yes. Fails closed: no LLM Panel, a closed socket, an unreadable
+// question to the user and every sandbox escalation goes to LocalLM over its socket, and a call
+// runs only on its explicit yes. Fails closed: no LocalLM, a closed socket, an unreadable
 // answer, or any error is a no. Only node: builtins (bare imports don't resolve outside dsh's own
 // profile folder). It also gives dsh its web search, which LocalLM does, and has LocalLM shorten the
 // long web pages dsh fetches.
@@ -74,7 +74,7 @@ export function apply(ctx, config) {
     }
   }, 'llm-panel-gate: socket')
 
-  // One request to LLM Panel: its answer, `null` when there is none (no panel, the socket closed),
+  // One request to LocalLM: its answer, `null` when there is none (no panel, the socket closed),
   // or `{ cancelled: true }` when the turn was stopped first.
   const ask = (request, signal) => new Promise((resolve) => {
     if (signal?.aborted) return resolve({ cancelled: true })
@@ -115,7 +115,7 @@ export function apply(ctx, config) {
     }
   }
 
-  // The tools LLM Panel always refuses aren't offered to the model, subagents' included: their
+  // The tools LocalLM always refuses aren't offered to the model, subagents' included: their
   // descriptions would only take room in every prompt. Only that: a call to one still comes through
   // the hook below and gets its no, so an agent this fails for is no less guarded.
   const hide = Array.isArray(config.hide) ? config.hide.map(String) : []
@@ -135,7 +135,7 @@ export function apply(ctx, config) {
     return i < 0 ? undefined : askers.splice(i, 1)[0].callId
   }
 
-  // Every tool call, before it runs: allowed only on LLM Panel's yes.
+  // Every tool call, before it runs: allowed only on LocalLM's yes.
   ctx.on('tools/pre-execute', async (exec, next) => {
     if (exec.name === 'ask_user_question') {
       askers.push({ agent: exec.agent?.id, callId: exec.callId, first: firstOf(exec.arguments?.questions) })

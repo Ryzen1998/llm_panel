@@ -1,4 +1,4 @@
-//! The other programs LLM Panel launches and keeps an eye on: OpenCode, Aider, DeepSeek Harness and
+//! The other programs LocalLM launches and keeps an eye on: OpenCode, Aider, DeepSeek Harness and
 //! Hermes. Their processes are found by what they run (`platform::proc::find_user_procs`), so the
 //! window and the daemon agree on what's using the model.
 use crate::platform;

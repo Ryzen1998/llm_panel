@@ -1,4 +1,4 @@
-//! LLM Panel's platform layer (`src/platform/`) on its own, without the app: the same file runs on
+//! LocalLM's platform layer (`src/platform/`) on its own, without the app: the same file runs on
 //! Linux and, cross-built, on Windows.
 #[allow(dead_code, unused_imports)]
 #[path = "../src/platform/mod.rs"]
@@ -126,7 +126,7 @@ fn a_file_others_can_write_isnt_private() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// A process LLM Panel ends exits with 2: a gate killed while it waits means "no".
+/// A process LocalLM ends exits with 2: a gate killed while it waits means "no".
 #[cfg(windows)]
 #[test]
 fn processes_the_panel_ends_exit_2() {
@@ -139,7 +139,7 @@ fn processes_the_panel_ends_exit_2() {
 }
 
 /// A job made with `adopt` ends the process and what it started since, when its handle closes (the
-/// Code screen's terminal: the shell and its programs end with LLM Panel).
+/// Code screen's terminal: the shell and its programs end with LocalLM).
 #[cfg(windows)]
 #[test]
 fn closing_a_job_ends_what_it_holds() {
@@ -236,7 +236,7 @@ fn a_gone_programs_pid_reaches_nobody() {
     assert!(still, "signal_group ended a process that wasn't started from here");
 }
 
-/// A program started here that has ended but is still open here (LLM Panel's callers hold the
+/// A program started here that has ended but is still open here (LocalLM's callers hold the
 /// child until they reap it) keeps its pid: what it left running is still ended with it.
 #[cfg(windows)]
 #[test]
@@ -449,7 +449,7 @@ fn pipe_names_stay_as_they_are() {
 /// LLM_PANEL_SHOT_TEST_OUT=/x/shot.png <the platform test binary> --ignored --exact
 /// screenshot_of_the_display_the_environment_names`. `LLM_PANEL_SHOT_TEST_STOP_AFTER` (seconds)
 /// stops it partway, as the Stop button does; `LLM_PANEL_SHOT_TEST_LINGER` (seconds) keeps the
-/// program running that long afterwards, as LLM Panel would (a late answer is still awaited).
+/// program running that long afterwards, as LocalLM would (a late answer is still awaited).
 #[test]
 #[ignore]
 fn screenshot_of_the_display_the_environment_names() {

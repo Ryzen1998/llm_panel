@@ -6,7 +6,7 @@ import LlmPanel
 // The pane's Terminal: your shell in the project folder, a full terminal (TermView draws it).
 // Run types the project's Run command at its prompt (asked the first time, with a guess from the
 // project's files); Stop is Ctrl+C. It keeps running while the pane is hidden, and ends when the
-// project changes or LLM Panel quits. No approvals: it's yours.
+// project changes or LocalLM quits. No approvals: it's yours.
 Item {
     id: con
 

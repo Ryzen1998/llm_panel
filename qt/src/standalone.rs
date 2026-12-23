@@ -9,7 +9,7 @@
 //! sandbox leaves out same-origin (the page may not act as a local file), new windows, downloads
 //! and leaving the page. A link asks first, in a bar, as in the pane.
 //!
-//! What the file can't bring along: LLM Panel's dead proxy and request filter. Here the browser
+//! What the file can't bring along: LocalLM's dead proxy and request filter. Here the browser
 //! alone keeps the rules, and a page may still name a server to connect to ahead of time
 //! (`<link rel="preconnect">`: no rule covers it). The window says so before it opens one.
 #![cfg_attr(not(feature = "webengine"), allow(dead_code))]

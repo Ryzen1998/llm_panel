@@ -16,7 +16,7 @@
 //!   for the fork: commands for it go to the fork, and the fork's events come back under it
 //!   ([`Rewinds`], kept in `rewinds.json` beside the rules). Undo rewind goes back one fork.
 //! - **MCP:** before a session is made or opened, dsh's servers are set for its project
-//!   ([`super::mcp`]); their state comes from `mcpManager/watch` ([`Ev::McpReady`]). LLM Panel's
+//!   ([`super::mcp`]); their state comes from `mcpManager/watch` ([`Ev::McpReady`]). LocalLM's
 //!   own server's screenshot calls come on the gate's panel socket, matched to the calls the gate
 //!   let through.
 use super::client::{CallError, Client, Mux, StreamMsg, inner};
@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 
 /// How long dsh may take to start.
 const START_WITHIN: Duration = Duration::from_secs(150);
-/// How long dsh may take to load LLM Panel's gate once it's up.
+/// How long dsh may take to load LocalLM's gate once it's up.
 const HELLO_WITHIN: Duration = Duration::from_secs(20);
 /// A call to dsh.
 const CALL: Duration = Duration::from_secs(30);
@@ -67,7 +67,7 @@ const REMOTE: &str = "LocalLM only approves tool calls on this computer.";
 const NO_SNAPSHOT: &str = "LocalLM is in Review mode and couldn't note the project's files first, so this tool call was not run: the user couldn't have undone it. Don't retry it; tell the user.";
 const NO_GATE: &str = "LocalLM's gate didn't load in DeepSeek Harness, so the coding agent wasn't used. Try again; if it keeps happening, DeepSeek Harness may need updating.";
 const GATE_GONE: &str = "LocalLM lost its gate inside DeepSeek Harness, so the coding agent was stopped. Nothing ran without asking.";
-/// The gate went because dsh itself ended (it crashed, or something outside LLM Panel ended it).
+/// The gate went because dsh itself ended (it crashed, or something outside LocalLM ended it).
 const DSH_ENDED: &str = "DeepSeek Harness stopped by itself in the middle of the task. Nothing ran without asking.";
 
 /// dsh's sandbox for each mode.
@@ -79,7 +79,7 @@ pub fn preset(mode: ApprovalMode) -> &'static str {
     }
 }
 
-/// The screenshot tool of LLM Panel's own MCP server, as dsh names it.
+/// The screenshot tool of LocalLM's own MCP server, as dsh names it.
 fn shot_tool() -> String {
     format!("mcp__{}__{}", plan::SERVER, plan::SHOT_TOOL)
 }
@@ -293,7 +293,7 @@ struct Early {
     req: Value,
 }
 
-/// A call of LLM Panel's own MCP server the gate let through, until the server asks for it.
+/// A call of LocalLM's own MCP server the gate let through, until the server asks for it.
 struct PanelCall {
     session: String,
     call_id: Option<String>,
@@ -1631,7 +1631,7 @@ impl Worker {
         }
     }
 
-    /// A call the gate let through: a screenshot is kept until LLM Panel's own server asks for it.
+    /// A call the gate let through: a screenshot is kept until LocalLM's own server asks for it.
     fn let_through(&mut self, session: &str, tool: &str, call_id: Option<String>, input: &Value) {
         if tool == shot_tool() {
             self.panel_calls.retain(|p| p.at.elapsed() < Duration::from_secs(600));
@@ -1642,7 +1642,7 @@ impl Worker {
         }
     }
 
-    /// A call of LLM Panel's own MCP server: a screenshot the gate let through is taken on a thread
+    /// A call of LocalLM's own MCP server: a screenshot the gate let through is taken on a thread
     /// of its own (the desktop may ask the user first) and answered when it's done, or when its
     /// turn ends or is stopped first. Anything else is refused.
     fn on_panel(&mut self, ask: gate::PanelAsk) {

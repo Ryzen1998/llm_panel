@@ -1035,7 +1035,7 @@ fn panel_owns(p: &Path, project: Option<&Path>) -> bool {
     p.starts_with(&root) && !users.is_some_and(|d| p.starts_with(d))
 }
 
-/// Why a command asks for LLM Panel's own folder: it runs there, or one of its words (or what
+/// Why a command asks for LocalLM's own folder: it runs there, or one of its words (or what
 /// follows a word's `=`, or a redirection's file) is a path in it.
 fn panel_risk(words: &[String], project: Option<&Path>, cwd: Option<&Path>, resolve: &dyn Fn(&str, Option<&Path>) -> Option<PathBuf>) -> Option<String> {
     if cwd.is_some_and(|d| panel_owns(&real(d), project)) {

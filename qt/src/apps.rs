@@ -3,7 +3,7 @@
 //! (`artifact_apps.rs`); each change runs on a thread of its own and says when it's done
 //! (`finished`), then the list (`list`, JSON) is read again.
 //!
-//! At LLM Panel's start the list is read once after `sweep` (half removals and stale half
+//! At LocalLM's start the list is read once after `sweep` (half removals and stale half
 //! installs) and `repair` (launchers whose program moved now start this one).
 //!
 //! The icon is drawn by QML (`AppIcon`, grabbed at each of `artifact_apps::ICON_SIZES` into the
@@ -210,7 +210,7 @@ impl cxx_qt::Initialize for qobject::Apps {
 }
 
 /// Starts an app's program and, on a thread of its own, waits for its end (unwaited, it would stay
-/// in the process list until LLM Panel quits). Its process id.
+/// in the process list until LocalLM quits). Its process id.
 fn start(mut cmd: std::process::Command) -> Result<u32, String> {
     let mut child = cmd.spawn().map_err(|e| format!("It didn't start: {e}"))?;
     let pid = child.id();

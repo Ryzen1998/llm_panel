@@ -4,7 +4,7 @@ import LlmPanel
 
 // Settings › About (design/screens/settings-about.png): the app and its version, what runs now,
 // and the open-source parts shipped inside it, with their licences. The Code screen's agent is
-// DeepSeek Harness (a later step); the design's jcode isn't part of the Qt app.
+// DeepSeek Harness.
 SettingsSheet {
     id: pg
 

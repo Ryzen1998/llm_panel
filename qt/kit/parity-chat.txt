@@ -1,4 +1,4 @@
-# What the egui app's chat had that the Qt one gained late (the parity work), with a real keyboard
+# The parts of Chat that came last (the parity work), with a real keyboard
 # and pointer: Get a reply, a picture and a file large, Edit (the button's step, Up, Esc), Esc from
 # anywhere, the text size's keys, the summary, Compact, a folder's rename and delete, an artifact
 # saved and opened outside. Run it on a demo home seeded by parity-seed.py.

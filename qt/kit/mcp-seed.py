@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Test only: puts the MCP page's made-up data into a fake HOME (refuses the real one): LLM Panel's
+"""Test only: puts the MCP page's made-up data into a fake HOME (refuses the real one): LocalLM's
 own list (~/local-llm/mcp.json), a project with its own .mcp.json as the most recent project, and
 the settings of other apps (Claude Desktop, Claude Code, Cursor, VS Code), as in
 design/screens/mcp*.png. Nothing here is a real server: the Check under test is a stand-in.
 
 usage: mcp-seed.py HOME [found | many | none | code PORT KEY]   (after `llm-panel-qt --demo-data`, which writes
-panel-state.json). With a second word LLM Panel's own list is empty and no project has servers:
+panel-state.json). With a second word LocalLM's own list is empty and no project has servers:
   found   three servers in Claude Code (mcp-found.txt)
   many    servers in five apps, some of them the same (mcp-many.txt)
   none    no other app has any

@@ -505,7 +505,7 @@ fn stop_all_stops_every_row() {
 }
 
 /// Rows that end by themselves stay, ended, until they are dismissed: a background command's
-/// with its exit code, a loose process's without one (LLM Panel isn't its parent). A foreground
+/// with its exit code, a loose process's without one (LocalLM isn't its parent). A foreground
 /// command leaves none: its tool call's result says how it went. Ended rows keep nothing alive.
 #[test]
 fn ended_rows_stay_until_dismissed() {
@@ -1005,7 +1005,7 @@ mod backend {
         let g = gate.clone();
         let plugin_dir = home.join("llm-panel-gate");
         let cfg_home = home.clone();
-        // LLM Panel's own MCP server: this build's llm-panel
+        // LocalLM's own MCP server: this build's llm-panel
         let panel = Panel { program: PathBuf::from(env!("CARGO_BIN_EXE_locallm")), socket: gate.panel_address() };
         let mcp = Arc::new(Mcp::new(&home, Some(panel)));
         let setup = Setup {
@@ -1273,7 +1273,7 @@ mod backend {
         }
         // a plugin that throws as dsh loads it
         let mut a = start("backend-broken-gate", |dir| {
-            // (as LLM Panel's own: dsh isn't started with a plugin somebody changed)
+            // (as LocalLM's own: dsh isn't started with a plugin somebody changed)
             llm_panel_engine::dsh::home::write(&dir.join("llm-panel-gate.mjs"), b"throw new Error('broken on purpose')\n").unwrap();
         }, false);
         let e = a.until(120, |e| matches!(e, Ev::HelloOk { .. } | Ev::EngineDown { .. }));
@@ -1507,7 +1507,7 @@ mod backend {
         assert!(said(&evs).contains("Done with the flaky fetches"));
     }
 
-    /// LLM Panel's MCP files for one test, in the fake HOME's LLM Panel folder: the user's list and
+    /// LocalLM's MCP files for one test, in the fake HOME's LocalLM folder: the user's list and
     /// the answers about projects' servers. They go when dropped (the other tests run without).
     struct McpFiles(Vec<PathBuf>);
 
@@ -1532,7 +1532,7 @@ mod backend {
     /// MCP: the user's servers and a project's allowed one reach dsh's mcp-manager, run in the
     /// project's folder and are listed as processes (not counted as running); their tools ask in
     /// Ask and run in Turbo; Stop turns a server off and dsh doesn't start it again; a session in
-    /// another project gets that project's servers only. LLM Panel's own server takes the
+    /// another project gets that project's servers only. LocalLM's own server takes the
     /// screenshot tool's calls to the panel (in the jail only, where no desktop can be reached).
     #[test]
     fn mcp_servers_reach_the_agent() {
@@ -1681,7 +1681,7 @@ mod backend {
         assert!(!said(&evs).contains("HELLO"), "{}", said(&evs));
         assert!(echo_calls(&log, from.1).is_empty(), "another project's server was called");
 
-        // LLM Panel's own server: the screenshot reaches the panel and its answer comes back. Only
+        // LocalLM's own server: the screenshot reaches the panel and its answer comes back. Only
         // where no desktop can be reached (the jail: no display, no session bus)
         let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
         let no_desktop = !scope_mode()
@@ -1865,7 +1865,7 @@ mod backend {
         assert!(wait(10, || left_behind(&dsh_home, None).is_empty()), "{:?}", left_behind(&dsh_home, None));
     }
 
-    /// The memory note: dsh's first request of a session carries it (as a note from LLM Panel's
+    /// The memory note: dsh's first request of a session carries it (as a note from LocalLM's
     /// `AGENTS.md`); the user's own `~/.agents/AGENTS.md` (another app's) doesn't come in.
     #[test]
     fn the_memory_note_reaches_the_model() {

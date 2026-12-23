@@ -44,7 +44,7 @@ ApplicationWindow {
     // the server is on this machine
     readonly property bool local: /^(127\.|localhost|\[::1\])/.test(Backend.serverAddress)
     readonly property var settings: JSON.parse(Backend.settings !== "" ? Backend.settings : "{}")
-    // Settings › General › Text size: the egui app's text_size (14.5 px at 100 %), as Theme.zoom
+    // Settings › General › Text size: the setting text_size (14.5 px at 100 %), as Theme.zoom
     readonly property real textSize: settings.text_size !== undefined ? settings.text_size : 14.5
 
     // the text size's step nearest to a text_size: 90, 100, 110 or 125 %
@@ -346,7 +346,7 @@ ApplicationWindow {
         Backend.log("qt: seen " + seen);
     }
 
-    // Quitting asks while something LLM Panel started runs, or a reply is on its way (QuitPrompt):
+    // Quitting asks while something LocalLM started runs, or a reply is on its way (QuitPrompt):
     // `quitting` once it was asked.
     property bool quitting: false
     property bool drawn: false

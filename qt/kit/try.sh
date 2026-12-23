@@ -4,11 +4,11 @@
 # HTML page, a React app, a Mermaid diagram, a Markdown document and an SVG picture), and removes
 # that folder when the window closes.
 #
-# It never reads or writes your real data: ~/local-llm (chats, settings, memory, MCP, jcode) and
+# It never reads or writes your real data: ~/local-llm (chats, settings, memory, MCP) and
 # ~/.claude.json stay untouched, because the app's home (and its config, data, cache and state
 # folders) is the throwaway one. It never talks to the model server: this app's replies come from a
 # scripted server inside it (LLM_PANEL_QT_FAKE), and artifacts can't reach the network at all. It
-# has a window socket of its own, so it never brings your open LLM Panel forward or waits for it.
+# has a window socket of its own, so it never brings your open LocalLM forward or waits for it.
 # "Open in browser" opens the link in your own browser, as you.
 #
 #   qt/kit/try.sh                        the app as built (cargo build --release -p llm-panel-qt)
@@ -63,5 +63,5 @@ if [ -n "${WAYLAND_DISPLAY:-}" ]; then
 fi
 
 LLM_PANEL_QT_DEMO=1 "$app" --demo-data
-echo "LLM Panel (Qt) on made-up chats in $home; the folder goes away when you close the window."
+echo "LocalLM on made-up chats in $home; the folder goes away when you close the window."
 "$app"

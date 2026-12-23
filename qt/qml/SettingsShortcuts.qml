@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import LlmPanel
 
-// Settings › Shortcuts (design/screens/settings-shortcuts.png): every key LLM Panel answers to, in
+// Settings › Shortcuts (design/screens/settings-shortcuts.png): every key LocalLM answers to, in
 // two columns of groups (one where there is less room). The terminal's are what TermView keeps for itself (qt/cpp/terminal.cpp).
 SettingsSheet {
     id: pg

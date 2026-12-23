@@ -49,7 +49,7 @@ pub fn home() -> PathBuf {
 }
 
 /// Starts `program`, an interactive shell, in `dir` on a new ConPTY, with the app's environment
-/// plus `TERM` and `COLORTERM`, and puts it in a job that ends with LLM Panel. `unset` is
+/// plus `TERM` and `COLORTERM`, and puts it in a job that ends with LocalLM. `unset` is
 /// Linux's: on Windows the panel's own marks (DeepSeek Harness's) never reach its environment.
 pub fn spawn(program: &str, dir: &Path, size: WindowSize, _unset: &[String]) -> std::io::Result<(tty::Pty, Child)> {
     let env = HashMap::from([("TERM".to_string(), "xterm-256color".to_string()), ("COLORTERM".to_string(), "truecolor".to_string())]);
@@ -77,7 +77,7 @@ pub fn describe_exit(status: ExitStatus) -> String {
     }
 }
 
-/// Not needed here: the shell's job object ends its processes when LLM Panel goes.
+/// Not needed here: the shell's job object ends its processes when LocalLM goes.
 pub struct Watch;
 
 impl Watch {
@@ -122,7 +122,7 @@ impl Child {
 
 /// Opens the user's shell in a console window of its own, in `dir` (on Windows 11 it opens in
 /// the default terminal, Windows Terminal unless the user picked another). It stays open when
-/// LLM Panel quits.
+/// LocalLM quits.
 pub fn open_system_terminal(dir: &Path) -> Result<(), String> {
     let shell = user_shell();
     super::desktop::start_in_console(dir, "", Path::new(&shell), &[], &[]).map(drop).map_err(|e| format!("Couldn't open {shell}: {e}"))

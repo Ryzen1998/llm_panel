@@ -2,7 +2,7 @@
 //!
 //! - **The launcher button** (`App::open_dsh`) starts `dsh web --patch ~/local-llm/dsh-patch.yml`
 //!   in a terminal. The patch is rewritten at every launch: the active profile's server and model,
-//!   then LLM Panel's privacy layer (`dsh/privacy.patch.yml`), so dsh uses the local model and
+//!   then LocalLM's privacy layer (`dsh/privacy.patch.yml`), so dsh uses the local model and
 //!   sends nothing to DeepSeek. The agent's `web_fetch` stays as it was. Only dsh's own settings
 //!   are used.
 //! - **The Code screen's engine** (`run`, `client`, `procs`, `watch`) runs its own dsh under
@@ -33,7 +33,7 @@ pub mod watch;
 /// The variable dsh reads the model server's key from (`apiKeyEnv` in the patch).
 pub const API_KEY_ENV: &str = "LLAMACPP_API_KEY";
 
-/// LLM Panel's privacy layer, after the model layer: telemetry, feedback, session logs sent to
+/// LocalLM's privacy layer, after the model layer: telemetry, feedback, session logs sent to
 /// DeepSeek, DeepSeek's account and models, its web search, the Plugins page (installs, update
 /// checks, the market), recommendations and downloaded skills off. Every row it names must exist
 /// in dsh's web profile (dsh warns about a row it can't find).

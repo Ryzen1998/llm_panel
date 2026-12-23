@@ -2,7 +2,7 @@ pragma Singleton
 import QtQuick
 
 // The icons, each as one SVG path in a 24-unit box, stroked by Icon.qml. Lucide (ISC licence,
-// design/src/icons/LICENSE-lucide.txt); "mark" is LLM Panel's own.
+// design/src/icons/LICENSE-lucide.txt); "mark" is LocalLM's own.
 // GENERATED from design/src/icons/*.svg by design/src/icons_qml.py. Add an icon there, then run it again.
 QtObject {
     readonly property var paths: ({

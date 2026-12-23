@@ -1,4 +1,4 @@
-// LLM Panel's artifact pages: compiles a React artifact (JSX or TSX) with Babel and renders its default
+// LocalLM's artifact pages: compiles a React artifact (JSX or TSX) with Babel and renders its default
 // export into #root. Imports resolve to the built-in libraries; anything else says it isn't
 // available offline.
 (async function () {

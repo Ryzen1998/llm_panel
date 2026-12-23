@@ -230,7 +230,7 @@ def launchers(home):
 
 
 def real_untouched(since):
-    """Nothing written in the user's own app menu, icons, desktop or LLM Panel folder."""
+    """Nothing written in the user's own app menu, icons, desktop or LocalLM folder."""
     real = pathlib.Path(os.path.expanduser("~"))
     newer = []
     for d in (real / ".local/share/applications", real / ".local/share/icons/hicolor", real / "Desktop", real / "local-llm/apps"):

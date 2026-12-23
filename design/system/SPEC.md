@@ -1,6 +1,6 @@
-# LLM Panel design system: Graphite
+# LocalLM design system: Graphite
 
-The look of the Qt build of LLM Panel: dark, dense and exact, drawn with lines instead of shadows,
+The look of the Qt build of LocalLM: dark, dense and exact, drawn with lines instead of shadows,
 with one blue accent. This file is the rules. The values are in [TOKENS.md](TOKENS.md), the pictures in
 [`../components/`](../components) (every component and state) and [`../screens/`](../screens) (every
 screen), and the same thing in QML in the app itself, [`qt/qml/`](../../qt/qml) (section 9).
@@ -267,7 +267,7 @@ Sizes are in pixels at `Theme.zoom` 1. Each is drawn with all its states on the 
   dock shadow. A 28 px header says "APPROVAL NEEDED" and what kind; the body shows exactly what will
   run (the command in mono, or a small diff); then **Allow** (Y, primary), **Always allow** (A) and
   **Deny** (N), 28 high, with one line at the right saying what Always allow would cover.
-- **What asks in every mode** (sudo, git push, deletes outside the project, LLM Panel's own folder):
+- **What asks in every mode** (sudo, git push, deletes outside the project, LocalLM's own folder):
   the same card with its reason in amber and no Always allow.
 - **A question** (Plan mode): the same frame in accent. One button per option, numbered 1–9, and the
   composer says "Or type your own answer".
@@ -286,7 +286,7 @@ Sizes are in pixels at `Theme.zoom` 1. Each is drawn with all its states on the 
 
 - **Window**: our own title bar, a 1 px `windowBorder` (none when maximised), square corners, a 6 px
   invisible resize band. Smallest size 760 × 520, times the text size (950 × 650 at the largest).
-- **Title bar**: 36 high on `bg0`: the mark and "LLM Panel", the search-and-commands field in the
+- **Title bar**: 36 high on `bg0`: the mark and "LocalLM", the search-and-commands field in the
   middle (400 wide), the window buttons at the right. An inactive window dims the mark, the name and
   the buttons.
 - **Narrow**: nothing is ever drawn over anything else. What has no room gives up, in this order, its
@@ -327,7 +327,7 @@ Section 7 says where it shows and why.
   started, a terminal closed without one) the row says "exited" alone, and isn't red.
 - **Kinds**, one word on line 2: `background` (a command the agent left running), `terminal` (a
   terminal session), `process` (anything else the engine started, such as an MCP server). The amber
-  tag FROM LAST TIME marks one that was still alive when LLM Panel started again after a crash.
+  tag FROM LAST TIME marks one that was still alive when LocalLM started again after a crash.
 - **Address**: in the accent colour with the external-link icon (10 px). Under the pointer it is
   underlined and a tip says "Open http://localhost:5173 in your browser"; a click opens it in the
   default browser. Two addresses show, then "+2" with the rest in a tip. Only http and https
@@ -339,7 +339,7 @@ Section 7 says where it shows and why.
 - **The pane's tool row** (36 high): "6 running" (everything Stop all would stop, so a stopping one
   counts) and "1 ended"; at the right "Clear ended" (when a row has ended) and "Stop all" (when two
   or more run). One line under the last row says what the list is.
-- **After a crash**: an amber note above the rows, "LLM Panel didn't shut down cleanly last time, so
+- **After a crash**: an amber note above the rows, "LocalLM didn't shut down cleanly last time, so
   2 processes it had started are still running.", with one button, "Stop them".
 - **Empty**: the icon in a 36 px tile, "Nothing is running", and two lines on what will be listed.
 - **Status-bar item**: the last item at the right of the status bar, on every screen: a green dot
@@ -352,16 +352,16 @@ Section 7 says where it shows and why.
 - **Quit prompt** (`QuitPrompt`; `screens/quit-*.png`, `system/quit.png`): one dialog for the whole
   window, 460 wide. What quitting would end is listed in two wells, plain rows with nothing to
   press, each under a small-caps label:
-  - **"Stops when LLM Panel quits"**: a reply on its way, one to another device of the user's
+  - **"Stops when LocalLM quits"**: a reply on its way, one to another device of the user's
     ("Reply to laptop"), the coding agent's task, its processes
     (the Running list's rows, plain: address, kind, project, time; "From last time" on a row from
     last time) and one row for its MCP servers. Four processes are named, then "and 3 more".
-  - **"Can keep running"**: the local model server and the tools LLM Panel launched. Four named,
+  - **"Can keep running"**: the local model server and the tools LocalLM launched. Four named,
     then "and 2 more".
   - Then **Cancel**, which has the keyboard; **"Leave them and quit"**; the red **"Stop them and
     quit"**. "it" for one thing: "Leave it and quit", "Stop it and quit".
   - **With one group only**, no labels: a sentence says it instead ("2 processes are running;
-    quitting stops them.", "2 programs LLM Panel started are running: stop them, or leave them
+    quitting stops them.", "2 programs LocalLM started are running: stop them, or leave them
     running?"). With nothing that can keep running, **"Leave them and quit" isn't there**: it would
     do what Stop does, and a third button that changes nothing would make the user wonder what it
     keeps.
@@ -445,7 +445,7 @@ All 53 are on `screens/overview.png`. 1440 × 900 unless said.
 | `chat-remember` | the Remember this dialog |
 | `chat-think` | the Think menu over its chip |
 | `chat-palette` | the command palette with a search |
-| `chat-compare` | two models side by side, one composer (not built in the Qt app, by the user's choice, 2026-12-21; the egui app keeps it) |
+| `chat-compare` | two models side by side, one composer (not built, by the user's choice, 2026-12-21) |
 | `chat-error` | a reply cut off, and a model that didn't start |
 | `code-empty`, `code-install` | no project yet; the coding agent not installed yet |
 | `code-mcp` | a new session in a project that has its own MCP servers |
@@ -471,7 +471,7 @@ All 53 are on `screens/overview.png`. 1440 × 900 unless said.
 | `setup`, `setup-progress`, `setup-error`, `setup-nogpu`, `setup-done` | first run |
 | `window-narrow` | 1000 × 700: the sidebar as a rail, the pane at half |
 
-Choices made in these screens that the egui app doesn't have, for the owner to accept or drop:
+Choices made in these screens that LLM Panel, the older app, didn't have:
 
 - **Settings is a page**, not a dialog, with sections General, Chat, Model, Code agent, MCP servers,
   Memory, Shortcuts, About. The MCP page is its "MCP servers" section.
@@ -507,7 +507,7 @@ and leaves running is in one list, and three places show it:
   a server keeps running while the user is in Chat.
 - **Quitting asks** when something is running, and only then. The prompt names what would end and
   says which of it can be left running (the model server, the tools) and which stops either way
-  (everything of the coding agent's: it ends with LLM Panel). Cancel comes first and has the keyboard.
+  (everything of the coding agent's: it ends with LocalLM). Cancel comes first and has the keyboard.
 - **The list is the whole engine's**: every project's processes, oldest first. A process stopped
   from the list leaves it; one that ended by itself stays, dimmed, until it is taken off or the
   ended ones are cleared, so a server that died is seen.
@@ -521,7 +521,7 @@ show at all. So Settings › Code agent has them:
 - **They are a second tab, "Limits"**, beside "General" (what the section had: the engine,
   thinking effort, memory, screenshots, the projects, the terminal). Eight more rows under those
   would push the projects off the screen, and they are a different thing: the agent's own values,
-  read from it and saved to it, where General's are LLM Panel's. A section of their own in the
+  read from it and saved to it, where General's are LocalLM's. A section of their own in the
   Settings list would split "Code agent" in two.
 - **Five headings, the engine's**: Agent loop, Subagents, Subagent models, Commands, Web, and
   under them eight settings. The engine's other two (what fetches a page, what searches) have one
@@ -536,12 +536,12 @@ show at all. So Settings › Code agent has them:
 - **No "Reset all"**: each of the eight rows has its Reset, and one click that undoes all of them
   would have to ask first.
 - **General's Engine row** names DeepSeek Harness, where it is, and that it runs behind the privacy
-  layer. Its Reinstall button is gone: the harness is installed outside LLM Panel.
+  layer. Its Reinstall button is gone: the harness is installed outside LocalLM.
 - **1440 × 1000** for the Limits picture: the tab is about 880 high with one model offered. In a
   shorter window it scrolls, as every settings page does. It has no narrow picture: the column
   keeps its width at 1000 × 700. The sheet shows a row at 520 and at 400.
 
-The Code pictures drawn before these still name jcode in the status bar; the engine's name there is
+The Code pictures drawn before these still name jcode, the older app's agent, in the status bar; the engine's name there is
 data.
 
 ## 8. Words
@@ -550,7 +550,7 @@ data.
 - A button says what it does, with a verb: "Start again", "Add 2 servers", "Reject anyway".
 - An error says what happened, why if known, and what to do next. It never says only "Error".
 - Numbers carry their unit, with a space: "13.5 GB", "74 tok/s", "41 %". Times are 24-hour.
-- The app speaks about itself as "LLM Panel" and about the model by its name.
+- The app speaks about itself as "LocalLM" and about the model by its name.
 - A running clock is the one number written short, with no space before the unit: `8s`, `12m 04s`,
   `2h 03m`, `3d 04h`. Two units at most, the smaller one always two digits, so its width holds while
   it counts.
@@ -559,19 +559,19 @@ data.
   alone when the code isn't known), "failed" and "stopped". "2 running" counts everything quitting
   would stop.
 - Its sentences:
-  - quitting: the labels "Stops when LLM Panel quits" and "Can keep running"; with one group, "2
+  - quitting: the labels "Stops when LocalLM quits" and "Can keep running"; with one group, "2
     processes are running; quitting stops them." (one: "1 process is running; quitting stops it."),
     "The coding agent is in the middle of a task; quitting stops it.", "A reply is on its way:
-    quitting stops it and keeps what has come so far.", or "2 programs LLM Panel started are
+    quitting stops it and keeps what has come so far.", or "2 programs LocalLM started are
     running: stop them, or leave them running?"; rows: "Reply in “Pomodoro timer for deep work”"
     with "being written · what has come so far is kept", the task's title with "task in progress ·
     tollbooth", "2 MCP servers" with their names; buttons "Cancel", "Leave them and quit", "Stop them
     and quit" ("it" for one; "Quit" when nothing is left by the time it opens);
-  - after a crash: "LLM Panel didn't shut down cleanly last time, so 2 processes it had started are
+  - after a crash: "LocalLM didn't shut down cleanly last time, so 2 processes it had started are
     still running.", with "Stop them";
   - under the list: "Started by the coding agent, in this project or another. They keep running while
-    you're in Chat; quitting LLM Panel stops them." (the popover: "They keep running while you're in
-    Chat. Quitting LLM Panel stops them.");
+    you're in Chat; quitting LocalLM stops them." (the popover: "They keep running while you're in
+    Chat. Quitting LocalLM stops them.");
   - empty: "Nothing is running", then "Servers and commands the agent starts in the background are
     listed here, with their address, how long they have run and a Stop button.";
   - tips: "Open http://localhost:5173 in your browser", "Started 15:34" (with the day when it wasn't
@@ -676,7 +676,7 @@ Small mono text (times, counts, the status bar) has `font.wordSpacing: Theme.mon
 property of the singleton `qt/qml/Placeholders.qml`, and nowhere else. The Chat port replaced each
 with the real value and deleted the name:
 
-> **Status (2026-12-22, parity with the egui app):** nothing is stood in for any more, no control
+> **Status (2026-12-22):** nothing is stood in for any more, no control
 > shows the "not wired up" toast, and `Placeholders.qml` is deleted. What follows is the record.
 
 > **Status (2026-12-21, the Chat port's Part B):** all of these are wired to `Backend` now, and the
@@ -722,7 +722,7 @@ versions.
 > **Status (Part C):** wired now: the model's Start/Stop, its profile and context menus, the
 > engine's name, Settings (its Code agent and MCP servers pages were stand-ins then; both are wired since), Tools (a menu in
 > the kit's style: the design has no picture of it), the server's log (the kit's dialog: no picture
-> either), and a quit prompt for what LLM Panel started (egui's three choices, drawn as
+> either), and a quit prompt for what LocalLM started (three choices, drawn as
 > `quit-running`; the Running list's own prompt comes with the Code screen). Still the toast: the
 > Code tab and Ctrl+2, the setup wizard, the MCP page, comparing two models, and the pane's Save as…
 > and Open in the browser.
@@ -884,7 +884,7 @@ What the pieces ask for, as signals:
 - **Not there:** a third and later address is named in a tip but can't be opened; a process's
   output isn't shown (the row has no role for it).
 
-**The quit prompt: one for the window.** `QuitPrompt` replaces the foundation's prompt (egui's three
+**The quit prompt: one for the window.** `QuitPrompt` replaces the foundation's prompt (three
 choices over a list of names) and the Running list's (two buttons, the agent's processes). The owner
 chose to keep "Leave them and quit": closing the window may leave the model server and other things
 running. So the prompt says, for each thing it lists, whether it can be left, and promises nothing
@@ -894,10 +894,10 @@ the engine can't keep.
 
 | Listed | Cancel | Leave them and quit | Stop them and quit |
 |---|---|---|---|
-| The local model server | runs | **keeps running.** It was started detached; the next LLM Panel finds it running | stopped (`Core::shutdown(true)`), and waited for |
-| Tools LLM Panel launched (OpenCode, Aider, Hermes, DeepSeek Harness from Tools) | run | **keep running**, each in its own terminal | stopped: their process groups get SIGTERM, Hermes's dashboard `--stop` (`tools::stop_all`) |
+| The local model server | runs | **keeps running.** It was started detached; the next LocalLM finds it running | stopped (`Core::shutdown(true)`), and waited for |
+| Tools LocalLM launched (OpenCode, Aider, Hermes, DeepSeek Harness from Tools) | run | **keep running**, each in its own terminal | stopped: their process groups get SIGTERM, Hermes's dashboard `--stop` (`tools::stop_all`) |
 | A reply on its way | goes on | stops; what came so far is saved, marked stopped (`Core::shutdown`) | the same |
-| The coding agent's task | goes on | **stops**: the agent is dsh, which ends with LLM Panel | the same |
+| The coding agent's task | goes on | **stops**: the agent is dsh, which ends with LocalLM | the same |
 | Its background commands and terminals | run | **stop**: dsh ends its commands' scopes and process groups when it stops, and the sandbox's bwrap (`--die-with-parent`) ends a command whose dsh is gone, even a killed one (the engine's tests) | the same |
 | Its other processes (kind `process`: what a command left, out of its group; only under full access, Turbo) | run | **stopped** by `engine.quit` (below) | the same |
 | Its MCP servers | run | **stop**: they are dsh's children, its plumbing | the same |
@@ -911,15 +911,15 @@ time):
   whether dsh runs commands in systemd scopes (a scope is ended whole) or in process groups (a
   `setsid` server leaves the group);
 - one that survived would run with nothing to list or stop it; the next start would list it under
-  "LLM Panel didn't shut down cleanly last time", which would be false;
+  "LocalLM didn't shut down cleanly last time", which would be false;
 - dsh itself can't be left: it is started with `PR_SET_PDEATHSIG` (Linux) or in a kill-on-close job
-  (Windows), so it ends when LLM Panel does, whatever the prompt says. Keeping the agent's work
+  (Windows), so it ends when LocalLM does, whatever the prompt says. Keeping the agent's work
   alive after a quit would need the engine to detach dsh and hand it to the next run: not done, and
   not asked for.
 
 *Not sure:* MCP servers were not seen ending in a test of their own: they end because dsh closes
 them as it stops and because they are its children (and `engine.quit`'s sweep ends any that carry
-LLM Panel's MCP mark). The engine's tests saw background commands, terminals and `process` rows
+LocalLM's MCP mark). The engine's tests saw background commands, terminals and `process` rows
 end, and a `setsid` server outlive a dsh killed with SIGKILL.
 
 *When it opens*: the window's `onClosing` refuses and opens it while anything would be listed: a
@@ -1066,7 +1066,7 @@ What it asks for, as signals:
   And a model's `name` should be the model's own ("Qwen4 35B Unbound"): with one provider,
   "<provider>: <model>" says the same thing twice in a list that also shows the id.
 - **Not there:** "Reset all"; a control for what fetches or searches (one possible value each);
-  a way to add a model (they are LLM Panel's profiles).
+  a way to add a model (they are LocalLM's profiles).
 - The kit's `Field` shows a red outline only together with its own error text, which hangs under
   the field. Here the sentence stands under the hint, so `AgentSettingNumber` repeats `Field`'s
   background to get the outline. A `bad` flag on `Field` would remove that.

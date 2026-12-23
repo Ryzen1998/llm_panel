@@ -720,7 +720,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 // ---------------------------------------------------------------- attachments
 const TEXT_LIMIT: u64 = 2_000_000;
 const IMAGE_MAX_SIDE: u32 = 1280;
-/// The picture files LLM Panel attaches as pictures, by extension.
+/// The picture files LocalLM attaches as pictures, by extension.
 pub const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "bmp", "gif"];
 
 /// Whether this file is attached as a picture (by its extension).

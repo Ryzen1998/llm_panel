@@ -86,7 +86,7 @@ pub struct Places {
 }
 
 impl Places {
-    /// The places of the user LLM Panel runs as, on this system.
+    /// The places of the user LocalLM runs as, on this system.
     pub fn here() -> Result<Places, String> {
         let apps = crate::store::root().join("apps");
         if platform::WINDOWS {
@@ -817,7 +817,7 @@ pub fn remove(places: &Places, id: &str) -> Result<bool, String> {
 
 /// Finishes what was left half done: removals whose folder couldn't all go, and installs that
 /// stopped before their folder was in place (an hour old at least, so a running install is left
-/// alone). For LLM Panel's start.
+/// alone). For LocalLM's start.
 pub fn sweep(places: &Places) {
     let Ok(rd) = std::fs::read_dir(&places.apps) else { return };
     let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
@@ -831,7 +831,7 @@ pub fn sweep(places: &Places) {
     }
 }
 
-/// Makes the launchers of apps whose program is gone (LLM Panel moved, or was installed somewhere
+/// Makes the launchers of apps whose program is gone (LocalLM moved, or was installed somewhere
 /// else) start `program` instead. The ids of the apps it changed.
 pub fn repair(places: &Places, program: &Path) -> Vec<String> {
     let Ok(program) = check_program(program) else { return Vec::new() };
@@ -973,7 +973,7 @@ mod tests {
             Places::under(&self.0, system)
         }
 
-        /// A stand-in for LLM Panel's program.
+        /// A stand-in for LocalLM's program.
         fn program(&self) -> PathBuf {
             let p = self.0.join("bin dir/llm-panel-qt");
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();

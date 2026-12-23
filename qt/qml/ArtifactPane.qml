@@ -5,8 +5,8 @@ import QtWebEngine
 import LlmPanel
 import "AppText.js" as AppText
 
-// An artifact beside the chat (feature `webengine`), with the viewer's isolation (CLAUDE.md,
-// "Artifacts (Chat)"): its page comes from memory on LLM Panel's own schemes, the profile keeps
+// An artifact beside the chat (feature `webengine`), isolated (CLAUDE.md, "Qt app"): its
+// page comes from memory on LocalLM's own schemes, the profile keeps
 // nothing and downloads nothing, the page can't navigate, open windows, ask for permissions or
 // reach the app (no web channel). A link it asks to open is shown under the bar and opens only
 // from the user's click on "Open in browser" there, as in the viewer. Code shows the source. An

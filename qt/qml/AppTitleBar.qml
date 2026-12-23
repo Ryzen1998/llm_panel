@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import LlmPanel
 
-// An installed app's title bar: its icon and name where LLM Panel's has the mark and its name, the
+// An installed app's title bar: its icon and name where LocalLM's has the mark and its name, the
 // app's menu, the window buttons. Dragging its empty part moves the window and a double click
 // maximises it, through the compositor, like the main window's. A globe after the name while the
 // app can use the internet. Its last pixel row is the line under it.

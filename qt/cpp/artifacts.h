@@ -1,5 +1,5 @@
 #pragma once
-// Artifacts inside the window (feature `webengine`; CLAUDE.md, "Artifacts (Chat)"): LLM Panel's
+// Artifacts inside the window (feature `webengine`; CLAUDE.md, "Qt app"): LocalLM's
 // two schemes served from memory by the Rust side (`src/artifacts.rs`), every other request
 // blocked, and a profile that keeps nothing on disk and downloads nothing.
 #include <QElapsedTimer>

@@ -5,7 +5,7 @@ import LlmPanel
 
 // Paste JSON (design/screens/mcp-paste.png): a server's `mcpServers` block, one server, or another
 // app's whole settings file. What it holds is said as it is typed; several servers are added at
-// once, a single one opens in the editor first (as the egui app does).
+// once, a single one opens in the editor first.
 DialogPopup {
     id: d
 

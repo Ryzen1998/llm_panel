@@ -93,8 +93,8 @@ fn capture_with(get: &dyn Fn(&str) -> Option<String>, cancel: &AtomicBool) -> Re
 }
 
 /// A screenshot now would have the desktop ask the user first: the portal is the only way here,
-/// and it keeps no "yes" for LLM Panel. (A screenshot with a delay then takes a first one at once,
-/// while the user is still in LLM Panel: GNOME asks only while LLM Panel's window is in front.)
+/// and it keeps no "yes" for LocalLM. (A screenshot with a delay then takes a first one at once,
+/// while the user is still in LocalLM: GNOME asks only while LocalLM's window is in front.)
 pub fn would_ask() -> bool {
     let get = |k: &str| std::env::var(k).ok();
     for m in methods(&get) {

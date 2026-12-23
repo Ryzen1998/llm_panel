@@ -1,4 +1,4 @@
-//! Wire protocol between the headless daemon and its clients (the TUI, `llm-panel status/stop`):
+//! Wire protocol between the headless daemon and its clients (the TUI, `locallm status/stop`):
 //! one JSON object per line over a Unix socket.
 use crate::server::Status;
 use crate::store::{Attachment, Chat};

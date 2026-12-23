@@ -23,7 +23,7 @@ PAIRS = [
     ("mcp-catalog", "mcp-catalog", "mcp/mcp-catalog", "Catalog: \"database\" (the registry's answer from a test file)"),
     ("mcp-install", "mcp-install", "mcp/mcp-install", "Install from the catalog"),
     ("mcp-paste", "mcp-paste", "mcp/mcp-paste", "Paste JSON with two servers"),
-    ("setup", "setup", "setup/setup", "the setup wizard at the first run (Skip for now is egui's)"),
+    ("setup", "setup", "setup/setup", "the setup wizard at the first run (Skip for now isn't in the design)"),
     ("setup-progress", "setup-progress", "setup/setup-progress", "setup, the model downloading (scripted)"),
     ("setup-error", "setup-error", "setup/setup-error", "setup, the download stopped at 41 % (scripted)"),
     ("setup-nogpu", "setup-nogpu", "setup/setup-nogpu", "setup without an RTX 50-series card"),

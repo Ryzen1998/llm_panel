@@ -1,7 +1,7 @@
 //! Files on Windows: no permission bits but ACLs, file IDs instead of inodes, `LockFileEx`,
 //! mapped files.
 //!
-//! Who may read or write a file is in its ACL. LLM Panel's files live in the profile folder,
+//! Who may read or write a file is in its ACL. LocalLM's files live in the profile folder,
 //! whose ACL already keeps other users out, so the Unix modes it sets (0o600, 0o700) have nothing
 //! to do there; the one bit Windows has, read-only, follows the owner's write bit. Where the Linux
 //! code checks that a file is private (owner, no write for group or others), Windows reads the

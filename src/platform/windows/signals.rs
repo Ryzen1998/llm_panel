@@ -27,8 +27,8 @@ unsafe extern "system" fn on_stop(event: u32) -> BOOL {
     1
 }
 
-/// For the daemon: Ctrl+C, Ctrl+Break, closing its console, a logoff or `llm-panel stop` ask it
-/// to stop ([`stop_requested`]) instead of killing it. `llm-panel stop` sets the named event
+/// For the daemon: Ctrl+C, Ctrl+Break, closing its console, a logoff or `locallm stop` ask it
+/// to stop ([`stop_requested`]) instead of killing it. `locallm stop` sets the named event
 /// `Local\llm-panel-stop-<pid>` (see `platform::proc::signal`). (A write to a client that went
 /// away is an error on Windows, never a signal.)
 pub fn catch_stop_requests() {

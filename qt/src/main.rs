@@ -1,5 +1,4 @@
-//! LLM Panel in Qt Quick: the foundation for moving the screens from egui (CLAUDE.md, "Qt app").
-//! The engine (`llm_panel_engine`) is the egui app's own; this crate adds the QML screens, the
+//! LocalLM's window in Qt Quick (CLAUDE.md, "Qt app"). The engine is `llm_panel_engine`; this crate adds the QML screens, the
 //! QObjects they use, the chat thread that runs the engine's core for them, and artifacts inside
 //! the window (Qt WebEngine, feature `webengine`).
 #![recursion_limit = "256"] // the Code screen's `json!` blocks
@@ -48,7 +47,7 @@ use llm_panel_engine::{daemon, platform};
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
-        // LLM Panel's own MCP server, as the Code screen's coding agent runs it
+        // LocalLM's own MCP server, as the Code screen's coding agent runs it
         Some(a) if a == llm_panel_engine::plan::MCP_ARG => llm_panel_engine::plan::mcp_main(),
         Some("--version") => {
             println!("locallm-app {}", env!("CARGO_PKG_VERSION"));
@@ -82,7 +81,7 @@ fn main() {
         eprintln!("locallm-app: {e}");
         std::process::exit(2);
     }
-    // one window on the chats and settings, of either app: the egui app's lock and socket. A
+    // one window on the chats and settings (a lock and a socket). A
     // second launch brings the open window forward instead.
     let (window, listener) = match daemon::start_window() {
         daemon::WindowStart::Raised => return,

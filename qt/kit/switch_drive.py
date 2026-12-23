@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Test only, private display: the switch from LLM Panel (egui) to LocalLM, end to end.
 
-    T=<test folder> python3 -I qt/kit/switch_drive.py       # start qt/kit/up.sh first
+    T=<test folder> LLM_PANEL=<its program> python3 -I qt/kit/switch_drive.py       # start qt/kit/up.sh first
+
+LLM_PANEL is a build of LLM Panel, which is no longer in the repo: the tag last-with-llm-panel builds it
+(`cargo build --release` there makes target/release/llm-panel).
 
 In a fake home laid out like an install of LLM Panel (its program, launcher and link; settings and chats, one of
-them written by the egui app itself), it installs LocalLM with packaging/linux/install-local.sh and starts it as a
+them written by LLM Panel itself), it installs LocalLM with packaging/linux/install-local.sh and starts it as a
 user does, `locallm` on the PATH: chats and settings are there, a second start raises the window, an artifact installs
 as an app and its launcher opens it, the Code screen runs a task on DeepSeek Harness, `locallm status` answers for the
 daemon, and `--undo` puts LLM Panel back with the same data.
@@ -101,13 +104,13 @@ def main():
     # --- today's install, LLM Panel's
     for d in (BIN, LINK, home / ".local/share/applications", home / "Desktop", home / "proj/tollbooth"):
         d.mkdir(parents=True)
-    shutil.copy2(rel / "llm-panel", BIN / "llm-panel")
+    shutil.copy2(os.environ["LLM_PANEL"], BIN / "llm-panel")
     shutil.copy2(REPO / "assets/icon.svg", home / "local-llm/llm-panel.svg")
     (LINK / "llm-panel").symlink_to(BIN / "llm-panel")
     entry = f"[Desktop Entry]\nType=Application\nName=LLM Panel\nExec={BIN}/llm-panel\nIcon={home}/local-llm/llm-panel.svg\nStartupWMClass=llm-panel\n"
     (home / ".local/share/applications/llm-panel.desktop").write_text(entry)
     run(rel / "locallm-app", "--demo-data", e=dict(REALISH, LLM_PANEL_QT_DEMO="1"))
-    # the egui app writes a chat of its own, with an artifact, and saves its settings
+    # LLM Panel writes a chat of its own, with an artifact, and saves its settings
     reply = home / "reply.txt"
     reply.write_text("Make me a counter page.\n---\nHere it is.\n\n" + A.artifact("counter", "html", "Start Counter", A.COUNTER.replace("VERSION", "v1")) + "\n")
     before = data()
@@ -115,10 +118,10 @@ def main():
                                  LLM_PANEL_PROMPTS=f"MEMOFF|||ART:FAKE:{reply}|||ART:WAIT:idle|||ART:SLEEP:1"), timeout=90)
     after = data()
     new = [k for k in after if k not in before]
-    A.check(len(new) == 1, f"the egui app wrote a chat of its own: {new}")
+    A.check(len(new) == 1, f"LLM Panel wrote a chat of its own: {new}")
     title = json.loads(after[new[0]])["title"] if new else ""
     st = json.loads(after["panel-state.json"])
-    A.check(st["memory"] is False, "the egui app saved its settings (memory off)")
+    A.check(st["memory"] is False, "LLM Panel saved its settings (memory off)")
 
     # --- the script refuses while LLM Panel is open
     egui = subprocess.Popen([str(BIN / "llm-panel")], env=dict(env(), GDK_BACKEND="wayland"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -152,7 +155,7 @@ def main():
     w.step("wait:500")
     w.step(f"open:{title}")
     chats = len(list((home / "local-llm/chats").glob("*.json")))
-    A.check(any("opened" in s and "messages=2" in s for s in w.seen), f"the egui app's chat ({title!r}, of {chats}) opens with its 2 messages")
+    A.check(any("opened" in s and "messages=2" in s for s in w.seen), f"LLM Panel's chat ({title!r}, of {chats}) opens with its 2 messages")
     w.step("wait:600")
     w.shot("proof-chat")
     w.step("settings:about")
@@ -162,7 +165,7 @@ def main():
     w.step("wait:500")
     w.shot("proof-memory-off")
     w.step("settingsclose")
-    A.check(json.loads((home / "local-llm/panel-state.json").read_text())["memory"] is False, "the egui app's setting (memory off) is kept")
+    A.check(json.loads((home / "local-llm/panel-state.json").read_text())["memory"] is False, "LLM Panel's setting (memory off) is kept")
     n = len(w.seen)
     r = run("locallm", e=env())
     A.check(r.returncode == 0 and w.waitfor("raise: another launch", 10, n) is not None, "locallm again raises the open window and exits")

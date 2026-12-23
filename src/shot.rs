@@ -26,7 +26,7 @@ pub const MAX_DELAY: u64 = 30;
 pub const STOPPED: &str = "The user stopped the task before the screenshot was taken.";
 /// The call ended some other way first (the turn ended).
 pub const ENDED: &str = "The screenshot was called off before it was taken.";
-/// LLM Panel quit meanwhile.
+/// LocalLM quit meanwhile.
 pub const CLOSED: &str = "LocalLM closed before the screenshot was taken.";
 
 /// Told after every refusal and failure: the model's own attempts were what went wrong before
@@ -98,7 +98,7 @@ pub fn take(input: &Value, cancel: &AtomicBool, call: Option<&str>) -> (String, 
     let phases = Phases(call.map(String::from));
     if secs > 0 && platform::screen::would_ask() {
         phases.set(Phase::Asking);
-        // the desktop asks first: ask now, while the user is still in LLM Panel (GNOME asks only
+        // the desktop asks first: ask now, while the user is still in LocalLM (GNOME asks only
         // while its window is in front), and take the picture when the delay is over
         if let Err(e) = platform::screen::capture(cancel) {
             return (not_taken(&e), true);

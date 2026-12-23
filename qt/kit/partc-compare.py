@@ -23,7 +23,7 @@ PAGES = [
     ("settings-shortcuts", "settings-shortcuts", "settings-shortcuts", "Settings, Shortcuts"),
     ("settings-about", "settings-about", "settings-about", "Settings, About"),
     ("settings-code", "settings-code", "settings-code", "Code agent: a stand-in in this build"),
-    ("quit", "quit-running", "quit-prompt", "the quit prompt (egui's three choices in Qt)"),
+    ("quit", "quit-running", "quit-prompt", "the quit prompt (three choices)"),
 ]
 
 
@@ -61,7 +61,7 @@ for name, screen, shot, what in [("card-ready", "chat", "card-ready", "the model
 # the quit prompt's dialog, at 2x
 try:
     print("quit-dialog", "%dx%d" % crop_pair("quit-dialog", "quit-running", (480, 322, 960, 580), "quit-prompt", (481, 309, 961, 593),
-                                             "the quit prompt (the design's two choices; Qt has egui's three)"))
+                                             "the quit prompt (the design's two choices; Qt has three)"))
 except Exception as e:
     print("quit-dialog", "FAILED", e)
 

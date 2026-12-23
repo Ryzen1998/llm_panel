@@ -716,7 +716,7 @@ ApplicationWindow {
             Caption {
                 x: 40
                 y: 28
-                text: "in LLM Panel: 16 · 18 title bar · 24 · 28 list · 32 · 48 dialog · 64"
+                text: "in LocalLM: 16 · 18 title bar · 24 · 28 list · 32 · 48 dialog · 64"
             }
 
             Column {

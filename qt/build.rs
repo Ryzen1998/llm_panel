@@ -88,8 +88,7 @@ fn main() {
         qml.push(format!("qml/{f}.qml").into());
     }
 
-    // What the egui app had that the Qt app gained later (the parity work): a chat's instructions,
-    // a picture or a file large, a folder's menu.
+    // A chat's instructions, a picture or a file large, a folder's menu.
     for f in ["InstructionsDialog", "PictureView", "TextView", "FolderMenu"] {
         qml.push(format!("qml/{f}.qml").into());
     }

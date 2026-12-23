@@ -6,7 +6,7 @@ import LlmPanel
 SettingsSheet {
     id: pg
 
-    // the text sizes: Theme.zoom, and the egui app's text_size is 14.5 px at 100 %
+    // the text sizes: Theme.zoom, and the setting text_size is 14.5 px at 100 %
     readonly property var zooms: [0.9, 1, 1.1, 1.25]
     readonly property int step: {
         const z = (pg.s.text_size || 14.5) / 14.5;

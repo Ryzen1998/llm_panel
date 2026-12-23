@@ -1,6 +1,6 @@
 # LocalLM's design
 
-The look of LocalLM's Qt Quick window (LLM Panel until December 2026; some pictures still carry that name). Nothing here carries over the egui look.
+The look of LocalLM's Qt Quick window (LLM Panel until December 2026; some pictures still carry that name).
 
 - **Step 1** drew three directions (A Hearth, B Graphite, C Aurora). The owner picked **B · Graphite**.
 - **Step 2**, this folder's main content, turns Graphite into the design system: the tokens as a `Theme.qml`

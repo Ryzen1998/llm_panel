@@ -2,8 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import LlmPanel
 
-// Settings › Model (design/screens/settings-model.png): the profiles (the egui app's Models dialog:
-// add, edit, delete, use), the model on this computer (its context, when it starts and stops, its
+// Settings › Model (design/screens/settings-model.png): the profiles (add, edit, delete, use), the model on this computer (its context, when it starts and stops, its
 // file and its log) and the memory in use now.
 SettingsSheet {
     id: pg

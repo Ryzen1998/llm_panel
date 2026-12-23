@@ -1,10 +1,10 @@
 //! The XDG Desktop Portal's Screenshot, non-interactive. GNOME, KDE, wlroots desktops (through
 //! xdg-desktop-portal-wlr), Hyprland, COSMIC and the xapp desktops (Cinnamon, MATE, Xfce) answer it.
 //!
-//! The portal asks the user the first time ("Allow LLM Panel to Take Screenshots?" on GNOME 51,
+//! The portal asks the user the first time ("Allow LocalLM to Take Screenshots?" on GNOME 51,
 //! the same question in KDE's own dialog) and keeps the answer in its permission store, table
-//! `screenshot`, under the app id it gives LLM Panel: `llm-panel` when LLM Panel runs in the
-//! systemd scope its launcher gives it (`app-gnome-llm\x2dpanel-….scope`) and its desktop file is
+//! `screenshot`, under the app id it gives LocalLM: `locallm` when LocalLM runs in the
+//! systemd scope its launcher gives it (`app-gnome-locallm-….scope`) and its desktop file is
 //! installed, else the empty id that every app the portal can't name shares. Refused, the portal
 //! answers 2 at once from then on. GNOME 51 shows the question only while the asking app is the
 //! focused one: asked from behind another window, it answers 2 without asking or storing anything.
@@ -38,7 +38,7 @@ pub enum Error {
     /// command makes it ask again; `None`: the user said no just now.
     Refused { undo: Option<String> },
     /// The desktop said no without asking and keeps no "no": it would ask, but couldn't (GNOME
-    /// asks only while LLM Panel's window is in front).
+    /// asks only while LocalLM's window is in front).
     Unasked,
     /// The user closed the desktop's dialog.
     Cancelled,
@@ -60,7 +60,7 @@ pub fn screenshot(get: &dyn Fn(&str) -> Option<String>, cancel: &AtomicBool, wai
 fn request(get: &dyn Fn(&str) -> Option<String>, own: &str, cancel: &AtomicBool, wait: Duration) -> Result<PathBuf, Error> {
     let asked = SystemTime::now();
     let mut bus = Bus::session(get).map_err(|e| Error::Missing(format!("no session bus: {e}")))?;
-    // LLM Panel's own id first; the shared empty id too, as an older portal names no host app
+    // LocalLM's own id first; the shared empty id too, as an older portal names no host app
     let ids: Vec<&str> = if own.is_empty() { vec![""] } else { vec![own, ""] };
     // read before asking: a "Deny" the user gives now is kept at once too
     let before = answers(&mut bus, &ids);
@@ -173,7 +173,7 @@ fn answers(bus: &mut Bus, ids: &[&str]) -> Vec<Option<bool>> {
     })).collect()
 }
 
-/// The portal keeps a "yes" for LLM Panel taking screenshots (so it won't ask).
+/// The portal keeps a "yes" for LocalLM taking screenshots (so it won't ask).
 pub fn allowed(get: &dyn Fn(&str) -> Option<String>) -> bool {
     Bus::session(get).is_ok_and(|mut bus| answers(&mut bus, &[own_app_id(get).as_str()]) == [Some(true)])
 }
@@ -394,7 +394,7 @@ mod tests {
         // "Deny" just now, under either id
         assert_eq!(no((&[], &[("llm-panel", "no")])).0, Err(Error::Refused { undo: None }));
         assert_eq!(no((&[("", "yes")], &[("", "no")])).0, Err(Error::Refused { undo: None }));
-        // nothing kept for LLM Panel before or after: it couldn't ask (GNOME, LLM Panel's window
+        // nothing kept for LocalLM before or after: it couldn't ask (GNOME, LocalLM's window
         // not in front), whatever is kept for apps it can't name
         assert_eq!(no((&[], &[])).0, Err(Error::Unasked));
         assert_eq!(no((&[("", "yes")], &[("", "yes")])).0, Err(Error::Unasked));

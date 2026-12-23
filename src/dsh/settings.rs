@@ -1,5 +1,5 @@
 //! dsh's own settings that the Code screen offers. dsh keeps them on its Plugins page, which
-//! LLM Panel's privacy layer hides. They are read and written the way dsh's own pages do,
+//! LocalLM's privacy layer hides. They are read and written the way dsh's own pages do,
 //! through its settings controller: `settings/describe` reads every section at once, and
 //! `settings/mutate` changes one section. A write sends the revision the section was read at;
 //! dsh refuses a stale one (`SaveError::Conflict`), so the caller reads again.
@@ -405,11 +405,11 @@ fn provider_name(id: &str) -> String {
 pub struct ModelChoice {
     pub provider: String,
     pub model: String,
-    /// The model's own name, as dsh's catalog gives it ("Qwen4 35B Unbound": LLM Panel's model
+    /// The model's own name, as dsh's catalog gives it ("Qwen4 35B Unbound": LocalLM's model
     /// layer names it as the profile names it); its id when it has none. The list shows it, with
     /// `model` beside it.
     pub name: String,
-    /// The provider's name ("LLM Panel (Qwen4 35B Unbound)"); its id when it has none.
+    /// The provider's name ("LocalLM (Qwen4 35B Unbound)"); its id when it has none.
     pub provider_name: String,
 }
 
@@ -583,7 +583,7 @@ pub fn reset(client: &Client, state: &SectionState, key: &str) -> Result<Section
 mod tests {
     use super::*;
 
-    /// Trimmed from a real `settings/describe` (dsh 0.3.0-rc.2, LLM Panel's profile).
+    /// Trimmed from a real `settings/describe` (dsh 0.3.0-rc.2, LocalLM's profile).
     fn describe() -> Value {
         json!({
             "writable": true,

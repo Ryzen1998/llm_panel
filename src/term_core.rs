@@ -9,7 +9,7 @@
 //! The shell runs in a session of its own on a new PTY. Ending it ([`Session::shutdown`],
 //! Restart, another project) hangs that session up, then kills what is left after 2 seconds,
 //! except processes that ignore hang-ups on purpose (`nohup`). A process moved to a session of
-//! its own (`setsid`) isn't the terminal's any more. If LLM Panel dies, the kernel hangs the PTY
+//! its own (`setsid`) isn't the terminal's any more. If LocalLM dies, the kernel hangs the PTY
 //! up the same way. What depends on the OS is `platform::term`.
 //!
 //! What a program prints can't reach the clipboard's contents or type into the shell: a request
@@ -241,7 +241,7 @@ impl GridSize {
     }
 }
 
-/// The variables of LLM Panel's own environment that the user's shell doesn't get: the marks
+/// The variables of LocalLM's own environment that the user's shell doesn't get: the marks
 /// its coding agent's processes carry (`LLM_PANEL_DSH_HOME`, `LLM_PANEL_MCP_SERVER`), its test
 /// hooks and sockets (`LLM_PANEL_…`), and the flags it gives its web engine.
 pub fn unset_for_shell() -> Vec<String> {

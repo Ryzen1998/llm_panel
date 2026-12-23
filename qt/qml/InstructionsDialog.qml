@@ -3,7 +3,7 @@ import QtQuick.Controls.Basic
 import LlmPanel
 
 // A chat's own instructions: words the model is told in this chat only, after the global ones
-// (Settings › Chat). As the egui app's "Chat instructions…": Save keeps them, Clear takes them
+// (Settings › Chat). Save keeps them, Clear takes them
 // away. The design has no picture of it: the kit's form dialog, as the preset editor.
 FormDialog {
     id: ed

@@ -236,7 +236,7 @@ fn ignores_hup(pid: i32) -> bool {
 }
 
 /// Opens the first terminal app found, in `dir`, in a session of its own: it stays open when
-/// LLM Panel quits. The list is app.rs's, plus Ptyxis (GNOME's terminal since GNOME 47), foot
+/// LocalLM quits. The list has Ptyxis (GNOME's terminal since GNOME 47), foot
 /// and `xdg-terminal-exec` (the user's chosen terminal, which starts in the inherited folder).
 pub fn open_system_terminal(dir: &Path) -> Result<(), String> {
     let d = dir.to_string_lossy().into_owned();

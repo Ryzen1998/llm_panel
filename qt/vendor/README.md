@@ -3,8 +3,7 @@
 Artifacts run offline, so the Qt app carries the libraries they usually load from a CDN and serves them
 itself (`qt/src/assets.rs` embeds these files in the program). A page that asks for one of them by
 its CDN address gets this copy (`qt/src/pages.rs` rewrites the address); anything else fails to
-load, and the artifact pane says the page tried to reach the network. (These came from the egui app's
-artifact viewer, `viewer/`, removed on 2026-12-21.)
+load, and the artifact pane says the page tried to reach the network.
 
 Each file is the package's own build, unchanged, from the npm registry
 (`https://registry.npmjs.org/<package>/-/<name>-<version>.tgz`). Licences are in `licenses/`.

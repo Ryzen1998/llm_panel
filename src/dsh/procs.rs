@@ -8,7 +8,7 @@
 //!   kinds (subagents, workflows) are agent work, not processes, and aren't listed.
 //! - **dsh's terminals** (`terminal/watch`): a terminal the agent opened, and what runs in it.
 //! - **The processes themselves**, in a scan: dsh's own tree, and anything carrying dsh's marks
-//!   (`DSH_PROFILE_DIR` under its home, LLM Panel's `LLM_PANEL_DSH_HOME`), in a process group or
+//!   (`DSH_PROFILE_DIR` under its home, LocalLM's `LLM_PANEL_DSH_HOME`), in a process group or
 //!   systemd scope dsh made, so a server that left dsh's tree (`nohup`, `setsid`, `&`) is found.
 //!   Each command dsh runs is a process of its own under dsh ("a spawn", in its own session and
 //!   process group, or its own scope), so a spawn is matched to its job (or terminal), and what no
@@ -36,7 +36,7 @@ pub enum Kind {
     /// Anything else of the agent's that runs: a process no job or terminal accounts for.
     #[serde(alias = "Other")]
     Process,
-    /// Still running from LLM Panel's last run, which ended without stopping it (a crash).
+    /// Still running from LocalLM's last run, which ended without stopping it (a crash).
     Leftover,
     /// An app the agent opened on the user's desktop (`opened`): only its own Stop ends it.
     Desktop,
@@ -62,11 +62,11 @@ pub enum Status {
     /// Stop was pressed and its processes still run.
     Stopping,
     /// It ended by itself: with its exit code, when known. A process found in a scan has none
-    /// (LLM Panel isn't its parent), and a terminal closed without one has none either.
+    /// (LocalLM isn't its parent), and a terminal closed without one has none either.
     Exited(Option<i32>),
     /// It never started (dsh couldn't start the command or the terminal).
     Failed,
-    /// Ended by Stop (LLM Panel's, or a kill dsh made for the agent): never "exited 143".
+    /// Ended by Stop (LocalLM's, or a kill dsh made for the agent): never "exited 143".
     Stopped,
 }
 
@@ -692,7 +692,7 @@ fn normalize(s: &str) -> String {
 
 // ------------------------------------------------------------------ from last time
 
-/// The list, kept in LLM Panel's data folder so that what still runs after a crash is listed the
+/// The list, kept in LocalLM's data folder so that what still runs after a crash is listed the
 /// next time the Code screen opens.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {

@@ -1,4 +1,4 @@
-//! The compositor's own screen copy, on a Wayland connection of LLM Panel's own:
+//! The compositor's own screen copy, on a Wayland connection of LocalLM's own:
 //! `ext-image-copy-capture-v1` (the standard one: wlroots 0.19 and later, COSMIC) or else
 //! `wlr-screencopy-unstable-v1` (Sway, Hyprland, river, labwc, niri, Wayfire). It asks nobody and
 //! shows nothing. GNOME and KDE offer neither to ordinary apps; there the portal does the job.

@@ -4,10 +4,10 @@ import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 import LlmPanel
 
-// A model profile, to add or change (the egui app's Models dialog, one profile at a time): its name,
+// A model profile, to add or change (one at a time): its name,
 // where the model runs, and how to reach or start it. Saving keeps which profile is in use; Use, in
 // the list, changes that. While the model on this computer runs, its own profile can't change how it
-// starts, and it can't be deleted (as in the egui app).
+// starts, and it can't be deleted.
 // A model elsewhere is one of DeepSeek, OpenAI or Anthropic (a key and a model are all they need), or
 // another endpoint. A key saved is never shown again: only that it is set, with Replace and Remove.
 // Get the list and Check are the only buttons that send anything, and only when pressed.

@@ -1,8 +1,8 @@
-//! `Mcp`: the MCP page's data (Settings › MCP servers, design/screens/mcp*.png). It is the egui
-//! app's MCP page (`src/mcp_page.rs`) on top of the same engine code (`mcp.rs`) and the same files:
+//! `Mcp`: the MCP page's data (Settings › MCP servers, design/screens/mcp*.png). It is
+//! on top of the engine's `mcp.rs` and its files:
 //! the user's list `~/local-llm/mcp.json`, the answers about projects' own servers
 //! `~/local-llm/mcp-projects.json`, what other apps on this machine have set up (read only), and
-//! the official MCP Registry (fetched only when the Catalog tab asks). It edits LLM Panel's list;
+//! the official MCP Registry (fetched only when the Catalog tab asks). It edits LocalLM's list;
 //! which coding agent gets the servers is the Code screen's business.
 //!
 //! Check asks the Code screen's DeepSeek Harness (its mcp-manager's probe: connect, list the

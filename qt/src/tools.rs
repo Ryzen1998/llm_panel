@@ -1,7 +1,7 @@
-//! Tools: the programs the sidebar's Tools menu opens in a terminal, wired to the model in use, as
-//! the egui app's Tools dialog does: OpenCode, DeepSeek Harness (with its privacy layer, `dsh.rs`)
+//! Tools: the programs the sidebar's Tools menu opens in a terminal, wired to the model in
+//! use: OpenCode, DeepSeek Harness (with its privacy layer, `dsh.rs`)
 //! and Aider in a project's folder, and Hermes Agent's own screen in the home folder. And what the
-//! quit prompt names and "Quit and stop them" stops, as the egui app's quit prompt does.
+//! quit prompt names and "Quit and stop them" stops.
 //!
 //! Under test a tool never opens: the session's launcher is [`stand_in`], which says what would
 //! run and starts a stand-in that quitting can stop by its process group, and that goes by itself
@@ -53,12 +53,12 @@ impl Tool {
         self != Tool::Hermes
     }
 
-    /// It is offered here: Hermes Agent and DeepSeek Harness only on Linux, as in egui.
+    /// It is offered here: Hermes Agent and DeepSeek Harness only on Linux.
     pub fn offered(self) -> bool {
         !matches!(self, Tool::Hermes | Tool::Dsh) || cfg!(target_os = "linux")
     }
 
-    /// Its program, if it is installed where the egui app looks for it.
+    /// Its program, if it is installed.
     pub fn program(self) -> Option<PathBuf> {
         match self {
             Tool::Hermes => apps::hermes_installed().then(apps::hermes_bin),
@@ -108,7 +108,7 @@ fn key_or(prof: &ModelProfile, none: &str) -> String {
 }
 
 /// What `tool` runs in `dir` for the model of `prof` with an `n_ctx`-token context. Writes the
-/// files it reads first, as the egui app does: OpenCode's config (merged into the user's), DeepSeek
+/// files it reads first: OpenCode's config (merged into the user's), DeepSeek
 /// Harness's patch (the model, then the privacy layer: rewritten at every launch), and Aider's
 /// model metadata.
 pub fn plan(tool: Tool, dir: &str, prof: &ModelProfile, n_ctx: u64) -> Result<Launch, String> {
@@ -200,7 +200,7 @@ pub fn stand_in(l: &Launch) -> Result<Child, String> {
     c.spawn().map_err(|e| format!("Couldn't start the stand-in: {e}"))
 }
 
-/// What quitting would leave running, as the egui app's quit prompt names it: the local model
+/// What quitting would leave running: the local model
 /// (`local_model`, its profile's name, when it runs), the coding agents the panel launched (found by
 /// what they run), and the tools this window opened that are still
 /// open. `own_only` (under test): only what this window started, found by nothing else.
@@ -229,8 +229,7 @@ pub fn running(local_model: Option<&str>, opened: &mut Vec<(String, Child)>, own
     items
 }
 
-/// Stops what [`running`] names but the model (the core stops that), as the egui app's "Stop all
-/// & quit" does: the coding agents the panel launched, and the tools this window opened (their process groups: the terminal and what it runs). `own_only` (under test):
+/// Stops what [`running`] names but the model (the core stops that): the coding agents the panel launched, and the tools this window opened (their process groups: the terminal and what it runs). `own_only` (under test):
 /// only the tools this window opened.
 pub fn stop_all(opened: &mut Vec<(String, Child)>, own_only: bool) {
     if !own_only {
@@ -265,11 +264,11 @@ mod tests {
     }
 
     #[test]
-    fn each_tool_runs_as_the_egui_app_runs_it() {
+    fn each_tool_runs_for_the_model_in_use() {
         // (HOME is read by the engine: this test's process runs alone, in a home of its own)
         if std::env::var_os("LLM_PANEL_QT_TOOLS_CHILD").is_none() {
             let out = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "tools::tests::each_tool_runs_as_the_egui_app_runs_it", "--nocapture", "--test-threads=1"])
+                .args(["--exact", "tools::tests::each_tool_runs_for_the_model_in_use", "--nocapture", "--test-threads=1"])
                 .env("LLM_PANEL_QT_TOOLS_CHILD", "1")
                 .output()
                 .unwrap();
@@ -377,7 +376,7 @@ mod tests {
         assert_eq!(running(None, &mut opened, true), Vec::<String>::new());
     }
 
-    /// This app never starts a Hermes dashboard (the egui app does): one that runs is somebody
+    /// This app never starts a Hermes dashboard (LLM Panel did): one that runs is somebody
     /// else's, so quitting neither names nor stops it.
     #[cfg(unix)]
     #[test]

@@ -1,4 +1,4 @@
-# LLM Panel's privacy layer for DeepSeek Harness, written after the model layer into
+# LocalLM's privacy layer for DeepSeek Harness, written after the model layer into
 # ~/local-llm/dsh-patch.yml at every launch (`dsh::launch_patch`). It comes after the user's own
 # settings, so it wins over them. Only dsh's own settings: no file of dsh's is changed.
 # Nothing here goes to DeepSeek. The agent's web_fetch, which reads pages directly, stays.

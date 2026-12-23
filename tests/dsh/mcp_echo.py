@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test only: a tiny MCP server on stdio (one JSON-RPC message per line), for the dsh engine's
 tests. Its one tool, `shout {text}`, answers the text in capitals with where it runs: the server
-name LLM Panel marked it with (LLM_PANEL_MCP_SERVER), its folder and its pid. It never contacts
+name LocalLM marked it with (LLM_PANEL_MCP_SERVER), its folder and its pid. It never contacts
 anything.
 
 usage: mcp_echo.py [LOGFILE]   (each call is logged to LOGFILE as one JSON line)

@@ -1,4 +1,4 @@
-//! `ChatListModel`: the saved chats as the egui sidebar lists them (the pinned ones; the folders,
+//! `ChatListModel`: the saved chats as the sidebar lists them (the pinned ones; the folders,
 //! each with its chats unless it is folded; the rest by day: Today, Yesterday, …), and what the
 //! sidebar does with them: rename, delete, pin, folders, search. The list comes from the chat
 //! thread (`hub.rs`), which keeps it current.
@@ -87,7 +87,7 @@ pub mod qobject {
         fn row_of(self: &ChatListModel, id: &QString) -> i32;
         #[qinvokable]
         fn rename(self: &ChatListModel, id: &QString, title: &QString);
-        /// Deletes the chat, as the egui app does.
+        /// Deletes the chat.
         #[qinvokable]
         fn remove(self: &ChatListModel, id: &QString);
         #[qinvokable]
@@ -102,7 +102,7 @@ pub mod qobject {
         /// Renames a folder; its chats go with it.
         #[qinvokable]
         fn rename_folder(self: &ChatListModel, name: &QString, to: &QString);
-        /// Folds the folder in the list, or unfolds it (kept in the settings, as the egui app does).
+        /// Folds the folder in the list, or unfolds it (kept in the settings).
         #[qinvokable]
         fn toggle_folder(self: &ChatListModel, name: &QString);
         /// Searches the chats' titles and messages; the answer comes as `found`.

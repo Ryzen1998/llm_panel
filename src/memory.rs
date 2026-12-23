@@ -44,7 +44,7 @@ fn decode(bytes: &[u8]) -> String {
 /// Remember this) are all kept.
 static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// The same between programs (two LLM Panels, the daemon): a lock on the folder, which goes with the
+/// The same between programs (two LocalLMs, the daemon): a lock on the folder, which goes with the
 /// handle. One that can't be had within a second is done without. A text editor takes no lock: what
 /// it saves in the few milliseconds of a change is lost.
 fn lock_folder() -> Option<std::fs::File> {
@@ -59,7 +59,7 @@ fn lock_folder() -> Option<std::fs::File> {
     Some(f)
 }
 
-/// Reads the note, changes it and writes it back, with no other change of LLM Panel's between.
+/// Reads the note, changes it and writes it back, with no other change of LocalLM's between.
 /// `change` gives the new text, or `None` to leave the note as it is.
 pub fn change<T>(change: impl FnOnce(String) -> Result<(Option<String>, T), String>) -> Result<T, String> {
     let _held = CHANGING.lock().unwrap_or_else(|e| e.into_inner());

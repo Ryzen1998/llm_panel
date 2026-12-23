@@ -2,7 +2,7 @@
 
 // Text that comes from outside (an artifact's title or page, the model's chat titles, a name the user
 // typed) goes into styled or rich text only through esc(): a Text reading rich text loads what an
-// <img> names, from the network too, in LLM Panel's own process, where the artifact's wall
+// <img> names, from the network too, in LocalLM's own process, where the artifact's wall
 // doesn't reach. Every other Text that shows such a string is Text.PlainText.
 
 function esc(s) {

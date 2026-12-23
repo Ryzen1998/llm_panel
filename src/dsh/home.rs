@@ -1,9 +1,9 @@
 //! What the Code screen's dsh loads from its own home (`~/local-llm/dsh-code`), and that nobody but
-//! LLM Panel changes it. A plugin named in one of those files runs inside dsh beside the gate and
+//! LocalLM changes it. A plugin named in one of those files runs inside dsh beside the gate and
 //! could switch it off, in every mode; dsh reads them at its start, and again about 2 s after one
 //! changes (`dsh-hmr`, which waits for a file to settle).
 //!
-//! - The files LLM Panel writes there (patches, the gate's plugin, the Always-allow rules) go
+//! - The files LocalLM writes there (patches, the gate's plugin, the Always-allow rules) go
 //!   through [`write`]: they must hold what it wrote.
 //! - The profile's own layer (`profiles/web/cordis.patch.yml`) is dsh's: the Limits page's values
 //!   are saved there. dsh also saves the model of a session as its default there when that's the one
@@ -28,14 +28,14 @@ const LOOKS: u32 = 2;
 /// How long dsh may take to stop before it's killed.
 const STOP_WITHIN: Duration = Duration::from_millis(700);
 
-/// What LLM Panel wrote, by file (`None`: the file shouldn't be there).
+/// What LocalLM wrote, by file (`None`: the file shouldn't be there).
 static WROTE: LazyLock<Mutex<BTreeMap<PathBuf, Option<Vec<u8>>>>> = LazyLock::new(Default::default);
 
 fn wrote() -> MutexGuard<'static, BTreeMap<PathBuf, Option<Vec<u8>>>> {
     WROTE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Writes one of LLM Panel's files in dsh's home (whole or not at all, for the user only).
+/// Writes one of LocalLM's files in dsh's home (whole or not at all, for the user only).
 pub fn write(path: &Path, text: &[u8]) -> Result<(), String> {
     let mut w = wrote();
     crate::mcp::write_private(path, text)?;
@@ -43,7 +43,7 @@ pub fn write(path: &Path, text: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs `save`, which writes `path` itself, and takes what's there after it as LLM Panel's.
+/// Runs `save`, which writes `path` itself, and takes what's there after it as LocalLM's.
 pub fn saved<T>(path: &Path, save: impl FnOnce() -> T) -> T {
     let mut w = wrote();
     let r = save();
@@ -51,7 +51,7 @@ pub fn saved<T>(path: &Path, save: impl FnOnce() -> T) -> T {
     r
 }
 
-/// Notes `path` as it is found when it's read. One changed since LLM Panel last wrote it stays
+/// Notes `path` as it is found when it's read. One changed since LocalLM last wrote it stays
 /// wrong until it's gone: the coding agent's Try again reads it anew, and mustn't take it on.
 pub fn found(path: &Path) {
     let mut w = wrote();
@@ -61,7 +61,7 @@ pub fn found(path: &Path) {
     }
 }
 
-/// Why dsh mustn't run on `home`, if it mustn't: a file there that isn't as LLM Panel or dsh
+/// Why dsh mustn't run on `home`, if it mustn't: a file there that isn't as LocalLM or dsh
 /// itself leaves it.
 pub fn check(home: &Path) -> Result<(), String> {
     let odd = |p: &Path, what: &str| {

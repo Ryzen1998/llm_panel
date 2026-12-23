@@ -1,7 +1,7 @@
 import QtQuick
 import LlmPanel
 
-// The sidebar's Tools menu, as the egui app's Tools dialog: Hermes Agent's own screen, and
+// The sidebar's Tools menu: Hermes Agent's own screen, and
 // OpenCode, DeepSeek Harness and Aider in a project's folder (a page of the recent projects and
 // Open folder…), each opened in a terminal and wired to the model in use. A tool that isn't
 // installed is faint and says so. Right and Left go into a tool's page and back.

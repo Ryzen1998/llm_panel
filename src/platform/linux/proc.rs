@@ -13,7 +13,7 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
 /// Linux has no hidden helpers (see `platform::run_helper_if_asked`).
 pub fn helper_main(_args: &[String]) {}
 
-/// Starts `cmd` leading a process group of its own: a Ctrl+C in a terminal LLM Panel runs in
+/// Starts `cmd` leading a process group of its own: a Ctrl+C in a terminal LocalLM runs in
 /// doesn't reach it, and [`signal_group`] reaches it and what it starts.
 pub fn spawn_group(cmd: &mut Command) -> std::io::Result<Child> {
     cmd.process_group(0).spawn()
