@@ -1217,7 +1217,7 @@ whole story; here is what is still worth knowing.
     and with them any program the project's git settings name. `src/dsh/code.patch.yml` turns it off, with the card in dsh's own window that shows it. Review, Rewind and
     Compact never used it. A dsh without these rows only warns. The button's dsh keeps both.
   - Stop with a plan open read as a normal end once that git no longer held the turn up (0 of 20 read as stopped). See "Stop" under "Approval modes".
-  - Jail tests: `tests/dsh/stop_tests.rs` (12 kinds of wait, each 20 of 20, and again with two busy threads on two processors; `LLM_PANEL_STOP_ROUNDS`, `LLM_PANEL_STOP_LOAD`) and
+  - Jail tests: `tests/dsh/stop_tests.rs` (14 kinds of wait, each 20 of 20, and again with two busy threads on two processors; `LLM_PANEL_STOP_ROUNDS`, `LLM_PANEL_STOP_LOAD`) and
     `own_programs_tests.rs` (a marker in the git settings; every program dsh starts by itself: only LocalLM's MCP server, and `systemd-run` once, before the agent's first command). Kit: `code-stop.txt`.
   - Seen and left: a message sent during a task that the agent hadn't read at Stop goes back to the composer, but dsh keeps it too (`keepInbox`) and gives it to the model with the next one.
 - **2026-12-23, two small Code faults**:
