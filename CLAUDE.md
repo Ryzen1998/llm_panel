@@ -63,6 +63,7 @@ project; ignore it here.
 | `old_artifacts.rs` | Artifact blocks: the parser (also while a block streams) and `to_markdown`. The window shows the blocks as artifacts; the TUI, Copy and Export as titled code blocks. |
 | `store.rs` | Settings, chats, attachments (JSON, backward compatible). |
 | `server.rs` | Finds the model server through `/proc` (`-m serve.server`), starts it detached, stops it with signals, polls its state: every 1.5 s, 5 s while the window hasn't the keyboard, 10 s while it's hidden, without `nvidia-smi` then (`Seen`, `set_seen`: the Qt window only; a server that loads or stops is always watched at 1.5 s, and coming back looks at once). A profile's own server (Start's "already running", Stop's target, the status) is the one whose command line names the profile's port, `--port N` or `--port=N` (`profile_server_pid`); the whole model file name decides only for a server that names no port. `find_pid` (port or model file) is setup's "any server running". |
+| `pictures.rs` | Pictures made small enough for Glimmer (see "Pictures" under "Glimmer"). |
 | `glimmer.rs` | Glimmer, the second local model: its folder, presets, key, what a failed load says, who uses it (see "Glimmer"). `setup/glimmer.rs`: its setup. |
 | `setup.rs`, `setup/` | Setup (see there). `all.rs`: the choice, what's missing, the run, for the window and the terminal (`all/cli.rs`); `setup.rs`: LocalLM itself, Basalt, cuBLAS, Qwen4, OpenCode; `glimmer.rs`; `agent.rs`: dsh. |
 | `keys.rs` | API keys: `~/local-llm/.keys/keys.json`, apart from the settings (see "Models from companies"), and the check that no call names them. |
@@ -110,10 +111,20 @@ project; ignore it here.
 - **In use** (idle stop, the question): its open connections and the last request in its log (`glimmer::usage`).
 - **Think:** Off and Low are `low` (Chat's Off also caps the thought at 0 tokens; dsh can't), High `high`, Max `xhigh`. With Off, Chat keeps the scrap it
   thinks all the same to itself (`Live::hushed` in `core.rs`): never shown, stored or timed, unless it's all that came (`ONLY_THOUGHT`). Code's chip says Low there. LocalLM sends no sampling of its own.
+- **Pictures:** its engine reads one in a single go on the card, up to 3.2 megapixels, which Fast has no room for: a bare 500, its reason only in `server.log`,
+  a moment later. So none above `Preset::picture_blocks` (blocks of 28 x 28 pixels; **the one table, careful guesses, not measured yet**) reaches it.
+  - By the preset picked, never by what's free: a picture must give the same bytes in every request, or the engine reads the conversation again. Automatic has Fast's.
+  - Chat (`api::fit_pictures`) and the share switch (`serve::smaller`) go through `pictures::fit`: whole blocks as the engine cuts them (`muse_smart_resize`), PNG stays
+    PNG and JPEG JPEG, one at a time, results kept (128 MB). One within the limit or that can't be read goes on as it came; one above 64 megapixels is refused.
+    The request's text is never written anew (`pictures::exchange` changes only the addresses): the keys' order is part of the prompt. dsh does it itself (`requestImagePixelBudget`).
+  - One that doesn't fit all the same (`glimmer::picture_didnt_fit` reads the log): plain words, once. Another device gets a 400, since programs try a 500 again;
+    the Code screen's comes through `gate.mjs` (`failed`). Any other failure stays as it is.
+  - Not covered: programs on this computer that ask port 8099 themselves (Hermes, OpenCode, Aider), and films.
+  - **To measure** (15 minutes, the real card, LocalLM's model stopped): `tests/glimmer_pictures.rs`, its header has the command. It says which numbers to put into the table.
 - **Setup** (`setup/glimmer.rs`; see "Setup"): the engine at a pinned commit, PyTorch for the toolkit there is (cu130 for 13, cu128 for 12.8), the build, model and
   drafter at pinned revisions with SHA-256 (`glimmer-files.txt`). `.locallm-setup.json` marks a folder setup made; any other is only looked at. Run with stand-ins only, never whole for real.
 - **Tests:** `tests/glimmer.rs` (core, `tests/glimmer/stand_in.py`), `tests/glimmer_setup.rs` (`sources.py` for GitHub, the package index and Hugging Face; wants uv and Python 3.12),
-  `tests/glimmer_real.rs` (ignored: the real engine and card, by hand). Kit: `glimmer.txt`, `glimmer-real.txt` (the window on one that runs; headers say how).
+  `tests/glimmer_real.rs` and `tests/glimmer_pictures.rs`' `measure` (ignored: the real engine and card, by hand). Kit: `glimmer.txt`, `glimmer-pictures.txt`, `glimmer-real.txt` (the window on one that runs; headers say how).
 
 ## Setup (Linux)
 - **One run for everything** (`setup/all.rs`): `Part`s in order (LocalLM itself, Qwen4, Glimmer, the agent, OpenCode), one `Choice`, events. The window's page
@@ -533,7 +544,7 @@ The state and its rules are the engine's (`code_state.rs`); the agent is dsh (`s
   disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`; the window's, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; the command's (`cli/tests/`: `command.rs`, `install.rs`, `plan_mcp.rs`); `tests/platform.rs` (one ignored: a real screenshot, below),
-  `tests/platform_boundary.rs`, `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`), `tests/glimmer*.rs`, `tests/setup_all.rs` and 64 in
+  `tests/platform_boundary.rs`, `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`), `tests/glimmer*.rs`, `tests/setup_all.rs` and 65 in
   `tests/dsh_engine.rs` (two ignored; the real dsh, run in the jail by `tests/dsh/run-engine-tests.sh`; without the jail
   they pass without doing anything). `LLM_PANEL_DSH_TEST_OUT=<repo>/target/dsh-engine-test-<n>` gives a part of the jail
   suite a folder of its own, so parts run side by side (keep that name: some tests check it); run
@@ -1189,6 +1200,10 @@ Linux x64 is what ships. The Windows bodies (10 from 1903 on, 11) are kept for t
 ## Recent changes
 Installed on the user's PC: the code of `82c5001` (2026-12-23, 11:29). `main` has everything below, but for branches said to be not merged. Git has the
 whole story; here is what is still worth knowing.
+- **2026-12-23, pictures fit Glimmer** (`claude/glimmer-pictures`): a 3.2 megapixel picture from another device ran out of the card's memory, and its
+  program tried it again for ever. Pictures are made smaller before Glimmer gets them, on all three ways in, and one that doesn't fit is told once, in words (see "Pictures"
+  under "Glimmer"). Stand-in engines and the real dsh in the jail only: the limits are guesses until `tests/glimmer_pictures.rs` has run on the real card. Seen and left: Chat's
+  attaching ignores a photo's EXIF turn, for every model.
 - **2026-12-23, one app** (`claude/one-app`): LLM Panel (egui), its agent jcode and its Windows zip are out of the repo. What
   LocalLM does is unchanged.
 - **2026-12-23, setup as one** (`claude/setup-all`): Qwen4, Glimmer or both, the coding agent and OpenCode (no longer ticked) on one page and in one run, also in the

@@ -76,6 +76,10 @@ name = "glimmer"
 path = "../tests/glimmer.rs"
 
 [[test]]
+name = "glimmer_pictures"
+path = "../tests/glimmer_pictures.rs"
+
+[[test]]
 name = "glimmer_real"
 path = "../tests/glimmer_real.rs"
 

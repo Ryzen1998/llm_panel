@@ -28,6 +28,7 @@ pub mod links;
 pub mod mcp;
 pub mod md_parse;
 pub mod memory;
+pub mod pictures;
 pub mod plan;
 pub mod platform;
 pub mod programs;

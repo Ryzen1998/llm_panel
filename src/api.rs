@@ -1,6 +1,7 @@
 //! OpenAI-compatible calls to llama-server (or any remote OpenAI-compatible endpoint):
 //! streaming replies, compaction summaries, and title generation.
 use crate::effort::Effort;
+use crate::glimmer::Preset;
 use crate::repaint::Repaint;
 use crate::store::{Chat, Compact, Message, ModelProfile, Settings};
 use crate::vendor::{Vendor, api as company};
@@ -452,6 +453,23 @@ fn post(agent: &ureq::Agent, url: &str, api_key: &str, body: &Value) -> Result<u
     req.send(body.to_string())
 }
 
+/// Makes the pictures small enough for Glimmer (`pictures`); other models get them as they are. If
+/// there are some, [`in_words`] wants what this gives.
+fn fit_pictures(p: &ModelProfile, messages: &mut [Value]) -> Option<(Preset, u64)> {
+    let preset = p.picture_preset()?;
+    crate::pictures::of(messages).next()?;
+    crate::pictures::fit_messages(messages, preset.picture_blocks());
+    Some((preset, crate::glimmer::log_end()))
+}
+
+/// Glimmer's bare 500 in words, if it was a picture the graphics card had no room for.
+fn in_words(room: Option<(Preset, u64)>, e: String) -> String {
+    match room {
+        Some((p, from)) if e.starts_with("HTTP 500") && crate::glimmer::picture_didnt_fit(from) => p.no_room_for_picture(),
+        _ => e,
+    }
+}
+
 /// What a refused request's answer says: OpenAI's form, or Glimmer's (`{"detail": …}`).
 fn said(v: &Value) -> Option<String> {
     v["error"]["message"].as_str().or_else(|| v["detail"].as_str()).map(String::from).or_else(|| v["detail"][0]["msg"].as_str().map(String::from)).map(plain)
@@ -513,10 +531,13 @@ pub fn stream_reply(profile: ModelProfile, messages: Vec<Value>, sampling: Sampl
         if let Some(seed) = sampling.seed {
             obj.insert("seed".into(), json!(seed));
         }
-        let body = Value::Object(obj);
+        let mut body = Value::Object(obj);
         let url = profile.completions_url();
         let (tx2, c3, repaint2) = (tx.clone(), c2.clone(), repaint.clone());
-        let r = unless_cancelled(&c2, move || run_stream(&url, &profile.api_key, body, &tx2, &c3, &repaint2));
+        let r = unless_cancelled(&c2, move || {
+            let room = body["messages"].as_array_mut().and_then(|m| fit_pictures(&profile, m));
+            run_stream(&url, &profile.api_key, body, &tx2, &c3, &repaint2).map_err(|e| in_words(room, e))
+        });
         // a stop is a normal end, not an error, even one that broke the connection
         let r = match r {
             Some(r) if !c2.load(Ordering::Relaxed) => r,
@@ -755,6 +776,7 @@ pub fn compact(
                 // (tokens of thinking aren't part of the summary)
                 return if text.is_empty() { Err("the model returned an empty summary".into()) } else { Ok((text, toks.map_or(n, |t| t.min(n.max(1))))) };
             }
+            let room = fit_pictures(&profile, &mut messages);
             let agent = CancelAgent::new(&c2);
             // (whether another try may help, why)
             let was_cut = std::cell::Cell::new(false);
@@ -792,6 +814,7 @@ pub fn compact(
                 let plain = summary_body(&profile, &messages, Effort::Off, room);
                 if again && plain != body && !c2.load(Ordering::Relaxed) { ask(&plain).map_err(|(_, why)| why) } else { Err(why) }
             })
+            .map_err(|e| in_words(room, e))
         });
         let r = match r {
             // (a server's words can repeat the key it was sent)

@@ -800,7 +800,7 @@ pub fn image_attachment(img: image::DynamicImage, name: String) -> Result<Attach
 
 /// The image's colours with its transparent parts on white, as a browser shows them. (Dropping the alpha channel
 /// would leave the colour transparent pixels happen to hold, often black: a copied logo or diagram goes dark.)
-fn on_white(img: image::DynamicImage) -> image::RgbImage {
+pub(crate) fn on_white(img: image::DynamicImage) -> image::RgbImage {
     if !img.color().has_alpha() {
         return img.into_rgb8();
     }

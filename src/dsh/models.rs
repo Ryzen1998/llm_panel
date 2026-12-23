@@ -78,6 +78,8 @@ pub struct Route {
     /// What it takes, for a company's model.
     pub facts: Option<crate::vendor::Model>,
     pub key: Option<Key>,
+    /// The preset its pictures are held to (`crate::pictures`), for Glimmer.
+    pub pictures: Option<crate::glimmer::Preset>,
 }
 
 impl Route {
@@ -117,6 +119,7 @@ pub fn routes(profs: &[&ModelProfile], n_ctx: u64) -> Vec<Route> {
                 },
                 facts,
                 key: Key::of(p),
+                pictures: p.picture_preset(),
             }
         })
         .collect()
@@ -151,14 +154,18 @@ fn endpoint(p: &ModelProfile, r: &Route, gated: bool) -> String {
     // the local model's own Think levels, sent as Chat sends them (`reasoning_effort` none, low,
     // high, max; Basalt reads max as xhigh), High unless a session picks another; a remote server
     // gets none of it, as in Chat
-    let (route, levels) = if p.is_remote {
-        ("", "")
+    let (mut route, levels) = if p.is_remote {
+        (String::new(), "")
     } else if p.is_glimmer() {
         // (its own words for them; it has no "off")
-        ("        reasoning: \"high\"\n", "            reasoningEfforts:\n              off: \"low\"\n              low: \"low\"\n              high: \"high\"\n              max: \"xhigh\"\n")
+        ("        reasoning: \"high\"\n".into(), "            reasoningEfforts:\n              off: \"low\"\n              low: \"low\"\n              high: \"high\"\n              max: \"xhigh\"\n")
     } else {
-        ("        reasoning: \"high\"\n", "            reasoningEfforts:\n              off: \"none\"\n              low: \"low\"\n              high: \"high\"\n              max: \"max\"\n")
+        ("        reasoning: \"high\"\n".into(), "            reasoningEfforts:\n              off: \"none\"\n              low: \"low\"\n              high: \"high\"\n              max: \"max\"\n")
     };
+    // (dsh makes pictures smaller itself, the same way each time)
+    if let Some(p) = r.pictures {
+        route.push_str(&format!("        requestImagePixelBudget: {}\n", p.picture_pixels()));
+    }
     // no key: dsh wants one all the same, and gets "local" from its environment
     let key = if gated && r.key.is_some() { NO_KEY_ENV } else { API_KEY_ENV };
     format!(
@@ -309,14 +316,19 @@ mod tests {
         let text = endpoint(&g, &r[0], true);
         assert!(text.contains("http://127.0.0.1:8099/v1") && text.contains("contextWindow: 262144") && text.contains(NO_KEY_ENV), "{text}");
         assert!(text.contains("off: \"low\"") && text.contains("max: \"xhigh\"") && !text.contains("none"), "{text}");
+        // its pictures' limit, by the preset
+        assert!(text.contains("\n        requestImagePixelBudget: 882000\n"), "{text}");
+        let low = ModelProfile { preset: "low".into(), ..g.clone() };
+        assert!(endpoint(&low, &routes(&[&low], 1)[0], true).contains("requestImagePixelBudget: 1764000\n"));
         // the one in use has nothing of it
         let text = endpoint(&q, &routes(&[&q], 131_072)[0], true);
+        assert!(!text.contains("requestImage"), "{text}");
         assert!(text.contains("off: \"none\"") && !text.contains(NO_KEY_ENV), "{text}");
     }
 
     #[test]
     fn only_the_modes_model_gets_a_request() {
-        let r = |id: &str, provider: &str, goes: Option<&str>| Route { profile: id.into(), provider: provider.into(), model: "m".into(), name: id.into(), goes_to: goes.map(Into::into), context: 1, local: false, facts: None, key: None };
+        let r = |id: &str, provider: &str, goes: Option<&str>| Route { profile: id.into(), provider: provider.into(), model: "m".into(), name: id.into(), goes_to: goes.map(Into::into), context: 1, local: false, facts: None, key: None, pictures: None };
         let routes = [r("local", "llamacpp", None), r("claude", "anthropic", Some("Anthropic")), r("gpt", "openai", Some("OpenAI"))];
         let picks = Picks { plan: Some("claude".into()), build: Some("local".into()) };
         assert_eq!(picks.route(&routes, ApprovalMode::Plan).unwrap().profile, "claude");

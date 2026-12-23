@@ -6,8 +6,9 @@
 //! everything once its connection is gone.
 //!
 //! Lines, one JSON object each. From the plugin: `{"type":"hello","nonce","pid"}`, then
-//! `{"type":"pre_tool"|"approval"|"question"|"model"|"search","id",…}` (`model`: a request about to go
-//! to a model; `search`: the words of a `web_search` call, which the panel looks up) and `{"type":"cancel","id"}` (the turn was
+//! `{"type":"pre_tool"|"approval"|"question"|"model"|"search"|"page"|"failed","id",…}` (`model`: a request about to go
+//! to a model; `search`: the words of a `web_search` call, which the panel looks up;
+//! `failed`: Glimmer answered such a request with a 500, and the answer may say why) and `{"type":"cancel","id"}` (the turn was
 //! stopped while it waited). To it: `{"id","allow":bool,"reason"?}` for a tool call or an
 //! escalation (for a request to a model also its `key`), `{"id","answers":[…]}` or `{"id","dismissed":true}` for a question,
 //! `{"id","answers":[{"sources":[…]}|{"error"}]}` for a search, one per query.
@@ -343,7 +344,7 @@ pub fn refusal(req: &Value, why: &str) -> Option<Value> {
         Some("question") => json!({"id": id, "dismissed": true}),
         Some("search") => json!({"id": id, "error": why}),
         // (the page as dsh gives it)
-        Some("page") => json!({"id": id}),
+        Some("page" | "failed") => json!({"id": id}),
         Some("pre_tool" | "approval" | "model") => json!({"id": id, "allow": false, "reason": why}),
         _ => return None,
     })

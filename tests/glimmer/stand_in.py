@@ -7,11 +7,13 @@ stand_in.py -m ...          the engine itself, as those scripts start it
 
 HOME/card            the card's free memory in MiB when nothing runs (15000 if missing)
 HOME/behave          words: load=SECONDS, oom=fast|all (out of memory while loading), stubborn (SIGTERM
-                     does nothing), silent (ends while loading with nothing to say)
+                     does nothing), silent (ends while loading with nothing to say), pictures=N (a picture of
+                     more than N blocks of 28 x 28 pixels ends as the real one's does when the card is full;
+                     broken: another failure, for each picture)
 HOME/starts.jsonl    each start: {t, kind, ctx, kv, draft, port, others: engines that ran then}
 HOME/requests.jsonl  each POST: {kind, path, auth, body}
 """
-import json, os, signal, sys, threading, time
+import base64, json, os, signal, struct, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KEY = "stand-in-key-0123456789"
@@ -73,6 +75,25 @@ print(', '.join(str(v.get(k.strip(), '')) for k in q.split(',')))
 """, 0o755)
 
 
+def blocks(url):
+    """How many blocks the real engine would cut a PNG or JPEG into (about: it rounds to the picture's shape)."""
+    b = base64.b64decode(url.split(",", 1)[1])
+    if b[:4] == b"\x89PNG":
+        w, h = struct.unpack(">II", b[16:24])
+    else:
+        i = 2
+        while b[i + 1] not in (0xC0, 0xC1, 0xC2):
+            i += 2 + struct.unpack(">H", b[i + 2:i + 4])[0]
+        h, w = struct.unpack(">HH", b[i + 5:i + 9])
+    return min(4096, max(1, round(w / 28)) * max(1, round(h / 28)))
+
+
+def fails(why, inside):
+    """As the real one: the answer first, then the trace in its log."""
+    time.sleep(0.15)
+    print(f"HTTP handler error {why.split(':')[0]}\nTraceback (most recent call last):\n  File \"x.py\", line 1, in {inside}\n    y()\ntorch.{why}", file=sys.stderr, flush=True)
+
+
 def main():
     home = os.environ["STAND_IN_HOME"]
     args = sys.argv[1:]
@@ -111,6 +132,7 @@ def main():
         log = os.path.join(folder, ".work/tabby/logs", time.strftime("%Y-%m-%d_%H-%M-%S_1.log"))
         write(log, "")
     state = {"n": 0, "busy": 0}
+    one = threading.Lock()
 
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -169,6 +191,24 @@ def main():
             last = last if isinstance(last, str) else json.dumps(last)
             state["busy"] += 1
             try:
+                pics = [p["image_url"]["url"] for m in body.get("messages", []) if isinstance(m.get("content"), list) for p in m["content"] if p.get("type") == "image_url"]
+                if glimmer and pics and "pictures" in behave:
+                    most = max(map(blocks, pics))
+                    broken = behave["pictures"] == "broken"
+                    # (the card's memory a picture takes stays taken, as in the real one)
+                    with one:
+                        state["most"] = max(state.get("most", 0), 14300 + most // 4)
+                        with open(mine + ".new", "w") as f:
+                            f.write(str(state["most"]))
+                        os.replace(mine + ".new", mine)
+                    if broken or most > int(behave["pictures"]):
+                        b = b"Internal Server Error"
+                        self.send_response(500)
+                        self.send_header("Content-Type", "text/plain; charset=utf-8")
+                        self.send_header("Content-Length", str(len(b)))
+                        self.end_headers()
+                        self.wfile.write(b)
+                        return fails("OSError: image file is truncated" if broken else "OutOfMemoryError: CUDA out of memory. Tried to allocate 379.69 MiB. GPU 0 has a total capacity of 15.52 GiB of which 120.00 MiB is free.", "get_image_embeddings")
                 if "[[full]]" in last:
                     return self.say(400, {"error": {"message": "CUDA out of memory. Tried to allocate 20.00 MiB."}})
                 if not body.get("stream"):
