@@ -1,6 +1,7 @@
 [package]
 name = "llm-panel-qt"
 version = "0.3.0"
+license = "MIT"
 edition = "2024"
 description = "LocalLM's window, in Qt Quick (the program locallm-app; the command locallm runs it)"
 

@@ -1,6 +1,7 @@
 [package]
 name = "llm-panel"
 version = "0.3.0"
+license = "MIT"
 edition = "2024"
 
 # A workspace of its own, so a checkout inside another one (a worktree) builds by itself.

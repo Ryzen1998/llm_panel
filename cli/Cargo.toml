@@ -1,6 +1,7 @@
 [package]
 name = "locallm"
 version = "0.3.0"
+license = "MIT"
 edition = "2024"
 description = "LocalLM's command: the terminal UI, the daemon, status, stop, setup and the Code screen's own MCP server, with no Qt; with no subcommand it opens the window (locallm-app, beside it)"
 
