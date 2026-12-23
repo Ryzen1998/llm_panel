@@ -50,7 +50,8 @@ PROMPT='%F{blue}%~%f %F{8}main%f %F{green}❯%f '
 Z
 # a repository of its own: inside the worktree's ignored target/, git would call every file ignored
 [ -d "$P/.git" ] || git -C "$P" init -q
-python3 -I "$REPO/tests/dsh/fake_llm.py" "$PORT" "$T/llm.jsonl" > "$T/fake_llm.out" 2>&1 &
+# CODE_LLM=FILE: another scripted model in its place (readme/code_llm.py)
+python3 -I -B "${CODE_LLM:-$REPO/tests/dsh/fake_llm.py}" "$PORT" "$T/llm.jsonl" > "$T/fake_llm.out" 2>&1 &
 LLM=$!
 trap 'kill $LLM 2>/dev/null' EXIT INT TERM
 for i in $(seq 1 50); do python3 -I -c "import socket; socket.create_connection(('127.0.0.1',$PORT),0.2).close()" 2>/dev/null && break; sleep 0.1; done

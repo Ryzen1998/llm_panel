@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Balcony planting calendar</title>
+<style>
+  :root { --bg: #14171a; --card: #1b1f23; --line: #2a3036; --text: #e8ebe6; --dim: #98a19c; --sow: #7fa8d9; --out: #6fbf8b; --eat: #e9a15b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 26px 26px 30px; background: var(--bg); color: var(--text); font: 14px/1.45 Inter, system-ui, sans-serif; }
+  h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.01em; }
+  .sub { margin: 3px 0 18px; color: var(--dim); }
+  .now { display: flex; gap: 16px; align-items: center; padding: 14px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+  .now b { min-width: 92px; font-size: 20px; font-weight: 600; }
+  .now p { margin: 0; color: var(--dim); }
+  .now p span { color: var(--text); }
+  input[type=range] { width: 100%; margin: 16px 0 4px; accent-color: var(--out); }
+  .row { display: grid; grid-template-columns: 104px 1fr; align-items: center; height: 38px; border-top: 1px solid var(--line); }
+  .row.head { height: 26px; border: 0; color: var(--dim); font-size: 11.5px; }
+  .months { position: relative; display: grid; grid-template-columns: repeat(12, 1fr); height: 100%; align-items: center; text-align: center; }
+  .bar { position: absolute; height: 8px; border-radius: 4px; top: 50%; margin-top: -4px; }
+  .mark { position: absolute; top: 0; bottom: 0; background: rgba(255, 255, 255, .055); }
+  .sow { background: var(--sow); } .out { background: var(--out); } .eat { background: var(--eat); }
+  .key { display: flex; gap: 18px; margin-top: 16px; color: var(--dim); font-size: 12.5px; }
+  .key i { display: inline-block; width: 18px; height: 8px; border-radius: 4px; margin-right: 7px; }
+</style>
+</head>
+<body>
+<h1>Balcony planting calendar</h1>
+<p class="sub">South-facing, pots only, last frost around mid-May</p>
+<div class="now"><b id="month"></b><p id="todo"></p></div>
+<input type="range" id="at" min="0" max="11" value="4" aria-label="Month">
+<div id="plan"></div>
+<div class="key"><span><i class="sow"></i>Sow indoors</span><span><i class="out"></i>Plant outside</span><span><i class="eat"></i>Harvest</span></div>
+<script>
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+// [first month, last month], both counted from 0
+const PLANTS = {
+  "Tomatoes": { sow: [2, 3], out: [4, 5], eat: [6, 9] },
+  "Peppers": { sow: [1, 2], out: [4, 5], eat: [7, 9] },
+  "Basil": { sow: [3, 3], out: [4, 6], eat: [5, 8] },
+  "Lettuce": { sow: [1, 1], out: [2, 4], eat: [4, 6] },
+  "Radishes": { out: [2, 3], eat: [4, 5] },
+  "Strawberries": { out: [3, 3], eat: [5, 6] },
+  "Bush beans": { out: [4, 6], eat: [7, 8] },
+  "Chard": { sow: [2, 2], out: [3, 5], eat: [6, 10] },
+  "Lamb's lettuce": { out: [7, 8], eat: [9, 11] },
+};
+const WORDS = { sow: "Sow", out: "Plant out", eat: "Harvest" };
+const plan = document.getElementById("plan"), at = document.getElementById("at");
+
+function draw() {
+  const m = Number(at.value);
+  document.getElementById("month").textContent = MONTHS[m];
+  const now = Object.entries(WORDS).map(([kind, word]) => {
+    const names = Object.keys(PLANTS).filter(n => PLANTS[n][kind] && PLANTS[n][kind][0] <= m && m <= PLANTS[n][kind][1]);
+    return names.length ? `${word} <span>${names.join(", ").toLowerCase()}</span>` : "";
+  }).filter(Boolean);
+  document.getElementById("todo").innerHTML = now.join("<br>") || "Nothing to do. Plan next year.";
+  const mark = `<div class="mark" style="left:${m / 12 * 100}%;width:${100 / 12}%"></div>`;
+  plan.innerHTML = `<div class="row head"><span></span><div class="months">${MONTHS.map(n => `<span>${n[0]}</span>`).join("")}</div></div>` +
+    Object.entries(PLANTS).map(([name, p]) => `<div class="row"><span>${name}</span><div class="months">${mark}` +
+      Object.entries(p).map(([kind, [a, b]], i) => {
+        const shift = kind === "eat" ? 6 : -6;
+        return `<div class="bar ${kind}" style="left:${a / 12 * 100 + .6}%;width:${(b - a + 1) / 12 * 100 - 1.2}%;transform:translateY(${shift}px)"></div>`;
+      }).join("") + `</div></div>`).join("");
+}
+at.addEventListener("input", draw);
+draw();
+</script>
+</body>
+</html>

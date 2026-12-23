@@ -1,0 +1,21 @@
+# One theme (THEME) for the README's picture of a dark and a light one (stage.sh theme.txt).
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_LOAD_MS=300
+mark loaded
+app wait:500
+app setting:theme="THEME"
+app resize:900x850
+app settings:model
+app editprofile:0
+app editor:name=Qwen4 35B Unbound
+app editor:save
+app wait:300
+app settingsclose
+do startmodel
+do serverwait:ready
+app open:How long until savings double
+app wait:600
+app top
+app unfocus
+app wait:400
+do shot:SHOTS/raw/theme-THEME.png
+quit

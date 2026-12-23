@@ -1,0 +1,20 @@
+# The README's picture of Settings, Model, with "Use from my other devices" on (stage.sh share.txt).
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_LOAD_MS=300 LLM_PANEL_QT_SHARE_ADDR=127.0.0.5 LLM_PANEL_QT_SHARE_STATUS=HOMEDIR/ts.json
+mark loaded
+app wait:500
+app setting:theme="THEME"
+app resize:1200x760
+app settings:model
+app editprofile:0
+app editor:name=Qwen4 35B Unbound
+app editor:save
+do startmodel
+do serverwait:ready
+app setting:auto_start=true
+app setting:idle_unload_mins=20
+app setting:share=true
+app wait:1200
+do settingsscroll:363
+app wait:400
+do shot:SHOTS/raw/share-THEME.png
+quit

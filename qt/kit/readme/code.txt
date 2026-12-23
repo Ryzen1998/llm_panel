@@ -1,0 +1,44 @@
+# The README's pictures of the Code screen: a finished change with its diff, and a plan (CODE=1 stage.sh code.txt).
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_LOAD_MS=300
+mark loaded
+app wait:500
+app setting:theme="THEME"
+app resize:1360x850
+app settings:model
+app editprofile:0
+app editor:name=Qwen4 35B Unbound
+app editor:save
+app wait:300
+app settingsclose
+do startmodel
+do serverwait:ready
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/projects/shelf"}
+app codewait:ready
+app codeact:mode:{"mode":"review"}
+app codeact:newSession
+app codesend:Where are the books stored?
+app codewait:idle
+app codeact:newSession
+app codeact:mode:{"mode":"plan"}
+app codesend:I want to see when I finished a book. How would you do it?
+app codewait:plan
+app codepane:
+app resize:1080x780
+app wait:3500
+mark planned
+do shot:SHOTS/raw/plan-THEME.png
+app codeact:stop
+app codewait:idle
+app resize:1360x850
+app codeact:newSession
+app codeact:mode:{"mode":"review"}
+app codesend:Add a --json option to "shelf list", with a test.
+app codewait:review
+app codewait:idle
+app codepane:changes
+app wait:800
+app codestate
+mark built
+do shot:SHOTS/raw/code-THEME.png
+quit
