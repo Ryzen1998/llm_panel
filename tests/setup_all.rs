@@ -2,7 +2,7 @@
 //! every place it fetches from (`tests/glimmer/sources.py`): Basalt's release, cuBLAS, Qwen4's file, Glimmer's
 //! repository, packages and files, and an npm registry with a made-up dsh. The real curl, git, uv, npm and
 //! node run. Each test has a process and a home of its own. Without uv with a Python 3.12, npm and a Node.js
-//! that's new enough they pass without doing anything.
+//! that's new enough, or without bwrap, they pass without doing anything.
 #![cfg(target_os = "linux")]
 use llm_panel_engine::setup::all::{Choice, Ev, Look, Part, Sources, first_page, run, run_with, unfinished};
 use llm_panel_engine::setup::{CANCELLED, agent, glimmer, has_qwen, needs_setup};
@@ -41,6 +41,9 @@ fn alone(name: &str, f: impl FnOnce(&mut T)) {
         f(&mut T { root: home.join("local-llm"), home, src });
         return;
     }
+    if llm_panel_engine::platform::sys::which("bwrap").is_none() {
+        return println!("left out: it wants bwrap");
+    }
     let pythons = Command::new("uv").args(["python", "dir"]).env("HOME", account_home()).env_remove("XDG_DATA_HOME").output().ok().map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
     let pythons = pythons.filter(|p| std::fs::read_dir(p).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().starts_with("cpython-3.12")));
     let (Some(pythons), agent::Node::Ok(_)) = (pythons, agent::node()) else {
@@ -70,14 +73,16 @@ fn alone(name: &str, f: impl FnOnce(&mut T)) {
     write(&home.join("unpacked/locallm-app"), "#!/bin/sh\n");
     // (a link: a copy just written can be "busy" while another test starts its own)
     std::fs::hard_link(std::env::current_exe().unwrap(), &me).unwrap();
-    let mut cmd = Command::new(&me);
+    // a process list of its own: in there the account's own model server isn't seen, which couldn't be told
+    // from one of this home's, and setup leaves a running one alone
+    let mut cmd = Command::new("bwrap");
+    cmd.args(["--dev-bind", "/", "/", "--die-with-parent", "--unshare-pid", "--proc", "/proc"]);
     if name == "a_disk_that_fills_up_is_said" {
-        // (3 MB for LocalLM's folder; the made-up model alone has 4. A process list of its own: in there the account's
-        // own model server couldn't be told from one of this home's, and setup leaves a running one alone)
+        // (3 MB for LocalLM's folder; the made-up model alone has 4)
         std::fs::create_dir(home.join("local-llm")).unwrap();
-        cmd = Command::new("bwrap");
-        cmd.args(["--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc", "--size", "3000000", "--tmpfs"]).arg(home.join("local-llm")).arg("--").arg(&me);
+        cmd.args(["--size", "3000000", "--tmpfs"]).arg(home.join("local-llm"));
     }
+    cmd.arg("--").arg(&me);
     let out = cmd
         .args(["--exact", name, "--nocapture"])
         .env_clear()
@@ -313,9 +318,6 @@ fn no_network_and_wrong_sums_are_said_plainly() {
 
 #[test]
 fn a_disk_that_fills_up_is_said() {
-    if llm_panel_engine::platform::sys::which("bwrap").is_none() {
-        return println!("left out: it wants bwrap for a small disk");
-    }
     alone("a_disk_that_fills_up_is_said", |t| {
         let r = t.run(&ALL, |_| false);
         assert_eq!(r.of(Part::Qwen).as_ref().unwrap_err(), "The disk is full. Make room, then try again: it carries on from here.");
