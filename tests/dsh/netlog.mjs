@@ -44,7 +44,7 @@ dns.promises.lookup = function (host, ...rest) {
 }
 
 const cp = require('node:child_process')
-for (const name of ['spawn', 'execFile', 'exec', 'fork']) {
+for (const name of ['spawn', 'execFile', 'exec', 'fork', 'spawnSync', 'execFileSync', 'execSync']) {
   const orig = cp[name]
   cp[name] = function (file, ...rest) {
     const args = Array.isArray(rest[0]) ? rest[0].slice(0, 6) : []

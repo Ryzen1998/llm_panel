@@ -1,0 +1,12 @@
+# What the Code screen's dsh leaves out, after the privacy layer (`dsh::code_patches`). A row that
+# another version of dsh hasn't got is only a warning in its log: it starts all the same.
+
+# dsh's list of the files a turn changed, for the card in its own window. It ran `git add --all` and
+# `git write-tree` in the project at the start and end of every turn, in every mode, outside the
+# sandbox and without asking the gate, so a program the project's git settings name (core.fsmonitor, a
+# clean filter) ran too. LocalLM's Review keeps its own copies (review.rs), and Rewind forks the session.
+- id: workspace-changes
+  disabled: true
+# That card, which would wait for the list for good.
+- id: ui-deliverables
+  disabled: true

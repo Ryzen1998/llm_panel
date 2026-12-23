@@ -101,6 +101,17 @@ impl Jobs {
 /// dsh before it never finished.
 const OUTCOME_UNKNOWN: &str = "TOOL_OUTCOME_UNKNOWN";
 
+/// What a call reads as that a stop ended, by the code dsh gives its result: it never ran (its card was
+/// up, or it stood behind one), or it was cut short. dsh's own words name neither the task nor the stop.
+fn ended_by_stop(data: &Value) -> Option<&'static str> {
+    match data.pointer("/error/code").and_then(Value::as_str)? {
+        "ABORTED_BEFORE_DISPATCH" => Some("The task was stopped, so this tool call was not run."),
+        // (a question's own words for it; LocalLM closes one unanswered only at a stop)
+        "ABORTED" | "ASK_ABORTED" | "ASK_CANCELLED" => Some(crate::code_state::CUT_SHORT),
+        _ => None,
+    }
+}
+
 /// What a step whose command was in the background shows once the dsh that ran it is gone
 /// ([`crate::code_state`] says the same when it sees dsh go).
 pub fn with_dsh(row_id: String) -> Background {
@@ -682,6 +693,9 @@ impl Conv {
                 self.done.insert(id.clone());
                 let error = failed.then(|| {
                     let t = text.strip_prefix("Error: ").unwrap_or(&text).trim().to_string();
+                    if let Some(why) = ended_by_stop(d) {
+                        return why.to_string();
+                    }
                     if t.is_empty() { d.pointer("/error/code").and_then(Value::as_str).unwrap_or("failed").to_string() } else { t }
                 });
                 let together = failed && self.begun.get(&id).is_some_and(|n| *n <= self.begun_at_failure);
@@ -842,6 +856,7 @@ pub fn history(records: &[Value], images: &HashMap<String, Image>) -> Vec<Row> {
                 // the call a dsh that died never finished: worded so that the screen shows
                 // it "not finished" (what it did is unknown)
                 let text = if d.pointer("/error/code").and_then(Value::as_str) == Some(OUTCOME_UNKNOWN) { format!("Error: {})", crate::code_state::TOOL_MISSING) } else { text };
+                let text = ended_by_stop(d).map(|why| format!("Error: {why}")).unwrap_or(text);
                 if let Some(&i) = calls.get(&id) {
                     rows[i].0.content = text;
                 }
@@ -916,6 +931,23 @@ pub fn unfinished(records: &[Value]) -> Vec<HistoryTool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What Stop ended reads as stopped, or as not run, live and in the session's history: never as a
+    /// failure with dsh's words for it.
+    #[test]
+    fn what_a_stop_ended_reads_as_stopped() {
+        for (code, words, want) in [("ABORTED_BEFORE_DISPATCH", "tool call aborted before dispatch", "The task was stopped, so this tool call was not run."), ("ABORTED", "tool call aborted", "interrupted"), ("ASK_ABORTED", "the turn was stopped", "interrupted")] {
+            let call = json!({"callId": "c1", "name": "bash", "arguments": "{\"command\":\"ls\"}"});
+            let result = json!({"message": {"toolCallId": "c1", "isError": true, "content": [{"type": "text", "text": format!("Error: {words}")}]}, "error": {"name": "AbortError", "code": code}});
+            let mut c = Conv::default();
+            let mut out = vec![];
+            c.frame("s", &json!({"type": "event", "event": {"seq": 1, "type": "tool/call", "data": call}}), &mut out);
+            c.frame("s", &json!({"type": "event", "event": {"seq": 2, "type": "tool/result", "data": result}}), &mut out);
+            assert!(out.iter().any(|e| matches!(e, Ev::ToolDone { error: Some(e), .. } if e == want)), "{out:?}");
+            assert_eq!(ended_by_stop(&result), Some(want));
+        }
+        assert_eq!(ended_by_stop(&json!({"error": {"code": "ENOENT"}})), None);
+    }
 
     fn ev(seq: u64, kind: &str, data: Value) -> Value {
         json!({"type": "event", "event": {"type": kind, "seq": seq, "time": 0, "data": data}})

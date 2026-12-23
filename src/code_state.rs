@@ -2802,7 +2802,7 @@ impl CodeState {
                         s.state = match &error {
                             None if cut_short => StepState::Stopped,
                             None => StepState::Done,
-                            Some(e) if e.eq_ignore_ascii_case("interrupted") => StepState::Stopped,
+                            Some(e) if e.eq_ignore_ascii_case(CUT_SHORT) => StepState::Stopped,
                             Some(_) => StepState::Failed,
                         };
                     }
@@ -3240,6 +3240,11 @@ impl CodeState {
                         s.state = StepState::Denied;
                         s.decision = why.starts_with(USER_DENIED).then_some(PermissionDecision::Deny);
                         s.error = Some(why.trim().to_string());
+                    } else if m.content.strip_prefix("Error: ") == Some(CUT_SHORT) {
+                        // it ran, or was asked, when the task was stopped
+                        s.output.clear();
+                        s.state = StepState::Stopped;
+                        s.error = Some(CUT_SHORT.into());
                     } else if m.content.trim_start_matches("Error: ").starts_with(TOOL_MISSING) {
                         // the stand-in result of a call that never finished
                         s.output.clear();
@@ -3823,6 +3828,9 @@ fn now_ms() -> i64 {
 pub const USER_DENIED: &str = "The user denied this tool call.";
 /// How LocalLM's words for a call it never let run end (`dsh::backend`, `dsh::gate`).
 const NOT_RUN: &str = "so this tool call was not run.";
+
+/// The error of a call a stop cut short (`dsh::conv`).
+pub const CUT_SHORT: &str = "interrupted";
 
 /// The words of Plan mode's refusals at the gate (`dsh::policy`): "Blocked: LocalLM is in
 /// Plan mode, which is read-only, …" (or LLM Panel, LocalLM's name before, in older sessions).
@@ -5543,11 +5551,18 @@ pub(crate) mod tests {
             assert_eq!(s.state, StepState::Denied);
             assert!(s.refused_in_plan() && s.output.is_empty(), "{old}");
             // so do a command the user denied, and one stopped while its card was up
-            for (said, decision) in [(USER_DENIED, Some(PermissionDecision::Deny)), ("The user stopped the task, so this tool call was not run.", None)] {
+            for (said, decision) in [(USER_DENIED, Some(PermissionDecision::Deny)), ("The user stopped the task, so this tool call was not run.", None), ("The task was stopped, so this tool call was not run.", None)] {
                 let mut c = screen();
                 c.rebuild(vec![tool_msg("c1", "bash", serde_json::json!({"command": "touch x"}), &format!("Error: {said}"))]);
                 let Item::Step(s) = &c.items[0] else { panic!() };
                 assert!(s.state == StepState::Denied && s.decision == decision && !s.refused_in_plan(), "{said}");
+            }
+            // a command, a plan and a question the stop cut short
+            for name in ["bash", "exit_plan_mode", "ask_user_question"] {
+                let mut c = screen();
+                c.rebuild(vec![tool_msg("c1", name, serde_json::json!({"command": "sleep 9"}), "Error: interrupted")]);
+                let Item::Step(s) = &c.items[0] else { panic!() };
+                assert!(s.state == StepState::Stopped && s.output.is_empty() && !s.unfinished, "{name}");
             }
             // a command that ran and failed is still a command that ran
             let Item::Step(s) = &c.items[2] else { panic!() };

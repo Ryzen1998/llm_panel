@@ -52,6 +52,12 @@ const HELLO_WITHIN: Duration = Duration::from_secs(20);
 const CALL: Duration = Duration::from_secs(30);
 /// How often a session's events are read again for how a command it left running ended.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
+/// How long dsh may take to answer Stop: it does so at once, unless it stands still.
+const STOP_WITHIN: Duration = Duration::from_secs(5);
+/// Stop unanswered: how long the turn has to end all the same before dsh is asked once more
+/// ([`STOP_AGAIN`]), then ended.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+const STOP_AGAIN: Duration = Duration::from_secs(2);
 /// A compaction (a model call).
 const COMPACT: Duration = Duration::from_secs(900);
 /// The loop guard: the same call failing the same way this many times in a row stops the turn
@@ -69,6 +75,9 @@ const NO_GATE: &str = "LocalLM's gate didn't load in DeepSeek Harness, so the co
 const GATE_GONE: &str = "LocalLM lost its gate inside DeepSeek Harness, so the coding agent was stopped. Nothing ran without asking.";
 /// The gate went because dsh itself ended (it crashed, or something outside LocalLM ended it).
 const DSH_ENDED: &str = "DeepSeek Harness stopped by itself in the middle of the task. Nothing ran without asking.";
+
+/// dsh answered neither Stop nor the question after it.
+const DIDNT_STOP: &str = "DeepSeek Harness didn't stop when it was asked to, so LocalLM ended it. Nothing that waited for you ran.";
 
 /// dsh's sandbox for each mode.
 pub fn preset(mode: ApprovalMode) -> &'static str {
@@ -206,12 +215,21 @@ struct Sess {
     asked: Option<u64>,
     /// Subagents that were let change something since then.
     helpers: HashSet<String>,
+    /// Stop was pressed and the turn hasn't ended yet: what it still asks gets a no ([`Worker::cancel`]).
+    stopped: bool,
+    /// dsh didn't answer that: when it's asked again.
+    stop_by: Option<Instant>,
 }
 
 impl Sess {
     /// A turn runs, or a message is on its way to start one.
     fn works(&self) -> bool {
         self.conv.in_turn || self.queued > 0
+    }
+
+    /// The stopped turn ended, or another begins.
+    fn stop_over(&mut self) {
+        (self.stopped, self.stop_by) = (false, None);
     }
 }
 
@@ -551,6 +569,7 @@ impl Worker {
                     self.follow(&sid);
                 }
                 self.watch_inherited(&v.rows);
+                self.stops_unanswered(now);
             }
             Phase::Down => {}
         }
@@ -1043,6 +1062,9 @@ impl Worker {
             return self.not_sent(sid, steer, "The message wasn't sent, because the sandbox isn't set. Send it again to try once more.");
         }
         if !steer {
+            if let Some(x) = self.sessions.get_mut(sid) {
+                x.stop_over();
+            }
             self.sync_plan_mode(sid);
             // (the screen notes the files before it sends)
             if let Some(x) = self.sessions.get_mut(sid) {
@@ -1072,7 +1094,34 @@ impl Worker {
         }
     }
 
+    /// Stop. dsh is told first, and only then does what waits get its no. Its cancel ends every wait
+    /// of the turn at once, before it answers (gate.mjs then forgets those requests), so whatever the
+    /// turn waited for, it ends as stopped. The other way round a no was an answer like any other: a
+    /// plan's ended the turn by itself, as if it had finished, and a card's sent the model on.
+    ///
+    /// The loop waits for dsh meanwhile, so nothing is allowed in between; what comes late finds
+    /// nothing waiting. The no's still go out: a subagent that goes on in the background isn't part of
+    /// the turn, and its card is gone.
     fn cancel(&mut self, sid: &str) {
+        if let Some(x) = self.sessions.get_mut(sid) {
+            x.stopped = x.works();
+        }
+        let shots = self.take_shots(|x| x.session == sid);
+        let told = self.client.as_ref().ok_or_else(not_running).and_then(|c| inner(c.call("session/cancel", json!({"request": {"sessionId": sid}}), STOP_WITHIN)?));
+        if let Err(e) = &told {
+            self.say(&format!("{sid}: stop: {e}"));
+            if e.code == "io" {
+                // no answer: the stop goes ahead of the no's on the gate's own socket, where the order holds
+                if let Some(no) = self.gate_no {
+                    self.gate.send(no, &json!({"stop": sid}));
+                }
+                if let Some(x) = self.sessions.get_mut(sid) {
+                    x.stop_by = Some(Instant::now() + STOP_GRACE);
+                }
+            } else {
+                self.error(format!("Couldn't stop the task: {e}"));
+            }
+        }
         for e in self.take_early(|e| e.session == sid) {
             self.gate.send(e.gate, &json!({"id": e.req["id"], "allow": false, "reason": STOPPED}));
         }
@@ -1083,7 +1132,6 @@ impl Worker {
                 self.gate.send(no, &json!({"id": id, "allow": false, "reason": STOPPED}));
             }
         }
-        // what waits on the user in this session gets its answer first
         let keys: Vec<String> = self.waiting.iter().filter(|(_, w)| w.session == sid).map(|(k, _)| k.clone()).collect();
         for k in keys {
             if let Some(w) = self.waiting.remove(&k) {
@@ -1096,12 +1144,29 @@ impl Worker {
                 self.gate.send(a.gate, &json!({"id": a.id, "dismissed": true}));
             }
         }
-        self.close_shots(|x| x.session == sid, crate::shot::STOPPED);
-        self.panel_calls.retain(|p| p.session != sid);
-        if let Err(e) = self.call("session/cancel", json!({"request": {"sessionId": sid}})) {
-            self.error(format!("Couldn't stop the task: {e}"));
+        for c in shots {
+            plan::reply(&c, crate::shot::STOPPED, true);
         }
-        self.sync_plan_mode(sid);
+        self.panel_calls.retain(|p| p.session != sid);
+        if told.is_ok() {
+            self.sync_plan_mode(sid);
+        }
+    }
+
+    /// Turns dsh didn't answer Stop for, and that didn't end since: it's asked once more, and ended if
+    /// it still says nothing. Otherwise the screen would say "stopping" for good.
+    fn stops_unanswered(&mut self, now: Instant) {
+        let due: Vec<String> = self.sessions.iter().filter(|(_, x)| x.stop_by.is_some_and(|t| now >= t)).map(|(k, _)| k.clone()).collect();
+        for sid in due {
+            let again = self.client.as_ref().map(|c| c.call("session/cancel", json!({"request": {"sessionId": sid}}), STOP_AGAIN));
+            if matches!(&again, Some(Err(e)) if e.code == "io") {
+                self.watch.stop_dsh(DIDNT_STOP);
+                return self.down(DownReason::Exited, DIDNT_STOP.into());
+            }
+            if let Some(x) = self.sessions.get_mut(&sid) {
+                x.stop_by = None;
+            }
+        }
     }
 
     fn compact(&mut self, sid: &str) {
@@ -1443,6 +1508,9 @@ impl Worker {
         }
         let mut out = Vec::new();
         let noted = sess.conv.frame(sid, &v, &mut out);
+        if noted.turn_started || noted.turn_ended {
+            sess.stop_over();
+        }
         if noted.turn_started {
             sess.failing = None;
             if sess.queued > 0 {
@@ -1683,16 +1751,23 @@ impl Worker {
 
     /// Ends the screenshots `pick` selects that are still being taken: their calls end with `why`.
     fn close_shots(&mut self, pick: impl Fn(&Shooting) -> bool, why: &str) {
+        for c in self.take_shots(pick) {
+            plan::reply(&c, why, true);
+        }
+    }
+
+    /// Stops taking those screenshots; their calls still wait for an answer, on what comes back.
+    fn take_shots(&mut self, pick: impl Fn(&Shooting) -> bool) -> Vec<Stream> {
+        let mut taken = Vec::new();
         self.shots.retain(|x| {
             let mut conn = x.conn.lock().unwrap_or_else(|e| e.into_inner());
             if conn.is_some() && pick(x) {
                 x.cancel.store(true, Ordering::Relaxed);
-                if let Some(c) = conn.take() {
-                    plan::reply(&c, why, true);
-                }
+                taken.extend(conn.take());
             }
             conn.is_some()
         });
+        taken
     }
 
     // ------------------------------------------------------------------ the gate
@@ -1856,6 +1931,9 @@ impl Worker {
             return deny(self, REMOTE);
         }
         let sess = &self.sessions[&sid];
+        if sess.stopped {
+            return deny(self, STOPPED);
+        }
         if sess.mode == ApprovalMode::Review && !sess.noted && !policy::changes_nothing(&tool, &input) {
             let asked = sess.asked.is_some();
             self.early.push(Early { gate: no, session: sid.clone(), req: v.clone() });
@@ -1929,6 +2007,10 @@ impl Worker {
             return;
         };
         let mode = self.sessions[&sid].mode;
+        if self.sessions[&sid].stopped {
+            self.gate.send(no, &json!({"id": id, "allow": false, "reason": STOPPED}));
+            return;
+        }
         if mode == ApprovalMode::Plan {
             self.gate.send(no, &json!({"id": id, "allow": false, "reason": policy::PLAN_ESCALATION}));
             return;
@@ -2009,7 +2091,7 @@ impl Worker {
     /// `ask_user_question`, or `exit_plan_mode`'s plan review: one card per question, in turn.
     fn question(&mut self, no: u64, v: &Value) {
         let id = s(v, "id");
-        let Some(sid) = self.owner(v) else {
+        let Some(sid) = self.owner(v).filter(|s| !self.sessions[s].stopped) else {
             self.gate.send(no, &json!({"id": id, "dismissed": true}));
             return;
         };

@@ -2430,7 +2430,7 @@ mod backend {
     }
 
     /// Opens the saved session `sid`: what the screen is told until its history is there.
-    fn open_again(a: &mut Agent, sid: &str) -> Vec<Ev> {
+    pub fn open_again(a: &mut Agent, sid: &str) -> Vec<Ev> {
         let from = a.evs.len();
         a.send(Cmd::AttachSession { session_id: sid.into() });
         a.send(Cmd::SetApprovalMode { session_id: sid.into(), mode: ApprovalMode::Ask });
@@ -2566,7 +2566,7 @@ mod backend {
         watch.quit(Duration::from_secs(30));
     }
 
-    fn git(dir: &Path, args: &[&str]) {
+    pub fn git(dir: &Path, args: &[&str]) {
         let mut c = std::process::Command::new("git");
         c.arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always"]).args(args);
         let out = c.output().unwrap();
@@ -2574,7 +2574,7 @@ mod backend {
     }
 
     /// Runs `lines` in one turn, each a command of its own; what the model got back for each.
-    fn run_lines(a: &mut Agent, sid: &str, lines: &[&str]) -> Vec<String> {
+    pub fn run_lines(a: &mut Agent, sid: &str, lines: &[&str]) -> Vec<String> {
         let from = log_lines();
         a.say_to(sid, &format!("Please run scenario:lines\n{}", lines.join("\n")));
         // (`git push` asks in every mode)
@@ -2869,7 +2869,7 @@ mod backend {
     }
 
     /// The Code screen's own state on this backend, in the project, in `mode`.
-    fn screen(a: Agent, mode: ApprovalMode) -> (CodeState, Env, Arc<Engine>, PathBuf) {
+    pub fn screen(a: Agent, mode: ApprovalMode) -> (CodeState, Env, Arc<Engine>, PathBuf) {
         let env = Env {
             status: llm_panel_engine::server::Status::Ready,
             n_ctx: 32_768,
@@ -2891,14 +2891,14 @@ mod backend {
         (c, env, a.watch, project)
     }
 
-    fn pump_until(c: &mut CodeState, env: &Env, secs: u64, ok: impl Fn(&CodeState) -> bool) -> bool {
+    pub fn pump_until(c: &mut CodeState, env: &Env, secs: u64, ok: impl Fn(&CodeState) -> bool) -> bool {
         wait_ms(secs * 1000, || {
             c.pump(env);
             ok(c)
         })
     }
 
-    fn wait_ms(ms: u64, mut ok: impl FnMut() -> bool) -> bool {
+    pub fn wait_ms(ms: u64, mut ok: impl FnMut() -> bool) -> bool {
         let end = Instant::now() + Duration::from_millis(ms);
         while Instant::now() < end {
             if ok() {
@@ -2941,7 +2941,7 @@ mod backend {
     }
 
     /// Lets the turn run, answering each card with `d`; the cards it showed.
-    fn answer_all(a: &mut Agent, sid: &str, d: PermissionDecision) -> Vec<(String, Option<String>)> {
+    pub fn answer_all(a: &mut Agent, sid: &str, d: PermissionDecision) -> Vec<(String, Option<String>)> {
         let from = a.evs.len();
         loop {
             let s2 = sid.to_string();
@@ -3093,3 +3093,9 @@ mod backend {
 mod models;
 #[path = "dsh/web_tests.rs"]
 mod web_tests;
+/// Stop, whatever the turn waits for.
+#[path = "dsh/stop_tests.rs"]
+mod stop_tests;
+/// What dsh starts by itself.
+#[path = "dsh/own_programs_tests.rs"]
+mod own_programs_tests;

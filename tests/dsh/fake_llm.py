@@ -25,6 +25,11 @@ What it answers, by the words of the person's last message (case does not matter
                   which takes a second; the log shows how many ran at once
     delegate      starts a subagent (the subagent tool), then says what the tool answered
     search        one web_search, then says what the tool answered
+    silent        no byte of an answer for N seconds ("secs N", default 30)
+    slowthink     thinks for about half a minute
+    queued        three web_fetch calls and a command in one step
+    several       starts two subagents that each run a command, then asks a question
+    helpwait      starts a subagent that writes a file, and waits for it
     models        one list_subagent_models, then says what the tool answered
     delegateto    starts a subagent on the model the words name ("provider P model M"), then says
                   what the tool answered
@@ -39,6 +44,7 @@ What it answers, by the words of the person's last message (case does not matter
     openserver    bash with run_in_background: opens it the same way, then serves on port N
     wakeup        starts a subagent (childwrite) and ends the turn; when its result starts the next turn
                   by itself, writes woken.txt over what's there
+    wakelate      wakeup with a helper that changes nothing and answers after 3 s
     childwrite    waits 2 s, then writes child.txt over what's there (the subagent's part of wakeup)
     openterm      opens a terminal
     lines         each further line of the message, a bash command of its own, one after the other
@@ -107,7 +113,8 @@ def last_user(messages):
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
              "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
              "mcpcall", "mcpshot", "planbuild", "env", "auditkeys", "auditkeyword", "wall", "keyfile", "sudo", "prose", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout", "plug",
-             "lines", "openterm", "typeparts", "typekeys", "typeplan", "typeplain", "lookup", "openpage", "searches", "curl")
+             "lines", "openterm", "typeparts", "typekeys", "typeplan", "typeplain", "lookup", "openpage", "searches", "curl",
+             "silent", "slowthink", "several", "queued", "helpwait", "wakelate")
 
 
 def kind_of(words):
@@ -336,6 +343,33 @@ def steps_for(kind, names, words="", messages=()):
                 ("", "Started a helper. I go on when it's done.", []),
                 ("It's done: my part.", "", [(pick(names, "bash"), {"command": "echo 'by the turn after' > woken.txt", "description": "Write my part"})]),
                 ("", "Both parts are done.", [])]
+    if kind == "wakelate":
+        # the helper only answers late, so the turn it starts is the first to change something
+        args = {"description": "Think a while", "prompt": "Please run scenario:silent secs 3"}
+        return [("Hand part of it to a subagent.", "", [(pick(names, "subagent"), args)]),
+                ("", "Started a helper. I go on when it's done.", []),
+                ("It's done: my part.", "", [(pick(names, "bash"), {"command": "echo woken > woken.txt", "description": "Write my part"})]),
+                ("", "All done.", [])]
+    if kind == "silent":
+        return [("", "Here I am at last.", [])]  # (after "secs N", see do_POST)
+    if kind == "slowthink":
+        return [("Let me think about this for a good while. " * 200, "Thought it through.", [])]
+    if kind == "queued":
+        # a call that waits on the person, and calls behind it
+        fetch = pick(names, "web_fetch")
+        return [("All of it at once.", "", [(fetch, {"url": f"http://127.0.0.1:{PORT}/slow?stop={i}"}) for i in range(3)]
+                 + [(pick(names, "bash"), {"command": "touch queued.txt", "description": "Leave a file"})]),
+                ("", "Did all of it.", [])]
+    if kind == "several":
+        # two subagents that each want to run a command, and a question of the agent's own meanwhile
+        helper = (pick(names, "subagent"), {"description": "Write a file", "prompt": "Please run scenario:childwrite"})
+        q = {"questions": [{"id": "color", "question": "Which colour should the button be?", "header": "Colour", "options": [{"label": "Rose"}, {"label": "Grey"}]}]}
+        return [("Two helpers.", "", [helper, helper]), ("Ask the person.", "", [(pick(names, "ask_user_question"), q)]), ("", "Thanks.", [])]
+    if kind == "helpwait":
+        args = {"description": "Write a file", "prompt": "Please run scenario:childwrite"}
+        return [("Hand part of it to a subagent.", "", [(pick(names, "subagent"), args)]),
+                ("Wait for it.", "", [(pick(names, "wait_agent"), {})]),
+                ("", "The helper is done.", [])]
     if kind == "childwrite":
         return [("Wait, then write.", "", [(pick(names, "bash"), {"command": "sleep 2; echo 'by the helper' > child.txt", "description": "Write the helper's part"})]),
                 ("", "Helper finished.", [])]
@@ -593,11 +627,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         steps, at = reply_for(body)
         thinking, text, calls = steps[at]
+        silent = body.get("tools") and kind_of(words) == "silent"
         LOG.write(json.dumps({"t": time.time(), "n": k, "method": "POST", "path": self.path, "host": self.headers.get("Host"),
                               "auth": bool(self.headers.get("Authorization")), "body": body, "step": at,
                               "reply": {"text": text, "calls": [c[0] for c in calls]}}) + "\n")
         print(f"fake-llm: #{k} {self.path} tools={len(body.get('tools') or [])} msgs={len(body.get('messages') or [])} "
               f"step={at} -> {[c[0] for c in calls] or 'text'}", flush=True)
+        if silent:  # a model that doesn't answer yet
+            time.sleep(number_after(words, "secs", 30))
         cid = f"chatcmpl-{k}"
         if not body.get("stream"):
             msg = {"role": "assistant", "content": text or None}

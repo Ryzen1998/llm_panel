@@ -25,6 +25,8 @@ app resize:1442x902
 app screen:code
 app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
 app codewait:ready
+# (the list of sessions comes a moment later)
+app wait:1000
 app coderesume:0
 app codewait:ready
 app wait:1200

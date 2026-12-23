@@ -51,6 +51,10 @@ pub const PRIVACY_ENV: &[(&str, &str)] =
 /// the listed processes.
 pub const TERMINALS_PATCH: &str = include_str!("dsh/terminals.patch.yml");
 
+/// What the Code screen's dsh leaves out: dsh's own list of changed files, which ran git in the
+/// project at every turn without asking. (The button's dsh keeps it: its own window shows it.)
+pub const CODE_PATCH: &str = include_str!("dsh/code.patch.yml");
+
 /// dsh as installed by Setup.
 pub fn program() -> PathBuf {
     store::root().join("dsh/node_modules/.bin/dsh")
@@ -63,11 +67,12 @@ pub fn code_home() -> PathBuf {
 }
 
 /// The patches the Code screen's dsh starts with, in order: the models (the first of `profs` is
-/// dsh's default), privacy, the terminals. No key is in them (`models::Key`).
-pub fn code_patches(profs: &[&ModelProfile], n_ctx: u64) -> [(&'static str, String); 3] {
+/// dsh's default), privacy, what the screen leaves out, the terminals. No key is in them (`models::Key`).
+pub fn code_patches(profs: &[&ModelProfile], n_ctx: u64) -> [(&'static str, String); 4] {
     [
         ("llm-panel-model.patch.yml", models::layer(profs, n_ctx, true)),
         ("llm-panel-privacy.patch.yml", PRIVACY_PATCH.to_string()),
+        ("llm-panel-code.patch.yml", CODE_PATCH.to_string()),
         ("llm-panel-terminals.patch.yml", TERMINALS_PATCH.to_string()),
     ]
 }
@@ -267,6 +272,16 @@ mod tests {
         for kept in ["web-fetch-http", "plugin-manager", "tool-plugin-manager", "llm-pi-ai", "agent-default-model"] {
             assert!(rows.iter().all(|(r, _)| r != kept), "{kept} must be left alone");
         }
+    }
+
+    /// The Code screen's dsh runs no git of its own; the button's keeps the list its window shows.
+    #[test]
+    fn the_code_screens_dsh_keeps_no_list_of_changed_files() {
+        let prof = ModelProfile { name: "Local".into(), port: 8080, ..Default::default() };
+        let off: Vec<(String, String)> = ["workspace-changes", "ui-deliverables"].map(|id| (id.to_string(), "disabled: true\n".to_string())).into();
+        assert_eq!(rows(CODE_PATCH), off);
+        assert!(code_patches(&[&prof], 1).iter().any(|(n, t)| *n == "llm-panel-code.patch.yml" && t == CODE_PATCH));
+        assert!(!launch_patch(&prof, 1).contains("workspace-changes"));
     }
 
     /// By hand, to run dsh as the button does somewhere else (a network jail):

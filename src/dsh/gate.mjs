@@ -59,6 +59,12 @@ export function apply(ctx, config) {
         } catch {
           continue
         }
+        // Stop, when dsh didn't answer LocalLM's call for it in time: it comes ahead of the answers to
+        // what waits, so the turn ends as stopped and not by one of them.
+        if (typeof msg?.stop === 'string') {
+          try { ctx.get('agents')?.get(msg.stop)?.cancel({ kind: 'user' }, { keepInbox: true }) } catch {}
+          continue
+        }
         const settle = msg && pending.get(msg.id)
         if (settle) {
           pending.delete(msg.id)
