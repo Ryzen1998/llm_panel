@@ -20,7 +20,9 @@ It has:
 - a headless daemon with a terminal UI;
 - a first-run installer.
 
-`README.md` is the public GitHub readme (`Ryzen1998/llm_panel`). The `AGENTS.md` in the home folder belongs to another
+`README.md` is the public GitHub readme (`Ryzen1998/llm_panel`); its pictures are in `assets/readme/`, made by `qt/kit/readme/` (see
+"README pictures" under "Qt app"). It claims only what is true and checked, no speeds without a source, and names no download while no release has one.
+LocalLM's own code is MIT (`LICENSE`); what it includes keeps its own licence (README, "Licence"). The `AGENTS.md` in the home folder belongs to another
 project; ignore it here.
 
 ## Where things live
@@ -1381,6 +1383,9 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     `mcp-setup-compare.py` (sheets into `design-shots/qt-mcp-setup/compare/`); `QTKIT` in a scenario line is `qt/kit`; drive.py's `waitexit` waits for an app that quits by itself; `one-window.sh`: the egui and
     Qt apps both ways round, the second launch raising the first; `switch_drive.py`: the whole switch from LLM Panel in a home like the user's (install, start, raise, an app, the Code screen, the daemon, undo), in a wall with a process list and network of its own. drive.py types with `text WORDS`, right-clicks
     with `rclick`, and `key` takes any one character; the app's `rect:` step finds buttons in menus and dialogs too.
+  - **README pictures** (`qt/kit/readme/`): `seed.py HOME` (invented chats, the project "shelf", a made-up card and memory), then `stage.sh chat.txt`,
+    `share.txt`, `theme.txt` (`THEME=graphite`, `chalk`) and `CODE=1 stage.sh code.txt` (its scripted model is `code_llm.py`, given to `code-run.sh` by
+    `CODE_LLM`), then `finish.py SHOTS/raw assets/readme` (WebP; writes a stand-in address over the loopback one). Look at each, on white and on dark.
   - For the owner's own try on the real screen, `qt/kit/try.sh` runs the built app on a throwaway home with the demo
     chats and the scripted server (`LLM_PANEL_QT_FAKE=1`, a socket in its own runtime folder) and removes both on
     exit. Never run it in a test.
@@ -1427,6 +1432,10 @@ Windows PC).
 
 ## Recent changes
 Installed on the user's PC: the code of `82c5001` (2026-12-23, 11:29). `main` has everything below, but for branches said to be not merged.
+- **2026-12-23, README and licence** (branch `claude/readme`): the README is written anew for LocalLM, with new pictures (see "README pictures"); the old
+  one's speeds and benchmarks had no source and are gone. LocalLM's own code is under MIT (the user's decision). The GitHub releases hold no files now, so
+  Linux is built from source: a new computer runs `target/release/locallm`, whose wizard installs it (`install-local.sh` wants `~/local-llm` to be there).
+  The wizard doesn't install dsh; the README gives the npm command, not tried on an empty computer.
 - **2026-12-23, the model's name and context for other devices** (`82c5001`): the list of models says both in every state and for
   both engines, and Settings › Model shows them with Copy (see "The list of models"). `SettingRow` has a `note` (a plain line under a value), and a value too
   long for its row loses its middle, not its end without a sign (Model file in a narrow window). Stand-in engines on loopback only; not tried: the real engines, another device, Windows.

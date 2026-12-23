@@ -1,129 +1,229 @@
-<div align="center">
-
 # LocalLM
 
-**A native, blazing-fast local AI desktop studio for NVIDIA RTX 50-Series (Blackwell) GPUs.**  
-Powered by **[Basalt](https://github.com/jesdga95/basalt)** and **[Qwen4-35B-A3B Unbound](https://huggingface.co/nokeepai/Qwen4-35B-A3B-Unbound-Basalt)**, with a built-in Code screen (running **DeepSeek Harness** on your own model) and **[OpenCode v2](https://opencode.ai)**, set up by a wizard.
+LocalLM is a Linux desktop app for chatting and coding with an AI model that runs on your own NVIDIA graphics card.
 
-LocalLM was called **LLM Panel** until December 2026. Your chats and settings stay where they are, in `~/local-llm`.
+![LocalLM's window: chats on the left, a conversation about growing vegetables on a balcony, and beside it the planting calendar the model made, with a slider for the month.](assets/readme/chat.webp)
 
-![RTX 50-Series](https://img.shields.io/badge/GPU-NVIDIA%20RTX%2050--Series%20(Blackwell)-76b900?style=flat-square)
-![Engine](https://img.shields.io/badge/Engine-Basalt%20NVFP4-b4a1db?style=flat-square)
-![Model](https://img.shields.io/badge/Model-Qwen4--35B--A3B%20Unbound-e58fbd?style=flat-square)
-![Linux](https://img.shields.io/badge/OS-CachyOS%20%2F%20Arch%20%2F%20Linux%20x64-63c895?style=flat-square)
-![Windows](https://img.shields.io/badge/Windows%2010%2F11-preview-9aa0a6?style=flat-square)
+- **Chat** with folders, search, files and pictures, and a memory note you control.
+- **Artifacts**: pages, diagrams and small apps the model writes open beside the chat, and can be installed as apps of their own.
+- **Code**: an agent works in your project folder, and you choose how much it may do without asking.
+- **From your other devices**: your laptop or phone can use the model over your own Tailscale network.
 
-<br/>
+A setup wizard downloads the model and what runs it. LocalLM used to be called LLM Panel: see [Coming from LLM Panel](#coming-from-llm-panel).
 
-<img src="assets/screenshot.png" alt="LocalLM: chats on the left, a conversation, the model card" width="900"/>
+**Contents:** [What you need](#what-you-need) · [Install](#install) · [First start](#first-start) · [Models](#models) · [Chat](#chat) · [Artifacts](#artifacts) · [Code](#code) · [Other devices](#use-it-from-your-other-devices) · [Terminal](#in-the-terminal) · [Privacy](#privacy) · [Windows](#windows) · [Licence](#licence)
 
-</div>
+## What you need
 
----
+| Part | Needed |
+|:--|:--|
+| Graphics card | NVIDIA RTX 50 series, best with 16 GB. With less memory the model gets a shorter context. |
+| Driver | NVIDIA R580 or newer |
+| System | Linux on a 64-bit Intel or AMD processor with AVX2. Made and tested on CachyOS, which is based on Arch. |
+| Qt | 6.12, with Qt WebEngine, from your distribution |
+| Memory | 32 GB recommended. With less than 56 GB, part of the model is read from the disk as needed. |
+| Disk | about 40 GB free for the first model |
 
-## Why Qwen4-35B-A3B Unbound + Basalt Is Ridiculously Good
+No such card? LocalLM can also use a model that runs on another computer, or a company's model with your own API key. The wizard offers the first; both are in Settings › Model.
 
-Running local AI used to mean choosing between *smart* and *fast* — or crushing a model down to 3-bit GGUF and watching it crawl at 60–80 tok/s. **Basalt** on Blackwell changes the math completely:
+## Install
 
-| Metric | **Qwen4-35B-A3B Unbound on Basalt (RTX 5070 Ti)** |
-| :--- | :--- |
-| **Generation Speed** | **250 – 337 tokens/sec** *(with DFlash 2 speculative decoding — ~3× faster than llama.cpp)* |
-| **Coding Benchmarks** | **~73–77% SWE-bench Verified** · **~67% SWE-bench Multilingual** · **~97% HumanEval** |
-| **Architecture** | 35B total / **3B active MoE** in hardware-native **NVFP4** + **int8** dense layers |
-| **Context Window** | **128K** default (scales up to **256K** with elastic `int8` KV cache) |
-| **Multimodal** | **GPU-accelerated Vision & Video** (`vision: dynamic` — zero idle VRAM cost) |
-| **Uncensored & Polished** | **Unbound fine-tune** (~0.2% refusal rate) — also patches stock Qwen4's Chinese script leaks, empty replies, and broken tool loops |
-| **API Compatibility** | Speaks **both OpenAI and Anthropic APIs** natively (`http://127.0.0.1:8080/v1`) |
-
-> **What does 300+ tok/s actually feel like?**  
-> Multi-file refactors, long reasoning chains, and full code explanations appear almost instantaneously — all 100% offline, private, and free on your own GPU.
-
----
-
-## Install (Linux)
-
-LocalLM's window uses your system's **Qt 6.12 or newer**, with Qt WebEngine. On CachyOS or Arch:
+There is no ready-made package at the moment, so you build LocalLM from source. On CachyOS or Arch:
 
 ```bash
-sudo pacman -S --needed qt6-base qt6-declarative qt6-webengine qt6-webchannel qt6-positioning
+sudo pacman -S --needed base-devel git curl rust \
+  qt6-base qt6-declarative qt6-webengine qt6-webchannel qt6-positioning
+git clone https://github.com/Ryzen1998/llm_panel.git
+cd llm_panel
+cargo build --release -p locallm -p llm-panel-qt
+target/release/locallm
 ```
 
-If one is missing, LocalLM names it when it starts.
+If you use `rustup`, leave out `rust`; any Rust from 1.88 on should do. Other distributions haven't been tried. They need the same Qt parts with their development files.
 
-1. Download **`locallm-cachyos.tar.gz`** from the **[Latest Release](https://github.com/Ryzen1998/llm_panel/releases/latest)** page.
-2. Extract it and double-click **`locallm`**.
-3. Follow the setup wizard.
+The last line opens LocalLM with its setup wizard, which also installs LocalLM itself.
 
-**Coming from LLM Panel?** Quit it, then run `./install.sh` from the extracted folder instead. It puts LocalLM in LLM Panel's place, leaves your chats, settings and model alone, and keeps what it replaces. `./install.sh --dry-run` shows the changes first; `./install.sh --undo` puts LLM Panel back.
+## First start
 
-The wizard shows live progress and logs, and needs no `sudo`. It:
-- **Installs LocalLM** into `~/local-llm/bin/`, adds it to your app menu and puts the `locallm` command on your PATH.
-- **Installs `uv` + latest Basalt** (Linux x64 Blackwell build) and syncs its Python environment.
-- **Fetches CUDA 13 cuBLAS** (`libcublas.so.13` / `libcublasLt.so.13`) directly from PyPI into `~/local-llm/basalt/lib/` — **no `sudo` and no 4 GB CUDA toolkit install needed**.
-- **Downloads `Qwen4-35B-A3B-Unbound-NVFP4.basalt`** (~32.0 GiB, resumable if interrupted).
-- **Installs OpenCode v2** and safely merges `basalt/qwen4-unbound` into `~/.config/opencode/opencode.json` (**preserving all your existing providers, MCP servers, and settings** — switch anytime with `/models`).
-- **Auto-tunes** context (`64K` on 12 GB RTX 5070, `128K` on 16 GB+ RTX 5070 Ti) and RAM n-gram table caching (`--ple-io direct` on 16–32 GB RAM to prevent OOM during heavy coding, `--ple-io ram` on 64 GB+ RAM).
+The wizard shows what it does as it goes and doesn't use `sudo`. It
 
----
+1. installs [Basalt](https://github.com/jesdga95/basalt), the program that runs the model, and `uv` for its Python parts;
+2. fetches NVIDIA's cuBLAS library if your system doesn't have it;
+3. downloads the model, about 34 GB (a download that was interrupted carries on where it stopped);
+4. sets up [OpenCode](https://opencode.ai), if you leave that ticked;
+5. copies LocalLM to `~/local-llm/bin`, adds it to your app menu and links the command `locallm` into `~/.local/bin`.
 
-## Features
+Then press **Start chatting**. The model loads when you press Start or send a message, and LocalLM can stop it again when it's idle.
 
-- **Native Rust + Qt Quick app**, dense and quick like a code editor.
-- **Six Themes** — Graphite, Umber and Onyx (dark), Chalk, Vellum and Fog (light), in **Settings → General** or from `Ctrl+K`. Or let LocalLM go with your desktop's light or dark setting.
-- **Artifacts**: pages, small apps, diagrams and documents the model writes open beside the chat, sandboxed and with no network. Their buttons can copy text, save a file where you choose and open one you pick; a page stuck in a loop can be stopped. **Ask for a fix** puts a page's error into your message, diagrams and pictures zoom and save as PNG or SVG, a whole page in a code block opens as an artifact too, and **What changed** compares two versions. Some 60 libraries are built in, so they work offline: Three.js, React with Recharts and shadcn-style components, Phaser, p5, Plotly, Vue, Tailwind, Bootstrap, KaTeX, Markdown, Excel and PDF files, and more. What a page saves, such as a to-do list, is there the next time. Any of them can be installed as an app of its own in your app menu.
-- **A terminal side**: `locallm tui`, `locallm daemon`, `locallm status` and `locallm stop` work without the window (and without Qt).
-- **One-Click Server Control** — Start, Stop, live RAM and VRAM meters, context switcher (`128K / 192K / 256K`), auto-start on first message, and smart idle auto-unload (automatically pauses while OpenCode is running).
-- **A Second Local Model** — **Muse Glimmer 1.5 30B Uncensored** on its own engine, with a 256K context (Linux, 16 GB card). Pick it beside Qwen in the list of models: one stops and the other starts, and LocalLM asks first if the one that runs is in use. **Settings → Setup wizard** or `locallm setup glimmer` installs it (about 23 GB; it needs NVIDIA's CUDA toolkit and a C++ compiler). The engine is AGPL software by others, and the model has its own terms: LocalLM only downloads and starts them.
-- **Use From Your Other Devices** — a switch in **Settings → Model** opens the local model to your own **Tailscale** network, with a key, while LocalLM is open. Point any OpenAI- or Anthropic-style program at it. The model stays loaded while another device uses it. Off until you turn it on (Linux).
-- **Built-in Coding Agent Launcher** — Open **OpenCode v2** directly in any project folder from **Tools → OpenCode** (with recent folders history). On Linux, **Tools** also installs and runs **Hermes Agent** and **DeepSeek Harness** (started so it sends nothing to DeepSeek: no telemetry, feedback uploads, DeepSeek account or DeepSeek web search).
-- **Rich Chat Workspace** — Markdown & syntax-highlighted code blocks, collapsible Thinking traces, a **Think** level picker for how hard the model thinks (Off · Low · High · Max, also on the Code screen), file/PDF/image attachments (`@` file picker, Ctrl+V for screenshots, copied images and copied files, or drag-and-drop), chat folders, pinning, search (`Ctrl+K`), auto-compaction.
-- **Code Screen (`Ctrl+2`)** — a coding agent (DeepSeek Harness, found in `~/local-llm/dsh`; not in the bundle) running on your local model in any project folder, with its telemetry, uploads and DeepSeek account turned off: sessions, a list of what's running, diffs, a live plan checklist, steering mid-task, pictures in your messages (Ctrl+V a screenshot or copied picture, the paperclip, or drag-and-drop), a built-in terminal panel for running your project, and a screenshot tool so the agent can look at your screen (Ask mode asks first). Four modes:
-  - **Ask** — approve each edit and command before it runs.
-  - **Review** — the agent works freely; afterwards you see each changed file as a diff and accept or reject it.
-  - **Turbo** — no prompts, except for the few risky commands (such as deleting outside the project) that always ask.
-  - **Plan** (`Shift+Tab`) — read-only: the agent looks around, searches the web, asks you questions with one-click answers, and proposes a plan. **Build it** switches to Ask, Review or Turbo and the agent builds it; **Keep planning** sends your changes back.
-- **Web Search for the Agent** — in every mode, Plan too. Uses your **Tavily** key, your own **SearXNG** server, or DuckDuckGo when neither is set up (it blocks automated searches easily). Set it up in **Settings → Code agent**. In Plan mode the agent opens public pages freely, but asks before it opens an address on your computer or your local network.
-- **Models from Companies** — optionally add DeepSeek, OpenAI, Anthropic or any OpenAI-style address with your own API key, and pick one model for **Plan** and another for building: a company's model can plan while your local one builds.
-- **MCP Servers** — add, check and switch MCP servers for the coding agent on the MCP page. It finds the servers other apps on your computer already use, such as Claude Code's, and offers to add them. A project's own `.mcp.json` servers are asked about the first time you open it and stay off until you allow them.
-- **Memory** — a memory note the model reads in Chat and in the Code screen; save any message with **Remember this**, and edit the note anytime.
+`locallm setup` does the same in a terminal.
 
----
+### The coding agent
 
-## Requirements
-
-| Component | Requirement |
-| :--- | :--- |
-| **GPU** | NVIDIA **RTX 50-Series (Blackwell, `sm_120+`)** — RTX 5070 / 5070 Ti / 5080 / 5090 |
-| **Driver** | NVIDIA R580+ (CUDA 13+ compatible) |
-| **OS** | Linux x86-64 with glibc 2.44+ for the release bundle (a current CachyOS or Arch; build from source on older distros) · Windows 10 (1903+) / 11 x64 in preview |
-| **RAM** | 32 GB recommended (16 GB works with automatic SSD n-gram streaming) |
-| **Storage** | ~40 GB free disk space |
-
----
-
-## Windows (Preview)
-
-Windows still has the older app, **LLM Panel** (egui, with [jcode](https://github.com/1jehuang/jcode) as its coding agent), until LocalLM's window is ready there. It runs on **Windows 10 (1903+) and 11, x64**, with Chat, the model server and a Code screen, but no artifacts. Hermes Agent and DeepSeek Harness stay Linux-only, and OpenCode is found rather than installed. The Windows build is new: it is cross-built from Linux and passes its tests under Wine, but it hasn't been tried on a real Windows PC yet.
-
-1. Download **`llm-panel-windows-x64.zip`** from the **[Latest Release](https://github.com/Ryzen1998/llm_panel/releases/latest)** page.
-2. Unzip it anywhere and run `llm-panel.exe`. It isn't signed, so SmartScreen warns: click **More info → Run anyway**.
-3. Click **Install & Set Up**. Everything goes in `%USERPROFILE%\local-llm`; no admin rights needed.
-
-To build the zip yourself, on Linux: `packaging/jcode/build-windows.sh`, then `XWIN_ACCEPT_LICENSE=1 packaging/windows/build-bundle.sh`. On Windows, with rustup, Git and Visual Studio Build Tools (the "Desktop development with C++" workload), in PowerShell in the repo folder: `powershell -NoProfile -ExecutionPolicy Bypass -File packaging\jcode\build-windows.ps1`, then `powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\build-bundle.ps1` (new: these two haven't run on a Windows PC yet). Either way it writes `target/windows-bundle/llm-panel-windows-x64.zip`.
-
----
-
-## Building From Source
+The Code screen uses [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), which the wizard doesn't install. It needs Node.js 24.22.3 or a later 24, or 26.13.1 or newer:
 
 ```bash
-cargo build --release -p locallm -p llm-panel-qt   # the command, and the window (needs Qt 6's development files)
-packaging/linux/install-local.sh --dry-run          # what it would change; then without --dry-run
+sudo pacman -S --needed nodejs npm
+mkdir -p ~/local-llm/dsh && cd ~/local-llm/dsh
+npm install @deepseek-ai/dsh@0.3.0-rc.2
 ```
 
-`packaging/linux/build-bundle.sh` packs the Linux bundle. For the Windows zip, see **Windows (Preview)** above; the Windows app uses its own build of jcode ([`packaging/jcode/README.md`](packaging/jcode/README.md)).
+LocalLM is made for this version.
 
----
+### Updating
 
-<div align="center">
-<sub>Built with Rust, Qt, Basalt, DeepSeek Harness and OpenCode v2.</sub>
-</div>
+Quit LocalLM, then in the folder you cloned:
+
+```bash
+git pull
+cargo build --release -p locallm -p llm-panel-qt
+packaging/linux/install-local.sh
+```
+
+`install-local.sh --dry-run` shows what it would change, and `--undo` puts back what was there. It leaves your chats, settings and models alone. Running it once after the first setup also gives the app menu entry its icon.
+
+## Models
+
+Two local models can be set up. One runs at a time: picking the other stops the first, and LocalLM asks before it does that to a model in use.
+
+| | Qwen4 35B Unbound | Muse Glimmer 1.5 30B Uncensored |
+|:--|:--|:--|
+| Good for | the one to start with; Chat, Code and other programs | a second opinion; Chat and Code |
+| Context | 32K to 256K tokens; 128K is preset on a 16 GB card | 256K, or 32K in its Safe setting |
+| Download | about 34 GB | about 23 GB with its engine |
+| Needs | an RTX 50 card | an NVIDIA card with 16 GB, the CUDA toolkit, a C++ compiler |
+| Runs on | [Basalt](https://github.com/jesdga95/basalt) | [glimmer-exl3-cpp](https://github.com/snirjhar-colab/glimmer-exl3-cpp) |
+| Other programs reach it by | OpenAI's and Anthropic's formats | OpenAI's chat format |
+| Model page | [Qwen4-35B-A3B-Unbound](https://huggingface.co/nokeepai/Qwen4-35B-A3B-Unbound-Basalt) | [Muse-Glimmer-1.5-30B-Uncensored](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-Uncensored-exl3-SC-3.0bpw) |
+
+Both are uncensored versions: they refuse less than the originals, so what you ask for and do with the answers is up to you.
+
+To add Glimmer, use **Set up Glimmer…** in Settings › Model, or `locallm setup glimmer`. It checks what's missing first and tells you the command for it. Both models have been run on an RTX 5070 Ti with 16 GB; other cards haven't been tried.
+
+**Models from companies** are optional. With your own API key you can add DeepSeek, OpenAI, Anthropic, or any address that speaks OpenAI's format. This part has only been tested with stand-ins for the companies' servers so far.
+
+## Chat
+
+- Folders, pins, and a search through all chats (`Ctrl+K`).
+- Files, PDFs and pictures, from a dialog, by drag and drop, or pasted with `Ctrl+V`.
+- Edit a message or try again: the earlier versions stay, and you can switch between them.
+- **Think** sets how long the model thinks first: Off, Low, High or Max.
+- **Memory** is a plain text file, `~/local-llm/memory.md`. Only you add to it, with **Remember this** or by hand, and you can turn it off.
+- Long chats are summed up when the context gets full, so they can go on.
+- Formulas, tables and coloured code; temporary chats that are never saved; export as Markdown.
+
+The model in Chat has no tools: it can't search the web or open files by itself. The agent on the Code screen can.
+
+Six themes, three dark and three light, or whichever fits your desktop's setting:
+
+![The same chat in two themes, Graphite (dark) and Chalk (light): a question about savings, answered with a formula, a few lines of Python and a table.](assets/readme/themes.webp)
+
+## Artifacts
+
+Ask for a page, a chart, a diagram, a document or a small tool, and it opens beside the chat.
+
+- Some 60 libraries are built in and work offline, among them React, Tailwind, Chart.js, D3, Mermaid, Three.js and p5.js. [The whole list](qt/vendor/README.md).
+- Each change is a new version. You can go back to an older one and see what changed.
+- An artifact runs in a sandbox without network access. What it saves is kept for next time.
+- Save it as one HTML file, or a drawing as PNG or SVG.
+- **Install as app** puts it into your app menu with a window of its own. Its internet access is off until you turn it on for that app.
+
+## Code
+
+Open a project folder and say what you want. The agent reads, edits and runs commands there, and you see each step.
+
+![The Code screen: on the left the agent's steps while it adds an option to a small Python program and runs the tests, on the right the changed files as a diff with Accept all and Reject all.](assets/readme/code.webp)
+
+You choose how it works, and can change it at any time:
+
+| Mode | What it does |
+|:--|:--|
+| Ask | Asks before each edit and command. |
+| Review | Works without asking. Afterwards you accept or reject each changed file. |
+| Turbo | Works without asking and without a review. |
+| Plan | Only reads. It asks you questions and proposes a plan, and changes nothing until you approve it. |
+
+In Review and Turbo, risky steps still ask, such as `sudo`, `git push` or deleting outside the project. That is a safety net and not a sandbox: the agent runs as you, so keep your work in git.
+
+![A plan the agent proposes in Plan mode: what changes, what stays, and the choice to build it in Ask, Review or Turbo or to keep planning.](assets/readme/plan.webp)
+
+- **Plan with one model, build with another**, for example a company's model for the plan and your local one for the work.
+- **Running** lists what the agent started, such as a development server, each with a Stop button.
+- **Terminal**: your own shell in the project folder, next to the conversation.
+- **Web search** with a [Tavily](https://tavily.com) key, your own [SearXNG](https://docs.searxng.org) server, or DuckDuckGo. DuckDuckGo needs no setup but often blocks automatic searches.
+- **MCP servers**: add your own, or take over those that other apps on your computer already use. A project's own servers start only after you allow them.
+- **Pictures** in your messages, and screenshots the agent can take of your screen. In Ask mode it asks first.
+
+**Tools**, at the foot of the sidebar, opens OpenCode, Aider, Hermes Agent or DeepSeek Harness in a terminal, set up for the model in use, if you have them installed.
+
+## Use it from your other devices
+
+Turn on **Use from my other devices** in Settings › Model, and programs on your other computers and phones can use the model over your own [Tailscale](https://tailscale.com) network.
+
+![Settings, Model: "Use from my other devices" is on, with the address, the key, the model's name and its context size, each with a Copy button.](assets/readme/devices.webp)
+
+- Copy the address, the key, the model's name and its context size into the other program. With Qwen it can be one made for OpenAI's or for Anthropic's format, with Glimmer only for OpenAI's chat format.
+- It works while LocalLM is open, or `locallm daemon` runs. It is off until you turn it on.
+- Only devices in your Tailscale network can connect, and only with the key.
+- A model that isn't running starts at the first request, if **Start the model when you send** is on. It isn't stopped for being idle while another device uses it.
+
+## In the terminal
+
+| Command | What it does |
+|:--|:--|
+| `locallm` | opens the window |
+| `locallm tui` | the chats in a terminal, without the window |
+| `locallm daemon` | runs LocalLM without a window, until you stop it |
+| `locallm install-service` | sets that up to start at login, through systemd |
+| `locallm status` | what LocalLM and the model are doing |
+| `locallm stop` | stops that and the model (`--keep-model` leaves the model running) |
+
+## Privacy
+
+With a local model, your chats and your code stay on your computer. LocalLM has no account and sends no usage data, and the telemetry and uploads of DeepSeek Harness are turned off. These things do use the internet:
+
+- setup, which downloads the programs and models;
+- a company's model, if you add one: it gets the conversations you use it for;
+- the Code agent: its web searches, the pages it opens and the commands it runs;
+- MCP servers you add, and the catalogue of servers when you open it;
+- installed artifacts whose internet access you turned on.
+
+Everything LocalLM keeps is in `~/local-llm`: chats, settings, memory and models. API keys are in a folder there that only your user can read.
+
+## Coming from LLM Panel
+
+LLM Panel became LocalLM in December 2026. On Linux it has a new window, and your chats and settings stay where they are, in `~/local-llm`. Quit LLM Panel, get the packages, the code and the build as under [Install](#install), but instead of the last line run:
+
+```bash
+packaging/linux/install-local.sh
+```
+
+It puts LocalLM in LLM Panel's place. `--undo` brings LLM Panel back.
+
+## Windows
+
+LocalLM isn't available for Windows yet; it is planned for later. The older app, LLM Panel, can still be built from source for Windows 10 and 11, but it has only been tested under Wine and on GitHub's build machines. The scripts are in [`packaging/windows`](packaging/windows) and [`packaging/jcode`](packaging/jcode/README.md).
+
+## Working on LocalLM
+
+The engine is written in Rust and the window in Qt Quick. [`CLAUDE.md`](CLAUDE.md) describes how it is put together and how to run the tests, and [`design`](design/README.md) holds the design. Run tests only with `HOME` set to an empty folder, so they can't touch your own chats.
+
+## Licence
+
+LocalLM's own code is under the [MIT licence](LICENSE). What comes with it keeps its own licence:
+
+- The libraries for artifacts are mostly under MIT, ISC, BSD or Apache 2.0. p5.js is under the LGPL 2.1, and Font Awesome's icons and fonts are under CC BY 4.0 and the OFL. They are listed in [`qt/vendor/README.md`](qt/vendor/README.md), with their texts in [`qt/vendor/licenses`](qt/vendor/licenses).
+- The fonts Inter, Adwaita Mono, JetBrains Mono and Noto Emoji are under the SIL Open Font License 1.1, Phosphor's icons under MIT; their texts are in [`assets`](assets). Lucide's icons are [under ISC](design/src/icons/LICENSE-lucide.txt).
+
+These are separate programs and files under their own terms. LocalLM uses, downloads or starts them:
+
+| Name | Licence |
+|:--|:--|
+| [Qt 6](https://www.qt.io) | LGPL 3, from your distribution |
+| [Basalt](https://github.com/jesdga95/basalt) | MIT |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | MIT |
+| [glimmer-exl3-cpp](https://github.com/snirjhar-colab/glimmer-exl3-cpp) | AGPL 3 |
+| Muse Glimmer 1.5 30B Uncensored | Apache 2.0 and Meta's usage policy for Muse Glimmer |
+| Qwen4 35B Unbound | see [its page](https://huggingface.co/nokeepai/Qwen4-35B-A3B-Unbound-Basalt) |
+| OpenCode, `uv`, cuBLAS, CUDA | see their own pages |
+
+Thanks to everyone who makes them.
