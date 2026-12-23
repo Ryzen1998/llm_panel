@@ -1,0 +1,16 @@
+# The README's picture of the setup wizard, on Muse Glimmer's page before anything is fetched (stage.sh wizard.txt).
+# What it finds and the room on the disk are made up (LLM_PANEL_QT_FAKE_GLIMMER); nothing is looked at or fetched.
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_GLIMMER=ok LLM_PANEL_QT_FAKE_SETUP=ok LLM_PANEL_QT_FAKE_SETUP_SPEED=2
+mark loaded
+app wait:400
+app setting:theme="THEME"
+app resize:1000x860
+app wait:700
+do shot:SHOTS/raw/wizard-qwen-THEME.png
+do glimmersetup
+do glimmerwait:start
+app wait:500
+app unfocus
+app wait:300
+do shot:SHOTS/raw/wizard-THEME.png
+quit

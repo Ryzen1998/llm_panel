@@ -1384,7 +1384,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     Qt apps both ways round, the second launch raising the first; `switch_drive.py`: the whole switch from LLM Panel in a home like the user's (install, start, raise, an app, the Code screen, the daemon, undo), in a wall with a process list and network of its own. drive.py types with `text WORDS`, right-clicks
     with `rclick`, and `key` takes any one character; the app's `rect:` step finds buttons in menus and dialogs too.
   - **README pictures** (`qt/kit/readme/`): `seed.py HOME` (invented chats, the project "shelf", a made-up card and memory), then `stage.sh chat.txt`,
-    `share.txt`, `theme.txt` (`THEME=graphite`, `chalk`) and `CODE=1 stage.sh code.txt` (its scripted model is `code_llm.py`, given to `code-run.sh` by
+    `share.txt`, `wizard.txt`, `theme.txt` (`THEME=graphite`, `chalk`) and `CODE=1 stage.sh code.txt` (its scripted model is `code_llm.py`, given to `code-run.sh` by
     `CODE_LLM`), then `finish.py SHOTS/raw assets/readme` (WebP; writes a stand-in address over the loopback one). Look at each, on white and on dark.
   - For the owner's own try on the real screen, `qt/kit/try.sh` runs the built app on a throwaway home with the demo
     chats and the scripted server (`LLM_PANEL_QT_FAKE=1`, a socket in its own runtime folder) and removes both on
@@ -1435,7 +1435,8 @@ Installed on the user's PC: the code of `82c5001` (2026-12-23, 11:29). `main` ha
 - **2026-12-23, README and licence** (branch `claude/readme`): the README is written anew for LocalLM, with new pictures (see "README pictures"); the old
   one's speeds and benchmarks had no source and are gone. LocalLM's own code is under MIT (the user's decision). The GitHub releases hold no files now, so
   Linux is built from source: a new computer runs `target/release/locallm`, whose wizard installs it (`install-local.sh` wants `~/local-llm` to be there).
-  The wizard doesn't install dsh; the README gives the npm command, not tried on an empty computer.
+  Glimmer alone is a whole setup too (its tab is there at the first run, and it's in use when there's no Qwen), but only Qwen's setup copies LocalLM itself
+  into `~/local-llm/bin`: after Glimmer alone, `install-local.sh` does. The wizard doesn't install dsh; the README gives the npm command, not tried on an empty computer.
 - **2026-12-23, the model's name and context for other devices** (`82c5001`): the list of models says both in every state and for
   both engines, and Settings › Model shows them with Copy (see "The list of models"). `SettingRow` has a `note` (a plain line under a value), and a value too
   long for its row loses its middle, not its end without a sign (Model file in a narrow window). Stand-in engines on loopback only; not tried: the real engines, another device, Windows.

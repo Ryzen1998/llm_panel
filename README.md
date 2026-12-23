@@ -1,6 +1,6 @@
 # LocalLM
 
-LocalLM is a Linux desktop app for chatting and coding with an AI model that runs on your own NVIDIA graphics card.
+LocalLM is a Linux desktop app for chatting and coding with an AI model that runs on your own NVIDIA graphics card. It sets the model up for you: there are two to choose from, and a wizard in the app installs either one, with everything it runs on.
 
 ![LocalLM's window: chats on the left, a conversation about growing vegetables on a balcony, and beside it the planting calendar the model made, with a slider for the month.](assets/readme/chat.webp)
 
@@ -9,7 +9,7 @@ LocalLM is a Linux desktop app for chatting and coding with an AI model that run
 - **Code**: an agent works in your project folder, and you choose how much it may do without asking.
 - **From your other devices**: your laptop or phone can use the model over your own Tailscale network.
 
-A setup wizard downloads the model and what runs it. LocalLM used to be called LLM Panel: see [Coming from LLM Panel](#coming-from-llm-panel).
+LocalLM used to be called LLM Panel: see [Coming from LLM Panel](#coming-from-llm-panel).
 
 **Contents:** [What you need](#what-you-need) · [Install](#install) · [First start](#first-start) · [Models](#models) · [Chat](#chat) · [Artifacts](#artifacts) · [Code](#code) · [Other devices](#use-it-from-your-other-devices) · [Terminal](#in-the-terminal) · [Privacy](#privacy) · [Windows](#windows) · [Licence](#licence)
 
@@ -22,7 +22,7 @@ A setup wizard downloads the model and what runs it. LocalLM used to be called L
 | System | Linux on a 64-bit Intel or AMD processor with AVX2. Made and tested on CachyOS, which is based on Arch. |
 | Qt | 6.12, with Qt WebEngine, from your distribution |
 | Memory | 32 GB recommended. With less than 56 GB, part of the model is read from the disk as needed. |
-| Disk | about 40 GB free for the first model |
+| Disk | about 40 GB free for Qwen4, 23 GB for Glimmer |
 
 No such card? LocalLM can also use a model that runs on another computer, or a company's model with your own API key. The wizard offers the first; both are in Settings › Model.
 
@@ -41,25 +41,46 @@ target/release/locallm
 
 If you use `rustup`, leave out `rust`; any Rust from 1.88 on should do. Other distributions haven't been tried. They need the same Qt parts with their development files.
 
-The last line opens LocalLM with its setup wizard, which also installs LocalLM itself.
+The last line opens LocalLM with its setup wizard.
 
 ## First start
 
-The wizard shows what it does as it goes and doesn't use `sudo`. It
+The wizard does the work. It looks at your computer, lists what it will fetch and how much room that takes, and starts when you press one button. You see the progress of each part. You can stop at any time and carry on later: downloads continue where they stopped.
 
-1. installs [Basalt](https://github.com/jesdga95/basalt), the program that runs the model, and `uv` for its Python parts;
-2. fetches NVIDIA's cuBLAS library if your system doesn't have it;
-3. downloads the model, about 34 GB (a download that was interrupted carries on where it stopped);
-4. sets up [OpenCode](https://opencode.ai), if you leave that ticked;
-5. copies LocalLM to `~/local-llm/bin`, adds it to your app menu and links the command `locallm` into `~/.local/bin`.
+![The setup wizard on its Muse Glimmer page: the graphics card, CUDA toolkit, compiler and Git are ticked off, then the five parts it will install with their sizes, and the button Install Glimmer.](assets/readme/wizard.webp)
 
-Then press **Start chatting**. The model loads when you press Start or send a message, and LocalLM can stop it again when it's idle.
+At the top you choose between two models. One is enough, and you can add the other later in Settings › Setup wizard.
 
-`locallm setup` does the same in a terminal.
+**Qwen4 35B** needs nothing prepared and no administrator rights. The wizard
+
+- installs [Basalt](https://github.com/jesdga95/basalt), the engine that runs it, with its Python packages;
+- fetches NVIDIA's cuBLAS library if your system doesn't have it;
+- downloads the model, about 34 GB;
+- sets up [OpenCode](https://opencode.ai) for it, if you leave that ticked.
+
+**Muse Glimmer 1.5 30B** has an engine that is built for your card, and the wizard does that too. It
+
+- checks the graphics card, NVIDIA's CUDA toolkit, the C++ compiler and Git. If one is missing that only an administrator can install, it shows the command to copy where it knows one, or a link to NVIDIA's page;
+- fetches the engine and its Python packages, and builds it on your computer, which takes a while;
+- downloads the model and a small second model that makes it faster, and checks every file.
+
+That is about 23 GB in all. This part of the wizard is new: it has been tested step by step with stand-ins, but not yet with a whole real install.
+
+When it's done, press Start under the chats, or just send a message. LocalLM can stop the model again when it's idle.
+
+In a terminal, `locallm setup` installs Qwen4 and `locallm setup glimmer` installs Glimmer.
+
+### LocalLM in your app menu
+
+Setting up Qwen4 also copies LocalLM to `~/local-llm/bin`, adds it to your app menu and links the command `locallm` into `~/.local/bin`. If you set up only Glimmer, or want the menu entry's icon, quit LocalLM and run this once in the folder you cloned:
+
+```bash
+packaging/linux/install-local.sh
+```
 
 ### The coding agent
 
-The Code screen uses [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), which the wizard doesn't install. It needs Node.js 24.22.3 or a later 24, or 26.13.1 or newer:
+The Code screen uses [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), which the wizard doesn't install yet. It needs Node.js 24.22.3 or a later 24, or 26.13.1 or newer:
 
 ```bash
 sudo pacman -S --needed nodejs npm
@@ -79,25 +100,26 @@ cargo build --release -p locallm -p llm-panel-qt
 packaging/linux/install-local.sh
 ```
 
-`install-local.sh --dry-run` shows what it would change, and `--undo` puts back what was there. It leaves your chats, settings and models alone. Running it once after the first setup also gives the app menu entry its icon.
+`install-local.sh --dry-run` shows what it would change, and `--undo` puts back what was there. It leaves your chats, settings and models alone.
 
 ## Models
 
-Two local models can be set up. One runs at a time: picking the other stops the first, and LocalLM asks before it does that to a model in use.
+The [wizard](#first-start) sets up either local model, or both. One runs at a time: picking the other stops the first, and LocalLM asks before it does that to a model in use.
 
 | | Qwen4 35B Unbound | Muse Glimmer 1.5 30B Uncensored |
 |:--|:--|:--|
-| Good for | the one to start with; Chat, Code and other programs | a second opinion; Chat and Code |
+| Good for | Chat, Code, and programs made for either OpenAI or Anthropic | Chat and Code, with the long context preset |
 | Context | 32K to 256K tokens; 128K is preset on a 16 GB card | 256K, or 32K in its Safe setting |
-| Download | about 34 GB | about 23 GB with its engine |
-| Needs | an RTX 50 card | an NVIDIA card with 16 GB, the CUDA toolkit, a C++ compiler |
+| Disk | about 34 GB | about 23 GB with its engine |
+| Set up by | the wizard | the wizard |
+| Needs | an RTX 50 card | an NVIDIA card with 16 GB, the CUDA toolkit and a C++ compiler; the wizard checks and helps with what's missing |
 | Runs on | [Basalt](https://github.com/jesdga95/basalt) | [glimmer-exl3-cpp](https://github.com/snirjhar-colab/glimmer-exl3-cpp) |
 | Other programs reach it by | OpenAI's and Anthropic's formats | OpenAI's chat format |
 | Model page | [Qwen4-35B-A3B-Unbound](https://huggingface.co/nokeepai/Qwen4-35B-A3B-Unbound-Basalt) | [Muse-Glimmer-1.5-30B-Uncensored](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-Uncensored-exl3-SC-3.0bpw) |
 
 Both are uncensored versions: they refuse less than the originals, so what you ask for and do with the answers is up to you.
 
-To add Glimmer, use **Set up Glimmer…** in Settings › Model, or `locallm setup glimmer`. It checks what's missing first and tells you the command for it. Both models have been run on an RTX 5070 Ti with 16 GB; other cards haven't been tried.
+Both models have been run on an RTX 5070 Ti with 16 GB; other cards haven't been tried.
 
 **Models from companies** are optional. With your own API key you can add DeepSeek, OpenAI, Anthropic, or any address that speaks OpenAI's format. This part has only been tested with stand-ins for the companies' servers so far.
 
