@@ -108,6 +108,33 @@ impl Preset {
         }
     }
 
+    /// The largest picture it's given, in blocks of 28 x 28 pixels ([`crate::pictures`]): the one place
+    /// for the limit. It goes by the preset picked, never by what the card has free at the moment, so
+    /// a picture stays the same through its whole conversation.
+    ///
+    /// NOT MEASURED YET: careful guesses. Fast failed on 4,050 blocks (3.2 megapixels) at a step that
+    /// asked for 380 MiB with 120 MiB free; at 1,200 the same step asks for 113 MiB. Low memory and
+    /// Safe leave about 1,700 and 800 MiB more. `tests/glimmer_pictures.rs` measures them.
+    pub fn picture_blocks(self) -> u32 {
+        match self {
+            Preset::Auto | Preset::Fast => 1200, // 0.94 megapixels
+            Preset::Low => 2400,                 // 1.9
+            Preset::Safe => 1800,                // 1.4
+        }
+    }
+
+    /// The same limit in pixels, for a program that makes them smaller itself: a little less, because
+    /// the engine may round such a picture up to whole blocks.
+    pub fn picture_pixels(self) -> u32 {
+        self.picture_blocks() * crate::pictures::BLOCK * crate::pictures::BLOCK / 16 * 15
+    }
+
+    /// What's said when a picture doesn't fit on the card all the same.
+    pub fn no_room_for_picture(self) -> String {
+        let tip = if self == Preset::Low { "Close what else uses the card, or use a smaller picture." } else { "Use a smaller picture, or start Glimmer with Low memory in LocalLM." };
+        format!("This picture needs more memory on the graphics card than Glimmer has left. {tip} If it's from earlier in the conversation, start a new one without it.")
+    }
+
     /// The preset a running engine's command line shows.
     pub fn of_args(argv: &[&[u8]]) -> Option<Preset> {
         let ctx = number(argv, b"--ctx")?;
@@ -251,6 +278,11 @@ impl ModelProfile {
         Preset::parse(&self.preset)
     }
 
+    /// The preset whose limit its pictures are held to; `None`: they go as they are.
+    pub fn picture_preset(&self) -> Option<Preset> {
+        self.is_glimmer().then(|| self.preset())
+    }
+
     /// The key its requests carry: the profile's own, or the one in Glimmer's file as it is now.
     pub fn request_key(&self) -> String {
         if self.is_glimmer() { key().unwrap_or_default() } else { self.api_key.trim().to_string() }
@@ -324,6 +356,52 @@ pub fn context_in(list: &str) -> Option<u64> {
     let v: Value = serde_json::from_str(list).ok()?;
     let m = v["data"].as_array()?.first()?;
     Some(m["meta"]["n_ctx"].as_u64().or_else(|| m["max_model_len"].as_u64()).unwrap_or(0))
+}
+
+/// Where the engine's log ends now, for [`picture_didnt_fit`] later.
+pub fn log_end() -> u64 {
+    std::fs::metadata(crate::server::log_file()).map_or(0, |m| m.len())
+}
+
+/// Whether a picture (or a film) ran out of the card's memory since the log ended at `from`. The
+/// engine answers only "Internal Server Error" and writes why to its log, a moment after: that's
+/// waited for, 1.5 s at most.
+pub fn picture_didnt_fit(from: u64) -> bool {
+    let t0 = std::time::Instant::now();
+    loop {
+        if says_picture_didnt_fit(&log_since(from)) {
+            return true;
+        }
+        if t0.elapsed() > Duration::from_millis(1500) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn log_since(from: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut f = std::fs::File::open(crate::server::log_file())?;
+        let len = f.metadata()?.len();
+        // (a shorter one is a new start's)
+        let from = if len < from { 0 } else { from };
+        f.seek(SeekFrom::Start(from.max(len.saturating_sub(1 << 20))))?;
+        let mut b = Vec::new();
+        f.take(1 << 20).read_to_end(&mut b)?;
+        Ok(b)
+    };
+    String::from_utf8_lossy(&read().unwrap_or_default()).into_owned()
+}
+
+/// An out of memory whose own trace goes through the engine's picture code: one while it writes an
+/// answer is something else.
+fn says_picture_didnt_fit(log: &str) -> bool {
+    let parts: Vec<&str> = log.split("OutOfMemoryError").collect();
+    parts[..parts.len() - 1].iter().any(|p| {
+        let trace = p.rfind("Traceback (most recent call last)").map_or("", |i| &p[i..]);
+        ["in get_image_embeddings", "in video_pair"].iter().any(|f| trace.contains(f))
+    })
 }
 
 /// Who uses the engine on `port`: it has no page that tells, so its connections do. One held through

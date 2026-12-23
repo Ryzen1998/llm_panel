@@ -1219,8 +1219,13 @@ impl Worker {
         }
         match may {
             Ok(()) => {
-                let key = self.routes.iter().find(|r| r.provider == provider && r.model == model).and_then(|r| r.key.as_ref());
+                let route = self.routes.iter().find(|r| r.provider == provider && r.model == model);
+                let key = route.and_then(|r| r.key.as_ref());
                 let mut a = json!({"id": id, "allow": true});
+                if route.is_some_and(|r| r.pictures.is_some()) {
+                    // (gate.mjs gives it back if the model fails: `failed`)
+                    a["log"] = json!(crate::glimmer::log_end());
+                }
                 if let Some(k) = key {
                     a["key"] = k.for_gate();
                 }
@@ -1731,6 +1736,7 @@ impl Worker {
                     Some("model") => self.model_request(no, &v),
                     Some("search") => self.search(no, &v),
                     Some("page") => self.page(no, v),
+                    Some("failed") => self.failed(no, v),
                     Some("question") => self.question(no, &v),
                     Some("cancel") => {
                         let id = s(&v, "id");
@@ -1794,6 +1800,17 @@ impl Worker {
                 None => json!({"id": v["id"]}),
             };
             gate.send(no, &answer);
+        });
+    }
+
+    /// Glimmer answered a request with a bare failure: if a picture didn't fit on the card, that's
+    /// said, and dsh doesn't try it again.
+    fn failed(&self, no: u64, v: Value) {
+        let gate = self.gate.clone();
+        let preset = self.routes.iter().find(|r| r.provider == s(&v, "provider") && r.model == s(&v, "model")).and_then(|r| r.pictures);
+        std::thread::spawn(move || {
+            let why = preset.filter(|_| crate::glimmer::picture_didnt_fit(v["log"].as_u64().unwrap_or(0))).map(|p| p.no_room_for_picture());
+            gate.send(no, &json!({"id": v["id"], "why": why}));
         });
     }
 

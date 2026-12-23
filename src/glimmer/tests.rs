@@ -115,3 +115,20 @@ fn it_goes_by_its_own_name() {
     let names = ["Muse Glimmer 1.5 30B", "Glimmer", "Qwen4 35B Unbound", "Muse Spark", ""];
     assert_eq!(names.map(short_name), ["Glimmer", "Glimmer", "Qwen4", "Muse", ""]);
 }
+
+/// Out of memory in the picture code, and only there.
+#[test]
+fn a_picture_that_did_not_fit_is_told_from_the_log() {
+    let t = |inside: &str, what: &str| format!("HTTP handler error\nTraceback (most recent call last):\n  File \"a.py\", line 5, in {inside}\n    x = y\n{what}\n");
+    let full = "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 379.69 MiB.";
+    assert!(says_picture_didnt_fit(&t("get_image_embeddings", full)));
+    assert!(says_picture_didnt_fit(&(t("generate", "ValueError: x") + &t("video_pair", full))));
+    assert!(!says_picture_didnt_fit(&t("get_image_embeddings", "OSError: image file is truncated")));
+    assert!(!says_picture_didnt_fit(&t("generate", full)));
+    assert!(!says_picture_didnt_fit(&(t("get_image_embeddings", "OSError: x") + &t("generate", full))));
+    assert!(!says_picture_didnt_fit(""));
+    // the limits: Automatic is Fast's, whichever of its two it takes
+    assert_eq!(Preset::Auto.picture_blocks(), Preset::Fast.picture_blocks());
+    assert!(!Preset::Low.no_room_for_picture().contains("start Glimmer"));
+    assert_eq!((profile().picture_preset(), ModelProfile::default().picture_preset()), (Some(Preset::Auto), None));
+}

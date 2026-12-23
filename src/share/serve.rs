@@ -2,9 +2,12 @@
 //! request passed on and the answer passed back as it comes.
 use super::http::{self, Refusal};
 use super::{AFTER_STOP, Model, Share, key};
+use crate::glimmer::{self, Preset};
+use crate::pictures::{self, Fit};
 use crate::platform;
 use crate::server::Status;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
@@ -17,6 +20,8 @@ const SLOW: Duration = Duration::from_secs(30);
 const BEAT: Duration = Duration::from_millis(250);
 /// The longest a request waits for the model to load.
 const LOAD: Duration = Duration::from_secs(600);
+/// The longest a request's pictures are worked on. (Those done are kept for the next try.)
+const SHRINK: Duration = Duration::from_secs(60);
 
 /// The model API's paths that are passed on (POST), as the model server gets them: whatever a client
 /// writes, only one of these goes on.
@@ -92,8 +97,8 @@ fn request(share: &Share, id: u64, sock: &TcpStream, peer: IpAddr, path: &mut St
     }
     let route = route(&head.method, path)?;
     // (only what its engine has: another protocol would end there with a bare "not found")
-    let glimmer = share.state().model.glimmer;
-    if glimmer && matches!(route, Route::Pass(p) if !GLIMMERS.contains(&p)) {
+    let for_glimmer = share.state().model.glimmer;
+    if for_glimmer && matches!(route, Route::Pass(p) if !GLIMMERS.contains(&p)) {
         return Err(Refusal(404, "Glimmer takes only OpenAI's chat completions and completions. Choose the other model in LocalLM for this program.".into()).into());
     }
     let target = match route {
@@ -110,14 +115,26 @@ fn request(share: &Share, id: u64, sock: &TcpStream, peer: IpAddr, path: &mut St
         Route::Pass(p) => p,
     };
     let _using = share.begin(id, peer).ok_or(End::Gone)?;
-    let body = r.body(&head)?;
+    let mut body = r.body(&head)?;
     // (read here too, so nothing the server would read another way gets past the look)
     let v: Value = serde_json::from_slice(&body.bytes).map_err(|_| Refusal(400, "The request isn't JSON.".into()))?;
     if http::fetches(&v) {
         return Err(Refusal(400, "Pictures and files must come in the request itself, as data: addresses. The computer with the model doesn't open addresses or paths for other devices.".into()).into());
     }
     wait_ready(share, id, sock)?;
-    let port = share.state().model.port;
+    let (port, preset) = {
+        let s = share.state();
+        (s.model.port, s.model.pictures)
+    };
+    // (only a request with pictures: what's told if one doesn't fit all the same)
+    let preset = preset.filter(|_| pictures::of(messages(&v)).next().is_some());
+    if let Some(p) = preset
+        && let Some(b) = smaller(share, id, sock, &body.bytes, &v, p)?
+    {
+        body.bytes = b;
+    }
+    drop(v);
+    let room = preset.map(|p| (p, glimmer::log_end()));
     let mut up = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(3)).map_err(|_| Refusal(502, "The model server didn't answer.".into()))?;
     let _ = up.set_nodelay(true);
     up.set_write_timeout(Some(Duration::from_secs(60)))?;
@@ -126,8 +143,8 @@ fn request(share: &Share, id: u64, sock: &TcpStream, peer: IpAddr, path: &mut St
     // it would trust with local files (its `security.remote_reason`)
     let mut out = format!("POST {target} HTTP/{version}\r\nHost: 127.0.0.1:{port}\r\nX-Forwarded-For: {peer}\r\nConnection: close\r\n");
     // Glimmer's own key takes the place of the one the device sent, and is read now
-    if glimmer {
-        let k = crate::glimmer::key().ok_or_else(|| Refusal(503, "Glimmer's key can't be read on the computer with the model.".into()))?;
+    if for_glimmer {
+        let k = glimmer::key().ok_or_else(|| Refusal(503, "Glimmer's key can't be read on the computer with the model.".into()))?;
         out.push_str(&format!("Authorization: Bearer {k}\r\n"));
     }
     for (n, v) in head.passed() {
@@ -137,13 +154,42 @@ fn request(share: &Share, id: u64, sock: &TcpStream, peer: IpAddr, path: &mut St
     let lost = || Refusal(502, "The model server stopped before it answered.".into());
     up.write_all(out.as_bytes()).map_err(|_| lost())?;
     up.write_all(&body.bytes).map_err(|_| lost())?;
-    relay(share, id, sock, &mut up, head.v11)
+    relay(share, id, sock, &mut up, head.v11, room)
+}
+
+fn messages(v: &Value) -> &[Value] {
+    v["messages"].as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+/// The request's text with its pictures made small enough for Glimmer; `None` when they are.
+fn smaller(share: &Share, id: u64, sock: &TcpStream, text: &[u8], v: &Value, preset: Preset) -> Result<Option<Vec<u8>>, End> {
+    let t0 = Instant::now();
+    let mut by = HashMap::new();
+    for url in pictures::of(messages(v)) {
+        if by.contains_key(url) {
+            continue;
+        }
+        if http::gone(sock) || !share.open(id) {
+            return Err(End::Gone);
+        }
+        if t0.elapsed() > SHRINK {
+            return Err(Refusal(503, "The pictures take too long to make smaller. Try again, or send fewer.".into()).into());
+        }
+        match pictures::fit(url, preset.picture_blocks()) {
+            Fit::AsItIs => {}
+            Fit::Smaller(s) => drop(by.insert(url, s)),
+            Fit::TooLarge(w, h) => {
+                return Err(Refusal(400, format!("This picture is too large: {w} x {h} pixels. The most is {} megapixels.", pictures::PIXELS_MOST >> 20)).into());
+            }
+        }
+    }
+    Ok((!by.is_empty()).then(|| pictures::exchange(text, &by)))
 }
 
 /// What the model server itself says of its models. `None` when it doesn't say it in time (Glimmer's
 /// answers nobody while it reads a long prompt) or in a way that can be read.
 fn engines_list(m: &Model) -> Option<Value> {
-    let key = if m.glimmer { Some(crate::glimmer::key()?) } else { None };
+    let key = if m.glimmer { Some(glimmer::key()?) } else { None };
     let (_, body) = crate::server::http_get_with(m.port, "/v1/models", key.as_deref()).filter(|(code, _)| *code == 200)?;
     serde_json::from_str(&body).ok()
 }
@@ -199,7 +245,11 @@ fn models(m: &Model, said: Option<Value>, alone: bool) -> Value {
 
 /// Passes the answer back, each piece as it comes. The model server's connection closes when this
 /// returns, whatever the reason, and with it the model stops writing.
-fn relay(share: &Share, id: u64, mut sock: &TcpStream, up: &mut TcpStream, v11: bool) -> Result<(), End> {
+///
+/// `room`: the request has pictures for Glimmer, whose log ended there before it. One that didn't fit
+/// on the card is told as a request that can't be answered: programs try a 500 again by themselves,
+/// and each time it's the same.
+fn relay(share: &Share, id: u64, mut sock: &TcpStream, up: &mut TcpStream, v11: bool, room: Option<(Preset, u64)>) -> Result<(), End> {
     let lost = || Refusal(502, "The model server stopped before it answered.".into());
     up.set_read_timeout(Some(BEAT))?;
     let mut b = vec![0u8; 32 << 10];
@@ -229,6 +279,12 @@ fn relay(share: &Share, id: u64, mut sock: &TcpStream, up: &mut TcpStream, v11: 
                 }
                 continue;
             };
+            if let Some((p, from)) = room
+                && r.status == 500
+                && glimmer::picture_didnt_fit(from)
+            {
+                return Err(Refusal(400, p.no_room_for_picture()).into());
+            }
             out.extend_from_slice(r.head.as_bytes());
             reply = Some(r);
             piece = &early;

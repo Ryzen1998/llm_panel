@@ -1,0 +1,25 @@
+# Pictures in Chat with Glimmer, in the window: a large one is made smaller without a word, and one the card has no room for
+# is said in words. On a home and with DRIVE_ENV as in glimmer.txt, "pictures=1300" in HOME/behave, and pictures at
+# HOMEDIR/large.png (2560 x 1440) and, for what doesn't fit, a second run with "pictures=100" and SHOTS of its own.
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_LOAD_MS=500
+mark loaded
+app setting:theme="THEME"
+app setting:auto_title=false
+app resize:1240x860
+app newchat
+do profile:1
+app wait:600
+do startmodel
+mark up
+do serverwait:ready
+says server ready
+do attach:HOMEDIR/large.png
+app wait:1500
+do send:What does this screen say?
+app wait:300
+do waitreply
+app wait:2500
+do shot:SHOTS/glimmer-pictures/THEME.png
+do stopmodel
+do serverwait:stopped
+quit

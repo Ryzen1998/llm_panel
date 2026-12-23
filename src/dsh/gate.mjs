@@ -226,6 +226,18 @@ export function apply(ctx, config) {
       }
     } catch {}
   }
+  // Glimmer says only "500" when a picture doesn't fit on the graphics card, and dsh would try it again
+  // and again. LocalLM finds the reason in the model's log.
+  const inWords = async (part, log, options) => {
+    const failure = part?.type === 'finish' && part.reason?.kind === 'error' ? part.reason.failure : undefined
+    if (!failure || !(failure.status === 500 || /^500\b/.test(String(failure.message)))) return part
+    let answer = null
+    try {
+      answer = await ask({ type: 'failed', provider: options.provider, model: options.model, log }, options.signal)
+    } catch {}
+    if (typeof answer?.why !== 'string') return part
+    return { ...part, reason: { kind: 'error', failure: { message: answer.why, code: 'LOCALLM_REFUSED' } } }
+  }
   ctx.on('llm/stream', (options, next) => (async function* () {
     let answer
     try {
@@ -248,7 +260,8 @@ export function apply(ctx, config) {
       const id = requestKey(options)
       if (answer.key) keys.set(id, answer.key)
       try {
-        yield* next()
+        if (answer.log === undefined) yield* next()
+        else for await (const part of next()) yield await inWords(part, answer.log, options)
       } finally {
         if (answer.key && keys.get(id) === answer.key) keys.delete(id)
       }

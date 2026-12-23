@@ -82,6 +82,8 @@ pub struct Model {
     pub auto_start: bool,
     /// It's Glimmer: fewer of the API's paths, and a key of its own.
     pub glimmer: bool,
+    /// The preset whose limit pictures are held to (`pictures`); `None`: they go on as they come.
+    pub pictures: Option<crate::glimmer::Preset>,
 }
 
 struct State {
@@ -134,7 +136,7 @@ impl Share {
                 want: false,
                 on: false,
                 elsewhere: false,
-                model: Model { port: 0, id: String::new(), ctx: None, status: Status::Stopped, auto_start: false, glimmer: false },
+                model: Model { port: 0, id: String::new(), ctx: None, status: Status::Stopped, auto_start: false, glimmer: false, pictures: None },
                 key: None,
                 key_error: String::new(),
                 listeners: BTreeMap::new(),

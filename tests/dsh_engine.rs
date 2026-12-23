@@ -1999,6 +1999,59 @@ mod backend {
         assert!(!a.since(from).iter().any(|e| matches!(e, Ev::Error { .. })), "{:#?}", a.since(from));
     }
 
+    /// The scripted model as Glimmer: dsh holds its pictures to Glimmer's limit, the same bytes in each
+    /// request, and one the card has no room for is told once, in words, and not tried again. Another
+    /// failure is tried again as ever.
+    #[test]
+    fn glimmers_pictures_are_small_enough_or_said() {
+        if !enabled("glimmers_pictures_are_small_enough_or_said") {
+            return;
+        }
+        let mut a = start_with("backend-glimmer", |_| {}, false, |cfg| {
+            let p = ModelProfile { id: "glimmer".into(), port: 18080, ..llm_panel_engine::glimmer::profile() };
+            let g = config_for(&p, &cfg.home);
+            (cfg.patches, cfg.routes) = (g.patches, g.routes);
+        });
+        a.until(120, |e| matches!(e, Ev::HelloOk { .. }));
+        let sid = a.session(ApprovalMode::Turbo);
+        let sent = |from: usize| -> Vec<Vec<String>> {
+            requests_since(from).iter().filter(|r| r.pointer("/body/tools").is_some()).map(|r| pictures_sent(r).concat()).collect()
+        };
+        let from = log_lines();
+        a.send(Cmd::SendMessage { session_id: sid.clone(), content: "Thanks, what are these?".into(), images: vec![picture(1280, 1280), picture(300, 200)] });
+        a.turn_done(&sid, 60);
+        a.send(Cmd::SendMessage { session_id: sid.clone(), content: "Thanks, and now?".into(), images: vec![] });
+        a.turn_done(&sid, 60);
+        let all = sent(from);
+        let size = |u: &str| {
+            let i = image::load_from_memory(&base64_decode(u.split_once(',').unwrap().1)).unwrap();
+            (i.width(), i.height())
+        };
+        let (large, small) = (size(&all[0][0]), size(&all[0][1]));
+        say(&format!("pictures for Glimmer: {large:?} {small:?}"));
+        assert!(large.0 * large.1 <= 882_000 && large.0 * large.1 > 800_000 && large.0 == large.1, "{large:?}");
+        assert_eq!(small, (300, 200));
+        assert!(all.len() >= 2 && all.iter().all(|p| *p == all[0]), "not the same each time");
+
+        // the engine's log, where LocalLM looks for the reason
+        let log = llm_panel_engine::server::log_file();
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&log);
+        let theirs = PathBuf::from(std::env::var("LLM_PANEL_DSH_LLM_LOG").unwrap()).with_file_name("server.log");
+        std::os::unix::fs::symlink(theirs, &log).unwrap();
+        let (from, evs) = (log_lines(), a.evs.len());
+        a.send(Cmd::SendMessage { session_id: sid.clone(), content: "CARDFULL and this one?".into(), images: vec![picture(900, 900)] });
+        a.turn_done(&sid, 60);
+        let words = format!("{:?}", a.since(evs));
+        say(&words);
+        assert!(words.contains("This picture needs more memory on the graphics card than Glimmer has left."), "{words}");
+        assert_eq!(sent(from).len(), 1, "it was tried again");
+        let (from, evs) = (log_lines(), a.evs.len());
+        a.send(Cmd::SendMessage { session_id: sid.clone(), content: "HICCUP thanks".into(), images: vec![] });
+        a.turn_done(&sid, 60);
+        assert_eq!(sent(from).len(), 2, "{:?}", a.since(evs));
+    }
+
     fn base64_decode(s: &str) -> Vec<u8> {
         use base64::Engine as _;
         base64::engine::general_purpose::STANDARD.decode(s).expect("base64")

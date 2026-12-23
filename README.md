@@ -186,6 +186,7 @@ Turn on **Use from my other devices** in Settings › Model, and programs on you
 - Copy the address, the key, the model's name and its context size into the other program. With Qwen it can be one made for OpenAI's or for Anthropic's format, with Glimmer only for OpenAI's chat format.
 - It works while LocalLM is open, or `locallm daemon` runs. It is off until you turn it on.
 - Only devices in your Tailscale network can connect, and only with the key.
+- Glimmer gets large pictures made smaller, so that they fit on the graphics card beside it.
 - A model that isn't running starts at the first request, if **Start the model when you send** is on. It isn't stopped for being idle while another device uses it.
 
 ## In the terminal

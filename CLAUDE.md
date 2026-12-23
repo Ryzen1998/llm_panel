@@ -66,6 +66,7 @@ project; ignore it here.
 | `old_artifacts.rs` | Artifact blocks: the parser (also while a block streams) and `to_markdown`. This app shows the blocks of chats from before artifacts were removed as titled code blocks (Chat, Copy, Export); the Qt app shows them as artifacts. |
 | `store.rs` | Settings, chats, attachments (JSON, backward compatible). |
 | `server.rs` | Finds the model server through `/proc` (`-m serve.server`), starts it detached, stops it with signals, polls its state: every 1.5 s, 5 s while the window hasn't the keyboard, 10 s while it's hidden, without `nvidia-smi` then (`Seen`, `set_seen`: the Qt window only; a server that loads or stops is always watched at 1.5 s, and coming back looks at once). A profile's own server (Start's "already running", Stop's target, the status) is the one whose command line names the profile's port, `--port N` or `--port=N` (`profile_server_pid`); the whole model file name decides only for a server that names no port. `find_pid` (port or model file) is setup's "any server running". |
+| `pictures.rs` | Pictures made small enough for Glimmer (see "Pictures" under "Glimmer"). |
 | `glimmer.rs` | Glimmer, the second local model: its folder, presets, key, what a failed load says, who uses it (see "Glimmer"). `setup/glimmer.rs`: its setup. |
 | `setup.rs` | First-run installer: uv, Basalt, CUDA 13 cuBLAS, the model, OpenCode, the desktop entry. `setup_ui.rs`: the wizard's drawing. |
 | `keys.rs` | API keys: `~/local-llm/.keys/keys.json`, apart from the settings (see "Models from companies"), and the check that no call names them. |
@@ -120,11 +121,21 @@ project; ignore it here.
 - **In use** (idle stop, the question): its open connections and the last request in its log (`glimmer::usage`).
 - **Think:** Off and Low are `low` (Chat's Off also caps the thought at 0 tokens; dsh can't), High `high`, Max `xhigh`. With Off, Chat keeps the scrap it
   thinks all the same to itself (`Live::hushed` in `core.rs`): never shown, stored or timed, unless it's all that came (`ONLY_THOUGHT`). Code's chip says Low there. LocalLM sends no sampling of its own.
+- **Pictures:** its engine reads one in a single go on the card, up to 3.2 megapixels, which Fast has no room for: a bare 500, its reason only in `server.log`,
+  a moment later. So none above `Preset::picture_blocks` (blocks of 28 x 28 pixels; **the one table, careful guesses, not measured yet**) reaches it.
+  - By the preset picked, never by what's free: a picture must give the same bytes in every request, or the engine reads the conversation again. Automatic has Fast's.
+  - Chat (`api::fit_pictures`) and the share switch (`serve::smaller`) go through `pictures::fit`: whole blocks as the engine cuts them (`muse_smart_resize`), PNG stays
+    PNG and JPEG JPEG, one at a time, results kept (128 MB). One within the limit or that can't be read goes on as it came; one above 64 megapixels is refused.
+    The request's text is never written anew (`pictures::exchange` changes only the addresses): the keys' order is part of the prompt. dsh does it itself (`requestImagePixelBudget`).
+  - One that doesn't fit all the same (`glimmer::picture_didnt_fit` reads the log): plain words, once. Another device gets a 400, since programs try a 500 again;
+    the Code screen's comes through `gate.mjs` (`failed`). Any other failure stays as it is.
+  - Not covered: programs on this computer that ask port 8099 themselves (Hermes, OpenCode, Aider), and films.
+  - **To measure** (15 minutes, the real card, LocalLM's model stopped): `tests/glimmer_pictures.rs`, its header has the command. It says which numbers to put into the table.
 - **Setup** (`setup/glimmer.rs`, the wizard's second page, `locallm setup glimmer`): what's needed with the command for it (never `sudo`), then the engine at a pinned
   commit, PyTorch for the toolkit there is (cu130 for 13, cu128 for 12.8), the build, model and drafter at pinned revisions with SHA-256 (`glimmer-files.txt`). Cancel and
   carry on. `.locallm-setup.json` marks a folder setup made; any other is only looked at. Run with stand-ins only, never whole for real.
 - **Tests:** `tests/glimmer.rs` (core, `tests/glimmer/stand_in.py`), `tests/glimmer_setup.rs` (`sources.py` for GitHub, the package index and Hugging Face; wants uv and Python 3.12),
-  `tests/glimmer_real.rs` (ignored: the real engine and card, by hand). Kit: `glimmer.txt`, `glimmer-setup.txt`, `glimmer-real.txt` (the window on one that runs; headers say how).
+  `tests/glimmer_real.rs` and `tests/glimmer_pictures.rs`' `measure` (ignored: the real engine and card, by hand). Kit: `glimmer.txt`, `glimmer-pictures.txt`, `glimmer-setup.txt`, `glimmer-real.txt` (the window on one that runs; headers say how).
 
 ## Memory (Chat)
 - **The note:** `~/local-llm/memory.md`, plain Markdown, one fact per line as `- fact` (on reading, the marker is
@@ -1432,6 +1443,10 @@ Windows PC).
 
 ## Recent changes
 Installed on the user's PC: the code of `82c5001` (2026-12-23, 11:29). `main` has everything below, but for branches said to be not merged.
+- **2026-12-23, pictures fit Glimmer** (branch `claude/glimmer-pictures`, not merged): a 3.2 megapixel picture from another device ran out of the card's memory, and its
+  program tried it again for ever. Pictures are made smaller before Glimmer gets them, on all three ways in, and one that doesn't fit is told once, in words (see "Pictures"
+  under "Glimmer"). Stand-in engines and the real dsh in the jail only: the limits are guesses until `tests/glimmer_pictures.rs` has run on the real card. Seen and left: Chat's
+  attaching ignores a photo's EXIF turn, for every model.
 - **2026-12-23, README and licence** (branch `claude/readme`): the README is written anew for LocalLM, with new pictures (see "README pictures"); the old
   one's speeds and benchmarks had no source and are gone. LocalLM's own code is under MIT (the user's decision). The GitHub releases hold no files now, so
   Linux is built from source: a new computer runs `target/release/locallm`, whose wizard installs it (`install-local.sh` wants `~/local-llm` to be there).

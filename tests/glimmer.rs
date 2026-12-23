@@ -7,7 +7,7 @@ use llm_panel_engine::glimmer;
 use llm_panel_engine::proto::{Cmd, Ev, StateView};
 use llm_panel_engine::repaint::Repaint;
 use llm_panel_engine::server::Status;
-use llm_panel_engine::store::{ModelProfile, Settings};
+use llm_panel_engine::store::{self, Attachment, ModelProfile, Settings};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -701,6 +701,183 @@ fn a_reply_keeps_the_name_of_its_model() {
         let old: llm_panel_engine::store::Message = serde_json::from_str(r#"{"role":"assistant","content":"Hi"}"#).unwrap();
         assert_eq!(old.by(), "Assistant");
         assert!(!serde_json::to_string(&old).unwrap().contains("model"));
+        t.stop();
+    });
+}
+
+/// The pictures (their addresses) of the last request the engine got.
+fn last_pictures(home: &Path) -> Vec<String> {
+    let r = lines(home, "requests.jsonl");
+    let parts = r.last().unwrap()["body"]["messages"].as_array().unwrap().iter().filter_map(|m| m["content"].as_array()).flatten();
+    parts.filter_map(|p| p["image_url"]["url"].as_str()).map(String::from).collect()
+}
+
+fn read_picture(url: &str) -> (u32, u32, String) {
+    use base64::Engine as _;
+    let (head, data) = url.split_once(',').unwrap();
+    let img = image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(data).unwrap()).unwrap();
+    (img.width(), img.height(), head.to_string())
+}
+
+fn drawn(w: u32, h: u32) -> image::DynamicImage {
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / w) as u8, (y * 255 / h) as u8, ((x / 9 + y / 9) % 2 * 200) as u8])))
+}
+
+fn png(w: u32, h: u32) -> String {
+    use base64::Engine as _;
+    let mut b = std::io::Cursor::new(Vec::new());
+    drawn(w, h).write_to(&mut b, image::ImageFormat::Png).unwrap();
+    format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(b.into_inner()))
+}
+
+fn chat_picture(w: u32, h: u32) -> Attachment {
+    store::image_attachment(drawn(w, h), "p.png".into()).unwrap()
+}
+
+/// A request through the share switch: the whole answer.
+fn from_a_device(home: &Path, at: &str, key: &str, body: &str) -> String {
+    std::fs::write(home.join("body.json"), body).unwrap();
+    let mut c = Command::new("curl");
+    c.args(["-si", "--noproxy", "*", "-H", &format!("Authorization: Bearer {key}"), "-H", "Content-Type: application/json", "-H", "Expect:", "--data-binary"]).arg(format!("@{}", home.join("body.json").display()));
+    String::from_utf8_lossy(&c.arg(format!("http://{at}/v1/chat/completions")).output().unwrap().stdout).into_owned()
+}
+
+/// Chat's and another device's pictures are within Glimmer's limit when it gets them, the same ones
+/// each time; the other model's are as they were sent.
+#[test]
+fn pictures_are_made_to_fit_glimmer() {
+    alone("pictures_are_made_to_fit_glimmer", |home| {
+        std::fs::write(home.join("behave"), "pictures=1200").unwrap();
+        let mut t = T::new();
+        t.cmd(Cmd::SetSetting { key: "auto_title".into(), value: false.into() });
+        t.core.share_stand_in(Some("127.0.0.11".parse().unwrap()), None);
+        t.cmd(Cmd::SetSetting { key: "share".into(), value: true.into() });
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        t.cmd(Cmd::StartModel);
+        t.ready("Glimmer");
+        // Chat: a square one of its largest size, and one that fits already
+        let (large, small) = (chat_picture(1280, 1280), chat_picture(800, 600));
+        t.cmd(Cmd::NewChat);
+        let id = t.evs.iter().rev().find_map(|e| if let Ev::Created { id } = e { Some(id.clone()) } else { None }).unwrap();
+        t.core.send_with(ME, id.clone(), "What is this?".into(), vec![large.clone(), small.clone()], None);
+        t.ended();
+        let first = last_pictures(home);
+        assert_eq!(read_picture(&first[0]), (34 * 28, 34 * 28, "data:image/jpeg;base64".into()));
+        assert_eq!(first[1], format!("data:image/jpeg;base64,{}", small.data));
+        t.core.send_with(ME, id.clone(), "And now?".into(), vec![], None);
+        t.ended();
+        assert_eq!(last_pictures(home), first, "the picture changed on its second way");
+        // the summary's request has the same ones
+        t.cmd(Cmd::Compact { chat_id: id.clone() });
+        t.until("the summary", |t| lines(home, "requests.jsonl").len() == 3 && t.core.compacting_chat().is_none());
+        assert_eq!(last_pictures(home), first);
+        // what's kept is the picture as it was attached
+        let c: store::Chat = serde_json::from_str(&std::fs::read_to_string(home.join(format!("local-llm/chats/{id}.json"))).unwrap()).unwrap();
+        assert!(c.messages.iter().flat_map(|m| &m.attachments).any(|a| a.data == large.data));
+
+        // another device: in a message and in a tool's result, wide and tall; the rest of the request
+        // stays letter for letter
+        let (key, port) = (t.core.share_key(false).unwrap(), t.core.profiles().0[1].port);
+        let at = format!("127.0.0.11:{port}");
+        t.until("the address", |_| std::net::TcpStream::connect(&at).is_ok());
+        let (wide, tall, fits) = (png(2560, 1440), png(1290, 2796), png(640, 480));
+        let body = format!(
+            r#"{{"tools":[{{"type":"function","function":{{"name":"z","description":"a","parameters":{{"type":"object","properties":{{"z":{{}},"a":{{}}}}}}}}}}],"messages":[{{"role":"user","content":[{{"type":"text","text":"hi"}},{{"type":"image_url","image_url":{{"url":"{wide}"}}}}]}},{{"role":"tool","tool_call_id":"c","content":[{{"type":"image_url","image_url":{{"url":"{tall}"}}}},{{"type":"image_url","image_url":{{"url":"{fits}"}}}}]}}]}}"#
+        );
+        for _ in 0..2 {
+            let a = from_a_device(home, &at, &key, &body);
+            assert!(a.starts_with("HTTP/1.1 200") && a.contains("A short answer"), "{a}");
+        }
+        let r = lines(home, "requests.jsonl");
+        assert_eq!(r[r.len() - 2]["body"], r[r.len() - 1]["body"]);
+        let got = last_pictures(home);
+        assert_eq!(read_picture(&got[0]), (46 * 28, 26 * 28, "data:image/png;base64".into()));
+        assert_eq!(read_picture(&got[1]), (23 * 28, 50 * 28, "data:image/png;base64".into()));
+        assert_eq!(got[2], fits);
+        // a file of a few bytes that unfolds to gigabytes, and one that can't be read
+        let mut huge = png(1, 1).into_bytes();
+        let ihdr = {
+            use base64::Engine as _;
+            let mut b = base64::engine::general_purpose::STANDARD.decode(&huge[22..]).unwrap();
+            b[16..24].copy_from_slice(&[0, 0, 0x9c, 0x40, 0, 0, 0x9c, 0x40]);
+            let crc = !b[12..29].iter().fold(!0u32, |c, x| (0..8).fold(c ^ *x as u32, |c, _| if c & 1 == 1 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 }));
+            b[29..33].copy_from_slice(&crc.to_be_bytes());
+            base64::engine::general_purpose::STANDARD.encode(b)
+        };
+        huge.truncate(22);
+        let one = |u: &str| format!(r#"{{"messages":[{{"role":"user","content":[{{"type":"image_url","image_url":{{"url":"{u}"}}}}]}}]}}"#);
+        let n = lines(home, "requests.jsonl").len();
+        let a = from_a_device(home, &at, &key, &one(&(String::from_utf8(huge).unwrap() + &ihdr)));
+        assert!(a.starts_with("HTTP/1.1 400") && a.contains("40000 x 40000 pixels"), "{a}");
+        assert_eq!(lines(home, "requests.jsonl").len(), n);
+        t.stop();
+
+        // the other model gets them as they are
+        t.cmd(Cmd::SelectProfile { idx: 0 });
+        t.cmd(Cmd::StartModel);
+        t.ready("Qwen4");
+        t.core.send_with(ME, id, "Once more".into(), vec![], None);
+        t.ended();
+        let got = last_pictures(home);
+        assert!(got.is_empty() || got[0] == format!("data:image/jpeg;base64,{}", large.data));
+        t.cmd(Cmd::NewChat);
+        let id = t.evs.iter().rev().find_map(|e| if let Ev::Created { id } = e { Some(id.clone()) } else { None }).unwrap();
+        t.core.send_with(ME, id, "Look".into(), vec![large.clone()], None);
+        t.ended();
+        assert_eq!(last_pictures(home), [format!("data:image/jpeg;base64,{}", large.data)]);
+        let at = format!("127.0.0.11:{}", t.core.profiles().0[0].port);
+        t.until("the address", |_| std::net::TcpStream::connect(&at).is_ok());
+        assert!(from_a_device(home, &at, &key, &body).starts_with("HTTP/1.1 200"));
+        assert_eq!(last_pictures(home), [wide, tall, fits]);
+        t.stop();
+    });
+}
+
+/// One the card has no room for all the same: said in words, and to another device as an error its
+/// program doesn't try again. Any other failure stays what it is, and the log has them all.
+#[test]
+fn a_picture_that_does_not_fit_is_said() {
+    alone("a_picture_that_does_not_fit_is_said", |home| {
+        std::fs::write(home.join("behave"), "pictures=300").unwrap();
+        let mut t = T::new();
+        t.core.share_stand_in(Some("127.0.0.12".parse().unwrap()), None);
+        t.cmd(Cmd::SetSetting { key: "share".into(), value: true.into() });
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        t.cmd(Cmd::StartModel);
+        t.ready("Glimmer");
+        let ask = |t: &mut T| {
+            t.cmd(Cmd::NewChat);
+            let id = t.evs.iter().rev().find_map(|e| if let Ev::Created { id } = e { Some(id.clone()) } else { None }).unwrap();
+            t.core.send_with(ME, id, "What is this?".into(), vec![chat_picture(1200, 900)], None);
+            t.ended();
+            t.evs.iter().rev().find_map(|e| if let Ev::Chat { chat } = e { chat.messages.last().and_then(|m| m.error.clone()) } else { None }).unwrap_or_default()
+        };
+        let said = ask(&mut t);
+        println!("{said}");
+        assert!(said.contains("This picture needs more memory on the graphics card than Glimmer has left.") && said.contains("Low memory") && !said.contains("500"), "{said}");
+        assert_eq!(lines(home, "requests.jsonl").len(), 1);
+        let (key, port) = (t.core.share_key(false).unwrap(), t.core.profiles().0[1].port);
+        let at = format!("127.0.0.12:{port}");
+        t.until("the address", |_| std::net::TcpStream::connect(&at).is_ok());
+        for stream in ["true", "false"] {
+            let body = format!(r#"{{"stream":{stream},"messages":[{{"role":"user","content":[{{"type":"image_url","image_url":{{"url":"{}"}}}}]}}]}}"#, png(1200, 900));
+            let a = from_a_device(home, &at, &key, &body);
+            assert!(a.starts_with("HTTP/1.1 400") && a.contains("X-Should-Retry: false") && a.contains("invalid_request_error") && a.contains("This picture needs more memory"), "{a}");
+        }
+        let log = || std::fs::read_to_string(home.join("local-llm/server.log")).unwrap();
+        assert_eq!(log().matches("OutOfMemoryError: CUDA").count(), 3);
+        t.stop();
+        // another failure, with a picture in the request
+        std::fs::write(home.join("behave"), "pictures=broken").unwrap();
+        t.cmd(Cmd::StartModel);
+        t.ready("Glimmer");
+        let said = ask(&mut t);
+        assert!(said.contains("HTTP 500: Internal Server Error"), "{said}");
+        t.until("the address", |_| std::net::TcpStream::connect(&at).is_ok());
+        let a = from_a_device(home, &at, &key, &format!(r#"{{"messages":[{{"role":"user","content":[{{"type":"image_url","image_url":{{"url":"{}"}}}}]}}]}}"#, png(300, 200)));
+        assert!(a.starts_with("HTTP/1.1 500") && a.ends_with("Internal Server Error"), "{a}");
+        // and none at all without one
+        assert!(from_a_device(home, &at, &key, r#"{"messages":[{"role":"user","content":"hi"}]}"#).starts_with("HTTP/1.1 200"));
         t.stop();
     });
 }

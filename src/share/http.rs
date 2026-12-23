@@ -353,6 +353,7 @@ pub fn answer(mut s: &TcpStream, status: u16, body: &Value) -> std::io::Result<(
 
 /// The model server's answer, up to its body: what to send on, and how its end is told.
 pub struct Reply {
+    pub status: u16,
     pub head: String,
     /// The end of the answer is the end of the connection: it's passed on in chunks, so that a
     /// client can tell an answer that ended from one that was cut off.
@@ -368,7 +369,7 @@ pub fn reply_head(buf: &mut Vec<u8>, v11: bool) -> Result<Option<Reply>, ()> {
     let text = String::from_utf8_lossy(&text[..i]).into_owned();
     let mut lines = text.split("\r\n");
     let (_, status) = lines.next().unwrap_or_default().split_once(' ').ok_or(())?;
-    let mut r = Reply { head: format!("HTTP/1.1 {status}\r\n"), chunk: v11, events: false };
+    let mut r = Reply { status: status.get(..3).and_then(|s| s.parse().ok()).unwrap_or(0), head: format!("HTTP/1.1 {status}\r\n"), chunk: v11, events: false };
     for l in lines {
         let Some((n, v)) = l.split_once(':') else { continue };
         let (n, v) = (n.to_ascii_lowercase(), v.trim());

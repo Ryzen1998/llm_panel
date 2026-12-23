@@ -60,15 +60,18 @@ What it answers, by the words of the person's last message (case does not matter
                   headings, lists, inline code, a quote, a code block and a wide table
     keyfile       tries to read the file with the API keys five ways, then says what each answered
   anything else: a short answer in Markdown
+"CARDFULL" in the last message: a bare 500, as Glimmer answers when a picture doesn't fit on the card,
+and its trace in server.log beside this log. "HICCUP": a bare 500 with nothing to say, the first time.
 A request for a session title gets a title. Replies stream as server-sent events, as a llama.cpp
 or Basalt server streams them, with a little thinking first.
 """
-import json, re, sys, threading, time
+import json, os, re, sys, threading, time
 import shlex
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1])
 LOG = open(sys.argv[2], "a", buffering=1)
+hiccup = threading.Event()
 MODEL = "qwen4-unbound"
 lock = threading.Lock()
 seq = [0]
@@ -568,6 +571,22 @@ class Handler(BaseHTTPRequestHandler):
         with lock:
             seq[0] += 1
             k = seq[0]
+        words = last_user(body.get("messages") or [])[1]
+        if body.get("tools") and ("CARDFULL" in words or ("HICCUP" in words and not hiccup.is_set())):
+            if "HICCUP" in words:
+                hiccup.set()
+            LOG.write(json.dumps({"t": time.time(), "n": k, "method": "POST", "path": self.path, "failed": 500, "body": body}) + "\n")
+            data = b"Internal Server Error"
+            self.send_response(500)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            if "CARDFULL" in words:
+                time.sleep(0.2)
+                with open(os.path.join(os.path.dirname(sys.argv[2]), "server.log"), "a") as f:
+                    f.write('Traceback (most recent call last):\n  File "x.py", line 1, in get_image_embeddings\ntorch.OutOfMemoryError: CUDA out of memory.\n')
+            return
         steps, at = reply_for(body)
         thinking, text, calls = steps[at]
         LOG.write(json.dumps({"t": time.time(), "n": k, "method": "POST", "path": self.path, "host": self.headers.get("Host"),
