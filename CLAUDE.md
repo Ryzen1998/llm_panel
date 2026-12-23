@@ -378,7 +378,8 @@ The state and its rules are the engine's (`code_state.rs`); the agent is dsh (`s
       which is ignored if others could write it).
     - An edit outside the project or in LocalLM's own folder asks with its reason (`guard::still_asks`) and no Always
       allow, and Always allow on another card doesn't let it, or any waiting call that asked with a reason, through.
-    - The rules are listed under the shield in the top bar, each removable. They apply only in Ask.
+    - The rules are listed under the shield in the top bar, each removable. They apply only in Ask. Whoever opens a session is told
+      its rules after `Ev::Attached` (`tell_rules`).
   - **Review:** nothing asks; the user reviews the changes when the task ends.
     - `review.rs` snapshots the project before each task, in `~/local-llm/code-review/<name>-<hash>/`.
     - When the task ends or stops, a panel lists the changed files with diffs, changes made by commands included.
@@ -428,9 +429,13 @@ The state and its rules are the engine's (`code_state.rs`); the agent is dsh (`s
       that fails leaves cmd.exe where it was). Every other call is refused with a message saying Plan mode is
       read-only, not to retry, and to call `exit_plan_mode`. Always-allow rules don't apply; the only card Plan shows is
       `web_fetch`'s for an address of this computer or its network.
-    - Limits: git trusts the settings of the repository it runs in, the project's own and a bare one inside it: they can name
-      programs (fsmonitor, textconv, a diff driver), and on Windows a `.git` file can point to another computer. That
-      holds in every mode. A partial clone fetches missing objects when read.
+    - Limits: git trusts the settings of the project's own repository: they can name programs (`core.fsmonitor`, a textconv, diff
+      or clean filter, `gpg.program`…), which `git status`, `diff`, `log` or `show` then run, in every mode. In Plan they can't write
+      but can read and reach the network. A clone never brings such settings along; a copied folder can. On Windows a `.git` file can point to another
+      computer. A partial clone fetches missing objects when read.
+    - **A bare repository inside the project** (a clone can bring one) isn't used by any git of the agent's, in every mode: `safe.bareRepository=explicit`
+      through `GIT_CONFIG_PARAMETERS` (`dsh::GIT_ENV`; dsh drops variables with KEY in the name, so not `GIT_CONFIG_COUNT`). Worktrees, submodules, bare
+      remotes and `--git-dir` work; git run inside a bare repository says which setting stops it. The user's terminal hasn't the setting.
     - **Questions and plans** are dsh's own tools (`ask_user_question`, `exit_plan_mode`). A question's card has a button per option
       (keys 1–9), or an answer typed in the composer (Enter). The plan's card builds in Ask / Review / Turbo (keys 1–3; default: the
       mode before Plan, Ask after a restart): **Build it** (Y) sets the project's mode, tells the gate, then answers, so the agent
@@ -539,12 +544,12 @@ The state and its rules are the engine's (`code_state.rs`); the agent is dsh (`s
   `engine/`, `cli/`, `qt/`; the engine's sources stay in `src/`, the test files in `tests/` (named in `engine/Cargo.toml` and `cli/Cargo.toml`).
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (844 passed, 16 ignored, as of 2026-12-23: the engine's own, among the ignored `dsh::tests::write_a_launch`, under Platform, and
+  (848 passed, 16 ignored, as of 2026-12-23: the engine's own, among the ignored `dsh::tests::write_a_launch`, under Platform, and
   `a_disk_that_fills_up_during_a_reject`, which wants two small
   disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`; the window's, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; the command's (`cli/tests/`: `command.rs`, `install.rs`, `plan_mcp.rs`); `tests/platform.rs` (one ignored: a real screenshot, below),
-  `tests/platform_boundary.rs`, `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`), `tests/glimmer*.rs`, `tests/setup_all.rs` and 65 in
+  `tests/platform_boundary.rs`, `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`), `tests/glimmer*.rs`, `tests/setup_all.rs` and 68 in
   `tests/dsh_engine.rs` (two ignored; the real dsh, run in the jail by `tests/dsh/run-engine-tests.sh`; without the jail
   they pass without doing anything). `LLM_PANEL_DSH_TEST_OUT=<repo>/target/dsh-engine-test-<n>` gives a part of the jail
   suite a folder of its own, so parts run side by side (keep that name: some tests check it); run
@@ -1102,7 +1107,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     `code-plan.txt`, `code-settings.txt`, `code-mcp.txt` (`CODE_MCP_ECHO=1`), `code-quit.txt`, `code-more.txt`,
     `code-recent.txt` (recent projects' "N sessions · when"), `code-error.txt` (drive.py's `killdsh` kills the
     test's own dsh by its pid mid-task, then Try again: the same session, ended rows, a new reply),
-    `code-resume.txt` (a session from an earlier start resumed in Turbo, Plan, Review and Ask), `code-failed.txt` (the failed count),
+    `code-resume.txt` (a session from an earlier start resumed in Turbo, Plan, Review and Ask), `code-rules.txt` (its Always-allow rules listed and
+    removed after a restart; fails by itself), `code-failed.txt` (the failed count),
     `code-review.txt` (Review and the user's own work: a quit and a crash mid-task, a file changed after it was listed;
     drive.py's `mine` writes as the user, `holds` fails the run), `code-logout.txt` (SIGTERM in a Review task, dsh behind the wall) and `fixes-look.txt` (sudo's card, the Memory page; both on a home with a made-up key),
     `code-guard.txt` (an app opened on the desktop, then a plugin written into dsh's settings: stopped, and refused
@@ -1200,6 +1206,12 @@ Linux x64 is what ships. The Windows bodies (10 from 1903 on, 11) are kept for t
 ## Recent changes
 Installed on the user's PC: the code of `9a130f9` (2026-12-23, 16:28). `main` has everything below, but for branches said to be not merged. Git has the
 whole story; here is what is still worth knowing.
+- **2026-12-23, two small Code faults** (branch `claude/small-fixes-5`; not merged):
+  - A session opened again listed no Always-allow rules, though they held, so they couldn't be removed. It lists them now.
+  - The agent's `git status` in a bare repository inside the project ran the program its settings name, in Plan mode too (see "A bare repository inside the project").
+  - Seen and left: dsh's own `workspace-changes` runs `git add --all` in the project at every turn, in every mode and outside the sandbox, so a program the
+    project's settings name can run without any call. Nothing of LocalLM's uses it, but with the row off Stop on a waiting plan read as a normal end (5 of 5): `Worker::cancel`
+    closes the question before it cancels, and that `git add` is what keeps the turn open. Turn both round together.
 - **2026-12-23, pictures fit Glimmer** (`claude/glimmer-pictures`): a 3.2 megapixel picture from another device ran out of the card's memory, and its
   program tried it again for ever. Pictures are made smaller before Glimmer gets them, on all three ways in, and one that doesn't fit is told once, in words (see "Pictures"
   under "Glimmer"). The limits were measured on the real Glimmer in its three presets (`tests/glimmer_pictures.rs`, 11 minutes): text of 13 px in a 2560 x 1440 picture is still read at 1,800 blocks, partly at 1,200. The rest ran on stand-in engines and the real dsh in the jail. Seen and left: Chat's

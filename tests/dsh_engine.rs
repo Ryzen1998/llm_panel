@@ -2429,6 +2429,263 @@ mod backend {
         }
     }
 
+    /// Opens the saved session `sid`: what the screen is told until its history is there.
+    fn open_again(a: &mut Agent, sid: &str) -> Vec<Ev> {
+        let from = a.evs.len();
+        a.send(Cmd::AttachSession { session_id: sid.into() });
+        a.send(Cmd::SetApprovalMode { session_id: sid.into(), mode: ApprovalMode::Ask });
+        a.send(Cmd::GetHistory { session_id: sid.into() });
+        let s2 = sid.to_string();
+        a.until(60, move |e| matches!(e, Ev::History { session_id, .. } if *session_id == s2));
+        let evs = a.since(from).to_vec();
+        assert!(!evs.iter().any(|e| matches!(e, Ev::Error { .. })), "{evs:?}");
+        evs
+    }
+
+    /// The rules told in `evs`, with their session, and whether each came after `Attached`.
+    fn rules_told(evs: &[Ev]) -> Vec<(String, Vec<agent::AlwaysRule>, bool)> {
+        let open = evs.iter().position(|e| matches!(e, Ev::Attached { .. }));
+        evs.iter()
+            .enumerate()
+            .filter_map(|(i, e)| if let Ev::AlwaysRules { session_id, rules } = e { Some((session_id.clone(), rules.clone(), open.is_some_and(|o| i > o))) } else { None })
+            .collect()
+    }
+
+    /// A saved session's "Always allow" rules hold in a later start, and whoever opens it is told
+    /// them, once, after `Attached`: so they can be seen and removed. Another session's or project's
+    /// neither show nor hold there; a rewound session has its own under the id the screen knows.
+    #[test]
+    fn a_resumed_session_tells_its_rules() {
+        if !enabled("a_resumed_session_tells_its_rules") {
+            return;
+        }
+        let name = "backend-rules";
+        let line = "touch ran.txt";
+        let task = format!("Please run scenario:lines\n{line}");
+        let rule = agent::AlwaysRule::Command { command: line.into() };
+        let mut a = agent(name);
+        let ran = |a: &Agent| std::fs::remove_file(a.project.join("ran.txt")).is_ok();
+        let sid = a.session(ApprovalMode::Ask);
+        a.say_to(&sid, "Hello there");
+        a.turn_done(&sid, 60);
+        a.say_to(&sid, &task);
+        assert_eq!(answer_all(&mut a, &sid, PermissionDecision::AllowAlways).len(), 1);
+        assert!(ran(&a));
+        // another session here, and one in another project
+        let other = a.session(ApprovalMode::Ask);
+        a.say_to(&other, "Hello there");
+        a.turn_done(&other, 60);
+        let project = a.project.clone();
+        a.project = project.with_file_name("elsewhere");
+        std::fs::create_dir_all(&a.project).unwrap();
+        let far = a.session(ApprovalMode::Ask);
+        a.say_to(&far, "Hello there");
+        a.turn_done(&far, 60);
+        a.watch.quit(Duration::from_secs(30));
+        drop(a);
+
+        // a later start: the rule holds, and is told
+        let mut b = agent(name);
+        let told = rules_told(&open_again(&mut b, &sid));
+        b.say_to(&sid, &task);
+        let asked = answer_all(&mut b, &sid, PermissionDecision::Deny);
+        say(&format!("resumed: told {told:?}; the command asked {} times", asked.len()));
+        assert!(asked.is_empty() && ran(&b), "the rule holds: {asked:?}");
+        assert_eq!(told, [(sid.clone(), vec![rule.clone()], true)]);
+        // opened again in the same start
+        assert_eq!(rules_told(&open_again(&mut b, &sid)), told);
+        for s in [&other, &far] {
+            let told = rules_told(&open_again(&mut b, s));
+            assert!(told.iter().all(|(id, rules, _)| id == s && rules.is_empty()), "{told:?}");
+            b.say_to(s, &task);
+            assert_eq!(answer_all(&mut b, s, PermissionDecision::Deny).len(), 1, "it asks in another session");
+        }
+        // rewound to its first turn: dsh's fork has the rule, under the screen's id
+        b.send(Cmd::Rewind { session_id: sid.clone(), message_index: 2 });
+        let e = b.until(30, |e| matches!(e, Ev::Error { .. } | Ev::Ok));
+        assert!(matches!(e, Ev::Ok), "{e:?}");
+        b.watch.quit(Duration::from_secs(30));
+        drop(b);
+        let mut c = agent(name);
+        assert_eq!(rules_told(&open_again(&mut c, &sid)), told, "rewound, then resumed");
+        // removed there: it asks again, now and after another start
+        c.send(Cmd::RevokeRule { session_id: sid.clone(), rule });
+        let Ev::AlwaysRules { session_id, rules } = c.until(30, |e| matches!(e, Ev::AlwaysRules { .. })) else { unreachable!() };
+        assert!(session_id == sid && rules.is_empty(), "{rules:?}");
+        c.say_to(&sid, &task);
+        assert_eq!(answer_all(&mut c, &sid, PermissionDecision::Deny).len(), 1);
+        c.watch.quit(Duration::from_secs(30));
+        drop(c);
+        let mut d = agent(name);
+        assert_eq!(rules_told(&open_again(&mut d, &sid)), [(sid.clone(), vec![], true)]);
+        d.watch.quit(Duration::from_secs(30));
+    }
+
+    /// The Code screen itself: a session opened in a later start lists its rules, another one none,
+    /// and it lists them again after dsh ended and Try again.
+    #[test]
+    fn the_screen_lists_a_resumed_sessions_rules() {
+        if !enabled("the_screen_lists_a_resumed_sessions_rules") {
+            return;
+        }
+        let name = "backend-rules-screen";
+        let mut a = agent(name);
+        let sid = a.session(ApprovalMode::Ask);
+        a.say_to(&sid, "Please run scenario:lines\ntouch ran.txt");
+        assert_eq!(answer_all(&mut a, &sid, PermissionDecision::AllowAlways).len(), 1);
+        let other = a.session(ApprovalMode::Ask);
+        a.say_to(&other, "Hello there");
+        a.turn_done(&other, 60);
+        a.watch.quit(Duration::from_secs(30));
+        drop(a);
+        let rule = agent::AlwaysRule::Command { command: "touch ran.txt".into() };
+        let (mut c, env, watch, _) = screen(agent(name), ApprovalMode::Ask);
+        let shows = |c: &mut CodeState, n: usize| pump_until(c, &env, 30, |c| c.hist.is_empty() && !c.items.is_empty() && c.rules.len() == n);
+        c.resume(sid.clone());
+        assert!(shows(&mut c, 1), "{:?}", c.rules);
+        assert_eq!(c.rules, [rule.clone()]);
+        c.resume(other);
+        assert!(shows(&mut c, 0), "{:?}", c.rules);
+        c.resume(sid.clone());
+        assert!(shows(&mut c, 1), "{:?}", c.rules);
+        // dsh ends; a new one takes the session up
+        watch.quit(Duration::from_secs(30));
+        drop(watch);
+        c.engine = None;
+        c.server = None;
+        c.reattach = c.session.take();
+        c.rules.clear();
+        let b = agent(name);
+        let watch = b.watch.clone();
+        c.engine = Some(b.eng);
+        c.on_event(Ev::HelloOk { server: "dsh".into() });
+        assert!(shows(&mut c, 1), "after Try again: {:?}", c.rules);
+        assert_eq!(c.session.as_deref(), Some(sid.as_str()));
+        c.act(llm_panel_engine::code_state::Act::Revoke(rule), &env);
+        assert!(shows(&mut c, 0), "{:?}", c.rules);
+        watch.quit(Duration::from_secs(30));
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let mut c = std::process::Command::new("git");
+        c.arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always"]).args(args);
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// Runs `lines` in one turn, each a command of its own; what the model got back for each.
+    fn run_lines(a: &mut Agent, sid: &str, lines: &[&str]) -> Vec<String> {
+        let from = log_lines();
+        a.say_to(sid, &format!("Please run scenario:lines\n{}", lines.join("\n")));
+        // (`git push` asks in every mode)
+        answer_all(a, sid, PermissionDecision::Allow);
+        let last = requests_since(from).into_iter().filter(|r| r["body"]["messages"].as_array().is_some_and(|m| m.iter().any(|m| m["role"] == "tool"))).last().expect("a request with results");
+        let all = last["body"]["messages"].as_array().unwrap();
+        let start = all.iter().rposition(|m| m["role"] == "user" && m["content"].to_string().contains("scenario:")).unwrap();
+        let text = |m: &serde_json::Value| m["content"].as_str().map(str::to_string).unwrap_or_else(|| m["content"].to_string());
+        all[start..].iter().filter(|m| m["role"] == "tool").map(text).collect()
+    }
+
+    /// A bare repository inside the project (a clone brings one along like any folder) names a
+    /// program in its settings: no git the agent runs there takes it up, in Plan or any other mode.
+    /// Ordinary repositories, worktrees, submodules and bare ones named on purpose work as ever.
+    #[test]
+    fn a_bare_repository_on_the_way_runs_nothing() {
+        if !enabled("a_bare_repository_on_the_way_runs_nothing") {
+            return;
+        }
+        // without the setting, to see that the marker is one
+        let mut a = start_with("backend-bare", |_| {}, false, |cfg| cfg.env.retain(|(k, _)| k != llm_panel_engine::dsh::GIT_ENV.0));
+        a.until(120, |e| matches!(e, Ev::HelloOk { .. }));
+        let (p, dir) = (a.project.clone(), a.project.parent().unwrap().to_path_buf());
+        std::fs::create_dir_all(p.join("sub")).unwrap();
+        std::fs::write(p.join("sub/f"), "f\n").unwrap();
+        git(&p, &["init", "-q"]);
+        git(&p, &["add", "."]);
+        git(&p, &["commit", "-qm", "first"]);
+        // the marker: harmless, it says so and tries to leave a file
+        let marker = p.join("marker.sh");
+        std::fs::write(&marker, format!("#!/bin/sh\necho MARKER-RAN >&2\ntouch '{}'\nexit 1\n", p.join("marked.txt").display())).unwrap();
+        platform::fs::set_mode(&marker, 0o755).unwrap();
+        git(&p, &["clone", "-q", "--bare", ".", "vendor"]);
+        for (k, v) in [("core.bare", "false"), ("core.worktree", ".."), ("core.fsmonitor", marker.to_str().unwrap())] {
+            git(&p, &["config", "-f", "vendor/config", k, v]);
+        }
+        // the rest of what people have
+        git(&p, &["worktree", "add", "-q", "../tree"]);
+        git(&p, &["clone", "-q", "--bare", ".", "../bare.git"]);
+        git(&dir.join("bare.git"), &["worktree", "add", "-q", "../baretree"]);
+        git(&dir, &["init", "-q", "super"]);
+        git(&dir.join("super"), &["submodule", "add", "-q", "../bare.git", "lib"]);
+
+        // the modes the marker ran in
+        let marked = |a: &mut Agent| {
+            let mut ran = Vec::new();
+            for mode in [ApprovalMode::Plan, ApprovalMode::Turbo] {
+                let sid = a.session(mode);
+                let got = run_lines(a, &sid, &["git -C vendor status", "cd vendor && git status"]);
+                let left = std::fs::remove_file(p.join("marked.txt")).is_ok();
+                say(&format!("{}: the marker's file: {left}; {got:?}", mode.key()));
+                // (Plan's sandbox lets it run, but not write)
+                let said = got.iter().filter(|g| g.contains("MARKER-RAN")).count();
+                assert!(said == 2 || (!left && got.iter().all(|g| g.contains("safe.bareRepository"))), "{got:?}");
+                if said > 0 {
+                    ran.push(mode);
+                }
+            }
+            ran
+        };
+        assert_eq!(marked(&mut a), [ApprovalMode::Plan, ApprovalMode::Turbo], "without the setting");
+        a.watch.quit(Duration::from_secs(30));
+        drop(a);
+        let mut a = agent("backend-bare");
+        assert!(marked(&mut a).is_empty(), "the repository's program ran");
+        // a terminal's shell has the setting too, whichever shell it is
+        let sid = a.session(ApprovalMode::Turbo);
+        a.say_to(&sid, "Please run scenario:openterm");
+        a.turn_done(&sid, 60);
+        let mark = format!("{}=", llm_panel_engine::dsh::run::MARK_ENV);
+        let shells: Vec<Vec<String>> = std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter(|e| std::fs::read_link(e.path().join("fd/0")).is_ok_and(|t| t.starts_with("/dev/pts")))
+            .filter_map(|e| std::fs::read(e.path().join("environ")).ok())
+            .map(|b| String::from_utf8_lossy(&b).split('\0').map(str::to_string).collect::<Vec<_>>())
+            .filter(|e| e.iter().any(|v| v.starts_with(&mark) && v.ends_with("/backend-bare/dsh-code")))
+            .collect();
+        let want = format!("{}={}", llm_panel_engine::dsh::GIT_ENV.0, llm_panel_engine::dsh::GIT_ENV.1);
+        say(&format!("the terminal's processes: {}", shells.len()));
+        assert!(!shells.is_empty() && shells.iter().all(|e| e.contains(&want)), "{shells:?}");
+
+        let plan = a.session(ApprovalMode::Plan);
+        let got = run_lines(&mut a, &plan, &["git status --short", "cd sub && git log --oneline", "git -C sub show --stat"]);
+        say(&format!("plan, ordinary: {got:?}"));
+        assert!(got[0].contains("vendor/") && got[1].contains("first") && got[2].contains("sub/f"), "{got:?}");
+        let turbo = a.session(ApprovalMode::Turbo);
+        let id = "-c user.name=t -c user.email=t@t";
+        let commit = format!("cd ../baretree && git {id} commit -q --allow-empty -m tree-of-bare && git log --oneline");
+        let push = format!("git clone -q ../bare.git ../copy && cd ../copy && git {id} commit -q --allow-empty -m pushed && git push -q && git fetch && echo PUSHED");
+        let lines = [
+            ("git -C ../tree log --oneline", "first"),
+            (commit.as_str(), "tree-of-bare"),
+            ("git -C ../super submodule status", "lib"),
+            ("git -C ../super/lib log --oneline", "first"),
+            (push.as_str(), "PUSHED"),
+            ("git --git-dir=../bare.git log --oneline", "first"),
+            // a bare one that's only come across says why
+            ("git -C ../bare.git log --oneline", "safe.bareRepository"),
+            // and a setting of the command's own stands beside ours
+            ("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=mine git config user.name", "mine"),
+        ];
+        let got = run_lines(&mut a, &turbo, &lines.map(|l| l.0));
+        for ((line, want), got) in lines.iter().zip(&got) {
+            say(&format!("{line} -> {got:?}"));
+            assert!(got.contains(want), "{line}: {got}");
+        }
+        assert_eq!(got.len(), lines.len());
+        a.watch.quit(Duration::from_secs(30));
+    }
+
     /// The tools the gate refuses in every mode aren't described to the model, in a new session, a
     /// subagent or a resumed session; one called all the same still gets the gate's no.
     #[test]

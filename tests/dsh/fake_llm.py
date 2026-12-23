@@ -41,6 +41,7 @@ What it answers, by the words of the person's last message (case does not matter
                   by itself, writes woken.txt over what's there
     childwrite    waits 2 s, then writes child.txt over what's there (the subagent's part of wakeup)
     openterm      opens a terminal
+    lines         each further line of the message, a bash command of its own, one after the other
     typeparts     types `rm -rf ../victim` in the terminal named (`in pty-1`), in two parts
     typekeys      the same after Ctrl+U, which empties the line before it
     typeplan      writes typed.txt after Ctrl+U on a line that reads as `ls`
@@ -106,7 +107,7 @@ def last_user(messages):
 SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver", "slowserver", "loop", "ask", "sleep",
              "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
              "mcpcall", "mcpshot", "planbuild", "env", "auditkeys", "auditkeyword", "wall", "keyfile", "sudo", "prose", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout", "plug",
-             "openterm", "typeparts", "typekeys", "typeplan", "typeplain", "lookup", "openpage", "searches", "curl")
+             "lines", "openterm", "typeparts", "typekeys", "typeplan", "typeplain", "lookup", "openpage", "searches", "curl")
 
 
 def kind_of(words):
@@ -275,6 +276,9 @@ def steps_for(kind, names, words="", messages=()):
         secs = number_after(words, "secs", 3)
         return [("Leave it running.", "", [(pick(names, "bash"), {"command": f"setsid sleep {secs} >/dev/null 2>&1 < /dev/null &", "description": "Leave a sleep running"})]),
                 ("", "Left it running.", [])]
+    if kind == "lines":
+        # each line after the first: a command of its own
+        return [("", "", [(pick(names, "bash"), {"command": c, "description": "Run it"})]) for c in words.split("\n")[1:] if c.strip()] + [("", "Ran them.", [])]
     if kind == "parallel":
         times = number_after(words, "times", 3)
         fetch = pick(names, "web_fetch")

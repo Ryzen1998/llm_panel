@@ -266,8 +266,8 @@ fn date_shows(args: &[String]) -> bool {
     true
 }
 
-/// `git …` that only reads. (Git trusts the settings of the repository it
-/// runs in, a bare one inside the project included, and those can name programs.)
+/// `git …` that only reads. (Git trusts the settings of the repository it runs in, and those can name
+/// programs. Not a bare one's inside the project: `dsh::GIT_ENV`.)
 fn git_reads(args: &[String]) -> bool {
     let mut i = 0;
     loop {

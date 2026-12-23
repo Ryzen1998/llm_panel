@@ -661,8 +661,7 @@ impl Worker {
                 if self.rules.revoke(&session_id, &rule) {
                     self.save_rules();
                 }
-                let rules = self.rules.rules(&session_id);
-                self.emit(Ev::AlwaysRules { session_id, rules });
+                self.tell_rules(&session_id);
             }
             Cmd::SetApprovalMode { session_id, mode } => self.set_mode(&session_id, mode),
             Cmd::SnapshotTaken { session_id, n, ok } => self.snapshot_taken(&session_id, n, ok),
@@ -772,7 +771,14 @@ impl Worker {
         self.sync_model(sid);
         self.follow(sid);
         self.emit(Ev::Attached { session: info });
+        // the rules kept for it: they hold from now on, so the screen lists them
+        self.tell_rules(sid);
         self.mcp_ready_to(sid);
+    }
+
+    /// The session's "Always allow" rules as they are now.
+    fn tell_rules(&self, sid: &str) {
+        self.emit(Ev::AlwaysRules { session_id: sid.to_string(), rules: self.rules.rules(sid) });
     }
 
     /// Opens the session's follow stream (its frames come back as [`In::Frame`]).
@@ -1970,8 +1976,7 @@ impl Worker {
                 let Some(rule) = policy::rule_for(&w.tool, &w.input, self.project_of(&w), w.cwd()) else { return };
                 if self.rules.add(&w.session, rule) {
                     self.save_rules();
-                    let rules = self.rules.rules(&w.session);
-                    self.emit(Ev::AlwaysRules { session_id: w.session.clone(), rules });
+                    self.tell_rules(&w.session);
                 }
                 // calls of this session already waiting that the new rule covers
                 let rules = self.rules.rules(&w.session);

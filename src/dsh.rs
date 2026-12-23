@@ -105,11 +105,21 @@ pub fn launch_env(prof: &ModelProfile) -> Vec<(&'static str, String)> {
     std::iter::once((name, api_key(prof))).chain(PRIVACY_ENV.iter().map(|(k, v)| (*k, v.to_string()))).collect()
 }
 
-/// What the Code screen's dsh is started with besides `env`: "local" as the key of an
+/// For every git the agent runs: a bare repository found on the way isn't used. A clone can bring one
+/// along as an ordinary folder, and its settings can name programs (`core.fsmonitor`), so a plain
+/// `git status` in there would run them, in Plan mode too. One named on purpose (`--git-dir`, `GIT_DIR`),
+/// a `.git` folder, worktrees and submodules work as ever.
+///
+/// This is the variable `git -c` itself uses, and not `GIT_CONFIG_COUNT` with `GIT_CONFIG_KEY_0`: dsh
+/// takes every variable with "KEY" in its name from what it starts, and a count without its key makes
+/// every git fail. Git reads both, so a `GIT_CONFIG_COUNT` of a command's own counts beside it.
+pub const GIT_ENV: (&str, &str) = ("GIT_CONFIG_PARAMETERS", "'safe.bareRepository=explicit'");
+
+/// What the Code screen's dsh is started with besides `env`: `GIT_ENV`, "local" as the key of an
 /// endpoint that has none (dsh wants one), a stand-in for the others' keys, then `PRIVACY_ENV`. Never a real key: the terminals the
 /// agent opens can see dsh's environment.
 pub fn code_env() -> Vec<(&'static str, &'static str)> {
-    [(API_KEY_ENV, "local"), (models::NO_KEY_ENV, models::NO_KEY)].into_iter().chain(PRIVACY_ENV.iter().copied()).collect()
+    [(API_KEY_ENV, "local"), (models::NO_KEY_ENV, models::NO_KEY), GIT_ENV].into_iter().chain(PRIVACY_ENV.iter().copied()).collect()
 }
 
 /// Quote `s` as a YAML double-quoted scalar.
@@ -182,6 +192,14 @@ mod tests {
         assert!(p.contains("baseURL: \"http://10.0.0.2:11434/v1\"\n") && p.contains("- id: \"qwen3:32b\"\n"), "{p}");
         assert!(!p.contains("reasoning"), "{p}");
         assert_eq!(api_key(&remote), "sk-x");
+    }
+
+    #[test]
+    fn the_agents_git_leaves_a_bare_repository_it_comes_across() {
+        assert!(code_env().contains(&GIT_ENV));
+        // dsh takes names like these from what it starts; a GIT_CONFIG_COUNT without its key ends every git
+        assert!(!["KEY", "PASSWORD", "SECRET", "TOKEN"].iter().any(|w| GIT_ENV.0.contains(w)));
+        assert!(code_env().iter().all(|(k, _)| *k != "GIT_CONFIG_COUNT"));
     }
 
     /// The Code screen's patch: a provider per place, the company's in its own protocol, and no key.

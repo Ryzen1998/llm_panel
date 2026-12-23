@@ -1,0 +1,76 @@
+# The Always-allow rules of a session from an earlier start: listed under the shield once it's opened
+# again, removable there, and the removal is kept. Run with code-run.sh; fails by itself.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+app codeact:mode:{"mode":"ask"}
+app codeact:newSession
+app codesend:scenario:sleep secs 1
+app codewait:approval
+app codeact:always
+app codewait:text=Done waiting
+app codewait:idle
+mark allowed
+app codestate
+says "rules":1
+quit
+# a new run
+start
+mark again
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+# (the list of sessions comes a moment later)
+app wait:1500
+app coderesume:0
+app codewait:ready
+app codewait:text=Done waiting
+app wait:800
+mark resumed
+app codestate
+says "rules":1
+locate 960 540
+# the shield in the top bar
+click @1314 @55
+app wait:500
+app shot:SHOTS/code-rules/listed.png
+mark menu
+# its only row: ask again
+click @1200 @115
+app wait:500
+mark removed
+app codestate
+says "rules":0
+app shot:SHOTS/code-rules/removed.png
+mark shot
+quit
+# a third run: it's gone for good, so the same command asks
+start
+mark third
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+app codewait:ready
+# (the list of sessions comes a moment later)
+app wait:1500
+app coderesume:0
+app codewait:ready
+app codewait:text=Done waiting
+app wait:800
+mark opened
+app codestate
+says "rules":0
+app codesend:scenario:sleep secs 1
+app codewait:approval
+app codeact:allow
+app codewait:idle
+app log:RULESDONE
+waitfor RULESDONE 60
+quit
