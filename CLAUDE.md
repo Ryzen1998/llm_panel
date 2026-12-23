@@ -1204,9 +1204,9 @@ Linux x64 is what ships. The Windows bodies (10 from 1903 on, 11) are kept for t
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
-Installed on the user's PC: the code of `9a130f9` (2026-12-23, 16:28). `main` has everything below, but for branches said to be not merged. Git has the
+Installed on the user's PC: the code of `4954b83` (2026-12-23, 19:17). `main` has everything below, but for branches said to be not merged. Git has the
 whole story; here is what is still worth knowing.
-- **2026-12-23, two small Code faults** (branch `claude/small-fixes-5`; not merged):
+- **2026-12-23, two small Code faults**:
   - A session opened again listed no Always-allow rules, though they held, so they couldn't be removed. It lists them now.
   - The agent's `git status` in a bare repository inside the project ran the program its settings name, in Plan mode too (see "A bare repository inside the project").
   - Seen and left: dsh's own `workspace-changes` runs `git add --all` in the project at every turn, in every mode and outside the sandbox, so a program the
