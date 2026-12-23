@@ -1218,16 +1218,16 @@ Linux x64 is what ships. The Windows bodies (10 from 1903 on, 11) are kept for t
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
-Installed on the user's PC: the code of `4954b83` (2026-12-23, 19:17). `main` has everything below, but for branches said to be not merged. Git has the
+Installed on the user's PC: the code of `c7e323a` (2026-12-23, 22:20). `main` has everything below, but for branches said to be not merged. Git has the
 whole story; here is what is still worth knowing.
-- **2026-12-23, Stop stops all of it** (branch `claude/stop-all`; not merged): a message the agent hadn't read at Stop was in the composer and in dsh's inbox, so the model got it
+- **2026-12-23, Stop stops all of it**: a message the agent hadn't read at Stop was in the composer and in dsh's inbox, so the model got it
   twice, or once unasked; subagents went on after Stop, wrote files, and their result started a new turn. See "Stop" under "Approval modes".
   - Jail tests: `tests/dsh/stop_all_tests.rs` (each kind 20 of 20, idle and with two threads 90 % busy on two processors: `LLM_PANEL_STOP_BUSY`, passed into the jail; at 100 % dsh often doesn't start in time). Kit: `code-stop-all.txt`.
   - Seen and left: once a turn has ended with subagents at work, nothing on the screen shows them or stops them. After a restart the sessions list has the subagents' own sessions ("New
     session"), which can't be opened. A quit during a task leaves an unread message in dsh's inbox, seen nowhere, for the next message. Rewind alone doesn't stop subagents. Try again
     in the same moment as dsh was ended for not answering can fail once. A subagent's own background server ends when the subagent does (dsh). A session left at work and opened
     again: a message sent in the first moment, before the old turn's end has come, reads as ended while it runs (no Stop); it isn't lost.
-- **2026-12-23, dsh's own git is off, and Stop always reads as stopped** (branch `claude/no-git-add`; not merged):
+- **2026-12-23, dsh's own git is off, and Stop always reads as stopped**:
   - dsh's list of changed files (`workspace-changes`) ran `git add --all` and `git write-tree` in the project at every turn, Plan's too, without a call the gate sees,
     and with them any program the project's git settings name. `src/dsh/code.patch.yml` turns it off, with the card in dsh's own window that shows it. Review, Rewind and
     Compact never used it. A dsh without these rows only warns. The button's dsh keeps both.
