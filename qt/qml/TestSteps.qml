@@ -975,32 +975,7 @@ Item {
             t.win.openSetup(false);
             break;
         case "glimmersetup":
-            t.win.openGlimmerSetup();
-            break;
-        case "glimmerbegin":
-            GlimmerSetup.begin();
-            break;
-        case "glimmercancel":
-            GlimmerSetup.cancel();
-            break;
-        case "glimmerwait":
-            // PHASE, or a percentage of the model's download; up to 60 s
-            {
-                const p = t.setupPage.glimmerPage;
-                const there = isNaN(arg) ? p.phase === arg : p.phase !== "running" || p.v.rows[3].frac * 100 >= Number(arg);
-                if (!there && Date.now() - (waitingSince || Date.now()) < 60000) {
-                    if (!waitingSince)
-                        waitingSince = Date.now();
-                    at--;
-                    wait = 50;
-                    break;
-                }
-                log("glimmer setup " + p.phase + (there ? "" : " (waited for " + arg + ")"));
-                waitingSince = 0;
-                break;
-            }
-        case "glimmerstate":
-            log("glimmer view " + GlimmerSetup.view);
+            t.win.openSetup(false, "glimmer");
             break;
         case "setupinstall":
             // as the button does it: a full disk is asked about first
@@ -1008,7 +983,7 @@ Item {
             log("setup phase " + t.setupPage.phase + " asked " + t.setupPage.asking);
             break;
         case "setupbegin":
-            t.setupPage.begin();
+            Setup.begin();
             break;
         case "setupwait":
             if (t.setupPage.phase !== arg && Date.now() - (waitingSince || Date.now()) < 60000) {
@@ -1023,9 +998,8 @@ Item {
             break;
         case "setupfrac":
             {
-                // until the model's download has come this far (percent), up to 60 s
-                const rows = JSON.parse(Setup.view).rows || [];
-                const f = rows.length > 2 ? rows[2].frac : -1;
+                // until the whole install has come this far (percent), up to 60 s
+                const f = JSON.parse(Setup.view).frac || 0;
                 if (f * 100 < parseInt(arg) && t.setupPage.phase === "running" && Date.now() - (waitingSince || Date.now()) < 60000) {
                     if (!waitingSince)
                         waitingSince = Date.now();
@@ -1033,7 +1007,7 @@ Item {
                     wait = 50;
                     break;
                 }
-                log("setup model at " + Math.round(f * 100) + " %");
+                log("setup at " + Math.round(f * 100) + " %");
                 waitingSince = 0;
                 break;
             }
@@ -1041,13 +1015,17 @@ Item {
             Setup.cancel();
             break;
         case "setupctx":
-            t.setupPage.ctx = parseInt(arg);
+            Setup.setContext(parseInt(arg));
             break;
-        case "setupopencode":
-            t.setupPage.opencode = arg === "1";
+        case "setupchoose":
+            // PART=1 or PART=0
+            Setup.choose(arg.split("=")[0], arg.endsWith("=1"));
+            break;
+        case "agentinstall":
+            Setup.installAgent();
             break;
         case "setupfinish":
-            t.setupPage.finish();
+            t.setupPage.closed();
             log("setup finished, shown=" + t.setupPage.visible);
             break;
         case "setupremote":

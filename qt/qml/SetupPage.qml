@@ -3,80 +3,58 @@ import QtQuick
 import QtQuick.Controls.Basic
 import LlmPanel
 
-// The setup wizard (design/screens/setup*.png): the graphics card, the four things setup fetches
-// into ~/local-llm, and one button. It covers the window below the title bar: at the first run, and
-// from Settings › Setup wizard… The work and what it says are `Setup` (setup_page.rs), the egui
-// app's installer; under test every step is a stand-in and nothing is downloaded.
+// The setup page: which models, the coding agent, OpenCode; what's missing for them; one button and
+// one progress. It covers the window below the title bar: at the first run, and from Settings › Setup
+// wizard… The work and the words are `Setup` (setup_page.rs, the engine's setup::all).
 Rectangle {
     id: page
 
-    // at the first run the way out is Skip for now / Quit; from Settings it is Close
+    // at the first run the way out is Skip for now; from Settings it is Close
     property bool firstRun: false
     readonly property var v: JSON.parse(Setup.view !== "" ? Setup.view : "{}")
     readonly property string phase: v.phase || "looking"
-    readonly property bool gpuOk: !!v.gpu && v.gpu.ok
-    property int ctx: 0
-    property bool opencode: true
-    // the second model's page (GlimmerSetupPage) in place of the first's
-    property bool glimmer: false
-    readonly property alias glimmerPage: glimmerPart
-
+    readonly property bool asks: phase === "start" || phase === "error"
+    readonly property var needs: v.needs || []
     readonly property alias asking: fullDialog.opened
 
     signal closed
-    signal quitAsked
     signal remoteAsked
     signal toast(string words, bool bad)
 
-    function show(second: bool) {
-        glimmer = second && GlimmerSetup.offered;
+    function show(also: string) {
         visible = true;
-        Setup.look();
-        GlimmerSetup.look();
+        Setup.open(also);
         Qt.callLater(() => page.forceActiveFocus(Qt.OtherFocusReason));
     }
 
-    // the buttons' way in: a disk without the room is asked about first
+    // the button's way in: a disk without the room is asked about first
     function install() {
         if (v.full)
             fullDialog.ask();
         else
-            begin();
+            Setup.begin();
     }
 
-    function begin() {
-        Setup.begin(opencode, ctx > 0 ? ctx : v.ctx);
+    function leave() {
+        if (firstRun && !v.models)
+            Setup.skip();
+        closed();
     }
 
-    function finish() {
-        if (Setup.apply())
+    // Esc: closes, but for the first run and while it works
+    function back() {
+        if (phase !== "running" && !firstRun)
             closed();
     }
 
     color: Theme.bg1
     visible: false
-    onVisibleChanged: {
-        if (visible)
-            ctx = 0;
-    }
-    Keys.onReturnPressed: {
-        if (glimmer) {
-            if (glimmerPart.phase === "done")
-                closed();
-        } else if (phase === "done") {
-            finish();
-        }
-    }
+    Keys.onReturnPressed: if (phase === "done")
+        closed()
     Keys.onEscapePressed: back()
     // (from the page itself, which has the keys when it opens)
     Keys.onTabPressed: firstFence.step(true)
     Keys.onBacktabPressed: lastFence.step(false)
-
-    // Esc: closes, but for the first run and while it works
-    function back() {
-        if (phase !== "running" && !glimmerPart.busy && (glimmer || phase !== "done") && !firstRun)
-            closed();
-    }
 
     TabFence {
         id: firstFence
@@ -92,7 +70,24 @@ Rectangle {
         target: Setup
     }
 
-    // a mono line: the sizes, the times, the foot
+    // back from the terminal: what was missing may be here
+    Connections {
+        function onActiveChanged() {
+            if (page.visible && page.asks && page.needs.length > 0 && page.Window.window.active)
+                Setup.look();
+        }
+
+        target: page.Window.window
+    }
+
+    component Words: Text {
+        color: Theme.textDim
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontSizeSmall
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+    }
+
     component Mono: Text {
         color: Theme.textMuted
         font.family: Theme.monoFamily
@@ -101,7 +96,42 @@ Rectangle {
         textFormat: Text.PlainText
     }
 
+    component Gap: Item {
+        width: 1
+        height: Theme.space16
+    }
+
+    component Link: PushButton {
+        required property string url
+
+        kind: "ghost"
+        size: "sm"
+        iconName: "external-link"
+        Accessible.role: Accessible.Link
+        onClicked: Backend.openLink(url)
+    }
+
     Flickable {
+        id: flick
+
+        // what the keyboard is on stays in view
+        readonly property Item at: page.Window.activeFocusItem
+
+        onAtChanged: {
+            if (!at || contentHeight <= height || !page.visible)
+                return;
+            for (let p = at; p; p = p.parent) {
+                if (p === body) {
+                    const y = at.mapToItem(contentItem, 0, 0).y;
+                    if (y < contentY + Theme.space16)
+                        contentY = Math.max(0, y - Theme.space16);
+                    else if (y + at.height > contentY + height - Theme.space16)
+                        contentY = Math.min(contentHeight - height, y + at.height - height + Theme.space16);
+                    return;
+                }
+            }
+        }
+
         anchors.fill: parent
         contentWidth: width
         contentHeight: Math.max(height, body.height + 2 * Theme.space32)
@@ -116,9 +146,8 @@ Rectangle {
             x: Math.round((parent.width - width) / 2)
             y: Math.max(Theme.space32, Math.round((page.height - height) / 2) - Math.round(30 * Theme.zoom))
             width: Math.min(Math.round(640 * Theme.zoom), page.width - 2 * Theme.space32)
-            spacing: 0
 
-            // the mark, the title and what setup does
+            // the mark, the title and what this is
             Item {
                 width: parent.width
                 height: Math.max(mark.height, intro.height)
@@ -138,229 +167,127 @@ Rectangle {
                     spacing: Theme.space4
 
                     Text {
-                        text: page.glimmer ? qsTr("Set up Glimmer") : page.phase === "done" ? qsTr("LocalLM is ready") : qsTr("Set up LocalLM")
+                        text: page.phase === "done" && page.v.models ? qsTr("LocalLM is ready") : qsTr("Set up LocalLM")
                         color: Theme.text
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSizeDisplay
                         font.weight: Theme.weightStrong
                     }
 
-                    Text {
+                    Words {
                         width: parent.width
-                        wrapMode: Text.Wrap
-                        textFormat: Text.RichText
-                        lineHeight: 1.2
-                        text: page.glimmer ? qsTr("A second model for this computer, with its own engine. It takes turns with Qwen4: the card holds one at a time.") : page.phase === "done" ? qsTr("The model is on this computer and starts with one click. Nothing you write leaves it.") : qsTr("A private model on your own graphics card. Setup fetches four things into %1 and needs no administrator rights.").arg("<span style=\"font-family: '" + Theme.monoFamily + "'; font-size: " + Theme.monoSizeSmall + "px\">" + (page.v.home || "~/local-llm") + "</span>")
-                        color: Theme.textDim
-                        font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSize
+                        text: page.phase === "done" && page.v.models ? qsTr("The model is on this computer and starts with one click. Nothing you write to it leaves this computer.") : page.phase === "running" ? qsTr("Everything goes into %1.").arg(page.v.home) : qsTr("A private model on your own graphics card. Choose what to install; you can add the rest later in Settings.")
+                    }
+
+                    Mono {
+                        visible: page.asks
+                        width: parent.width
+                        elide: Text.ElideRight
+                        text: page.v.card || ""
                     }
                 }
             }
 
-            Item {
-                width: 1
-                height: Theme.space20
-            }
+            Gap {}
 
-            // which model
-            Segmented {
-                objectName: "setup-which"
-                visible: GlimmerSetup.offered
-                enabled: page.phase !== "running" && !glimmerPart.busy
-                size: "lg"
-                options: [qsTr("Qwen4 35B"), qsTr("Muse Glimmer 1.5 30B")]
-                current: page.glimmer ? 1 : 0
-                onPicked: i => page.glimmer = i === 1
-            }
-
-            Item {
-                visible: GlimmerSetup.offered
-                width: 1
-                height: Theme.space16
-            }
-
-            GlimmerSetupPage {
-                id: glimmerPart
-
-                visible: page.glimmer
-                width: parent.width
-                onClosed: page.closed()
-            }
-
-            // still looking at the machine
             Row {
-                visible: !page.glimmer && page.phase === "looking"
+                visible: page.phase === "looking"
                 spacing: Theme.space8
 
                 Spinner {
                     anchors.verticalCenter: parent.verticalCenter
                 }
 
-                Text {
+                Words {
                     text: qsTr("Looking at this computer…")
-                    color: Theme.textMuted
-                    font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize
                 }
             }
 
-            // the graphics card
             Rectangle {
-                visible: !page.glimmer && page.phase !== "looking"
-                width: parent.width
-                height: Math.round(58 * Theme.zoom)
-                radius: Theme.radius
-                color: page.gpuOk ? Theme.bg2 : Theme.badSoft
-                border.color: page.gpuOk ? Theme.lineStrong : Theme.badLine
-
-                Rectangle {
-                    x: Theme.space12
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Math.round(28 * Theme.zoom)
-                    height: width
-                    radius: Theme.radiusSm
-                    color: Theme.bg1
-                    border.color: Theme.lineStrong
-
-                    Icon {
-                        anchors.centerIn: parent
-                        name: "cpu"
-                        size: Theme.iconSm
-                        color: page.gpuOk ? Theme.textDim : Theme.bad
-                    }
-                }
-
-                Column {
-                    x: Math.round(52 * Theme.zoom)
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width - x - Theme.space12
-                    spacing: Theme.space2
-
-                    Row {
-                        spacing: Theme.space8
-
-                        Text {
-                            text: page.v.gpu ? page.v.gpu.name : ""
-                            textFormat: Text.PlainText
-                            color: Theme.text
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSize
-                            font.weight: Theme.weightStrong
-                        }
-
-                        Tag {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: page.v.gpu ? page.v.gpu.tag : ""
-                            tone: page.gpuOk ? "ok" : "bad"
-                        }
-                    }
-
-                    Text {
-                        width: parent.width
-                        elide: Text.ElideRight
-                        textFormat: Text.PlainText
-                        text: page.v.gpu ? page.v.gpu.line : ""
-                        color: Theme.textMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeSmall
-                    }
-                }
-            }
-
-            Item {
-                visible: !page.glimmer
-                width: 1
-                height: Theme.space16
-            }
-
-            Rectangle {
-                visible: !page.glimmer && page.phase !== "looking"
+                visible: page.phase !== "looking"
                 width: parent.width
                 height: 1
                 color: Theme.line
             }
 
-            // the four rows
+            // the parts
             Repeater {
-                model: page.glimmer || page.phase === "looking" ? [] : page.v.rows
+                model: page.v.parts ? page.v.parts.length : 0
 
                 Item {
                     id: row
 
-                    required property var modelData
                     required property int index
-                    readonly property bool bar: modelData.frac >= 0 && (modelData.state === "running" || modelData.state === "failed") && modelData.key === "model"
-                    // at the start, OpenCode's mark is its check box
-                    readonly property bool choice: modelData.key === "opencode" && page.phase === "start" && page.gpuOk && modelData.state !== "already"
-                    readonly property bool quiet: !page.gpuOk || modelData.state === "waiting" || modelData.state === "off"
+                    readonly property var part: (page.v.parts || [])[index] || ({})
+                    readonly property bool choice: page.asks && part.can === true
+                    readonly property bool quiet: part.state === "refused" || !page.asks && (part.state === "todo" || part.state === "waiting")
 
                     width: body.width
-                    height: Math.round(52 * Theme.zoom) + (bar ? Math.round(28 * Theme.zoom) : 0) + 1
+                    height: words.height + 2 * Math.round(9 * Theme.zoom) + 1
+
+                    // (the whole row ticks its box)
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: row.choice
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: tick.click()
+                    }
 
                     StepMark {
-                        y: Math.round(18 * Theme.zoom)
+                        y: Math.round(11 * Theme.zoom)
                         visible: !row.choice
-                        step: row.modelData.state
+                        step: row.part.state === "refused" ? "off" : row.part.state || ""
                     }
 
                     Check {
-                        objectName: "setup-opencode"
-                        y: Math.round(18 * Theme.zoom)
+                        id: tick
+
+                        objectName: "setup-" + (row.part.key || "")
+                        x: Math.round(1 * Theme.zoom)
+                        y: Math.round(12 * Theme.zoom)
                         visible: row.choice
-                        checked: page.opencode
-                        Accessible.name: row.modelData.title
-                        onToggled: page.opencode = checked
+                        // (a click sets it; what's shown is what `Setup` says)
+                        checkable: false
+                        checked: row.part.on === true
+                        Accessible.role: Accessible.CheckBox
+                        Accessible.name: row.part.title || ""
+                        Accessible.description: row.part.detail || ""
+                        onClicked: Setup.choose(row.part.key, !row.part.on)
                     }
 
                     Column {
+                        id: words
+
                         x: Math.round(28 * Theme.zoom)
                         y: Math.round(9 * Theme.zoom)
-                        width: parent.width - x - right.width - Theme.space16
+                        width: parent.width - x - Math.round(84 * Theme.zoom)
                         spacing: Theme.space2
 
                         Text {
-                            text: row.modelData.title
+                            width: parent.width
+                            elide: Text.ElideRight
+                            text: row.part.title || ""
                             color: row.quiet ? Theme.textDim : Theme.text
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontSize
                             font.weight: Theme.weightStrong
                         }
 
-                        Text {
+                        Words {
                             width: parent.width
+                            maximumLineCount: 5
                             elide: Text.ElideRight
-                            textFormat: Text.PlainText
-                            text: row.modelData.detail
-                            color: row.modelData.state === "failed" ? Theme.bad : row.quiet ? Theme.textMuted : Theme.textDim
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
+                            text: row.part.detail || ""
+                            color: row.part.state === "failed" ? Theme.bad : row.part.state === "running" ? Theme.textDim : Theme.textMuted
                         }
                     }
 
                     Mono {
-                        id: right
-
                         anchors.right: parent.right
-                        y: Math.round(20 * Theme.zoom)
-                        text: row.modelData.right
-                    }
-
-                    Rectangle {
-                        x: Math.round(28 * Theme.zoom)
-                        y: Math.round(62 * Theme.zoom)
-                        visible: row.bar
-                        width: parent.width - x
-                        height: Math.round(3 * Theme.zoom)
-                        radius: height / 2
-                        color: Theme.bg4
-
-                        Rectangle {
-                            width: Math.max(0, Math.min(1, row.modelData.frac)) * parent.width
-                            height: parent.height
-                            radius: height / 2
-                            color: row.modelData.state === "failed" ? Theme.bad : Theme.accent
-                        }
+                        y: Math.round(11 * Theme.zoom)
+                        text: row.part.right || ""
                     }
 
                     Rectangle {
@@ -372,37 +299,57 @@ Rectangle {
                 }
             }
 
-            Item {
-                visible: !page.glimmer
-                width: 1
-                height: Theme.space16
+            Gap {
+                visible: page.phase !== "looking"
             }
 
-            // what the install says, the last five lines
-            Rectangle {
-                visible: !page.glimmer && page.phase === "running" && (page.v.log || []).length > 0
+            SetupNeeds {
+                visible: page.asks && page.needs.length > 0
                 width: parent.width
-                height: logText.implicitHeight + 2 * Theme.space12
+                needs: page.needs
+                command: page.v.command || ""
+                waits: page.v.blocked === false && page.needs.some(n => n.name !== "Node.js")
+                onLookAsked: Setup.look()
+            }
+
+            Gap {
+                visible: page.asks && page.needs.length > 0
+            }
+
+            // how far all of it is, and the last lines of what it says
+            ProgressLine {
+                visible: page.phase === "running"
+                width: parent.width
+                frac: page.v.frac || 0
+            }
+
+            Gap {
+                visible: page.phase === "running"
+            }
+
+            Rectangle {
+                visible: page.phase === "running"
+                width: parent.width
+                height: 4 * Math.round(17 * Theme.zoom) + 2 * Theme.space8
                 radius: Theme.radius
                 color: Theme.inset
                 border.color: Theme.lineStrong
 
                 Column {
-                    id: logText
-
                     x: Theme.space12
-                    y: Theme.space12
+                    y: Theme.space8
                     width: parent.width - 2 * Theme.space12
-                    spacing: Math.round(3 * Theme.zoom)
 
                     Repeater {
-                        model: page.v.log || []
+                        model: page.phase === "running" ? page.v.log || [] : []
 
                         Mono {
                             required property string modelData
                             required property int index
 
-                            width: logText.width
+                            width: parent ? parent.width : 0
+                            height: Math.round(17 * Theme.zoom)
+                            verticalAlignment: Text.AlignVCenter
                             elide: Text.ElideRight
                             text: modelData
                             color: index === (page.v.log || []).length - 1 ? Theme.textDim : Theme.textMuted
@@ -411,127 +358,109 @@ Rectangle {
                 }
             }
 
-            Item {
-                width: 1
-                height: Theme.space16
-                visible: !page.glimmer && page.phase === "running" && (page.v.log || []).length > 0
+            Gap {
+                visible: page.phase === "running"
+            }
+
+            // whose Glimmer is
+            Flow {
+                visible: page.v.terms === true
+                width: parent.width
+                spacing: Theme.space4
+
+                Words {
+                    height: Theme.controlSm
+                    verticalAlignment: Text.AlignVCenter
+                    text: qsTr("Glimmer's engine is under the AGPL, its model has terms of its own.")
+                    color: Theme.textMuted
+                }
+
+                Link {
+                    text: qsTr("Engine")
+                    url: page.v.engine || ""
+                }
+
+                Link {
+                    text: qsTr("Model")
+                    url: page.v.model || ""
+                }
+            }
+
+            Gap {
+                visible: page.v.terms === true
+            }
+
+            Mono {
+                visible: text !== ""
+                width: parent.width
+                wrapMode: Text.Wrap
+                bottomPadding: Theme.space12
+                text: page.v.full ? page.v.full : page.v.foot || ""
+                color: page.v.full ? Theme.warn : Theme.textMuted
             }
 
             // the buttons
-            Item {
-                visible: !page.glimmer && page.phase !== "looking"
+            Flow {
+                visible: page.phase !== "looking"
                 width: parent.width
-                height: Theme.controlLg
+                spacing: Theme.space8
 
-                Row {
-                    id: buttons
-
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Theme.space8
-
-                    PushButton {
-                        objectName: "setup-install"
-                        visible: page.phase === "start" && page.gpuOk
-                        size: "lg"
-                        kind: "primary"
-                        iconName: "download"
-                        text: qsTr("Install and set up")
-                        onClicked: page.install()
-                    }
-
-                    PushButton {
-                        objectName: "setup-remote"
-                        visible: page.phase === "start" && !page.gpuOk
-                        size: "lg"
-                        kind: "primary"
-                        iconName: "globe"
-                        text: qsTr("Use a model on another computer…")
-                        onClicked: page.remoteAsked()
-                    }
-
-                    PushButton {
-                        objectName: "setup-retry"
-                        visible: page.phase === "error"
-                        size: "lg"
-                        kind: "primary"
-                        iconName: "refresh-cw"
-                        text: qsTr("Try again")
-                        onClicked: page.install()
-                    }
-
-                    PushButton {
-                        objectName: "setup-chat"
-                        visible: page.phase === "done"
-                        size: "lg"
-                        kind: "primary"
-                        text: qsTr("Start chatting")
-                        hintIcon: "corner-down-left"
-                        onClicked: page.finish()
-                    }
-
-                    PushButton {
-                        objectName: "setup-cancel"
-                        visible: page.phase === "running"
-                        size: "lg"
-                        text: qsTr("Cancel")
-                        onClicked: Setup.cancel()
-                    }
-
-                    PushButton {
-                        objectName: "setup-close"
-                        visible: page.phase === "error" || (page.phase === "start" && (!page.firstRun || !page.gpuOk))
-                        size: "lg"
-                        text: page.firstRun && !page.gpuOk ? qsTr("Quit") : qsTr("Close")
-                        onClicked: page.firstRun && !page.gpuOk ? page.quitAsked() : page.closed()
-                    }
-
-                    PushButton {
-                        objectName: "setup-skip"
-                        visible: page.phase === "start" && page.firstRun && page.gpuOk
-                        size: "lg"
-                        kind: "ghost"
-                        text: qsTr("Skip for now")
-                        onClicked: page.closed()
-                    }
-
+                PushButton {
+                    objectName: "setup-remote"
+                    visible: page.asks && page.v.possible === false
+                    size: "lg"
+                    kind: "primary"
+                    iconName: "globe"
+                    text: qsTr("Use a model on another computer…")
+                    onClicked: page.remoteAsked()
                 }
 
-                Mono {
-                    anchors.left: buttons.right
-                    anchors.leftMargin: Theme.space12
-                    anchors.right: ctxRow.visible ? ctxRow.left : parent.right
-                    anchors.rightMargin: Theme.space12
-                    anchors.verticalCenter: parent.verticalCenter
-                    elide: Text.ElideRight
-                    visible: page.gpuOk
-                    text: page.v.foot || ""
-                    color: page.v.full && page.phase === "start" ? Theme.warn : Theme.textMuted
+                PushButton {
+                    objectName: "setup-install"
+                    visible: page.asks
+                    enabled: page.v.blocked === false
+                    size: "lg"
+                    kind: page.v.possible === false ? "default" : "primary"
+                    iconName: page.phase === "error" ? "refresh-cw" : "download"
+                    text: page.phase === "error" ? qsTr("Try again") : qsTr("Install")
+                    onClicked: page.install()
                 }
 
-                Row {
-                    id: ctxRow
+                PushButton {
+                    objectName: "setup-chat"
+                    visible: page.phase === "done" || page.phase === "error" && page.v.models === true
+                    size: "lg"
+                    kind: page.phase === "done" ? "primary" : "default"
+                    text: page.v.models ? qsTr("Start chatting") : qsTr("Done")
+                    hintIcon: page.phase === "done" ? "corner-down-left" : ""
+                    onClicked: page.closed()
+                }
 
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: page.phase === "start" && page.gpuOk
-                    spacing: Theme.space12
+                PushButton {
+                    objectName: "setup-cancel"
+                    visible: page.phase === "running"
+                    size: "lg"
+                    text: qsTr("Cancel")
+                    onClicked: Setup.cancel()
+                }
 
-                    Mono {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("context")
-                    }
+                PushButton {
+                    objectName: "setup-close"
+                    visible: page.asks && !(page.phase === "error" && page.v.models === true)
+                    size: "lg"
+                    kind: page.firstRun ? "ghost" : "default"
+                    text: page.firstRun ? qsTr("Skip for now") : qsTr("Close")
+                    onClicked: page.leave()
+                }
 
-                    Dropdown {
-                        id: ctxButton
+                Dropdown {
+                    id: ctxButton
 
-                        objectName: "setup-context"
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: {
-                            const c = ctxMenu.choices.find(c => c.tokens === (page.ctx > 0 ? page.ctx : page.v.ctx));
-                            return c ? c.label : (page.v.ctxLabel || "");
-                        }
-                        onClicked: ctxMenu.openUnder(ctxButton, true)
-                    }
+                    objectName: "setup-context"
+                    visible: page.asks && (page.v.parts || []).some(p => p.key === "qwen" && p.on && p.can)
+                    height: Theme.controlLg
+                    text: qsTr("Context: %1").arg(page.v.ctxLabel || "")
+                    onClicked: ctxMenu.openUnder(ctxButton, true)
                 }
             }
         }
@@ -553,11 +482,11 @@ Rectangle {
 
                 text: modelData.label
                 note: modelData.hint
-                ticked: (page.ctx > 0 ? page.ctx : page.v.ctx) === modelData.tokens
+                ticked: page.v.ctx === modelData.tokens
                 tickSpace: true
                 onClicked: {
                     ctxMenu.close();
-                    page.ctx = modelData.tokens;
+                    Setup.setContext(modelData.tokens);
                 }
             }
         }
@@ -568,11 +497,11 @@ Rectangle {
 
         title: qsTr("Not enough room on this disk")
         iconName: "circle-alert"
-        text: page.v.full || ""
-        okText: qsTr("Download anyway")
+        text: (page.v.full || "") + " " + qsTr("What's downloaded is kept, so you can also carry on later.")
+        okText: qsTr("Start anyway")
         cancelText: qsTr("Not now")
         danger: true
-        onAccepted: page.begin()
+        onAccepted: Setup.begin()
     }
 
     TabFence {

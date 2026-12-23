@@ -61,15 +61,10 @@ ApplicationWindow {
         settingsPage.show(page);
     }
 
-    // the setup wizard (`firstRun`: its way out is Skip for now or Quit)
-    function openSetup(firstRun: bool) {
+    // the setup page (`firstRun`: its way out is Skip for now), with a part ticked if one is named
+    function openSetup(firstRun: bool, also = "") {
         setupPage.firstRun = firstRun;
-        setupPage.show(false);
-    }
-
-    function openGlimmerSetup() {
-        setupPage.firstRun = false;
-        setupPage.show(true);
+        setupPage.show(also);
     }
 
     function closeSetup() {
@@ -755,7 +750,6 @@ ApplicationWindow {
             width: parent.width
             height: parent.height - y
             onClosed: win.closeSetup()
-            onQuitAsked: win.close()
             onRemoteAsked: {
                 win.closeSetup();
                 win.openSettings("model");
@@ -1068,7 +1062,7 @@ ApplicationWindow {
                 onLogAsked: serverLog.show()
                 onToast: (words, bad) => toast.show(words, bad)
                 onSetupAsked: win.openSetup(false)
-                onGlimmerAsked: win.openGlimmerSetup()
+                onGlimmerAsked: win.openSetup(false, "glimmer")
             }
 
             // over whichever screen shows: above the chat's composer, however tall what is typed has

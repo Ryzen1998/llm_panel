@@ -3,6 +3,8 @@
 //! CUDA 13 cuBLAS (no sudo needed), Qwen4-35B-A3B-Unbound-NVFP4.basalt (~34.4 GB),
 //! and OpenCode wired directly to Basalt. The wizard's state and the install are here; the egui
 //! app draws it (`setup_ui.rs`).
+pub mod agent;
+pub mod all;
 pub mod glimmer;
 
 use crate::programs::{self, CLI};
@@ -18,8 +20,27 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 const MODEL_NAME: &str = server::MODEL_FILE;
-const MODEL_URL: &str = "https://huggingface.co/nokeepai/Qwen4-35B-A3B-Unbound-Basalt/resolve/main/Qwen4-35B-A3B-Unbound-NVFP4.basalt";
 const MODEL_BYTES: u64 = server::MODEL_FILE_BYTES;
+
+/// Where Qwen4 and its engine come from.
+#[derive(Clone, Debug)]
+pub struct Source {
+    /// GitHub's word on Basalt's latest release.
+    pub basalt: String,
+    /// PyPI's on the cuBLAS package.
+    pub cublas: String,
+    pub model: String,
+}
+
+impl Source {
+    pub fn real() -> Source {
+        Source {
+            basalt: "https://api.github.com/repos/jesdga95/basalt/releases/latest".into(),
+            cublas: "https://pypi.org/pypi/nvidia-cublas/json".into(),
+            model: format!("https://huggingface.co/nokeepai/Qwen4-35B-A3B-Unbound-Basalt/resolve/main/{MODEL_NAME}"),
+        }
+    }
+}
 
 /// The context size in the saved settings, if there are saved settings.
 fn saved_ctx() -> Option<u64> {
@@ -66,8 +87,13 @@ pub fn place_setup_profile(profiles: &mut Vec<ModelProfile>, new: ModelProfile) 
     }
 }
 
+/// Everything Qwen4 needs is here: its engine, the libraries, a model and the start script.
+pub fn has_qwen() -> bool {
+    basalt_complete() && has_cublas13() && has_basalt_model() && start_script().is_file()
+}
+
+/// No model on this computer can be started. (One is enough: Glimmer whole in its folder counts.)
 pub fn needs_setup() -> bool {
-    // (one local model is enough: Glimmer whole in its folder counts)
     !(server::has_basalt() && has_basalt_model() && start_script().is_file()) && !crate::glimmer::missing(&crate::glimmer::folder()).is_empty()
 }
 
@@ -154,6 +180,16 @@ pub enum SetupEvent {
     Done(Result<(ModelProfile, u64), String>),
 }
 
+/// The context size setup starts with: a configured machine keeps its own, a new one gets a default
+/// for its card's memory (MiB).
+fn first_ctx(vram: Option<u64>) -> u64 {
+    saved_ctx().unwrap_or(match vram {
+        Some(vram) if vram >= 15_000 => 131072,
+        Some(vram) if vram >= 11_000 => 65536,
+        _ => 32768,
+    })
+}
+
 pub struct SetupWizard {
     pub gpu: Option<(String, u64, String)>,
     pub blackwell_ok: bool,
@@ -179,12 +215,7 @@ impl SetupWizard {
         let gpu = server::detect_gpu_full();
         let blackwell_ok = gpu.as_ref().is_some_and(|(n, _, c)| is_blackwell(c, n));
         let ram_gb = total_ram_gb();
-        // a configured machine keeps its context size; a new one gets a default for its VRAM
-        let ctx_size = saved_ctx().unwrap_or(match gpu.as_ref().map(|g| g.1) {
-            Some(vram) if vram >= 15_000 => 131072,
-            Some(vram) if vram >= 11_000 => 65536,
-            _ => 32768,
-        });
+        let ctx_size = first_ctx(gpu.as_ref().map(|g| g.1));
         Self {
             gpu,
             blackwell_ok,
@@ -193,7 +224,7 @@ impl SetupWizard {
             has_cublas: has_cublas13(),
             has_model: has_basalt_model(),
             has_opencode: has_opencode(),
-            install_opencode: true,
+            install_opencode: false,
             ctx_size,
             running: false,
             step: String::new(),
@@ -273,27 +304,33 @@ fn send_log(tx: &Sender<SetupEvent>, ctx: &Repaint, msg: impl Into<String>) {
 }
 
 fn self_install_panel(tx: &Sender<SetupEvent>, ctx: &Repaint) {
-    let dest = root();
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    let Ok(exe) = std::env::current_exe() else { return };
-    let exe = platform::fs::canonicalize(&exe).unwrap_or(exe);
-    match install_programs(&exe, &programs::bin_dir()) {
+    match install_self() {
         Ok(lines) => lines.into_iter().for_each(|l| send_log(tx, ctx, l)),
-        Err(e) => {
-            send_log(tx, ctx, e);
-            return;
-        }
+        Err(e) => send_log(tx, ctx, e),
     }
-    // the bundled icon, if it sits beside the launched program
-    if let Some(parent) = exe.parent() {
-        for cand in [parent.join("llm-panel.svg"), parent.join("../llm-panel.svg")] {
-            if cand.is_file() && !dest.join("llm-panel.svg").is_file() {
-                let _ = std::fs::copy(&cand, dest.join("llm-panel.svg"));
-            }
-        }
+}
+
+/// LocalLM itself: its programs into `~/local-llm/bin`, the command's link and the app menu's entry
+/// with its icon. What to log.
+pub fn install_self() -> Result<Vec<String>, String> {
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let exe = std::env::current_exe().map_err(|e| format!("LocalLM's own program wasn't found: {e}"))?;
+    let exe = platform::fs::canonicalize(&exe).unwrap_or(exe);
+    let mut log = install_programs(&exe, &programs::bin_dir())?;
+    let icon = root().join("llm-panel.svg");
+    if !icon.is_file() {
+        std::fs::write(&icon, include_bytes!("../assets/icon.svg")).map_err(|e| format!("Couldn't write {}: {e}", icon.display()))?;
     }
     let command = if platform::WINDOWS { programs::installed("llm-panel") } else { programs::installed(programs::COMMAND) };
-    platform::desktop::install_launcher(&home, &command, &dest.join("llm-panel.svg"));
+    platform::desktop::install_launcher(&home, &command, &icon);
+    log.push("LocalLM is in the app menu.".into());
+    Ok(log)
+}
+
+/// [`install_self`] for who leaves setup without installing anything: only when LocalLM isn't
+/// installed yet. Whether it was put there now.
+pub fn install_self_once() -> bool {
+    !programs::installed(programs::COMMAND).is_file() && install_self().is_ok()
 }
 
 /// Copies LocalLM's programs from `exe`'s folder into `bin`, each through a new file renamed into
@@ -395,9 +432,21 @@ fn basalt_complete() -> bool {
     python_runs && std::fs::write(dir.join(server::BASALT_MARKER), b"ok\n").is_ok()
 }
 
+const BASALT_FOREIGN: &str = "~/local-llm/basalt holds something that isn't a whole Basalt, and setup didn't put it there, so it changes nothing. Move that folder away, then try again.";
+
+/// `basalt/` holds files, isn't a whole engine, and setup didn't begin it.
+fn basalt_foreign() -> bool {
+    let dir = root().join("basalt");
+    let holds = std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some()) || dir.is_file();
+    holds && !server::has_basalt() && !dir.join(BASALT_INSTALLING).exists()
+}
+
 /// Setup changes files in `basalt/` (engine, libraries, config) only while no model server runs.
 fn ensure_model_stopped() -> Result<(), String> {
-    match server::find_pid(server::PORT, MODEL_NAME) {
+    // (one that runs in another folder, such as another account's, isn't this engine's)
+    let engine = platform::fs::canonicalize(&root().join("basalt")).unwrap_or_else(|_| root().join("basalt"));
+    let ours = |pid| platform::proc::cwd(pid).is_none_or(|d| d.starts_with(&engine));
+    match server::find_pid(server::PORT, MODEL_NAME).filter(|pid| ours(*pid)) {
         Some(_) => Err("The model server is running — stop the model first (Stop in LocalLM), then run setup again. \
              Setup doesn't change the Basalt engine while it is in use."
             .into()),
@@ -481,6 +530,75 @@ pub fn run_cmd(cmd: &mut Command, what: &str, cancel: &AtomicBool, mut tick: imp
     } else {
         Err(format!("{what} failed ({status}): {}", tail(&detail, 800)))
     }
+}
+
+/// Runs a program to its end, its output a line at a time: `each` gets every line, and `None` a few times a
+/// second in between; the lines it answers true to are the ones an error ends with. On `cancel` the
+/// program's whole group ends. `failed` starts the error.
+pub fn run_lines(cmd: &mut Command, failed: &str, cancel: &AtomicBool, mut each: impl FnMut(Option<&str>) -> bool) -> Result<(), String> {
+    use std::io::{BufRead, BufReader, Read};
+    use std::sync::mpsc::RecvTimeoutError;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CANCELLED.into());
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = platform::proc::spawn_owned(cmd).map_err(|e| format!("{failed} couldn't be run: {e}"))?;
+    let group = child.id() as i32;
+    let (tx, rx) = channel::<String>();
+    let pipes: [Option<Box<dyn Read + Send>>; 2] = [child.stdout.take().map(|p| Box::new(p) as _), child.stderr.take().map(|p| Box::new(p) as _)];
+    for p in pipes.into_iter().flatten() {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(p);
+            let mut line = Vec::new();
+            while r.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                let text = String::from_utf8_lossy(&line).trim_end().to_string();
+                line.clear();
+                if !text.trim().is_empty() && tx.send(text).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+    drop(tx);
+    let mut last: std::collections::VecDeque<String> = Default::default();
+    let mut take = |line: Option<String>| {
+        if each(line.as_deref()) && let Some(line) = line {
+            last.push_back(line);
+            if last.len() > 25 {
+                last.pop_front();
+            }
+        }
+    };
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            platform::proc::signal_group(group, Sig::Kill);
+            let _ = child.wait();
+            return Err(CANCELLED.into());
+        }
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(l) => take(Some(l)),
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(50)),
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        take(None);
+        match child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(s)) => break s,
+            Err(e) => {
+                platform::proc::signal_group(group, Sig::Kill);
+                return Err(format!("{failed} failed: {e}"));
+            }
+        }
+    };
+    while let Ok(l) = rx.recv_timeout(Duration::from_millis(500)) {
+        take(Some(l));
+    }
+    if status.success() {
+        return Ok(());
+    }
+    let said = last.into_iter().collect::<Vec<_>>().join("\n");
+    Err(format!("{failed} failed: {}", if said.is_empty() { status.to_string() } else { tail(&said, 600) }))
 }
 
 /// `curl` a URL to `dest` (no resume), cancellable.
@@ -569,13 +687,28 @@ pub fn run_setup(
     ram_gb: u64,
     install_self: bool,
 ) -> Result<(ModelProfile, u64), String> {
-    let check_cancel = || -> Result<(), String> { if cancel.load(Ordering::Relaxed) { Err(CANCELLED.into()) } else { Ok(()) } };
-
-    // 0. LocalLM's programs into ~/local-llm/bin, the link and the desktop entry (nothing to do
+    // LocalLM's programs into ~/local-llm/bin, the link and the desktop entry (nothing to do
     // when they run from there already)
     if install_self {
         self_install_panel(tx, ctx);
     }
+    let done = install_qwen(&Source::real(), tx, cancel, ctx, ctx_size, ram_gb)?;
+    if install_opencode {
+        match self::install_opencode(tx, cancel, ctx, Some(ctx_size)) {
+            Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
+            Err(e) => send_log(tx, ctx, format!("Warning: {e}")),
+            Ok(()) => {}
+        }
+    }
+    let _ = tx.send(SetupEvent::Progress(1.0, "Setup complete! Ready to chat.".into()));
+    ctx.request_repaint();
+    Ok(done)
+}
+
+/// Qwen4 with its engine: uv, Basalt, cuBLAS, the model, the start script. What's here already is
+/// kept, a download carries on. The profile that starts it, and its context size.
+pub fn install_qwen(src: &Source, tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &Repaint, ctx_size: u64, ram_gb: u64) -> Result<(ModelProfile, u64), String> {
+    let check_cancel = || -> Result<(), String> { if cancel.load(Ordering::Relaxed) { Err(CANCELLED.into()) } else { Ok(()) } };
 
     // 1. Ensure uv is installed
     let uv_bin = if let Some(u) = find_uv() {
@@ -593,6 +726,9 @@ pub fn run_setup(
     check_cancel()?;
 
     // 2. Install Basalt (latest Linux x64) + uv sync — or repair an install that never finished
+    if basalt_foreign() {
+        return Err(BASALT_FOREIGN.into());
+    }
     ensure_model_stopped()?;
     if basalt_complete() {
         send_log(tx, ctx, "Basalt engine already installed.");
@@ -611,7 +747,7 @@ pub fn run_setup(
         let _ = tx.send(SetupEvent::Step("2/5 · Installing Basalt engine…".into()));
         let _ = tx.send(SetupEvent::Progress(0.06, "Fetching latest Basalt Linux x64 release…".into()));
         ctx.request_repaint();
-        install_basalt(tx, cancel, ctx, &uv_bin)?;
+        install_basalt(&src.basalt, tx, cancel, ctx, &uv_bin)?;
     }
     check_cancel()?;
 
@@ -620,7 +756,7 @@ pub fn run_setup(
         let _ = tx.send(SetupEvent::Step("3/5 · Fetching CUDA 13 cuBLAS libraries…".into()));
         let _ = tx.send(SetupEvent::Progress(0.11, "Downloading nvidia-cublas (CUDA 13) wheel…".into()));
         ctx.request_repaint();
-        install_cublas13(tx, cancel, ctx)?;
+        install_cublas13(&src.cublas, tx, cancel, ctx)?;
     } else {
         send_log(tx, ctx, "CUDA 13 cuBLAS libraries ready.");
     }
@@ -636,12 +772,12 @@ pub fn run_setup(
         let _ = tx.send(SetupEvent::Step("4/5 · Downloading Qwen4 35B-A3B Unbound (NVFP4)…".into()));
         ctx.request_repaint();
         send_log(tx, ctx, format!("Downloading {MODEL_NAME} (~32.0 GiB, resumable)…"));
-        download_model(MODEL_URL, &dest, tx, cancel, ctx)?;
+        download_model(&src.model, &dest, tx, cancel, ctx)?;
     }
     check_cancel()?;
 
-    // 5. Write optimized start-server.sh + basalt_config.json + install OpenCode
-    let _ = tx.send(SetupEvent::Step("5/5 · Configuring Basalt & OpenCode…".into()));
+    // 5. Write optimized start-server.sh + basalt_config.json 
+    let _ = tx.send(SetupEvent::Step("5/5 · Configuring Basalt…".into()));
     let _ = tx.send(SetupEvent::Progress(0.94, "Writing Basalt launcher and config…".into()));
     ctx.request_repaint();
 
@@ -654,49 +790,6 @@ pub fn run_setup(
     }
     send_log(tx, ctx, format!("Configured Basalt (ctx={ctx_size}, kv=int8, ple-io={ple_io}, ram-cap={resident_budget_gib}GiB, vision=dynamic)."));
 
-    if install_opencode {
-        if !has_opencode() && platform::WINDOWS {
-            send_log(tx, ctx, "OpenCode isn't installed. To use it, install it from opencode.ai (for example `npm i -g opencode-ai`); it's set up for this model already.");
-        } else if !has_opencode() {
-            let _ = tx.send(SetupEvent::Progress(0.96, "Installing OpenCode coding agent…".into()));
-            ctx.request_repaint();
-            send_log(tx, ctx, "Installing OpenCode…");
-            match run_installer("https://opencode.ai/v2/install", "bash", "opencode", cancel) {
-                Ok(()) => {
-                    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-                    let oc = home.join(".opencode/bin/opencode");
-                    if oc.is_file() {
-                        let link = home.join(".local/bin/opencode");
-                        let _ = std::fs::remove_file(&link);
-                        let _ = platform::fs::symlink(&oc, &link);
-                    }
-                    send_log(tx, ctx, "OpenCode installed.");
-                }
-                Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
-                Err(e) => send_log(
-                    tx,
-                    ctx,
-                    format!("Warning: OpenCode install failed ({e}) — you can run `curl -fsSL https://opencode.ai/v2/install | bash` later."),
-                ),
-            }
-        } else {
-            send_log(tx, ctx, "OpenCode already installed.");
-        }
-        match merge_opencode_config(
-            &format!("http://127.0.0.1:{}/v1", server::PORT),
-            "local",
-            "qwen4-unbound",
-            "Qwen4 35B-A3B Unbound (NVFP4)",
-            ctx_size,
-        ) {
-            Ok(()) => send_log(tx, ctx, "Added Basalt provider to ~/.config/opencode/opencode.json (existing settings preserved)."),
-            Err(e) => send_log(tx, ctx, format!("Warning: OpenCode config not updated — {e}")),
-        }
-    }
-
-    let _ = tx.send(SetupEvent::Progress(1.0, "Setup complete! Ready to chat.".into()));
-    ctx.request_repaint();
-
     let profile = ModelProfile {
         name: "Qwen4 35B Unbound".into(),
         is_remote: false,
@@ -708,6 +801,47 @@ pub fn run_setup(
         ..Default::default()
     };
     Ok((profile, ctx_size))
+}
+
+/// OpenCode, by its own installer, wired to Qwen4 when that's here (`qwen_ctx`: its context size).
+pub fn install_opencode(tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &Repaint, qwen_ctx: Option<u64>) -> Result<(), String> {
+    if !has_opencode() && platform::WINDOWS {
+        send_log(tx, ctx, "OpenCode isn't installed. To use it, install it from opencode.ai (for example `npm i -g opencode-ai`); it's set up for this model already.");
+    } else if !has_opencode() {
+        let _ = tx.send(SetupEvent::Progress(0.96, "Installing OpenCode coding agent…".into()));
+        ctx.request_repaint();
+        send_log(tx, ctx, "Installing OpenCode…");
+        match run_installer("https://opencode.ai/v2/install", "bash", "opencode", cancel) {
+            Ok(()) => {
+                let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+                let oc = home.join(".opencode/bin/opencode");
+                if oc.is_file() {
+                    let link = home.join(".local/bin/opencode");
+                    let _ = std::fs::remove_file(&link);
+                    let _ = platform::fs::symlink(&oc, &link);
+                }
+                send_log(tx, ctx, "OpenCode installed.");
+            }
+            Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
+            Err(e) => return Err(format!("OpenCode couldn't be installed: {e}. `curl -fsSL https://opencode.ai/v2/install | bash` does it by hand.")),
+        }
+    } else {
+        send_log(tx, ctx, "OpenCode already installed.");
+    }
+    // (with no Qwen4 here it gets its model when it's opened from Tools)
+    if let Some(ctx_size) = qwen_ctx {
+        match merge_opencode_config(
+            &format!("http://127.0.0.1:{}/v1", server::PORT),
+            "local",
+            "qwen4-unbound",
+            "Qwen4 35B-A3B Unbound (NVFP4)",
+            ctx_size,
+        ) {
+            Ok(()) => send_log(tx, ctx, "Added Basalt provider to ~/.config/opencode/opencode.json (existing settings preserved)."),
+            Err(e) => send_log(tx, ctx, format!("Warning: OpenCode config not updated — {e}")),
+        }
+    }
+    Ok(())
 }
 
 /// Writes `basalt/basalt_config.json` and `start-server.sh` (`start-server.cmd` on Windows). A file
@@ -848,10 +982,10 @@ pub fn merge_opencode((provider, provider_name): (&str, &str), base_url: &str, a
         })
 }
 
-fn install_basalt(tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &Repaint, uv_bin: &PathBuf) -> Result<(), String> {
+fn install_basalt(api: &str, tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &Repaint, uv_bin: &PathBuf) -> Result<(), String> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).build().into();
     let mut resp = agent
-        .get("https://api.github.com/repos/jesdga95/basalt/releases/latest")
+        .get(api)
         .header("User-Agent", "llm-panel")
         .call()
         .map_err(|e| format!("Couldn't query Basalt releases: {e}"))?;
@@ -921,10 +1055,10 @@ fn sync_basalt_env(tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &Repa
     Ok(())
 }
 
-fn install_cublas13(tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &Repaint) -> Result<(), String> {
+fn install_cublas13(api: &str, tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBool>, ctx: &Repaint) -> Result<(), String> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).build().into();
     let mut resp = agent
-        .get("https://pypi.org/pypi/nvidia-cublas/json")
+        .get(api)
         .header("User-Agent", "llm-panel")
         .call()
         .map_err(|e| format!("Couldn't query PyPI nvidia-cublas: {e}"))?;
@@ -1095,92 +1229,9 @@ pub fn download_detail(cur: u64, expected: u64, mbps: f64) -> String {
     s
 }
 
-/// `llm-panel setup`: the same install as the GUI wizard, with progress printed to the terminal.
+/// `locallm setup` ([`all`]).
 pub fn run_cli(args: &[String]) -> Result<(), String> {
-    if args.first().is_some_and(|a| a == "glimmer") {
-        return glimmer::run_cli(&args[1..]);
-    }
-    // the GUI and the daemon keep settings in memory and would overwrite what setup saves
-    let _lock = crate::daemon::take_lock().ok_or_else(|| {
-        format!("LocalLM is running (the window or the daemon) — close the window or run `{CLI} stop` first, then run setup again")
-    })?;
-    let wiz = SetupWizard::new();
-    let mut ctx_size = wiz.ctx_size;
-    let mut install_opencode = true;
-    let mut force = false;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--no-opencode" => install_opencode = false,
-            "--force" => force = true,
-            "--ctx" => {
-                ctx_size = it.next().and_then(|v| v.parse::<u64>().ok()).filter(|v| *v >= 4096).ok_or("--ctx needs a token count, e.g. --ctx 131072")?;
-            }
-            other => return Err(format!("unknown option {other} (use --ctx N, --no-opencode, --force)")),
-        }
-    }
-    match &wiz.gpu {
-        Some((name, mib, cap)) => println!("GPU      {name} ({:.1} GB VRAM, compute {cap})", *mib as f64 / 1024.0),
-        None => println!("GPU      none detected"),
-    }
-    println!("RAM      {} GB", wiz.ram_gb);
-    println!("Context  {ctx_size} tokens");
-    let mark = |ok: bool| if ok { "installed" } else { "will install" };
-    println!("Basalt   {}", mark(wiz.has_basalt));
-    println!("cuBLAS   {}", mark(wiz.has_cublas));
-    println!("Model    {}", if wiz.has_model { "downloaded" } else { "will download (~32 GiB, resumable)" });
-    println!("OpenCode {}", if !install_opencode { "skipped" } else { mark(wiz.has_opencode) });
-    if !wiz.blackwell_ok && !force {
-        return Err("Basalt needs an NVIDIA RTX 50-series (Blackwell) GPU. Use --force to install anyway.".into());
-    }
-    println!();
-    let (tx, rx) = channel();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let ctx = Repaint::default();
-    let ram_gb = wiz.ram_gb;
-    std::thread::spawn(move || {
-        let res = run_setup(&tx, &cancel, &ctx, install_opencode, ctx_size, ram_gb, true);
-        let _ = tx.send(SetupEvent::Done(res));
-    });
-    use std::io::Write;
-    let mut on_progress_line = false;
-    let mut last = String::new();
-    for ev in rx {
-        match ev {
-            SetupEvent::Progress(p, detail) => {
-                let line = format!("  {:>3.0}%  {detail}", p * 100.0);
-                if line != last {
-                    print!("\r{line}\x1b[K");
-                    let _ = std::io::stdout().flush();
-                    on_progress_line = true;
-                    last = line;
-                }
-            }
-            SetupEvent::Step(s) | SetupEvent::Log(s) => {
-                if std::mem::take(&mut on_progress_line) {
-                    println!();
-                }
-                println!("{s}");
-            }
-            SetupEvent::Done(res) => {
-                if on_progress_line {
-                    println!();
-                }
-                let (profile, ctx_size) = res?;
-                // make it the active profile, the way the GUI wizard does when it finishes
-                let mut s = store::Settings::load();
-                if let Some(e) = &s.load_error {
-                    eprintln!("Warning: {e}");
-                }
-                s.active_profile = merge_setup_profile(&mut s.profiles, profile);
-                s.ctx = ctx_size;
-                s.save()?;
-                println!("Setup complete. Start chatting with: {CLI} tui");
-                return Ok(());
-            }
-        }
-    }
-    Err("setup stopped unexpectedly".into())
+    all::run_cli(args)
 }
 
 #[cfg(test)]

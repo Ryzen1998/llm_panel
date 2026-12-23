@@ -33,7 +33,6 @@ mod saved;
 mod agent_prefs;
 mod rows;
 mod session;
-mod glimmer_setup;
 mod setup_page;
 #[cfg(any(feature = "webengine", test))]
 mod standalone;
@@ -132,6 +131,13 @@ fn check_test_setup() -> Result<(), String> {
         return Ok(());
     }
     demo::not_real_home().map_err(|e| format!("LLM_PANEL_QT_FAKE: {e}"))?;
+    // (its own ports and settings, and setup's stand-ins: only where nobody's model server can be reached)
+    if std::env::var("LLM_PANEL_QT_FAKE").is_ok_and(|f| f == "own") {
+        let nets = std::fs::read_to_string("/proc/self/net/dev").unwrap_or_default();
+        if nets.lines().skip(2).any(|l| !l.trim_start().starts_with("lo:")) || std::env::var_os("LLM_PANEL_SETUP_SOURCES").is_none() {
+            return Err("refusing: LLM_PANEL_QT_FAKE=own wants a network of its own and LLM_PANEL_SETUP_SOURCES (qt/kit/setup-real.py)".into());
+        }
+    }
     // a test never searches the web: it asks a stand-in on this computer (tests/dsh/fake_search.py),
     // or nobody
     let port = std::env::var("LLM_PANEL_QT_SEARCH").ok().and_then(|p| p.parse().ok()).unwrap_or(9);

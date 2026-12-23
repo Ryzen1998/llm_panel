@@ -2,10 +2,13 @@
 """Stand-ins for what Glimmer's setup fetches: GitHub (a small repository in a folder), PyTorch's and
 PyPI's package lists, the engine's sources and Hugging Face's files, on 127.0.0.1.
 
+  And, for setup as one (tests/setup_all.rs, qt/kit/setup-real.py): Basalt's release, cuBLAS, Qwen4's file and an
+  npm registry with a small dsh, all made up. HOME/all.json is what LLM_PANEL_SETUP_SOURCES names.
+
   sources.py HOME   makes HOME/web and HOME/repo, writes HOME/sources.json (the port, the commit, the
                     files), then serves until its parent ends. HOME/requests.jsonl holds what was asked.
                     HOME/cut: the next answer for this path ends after half of it (once)."""
-import hashlib, http.server, io, json, os, pathlib, re, struct, subprocess, sys, threading, time, zipfile
+import base64, hashlib, http.server, io, json, os, pathlib, re, struct, subprocess, sys, tarfile, threading, time, zipfile
 
 home = pathlib.Path(sys.argv[1])
 web, repo = home / "web", home / "repo"
@@ -73,6 +76,48 @@ for part, fs in files.items():
     (web / part).mkdir(parents=True)
     for n, b in fs.items(): (web / part / n).write_bytes(b)
     said[part] = [{"path": n, "bytes": len(b), "sha256": hashlib.sha256(b).hexdigest()} for n, b in fs.items()]
+
+
+def tgz(path, parts):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(path, "w:gz") as t:
+        for n, (text, mode) in parts.items():
+            i = tarfile.TarInfo(n); b = text.encode(); i.size, i.mode = len(b), mode; t.addfile(i, io.BytesIO(b))
+    return path.read_bytes()
+
+
+# Basalt: a launcher that starts the stand-in engine (stand_in.py) and an environment without packages
+STAND_IN = pathlib.Path(__file__).resolve().parent / "stand_in.py"
+LAUNCH = f'''#!/usr/bin/env bash
+export STAND_IN_HOME="${{STAND_IN_HOME:-$HOME}}"
+shift 2
+exec .venv/bin/python -B {STAND_IN} -m serve.server "$@"
+'''
+LOCK = 'version = 1\nrevision = 3\nrequires-python = "==3.12.*"\n\n[[package]]\nname = "basalt"\nversion = "0.8.0"\nsource = { virtual = "." }\n'
+PROJECT = '[project]\nname = "basalt"\nversion = "0.8.0"\nrequires-python = "==3.12.*"\ndependencies = []\n'
+b = tgz(web / "basalt-linux-x64.tar.gz", {"basalt/bin/basalt": (LAUNCH, 0o755), "basalt/pyproject.toml": (PROJECT, 0o644), "basalt/uv.lock": (LOCK, 0o644), "basalt/BUILD.json": ('{"version": "0.8.0"}', 0o644)})
+basalt_sha = hashlib.sha256(b).hexdigest()
+with zipfile.ZipFile(web / "cublas.whl", "w") as z:
+    for n in ("libcublas.so.13", "libcublasLt.so.13"): z.writestr("nvidia/cublas/lib/" + n, b"made up")
+(web / "qwen").mkdir(); (web / "qwen/Qwen4-35B-A3B-Unbound-NVFP4.basalt").write_bytes(os.urandom(4_000_000))
+
+# npm: dsh and two packages of its, one with an install script that must never run
+DSH = '''#!/usr/bin/env node
+require("small-one");
+if (process.argv[2] === "--version") { console.log("0.3.0-rc.2"); process.exit(0); }
+console.error("a stand-in"); process.exit(1);
+'''
+js = lambda **k: (json.dumps(k), 0o644)
+npm = {"@deepseek-ai/dsh": ("0.3.0-rc.2", {"package/bin/dsh.js": (DSH, 0o755), "package/package.json": js(name="@deepseek-ai/dsh", version="0.3.0-rc.2", bin={"dsh": "bin/dsh.js"}, dependencies={"small-one": "1.0.0", "small-two": "1.0.0"})}),
+       "small-one": ("1.0.0", {"package/index.js": ("module.exports = 1\n", 0o644), "package/package.json": js(name="small-one", version="1.0.0")}),
+       "small-two": ("1.0.0", {"package/index.js": ("module.exports = 2\n", 0o644), "package/package.json": js(name="small-two", version="1.0.0", scripts={"install": "touch \"$HOME/script-ran\""})})}
+lock = {"name": "locallm-dsh", "lockfileVersion": 3, "requires": True, "packages": {"": {"name": "locallm-dsh", "dependencies": {"@deepseek-ai/dsh": "0.3.0-rc.2"}}}}
+for n, (v, parts) in npm.items():
+    file = f"{n}/-/{n.split('/')[-1]}-{v}.tgz"
+    b = tgz(web / "npm" / file, parts)
+    own = json.loads(parts["package/package.json"][0])
+    lock["packages"]["node_modules/" + n] = {"version": v, "resolved": "https://registry.npmjs.org/" + file, "integrity": "sha512-" + base64.b64encode(hashlib.sha512(b).digest()).decode()} | {k: own[k] for k in ("bin", "dependencies") if k in own} | ({"hasInstallScript": True} if "scripts" in own else {})
+package = {"name": "locallm-dsh", "private": True, "dependencies": {"@deepseek-ai/dsh": "0.3.0-rc.2"}}
 cuda = home / "cuda/bin"; cuda.mkdir(parents=True)
 (cuda / "nvcc").write_text('#!/bin/sh\nif [ -e "$HOME/nvcc-broken" ]; then echo "unsupported GNU version! gcc versions later than 15 are not supported" >&2; exit 1; fi\necho "Cuda compilation tools, release 13.5, V13.5.79"\n'); (cuda / "nvcc").chmod(0o755)
 
@@ -105,6 +150,10 @@ class H(http.server.BaseHTTPRequestHandler):
 
 
 s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+at = f"http://127.0.0.1:{s.server_port}"
+(web / "basalt.json").write_text(json.dumps({"assets": [{"name": "basalt-linux-x64.tar.gz", "browser_download_url": at + "/basalt-linux-x64.tar.gz", "digest": "sha256:" + basalt_sha}]}))
+(web / "cublas.json").write_text(json.dumps({"urls": [{"filename": "nvidia_cublas-13-py3-none-manylinux_2_27_x86_64.whl", "url": at + "/cublas.whl", "digests": {"sha256": hashlib.sha256((web / "cublas.whl").read_bytes()).hexdigest()}}]}))
+(home / "all.json").write_text(json.dumps({"web": at, "engine": str(repo), "commit": commit, **said, "dsh_package": json.dumps(package), "dsh_lock": json.dumps(lock)}))
 tmp = home / "sources.tmp"; tmp.write_text(json.dumps({"port": s.server_port, "commit": commit, **said})); tmp.rename(home / "sources.json")
 up = os.getppid()
 threading.Thread(target=s.serve_forever, daemon=True).start()

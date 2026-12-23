@@ -101,7 +101,6 @@ impl T {
                     Event::Row(i) => format!("row {i}"),
                     Event::Log(l) => format!("log {l}"),
                     Event::Progress(f, d) => format!("at {f:.2} {d}"),
-                    Event::Done(_) => unreachable!(),
                 };
                 if at(&w) {
                     stop.store(true, Ordering::Relaxed);
