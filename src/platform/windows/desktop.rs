@@ -66,18 +66,6 @@ pub fn launch_in_terminal(dir: &str, title: &str, program: &Path, args: &[&str],
     start_in_console(Path::new(dir), title, program, args, env).map_err(|e| format!("Couldn't open terminal: {e}"))
 }
 
-fn fonts_dir() -> PathBuf {
-    let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    root.join("Fonts")
-}
-
-/// Windows' colour emoji font, Segoe UI Emoji (COLR), mapped (not read) into memory so only the
-/// pages of the emoji shown cost RAM.
-pub fn color_emoji_font() -> Option<&'static [u8]> {
-    let path = fonts_dir().join("seguiemj.ttf");
-    super::fs::map_readonly(path.to_str()?)
-}
-
 /// `assets/icon.png` as an icon file (an .ico holding one PNG image, which Windows Vista and
 /// later read).
 fn ico_bytes() -> Vec<u8> {

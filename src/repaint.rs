@@ -1,5 +1,5 @@
 //! How the engine tells a window that something changed (a streamed piece of a reply, the model
-//! server's state, an event from the coding agent): the egui app asks for a repaint, the Qt app
+//! server's state, an event from the coding agent): the window
 //! queues a call on its UI thread, and the daemon and the tests pass one that does nothing.
 use std::sync::Arc;
 

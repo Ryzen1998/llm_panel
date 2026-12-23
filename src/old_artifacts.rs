@@ -1,7 +1,7 @@
 //! Artifact blocks: pages, small apps, charts, diagrams and documents a model writes in a tagged
-//! block of its reply. The egui app no longer shows artifacts: its chats show such a block as code
-//! ([`to_markdown`]). The Qt app shows each as a card that opens beside the chat. The block stays
-//! in `Message::content` either way:
+//! block of its reply. The window shows each as a card that opens beside the chat; as plain Markdown
+//! (an export, a copy) it's a code block ([`to_markdown`]). The block stays in `Message::content`
+//! either way:
 //!
 //! ```text
 //! <artifact id="pomodoro-timer" type="html" title="Pomodoro timer">

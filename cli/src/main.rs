@@ -1,9 +1,9 @@
-//! `locallm`: LocalLM's command. The helper modes run here, with no Qt and no egui, so they start
+//! `locallm`: LocalLM's command. The helper modes run here, with no Qt, so they start
 //! fast: the terminal UI, the daemon, status, stop, install-service, setup, and LocalLM's own MCP
 //! server for the Code screen (hidden). With no subcommand, or `--app <id>` (an installed app's
 //! window), it runs the window's program, `locallm-app`, from its own folder.
 
-// the terminal UI is the egui app's file, compiled here too while Windows still ships that app
+// the terminal UI, kept beside the engine's sources
 #[path = "../../src/tui.rs"]
 mod tui;
 

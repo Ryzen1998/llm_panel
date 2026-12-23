@@ -1,7 +1,6 @@
 //! The Code screen's terminal, all but the drawing: the user's own shell on a PTY, in the project
 //! folder, and the bytes a shell expects for keys, pastes and the mouse (xterm's conventions).
-//! Both apps draw it their own way: the egui app in `terminal.rs`, the Qt app in
-//! `qt/src/terminal.rs` with its item in `qt/cpp/terminal.cpp`.
+//! The window draws it: `qt/src/terminal.rs`, with its item in `qt/cpp/terminal.cpp`.
 //!
 //! Alacritty's terminal engine (`alacritty_terminal`, Apache-2.0) runs the PTY and turns the
 //! shell's output into a grid of cells; [`alacritty_terminal`] is re-exported for the views.

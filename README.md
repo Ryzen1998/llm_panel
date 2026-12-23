@@ -234,7 +234,7 @@ The engine is written in Rust and the window in Qt Quick. [`CLAUDE.md`](CLAUDE.m
 LocalLM's own code is under the [MIT licence](LICENSE). What comes with it keeps its own licence:
 
 - The libraries for artifacts are mostly under MIT, ISC, BSD or Apache 2.0. p5.js is under the LGPL 2.1, and Font Awesome's icons and fonts are under CC BY 4.0 and the OFL. They are listed in [`qt/vendor/README.md`](qt/vendor/README.md), with their texts in [`qt/vendor/licenses`](qt/vendor/licenses).
-- The fonts Inter, Adwaita Mono, JetBrains Mono and Noto Emoji are under the SIL Open Font License 1.1, Phosphor's icons under MIT; their texts are in [`assets`](assets). Lucide's icons are [under ISC](design/src/icons/LICENSE-lucide.txt).
+- The fonts Inter, Adwaita Mono and JetBrains Mono are under the SIL Open Font License 1.1, Phosphor's icons under MIT; their texts are in [`assets`](assets). Lucide's icons are [under ISC](design/src/icons/LICENSE-lucide.txt).
 
 These are separate programs and files under their own terms. LocalLM uses, downloads or starts them:
 

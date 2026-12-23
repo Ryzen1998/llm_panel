@@ -80,13 +80,13 @@ const SETTABLE: [&str; 31] = [
     "share",
     "auto_title",
     "artifacts",
-    // the sidebar's folded folders (the egui app saves them itself)
+    // the sidebar's folded folders
     "collapsed_folders",
     // the window's own: the text size, the send key, the prompt presets
     "text_size", "theme", "theme_light", "theme_dark",
     "enter_sends",
     "presets",
-    // the Qt app's Code screen (the egui app saves them itself)
+    // the Code screen
     "code_projects",
     "code_think",
     "code_effort",
@@ -696,8 +696,7 @@ impl Core {
         self.s.recent.clone()
     }
 
-    /// A tool was opened in `dir`: it goes first among the recent projects, eight at most, as the
-    /// egui app keeps them.
+    /// A tool was opened in `dir`: it goes first among the recent projects, eight at most.
     pub fn remember_project(&mut self, dir: &str) {
         self.s.recent.retain(|r| r != dir);
         self.s.recent.insert(0, dir.to_string());
@@ -716,7 +715,7 @@ impl Core {
 
     /// The model profiles and the one in use, from an in-process client's Settings: the protocol
     /// doesn't carry profiles, which can hold API keys. While the local model runs, the profile in
-    /// use may not change and another may not be chosen (Stop first, as the egui app has it).
+    /// use may not change and another may not be chosen (Stop first).
     pub fn set_profiles(&mut self, profiles: Vec<ModelProfile>, active: usize) -> Result<(), String> {
         if profiles.is_empty() {
             return Err("Keep at least one model profile".into());
@@ -764,7 +763,7 @@ impl Core {
     }
 
     /// A client that shows artifacts gives its rule for the model here; replies get it while the
-    /// `artifacts` setting is on (after the memory block, as the egui app had it).
+    /// `artifacts` setting is on (after the memory block).
     pub fn set_artifacts_rule(&mut self, rule: Option<String>) {
         self.artifacts_rule = rule;
     }

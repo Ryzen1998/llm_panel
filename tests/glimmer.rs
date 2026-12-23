@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const KEY: &str = "stand-in-key-0123456789";
-const STAND_IN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/glimmer/stand_in.py");
+const STAND_IN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/glimmer/stand_in.py");
 const ME: u64 = 1;
 
 /// Runs `f` in a child whose HOME is a fresh stand-in home, with the stand-in `nvidia-smi` first.
@@ -23,7 +23,7 @@ fn alone(name: &str, f: impl FnOnce(&Path)) {
         f(Path::new(&std::env::var("HOME").unwrap()));
         return;
     }
-    let home = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/glimmer-test").join(name);
+    let home = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("target/glimmer-test").join(name);
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     assert!(Command::new("python3").args(["-B", STAND_IN, "--make"]).arg(&home).status().unwrap().success());

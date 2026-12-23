@@ -1514,4 +1514,19 @@ mod tests {
         assert_eq!(done, Ok(()));
         drop(hold);
     }
+
+    #[test]
+    fn estimate_ignores_reasoning_and_empty_assistant_turns() {
+        let mut s = Settings::default();
+        s.system.clear();
+        s.memory = false;
+        let mut chat = Chat::default();
+        chat.messages.push(Message::user("x".repeat(300), vec![]));
+        let base = estimate_chat_tokens(&s, &chat);
+        assert_eq!(base, 4 + 100);
+        chat.messages.push(Message { role: "assistant".into(), content: "y".repeat(30), reasoning: "z".repeat(9000), ..Default::default() });
+        assert_eq!(estimate_chat_tokens(&s, &chat), base + 4 + 10);
+        chat.messages.push(Message { role: "assistant".into(), reasoning: "z".repeat(9000), ..Default::default() });
+        assert_eq!(estimate_chat_tokens(&s, &chat), base + 4 + 10);
+    }
 }

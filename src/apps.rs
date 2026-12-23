@@ -14,11 +14,6 @@ pub fn hermes_installed() -> bool {
     hermes_bin().is_file()
 }
 
-/// The Hermes dashboard is running (what the panel starts and stops on :9119).
-pub fn hermes_running() -> bool {
-    !hermes_dashboard_pids().is_empty()
-}
-
 /// Hermes is using the model: the dashboard, or a `hermes gateway` (started elsewhere, e.g. by
 /// systemd). Only for the idle-unload exemption — never used to decide what to stop.
 pub fn hermes_in_use() -> bool {

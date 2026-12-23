@@ -4,8 +4,6 @@
 //! The levels are the model's own. Qwen4's chat template knows off, low, high (its default) and xhigh. Basalt takes
 //! them as the `reasoning_effort` values `none`, `low`, `high` and `max` (it reads `medium` as `high`), and jcode
 //! passes these values to the server unchanged. So both screens send the same values, with no thinking budgets.
-//!
-//! The pill and its menu are the egui app's (`effort_ui.rs`).
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -114,15 +112,6 @@ impl Effort {
         }
     }
 
-    /// Bars lit in the level meter.
-    pub fn bars(self) -> usize {
-        match self {
-            Effort::Off => 0,
-            Effort::Low => 1,
-            Effort::High => 2,
-            Effort::Max => 3,
-        }
-    }
 }
 
 #[cfg(test)]

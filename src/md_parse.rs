@@ -1,7 +1,6 @@
-//! Markdown parsed into blocks and spans, with no drawing: the egui app's `md.rs` draws them,
-//! and the terminal UI (`tui.rs`, in the `locallm` command) prints them.
+//! Markdown parsed into blocks and spans, with no drawing: the terminal UI (`tui.rs`, in the
+//! `locallm` command) prints them. (The window has its own reader, `qt/src/markdown.rs`.)
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
-
 
 #[derive(Clone, Default, Debug)]
 pub struct Span {
@@ -467,4 +466,33 @@ pub fn pretty_math(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn depth(blocks: &[Block]) -> usize {
+        blocks
+            .iter()
+            .map(|b| match b {
+                Block::Quote(v) => 1 + depth(v),
+                Block::List { items, .. } => 1 + items.iter().map(|i| depth(i)).max().unwrap_or(0),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn nesting_is_capped() {
+        let lists = parse(&"- ".repeat(20_000));
+        assert!(depth(&lists) <= MAX_NEST, "{}", depth(&lists));
+        let quotes = parse(&format!("{}deep", ">".repeat(20_000)));
+        assert!(depth(&quotes) <= MAX_NEST, "{}", depth(&quotes));
+        // shallow nesting is untouched
+        let b = parse("- a\n  - b\n    - c\n\n> q\n>> r");
+        assert_eq!(depth(&b[..1]), 3);
+        assert_eq!(depth(&b[1..]), 2);
+    }
 }

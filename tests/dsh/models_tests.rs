@@ -398,7 +398,7 @@ fn a_change_of_tools_keeps_the_start_of_a_claude_5_6_request() {
     plan_then_build(&mut a, &sid, "Please run scenario:planbuild");
     std::thread::sleep(std::time::Duration::from_secs(1));
 
-    let echo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/dsh/mcp_echo.py");
+    let echo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("tests/dsh/mcp_echo.py");
     let entry = serde_json::json!({"command": "/usr/bin/python3", "args": ["-I", echo, a.project.join("echo.jsonl")]});
     std::fs::write(&file, serde_json::json!({"mcpServers": {"echo": entry}}).to_string()).unwrap();
     a.send(Cmd::AttachSession { session_id: sid.clone() });
@@ -455,8 +455,6 @@ impl Screen {
             n_ctx: LOCAL_CTX,
             model_name: "Scripted".into(),
             model_id: "qwen4-unbound".into(),
-            sizes: (14.0, 13.0, 12.0),
-            sidebar_open: true,
             port: 18080,
             remote: false,
             think: llm_panel_engine::effort::Effort::High,

@@ -26,7 +26,6 @@ use windows_sys::Win32::Storage::FileSystem::{
     LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, OPEN_EXISTING, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::IO::OVERLAPPED;
-use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY};
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 
 /// Windows keeps access in ACLs: of a Unix mode only the owner's write bit has a counterpart,
@@ -325,30 +324,6 @@ pub fn try_lock(f: &File, exclusive: bool) -> std::io::Result<bool> {
     }
     let e = last_error();
     if e.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) { Ok(false) } else { Err(e) }
-}
-
-/// The file's bytes, mapped read-only for the life of the app (once per file): only the pages in
-/// use cost RAM.
-pub fn map_readonly(path: &str) -> Option<&'static [u8]> {
-    static MAPPED: std::sync::Mutex<Vec<(String, &'static [u8])>> = std::sync::Mutex::new(Vec::new());
-    let mut mapped = MAPPED.lock().ok()?;
-    if let Some((_, b)) = mapped.iter().find(|(p, _)| p == path) {
-        return Some(b);
-    }
-    let file = std::fs::File::open(path).ok()?;
-    let len = usize::try_from(file.metadata().ok()?.len()).ok().filter(|l| *l > 0)?;
-    // SAFETY: a read-only mapping of a file opened here; the view is never unmapped (it keeps the
-    // mapping alive after both handles close), so the slice stays valid for the life of the process
-    let bytes: &'static [u8] = unsafe {
-        let m = Handle::new(CreateFileMappingW(file.as_raw_handle() as HANDLE, std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null()))?;
-        let view = MapViewOfFile(m.0, FILE_MAP_READ, 0, 0, 0);
-        if view.Value.is_null() {
-            return None;
-        }
-        std::slice::from_raw_parts(view.Value as *const u8, len)
-    };
-    mapped.push((path.to_string(), bytes));
-    Some(bytes)
 }
 
 #[cfg(test)]

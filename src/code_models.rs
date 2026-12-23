@@ -52,7 +52,7 @@ pub struct LocalServer {
 
 #[derive(Clone, Debug, Default)]
 pub struct CodeModels {
-    /// The profile in use in Chat first. Empty: the app has no choice of models here (egui).
+    /// The profile in use in Chat first. Empty: there's no choice of models here (scripted tests).
     pub list: Vec<CodeModel>,
     /// The picks, by profile id; `None`: the profile in use.
     pub plan: Option<String>,

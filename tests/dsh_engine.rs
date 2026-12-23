@@ -1006,7 +1006,7 @@ mod backend {
         let plugin_dir = home.join("llm-panel-gate");
         let cfg_home = home.clone();
         // LLM Panel's own MCP server: this build's llm-panel
-        let panel = Panel { program: PathBuf::from(env!("CARGO_BIN_EXE_llm-panel")), socket: gate.panel_address() };
+        let panel = Panel { program: PathBuf::from(env!("CARGO_BIN_EXE_locallm")), socket: gate.panel_address() };
         let mcp = Arc::new(Mcp::new(&home, Some(panel)));
         let setup = Setup {
             config: Box::new(move || {
@@ -1544,7 +1544,7 @@ mod backend {
             home.to_string_lossy().contains("/target/dsh-engine-test"),
             "this test writes LocalLM's MCP files: run it with tests/dsh/run-engine-tests.sh (a fake HOME)"
         );
-        let echo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/dsh/mcp_echo.py");
+        let echo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("tests/dsh/mcp_echo.py");
         let dir = base().join("backend-mcp");
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("echo.jsonl");
@@ -1709,7 +1709,7 @@ mod backend {
         fn start(dir: &Path, key: &str) -> Remote {
             use std::io::BufRead;
             let log = dir.join("remote.jsonl");
-            let server = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/dsh/mcp_http.py");
+            let server = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("tests/dsh/mcp_http.py");
             let mut child = std::process::Command::new("/usr/bin/python3").args(["-I".as_ref(), server.as_os_str(), "0".as_ref(), key.as_ref(), log.as_os_str()]).stdout(std::process::Stdio::piped()).spawn().unwrap();
             let mut line = String::new();
             std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
@@ -1765,7 +1765,7 @@ mod backend {
         a.say_to(&sid, "Hello");
         a.turn_done(&sid, 60);
         let url = format!("http://127.0.0.1:{}/mcp", remote.1);
-        let echo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/dsh/mcp_echo.py");
+        let echo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("tests/dsh/mcp_echo.py");
         let set = |off: bool| {
             let v = serde_json::json!({"mcpServers": {
                 "echo": {"command": "/usr/bin/python3", "args": ["-I", echo], "env": {"ECHO_TOKEN": "made-up-env-value"}},
@@ -1826,7 +1826,7 @@ mod backend {
             home.to_string_lossy().contains("/target/dsh-engine-test"),
             "this test writes LocalLM's MCP files: run it with tests/dsh/run-engine-tests.sh (a fake HOME)"
         );
-        let echo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/dsh/mcp_echo.py");
+        let echo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("tests/dsh/mcp_echo.py");
         let dir = base().join("backend-mcp-quit");
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("echo.jsonl");
@@ -2557,8 +2557,6 @@ mod backend {
             n_ctx: 32_768,
             model_name: "Scripted".into(),
             model_id: "qwen4-unbound".into(),
-            sizes: (14.0, 13.0, 12.0),
-            sidebar_open: true,
             port: 18080,
             remote: false,
             think: llm_panel_engine::effort::Effort::High,

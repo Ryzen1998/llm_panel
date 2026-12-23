@@ -1,6 +1,5 @@
 //! The Code screen terminal on Windows: a ConPTY through `alacritty_terminal`, the shell
-//! (`%ComSpec%`, cmd.exe) in a job of its own that ends with the terminal or with LLM Panel, and
-//! fonts picked from the ones Windows ships.
+//! (`%ComSpec%`, cmd.exe) in a job of its own that ends with the terminal or with LocalLM.
 
 use super::proc;
 use super::win::Handle;
@@ -119,113 +118,6 @@ impl Child {
         proc::signal_all(&tree, super::Sig::Kill);
         proc::signal(self.pid, super::Sig::Kill);
     }
-}
-
-fn fonts_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![];
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        // fonts installed for this user only (Nerd Fonts usually are)
-        dirs.push(PathBuf::from(local).join(r"Microsoft\Windows\Fonts"));
-    }
-    let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    dirs.push(root.join("Fonts"));
-    dirs
-}
-
-/// The user's locale's language tag, such as `ja-JP`.
-fn locale() -> String {
-    use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
-    let mut buf = [0u16; 85];
-    // SAFETY: a buffer of the size given
-    let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
-    if n <= 1 {
-        return String::new();
-    }
-    String::from_utf16_lossy(&buf[..n as usize - 1])
-}
-
-/// Font files to try for `c`, best first: monospaced ones for most text, the locale's own for
-/// Chinese, Japanese and Korean, Nerd Fonts for private-use characters.
-fn candidates(c: char) -> Vec<(PathBuf, u32)> {
-    let dirs = fonts_dirs();
-    let in_dirs = |name: &str| dirs.iter().map(|d| d.join(name)).find(|p| p.is_file());
-    let mut out: Vec<(PathBuf, u32)> = vec![];
-    let cp = c as u32;
-    if matches!(cp, 0xE000..=0xF8FF | 0xF0000..) {
-        // a Nerd Font's Mono variant, if one is installed
-        let mut nerd: Vec<PathBuf> = dirs
-            .iter()
-            .filter_map(|d| std::fs::read_dir(d).ok())
-            .flat_map(|rd| rd.flatten().map(|e| e.path()))
-            .filter(|p| {
-                let n = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-                (n.contains("nerdfontmono") || n.contains("nfm-")) && (n.ends_with(".ttf") || n.ends_with(".otf"))
-            })
-            .collect();
-        // Regular before Bold or Italic, JetBrains Mono's first
-        nerd.sort_by_key(|p| {
-            let n = p.to_string_lossy().to_ascii_lowercase();
-            (!n.contains("regular"), !n.contains("jetbrains"), n)
-        });
-        out.extend(nerd.into_iter().map(|p| (p, 0)));
-        return out;
-    }
-    let cjk = matches!(cp, 0x1100..=0x11FF | 0x2E80..=0x9FFF | 0xA960..=0xA97F | 0xAC00..=0xD7FF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF);
-    let mut names: Vec<&str> = vec![];
-    if cjk {
-        let lang = locale();
-        let mine: &[&str] = match lang.as_str() {
-            l if l.starts_with("ja") => &["msgothic.ttc", "YuGothM.ttc", "meiryo.ttc"],
-            l if l.starts_with("ko") => &["malgun.ttf", "gulim.ttc"],
-            "zh-TW" | "zh-HK" | "zh-MO" => &["msjh.ttc", "mingliu.ttc"],
-            _ => &["msyh.ttc", "simsun.ttc"],
-        };
-        names.extend(mine);
-        names.extend(["msyh.ttc", "msgothic.ttc", "YuGothM.ttc", "malgun.ttf", "msjh.ttc", "simsun.ttc", "mingliu.ttc", "gulim.ttc"]);
-    }
-    names.extend([
-        "CascadiaMono.ttf",
-        "consola.ttf",
-        "lucon.ttf",
-        "seguisym.ttf",
-        "segoeui.ttf",
-        "arial.ttf",
-        "cambria.ttc",
-        "Nirmala.ttc",
-        "Nirmala.ttf",
-        "leelawui.ttf",
-        "ebrima.ttf",
-        "gadugi.ttf",
-        "mmrtext.ttf",
-        "himalaya.ttf",
-        "seguihis.ttf",
-        "seguiemj.ttf",
-    ]);
-    let mut seen = std::collections::HashSet::new();
-    for n in names {
-        if seen.insert(n.to_ascii_lowercase())
-            && let Some(p) = in_dirs(n)
-        {
-            out.push((p, 0));
-        }
-    }
-    out
-}
-
-/// A font installed on the system with a glyph for `c`, from the fonts Windows ships (and a Nerd
-/// Font for private-use characters, if one is installed). Returned as an egui font name, the file
-/// mapped into memory (only the pages of glyphs in use cost RAM), and the face index.
-pub fn system_font_for(c: char) -> Option<(String, &'static [u8], u32)> {
-    use skrifa::MetadataProvider;
-    for (path, index) in candidates(c) {
-        let Some(file) = path.to_str() else { continue };
-        let Some(bytes) = super::fs::map_readonly(file) else { continue };
-        let Ok(font) = skrifa::FontRef::from_index(bytes, index) else { continue };
-        if font.charmap().map(c).is_some() {
-            return Some((format!("system:{file}#{index}"), bytes, index));
-        }
-    }
-    None
 }
 
 /// Opens the user's shell in a console window of its own, in `dir` (on Windows 11 it opens in

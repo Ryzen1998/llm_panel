@@ -36,7 +36,7 @@ fn check(path: &Path, bad: &mut Vec<String>) {
 
 #[test]
 fn os_code_stays_in_the_platform_folder() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("src");
     let mut bad = Vec::new();
     let mut seen = 0;
     for e in std::fs::read_dir(&src).unwrap().flatten() {

@@ -43,8 +43,7 @@ pub fn log_path() -> PathBuf {
     root().join("daemon.log")
 }
 
-/// The desktop window's socket, the same for both apps (egui and Qt): a second launch of either
-/// asks the window that is open to come forward. Tests point theirs elsewhere with `LLM_PANEL_SOCK`
+/// The window's socket: a second launch asks the window that is open to come forward. Tests point theirs elsewhere with `LLM_PANEL_SOCK`
 /// so they never reach the user's running app.
 pub fn window_sock_path() -> PathBuf {
     if let Ok(p) = std::env::var("LLM_PANEL_SOCK") {

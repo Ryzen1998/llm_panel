@@ -100,7 +100,7 @@ pub struct Server {
 }
 
 /// How much of the app the user can see: how often the model server and the card are looked at. One
-/// for the whole program, as it has one window; the egui app and the daemon never change it.
+/// for the whole program, as it has one window; the daemon never changes it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Seen {
     /// Minimised, or no part of it on the screen: only the server's state is looked at, which the

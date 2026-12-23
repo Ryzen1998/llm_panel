@@ -225,7 +225,7 @@ pub struct Settings {
     pub text_size: f32,
     /// The Qt window's theme (`design/system/themes`): one's name, or "system" to go with the
     /// desktop's light or dark setting, with `theme_light` or `theme_dark`. A name nobody knows is
-    /// Graphite to the window. The egui app has its own look and leaves these alone.
+    /// Graphite to the window.
     pub theme: String,
     pub theme_light: String,
     pub theme_dark: String,
@@ -271,8 +271,8 @@ pub struct Settings {
     /// Long-term memory: the note in `~/local-llm/memory.md` goes into every chat (see `memory`).
     #[serde(default = "default_true")]
     pub memory: bool,
-    /// The Qt app's Artifacts switch: while it's on, its Chat replies get the artifact rule (the
-    /// egui app has no artifacts and leaves it alone; see `Core::set_artifacts_rule`).
+    /// The window's Artifacts switch: while it's on, its Chat replies get the artifact rule (see
+    /// `Core::set_artifacts_rule`).
     #[serde(default = "default_true")]
     pub artifacts: bool,
     /// The user took Glimmer out of the list of models: it isn't put back (`glimmer::list_in`).
@@ -922,7 +922,7 @@ mod audit_data {
         crate::platform::fs::set_mode(&path, 0o000).unwrap();
         let mut s = Settings::load_from(&path);
         assert!(s.load_error.as_ref().unwrap().contains("won't be saved"), "{:?}", s.load_error);
-        // (the egui app clears the message once it's been read)
+        // (the message is cleared once it's been read)
         s.load_error = None;
         assert!(s.save_to(&path).unwrap_err().contains("weren't saved"));
         crate::platform::fs::set_mode(&path, 0o600).unwrap();

@@ -1,9 +1,9 @@
-//! LLM Panel's engine: everything that doesn't draw. Settings and chats, streaming from the model,
+//! LocalLM's engine: everything that doesn't draw. Settings and chats, streaming from the model,
 //! the model server, the coding agent (jcode, the approval gate, guard, Plan mode, Review), MCP,
 //! memory and search, setup, the daemon's headless core, and the platform layer (all OS code).
 //!
-//! Two apps use it: the egui app (`src/main.rs` and the modules it lists) and the Qt Quick app
-//! (`qt/`). The sources live in `src/` beside the egui app's; this file says which are the engine's.
+//! The window (`qt/`) and the command (`cli/`: the daemon and the terminal UI) use it. Its sources are
+//! in `src/`; this file says which modules it has.
 //! An engine module never draws and never names a UI toolkit: it tells a window that something
 //! changed through a `repaint::Repaint`.
 

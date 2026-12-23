@@ -1,4 +1,4 @@
-//! `llm-panel tui`: a terminal client for the daemon. Everything it shows comes from the daemon and
+//! `locallm tui`: a terminal client for the daemon. Everything it shows comes from the daemon and
 //! every action is a command sent to it, so quitting (or losing the terminal) only detaches.
 use crate::programs::CLI;
 use crate::daemon;

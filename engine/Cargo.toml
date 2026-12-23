@@ -3,11 +3,10 @@ name = "llm-panel-engine"
 version = "0.3.0"
 license = "MIT"
 edition = "2024"
-description = "LLM Panel's engine: settings and chats, the model server, streaming, the coding agent, MCP, the platform layer; everything but the drawing"
+description = "LocalLM's engine: settings and chats, the model server, streaming, the coding agent, MCP, the platform layer; everything but the drawing"
 
-# The sources are LLM Panel's own, in ../src: src/engine.rs lists the modules that belong here,
-# src/main.rs (the egui app) the ones that draw. Nothing moved, so the egui app and the Qt app
-# (../qt) share one copy.
+# The sources are in ../src: src/engine.rs lists the modules. (../src/tui.rs isn't one: the terminal
+# UI is compiled into ../cli.)
 [lib]
 name = "llm_panel_engine"
 path = "../src/engine.rs"
@@ -29,17 +28,17 @@ sha2 = "0.10"
 toml = "0.9"
 # the Code screen's diffs (code_state)
 similar = { version = "2", default-features = false, features = ["text"] }
-# Markdown into blocks (md_parse: the egui app draws them, the terminal UI prints them)
+# Markdown into blocks (md_parse: the terminal UI prints them)
 pulldown-cmark = { version = "0.13", default-features = false }
 
 # the platform layer's Linux body (src/platform/linux)
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-# Wayland protocols for screenshots (platform::screen): the versions winit already uses
+# Wayland protocols for screenshots (platform::screen)
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 # screenshots (platform::screen): the compositor's screen copy on wlroots desktops, and X11's
-# root window; both are already built for winit and arboard
+# root window
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 x11rb = { version = "0.13", features = ["randr"] }
 
@@ -70,5 +69,28 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# which of Windows' fonts has a glyph, for the terminal's fallback fonts
-skrifa = { version = "0.44", default-features = false, features = ["std", "autohint_shaping"] }
+
+# the tests on the engine as a whole, in ../tests
+[[test]]
+name = "glimmer"
+path = "../tests/glimmer.rs"
+
+[[test]]
+name = "glimmer_real"
+path = "../tests/glimmer_real.rs"
+
+[[test]]
+name = "glimmer_setup"
+path = "../tests/glimmer_setup.rs"
+
+[[test]]
+name = "platform"
+path = "../tests/platform.rs"
+
+[[test]]
+name = "platform_boundary"
+path = "../tests/platform_boundary.rs"
+
+[[test]]
+name = "vendors"
+path = "../tests/vendors.rs"

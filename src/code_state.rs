@@ -1,5 +1,4 @@
-//! The Code screen's state and rules, shared by the egui screen (`src/code.rs`) and the Qt one
-//! (`qt/src/code.rs`): projects and sessions, the transcript (items and tool steps, diffs), approval
+//! The Code screen's state and rules, apart from the drawing (`qt/src/code.rs` shows them): projects and sessions, the transcript (items and tool steps, diffs), approval
 //! and question cards, plan cards, the approval modes and Review's snapshot jobs, rewind and undo,
 //! compaction, pictures in the composer, the queue of sends, the loop guard and the install.
 //!
@@ -7,7 +6,7 @@
 //! gave, or at [`CodeState::wake`]), reads the public fields to draw, sends what the user does as
 //! [`Act`]s through [`CodeState::act`] (or the methods they call), and takes the app-level
 //! requests from [`CodeState::take_out`]. The agent itself runs in an `agent::Engine` that the
-//! state starts with its [`Starter`] (jcode or the scripted mock for egui, DeepSeek Harness for Qt).
+//! state starts with its [`Starter`] (DeepSeek Harness, `dsh`).
 use crate::agent::{self, AlwaysRule, ApprovalMode, Cmd, DownReason, Engine, Ev, HistoryMessage, HistoryTool, PermissionDecision, QuestionKind, SessionInfo, StopReason, TodoItem};
 use crate::code_models::Need;
 use crate::effort::Effort;
@@ -33,14 +32,8 @@ pub const OUTPUT_HEAD: usize = 64 * 1024;
 pub const DIFF_FILE_CAP: u64 = 2 * 1024 * 1024;
 pub const MAX_PROJECTS: usize = 12;
 
-/// Makes the coding agent's engine (see [`agent::backend`] for jcode and the mock).
+/// Makes the coding agent's engine.
 pub type Starter = Box<dyn FnMut(agent::EngineOpts) -> Box<dyn agent::Backend> + Send>;
-
-/// The egui app's engines: the scripted mock with `LLM_PANEL_CODE_MOCK` (its demo folder from
-/// `LLM_PANEL_CODE_DEMO`), else jcode.
-pub fn jcode_starter() -> Starter {
-    Box::new(|opts| agent::backend(std::env::var_os("LLM_PANEL_CODE_DEMO").map(PathBuf::from), opts))
-}
 
 /// What Review mode needs to know of the view's terminal: how often Enter, a paste or Run reached
 /// the shell, and whether a command runs in it now.
@@ -118,9 +111,6 @@ pub struct Env {
     /// The active profile's display name and the id it sends to the server.
     pub model_name: String,
     pub model_id: String,
-    /// (reading size, interface size, small size): the egui screen's; others leave them at 0.
-    pub sizes: (f32, f32, f32),
-    pub sidebar_open: bool,
     /// The local model server's port (the agent talks to it directly).
     pub port: u16,
     /// The active model profile is a remote server; the agent only runs on the local model.
@@ -652,8 +642,6 @@ pub struct CodeState {
     pub budget: Option<u64>,
     /// The session's "Always allow" rules.
     pub rules: Vec<AlwaysRule>,
-    /// Open the rules list (screenshot hook).
-    pub show_rules: bool,
     /// Tool calls of the resumed session that never finished (from jcode's `context`).
     pub unfinished: Vec<HistoryTool>,
     pub ctx_query: Option<CtxQuery>,
@@ -677,7 +665,6 @@ pub struct CodeState {
     /// The message that starts a turn, until the agent has taken it: given back if it never does.
     pub on_way: Option<Held>,
     pub focus_input: bool,
-    pub blur_input: bool,
     pub scroll_bottom: bool,
     pub hist: VecDeque<Hist>,
     /// When the last transcript (resume, rewind, undo) was asked for.
@@ -721,8 +708,6 @@ pub struct CodeState {
     pub out: Vec<Out>,
     /// The screen is on show this frame (set by the app).
     pub visible: bool,
-    /// Scroll the transcript so this item is at the top.
-    pub scroll_to_item: Option<usize>,
     /// Each project's approval mode, by folder (Ask when not set).
     pub modes: BTreeMap<String, ApprovalMode>,
     /// The mode the gate was last given, and for which session (`sync_gate`).
@@ -733,10 +718,6 @@ pub struct CodeState {
     pub held: Option<Held>,
     /// Messages held so far (numbers the next).
     pub held_seq: u64,
-    /// Open the mode menu (screenshot hook).
-    pub show_mode_menu: bool,
-    /// Open the "…" menu (screenshot hook).
-    pub show_menu: bool,
     /// Memory is on (from the app, each frame), shared with the engine.
     pub memory_on: Arc<AtomicBool>,
     /// The installed jcode can leave a project's own MCP files alone (once it has started).
@@ -1076,7 +1057,6 @@ pub fn mode_text(m: ApprovalMode) -> (&'static str, &'static str) {
     }
 }
 
-
 impl CodeState {
     /// `projects`: the recent project folders; `modes` and `runs`: each project's approval mode and
     /// terminal Run command, as the settings keep them.
@@ -1112,7 +1092,6 @@ impl CodeState {
             returning: false,
             budget: None,
             rules: vec![],
-            show_rules: false,
             unfinished: vec![],
             ctx_query: None,
             compaction: None,
@@ -1127,7 +1106,6 @@ impl CodeState {
             review_ends: 0,
             on_way: None,
             focus_input: true,
-            blur_input: false,
             scroll_bottom: true,
             hist: VecDeque::new(),
             loading: None,
@@ -1150,14 +1128,11 @@ impl CodeState {
             rewinding: None,
             out: vec![],
             visible: false,
-            scroll_to_item: None,
             gate_mode: Default::default(),
             modes: modes.iter().map(|(p, m)| (p.clone(), ApprovalMode::from_key(m))).filter(|(_, m)| *m != ApprovalMode::Ask).collect(),
             review: Review::default(),
             held: None,
             held_seq: 0,
-            show_mode_menu: false,
-            show_menu: false,
             memory_on: Arc::new(AtomicBool::new(false)),
             jcode_switch: None,
             mcp: McpLive::default(),
@@ -1285,10 +1260,6 @@ impl CodeState {
         }
     }
 
-
-
-
-
     pub fn start_install(&mut self) {
         if self.install.is_some() {
             return;
@@ -1414,9 +1385,6 @@ impl CodeState {
         }
         self.servers_changed();
     }
-
-
-
 
     pub fn close_project(&mut self) {
         if self.refuse_while_busy() {
@@ -1549,7 +1517,6 @@ impl CodeState {
         v
     }
 
-
     // ------------------------------------------------------------ pictures
     /// The composer takes pictures now: a project is open and the agent is there.
     pub fn takes_pictures(&self) -> bool {
@@ -1585,18 +1552,10 @@ impl CodeState {
         }
     }
 
-
     /// Pictures are being made for the composer.
     pub fn making_pictures(&self) -> bool {
         self.pics_on_way > 0
     }
-
-    /// What the composer holds, for the screenshot hook: its text, and each picture (type, size, base64 bytes).
-    pub fn composer_summary(&self) -> (String, Vec<String>) {
-        let pics = self.pics.iter().map(|p| format!("{} {}x{} ({} base64 bytes)", p.mime, p.size[0], p.size[1], p.data.len())).collect();
-        (self.input.clone(), pics)
-    }
-
 
     /// Takes in the pictures that are ready, and sends a message that waited for them.
     pub fn pump_pics(&mut self, env: &Env) {
@@ -2109,7 +2068,6 @@ impl CodeState {
         }
     }
 
-
     // ------------------------------------------------------------ approval modes and review
     /// The open project's approval mode.
     pub fn mode(&self) -> ApprovalMode {
@@ -2153,7 +2111,6 @@ impl CodeState {
         let to = if self.mode() == ApprovalMode::Plan { self.mode_before_plan() } else { ApprovalMode::Plan };
         self.set_approval_mode(to);
     }
-
 
     pub fn set_approval_mode(&mut self, m: ApprovalMode) {
         if let Some(why) = self.mode_waits(m) {
@@ -2923,7 +2880,6 @@ impl CodeState {
             }
             Ev::MessageAccepted { .. } => self.on_way = None,
             Ev::TextDone { .. } | Ev::Ok | Ev::Unknown => {}
-            // (dsh only; the egui screen runs jcode)
             Ev::ToolBackground { call_id, background, .. } => {
                 let runs = background.running();
                 if let Some(s) = self.step_mut(&call_id) {
@@ -3092,9 +3048,6 @@ impl CodeState {
                     let id = s.call_id.clone();
                     self.trace(|t, _| t.waits(&id));
                 }
-                if self.input.trim().is_empty() {
-                    self.blur_input = true;
-                }
                 self.scroll_bottom = true;
                 if !self.visible {
                     self.out.push(Out::Toast("The coding agent is waiting for your approval".into()));
@@ -3136,10 +3089,6 @@ impl CodeState {
                     self.build_pick = Some(pick).filter(|m| *m != ApprovalMode::Plan);
                 } else if kind == QuestionKind::Plan {
                     self.build_pick = None;
-                }
-                // (the keys answer while the composer is empty)
-                if self.input.trim().is_empty() {
-                    self.blur_input = true;
                 }
                 self.scroll_bottom = true;
                 if !self.visible {
@@ -3574,12 +3523,10 @@ impl CodeState {
         self.scroll_bottom = true;
     }
 
-
     /// No store job is running or waiting.
     pub fn review_idle(&self) -> bool {
         self.review.running.is_none() && self.review.jobs.is_empty()
     }
-
 
     /// Asks the view to call [`CodeState::pump`] again within `d` (it keeps the soonest).
     pub fn wake_in(&mut self, d: Duration) {
@@ -3710,8 +3657,7 @@ impl CodeState {
         self.review.rows.iter().filter(|r| r.change.can_reject && !r.yours).map(|r| r.change.path.clone()).collect()
     }
 
-    /// Shift+Tab switches Plan mode: a project is open (the egui screen also wants its MCP page
-    /// shut).
+    /// Shift+Tab switches Plan mode: a project is open.
     pub fn plan_key_ok(&self) -> bool {
         self.project.is_some()
     }
@@ -3745,7 +3691,6 @@ impl CodeState {
             self.out.push(Out::RunCommands(self.run_cmds.clone()));
         }
     }
-
 }
 
 // ======================================================================= diffs
@@ -4016,10 +3961,6 @@ pub fn shown_path(p: &str, project: Option<&str>) -> String {
 
 pub fn same_dir(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
-}
-
-pub fn base_name(p: &str) -> String {
-    Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string())
 }
 
 /// "N sessions · when" (the design's recent projects): `just now`, `12 min ago`, `2 h ago`,
@@ -4442,7 +4383,7 @@ pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
-    /// The few screenshot-hook steps these tests use, as the egui screen's `test_step` does them.
+    /// The user's clicks these tests make, by name.
     fn test_step(c: &mut CodeState, step: &str, env: &Env) -> bool {
         let (cmd, arg) = step.split_once(':').unwrap_or((step, ""));
         match cmd {
@@ -4530,8 +4471,13 @@ pub(crate) mod tests {
         assert!(same_dir("/p/", "/p"));
     }
 
+    /// Engines that take commands and do nothing.
+    pub(super) fn idle_starter() -> Starter {
+        Box::new(|_| Box::new(Recorder(Default::default())))
+    }
+
     fn screen() -> CodeState {
-        CodeState::new(Repaint::default(), jcode_starter(), vec![], &BTreeMap::new(), &BTreeMap::new())
+        CodeState::new(Repaint::default(), idle_starter(), vec![], &BTreeMap::new(), &BTreeMap::new())
     }
 
     fn step(name: &str, input: Value, state: StepState) -> Item {
@@ -4640,7 +4586,7 @@ pub(crate) mod tests {
         assert!(c.review.jobs.is_empty(), "nothing is rejected before the yes");
 
         // the marks outlive the app: they're there when the project opens again
-        let mut c = CodeState::new(Repaint::default(), jcode_starter(), vec![dir.clone()], &BTreeMap::new(), &BTreeMap::new());
+        let mut c = CodeState::new(Repaint::default(), idle_starter(), vec![dir.clone()], &BTreeMap::new(), &BTreeMap::new());
         c.open_project(dir.clone());
         settle(&mut c);
         assert_eq!(yours(&c), ["denied.rs", "notes.txt"]);
@@ -4904,8 +4850,6 @@ pub(crate) mod tests {
             n_ctx: 262_144,
             model_name: "m".into(),
             model_id: "qwen4-unbound".into(),
-            sizes: (14.0, 13.0, 12.0),
-            sidebar_open: true,
             port: 8080,
             remote: false,
             think: Effort::Off,
@@ -5163,9 +5107,7 @@ pub(crate) mod tests {
     /// engine's list and its Attached name it once, with its title.
     #[test]
     fn try_again_reopens_the_same_session() {
-        // the scripted engine: Try again starts one
-        let mock: Starter = Box::new(|_| Box::new(agent::Mock::new(None)));
-        let mut c = CodeState::new(Repaint::default(), mock, vec![], &BTreeMap::new(), &BTreeMap::new());
+        let mut c = CodeState::new(Repaint::default(), idle_starter(), vec![], &BTreeMap::new(), &BTreeMap::new());
         let info = |title: Option<&str>| SessionInfo { session_id: "s".into(), title: title.map(str::to_string), working_dir: Some("/p".into()), status: "idle".into(), updated_at_ms: Some(1) };
         c.on_event(Ev::Sessions { sessions: vec![info(Some("A scripted test"))] });
         c.session = Some("s".into());
@@ -5362,7 +5304,7 @@ pub(crate) mod tests {
         // another project has its own (Ask), and the first keeps Turbo
         c.open_project(b.clone());
         assert_eq!(c.mode(), ApprovalMode::Ask);
-        let c2 = CodeState::new(Repaint::default(), jcode_starter(), vec![a.clone(), b.clone()], &BTreeMap::from([(a.clone(), "turbo".into()), (b.clone(), "yolo".into())]), &BTreeMap::new());
+        let c2 = CodeState::new(Repaint::default(), idle_starter(), vec![a.clone(), b.clone()], &BTreeMap::from([(a.clone(), "turbo".into()), (b.clone(), "yolo".into())]), &BTreeMap::new());
         assert_eq!(c2.modes.get(&a), Some(&ApprovalMode::Turbo));
         assert_eq!(c2.modes.get(&b), None, "unknown modes are Ask");
         // Always-allow rules are Ask mode's: the shield shows only there (checked by its condition)
@@ -5572,7 +5514,7 @@ pub(crate) mod tests {
     #[test]
     fn plan_mode_is_kept_per_project_and_shift_tab_goes_back() {
         let saved = BTreeMap::from([("/p".to_string(), "plan".to_string())]);
-        let mut c = CodeState::new(Repaint::default(), jcode_starter(), vec!["/p".into(), "/q".into()], &saved, &BTreeMap::new());
+        let mut c = CodeState::new(Repaint::default(), idle_starter(), vec!["/p".into(), "/q".into()], &saved, &BTreeMap::new());
         c.project = Some("/p".into());
         assert_eq!(c.mode(), ApprovalMode::Plan);
         // the mode before it isn't known after a restart: back to Ask
@@ -6271,15 +6213,12 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-
     fn test_env() -> Env {
         Env {
             status: Status::Ready,
             n_ctx: 32_768,
             model_name: "m".into(),
             model_id: "qwen4-unbound".into(),
-            sizes: (14.0, 13.0, 12.0),
-            sidebar_open: true,
             port: 8080,
             remote: false,
             think: Effort::High,
@@ -6324,7 +6263,6 @@ pub(crate) mod tests {
         assert_eq!((st[0].state, st[0].output.as_str()), (StepState::Done, NO_OUTPUT), "a command that printed nothing");
         assert_eq!((st[1].state, st[1].output.as_str(), st[1].open), (StepState::Stopped, "", false), "one that was stopped");
     }
-
 
     /// Stop while Review mode takes its snapshot: the message never goes, and comes back to the
     /// composer with its pictures (before what was typed since); the transcript loses it, and the
@@ -6764,13 +6702,104 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Try again after the coding agent stopped: the session shown goes back on (the engine gives its
+    /// transcript back) and the next message goes on with it; a compaction it died in doesn't
+    /// keep the composer locked.
+    #[test]
+    fn try_again_puts_the_session_back_on() {
+        let env = test_env();
+        let mut c = screen();
+        c.projects = vec!["/p".into()];
+        c.project = Some("/p".into());
+        c.server = Some("jcode".into());
+        c.session = Some("s".into());
+        c.title = Some("Fix the parser".into());
+        c.items.push(Item::User { text: "Fix the parser".into(), pics: vec![], steer: false, queued: false, by: None });
+        c.compacting = true;
+        c.compaction = Some(Compaction { mark: None, t0: Instant::now(), next: Instant::now() });
+        // it stops, and stops again while starting
+        for _ in 0..2 {
+            c.on_event(Ev::EngineDown { reason: agent::DownReason::Exited, message: "jcode exited".into() });
+            c.act(Act::Retry, &env);
+        }
+        // the new engine (a recorder here) says hello
+        let log = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), crate::repaint::Repaint::default()));
+        c.on_event(Ev::HelloOk { version: 1, server: "recorder".into(), capabilities: vec![] });
+        assert_eq!(c.session.as_deref(), Some("s"));
+        assert!(!c.compacting && c.compaction.is_none());
+        let s = || "s".to_string();
+        let cmds = sent_until(&log, |c| c.contains(&Cmd::GetHistory { session_id: s() }));
+        assert!(cmds.contains(&Cmd::AttachSession { session_id: s() }) && cmds.contains(&Cmd::GetHistory { session_id: s() }), "{cmds:?}");
+        c.on_event(Ev::History { session_id: s(), messages: vec![msg("user", "Fix the parser"), msg("assistant", "Fixed.")] });
+        assert!(matches!(c.items.first(), Some(Item::User { text, .. }) if text == "Fix the parser"));
+        assert!(c.can_send(&env));
+        c.input = "now add tests".into();
+        c.send(&env);
+        let cmds = sent_until(&log, a_message);
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::SendMessage { session_id, content, .. } if session_id == "s" && content == "now add tests")), "{cmds:?}");
+        assert!(!cmds.iter().any(|c| matches!(c, Cmd::CreateSession { .. })));
+    }
 
+    /// Try again while Review takes the snapshot for a message: once taken, the message goes, to a
+    /// new session as it would have, and the session put back doesn't drop it.
+    #[test]
+    fn try_again_keeps_a_message_waiting_for_its_snapshot() {
+        let dir = project_dir("review-try-again");
+        let env = test_env();
+        let (mut c, _) = recorded();
+        c.projects = vec![dir.clone()];
+        c.open_project(dir.clone());
+        settle(&mut c);
+        c.set_approval_mode(ApprovalMode::Review);
+        c.session = Some("s".into());
+        let store = c.review.store.clone();
+        let lock = store.lock().unwrap();
+        c.input = "go on".into();
+        c.send(&env);
+        assert!(c.held.is_some());
+        c.on_event(Ev::EngineDown { reason: agent::DownReason::Exited, message: "jcode exited".into() });
+        c.act(Act::Retry, &env);
+        let log = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), crate::repaint::Repaint::default()));
+        drop(lock);
+        settle(&mut c);
+        assert!(c.queued_send.is_some());
+        c.on_event(Ev::HelloOk { version: 1, server: "recorder".into(), capabilities: vec![] });
+        assert!(c.queued_send.is_some() && c.session.is_none(), "the message still waits for its session");
+        let cmds = sent_until(&log, |c| c.iter().any(|c| matches!(c, Cmd::ListSessions { .. })));
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::CreateSession { .. })), "{cmds:?}");
+        assert!(!cmds.iter().any(|c| matches!(c, Cmd::AttachSession { .. })), "{cmds:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_is_guessed_from_the_project() {
+        let base = std::env::temp_dir().join(format!("llm-panel-run-guess-{}", std::process::id()));
+        let case = |name: &str, files: &[(&str, &str)]| {
+            let d = base.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            for (f, text) in files {
+                std::fs::write(d.join(f), text).unwrap();
+            }
+            guess_run_command(&d)
+        };
+        assert_eq!(case("rust", &[("Cargo.toml", ""), ("Makefile", "")]), "cargo run");
+        assert_eq!(case("vite", &[("package.json", r#"{"scripts":{"dev":"vite"}}"#)]), "npm run dev");
+        assert_eq!(case("yarn", &[("package.json", r#"{"scripts":{"start":"node ."}}"#), ("yarn.lock", "")]), "yarn start");
+        assert_eq!(case("make", &[("Makefile", "")]), "make");
+        assert_eq!(case("go", &[("go.mod", "")]), "go run .");
+        assert_eq!(case("py", &[("pyproject.toml", ""), ("main.py", "")]), "python3 main.py");
+        assert_eq!(case("empty", &[]), "");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
 
 /// Audit (safety): turns dsh starts by itself (a background subagent's result, a goal's next
 /// round) in Review mode.
 #[cfg(test)]
 mod own_turns {
+    use super::tests::idle_starter;
     use super::*;
 
     struct Recorder(Arc<Mutex<Vec<Cmd>>>);
@@ -6792,8 +6821,6 @@ mod own_turns {
             n_ctx: 32_768,
             model_name: "m".into(),
             model_id: "qwen4-unbound".into(),
-            sizes: (14.0, 13.0, 12.0),
-            sidebar_open: true,
             port: 8080,
             remote: false,
             think: Effort::High,
@@ -6832,7 +6859,7 @@ mod own_turns {
         std::fs::write(path("a.txt"), "the user's text\n").unwrap();
         let env = env();
         let log = Arc::new(Mutex::new(vec![]));
-        let mut c = CodeState::new(Repaint::default(), jcode_starter(), vec![], &BTreeMap::new(), &BTreeMap::new());
+        let mut c = CodeState::new(Repaint::default(), idle_starter(), vec![], &BTreeMap::new(), &BTreeMap::new());
         c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), Repaint::default()));
         c.server = Some("recorder".into());
         c.projects = vec![dir.clone()];
@@ -6907,6 +6934,7 @@ mod own_turns {
 /// Audit (safety, merges): what Review may do to the user's files. (Each failed on a58c1b3.)
 #[cfg(test)]
 mod review_safety {
+    use super::tests::idle_starter;
     use super::*;
 
     struct Recorder(Arc<Mutex<Vec<Cmd>>>);
@@ -6921,7 +6949,7 @@ mod review_safety {
         }
     }
     fn env() -> Env {
-        Env { status: Status::Ready, n_ctx: 32_768, model_name: "m".into(), model_id: "x".into(), sizes: (14.0, 13.0, 12.0), sidebar_open: true, port: 18099, remote: false, think: Effort::High, memory: false }
+        Env { status: Status::Ready, n_ctx: 32_768, model_name: "m".into(), model_id: "x".into(), port: 18099, remote: false, think: Effort::High, memory: false }
     }
     fn settle(c: &mut CodeState) {
         let t0 = Instant::now();
@@ -6941,7 +6969,7 @@ mod review_safety {
         let d = dir(n);
         std::fs::write(Path::new(&d).join("a.txt"), "the user's text\n").unwrap();
         let log = Arc::new(Mutex::new(vec![]));
-        let mut c = CodeState::new(Repaint::default(), jcode_starter(), vec![], &BTreeMap::new(), &BTreeMap::new());
+        let mut c = CodeState::new(Repaint::default(), idle_starter(), vec![], &BTreeMap::new(), &BTreeMap::new());
         c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), Repaint::default()));
         c.server = Some("recorder".into());
         c.projects = vec![d.clone()];
@@ -6954,7 +6982,7 @@ mod review_safety {
     /// The next start of the program, with the same project.
     fn again(d: &str) -> (CodeState, Arc<Mutex<Vec<Cmd>>>) {
         let log = Arc::new(Mutex::new(vec![]));
-        let mut c = CodeState::new(Repaint::default(), jcode_starter(), vec![d.to_string()], &BTreeMap::new(), &BTreeMap::new());
+        let mut c = CodeState::new(Repaint::default(), idle_starter(), vec![d.to_string()], &BTreeMap::new(), &BTreeMap::new());
         c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), Repaint::default()));
         c.server = Some("recorder".into());
         c.open_project(d.to_string());
@@ -7057,7 +7085,7 @@ mod review_safety {
         // days later, in an editor
         std::fs::write(p("b.txt"), "a day's work of the user's\n").unwrap();
         std::fs::write(p("mine.txt"), "a new file of the user's\n").unwrap();
-        let mut c = CodeState::new(Repaint::default(), jcode_starter(), vec![d.clone()], &BTreeMap::new(), &BTreeMap::new());
+        let mut c = CodeState::new(Repaint::default(), idle_starter(), vec![d.clone()], &BTreeMap::new(), &BTreeMap::new());
         c.open_project(d.clone());
         settle(&mut c);
         let rows: Vec<(String, bool)> = c.review.rows.iter().map(|r| (r.change.path.clone(), r.yours)).collect();

@@ -105,20 +105,6 @@ pub fn terminal_command(dir: &str, title: &str, program: &Path, args: &[&str], h
     Ok(cmd)
 }
 
-/// The desktop's colour emoji font, mapped (not read) into memory so only the pages of the emoji
-/// actually shown cost RAM. It is ~10 MB, so it is used from the system instead of being bundled.
-pub fn color_emoji_font() -> Option<&'static [u8]> {
-    let asked = Command::new("fc-match")
-        .args(["-f", "%{file}", "emoji"])
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|p| p.to_lowercase().contains("emoji"));
-    let known = ["/usr/share/fonts/noto/NotoColorEmoji.ttf", "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf", "/usr/share/fonts/google-noto-color-emoji-fonts/NotoColorEmoji.ttf"];
-    let path = asked.into_iter().chain(known.iter().map(|s| s.to_string())).find(|p| std::path::Path::new(p).is_file())?;
-    super::fs::map_readonly(&path)
-}
-
 /// Puts LocalLM in the desktop's app list and on the user's `PATH`: a link `~/.local/bin/locallm`
 /// and `locallm.desktop`. `exe` is the installed command, `icon` its icon. The egui app's link and
 /// entry (`llm-panel`, `llm-panel.desktop`) go when they start a program in `exe`'s folder, so

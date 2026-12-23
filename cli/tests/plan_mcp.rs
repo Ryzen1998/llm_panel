@@ -2,18 +2,14 @@
 //! and `screenshot`), run as jcode runs it: JSON-RPC over stdio, with the panel's plan socket in its environment. A
 //! question goes to the panel and the user's answer comes back as the tool's result, while the
 //! server keeps answering jcode; without a panel, a call fails at once instead of hanging.
-#[allow(dead_code, unused_imports)]
-#[path = "../src/platform/mod.rs"]
-mod platform;
-
-use platform::ipc::Listener;
+use llm_panel_engine::platform::ipc::Listener;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_llm-panel");
+const BIN: &str = env!("CARGO_BIN_EXE_locallm");
 
 fn dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("lpm-{}-{name}", std::process::id()));

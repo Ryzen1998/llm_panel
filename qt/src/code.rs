@@ -554,8 +554,6 @@ fn env_now(v: &View, _st: &CodeState) -> Env {
         n_ctx: sh.map(|s| s.context_tokens).unwrap_or(0),
         model_name: sh.map(|s| s.model_name.clone()).unwrap_or_default(),
         model_id: sh.map(|s| s.model_id.clone()).unwrap_or_default(),
-        sizes: (0.0, 0.0, 0.0),
-        sidebar_open: true,
         port,
         remote: sh.is_some_and(|s| s.remote),
         think: Effort::effective(v.settings.code_think, v.settings.code_effort),
@@ -1123,9 +1121,7 @@ fn publish(st: &mut CodeState, v: &mut View, env: &Env) {
         v.pace.went(v.code.as_ref(), begun.unwrap_or_default());
     }
     st.focus_input = false;
-    st.blur_input = false;
     st.scroll_bottom = false;
-    st.scroll_to_item = None;
 }
 
 fn now_ms() -> u64 {

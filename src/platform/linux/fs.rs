@@ -138,25 +138,3 @@ pub fn try_lock(f: &File, exclusive: bool) -> std::io::Result<bool> {
     let e = std::io::Error::last_os_error();
     if e.raw_os_error() == Some(libc::EWOULDBLOCK) { Ok(false) } else { Err(e) }
 }
-
-/// The file's bytes, mapped read-only for the life of the app (once per file): only the pages in
-/// use cost RAM.
-pub fn map_readonly(path: &str) -> Option<&'static [u8]> {
-    static MAPPED: std::sync::Mutex<Vec<(String, &'static [u8])>> = std::sync::Mutex::new(Vec::new());
-    let mut mapped = MAPPED.lock().ok()?;
-    if let Some((_, b)) = mapped.iter().find(|(p, _)| p == path) {
-        return Some(b);
-    }
-    let file = std::fs::File::open(path).ok()?;
-    let len = usize::try_from(file.metadata().ok()?.len()).ok().filter(|l| *l > 0)?;
-    // SAFETY: a private read-only mapping of a file opened here; it is never unmapped, so the
-    // slice below stays valid for the life of the process
-    let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0) };
-    if p == libc::MAP_FAILED {
-        return None;
-    }
-    // SAFETY: `p` points to `len` readable bytes (see above)
-    let bytes: &'static [u8] = unsafe { std::slice::from_raw_parts(p as *const u8, len) };
-    mapped.push((path.to_string(), bytes));
-    Some(bytes)
-}

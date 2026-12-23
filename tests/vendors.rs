@@ -35,7 +35,7 @@ impl Drop for Fake {
 impl Fake {
     fn start(name: &str) -> Fake {
         let log = std::env::temp_dir().join(format!("locallm-vendors-{}-{name}.jsonl", std::process::id()));
-        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/dsh/fake_vendors.py");
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/dsh/fake_vendors.py");
         let child = Command::new("python3").arg("-B").arg(script).arg("0").arg(&log).stdout(Stdio::piped()).spawn().expect("python3 runs the scripted companies");
         // it takes a port itself and says which: one picked here could be another test's by then,
         // and a connection to it would prove nothing

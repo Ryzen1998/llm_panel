@@ -235,68 +235,6 @@ fn ignores_hup(pid: i32) -> bool {
         .is_some_and(|mask| mask & (1 << (libc::SIGHUP - 1)) != 0)
 }
 
-/// A font installed on the system with a glyph for `c`, found with fontconfig: preferably
-/// upright, regular, monospaced and JetBrains Mono's (for private-use characters a Nerd Font's
-/// Mono variant), in the locale's CJK variant. Returned as an egui font name, the file mapped
-/// into memory (only the pages of glyphs in use cost RAM), and the face index.
-pub fn system_font_for(c: char) -> Option<(String, &'static [u8], u32)> {
-    let out = Command::new("fc-list")
-        .arg("-f")
-        .arg("%{file}\t%{index}\t%{spacing}\t%{weight}\t%{slant}\t%{family[0]}\n")
-        .arg(format!(":charset={:x}", c as u32))
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let private = matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..);
-    let lang = std::env::var("LC_ALL").or_else(|_| std::env::var("LC_CTYPE")).or_else(|_| std::env::var("LANG")).unwrap_or_default();
-    let cjk = match lang.get(..5).unwrap_or(&lang) {
-        l if l.starts_with("ja") => "JP",
-        l if l.starts_with("ko") => "KR",
-        "zh_TW" => "TC",
-        "zh_HK" => "HK",
-        l if l.starts_with("zh") => "SC",
-        _ => "",
-    };
-    let mut best: Option<(i32, String, u32)> = None;
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let f: Vec<&str> = line.split('\t').collect();
-        let [file, index, spacing, weight, slant, family] = f[..] else { continue };
-        let Ok(index) = index.parse::<u32>() else { continue };
-        let lower = file.to_ascii_lowercase();
-        // outline fonts only (egui can't draw bitmap ones), and no variable-font instances
-        if index >= 0x10000 || ![".ttf", ".otf", ".ttc", ".otc"].iter().any(|e| lower.ends_with(e)) {
-            continue;
-        }
-        let mut score = 0;
-        if slant != "0" {
-            score -= 20;
-        }
-        score += match weight.parse::<i32>() {
-            Ok(75..=80) => 6,
-            Ok(50..=100) => 3,
-            _ => 0,
-        };
-        if spacing == "100" {
-            score += 8;
-        }
-        if private && (family.contains("Nerd Font Mono") || family.contains("NFM")) {
-            score += 4;
-        }
-        if family.contains("JetBrains") {
-            score += 2;
-        }
-        if !cjk.is_empty() && family.contains(cjk) {
-            score += 1;
-        }
-        if best.as_ref().is_none_or(|b| score > b.0) {
-            best = Some((score, file.to_string(), index));
-        }
-    }
-    let (_, file, index) = best?;
-    Some((format!("system:{file}#{index}"), super::fs::map_readonly(&file)?, index))
-}
-
 /// Opens the first terminal app found, in `dir`, in a session of its own: it stays open when
 /// LLM Panel quits. The list is app.rs's, plus Ptyxis (GNOME's terminal since GNOME 47), foot
 /// and `xdg-terminal-exec` (the user's chosen terminal, which starts in the inherited folder).
