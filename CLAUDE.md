@@ -539,7 +539,7 @@ The state and its rules are the engine's (`code_state.rs`); the agent is dsh (`s
   `engine/`, `cli/`, `qt/`; the engine's sources stay in `src/`, the test files in `tests/` (named in `engine/Cargo.toml` and `cli/Cargo.toml`).
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (843 passed, 16 ignored, as of 2026-12-23: the engine's own, among the ignored `dsh::tests::write_a_launch`, under Platform, and
+  (844 passed, 16 ignored, as of 2026-12-23: the engine's own, among the ignored `dsh::tests::write_a_launch`, under Platform, and
   `a_disk_that_fills_up_during_a_reject`, which wants two small
   disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`; the window's, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a

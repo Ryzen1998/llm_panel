@@ -734,6 +734,12 @@ impl Session {
             return Err(format!("Under test, no local profile may use port {}: it's the model server's", server::PORT));
         }
         self.core.set_profiles(profiles, active)?;
+        self.profiles_changed();
+        Ok(())
+    }
+
+    /// The core has other profiles: the window's own copy, which it shows and an edit of them saves.
+    fn profiles_changed(&mut self) {
         // (with the ids and the shared keys the core gave them)
         self.profiles = self.core.profiles().0;
         self.engines = self.profiles.iter().map(server::engine_name).collect();
@@ -742,7 +748,6 @@ impl Session {
         // (the state that names them, and the one in use, comes with the core's next look)
         self.core.tick();
         self.absorb();
-        Ok(())
     }
 
     /// The profile editor's save: refused if the profiles aren't the ones it was shown (`seen`) any
@@ -770,7 +775,7 @@ impl Session {
     /// Glimmer's setup is done (under test nothing is there, so the list stays as it is).
     pub fn glimmer_installed(&mut self) {
         self.core.glimmer_installed();
-        self.absorb();
+        self.profiles_changed();
     }
 
     /// The Code screen's word on whether its agent uses the model.
@@ -2663,6 +2668,28 @@ mod tests {
             // the same dialog again would drop it
             assert!(t.s.edit_profiles(seen.0.clone(), &[], 0, &shown(&seen.0, seen.1)).is_err());
             assert_eq!(t.s.profiles().0, more);
+        });
+    }
+
+    /// Glimmer set up while the window is open: its list has it at once, and saving the list keeps it.
+    #[test]
+    fn glimmer_joins_the_open_windows_list() {
+        isolated("glimmer_joins_the_open_windows_list", || {
+            let mut t = T::new();
+            t.s.own_server_only();
+            let before = t.s.profiles().0.len();
+            let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/glimmer/stand_in.py");
+            let made = std::process::Command::new("python3").args(["-B", script, "--make"]).arg(std::env::var("HOME").unwrap()).status().unwrap();
+            assert!(made.success());
+            t.s.glimmer_installed();
+            let (now, at) = t.s.profiles();
+            assert!(now.len() == before + 1 && now.iter().any(ModelProfile::is_glimmer));
+            assert_eq!(now, Settings::load().profiles);
+            t.until("Glimmer in the list", |t| t.status.last().is_some_and(|s| s.profiles.contains("Glimmer")));
+            let shown = crate::vendors::for_window(&now, at);
+            assert!(t.s.edit_profiles(vec![], &[], 0, &crate::vendors::for_window(&now[..before], at)).is_err());
+            t.s.edit_profiles(now, &[], at, &shown).unwrap();
+            assert!(Settings::load().profiles.iter().any(ModelProfile::is_glimmer));
         });
     }
 
