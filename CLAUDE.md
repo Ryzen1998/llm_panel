@@ -1198,7 +1198,7 @@ Linux x64 is what ships. The Windows bodies (10 from 1903 on, 11) are kept for t
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
-Installed on the user's PC: the code of `82c5001` (2026-12-23, 11:29). `main` has everything below, but for branches said to be not merged. Git has the
+Installed on the user's PC: the code of `9a130f9` (2026-12-23, 16:28). `main` has everything below, but for branches said to be not merged. Git has the
 whole story; here is what is still worth knowing.
 - **2026-12-23, pictures fit Glimmer** (`claude/glimmer-pictures`): a 3.2 megapixel picture from another device ran out of the card's memory, and its
   program tried it again for ever. Pictures are made smaller before Glimmer gets them, on all three ways in, and one that doesn't fit is told once, in words (see "Pictures"
