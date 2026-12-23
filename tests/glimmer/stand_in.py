@@ -56,7 +56,7 @@ exec -a ./glimmer-exl3-cpp python3 -B '{HERE}' -m models/honkware-uncensored-sc 
 """, 0o755)
     write(os.path.join(root, "start-server.sh"), f"""#!/usr/bin/env bash
 export STAND_IN_HOME='{home}'
-exec python3 -B '{HERE}' -m serve.server --port "$PORT" --ctx "$CTX"
+exec python3 -B '{HERE}' -m serve.server --port "$PORT" --max-context "$CTX"
 """, 0o755)
     write(os.path.join(home, "bin/nvidia-smi"), f"""#!/usr/bin/env python3
 import os, sys
@@ -79,7 +79,7 @@ def main():
     opt = lambda k, d=None: args[args.index(k) + 1] if k in args else d
     glimmer = opt("-m") != "serve.server"
     kind = "glimmer" if glimmer else "basalt"
-    port, ctx, draft = int(opt("--port")), int(opt("--ctx")), opt("--draft", "")
+    port, ctx, draft = int(opt("--port")), int(opt("--ctx") or opt("--max-context")), opt("--draft", "")
     # (what a stopped test leaves behind ends by itself)
     threading.Thread(target=lambda: (time.sleep(120), os._exit(9)), daemon=True).start()
     try:

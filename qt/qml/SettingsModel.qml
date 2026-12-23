@@ -50,6 +50,9 @@ SettingsSheet {
     // "laptop", "laptop and phone", "laptop and 2 more"
     readonly property string deviceNames: devices.length < 2 ? devices[0] || "" : devices.length === 2 ? qsTr("%1 and %2").arg(devices[0]).arg(devices[1]) : qsTr("%1 and %2 more").arg(devices[0]).arg(devices.length - 1)
 
+    // another model on this computer listens on another port, so the address changes with the model
+    readonly property bool portsDiffer: !!active && profiles.some(p => !p.remote && p.address !== active.address)
+
     readonly property alias editor: profileEditor
     readonly property alias newKey: newKeyDialog
     readonly property alias contextMenu: ctxMenu
@@ -386,6 +389,7 @@ SettingsSheet {
             visible: hit && pg.share.on === true && !pg.remote && desc !== ""
             label: qsTr("Address for other devices")
             desc: pg.share.url || ""
+            note: pg.portsDiffer ? qsTr("The port at its end changes when you use another model.") : ""
             mono: true
             words: qsTr("tailscale url endpoint copy")
 
@@ -423,6 +427,36 @@ SettingsSheet {
             CopyButton {
                 what: qsTr("Copy the key")
                 source: () => Backend.shareKey(false)
+            }
+        }
+
+        SettingRow {
+            visible: hit && pg.share.on === true && !pg.remote && desc !== ""
+            label: qsTr("Model name for other devices")
+            desc: pg.share.model || ""
+            note: pg.glimmer ? qsTr("Works with programs that speak OpenAI's chat format, not Anthropic's: Claude Code needs Qwen.") : ""
+            mono: true
+            words: qsTr("tailscale model id copy")
+
+            CopyButton {
+                what: qsTr("Copy the model name")
+                source: () => pg.share.model
+            }
+        }
+
+        SettingRow {
+            readonly property int tokens: pg.share.context || 0
+
+            visible: hit && pg.share.on === true && !pg.remote && (pg.share.model || "") !== ""
+            label: qsTr("Context for other devices")
+            desc: tokens > 0 ? qsTr("%1 tokens").arg(tokens.toLocaleString(Qt.locale("en_US"), "f", 0)) : qsTr("known once the model runs")
+            mono: true
+            words: qsTr("tailscale context window length tokens copy")
+
+            CopyButton {
+                visible: (pg.share.context || 0) > 0
+                what: qsTr("Copy the context")
+                source: () => String(pg.share.context || "")
             }
         }
 

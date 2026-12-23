@@ -1,7 +1,7 @@
 //! One connection from another device: its request read and checked, the model waited for, the
 //! request passed on and the answer passed back as it comes.
 use super::http::{self, Refusal};
-use super::{AFTER_STOP, Share, key};
+use super::{AFTER_STOP, Model, Share, key};
 use crate::platform;
 use crate::server::Status;
 use serde_json::{Value, json};
@@ -96,45 +96,27 @@ fn request(share: &Share, id: u64, sock: &TcpStream, peer: IpAddr, path: &mut St
     if glimmer && matches!(route, Route::Pass(p) if !GLIMMERS.contains(&p)) {
         return Err(Refusal(404, "Glimmer takes only OpenAI's chat completions and completions. Choose the other model in LocalLM for this program.".into()).into());
     }
-    let (method, target) = match route {
-        // (its engine has the list only)
-        Route::Models(Some(w)) if glimmer => {
-            let id = share.state().model.id.clone();
-            if w != id {
-                return Err(Refusal(404, "There's no model of that name here.".into()).into());
-            }
-            return Ok(http::answer(sock, 200, &json!({"id": id, "object": "model", "created": 0, "owned_by": "local"}))?);
-        }
+    let target = match route {
         Route::Models(which) => {
             // asked for often and by themselves, by some programs: it neither starts the model nor
             // counts as using it
             let m = share.state().model.clone();
-            if m.status != Status::Ready {
-                let row = json!({"id": m.id, "object": "model", "created": 0, "owned_by": "local"});
-                let list: Value = match which {
-                    None => json!({"object": "list", "data": [row]}),
-                    Some(w) if w == m.id => row,
-                    Some(_) => return Err(Refusal(404, "There's no model of that name here.".into()).into()),
-                };
-                return Ok(http::answer(sock, 200, &list)?);
+            if which.as_ref().is_some_and(|w| *w != m.id) {
+                return Err(Refusal(404, "There's no model of that name here.".into()).into());
             }
-            ("GET", which.map_or("/v1/models".into(), |w| format!("/v1/models/{w}")))
+            let said = if m.status == Status::Ready { engines_list(&m) } else { None };
+            return Ok(http::answer(sock, 200, &models(&m, said, which.is_some()))?);
         }
-        Route::Pass(p) => ("POST", p.to_string()),
+        Route::Pass(p) => p,
     };
-    let _using = match method {
-        "POST" => Some(share.begin(id, peer).ok_or(End::Gone)?),
-        _ => None,
-    };
-    let body = if method == "POST" { Some(r.body(&head)?) } else { None };
-    if let Some(b) = &body {
-        // (read here too, so nothing the server would read another way gets past the look)
-        let v: Value = serde_json::from_slice(&b.bytes).map_err(|_| Refusal(400, "The request isn't JSON.".into()))?;
-        if http::fetches(&v) {
-            return Err(Refusal(400, "Pictures and files must come in the request itself, as data: addresses. The computer with the model doesn't open addresses or paths for other devices.".into()).into());
-        }
-        wait_ready(share, id, sock)?;
+    let _using = share.begin(id, peer).ok_or(End::Gone)?;
+    let body = r.body(&head)?;
+    // (read here too, so nothing the server would read another way gets past the look)
+    let v: Value = serde_json::from_slice(&body.bytes).map_err(|_| Refusal(400, "The request isn't JSON.".into()))?;
+    if http::fetches(&v) {
+        return Err(Refusal(400, "Pictures and files must come in the request itself, as data: addresses. The computer with the model doesn't open addresses or paths for other devices.".into()).into());
     }
+    wait_ready(share, id, sock)?;
     let port = share.state().model.port;
     let mut up = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(3)).map_err(|_| Refusal(502, "The model server didn't answer.".into()))?;
     let _ = up.set_nodelay(true);
@@ -142,7 +124,7 @@ fn request(share: &Share, id: u64, sock: &TcpStream, peer: IpAddr, path: &mut St
     let version = if head.v11 { "1.1" } else { "1.0" };
     // X-Forwarded-For also tells Basalt that this didn't come from a program of this computer, which
     // it would trust with local files (its `security.remote_reason`)
-    let mut out = format!("{method} {target} HTTP/{version}\r\nHost: 127.0.0.1:{port}\r\nX-Forwarded-For: {peer}\r\nConnection: close\r\n");
+    let mut out = format!("POST {target} HTTP/{version}\r\nHost: 127.0.0.1:{port}\r\nX-Forwarded-For: {peer}\r\nConnection: close\r\n");
     // Glimmer's own key takes the place of the one the device sent, and is read now
     if glimmer {
         let k = crate::glimmer::key().ok_or_else(|| Refusal(503, "Glimmer's key can't be read on the computer with the model.".into()))?;
@@ -151,16 +133,68 @@ fn request(share: &Share, id: u64, sock: &TcpStream, peer: IpAddr, path: &mut St
     for (n, v) in head.passed() {
         out.push_str(&format!("{n}: {v}\r\n"));
     }
-    if let Some(b) = &body {
-        out.push_str(&format!("Content-Length: {}\r\n", b.bytes.len()));
-    }
-    out.push_str("\r\n");
+    out.push_str(&format!("Content-Length: {}\r\n\r\n", body.bytes.len()));
     let lost = || Refusal(502, "The model server stopped before it answered.".into());
     up.write_all(out.as_bytes()).map_err(|_| lost())?;
-    if let Some(b) = body {
-        up.write_all(&b.bytes).map_err(|_| lost())?;
-    }
+    up.write_all(&body.bytes).map_err(|_| lost())?;
     relay(share, id, sock, &mut up, head.v11)
+}
+
+/// What the model server itself says of its models. `None` when it doesn't say it in time (Glimmer's
+/// answers nobody while it reads a long prompt) or in a way that can be read.
+fn engines_list(m: &Model) -> Option<Value> {
+    let key = if m.glimmer { Some(crate::glimmer::key()?) } else { None };
+    let (_, body) = crate::server::http_get_with(m.port, "/v1/models", key.as_deref()).filter(|(code, _)| *code == 200)?;
+    serde_json::from_str(&body).ok()
+}
+
+/// The names a client may look for the context under: OpenRouter's and Basalt's, vLLM's (beside
+/// `meta.n_ctx`, llama.cpp's).
+const CONTEXT: [&str; 2] = ["context_length", "max_model_len"];
+
+/// The list of models for another device, or its row alone: always one model, the one in use, under
+/// the name LocalLM's own requests use. `said` is the model server's list, whose row is kept, with
+/// what it leaves out filled in. (With one model loaded each engine takes any name in "model", so
+/// the name is good whatever the server calls it.)
+fn models(m: &Model, said: Option<Value>, alone: bool) -> Value {
+    let theirs = said.as_ref().and_then(|v| {
+        let rows = v["data"].as_array()?;
+        let named = |r: &&Value| r["id"].as_str() == Some(m.id.as_str());
+        rows.iter().find(named).or(rows.first().filter(|_| rows.len() == 1))?.as_object()
+    });
+    let mut row = theirs.cloned().unwrap_or_default();
+    for (k, v) in [("object", json!("model")), ("created", json!(0)), ("owned_by", json!("local"))] {
+        row.entry(k).or_insert(v);
+    }
+    row.insert("id".into(), json!(m.id));
+    // (a 0 is a server that doesn't know it)
+    let number = |v: Option<&Value>| v.and_then(Value::as_u64).filter(|n| *n > 0);
+    let meta = |row: &serde_json::Map<String, Value>| number(row.get("meta").and_then(|v| v.get("n_ctx")));
+    let ctx = CONTEXT.iter().find_map(|k| number(row.get(*k))).or_else(|| meta(&row)).or(m.ctx);
+    for k in CONTEXT {
+        if number(row.get(k)).is_none() {
+            row.remove(k);
+            row.extend(ctx.map(|n| (k.to_string(), json!(n))));
+        }
+    }
+    if meta(&row).is_none() {
+        let mut inner = row.remove("meta").and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        inner.remove("n_ctx");
+        inner.extend(ctx.map(|n| ("n_ctx".to_string(), json!(n))));
+        if !inner.is_empty() {
+            row.insert("meta".into(), inner.into());
+        }
+    }
+    let row = Value::Object(row);
+    if alone {
+        return row;
+    }
+    let mut list = json!({"object": "list", "data": [row]});
+    // (Basalt gives the same list once more, by the name Codex reads it)
+    if said.is_some_and(|v| v["models"].is_array() && v["models"] == v["data"]) {
+        list["models"] = list["data"].clone();
+    }
+    list
 }
 
 /// Passes the answer back, each piece as it comes. The model server's connection closes when this

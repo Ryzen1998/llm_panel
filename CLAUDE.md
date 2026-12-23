@@ -282,7 +282,18 @@ project; ignore it here.
   `X-Forwarded-For`, by which Basalt takes it for a remote one (`security.remote_reason`); pictures and files must be `data:`
   (`http::fetches`, for every engine: llama.cpp would fetch them). Limits: head 32 KB in 10 s, body 64 MB, 64 connections, one request each.
 - **A stopped model:** `auto_start` on: a request with the key starts it and waits; off: 503. For 30 s after the user's Stop none starts it
-  (clients try again by themselves). The list of models is answered without it, and never counts as use.
+  (clients try again by themselves).
+- **The list of models** (`serve::models`; `/v1/models` and `/v1/models/ID`) is LocalLM's own answer in every state: one row, the model in use,
+  with its context as `context_length`, `max_model_len` and `meta.n_ctx`. Asking for it never starts the model nor counts as use.
+  - Ready: the engine's own row (`engines_list`, 1.2 s at most: Glimmer answers nobody while it reads) with what it leaves out filled in; more
+    rows than ours are dropped; an answer that can't be read, or none, gives our own row.
+  - The name is `api_model_id`, always. Any other name in a request's "model" is served by the loaded model too (Basalt's `handler.py` with one model;
+    Glimmer's `load_inline_model`, `inline_model_loading` off); Basalt refuses only a request that names none.
+  - The context (`Core::tell_share`): while it runs, `Info::run_ctx` (what the engine said, else what it was started with, for one started by hand from
+    its command line); stopped, `ModelProfile::sure_ctx`: the size picked, or the preset's. **Automatic is sure:** Fast and Low memory, all it
+    chooses from, both have 262,144. If a preset it can choose ever has another context, `sure_ctx` must say `None` for it. llama.cpp may give less than it's
+    asked for, so nothing is said until it's up. `Info::n_ctx` isn't it: stopped, it can still be another model's.
+  - Settings shows the same two (`ShareView::model`, `context`, 0: not known), each with Copy. The daemon and the TUI show no address, so not these either.
 - **Idle:** a request on its way or a recent one keeps the model (`Share::unload` holds its lock around `AgentUse::unload`: no request slips
   in between). **Other programs here** count too: `core.rs`' `Others` asks the server who uses it (`server::usage`: Basalt's
   `/metrics`, llama.cpp's `/slots`) once an idle minute and right before an unload.
@@ -290,7 +301,7 @@ project; ignore it here.
 - **Tests never open the real address:** in a HOME that isn't the account's, the real Tailscale is never looked at (`tailscale::own_home`; the daemon too).
   `own_server_only` puts a stand-in in its place, loopback only. `Core::with` opens nothing: the first tick does, after the stand-in is set
   (before, a test app with the switch saved on could open the real address for about 2 s). `share::real_looks()` counts the tries; `share.txt` wants 0. `LLM_PANEL_QT_SHARE_ADDR=127.0.0.5`,
-  `LLM_PANEL_QT_SHARE_STATUS=<file>` (what `tailscale status --json` says), `LLM_PANEL_QT_IDLE_MS` (the idle minute). Kit: `share.txt` with
+  `LLM_PANEL_QT_SHARE_STATUS=<file>` (what `tailscale status --json` says), `LLM_PANEL_QT_IDLE_MS` (the idle minute). Kit: `share.txt` and `share-glimmer.txt` (the rows as the model changes) with
   `share_client.py` (curl, and the official OpenAI and Anthropic clients from dsh's folder); drive.py's `run`, `runbg`, `ran`.
 
 ## Compaction (Chat)
@@ -1415,7 +1426,10 @@ Windows PC).
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
-Installed on the user's PC: the code of `3e546dd` (2026-12-22, 19:45). `main` has everything below since 2026-12-22, about 19:15; the branches named here are merged and deleted.
+Installed on the user's PC: the code of `3e546dd` (2026-12-22, 19:45). `main` has everything below since 2026-12-22, about 19:15, but for branches said to be not merged; the others named here are merged and deleted.
+- **2026-12-23, the model's name and context for other devices** (branch `claude/share-info`, not merged): the list of models says both in every state and for
+  both engines, and Settings › Model shows them with Copy (see "The list of models"). `SettingRow` has a `note` (a plain line under a value), and a value too
+  long for its row loses its middle, not its end without a sign (Model file in a narrow window). Stand-in engines on loopback only; not tried: the real engines, another device, Windows.
 - **2026-12-22, Think's menu** (`3e546dd`): Glimmer's note for Off ran over "Off" and out of the menu. A row that puts something of its own at
   its right end says how wide it is (`MenuRow.trailing`), so the menu makes room. Kit scenario `think-menu.txt`.
 - **2026-12-22, small faults from the last check** (branch `claude/fix-chat`, in `main`): replies keep the name of the model that wrote them;

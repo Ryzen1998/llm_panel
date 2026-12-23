@@ -460,6 +460,100 @@ fn another_device_uses_it_with_its_own_key() {
     });
 }
 
+/// What another device is told of the model in use, and Settings shows: its name and context, the same
+/// whether it runs or not, and never a number that isn't so.
+#[test]
+fn another_device_is_told_the_models_name_and_context() {
+    alone("another_device_is_told_the_models_name_and_context", |home| {
+        const QWEN: &str = "qwen4-unbound";
+        const GLIMMER: &str = "honkware-uncensored-sc";
+        let mut t = T::new();
+        t.core.share_stand_in(Some("127.0.0.9".parse().unwrap()), None);
+        t.cmd(Cmd::SetSetting { key: "auto_start".into(), value: true.into() });
+        t.cmd(Cmd::SetSetting { key: "share".into(), value: true.into() });
+        let key = t.core.share_key(false).unwrap();
+        let ports: Vec<u16> = t.core.profiles().0.iter().map(|p| p.port).collect();
+        // the list as a device gets it, held against what Settings shows
+        let told = |t: &mut T, at: u16, id: &str, ctx: u64| {
+            t.until("the address", |t| t.st().share.state == "on" && t.st().share.url.contains(&at.to_string()) && std::net::TcpStream::connect(("127.0.0.9", at)).is_ok());
+            let out = Command::new("curl").args(["-s", "--noproxy", "*", "-H", &format!("Authorization: Bearer {key}")]).arg(format!("http://127.0.0.9:{at}/v1/models")).output().unwrap();
+            let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+            let r = &v["data"][0];
+            let was = (t.st().status, t.st().preset_now);
+            assert_eq!(v["data"].as_array().unwrap().len(), 1, "{v}");
+            assert_eq!((r["id"].as_str(), r["context_length"].as_u64(), r["max_model_len"].as_u64(), r["meta"]["n_ctx"].as_u64()), (Some(id), Some(ctx), Some(ctx), Some(ctx)), "{was:?}");
+            assert_eq!((t.st().share.model.as_str(), t.st().share.context), (id, ctx), "{was:?}");
+        };
+        // Qwen: the size picked, also one picked while it's stopped
+        let first = t.st().ctx_sel;
+        told(&mut t, ports[0], QWEN, first);
+        t.cmd(Cmd::SetCtx { ctx: 65536 });
+        told(&mut t, ports[0], QWEN, 65536);
+        std::fs::write(home.join("behave"), "load=1.5").unwrap();
+        t.cmd(Cmd::StartModel);
+        t.until("loading", |t| t.st().status == Status::Loading);
+        told(&mut t, ports[0], QWEN, 65536);
+        t.ready("Qwen4");
+        told(&mut t, ports[0], QWEN, 65536);
+        t.stop();
+        // Glimmer, stopped: each preset's (Automatic's two choices have the same), not Qwen's
+        t.cmd(Cmd::SelectProfile { idx: 1 });
+        for (preset, ctx) in [("", 262144), ("safe", 32768), ("low", 262144), ("", 262144)] {
+            t.cmd(Cmd::SetPreset { id: "glimmer".into(), preset: preset.into() });
+            told(&mut t, ports[1], GLIMMER, ctx);
+        }
+        // Automatic, which goes on in Low memory: the same all along
+        std::fs::write(home.join("behave"), "load=1 oom=fast").unwrap();
+        t.cmd(Cmd::StartModel);
+        t.until("loading", |t| t.st().status == Status::Loading);
+        told(&mut t, ports[1], GLIMMER, 262144);
+        t.ready("Glimmer");
+        assert_eq!(starts(home), ["basalt", "glimmer 262144 7", "glimmer 262144 0"]);
+        told(&mut t, ports[1], GLIMMER, 262144);
+        // it answers nobody while it reads: it's told all the same
+        let asks = std::thread::spawn({
+            let at = ports[1];
+            move || Command::new("curl").args(["-sN", "-H", &format!("Authorization: Bearer {KEY}"), "-d", r#"{"stream":true,"messages":[{"role":"user","content":"[[read]]"}]}"#]).arg(format!("http://127.0.0.1:{at}/v1/chat/completions")).output().unwrap()
+        });
+        t.until("the request", |_| !lines(home, "requests.jsonl").is_empty());
+        told(&mut t, ports[1], GLIMMER, 262144);
+        asks.join().unwrap();
+        t.stop();
+        // failed: what it would start with
+        std::fs::write(home.join("behave"), "load=0.2 oom=all").unwrap();
+        t.cmd(Cmd::StartModel);
+        t.until("failed", |t| t.st().status == Status::Crashed);
+        told(&mut t, ports[1], GLIMMER, 262144);
+        // asking never started it
+        assert_eq!(starts(home).len(), 5);
+        // one started by hand with a size of its own: that one, from its command line while it loads or
+        // reads, not the setting's nor a preset's
+        for (i, id, script, load) in [(0, QWEN, "start-server.sh", "load=3"), (1, GLIMMER, "glimmer-exl3-cpp/start-glimmer.sh", "load=3")] {
+            t.cmd(Cmd::SelectProfile { idx: i });
+            std::fs::write(home.join("behave"), load).unwrap();
+            let mut c = Command::new(home.join("local-llm").join(script)).env("PORT", ports[i].to_string()).env("CTX", "98304").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            t.until("seen loading", |t| t.st().status == Status::Loading);
+            told(&mut t, ports[i], id, 98304);
+            t.until("ready", |t| t.st().status == Status::Ready);
+            told(&mut t, ports[i], id, 98304);
+            c.kill().unwrap();
+            c.wait().unwrap();
+            t.until("gone", |t| !t.st().status.running());
+            told(&mut t, ports[i], id, if i == 0 { 65536 } else { 262144 });
+        }
+        // llama.cpp may give less than it's asked for: said once it's up, and not before
+        let mut p = t.core.profiles().0;
+        p.truncate(1);
+        (p[0].use_script, p[0].model) = (false, "x.gguf".into());
+        t.core.set_profiles(p, 0).unwrap();
+        t.until("the change", |t| t.st().share.model == "x.gguf");
+        assert_eq!(t.st().share.context, 0);
+        t.cmd(Cmd::SetSetting { key: "share".into(), value: false.into() });
+        t.settle(100);
+        assert_eq!((t.st().share.model.as_str(), t.st().share.context), ("", 0));
+    });
+}
+
 /// Chat on a model elsewhere, Code on one here: a change of the Code screen's pick changes the local
 /// model that runs, never two at once.
 #[test]

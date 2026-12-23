@@ -120,7 +120,7 @@ impl Preset {
 }
 
 /// The number after `flag` (or `flag=`) on a command line.
-fn number(argv: &[&[u8]], flag: &[u8]) -> Option<u64> {
+pub(crate) fn number(argv: &[&[u8]], flag: &[u8]) -> Option<u64> {
     let v = argv.windows(2).find(|w| w[0] == flag).map(|w| w[1]).or_else(|| argv.iter().find_map(|a| a.strip_prefix(flag)?.strip_prefix(b"=")))?;
     std::str::from_utf8(v).ok()?.parse().ok()
 }
@@ -259,6 +259,13 @@ impl ModelProfile {
     /// The context it runs with when it's started, when `ctx` is the size picked for the others.
     pub fn start_ctx(&self, ctx: u64) -> u64 {
         if self.is_glimmer() { self.preset().ctx() } else { ctx }
+    }
+
+    /// [`Self::start_ctx`] where it's sure before the start. Glimmer's Automatic is: Fast and Low
+    /// memory, all it chooses from, have the same. llama.cpp isn't: it gives no more than the model
+    /// was made for, and the profile's own arguments may say something else.
+    pub fn sure_ctx(&self, ctx: u64) -> Option<u64> {
+        (self.is_glimmer() || self.use_script).then(|| self.start_ctx(ctx))
     }
 }
 

@@ -30,7 +30,7 @@ import LlmPanel
 //   startmodel  stopmodel  serverwait:STATE (until the server is in it, up to 30 s)  modelmenu
 //   ctxmenu  ctx:TOKENS  profile:N  serverlog (the log, at its end)
 //   settings:PAGE (Settings on a page; "" the last one)  settingsclose  settingsfind:WORDS
-//   settingsscroll:PX  setting:NAME=JSON  sharenewkey[:yes] (its dialog)  editprofile:N (-1 a new one)  editor:ACT[=VALUE] (the one open; see there)  editpreset:N
+//   settingsscroll:PX  setting:NAME=JSON  sharenewkey[:yes] (its dialog)  copy:NAME (presses that Copy button, logs what's on the clipboard)  editprofile:N (-1 a new one)  editor:ACT[=VALUE] (the one open; see there)  editpreset:N
 //   memorymode:0|1  addfact:TEXT
 //   tools (the Tools menu)  toolspage:KEY (a tool's page)  tool:KEY=DIR (opens a tool: a stand-in)
 //   running (logs what quitting would leave running)  close (the window's close: it may ask)
@@ -148,6 +148,20 @@ Item {
         for (let i = 0; i < item.children.length; i++)
             buttons(item.children[i], text, out);
         return out;
+    }
+
+    // Settings' Copy button that is called `what` and in sight
+    function copiers(item, what) {
+        if (!item || !item.visible)
+            return null;
+        if (item.what === what)
+            return item;
+        for (const c of item.children) {
+            const b = copiers(c, what);
+            if (b)
+                return b;
+        }
+        return null;
     }
 
     // "x,y,w,h" of an item in the window, or "none"
@@ -777,6 +791,15 @@ Item {
         case "setting":
             Backend.setSetting(arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1));
             break;
+        case "copy": {
+            const b = t.copiers(t.settingsPage, arg);
+            if (b)
+                b.clicked();
+            paster.clear();
+            paster.paste();
+            log("copied " + (b ? paster.text : "nothing: no such button"));
+            break;
+        }
         case "sharenewkey":
             if (arg === "yes")
                 t.settingsPage.modelSheet.newKey.accept();
@@ -1511,6 +1534,13 @@ Item {
         property: "contentY"
         easing.type: Easing.Linear
         onFinished: t.log("code scrolled to " + Math.round(t.win.code.transcript.contentY))
+    }
+
+    // what's on the clipboard, as another field would get it
+    TextInput {
+        id: paster
+
+        visible: false
     }
 
     Connections {

@@ -10,6 +10,8 @@ Item {
 
     property string label
     property string desc
+    // a remark under it, in plain words also where `desc` is a value (`mono`)
+    property string note
     // more words the search finds it by
     property string words: ""
     // the setting doesn't apply now: why
@@ -19,7 +21,7 @@ Item {
     property bool stacked: false
     property int minHeight: Math.round(50 * Theme.zoom)
     default property alias controls: box.data
-    readonly property bool hit: SettingsSearch.shows(row, [label, desc, words])
+    readonly property bool hit: SettingsSearch.shows(row, [label, desc, note, words])
 
     visible: hit
     width: parent ? parent.width : 0
@@ -45,13 +47,24 @@ Item {
             visible: text !== ""
             width: parent.width
             text: row.why !== "" ? row.why : row.desc
-            wrapMode: Text.Wrap
-            maximumLineCount: row.mono ? 1 : 4
-            elide: Text.ElideMiddle
+            // (a value on one line loses its middle; wrapped, it would lose its end without a sign)
+            wrapMode: row.mono && row.why === "" ? Text.NoWrap : Text.Wrap
+            maximumLineCount: row.mono && row.why === "" ? 1 : 4
+            elide: row.mono && row.why === "" ? Text.ElideMiddle : Text.ElideRight
             color: Theme.textMuted
             font.family: row.mono && row.why === "" ? Theme.monoFamily : Theme.fontFamily
             font.pixelSize: row.mono && row.why === "" ? Theme.monoSizeSmall : Theme.fontSizeSmall
             font.wordSpacing: row.mono && row.why === "" ? Theme.monoWordSpacing : 0
+        }
+
+        Text {
+            visible: text !== ""
+            width: parent.width
+            text: row.why !== "" ? "" : row.note
+            wrapMode: Text.Wrap
+            color: Theme.textMuted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
         }
     }
 

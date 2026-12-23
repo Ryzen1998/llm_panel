@@ -47,6 +47,7 @@ const MOST: usize = 64;
 
 /// What Settings shows of it.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
 pub struct ShareView {
     /// The setting.
     pub on: bool,
@@ -59,6 +60,10 @@ pub struct ShareView {
     /// it isn't known).
     pub url: String,
     pub name_url: String,
+    /// While it's on for a model of this computer: the name another device's program gives in "model",
+    /// and the context in tokens (0: not known until the model runs), as the list of models has them.
+    pub model: String,
+    pub context: u64,
     /// The devices using the model now, by name or address.
     pub using: Vec<String>,
 }
@@ -67,8 +72,11 @@ pub struct ShareView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
     pub port: u16,
-    /// The name requests use, for the list of models while it isn't up.
+    /// The name requests use, and the list of models gives, whether it runs or not.
     pub id: String,
+    /// The context it runs with; while it's stopped, the one it would start with now. `None`: not
+    /// known, and then none is given.
+    pub ctx: Option<u64>,
     pub status: Status,
     /// A request may start it (the setting that starts it when a message is sent).
     pub auto_start: bool,
@@ -126,7 +134,7 @@ impl Share {
                 want: false,
                 on: false,
                 elsewhere: false,
-                model: Model { port: 0, id: String::new(), status: Status::Stopped, auto_start: false, glimmer: false },
+                model: Model { port: 0, id: String::new(), ctx: None, status: Status::Stopped, auto_start: false, glimmer: false },
                 key: None,
                 key_error: String::new(),
                 listeners: BTreeMap::new(),
@@ -302,6 +310,9 @@ impl Share {
     pub fn view(&self) -> ShareView {
         let s = self.state();
         let mut v = ShareView { on: s.on, state: "off".into(), using: using(&s), ..Default::default() };
+        if s.want {
+            (v.model, v.context) = (s.model.id.clone(), s.model.ctx.unwrap_or(0));
+        }
         if platform::WINDOWS {
             v.state = "windows".into();
         } else if s.elsewhere {

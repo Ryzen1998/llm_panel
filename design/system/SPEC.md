@@ -219,7 +219,7 @@ Sizes are in pixels at `Theme.zoom` 1. Each is drawn with all its states on the 
   the counts, then Reject and Accept; once answered the row dims and says so. A file the user may
   have changed from the terminal has a "terminal" tag.
 - **Setting row**: 44 high at least; label 13 px, one line of description in `textMuted`, the control at
-  the right.
+  the right. A value to copy stands in its place in the code font, on one line (short of room, its middle goes), with a plain remark under it if it needs one.
 - **Meter**: cells, not a smooth bar (12 for RAM and video memory, 10 for context, more where a
   Settings page gives it the width), always beside its number. Grey while fine. Amber when it is
   getting tight: RAM from 85 %, context from 80 %. Red when it is about to fail: RAM and context from

@@ -4,7 +4,7 @@ other devices" (share.txt), on a loopback stand-in for the Tailscale address.
 
 usage: share_client.py HOME ADDR WHAT [WORDS]
 WHAT: openai | anthropic (a streamed reply with curl: whole, and piece by piece) | leave (goes after
-the first pieces) | models | nokey | wrongkey | admin | image | code=N (any answer, with status N) |
+the first pieces) | models[=NAME:TOKENS] (the one model, and its context) | nokey | wrongkey | admin | image | code=N (any answer, with status N) |
 sdk (the official JavaScript clients, from dsh's folder, if they're there).
 Prints one line, "FAIL …" and exit code 1 if it isn't as it should be. The key comes from the test
 home's file and goes to curl on stdin, not on a command line."""
@@ -71,9 +71,17 @@ if what in ("openai", "leave"):
 elif what == "anthropic":
     out, times, code = curl("/v1/messages", [xkey, "anthropic-version: 2023-06-01"], dict(chat, max_tokens=100))
     end(code == 200 and "message_stop" in out and len(times) > 5, code, "%d arrivals, first after %.2f s, last after %.2f s" % (len(times), times[0] - t0, times[-1] - t0))
-elif what == "models":
+elif what.startswith("models"):
     out, _, code = curl("/v1/models", [bearer])
-    end(code == 200 and '"data"' in out, code, out.split("\n")[0])
+    rows = json.loads(out.split("\n")[0])["data"] if code == 200 else []
+    good = len(rows) == 1
+    if good and "=" in what:
+        name, n = what[7:].rsplit(":", 1)
+        r = rows[0]
+        good = [r["id"], r.get("context_length"), r.get("max_model_len"), r.get("meta", {}).get("n_ctx")] == [name] + [int(n)] * 3
+        good = good and json.loads(curl("/v1/models/" + name, [bearer])[0].split("\n")[0]) == r
+        good = good and curl("/v1/models", [])[2] == 401
+    end(good, code, out.split("\n")[0])
 elif what in ("nokey", "wrongkey"):
     out, _, code = curl("/v1/chat/completions", [bearer[:-1] + ("A" if bearer[-1] != "A" else "B")] if what == "wrongkey" else [], chat)
     end(code == 401 and "invalid_api_key" in out, code, out.split("\n")[0])

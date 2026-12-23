@@ -321,7 +321,12 @@ impl Core {
     fn tell_share(&self) {
         let p = self.s.profile();
         if !p.is_remote {
-            self.share.set_model(share::Model { port: p.port, id: p.api_model_id().to_string(), status: self.server.info().status, auto_start: self.s.auto_start, glimmer: p.is_glimmer() });
+            // (asked first: a start that was held is under way a moment after)
+            let held = self.server.held();
+            let i = self.server.info();
+            // while it runs, what it runs with; else what it would start with now
+            let ctx = if i.status.running() && !held { i.run_ctx } else { p.sure_ctx(self.ctx_sel) };
+            self.share.set_model(share::Model { port: p.port, id: p.api_model_id().to_string(), ctx, status: i.status, auto_start: self.s.auto_start, glimmer: p.is_glimmer() });
         }
         self.share.set_on(self.s.share, p.is_remote);
     }

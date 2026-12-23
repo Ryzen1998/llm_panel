@@ -52,6 +52,9 @@ impl Status {
 pub struct Info {
     pub status: Status,
     pub n_ctx: u64,
+    /// The context the local server that runs now really has: what it said, or what it was started
+    /// with. `None`: not known (yet). Counts only while it runs ([`Status::running`]).
+    pub run_ctx: Option<u64>,
     pub vram: Option<(u64, u64)>, // MiB used, total
     /// This machine's RAM, MiB in use and installed (shown beside the VRAM).
     pub ram: Option<(u64, u64)>,
@@ -361,6 +364,13 @@ fn glimmer_args<T>(pid: i32, f: impl FnOnce(&[&[u8]]) -> T) -> Option<T> {
     Some(f(&cmd.split(|&b| b == 0).collect::<Vec<_>>()))
 }
 
+/// The context a running server's command line asks for, where that is what it gets: Basalt's and
+/// Glimmer's. (llama.cpp may give each request less: it's asked when it's up.)
+fn asked_ctx(argv: &[&[u8]], p: &ModelProfile) -> Option<u64> {
+    let flags: &[&[u8]] = if p.is_glimmer() { &[b"--ctx", b"--ctx-size"] } else if p.use_script { &[b"--max-context"] } else { &[] };
+    flags.iter().find_map(|f| glimmer::number(argv, f)).filter(|n| *n > 0)
+}
+
 /// [`profile_server_pid`]'s test of one command line.
 fn is_profile_server(argv: &[&[u8]], port: &str, model_file: &[u8]) -> bool {
     let is_llama = argv.first().is_some_and(|a| a.ends_with(b"llama-server"));
@@ -385,7 +395,7 @@ fn http_get(port: u16, path: &str) -> Option<(u16, String)> {
     http_get_with(port, path, None)
 }
 
-fn http_get_with(port: u16, path: &str, key: Option<&str>) -> Option<(u16, String)> {
+pub(crate) fn http_get_with(port: u16, path: &str, key: Option<&str>) -> Option<(u16, String)> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_millis(1200)))
         .http_status_as_error(false)
@@ -498,6 +508,7 @@ impl Server {
             info: Arc::new(Mutex::new(Info {
                 status: if is_remote { Status::Ready } else { Status::Stopped },
                 n_ctx: init_ctx,
+                run_ctx: None,
                 vram: None,
                 ram: None,
                 mtp: !is_remote,
@@ -684,7 +695,11 @@ impl Server {
         }
         let n = self.wait_on(&mut w, if again.is_some() { "starting again in Low memory" } else { "" });
         drop(w);
-        self.info.lock().unwrap().n_ctx = prof.preset().ctx();
+        {
+            let mut i = self.info.lock().unwrap();
+            i.n_ctx = prof.preset().ctx();
+            i.run_ctx = Some(i.n_ctx); // (Automatic's two choices have the same)
+        }
         let (me, port, pick) = (self.share(), prof.port, prof.preset());
         std::thread::spawn(move || {
             if let Err(why) = me.launch_glimmer(n, port, pick, again) {
@@ -735,6 +750,7 @@ impl Server {
             self.said.lock().unwrap().push(format!("Glimmer starts in Low memory{had}. It writes slower."));
         }
         self.launched(child, preset.ctx(), preset != Preset::Low);
+        self.info.lock().unwrap().run_ctx = Some(preset.ctx());
         Ok(())
     }
 
@@ -852,6 +868,7 @@ impl Server {
             platform::proc::spawn_group(cmd.stdin(Stdio::null()).stdout(log).stderr(log2)).map_err(|e| format!("couldn't start llama-server: {e}"))?
         };
         self.launched(child, ctx_size, prof.use_script);
+        self.info.lock().unwrap().run_ctx = prof.sure_ctx(ctx_size);
         Ok(())
     }
 
@@ -1101,9 +1118,11 @@ impl Server {
         let mut mtp = None;
         // the server answered the reads below, so n_ctx / mtp need not be read again
         let mut answered = false;
+        // what its command line says it was started with
+        let args_ctx = pid.and_then(|p| glimmer_args(p, |a| asked_ctx(a, prof))).flatten();
         let runs = pid.filter(|_| prof.is_glimmer()).and_then(|p| glimmer_args(p, Preset::of_args)).flatten();
         if let Some(p) = runs {
-            n_ctx = glimmer_ctx.filter(|n| *n > 0).or(Some(p.ctx()));
+            n_ctx = glimmer_ctx.filter(|n| *n > 0).or(args_ctx).or(Some(p.ctx()));
             mtp = Some(p != Preset::Low);
             answered = true;
         } else if status == Status::Ready && (self.info.lock().unwrap().status != Status::Ready || !self.ctx_known.load(Ordering::Relaxed)) {
@@ -1143,6 +1162,8 @@ impl Server {
         // newer than the snapshot above); the next poll re-reads everything
         if self.epoch.load(Ordering::SeqCst) == epoch {
             changed |= i.status != status;
+            // (of this run, not of one before it, which may have been another model's)
+            let known = i.run_ctx.filter(|_| i.status.running());
             i.status = status;
             i.preset = runs.map_or("", Preset::name);
             if status != Status::Crashed {
@@ -1151,6 +1172,11 @@ impl Server {
             if let Some(n) = n_ctx {
                 i.n_ctx = n;
             }
+            // (one that LocalLM didn't start, or that it started before it was opened again)
+            i.run_ctx = match status {
+                Status::Stopped | Status::Crashed => None,
+                _ => n_ctx.filter(|n| *n > 0).or(known).or(args_ctx),
+            };
             if let Some(m) = mtp {
                 i.mtp = m;
             }

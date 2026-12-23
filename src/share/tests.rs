@@ -11,6 +11,8 @@ const AT: &str = "127.0.0.5";
 #[derive(Default)]
 struct Seen {
     requests: Mutex<Vec<(String, Vec<u8>)>>,
+    /// The whole answer to a request for its list of models ("": it says nothing).
+    list: Mutex<Option<String>>,
     left: AtomicUsize,
 }
 
@@ -44,7 +46,13 @@ fn answer(mut s: TcpStream, seen: &Seen) {
     let body = std::mem::take(&mut r.body(&head).unwrap().bytes);
     let text = String::from_utf8_lossy(&body).into_owned();
     seen.requests.lock().unwrap().push((String::from_utf8(raw).unwrap(), body));
-    if text.contains("\"stream\"") {
+    let list = seen.list.lock().unwrap().clone().filter(|_| head.path == "/v1/models");
+    if let Some(l) = list {
+        if l.is_empty() {
+            std::thread::sleep(Duration::from_secs(4));
+        }
+        let _ = s.write_all(l.as_bytes());
+    } else if text.contains("\"stream\"") {
         let _ = s.write_all(b"HTTP/1.0 200 OK\r\nServer: basalt\r\nContent-Type: text/event-stream\r\nAccess-Control-Allow-Origin: *\r\n\r\n");
         for i in 0..if text.contains("endless") { 1000 } else { 5 } {
             if s.write_all(format!("data: {i}\n\n").as_bytes()).is_err() {
@@ -72,7 +80,7 @@ struct T {
 static KEY: Mutex<()> = Mutex::new(());
 
 fn model(port: u16, status: Status, auto_start: bool) -> Model {
-    Model { port, id: "test-model".into(), status, auto_start, glimmer: false }
+    Model { port, id: "test-model".into(), ctx: None, status, auto_start, glimmer: false }
 }
 
 fn open() -> T {
@@ -405,6 +413,84 @@ fn a_stopped_model_is_started_for_a_request_if_the_user_has_it_so() {
     wait("it's asked for", || t.share.take_wanted());
     drop(s);
     wait("let go", || t.share.active().is_empty());
+}
+
+/// In every state there's one model, by one name, with its context wherever a client looks for it.
+#[test]
+fn the_list_has_the_one_model_and_its_context_in_every_state() {
+    use serde_json::{Value, json};
+    let t = open();
+    let get = |path: &str| all(t.send(format!("GET {path} HTTP/1.1\r\n{}\r\n", t.bearer()).as_bytes()));
+    let body = |a: String| {
+        assert_eq!(status(&a), 200, "{a}");
+        serde_json::from_str::<Value>(a.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let set = |s: Status, ctx: Option<u64>| t.share.set_model(Model { ctx, ..model(t.port, s, true) });
+    let says = |l: &Value| *t.seen.list.lock().unwrap() = Some(format!("HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{l}"));
+    // the list and the row alone say the same; the row
+    let row = |what: &str| {
+        let list = body(get("/v1/models"));
+        assert_eq!((list["object"].as_str(), list["data"].as_array().unwrap().len()), (Some("list"), 1), "{what}: {list}");
+        let row = list["data"][0].clone();
+        assert_eq!(body(get("/v1/models/test-model")), row, "{what}");
+        assert_eq!((row["id"].as_str(), row["object"].as_str()), (Some("test-model"), Some("model")), "{what}");
+        assert_eq!(status(&get("/v1/models/other")), 404, "{what}");
+        row
+    };
+    let has = |what: &str, n: u64| {
+        let r = row(what);
+        assert_eq!([&r["context_length"], &r["max_model_len"], &r["meta"]["n_ctx"]], [&json!(n); 3], "{what}: {r}");
+        r
+    };
+    for s in [Status::Stopped, Status::Loading, Status::Stopping, Status::Crashed] {
+        set(s, Some(196608));
+        has(s.label(), 196608);
+        // one nobody knows is left out, not made up
+        set(s, None);
+        let r = row(s.label());
+        assert!(r.get("context_length").is_none() && r.get("max_model_len").is_none() && r.get("meta").is_none(), "{r}");
+    }
+    assert_eq!(t.reached(), 0, "a model that isn't ready isn't asked");
+    // as Basalt answers: its own words are kept, and the other names filled in
+    set(Status::Ready, Some(131072));
+    let basalt = json!({"id": "test-model", "object": "model", "created": 7, "owned_by": "basalt", "meta": {"n_ctx": 65536, "x": 1}, "context_length": 65536, "architecture": {"input_modalities": ["text", "image"]}, "reasoning": {"supported_efforts": ["high"]}});
+    says(&json!({"object": "list", "data": [basalt], "models": [basalt]}));
+    let r = has("Basalt", 65536);
+    assert!(r["owned_by"] == "basalt" && r["created"] == 7 && r["meta"]["x"] == 1 && r["architecture"] == basalt["architecture"] && r["reasoning"] == basalt["reasoning"], "{r}");
+    let list = body(get("/v1/models"));
+    assert_eq!(list["models"], list["data"], "Codex reads it by that name");
+    // as Glimmer's engine does
+    says(&json!({"object": "list", "data": [{"id": "test-model", "object": "model", "logging": null, "meta": {"n_ctx": 32768}, "max_model_len": 32768}]}));
+    has("Glimmer", 32768);
+    // a server that doesn't say, or says 0
+    for l in [json!({"data": [{"id": "test-model"}]}), json!({"data": [{"id": "test-model", "context_length": 0, "max_model_len": null, "meta": {"n_ctx": 0}}]}), json!({"data": [{"id": "test-model", "meta": 3}]})] {
+        says(&l);
+        has("no context", 131072);
+    }
+    // a folder of models: only the one in use; the only one by another name is it
+    says(&json!({"data": [{"id": "a", "context_length": 1}, {"id": "test-model", "owned_by": "it"}, {"id": "b"}]}));
+    assert_eq!(has("several", 131072)["owned_by"], "it");
+    says(&json!({"data": [{"id": "/models/x.gguf", "owned_by": "it"}]}));
+    assert_eq!(has("another name", 131072)["owned_by"], "it");
+    // an answer nobody can read, none in time, no server: our own row
+    says(&json!({"data": [{"id": "a", "context_length": 1}, {"id": "b"}]}));
+    assert_eq!(has("others only", 131072)["owned_by"], "local");
+    for l in [json!({"data": []}), json!({"data": 5}), json!({"data": ["test-model"]}), json!("no"), json!([[]])] {
+        says(&l);
+        has("nonsense", 131072);
+    }
+    for l in ["HTTP/1.0 200 OK\r\n\r\n<html>", "HTTP/1.0 500 No\r\n\r\n{\"data\":[{\"id\":\"test-model\",\"context_length\":5}]}", "what", ""] {
+        *t.seen.list.lock().unwrap() = Some(l.into());
+        has("no answer", 131072);
+    }
+    // none of it was use, and none a wish to start it
+    assert!(t.share.last_used().is_none() && !t.share.take_wanted());
+    let n = t.reached();
+    for path in ["/v1/models", "/v1/models/test-model"] {
+        let a = all(t.send(format!("GET {path} HTTP/1.1\r\n\r\n").as_bytes()));
+        assert!(status(&a) == 401 && !a.contains("test-model") && !a.contains("131072"), "{a}");
+    }
+    assert_eq!(t.reached(), n);
 }
 
 #[test]

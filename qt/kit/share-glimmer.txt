@@ -1,0 +1,72 @@
+# The model's name and context for other devices (Settings, Model) as the model changes: Glimmer and the other one, stopped,
+# loading and running, at the scale SCALE says (env, default 1), wide, narrow and with larger text. On a home made by
+# tests/glimmer/stand_in.py --make HOME, with DRIVE_ENV="PATH=HOME/bin:/usr/bin:/bin QT_SCALE_FACTOR=…" (glimmer.txt) and
+# share.txt's HOMEDIR/ts.json. Opened on 127.0.0.8 only.
+start LLM_PANEL_QT_FAKE=local LLM_PANEL_QT_FAKE_LOAD_MS=500 LLM_PANEL_QT_SHARE_ADDR=127.0.0.8 LLM_PANEL_QT_SHARE_STATUS=HOMEDIR/ts.json
+mark loaded
+app wait:600
+app setting:theme="THEME"
+app resize:1240x860
+do ctx:131072
+app settings:model
+app setting:share=true
+app wait:1200
+do settingsscroll:330
+app wait:300
+do shot:SHOTS/share-info/THEME-other.png
+run share_client.py HOMEDIR 127.0.0.8 models=qwen4-unbound:131072
+# Glimmer takes its place: the rows and the address follow by themselves
+do profile:1
+app wait:1200
+do shot:SHOTS/share-info/THEME-glimmer.png
+run share_client.py HOMEDIR 127.0.0.8 models=honkware-uncensored-sc:262144
+mark safe
+do glimmerpreset:safe
+app wait:500
+run share_client.py HOMEDIR 127.0.0.8 models=honkware-uncensored-sc:32768
+do copy:Copy the context
+says copied 32768
+do glimmerpreset:auto
+app wait:500
+mark up
+do copy:Copy the model name
+says copied honkware-uncensored-sc
+do copy:Copy the context
+says copied 262144
+do startmodel
+do serverwait:ready
+run share_client.py HOMEDIR 127.0.0.8 models=honkware-uncensored-sc:262144
+do settingsscroll:0
+app wait:300
+do shot:SHOTS/share-info/THEME-running.png
+# the smallest window, then with the largest text
+app resize:760x700
+app wait:400
+do settingsscroll:330
+app wait:300
+do shot:SHOTS/share-info/THEME-narrow.png
+app setting:text_size=18.125
+app wait:500
+do settingsscroll:520
+app wait:300
+do shot:SHOTS/share-info/THEME-narrow-large.png
+do settingsscroll:820
+app wait:300
+do shot:SHOTS/share-info/THEME-narrow-large-2.png
+app setting:text_size=14.5
+app resize:1240x860
+# what the search finds
+do settingsfind:context
+app wait:500
+do shot:SHOTS/share-info/THEME-search.png
+do settingsfind:
+do stopmodel
+do serverwait:stopped
+# a model elsewhere has none of it
+do profile:2
+app wait:600
+do settingsscroll:330
+app wait:300
+do shot:SHOTS/share-info/THEME-remote.png
+never share: on http://100.
+quit
