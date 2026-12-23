@@ -1,6 +1,6 @@
 //! `locallm tui`: a terminal client for the daemon. Everything it shows comes from the daemon and
 //! every action is a command sent to it, so quitting (or losing the terminal) only detaches.
-use crate::programs::CLI;
+use crate::programs::COMMAND;
 use crate::daemon;
 use crate::memory;
 use crate::md::{self, Block as MdBlock};
@@ -845,7 +845,7 @@ struct Tui {
 pub fn run() -> Result<(), String> {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        return Err(format!("{CLI} tui needs a terminal — run it directly, without redirecting its input or output"));
+        return Err(format!("{COMMAND} tui needs a terminal — run it directly, without redirecting its input or output"));
     }
     let stream = daemon::connect_or_start()?;
     let rx = daemon::reader(&stream).map_err(|e| e.to_string())?;
@@ -1020,7 +1020,7 @@ impl Tui {
             Ev::State(s) => {
                 if !self.warned_version && s.version != env!("CARGO_PKG_VERSION") {
                     self.warned_version = true;
-                    self.err(format!("The daemon is v{} but this client is v{} — run `{CLI} stop` and reattach", s.version, env!("CARGO_PKG_VERSION")));
+                    self.err(format!("The daemon is v{} but this client is v{} — run `{COMMAND} stop` and reattach", s.version, env!("CARGO_PKG_VERSION")));
                 }
                 // the last message shows a "working" line only while its reply is streaming
                 if self.st.as_ref().map(|o| &o.live_chat) != Some(&s.live_chat) {
@@ -1503,11 +1503,11 @@ impl Tui {
                 }
             }
             Act::Help => {
-                let lines = HELP.replace("locallm", CLI).lines().map(String::from).collect();
+                let lines = HELP.lines().map(String::from).collect();
                 self.modal = Modal::Text { title: "Keys — Esc close".into(), lines, scroll: 0, log: false };
             }
             Act::Detach => {
-                self.exit_msg = Some(format!("Detached — LocalLM keeps running. Reattach: {CLI} tui · Stop it: {CLI} stop"));
+                self.exit_msg = Some(format!("Detached — LocalLM keeps running. Reattach: {COMMAND} tui · Stop it: {COMMAND} stop"));
                 self.quit = true;
             }
             Act::ShutdownMenu => self.pick(
@@ -2492,7 +2492,7 @@ impl Tui {
                     }
                     Ok(None) | Err(TryRecvError::Disconnected) => {
                         if self.exit_msg.is_none() {
-                            self.exit_msg = Some(format!("The daemon went away. Start again with: {CLI} tui"));
+                            self.exit_msg = Some(format!("The daemon went away. Start again with: {COMMAND} tui"));
                         }
                         return Ok(());
                     }

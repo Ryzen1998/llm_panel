@@ -223,7 +223,7 @@ It puts LocalLM in LLM Panel's place. `--undo` brings LLM Panel back.
 
 ## Windows
 
-LocalLM isn't available for Windows yet; it is planned for later. The older app, LLM Panel, can still be built from source for Windows 10 and 11, but it has only been tested under Wine and on GitHub's build machines. The scripts are in [`packaging/windows`](packaging/windows) and [`packaging/jcode`](packaging/jcode/README.md).
+LocalLM isn't available for Windows yet; it is planned for later. The older app, LLM Panel, is no longer in this repository; the tag `last-with-llm-panel` still has it, with the scripts that build it for Windows.
 
 ## Working on LocalLM
 

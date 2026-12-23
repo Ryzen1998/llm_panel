@@ -14,7 +14,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_SETFOR
 /// attention.
 pub fn notify(_title: &str, _body: &str) {}
 
-/// A message the user must see before LLM Panel exits ("LLM Panel didn't open"). Waits until it's
+/// A message the user must see before LocalLM exits ("LocalLM didn't open"). Waits until it's
 /// dismissed.
 pub fn alert(title: &str, body: &str) {
     let (t, b) = (wide(title), wide(body));
@@ -88,7 +88,7 @@ fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-/// Puts LLM Panel in the Start menu: a shortcut to `exe`, with an icon file written next to it.
+/// Puts LocalLM in the Start menu: a shortcut to `exe`, with an icon file written next to it.
 /// (`home` and the Linux icon aren't needed.)
 pub fn install_launcher(_home: &Path, exe: &Path, _icon: &Path) {
     let Some(dir) = exe.parent() else { return };
@@ -131,7 +131,7 @@ pub fn install_autostart(exe: &Path, _locked_exit: i32) -> Result<Vec<String>, S
     }
     Ok(vec![
         format!("added \"LLM Panel daemon\" to HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run (runs {command})"),
-        "it starts at your next login; to start it now:   llm-panel daemon".into(),
+        "it starts at your next login; to start it now:   locallm daemon".into(),
         "to undo: Task Manager → Startup apps, or delete that value with regedit".into(),
     ])
 }

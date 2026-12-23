@@ -1,11 +1,11 @@
 //! First-run GUI Setup Wizard for NVIDIA RTX 50-series (Blackwell):
-//! Self-installs LLM Panel + desktop entry, installs uv, Basalt (latest Linux x64),
+//! Self-installs LocalLM + desktop entry, installs uv, Basalt (latest Linux x64),
 //! CUDA 13 cuBLAS (no sudo needed), Qwen4-35B-A3B-Unbound-NVFP4.basalt (~34.4 GB),
-//! and OpenCode wired directly to Basalt. The wizard's state and the install are here; the egui
-//! app draws it (`setup_ui.rs`).
+//! and OpenCode wired directly to Basalt. The wizard's state and the install are here; the
+//! window draws it.
 pub mod glimmer;
 
-use crate::programs::{self, CLI};
+use crate::programs::{self, COMMAND as CLI};
 use crate::platform::{self, Sig};
 use crate::repaint::Repaint;
 use crate::server;
@@ -292,21 +292,19 @@ fn self_install_panel(tx: &Sender<SetupEvent>, ctx: &Repaint) {
             }
         }
     }
-    let command = if platform::WINDOWS { programs::installed("llm-panel") } else { programs::installed(programs::COMMAND) };
+    let command = programs::installed(programs::COMMAND);
     platform::desktop::install_launcher(&home, &command, &dest.join("llm-panel.svg"));
 }
 
 /// Copies LocalLM's programs from `exe`'s folder into `bin`, each through a new file renamed into
-/// place (a running copy keeps running). Linux: the command `locallm` and the window
-/// `locallm-app`, which needs system Qt 6 (said here when a library is missing). Windows, until
-/// its own step: the egui app `llm-panel.exe` and LocalLM's build of jcode beside it. What to log.
+/// place (a running copy keeps running): the command `locallm` and the window `locallm-app`, which
+/// on Linux needs system Qt 6 (said here when a library is missing). What to log.
 pub fn install_programs(exe: &std::path::Path, bin: &std::path::Path) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(bin).map_err(|e| format!("Couldn't create {}: {e}", bin.display()))?;
     let from = exe.parent().ok_or("LocalLM's own folder wasn't found")?;
     let same = |a: &std::path::Path, b: &std::path::Path| platform::fs::canonicalize(a).ok().zip(platform::fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b);
     let mut log = Vec::new();
-    let names: &[&str] = if platform::WINDOWS { &["llm-panel"] } else { &[programs::COMMAND, programs::APP] };
-    for name in names {
+    for name in [programs::COMMAND, programs::APP] {
         let file = programs::file_name(name);
         let src = from.join(&file);
         let dst = bin.join(&file);
@@ -325,33 +323,7 @@ pub fn install_programs(exe: &std::path::Path, bin: &std::path::Path) -> Result<
             log.push(programs::missing_message(&missing));
         }
     }
-    // LocalLM's build of jcode (Windows, the egui app's Code screen), when the bundle has it beside
-    // the launched program: it goes beside the installed one, where the Code screen looks for it
-    if let Some(src) = Some(from.join("jcode")).filter(|d| platform::WINDOWS && d.join("BUILD-INFO").is_file()) {
-        let dst = bin.join("jcode");
-        if !same(&src, &dst) {
-            match copy_files(&src, &dst) {
-                Ok(n) => log.push(format!("Copied LocalLM's build of jcode ({n} files) to {}", dst.display())),
-                Err(e) => log.push(format!("Couldn't copy LocalLM's build of jcode: {e}")),
-            }
-        }
-    }
     Ok(log)
-}
-
-/// Copies the files directly in `src` into `dst`, each to a new file renamed into place, so a
-/// program running from an older copy keeps running. Returns how many.
-fn copy_files(src: &std::path::Path, dst: &std::path::Path) -> Result<usize, String> {
-    std::fs::create_dir_all(dst).map_err(|e| format!("couldn't create {}: {e}", dst.display()))?;
-    let mut n = 0;
-    for e in std::fs::read_dir(src).map_err(|e| format!("couldn't read {}: {e}", src.display()))?.flatten() {
-        if !e.path().is_file() {
-            continue;
-        }
-        copy_file(&e.path(), &dst.join(e.file_name()))?;
-        n += 1;
-    }
-    Ok(n)
 }
 
 /// Copies `src` to `dst` through a new file renamed into place, so a program running from an
@@ -421,7 +393,7 @@ pub fn tail(s: &str, max: usize) -> String {
 /// Runs `cmd` to completion with its output captured (read on threads, so a chatty child can't
 /// block on a full pipe). Every 250 ms it calls `tick` and checks `cancel`; on cancel the child's
 /// whole process group is killed. The child also gets SIGTERM if this process dies, so a closed
-/// window or a Ctrl-C'd `llm-panel setup` doesn't leave a download running.
+/// window or a Ctrl-C'd `locallm setup` doesn't leave a download running.
 /// The error names `what` and includes the tail of the child's stderr (or stdout).
 pub fn run_cmd(cmd: &mut Command, what: &str, cancel: &AtomicBool, mut tick: impl FnMut()) -> Result<(), String> {
     use std::io::Read;
@@ -1095,7 +1067,7 @@ pub fn download_detail(cur: u64, expected: u64, mbps: f64) -> String {
     s
 }
 
-/// `llm-panel setup`: the same install as the GUI wizard, with progress printed to the terminal.
+/// `locallm setup`: the same install as the GUI wizard, with progress printed to the terminal.
 pub fn run_cli(args: &[String]) -> Result<(), String> {
     if args.first().is_some_and(|a| a == "glimmer") {
         return glimmer::run_cli(&args[1..]);

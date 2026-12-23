@@ -1,8 +1,7 @@
 # Text files are checked out with LF line ends on every system, as they are stored. Git for
-# Windows' installer turns core.autocrlf on, which would check them out with CRLF there: jcode's
-# patches would then differ from a Linux checkout's, and their SHA-256 sums go in jcode's
-# BUILD-INFO; so would the files the Qt app embeds (include_str!/include_bytes!: its artifact pages
-# and the libraries in qt/vendor/, whose sums are in its README). Binary files (fonts, pictures) are
-# left as they are.
+# Windows' installer turns core.autocrlf on, which would check them out with CRLF there: the files
+# the window embeds (include_str!/include_bytes!: its artifact pages and the libraries in
+# qt/vendor/, whose sums are in its README) would then differ from a Linux checkout's. Binary files
+# (fonts, pictures) are left as they are.
 * text=auto eol=lf
 qt/vendor/more/** -text

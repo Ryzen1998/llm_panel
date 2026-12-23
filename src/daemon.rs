@@ -1,6 +1,6 @@
-//! `llm-panel daemon`: the app without a window. It owns the model server, chats and streaming,
+//! `locallm daemon`: the app without a window. It owns the model server, chats and streaming,
 //! and serves any number of clients (the TUI) over a Unix socket, so closing a terminal only detaches.
-use crate::programs::CLI;
+use crate::programs::COMMAND;
 use crate::core::Core;
 use crate::proto::{Cmd, Ev};
 use crate::store::root;
@@ -14,7 +14,7 @@ use std::process::Stdio;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
-/// Exit status of `llm-panel daemon` when another instance (or the window) holds the lock.
+/// Exit status of `locallm daemon` when another instance (or the window) holds the lock.
 /// The systemd unit lists it in `RestartPreventExitStatus=` so it isn't restarted in a loop.
 pub const EXIT_LOCKED: i32 = 75;
 
@@ -200,7 +200,7 @@ fn holder() -> Option<Holder> {
     alive.then_some(Holder { pid, role, sock })
 }
 
-/// `pid` is a live `llm-panel daemon` (not a recycled pid).
+/// `pid` is a live `locallm daemon` (not a recycled pid).
 fn is_daemon_pid(pid: i32) -> bool {
     platform::proc::cmdline(pid).is_some_and(|c| c.split(|&b| b == 0).any(|a| a == b"daemon"))
 }
@@ -211,11 +211,11 @@ fn lock_message(e: LockErr) -> String {
         LockErr::Io(m) => m,
         LockErr::Held => match holder() {
             Some(h) if h.role == "daemon" => format!(
-                "the daemon (pid {}) is running but not answering on {} — run `{CLI} stop` to stop it, then try again",
+                "the daemon (pid {}) is running but not answering on {} — run `{COMMAND} stop` to stop it, then try again",
                 h.pid,
                 h.sock.unwrap_or_else(sock_path).display()
             ),
-            Some(h) if h.role == "setup" => format!("`{CLI} setup` is running (pid {}) — wait for it to finish", h.pid),
+            Some(h) if h.role == "setup" => format!("`{COMMAND} setup` is running (pid {}) — wait for it to finish", h.pid),
             Some(_) => "the LocalLM window is open — close it first (the GUI and the daemon can't run together)".into(),
             None => "another LocalLM process is starting up — try again in a moment".into(),
         },
@@ -227,11 +227,11 @@ pub fn window_lock_message(e: LockErr) -> String {
     match e {
         LockErr::Io(m) => m,
         LockErr::Held => match holder() {
-            Some(h) if h.role == "setup" => format!("`{CLI} setup` is running (pid {}) — wait for it to finish.", h.pid),
+            Some(h) if h.role == "setup" => format!("`{COMMAND} setup` is running (pid {}) — wait for it to finish.", h.pid),
             Some(h) if h.role == "window" => format!("LocalLM is already open (pid {}).", h.pid),
             None => "Another LocalLM process is starting up — try again in a moment.".into(),
             Some(_) => {
-                format!("The headless daemon is running. Use `{CLI} tui` in a terminal, or run `{CLI} stop` first to use the desktop app.")
+                format!("The headless daemon is running. Use `{COMMAND} tui` in a terminal, or run `{COMMAND} stop` first to use the desktop app.")
             }
         },
     }
@@ -273,7 +273,7 @@ fn locked_exit(msg: &str) -> ! {
 pub fn run() -> Result<(), String> {
     let sock = sock_path();
     if is_running() {
-        locked_exit(&format!("the daemon is already running (attach with `{CLI} tui`)"));
+        locked_exit(&format!("the daemon is already running (attach with `{COMMAND} tui`)"));
     }
     let mut lock = match try_lock() {
         Ok(l) => l,
@@ -288,7 +288,7 @@ pub fn run() -> Result<(), String> {
     // a client that goes away must not kill us on the next write; systemctl stop, logout, Ctrl-C:
     // shut down cleanly (save the chat being answered) instead of dying
     platform::signals::catch_stop_requests();
-    println!("{CLI} daemon {} listening on {}", env!("CARGO_PKG_VERSION"), sock.display());
+    println!("{COMMAND} daemon {} listening on {}", env!("CARGO_PKG_VERSION"), sock.display());
 
     let (tx, rx) = channel::<Input>();
     std::thread::spawn(move || {
@@ -319,7 +319,7 @@ pub fn run() -> Result<(), String> {
     let mut core = Core::new();
     let r = serve(&mut core, rx);
     let _ = std::fs::remove_file(&sock);
-    // still holding the lock, so `llm-panel stop` keeps waiting and nothing else starts meanwhile
+    // still holding the lock, so `locallm stop` keeps waiting and nothing else starts meanwhile
     core.wait_model_gone();
     drop(lock);
     r
@@ -352,7 +352,7 @@ fn serve(core: &mut Core, rx: Receiver<Input>) -> Result<(), String> {
             }
         }
         if platform::signals::stop_requested() {
-            // like `llm-panel stop`: a logout or `systemctl stop` shouldn't leave the model holding VRAM
+            // like `locallm stop`: a logout or `systemctl stop` shouldn't leave the model holding VRAM
             core.shutdown(true);
         }
         if !core.quit {
@@ -433,7 +433,7 @@ pub fn reader(stream: &Stream) -> std::io::Result<Receiver<Option<Ev>>> {
 }
 
 // ---------------------------------------------------------------- small CLI commands
-/// `llm-panel status`
+/// `locallm status`
 pub fn cli_status() -> Result<(), String> {
     let stream = connect().map_err(|_| match probe_lock() {
         Err(LockErr::Held) if holder().is_some_and(|h| h.role == "daemon") => lock_message(LockErr::Held),
@@ -464,11 +464,11 @@ pub fn cli_status() -> Result<(), String> {
     Err("the daemon didn't answer".into())
 }
 
-/// How long `llm-panel stop` waits for a daemon that is stopping the model: the daemon itself
+/// How long `locallm stop` waits for a daemon that is stopping the model: the daemon itself
 /// waits up to `Core::wait_model_gone` (14 s) for the server to exit before letting go of the lock.
 const STOP_WAIT: Duration = Duration::from_secs(18);
 
-/// `llm-panel stop [--keep-model]`
+/// `locallm stop [--keep-model]`
 pub fn cli_stop(stop_model: bool) -> Result<(), String> {
     let stopped = || !is_running() && !matches!(probe_lock(), Err(LockErr::Held));
     let Ok(mut stream) = connect() else {
@@ -505,7 +505,7 @@ pub fn cli_stop(stop_model: bool) -> Result<(), String> {
     Err("the daemon is still running".into())
 }
 
-/// `llm-panel install-service`: start the daemon at login (a systemd user unit on Linux).
+/// `locallm install-service`: start the daemon at login (a systemd user unit on Linux).
 pub fn cli_install_service() -> Result<(), String> {
     let exe = std::env::current_exe()
         .and_then(|p| platform::fs::canonicalize(&p))

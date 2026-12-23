@@ -1,4 +1,4 @@
-//! LocalLM's programs and where they are. On Linux it is two: `locallm`, the command (the helper
+//! LocalLM's programs and where they are. There are two: `locallm`, the command (the helper
 //! modes, no Qt: they start often and must start fast), and `locallm-app`, the window (Qt Quick),
 //! which `locallm` runs when there's no subcommand. Both are installed side by side in
 //! `~/local-llm/bin`; `~/.local/bin/locallm` links to the command.
@@ -11,9 +11,6 @@ use std::path::{Path, PathBuf};
 pub const NAME: &str = "LocalLM";
 /// The command: `locallm`, and the desktop entry's id (`locallm.desktop`, the window's app id).
 pub const COMMAND: &str = "locallm";
-/// The command people type on this system: `locallm`; on Windows, where the egui app still ships
-/// (until its own step), `llm-panel`.
-pub const CLI: &str = if platform::WINDOWS { "llm-panel" } else { COMMAND };
 /// The window's program (Qt Quick), beside the command.
 pub const APP: &str = "locallm-app";
 

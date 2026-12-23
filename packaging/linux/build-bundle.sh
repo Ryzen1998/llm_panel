@@ -5,7 +5,7 @@
 #
 # It packs the installed programs, ~/local-llm/bin/locallm (the command) and locallm-app (the
 # window, Qt 6), with the icon, the install script (install-local.sh, as install.sh) and a README.
-# The Code screen's agent is DeepSeek Harness (in ~/local-llm/dsh, not bundled): no jcode in it.
+# The Code screen's agent is DeepSeek Harness (in ~/local-llm/dsh, not bundled).
 #
 # LOCALLM_BIN_DIR picks another folder of programs (target/release, say), LLM_PANEL_BUNDLE_OUT
 # another tarball, for trying the script out: test bundles go to a scratch folder, never over the
