@@ -2017,8 +2017,16 @@ mod backend {
         let sent = |from: usize| -> Vec<Vec<String>> {
             requests_since(from).iter().filter(|r| r.pointer("/body/tools").is_some()).map(|r| pictures_sent(r).concat()).collect()
         };
+        // (larger than the screen attaches them: one the agent opens itself can be)
+        let file = |side: u32| {
+            let img = image::RgbImage::from_fn(side, side, |x, y| image::Rgb([(x * 255 / side) as u8, (y * 255 / side) as u8, 160]));
+            let mut b = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgb8(img).write_to(&mut b, image::ImageFormat::Jpeg).unwrap();
+            use base64::Engine as _;
+            ("image/jpeg".to_string(), base64::engine::general_purpose::STANDARD.encode(b.into_inner()))
+        };
         let from = log_lines();
-        a.send(Cmd::SendMessage { session_id: sid.clone(), content: "Thanks, what are these?".into(), images: vec![picture(1600, 1600), picture(300, 200)] });
+        a.send(Cmd::SendMessage { session_id: sid.clone(), content: "Thanks, what are these?".into(), images: vec![file(1600), picture(300, 200)] });
         a.turn_done(&sid, 60);
         a.send(Cmd::SendMessage { session_id: sid.clone(), content: "Thanks, and now?".into(), images: vec![] });
         a.turn_done(&sid, 60);
