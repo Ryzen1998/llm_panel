@@ -59,10 +59,26 @@ export function apply(ctx, config) {
         } catch {
           continue
         }
-        // Stop, when dsh didn't answer LocalLM's call for it in time: it comes ahead of the answers to
-        // what waits, so the turn ends as stopped and not by one of them.
+        // Stop: it comes ahead of the answers to what waits, so the turn ends as stopped and not by one
+        // of them. (`ping`: LocalLM asks whether dsh still answers.)
         if (typeof msg?.stop === 'string') {
-          try { ctx.get('agents')?.get(msg.stop)?.cancel({ kind: 'user' }, { keepInbox: true }) } catch {}
+          let done
+          try { done = stop(msg) } catch (e) { done = { error: String(e?.message ?? e) } }
+          send({ type: 'stopped', id: msg.id, session: msg.stop, ...done })
+          continue
+        }
+        // the messages the dsh before this one left unread: the user has them back
+        if (typeof msg?.drop === 'string') {
+          let dropped = 0
+          try {
+            const inbox = ctx.get('agents')?.get(msg.drop)?.inbox
+            for (const m of [...(inbox?.nextStep ?? [])]) if (m.source?.kind === 'user' && inbox.remove(m.id)) dropped++
+          } catch {}
+          send({ type: 'stopped', id: msg.id, dropped })
+          continue
+        }
+        if (msg?.ping === true) {
+          send({ type: 'stopped', id: msg.id })
           continue
         }
         const settle = msg && pending.get(msg.id)
@@ -79,6 +95,77 @@ export function apply(ctx, config) {
       failAll()
     }
   }, 'llm-panel-gate: socket')
+
+  // Stop of a session's task, all of it in one go, so nothing comes in between: its turn, what it was
+  // sent and hasn't read, its subagents. dsh's own cancel (`session/cancel`) leaves the last two: the
+  // messages go to the model later, and a subagent's result starts a new turn.
+  // `take`: the user's messages that go back to the composer if the model hasn't had them. Nothing can
+  // enter the conversation after the cancel, so which those are is final here. `also`: the sessions
+  // this one was rewound from, whose subagents may still be at it.
+  const heard = new Set() // the user's messages that are in a conversation, by LocalLM's ids
+  const open = new Map() // session -> the number of the turn it's in
+  const taken = new Map() // agent -> the messages it took for a step and that aren't in its conversation yet
+  const ending = new Map() // session -> its subagents end: a promise
+  const NEWS = ['subagent-settled', 'tool-jobs'] // what dsh tells the agent of its subagents and commands
+  ctx.on('session/event', (session, event) => {
+    if (event.type === 'turn/start') open.set(session.id, event.data.turn)
+    else if (event.type === 'turn/end') open.delete(session.id)
+    else if (event.type === 'user/message') {
+      if (event.data.source?.rpcId) heard.add(String(event.data.source.rpcId))
+      const agent = ctx.get('agents')?.get(session.id)
+      if (taken.has(agent)) taken.set(agent, taken.get(agent).filter((m) => m.id !== event.data.id))
+    }
+  }, { global: true })
+  ctx.on('agent/inbox/claimed', ({ agent, message }) => {
+    if (NEWS.includes(message.source?.kind) || message.source?.kind === 'user') taken.set(agent, [...(taken.get(agent) ?? []), message])
+  }, { global: true })
+  ctx.on('agent/status', ({ agent, status }) => {
+    if (status === 'running') taken.delete(agent)
+  }, { global: true })
+  ctx.on('agent/disposed', ({ agent }) => {
+    taken.delete(agent)
+    open.delete(agent.id)
+  }, { global: true })
+  const stop = ({ stop: id, take, also }) => {
+    const agents = ctx.get('agents')
+    const mine = new Set(Array.isArray(take) ? take.map(String) : [])
+    const roots = [id, ...(Array.isArray(also) ? also.map(String) : [])].map((i) => agents?.get(i)).filter(Boolean)
+    const turn = open.get(id) ?? null
+    for (const agent of roots) {
+      // what dsh has to tell the agent stays for the next message, without starting a turn. (A goal's
+      // next round doesn't: dsh pauses the goal when its round is taken away.)
+      const keep = [...(taken.get(agent) ?? []), ...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+        .filter((m) => !(m.source?.rpcId && mine.has(String(m.source.rpcId))) && m.source?.kind !== 'goal')
+      taken.delete(agent)
+      agent.cancel({ kind: 'user' }) // empties the inbox and forgets what would wake the agent
+      for (const m of keep) agent.inject(m)
+    }
+    if (roots.length) endHelpers(id, roots)
+    return { turn, unread: [...mine].filter((i) => !heard.has(i)) }
+  }
+  // dsh's own way to end a tree of subagents: also those being made and those of subagents. While it
+  // does, their last words reach the agent without waking it. It's meant for a session that closes, so
+  // dsh takes no new subagents afterwards; that is taken back once they're gone.
+  const endHelpers = (id, roots) => {
+    const helpers = ctx.get('subagents')
+    if (!helpers) return
+    const gone = Promise.resolve(helpers.drainDescendants(roots)).catch((e) => {
+      try { ctx.logger?.warn(`llm-panel-gate: subagents didn't end: ${e?.message}`) } catch {}
+    }).then(() => {
+      if (ending.get(id) !== gone) return // (stopped again meanwhile: that one's end counts)
+      ending.delete(id)
+      for (const root of roots) helpers.manager?.closingRoots?.delete(root)
+      send({ type: 'helpers_gone', session: id })
+    })
+    ending.set(id, gone)
+  }
+  // A new turn's subagents wait until the stopped ones are gone (a moment).
+  const HELPERS = ['subagent', 'subagent_fork', 'send_message']
+  const ENDING_WAIT = 10000
+  const helpersGone = async (exec) => {
+    const gone = HELPERS.includes(exec.name) ? ending.get(lead(exec.agent)?.id) : undefined
+    if (gone) await Promise.race([gone, new Promise((r) => setTimeout(r, ENDING_WAIT))])
+  }
 
   // One request to LocalLM: its answer, `null` when there is none (no panel, the socket closed),
   // or `{ cancelled: true }` when the turn was stopped first.
@@ -166,6 +253,7 @@ export function apply(ctx, config) {
     if (answer?.allow !== true) {
       return { kind: 'deny', reason: String(answer?.reason || NO_PANEL) }
     }
+    await helpersGone(exec)
     return next() // dsh's own listeners and guards still run
   }, { prepend: true })
 

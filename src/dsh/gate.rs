@@ -9,7 +9,9 @@
 //! `{"type":"pre_tool"|"approval"|"question"|"model"|"search"|"page"|"failed","id",…}` (`model`: a request about to go
 //! to a model; `search`: the words of a `web_search` call, which the panel looks up;
 //! `failed`: Glimmer answered such a request with a 500, and the answer may say why) and `{"type":"cancel","id"}` (the turn was
-//! stopped while it waited). To it: `{"id","allow":bool,"reason"?}` for a tool call or an
+//! stopped while it waited), and `{"type":"stopped","id",…}`, the answer to a stop ([`Gate::ask`]), then
+//! `{"type":"helpers_gone","session"}` once the subagents it ended are gone. To it: `{"stop":SESSION,"id","take":[…],"also":[…]}`
+//! (see `stop` in the plugin) `{"drop":SESSION,"id"}` or `{"ping":true,"id"}`, `{"id","allow":bool,"reason"?}` for a tool call or an
 //! escalation (for a request to a model also its `key`), `{"id","answers":[…]}` or `{"id","dismissed":true}` for a question,
 //! `{"id","answers":[{"sources":[…]}|{"error"}]}` for a search, one per query.
 use crate::platform::{
@@ -20,6 +22,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -43,7 +46,7 @@ pub const NO_SCREEN: &str = "LocalLM's Code screen isn't open, so this tool call
 pub enum Msg {
     /// The plugin of the dsh started last said hello.
     Up,
-    /// A request (`pre_tool`, `approval`, `question`, `model`, `search`, `cancel`).
+    /// A request (`pre_tool`, `approval`, `question`, `model`, `search`, `cancel`), or news of a stop.
     Req(Value),
     /// Its connection closed: the plugin now says no to everything.
     Closed,
@@ -78,6 +81,8 @@ struct Inner {
     no: u64,
     conn: Option<(u64, Stream)>,
     sink: Option<Sink>,
+    /// Who waits for the answer to a stop, by its id ([`Gate::ask`]).
+    asked: Option<(String, Sender<Value>)>,
 }
 
 /// Where the gate's messages go: false once no one takes them.
@@ -144,7 +149,7 @@ impl Gate {
         let panel_sock = sock.with_file_name("panel.sock");
         let _ = std::fs::remove_file(&panel_sock);
         let panel = Listener::bind(&panel_sock).map_err(|e| format!("couldn't open the panel's socket: {e}"))?;
-        let inner = Arc::new(Mutex::new(Inner { nonce: nonce(), used: false, no: 0, conn: None, sink: None }));
+        let inner = Arc::new(Mutex::new(Inner { nonce: nonce(), used: false, no: 0, conn: None, sink: None, asked: None }));
         let stop = Arc::new(AtomicBool::new(false));
         let gate = Arc::new(Gate { dir, sock, panel_sock, sock_dir, inner: inner.clone(), stop: stop.clone() });
         let (inner2, stop2) = (inner.clone(), stop.clone());
@@ -227,6 +232,18 @@ impl Gate {
         }
     }
 
+    /// Sends the plugin a stop or a ping (`v`, with an `id`) on connection `no` and waits for its answer.
+    /// `None`: none came in time; a stop's then comes as a request ([`Msg::Req`]) when it does. dsh takes the
+    /// lines in order, so what's sent after this is read after it, however late.
+    pub fn ask(&self, no: u64, v: &Value, wait: Duration) -> Option<Value> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        lock(&self.inner).asked = Some((v["id"].as_str().unwrap_or_default().to_string(), tx));
+        let got = if self.send(no, v) { rx.recv_timeout(wait).ok() } else { None };
+        lock(&self.inner).asked = None;
+        // (it came just as the wait ended)
+        got.or_else(|| rx.try_recv().ok())
+    }
+
     /// Closes the plugin's connection (it then says no to everything).
     pub fn close(&self) {
         if let Some((_, c)) = lock(&self.inner).conn.take() {
@@ -302,6 +319,13 @@ fn serve(conn: Stream, inner: Arc<Mutex<Inner>>) {
             break;
         }
         let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+        if v["type"] == "stopped" {
+            let mut i = lock(&inner);
+            if let Some((_, tx)) = i.asked.take_if(|(id, _)| v["id"] == **id) {
+                let _ = tx.send(v);
+                continue;
+            }
+        }
         let delivered = lock(&inner).sink.as_ref().is_some_and(|sink| sink(no, Msg::Req(v.clone())));
         if !delivered {
             refuse(&conn, &v);
@@ -408,6 +432,22 @@ mod tests {
         assert!(g2 == g && matches!(m, Msg::Req(ref v) if v["id"] == "q1"));
         assert!(gate.send(g, &json!({"id": "q1", "dismissed": true})));
         assert_eq!(serde_json::from_slice::<Value>(&read_line(&good)).unwrap()["dismissed"], true);
+        // a stop is answered to who asked; an answer that comes too late goes the ordinary way
+        let answer = |id: &str| write_line(&good, &json!({"type": "stopped", "id": id, "session": "s", "unread": []}));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                assert_eq!(serde_json::from_slice::<Value>(&read_line(&good)).unwrap()["stop"], "s");
+                answer("another");
+                answer("s1");
+            });
+            assert_eq!(gate.ask(g, &json!({"stop": "s", "id": "s1"}), Duration::from_secs(5)).unwrap()["id"], "s1");
+        });
+        assert!(gate.ask(g, &json!({"stop": "s", "id": "s2"}), Duration::from_millis(20)).is_none());
+        answer("s2");
+        for late in ["another", "s2"] {
+            let (_, m) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(matches!(m, Msg::Req(ref v) if v["id"] == late));
+        }
         // a new start's nonce closes the old connection
         gate.patch().unwrap();
         let (_, m) = rx.recv_timeout(Duration::from_secs(5)).unwrap();

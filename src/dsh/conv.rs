@@ -36,10 +36,15 @@ struct Attempt {
 /// ended with it. A fork (Rewind) starts with the events it was forked with and an end-seed that
 /// says `inherited`: a job open there goes on in the session it was forked from, whose events
 /// tell its end ([`backgrounds`]).
+///
+/// The calls that started a subagent are followed too: one that was stopped says so on its step.
 #[derive(Default)]
 struct Jobs {
     /// By job id: (call id, the Running list's row id, started ms, in the background).
     open: HashMap<String, (String, String, u64, bool)>,
+    /// The session's subagents by name, and the calls that started them by their session.
+    names: HashMap<String, String>,
+    helpers: HashMap<String, String>,
 }
 
 impl Jobs {
@@ -81,9 +86,24 @@ impl Jobs {
                     self.open.retain(|_, t| t.0 != call);
                     return None;
                 }
+                if let Some(child) = text_of(&d["message"]["content"]).strip_prefix("started subagent ").and_then(|n| self.names.get(n.trim())) {
+                    self.helpers.insert(child.clone(), call.to_string());
+                    return None;
+                }
                 let (_, (call, row, _, bg)) = self.open.iter_mut().find(|(_, t)| t.0 == call && !t.3)?;
                 *bg = true;
                 Some((call.clone(), Background { row_id: row.clone(), status: "running".into(), exit_code: None, ran_ms: None, text: "in background".into() }))
+            }
+            "subagent/catalog" => {
+                self.names.insert(s(d, "name"), s(d, "childId"));
+                None
+            }
+            // what dsh tells the agent when a subagent ends
+            "agent/inbox/spliced" => {
+                let end = d["inserted"].as_array()?.iter().map(|m| &m["source"]).find(|x| x["kind"] == "subagent-settled" && x["stopReason"] == "aborted")?;
+                let child = s(end, "senderSessionId");
+                let call = self.helpers.remove(&child)?;
+                Some((call, Background { row_id: format!("subagent:{child}"), status: "stopped".into(), exit_code: None, ran_ms: None, text: "stopped".into() }))
             }
             "job/settled" => {
                 let (call, row, started, bg) = self.open.remove(d["jobId"].as_str()?)?;
@@ -236,6 +256,8 @@ pub struct Noted {
     pub turn_started: bool,
     /// The turn ended.
     pub turn_ended: bool,
+    /// That turn's number.
+    pub turn: u64,
     /// Steering reached the model (a `next-step` item was taken).
     pub steered: bool,
     /// Tool calls that ended, in order: (tool, its error if it failed, its input, whether it began
@@ -288,6 +310,7 @@ impl Noted {
     fn merge(&mut self, o: Noted) {
         self.turn_started |= o.turn_started;
         self.turn_ended |= o.turn_ended;
+        self.turn = self.turn.max(o.turn);
         self.steered |= o.steered;
         self.ended.extend(o.ended);
         self.compacted |= o.compacted;
@@ -578,8 +601,9 @@ impl Conv {
         self.job_news = self.jobs.feed(sid, e);
         let d = &e["data"];
         match e["type"].as_str() {
-            Some("turn/start") => noted.turn_started = true,
+            Some("turn/start") => (noted.turn_started, noted.turn) = (true, d["turn"].as_u64().unwrap_or(0)),
             Some("turn/end") => {
+                noted.turn = d["turn"].as_u64().unwrap_or(0);
                 self.close_attempt(sid, out);
                 // calls that never got their result
                 let open: Vec<String> = self.started.iter().filter(|c| !self.done.contains(*c)).cloned().collect();
@@ -1101,6 +1125,28 @@ mod tests {
         // a dsh that names the code itself; an exit with no code
         assert_eq!(ended("r".into(), &json!({"status": "completed", "exitCode": 2, "startedAt": 0, "finishedAt": 185_000}), 0).text, "exited with code 2 after 3m 05s");
         assert_eq!(ended("r".into(), &json!({"status": "completed", "startedAt": 0, "finishedAt": 1_000}), 0).text, "exited after 1s");
+    }
+
+    /// A stopped subagent is marked on the step that started it; one that finished isn't, nor another's.
+    #[test]
+    fn a_stopped_subagent_is_marked() {
+        let ev = |seq: u64, kind: &str, data: Value| json!({"seq": seq, "type": kind, "data": data});
+        let end = |child: &str, why: &str| json!({"target": "next-step", "start": 0, "removedCount": 0, "inserted": [{"id": child, "source": {"kind": "subagent-settled", "stopReason": why, "senderSessionId": child}}]});
+        let started = |call: &str, name: &str| json!({"message": {"toolCallId": call, "content": [{"type": "text", "text": format!("started subagent {name}")}]}});
+        let mut jobs = Jobs::default();
+        let mut news = Vec::new();
+        for e in [
+            ev(1, "subagent/catalog", json!({"childId": "c1", "name": "ada"})),
+            ev(2, "tool/result", started("t1", "ada")),
+            ev(3, "subagent/catalog", json!({"childId": "c2", "name": "bo"})),
+            ev(4, "tool/result", started("t2", "bo")),
+            ev(5, "agent/inbox/spliced", end("c2", "completed")),
+            ev(6, "agent/inbox/spliced", end("c1", "aborted")),
+            ev(7, "agent/inbox/spliced", end("c9", "aborted")),
+        ] {
+            news.extend(jobs.feed("s", &e));
+        }
+        assert_eq!(news.iter().map(|(c, b)| (c.as_str(), b.status.as_str(), b.text.as_str())).collect::<Vec<_>>(), [("t1", "stopped", "stopped")]);
     }
 
     #[test]

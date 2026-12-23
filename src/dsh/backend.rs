@@ -215,8 +215,17 @@ struct Sess {
     asked: Option<u64>,
     /// Subagents that were let change something since then.
     helpers: HashSet<String>,
+    /// The user's messages dsh took, by request id, and whether each was sent during a turn: at Stop,
+    /// those the model never had go back to the composer.
+    sent: Vec<(String, bool)>,
+    /// Those of the Stops dsh hasn't answered yet, by the Stop's id.
+    taking: Vec<(String, Vec<(String, bool)>)>,
+    /// A compaction asked for by hand runs.
+    compacting: bool,
     /// Stop was pressed and the turn hasn't ended yet: what it still asks gets a no ([`Worker::cancel`]).
     stopped: bool,
+    /// Which turn that is, once dsh said.
+    stop_turn: Option<u64>,
     /// dsh didn't answer that: when it's asked again.
     stop_by: Option<Instant>,
 }
@@ -229,7 +238,7 @@ impl Sess {
 
     /// The stopped turn ended, or another begins.
     fn stop_over(&mut self) {
-        (self.stopped, self.stop_by) = (false, None);
+        (self.stopped, self.stop_turn, self.stop_by) = (false, None, None);
     }
 }
 
@@ -256,6 +265,11 @@ impl Rewinds {
     /// dsh's session behind the screen's `id`.
     fn behind(&self, id: &str) -> String {
         self.rewound.get(id).and_then(|v| v.last()).cloned().unwrap_or_else(|| id.to_string())
+    }
+
+    /// The sessions `sid` was rewound from.
+    fn before(&self, sid: &str) -> Vec<String> {
+        self.rewound.iter().find(|(_, v)| v.last().is_some_and(|l| l == sid)).map(|(k, v)| std::iter::once(k).chain(&v[..v.len() - 1]).cloned().collect()).unwrap_or_default()
     }
 
     /// The screen's id for dsh's session `sid`, when it stands behind another id.
@@ -379,6 +393,8 @@ struct Worker {
     routes: Vec<Route>,
     picks: Picks,
     n: u64,
+    /// The messages sent during a task so far, in any session ([`Ev::Unread`]).
+    steered: usize,
     /// When this backend started (in the messages' request ids, [`request_id`]).
     started_ms: i64,
     log: bool,
@@ -436,6 +452,7 @@ impl Worker {
             routes: Vec::new(),
             picks: Picks::default(),
             n: 0,
+            steered: 0,
             started_ms: now_ms(),
             log,
         }
@@ -665,7 +682,16 @@ impl Worker {
             }
             Cmd::GetHistory { session_id } => self.history(&session_id),
             Cmd::SendMessage { session_id, content, images } => self.prompt(&session_id, &content, &images, false),
-            Cmd::SoftInterrupt { session_id, content, images, .. } => self.prompt(&session_id, &content, &images, true),
+            Cmd::SoftInterrupt { session_id, content, images, .. } => {
+                self.steered += 1;
+                self.prompt(&session_id, &content, &images, true)
+            }
+            Cmd::DropUnread { session_id } => {
+                self.n += 1;
+                let v = json!({"drop": session_id, "id": format!("drop-{}", self.n)});
+                let told = self.gate_no.and_then(|no| self.gate.ask(no, &v, STOP_WITHIN));
+                self.say(&format!("{session_id}: dropped what was given back: {told:?}"));
+            }
             Cmd::Cancel { session_id } => self.cancel(&session_id),
             Cmd::PermissionResponse { request_id, decision, .. } => self.decide(&request_id, decision),
             Cmd::Compact { session_id } => self.compact(&session_id),
@@ -1078,10 +1104,12 @@ impl Worker {
         }
         self.agree(sid);
         self.n += 1;
-        let req = json!({"request": {"requestId": request_id(self.started_ms, self.n), "sessionId": sid, "mode": if steer { "steer" } else { "queue" }, "content": content}});
+        let id = request_id(self.started_ms, self.n);
+        let req = json!({"request": {"requestId": id, "sessionId": sid, "mode": if steer { "steer" } else { "queue" }, "content": content}});
         match self.call("session/prompt", req) {
             Ok(_) => {
                 if let Some(x) = self.sessions.get_mut(sid) {
+                    x.sent.push((id, steer));
                     if steer {
                         x.steers += 1;
                     } else {
@@ -1094,32 +1122,43 @@ impl Worker {
         }
     }
 
-    /// Stop. dsh is told first, and only then does what waits get its no. Its cancel ends every wait
-    /// of the turn at once, before it answers (gate.mjs then forgets those requests), so whatever the
-    /// turn waited for, it ends as stopped. The other way round a no was an answer like any other: a
-    /// plan's ended the turn by itself, as if it had finished, and a card's sent the model on.
+    /// Stop, the user's or the loop guard's: the session's turn, what it was sent and hasn't read, and
+    /// its subagents (`stop` in gate.mjs, which does it in one go). What the agent left running on
+    /// purpose stays, with its own Stop in the Running list.
+    ///
+    /// dsh is told first, and only then does what waits get its no. Its cancel ends every wait of the turn
+    /// at once, before it answers (gate.mjs then forgets those requests), so whatever the turn waited for,
+    /// it ends as stopped. The other way round a no was an answer like any other: a plan's ended the turn
+    /// by itself, as if it had finished, and a card's sent the model on. Both go on the gate's own socket,
+    /// where that order holds even if dsh stands still.
     ///
     /// The loop waits for dsh meanwhile, so nothing is allowed in between; what comes late finds
-    /// nothing waiting. The no's still go out: a subagent that goes on in the background isn't part of
-    /// the turn, and its card is gone.
+    /// nothing waiting.
     fn cancel(&mut self, sid: &str) {
-        if let Some(x) = self.sessions.get_mut(sid) {
-            x.stopped = x.works();
+        let Some(x) = self.sessions.get_mut(sid) else { return self.unread(sid, 0, false) };
+        if x.compacting && !x.works() {
+            // only the compaction: subagents go on, and what waits stays
+            if let Err(e) = self.dsh_cancel(sid) {
+                self.error(format!("Couldn't stop the compaction: {e}"));
+            }
+            return self.unread(sid, 0, false);
         }
+        x.stopped = x.works();
+        x.stop_turn = None;
+        self.n += 1;
+        let id = format!("stop-{}", self.n);
+        let sent = std::mem::take(&mut x.sent);
+        let take: Vec<&str> = sent.iter().map(|t| t.0.as_str()).collect();
+        let v = json!({"stop": sid, "id": id, "take": take, "also": self.rewinds.before(sid)});
+        x.taking.push((id, sent));
         let shots = self.take_shots(|x| x.session == sid);
-        let told = self.client.as_ref().ok_or_else(not_running).and_then(|c| inner(c.call("session/cancel", json!({"request": {"sessionId": sid}}), STOP_WITHIN)?));
-        if let Err(e) = &told {
-            self.say(&format!("{sid}: stop: {e}"));
-            if e.code == "io" {
-                // no answer: the stop goes ahead of the no's on the gate's own socket, where the order holds
-                if let Some(no) = self.gate_no {
-                    self.gate.send(no, &json!({"stop": sid}));
-                }
+        match self.gate_no.and_then(|no| self.gate.ask(no, &v, STOP_WITHIN)) {
+            Some(a) => self.stop_answered(sid, &a),
+            None => {
+                self.say(&format!("{sid}: stop: no answer"));
                 if let Some(x) = self.sessions.get_mut(sid) {
                     x.stop_by = Some(Instant::now() + STOP_GRACE);
                 }
-            } else {
-                self.error(format!("Couldn't stop the task: {e}"));
             }
         }
         for e in self.take_early(|e| e.session == sid) {
@@ -1148,9 +1187,61 @@ impl Worker {
             plan::reply(&c, crate::shot::STOPPED, true);
         }
         self.panel_calls.retain(|p| p.session != sid);
-        if told.is_ok() {
+        if self.sessions.get(sid).is_some_and(|x| x.stop_by.is_none()) {
             self.sync_plan_mode(sid);
         }
+    }
+
+    /// dsh's own cancel: the turn or the compaction, nothing else.
+    fn dsh_cancel(&self, sid: &str) -> Result<Value, CallError> {
+        let c = self.client.as_ref().ok_or_else(not_running)?;
+        inner(c.call("session/cancel", json!({"request": {"sessionId": sid}}), STOP_WITHIN)?)
+    }
+
+    /// The gate stopped the session: which turn that was, and what of the user's the model never had.
+    fn stop_answered(&mut self, sid: &str, a: &Value) {
+        self.say(&format!("{sid}: stopped: {a}"));
+        let failed = a["error"].as_str().map(str::to_string);
+        let Some(x) = self.sessions.get_mut(sid) else { return };
+        x.stop_by = None;
+        let Some(i) = x.taking.iter().position(|t| a["id"] == *t.0) else { return };
+        let taken = x.taking.remove(i).1;
+        if let Some(why) = failed {
+            // (dsh isn't as the gate knows it: at least the turn is stopped; its queue stays dsh's)
+            x.sent.splice(0..0, taken);
+            self.say(&format!("{sid}: the gate couldn't stop it: {why}"));
+            if let Err(e) = self.dsh_cancel(sid) {
+                self.error(format!("Couldn't stop the task: {e}"));
+            }
+            return self.unread(sid, 0, false);
+        }
+        let unread: Vec<&(String, bool)> = taken.iter().filter(|(id, _)| a["unread"].as_array().is_some_and(|u| u.iter().any(|i| i == id))).collect();
+        let steers = unread.iter().filter(|t| t.1).count();
+        let first = unread.len() > steers;
+        x.steers = x.steers.saturating_sub(steers);
+        x.stop_turn = a["turn"].as_u64();
+        // no turn was open: none ends as stopped, not even for the message that was to start one
+        let never = x.stop_turn.is_none() && first;
+        x.stopped = x.stop_turn.is_some();
+        if never {
+            x.queued = x.queued.saturating_sub(1);
+        }
+        self.unread(sid, steers, first);
+        if never {
+            self.emit(Ev::TurnDone { session_id: sid.to_string(), success: Some(false), stop_reason: Some(StopReason::Interrupted) });
+        }
+    }
+
+    fn unread(&self, sid: &str, steers: usize, first: bool) {
+        self.emit(Ev::Unread { session_id: sid.to_string(), steers, first, seen: self.steered });
+    }
+
+    /// The subagents a Stop ended are gone. If the turn ended before them, the review waited.
+    fn helpers_gone(&mut self, sid: &str) {
+        let Some(x) = self.sessions.get_mut(sid).filter(|x| !x.helpers.is_empty() && !x.works()) else { return };
+        (x.noted, x.asked) = (false, None);
+        x.helpers.clear();
+        self.emit(Ev::HelpersDone { session_id: sid.to_string() });
     }
 
     /// Turns dsh didn't answer Stop for, and that didn't end since: it's asked once more, and ended if
@@ -1158,8 +1249,10 @@ impl Worker {
     fn stops_unanswered(&mut self, now: Instant) {
         let due: Vec<String> = self.sessions.iter().filter(|(_, x)| x.stop_by.is_some_and(|t| now >= t)).map(|(k, _)| k.clone()).collect();
         for sid in due {
-            let again = self.client.as_ref().map(|c| c.call("session/cancel", json!({"request": {"sessionId": sid}}), STOP_AGAIN));
-            if matches!(&again, Some(Err(e)) if e.code == "io") {
+            // (the stop itself lies in dsh's socket: it's done first once dsh goes on)
+            self.n += 1;
+            let ping = json!({"ping": true, "id": format!("ping-{}", self.n)});
+            if self.gate_no.is_some_and(|no| self.gate.ask(no, &ping, STOP_AGAIN).is_none()) {
                 self.watch.stop_dsh(DIDNT_STOP);
                 return self.down(DownReason::Exited, DIDNT_STOP.into());
             }
@@ -1172,8 +1265,14 @@ impl Worker {
     fn compact(&mut self, sid: &str) {
         let sid2 = sid.to_string();
         self.agree(sid);
+        if let Some(x) = self.sessions.get_mut(sid) {
+            x.compacting = true;
+        }
         self.emit(Ev::SessionStatus { session_id: sid.to_string(), status: "compacting".into() });
         self.call_later("commands/execute", json!({"agentId": sid, "line": "/compact", "submittedAttachments": []}), COMPACT, move |w, r| {
+            if let Some(x) = w.sessions.get_mut(&sid2) {
+                x.compacting = false;
+            }
             let message = match r {
                 Ok(v) => {
                     let text = v.pointer("/result/text").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -1508,7 +1607,9 @@ impl Worker {
         }
         let mut out = Vec::new();
         let noted = sess.conv.frame(sid, &v, &mut out);
-        if noted.turn_started || noted.turn_ended {
+        // (frames from before the Stop may still come: the stopped turn's own start isn't another's)
+        let another = noted.turn_started && sess.stop_turn.is_some_and(|t| noted.turn > t);
+        if noted.turn_ended || another {
             sess.stop_over();
         }
         if noted.turn_started {
@@ -1607,9 +1708,7 @@ impl Worker {
             reason: StopReason::Failure,
             message: format!("Stopped: {what} failed {n} times in a row with the same error, so the agent was stuck in a loop."),
         });
-        if let Err(e) = self.call("session/cancel", json!({"request": {"sessionId": sid}})) {
-            self.error(format!("Couldn't stop the task: {e}"));
-        }
+        self.cancel(sid);
     }
 
     // ------------------------------------------------------------------ MCP
@@ -1814,6 +1913,9 @@ impl Worker {
                     Some("page") => self.page(no, v),
                     Some("failed") => self.failed(no, v),
                     Some("question") => self.question(no, &v),
+                    // (a Stop dsh answers late)
+                    Some("stopped") if v["session"].is_string() => self.stop_answered(&s(&v, "session"), &v),
+                    Some("helpers_gone") => self.helpers_gone(&s(&v, "session")),
                     Some("cancel") => {
                         let id = s(&v, "id");
                         self.waiting.retain(|_, w| w.id != id);

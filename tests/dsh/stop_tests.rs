@@ -12,15 +12,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-fn number(name: &str, default: usize) -> usize {
+pub fn number(name: &str, default: usize) -> usize {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
 /// Threads that keep processors busy while it lives.
-struct Load(Arc<AtomicBool>);
+pub struct Load(Arc<AtomicBool>);
 
 impl Load {
-    fn new() -> Load {
+    pub fn new() -> Load {
         let on = Arc::new(AtomicBool::new(true));
         for _ in 0..number("LLM_PANEL_STOP_LOAD", 0) {
             let on = on.clone();
@@ -37,7 +37,7 @@ impl Drop for Load {
 }
 
 /// The model requests with tools since line `from`: the turns' own, not a title's.
-fn asked_since(from: usize) -> usize {
+pub fn asked_since(from: usize) -> usize {
     requests_since(from).iter().filter(|r| r["body"]["tools"].as_array().is_some_and(|t| !t.is_empty())).count()
 }
 
@@ -62,9 +62,7 @@ fn stopped(a: &mut Agent, mode: ApprovalMode, message: &str, ready: &dyn Fn(&mut
     ready(a, from);
     // (a message only just sent: its first request may leave as Stop is on its way, but no second)
     let early = message.contains("scenario:silent") && asked_since(sent) == 0;
-    // (subagents in the background aren't part of the turn: told no, they end it by themselves)
-    let helpers = message.contains("scenario:several");
-    stop_and_look(a, &sid, from, if helpers { usize::MAX } else { early as usize })
+    stop_and_look(a, &sid, from, early as usize)
 }
 
 /// Stops the turn that began at event `from`, as [`stopped`] does; the model may be asked `may_ask` times after.
@@ -341,6 +339,13 @@ fn a_stopped_call_reads_as_not_run() {
     a.watch.quit(Duration::from_secs(30));
 }
 
+/// Has the test's own dsh stand still, or go on.
+pub fn stand_still(watch: &llm_panel_engine::dsh::watch::Engine, on: bool) {
+    let pid = watch.view().pid;
+    assert!(pid > 1);
+    assert!(std::process::Command::new("kill").args([if on { "-STOP" } else { "-CONT" }, &pid.to_string()]).status().unwrap().success());
+}
+
 /// dsh stands still (SIGSTOP) with a card open and doesn't answer Stop. For a while: the turn is stopped
 /// once it goes on. For good: it's ended, and the screen says so. The call never runs.
 #[test]
@@ -348,11 +353,7 @@ fn stop_when_dsh_doesnt_answer() {
     if !enabled("stop_when_dsh_doesnt_answer") {
         return;
     }
-    let still = |a: &Agent, on: bool| {
-        let pid = a.watch.view().pid;
-        assert!(pid > 1);
-        assert!(std::process::Command::new("kill").args([if on { "-STOP" } else { "-CONT" }, &pid.to_string()]).status().unwrap().success());
-    };
+    let still = |a: &Agent, on: bool| stand_still(&a.watch, on);
     let mut a = start_with("stop-still", |_| {}, false, |_| {});
     a.until(120, |e| matches!(e, Ev::HelloOk { .. }));
     let sid = a.session(ApprovalMode::Ask);

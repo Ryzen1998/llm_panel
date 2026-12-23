@@ -293,6 +293,9 @@ pub enum Cmd {
     },
     /// Attach to an existing session and subscribe to its events. Reply: [`Ev::Attached`].
     AttachSession { session_id: String },
+    /// The engine before this one ended with messages the agent hadn't read. They went back to the
+    /// composer, so the session mustn't keep them too.
+    DropUnread { session_id: String },
     DetachSession { session_id: String },
     /// Reply: [`Ev::History`].
     GetHistory { session_id: String },
@@ -460,6 +463,8 @@ pub enum Ev {
     /// The turn about to end leaves a subagent at work, and it may change files still: Review goes on
     /// with the turn's snapshot. Before the turn's [`Ev::TurnDone`].
     HelpersWork { session_id: String },
+    /// Stop ended those subagents, and now they're gone: nothing changes files any more.
+    HelpersDone { session_id: String },
     /// The agent wants to run something that needs the user's yes.
     PermissionRequest {
         session_id: String,
@@ -508,6 +513,11 @@ pub enum Ev {
         point: String,
     },
     MessageAccepted { session_id: String },
+    /// The answer to [`Cmd::Cancel`] of a task: what the agent hadn't read of the user's, and won't get
+    /// now. The last `steers` messages sent during the task before that Stop, and with `first` the one
+    /// that was to start it. `seen`: how many [`Cmd::SoftInterrupt`]s the engine had by then, so a
+    /// message sent since isn't taken for one of them.
+    Unread { session_id: String, steers: usize, first: bool, seen: usize },
     /// e.g. `idle`, `generating`, `tool_running`.
     SessionStatus { session_id: String, status: String },
     /// The session's MCP servers have started, or failed to.
@@ -573,6 +583,8 @@ impl Ev {
             | ToolBackground { session_id, .. }
             | SnapshotNeeded { session_id, .. }
             | HelpersWork { session_id }
+            | HelpersDone { session_id }
+            | Unread { session_id, .. }
             | PermissionRequest { session_id, .. }
             | TokenUsage { session_id, .. }
             | ContextEstimate { session_id, .. }
@@ -613,6 +625,8 @@ impl Ev {
             | ToolBackground { session_id, .. }
             | SnapshotNeeded { session_id, .. }
             | HelpersWork { session_id }
+            | HelpersDone { session_id }
+            | Unread { session_id, .. }
             | PermissionRequest { session_id, .. }
             | TokenUsage { session_id, .. }
             | ContextEstimate { session_id, .. }
@@ -637,6 +651,7 @@ impl Cmd {
         use Cmd::*;
         Some(match self {
             AttachSession { session_id }
+            | DropUnread { session_id }
             | DetachSession { session_id }
             | GetHistory { session_id }
             | SendMessage { session_id, .. }

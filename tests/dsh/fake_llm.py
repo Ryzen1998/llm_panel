@@ -18,6 +18,7 @@ What it answers, by the words of the person's last message (case does not matter
     setsidserver  the same with setsid
     termserver    terminal_open, then a foreground terminal_send that starts the server
     slowserver    a foreground bash with a short timeoutMs, so dsh moves it to the background
+    helploop      a subagent, a short wait ("secs N"), then the same failing web_fetch again and again
     loop          the same failing web_fetch N times (default 12), then gives up
     sleep         a foreground bash `sleep N` ("secs N", default 6) with no time limit of its own,
                   so dsh's shell time limit decides when it moves to the background
@@ -30,6 +31,10 @@ What it answers, by the words of the person's last message (case does not matter
     queued        three web_fetch calls and a command in one step
     several       starts two subagents that each run a command, then asks a question
     helpwait      starts a subagent that writes a file, and waits for it
+    helpers       starts N subagents ("times N", default 1), each told "scenario:K as I" ("do K", default
+                  childwrite; "secs N" is passed on), then runs a command for 25 s. A turn after it writes woken.txt
+    childnest     starts a subagent of its own (childwrite) and waits for it (the subagent's part of helpers)
+    childserve    starts a server on port N in the background, then sleeps (the same)
     models        one list_subagent_models, then says what the tool answered
     delegateto    starts a subagent on the model the words name ("provider P model M"), then says
                   what the tool answered
@@ -114,7 +119,7 @@ SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver
              "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
              "mcpcall", "mcpshot", "planbuild", "env", "auditkeys", "auditkeyword", "wall", "keyfile", "sudo", "prose", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout", "plug",
              "lines", "openterm", "typeparts", "typekeys", "typeplan", "typeplain", "lookup", "openpage", "searches", "curl",
-             "silent", "slowthink", "several", "queued", "helpwait", "wakelate")
+             "silent", "slowthink", "several", "queued", "helpwait", "wakelate", "helpers", "helploop", "childnest", "childserve")
 
 
 def kind_of(words):
@@ -338,7 +343,7 @@ def steps_for(kind, names, words="", messages=()):
         header = "*** Add File: in.txt" if kind == "patchin" else " \t*** Add File: ../outside.txt"
         return [("A patch.", "", [(pick(names, "apply_patch"), {"input": f"*** Begin Patch\n{header}\n+by the agent\n*** End Patch"})]), ("", "Patched.", [])]
     if kind == "wakeup":
-        args = {"description": "Write a file", "prompt": "Please run scenario:childwrite"}
+        args = {"description": "Write a file", "prompt": f"Please run scenario:childwrite secs {number_after(words, 'secs', 2)}"}
         return [("Hand part of it to a subagent.", "", [(pick(names, "subagent"), args)]),
                 ("", "Started a helper. I go on when it's done.", []),
                 ("It's done: my part.", "", [(pick(names, "bash"), {"command": "echo 'by the turn after' > woken.txt", "description": "Write my part"})]),
@@ -370,8 +375,31 @@ def steps_for(kind, names, words="", messages=()):
         return [("Hand part of it to a subagent.", "", [(pick(names, "subagent"), args)]),
                 ("Wait for it.", "", [(pick(names, "wait_agent"), {})]),
                 ("", "The helper is done.", [])]
+    if kind == "helpers":
+        do = (re.search(r"do (\w+)", words) or [None, "childwrite"])[1]
+        more = "".join(f" {w} {number_after(words, w, 0)}" for w in ("secs", "port") if number_after(words, w, 0))
+        helper = lambda i: (pick(names, "subagent"), {"description": f"Part {i}", "prompt": f"Please run scenario:{do} as {i}{more}"})
+        return [("Hand it out.", "", [helper(i + 1) for i in range(number_after(words, "times", 1))]),
+                ("Meanwhile, my part.", "", [(pick(names, "bash"), {"command": "sleep 25", "description": "Work"})]),
+                ("They're done: my part.", "", [(pick(names, "bash"), {"command": "echo woken > woken.txt", "description": "Write my part"})]),
+                ("", "All done.", [])]
+    if kind == "helploop":
+        give = (pick(names, "subagent"), {"description": "Part 1", "prompt": "Please run scenario:childwrite as 1 secs 5"})
+        fetch = (pick(names, "web_fetch"), {"url": "http://127.0.0.1:9/refused"})
+        return [("Hand it out.", "", [give]), ("Wait.", "", [(pick(names, "bash"), {"command": f"sleep {number_after(words, 'secs', 2)}", "description": "Wait"})])] + [("Fetch the page.", "", [fetch])] * 12 + [("", "Giving up.", [])]
+    if kind == "childnest":
+        args = {"description": "Write a file", "prompt": f"Please run scenario:childwrite as 9{number_after(words, 'as', 0)}"}
+        return [("Hand it on.", "", [(pick(names, "subagent"), args)]),
+                ("Wait for it.", "", [(pick(names, "wait_agent"), {})]),
+                ("", "The helper's helper is done.", [])]
+    if kind == "childserve":
+        serve = f"python3 -m http.server {number_after(words, 'port', 18765)} --bind 127.0.0.1"
+        return [("Serve it.", "", [(pick(names, "bash"), {"command": serve, "description": "Serve", "run_in_background": True})]),
+                ("Wait.", "", [(pick(names, "bash"), {"command": "sleep 25", "description": "Wait"})]), ("", "Served.", [])]
     if kind == "childwrite":
-        return [("Wait, then write.", "", [(pick(names, "bash"), {"command": "sleep 2; echo 'by the helper' > child.txt", "description": "Write the helper's part"})]),
+        name = f"child-{number_after(words, 'as', 0)}.txt" if number_after(words, "as", 0) else "child.txt"
+        secs = number_after(words, "secs", 2)
+        return [("Wait, then write.", "", [(pick(names, "bash"), {"command": f"sleep {secs}; echo 'by the helper' > {name}", "description": "Write the helper's part"})]),
                 ("", "Helper finished.", [])]
     if kind == "mcpcall":
         m = re.search(r"tool\s+([A-Za-z0-9_-]+)", words)

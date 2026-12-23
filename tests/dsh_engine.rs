@@ -3096,6 +3096,9 @@ mod web_tests;
 /// Stop, whatever the turn waits for.
 #[path = "dsh/stop_tests.rs"]
 mod stop_tests;
+/// Stop stops all of it: unread messages and subagents.
+#[path = "dsh/stop_all_tests.rs"]
+mod stop_all_tests;
 /// What dsh starts by itself.
 #[path = "dsh/own_programs_tests.rs"]
 mod own_programs_tests;
