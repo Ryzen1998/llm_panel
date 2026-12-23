@@ -521,8 +521,8 @@ pub fn is_ours(p: &Path) -> bool {
 pub const DENIED: &str = "Blocked: this would read or change the file that holds the user's API keys, which the coding agent never gets, in any mode. Don't retry it or look for another way to them. If you were searching, search the project's own folder.";
 
 /// Whether a tool call names the keys' file, or searches in a way that would read it: such a call
-/// doesn't run, whatever the mode or an Always-allow rule says. `tool` and `input` are in jcode's
-/// terms (`dsh::policy::as_jcode`).
+/// doesn't run, whatever the mode or an Always-allow rule says. `tool` and `input` are in the
+/// guard's terms (`dsh::policy::in_guard_terms`).
 pub fn named_by(tool: &str, input: &Value, project: Option<&Path>, cwd: Option<&Path>) -> bool {
     crate::guard::reaches(tool, input, project, cwd, &is_ours, &path())
 }

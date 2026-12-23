@@ -1,14 +1,12 @@
 //! Processes on Windows, which has no process groups and no signals.
 //!
-//! - A program LLM Panel starts with [`spawn_group`] or [`spawn_owned`] starts suspended, goes into
+//! - A program LocalLM starts with [`spawn_group`] or [`spawn_owned`] starts suspended, goes into
 //!   a job object of its own and then runs: everything it starts joins that job. The job stands in
 //!   for the process group: [`signal_group`] ends the whole job (and, to be sure, the process tree,
 //!   for anything that left it). A [`spawn_owned`] job is "kill on close": Windows ends everything
-//!   in it when LLM Panel ends, however it ends (Linux's PDEATHSIG).
-//! - Ending a process is `TerminateProcess` with exit code [`KILLED_EXIT`] (2). For jcode a
-//!   `pre_tool` hook that exits 2 blocked the call, so killing a waiting approval gate means "no"
-//!   (on Linux the gate turns SIGTERM into exit 2 itself).
-//! - [`Sig::Term`] first asks LLM Panel's own daemon to stop through a named event (its SIGTERM);
+//!   in it when LocalLM ends, however it ends (Linux's PDEATHSIG).
+//! - Ending a process is `TerminateProcess` with exit code [`KILLED_EXIT`] (2).
+//! - [`Sig::Term`] first asks LocalLM's own daemon to stop through a named event (its SIGTERM);
 //!   [`Sig::Int`] is a Ctrl+C on the process's console, sent by a small helper (this program,
 //!   started with a hidden argument), since a GUI program has no console to send it from.
 //! - The process list comes from a Toolhelp snapshot (pid, parent, program), start times from
@@ -46,8 +44,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_VM_READ, ResumeThread, SetEvent, THREAD_SUSPEND_RESUME, TerminateProcess,
 };
 
-/// The exit code of a process LLM Panel ends: for jcode, what its approval gate exits with to
-/// block a tool call.
+/// The exit code of a process LocalLM ends.
 pub const KILLED_EXIT: u32 = 2;
 
 /// The hidden argument that makes this program the Ctrl+C helper.
@@ -59,23 +56,17 @@ fn own_pid() -> u32 {
 }
 
 /// A command for `program` that opens no console window (without this, each console program
-/// LLM Panel runs, from `nvidia-smi` every 1.5 s to the model server, would flash one).
+/// LocalLM runs, from `nvidia-smi` every 1.5 s to the model server, would flash one).
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     let mut c = Command::new(program);
     c.creation_flags(CREATE_NO_WINDOW);
     c
 }
 
-/// Windows' own cmd.exe (not whatever `%ComSpec%` says: this one is for LLM Panel's own use).
+/// Windows' own cmd.exe (not whatever `%ComSpec%` says: this one is for LocalLM's own use).
 pub fn cmd_exe() -> PathBuf {
     let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     root.join(r"System32\cmd.exe")
-}
-
-/// A program, with its arguments, that exits 0 whatever it is given (for checking that a broken
-/// gate is refused).
-pub fn always_allow() -> (PathBuf, Vec<&'static str>) {
-    (cmd_exe(), vec!["/d", "/c", "exit 0"])
 }
 
 // ------------------------------------------------------------------ jobs
@@ -158,12 +149,12 @@ fn spawn_in_job(cmd: &mut Command, flags: u32, kill_on_close: bool) -> std::io::
 }
 
 /// Starts `cmd` with a job of its own (its "process group"): [`signal_group`] reaches it and what
-/// it starts, and nothing from LLM Panel's console (if it has one) reaches it.
+/// it starts, and nothing from LocalLM's console (if it has one) reaches it.
 pub fn spawn_group(cmd: &mut Command) -> std::io::Result<Child> {
     spawn_in_job(cmd, CREATE_NO_WINDOW, false)
 }
 
-/// Starts `cmd` with no console at all and out of LLM Panel's job, if it is in one: closing the
+/// Starts `cmd` with no console at all and out of LocalLM's job, if it is in one: closing the
 /// terminal it was started from doesn't take it down (Linux's `setsid`).
 pub fn spawn_session(cmd: &mut Command) -> std::io::Result<Child> {
     cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
@@ -177,8 +168,8 @@ pub fn spawn_session(cmd: &mut Command) -> std::io::Result<Child> {
     }
 }
 
-/// Like [`spawn_group`], and Windows ends it and everything it started when LLM Panel ends, even
-/// if LLM Panel is killed (the job is "kill on close", and only LLM Panel holds it).
+/// Like [`spawn_group`], and Windows ends it and everything it started when LocalLM ends, even
+/// if LocalLM is killed (the job is "kill on close", and only LocalLM holds it).
 pub fn spawn_owned(cmd: &mut Command) -> std::io::Result<Child> {
     spawn_in_job(cmd, CREATE_NO_WINDOW, true)
 }
@@ -216,12 +207,12 @@ fn terminate(pid: u32) {
     }
 }
 
-/// The name of the event that asks LLM Panel's process `pid` to stop (`platform::signals`).
+/// The name of the event that asks LocalLM's process `pid` to stop (`platform::signals`).
 pub(super) fn stop_event_name(pid: u32) -> String {
     format!("Local\\llm-panel-stop-{pid}")
 }
 
-/// Asks LLM Panel's own process `pid` to stop cleanly; false if it isn't listening for that.
+/// Asks LocalLM's own process `pid` to stop cleanly; false if it isn't listening for that.
 fn ask_to_stop(pid: u32) -> bool {
     let name = wide(stop_event_name(pid));
     // SAFETY: a NUL-terminated name; the handle is closed by `Handle`
@@ -266,7 +257,7 @@ pub fn helper_main(args: &[String]) {
 }
 
 /// Asks or makes a process stop, never this one: `Int` is a Ctrl+C on its console, `Term` asks
-/// LLM Panel's own daemon through its stop event and ends anything else, `Kill` ends it.
+/// LocalLM's own daemon through its stop event and ends anything else, `Kill` ends it.
 pub fn signal(pid: i32, sig: Sig) {
     if pid <= 0 || pid as u32 == own_pid() {
         return;

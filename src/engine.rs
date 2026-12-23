@@ -1,5 +1,5 @@
 //! LocalLM's engine: everything that doesn't draw. Settings and chats, streaming from the model,
-//! the model server, the coding agent (jcode, the approval gate, guard, Plan mode, Review), MCP,
+//! the model server, the coding agent (DeepSeek Harness, the approval gate, guard, Plan mode, Review), MCP,
 //! memory and search, setup, the daemon's headless core, and the platform layer (all OS code).
 //!
 //! The window (`qt/`) and the command (`cli/`: the daemon and the terminal UI) use it. Its sources are
@@ -23,7 +23,6 @@ pub mod dsh;
 pub mod effort;
 pub mod glimmer;
 pub mod guard;
-pub mod jcode;
 pub mod keys;
 pub mod links;
 pub mod mcp;

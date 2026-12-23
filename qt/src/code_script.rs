@@ -55,7 +55,7 @@ impl Backend for Scripted {
             held.insert(id.to_string(), history(rows.parse().unwrap_or(30), pics.parse().unwrap_or(0)));
         }
         let mut made = 100_000;
-        link.emit(Ev::HelloOk { version: 1, server: "scripted/1".into(), capabilities: vec![] });
+        link.emit(Ev::HelloOk { server: "scripted/1".into() });
         while let Ok(cmd) = link.recv() {
             match cmd {
                 Cmd::ListSessions { .. } => {

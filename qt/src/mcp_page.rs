@@ -434,7 +434,7 @@ impl qobject::Mcp {
             let r = match origin.as_ref().and_then(crate::code::dsh_probe) {
                 Some(r) => r,
                 None => {
-                    let (k, v) = llm_panel_engine::jcode::helper_tag();
+                    let (k, v) = mcp::helper_tag();
                     mcp::probe(&checked(s), (k, &v), &c2)
                 }
             };

@@ -1,17 +1,13 @@
 //! Console events on Windows, which stand in for Linux's signals: Ctrl+C, Ctrl+Break, the console
-//! window closing, logoff and shutdown. Plus the named event `llm-panel stop` uses instead of a
-//! SIGTERM, and the gate's "a crash is a no".
+//! window closing, logoff and shutdown. Plus the named event `locallm stop` uses instead of a
+//! SIGTERM.
 
 use super::win::wide;
-use std::io::Read;
 use std::process::{Command, ExitStatus};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT, SetConsoleCtrlHandler};
-use windows_sys::Win32::System::Diagnostics::Debug::{
-    EXCEPTION_POINTERS, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode, SetUnhandledExceptionFilter,
-};
-use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcess, GetCurrentProcessId, INFINITE, TerminateProcess, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcessId, INFINITE, WaitForSingleObject};
 use windows_sys::core::BOOL;
 
 /// The process is being ended (console closed, logoff, shutdown): Windows ends it as soon as the
@@ -80,67 +76,6 @@ pub fn catch_terminal_signals() {
 /// The console is closing (or the user is logging off) since [`catch_terminal_signals`].
 pub fn terminal_signalled() -> bool {
     TERM_SIGNAL.load(Ordering::SeqCst)
-}
-
-static EXIT_CODE: AtomicU32 = AtomicU32::new(2);
-
-unsafe extern "system" fn exit_now(_: u32) -> BOOL {
-    // SAFETY: ends this process at once, like _exit
-    unsafe { TerminateProcess(GetCurrentProcess(), EXIT_CODE.load(Ordering::Relaxed)) };
-    1
-}
-
-unsafe extern "system" fn exit_on_crash(_: *const EXCEPTION_POINTERS) -> i32 {
-    // SAFETY: as above
-    unsafe { TerminateProcess(GetCurrentProcess(), EXIT_CODE.load(Ordering::Relaxed)) };
-    // EXCEPTION_EXECUTE_HANDLER (not reached)
-    1
-}
-
-/// Every console event, and a crash, make the process exit with `code` at once: Windows would
-/// otherwise end it with a code of its own (a crash code like 0xC0000005), which jcode reads as
-/// "allow" from its gate. No crash dialog either, which would hang the gate. (A process ended
-/// from outside gets whatever code its killer picks: LLM Panel picks 2.)
-pub fn exit_on_signals(code: i32) {
-    EXIT_CODE.store(code as u32, Ordering::Relaxed);
-    // SAFETY: plain process-wide settings; the handlers only end the process
-    unsafe {
-        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-        SetConsoleCtrlHandler(Some(exit_now), 1);
-        SetUnhandledExceptionFilter(Some(exit_on_crash));
-    }
-}
-
-static TOLD_TO_STOP: AtomicBool = AtomicBool::new(false);
-
-unsafe extern "system" fn told_to_stop(_: u32) -> BOOL {
-    TOLD_TO_STOP.store(true, Ordering::SeqCst);
-    1
-}
-
-/// For the reaper: waits until standard input closes (the one process that writes to it ended,
-/// however it ended) or this process gets a console event.
-pub fn wait_for_stdin_eof_or_stop() {
-    // SAFETY: a handler that only stores to an atomic
-    unsafe { SetConsoleCtrlHandler(Some(told_to_stop), 1) };
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 64];
-        let mut stdin = std::io::stdin();
-        loop {
-            match stdin.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-        }
-        let _ = tx.send(());
-    });
-    while !TOLD_TO_STOP.load(Ordering::SeqCst) {
-        match rx.recv_timeout(Duration::from_millis(500)) {
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-            _ => return,
-        }
-    }
 }
 
 unsafe extern "system" fn ignore_ctrl_c(event: u32) -> BOOL {

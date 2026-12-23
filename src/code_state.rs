@@ -1,6 +1,6 @@
 //! The Code screen's state and rules, apart from the drawing (`qt/src/code.rs` shows them): projects and sessions, the transcript (items and tool steps, diffs), approval
 //! and question cards, plan cards, the approval modes and Review's snapshot jobs, rewind and undo,
-//! compaction, pictures in the composer, the queue of sends, the loop guard and the install.
+//! compaction, pictures in the composer, the queue of sends and the loop guard.
 //!
 //! Nothing here draws. A view calls [`CodeState::pump`] whenever it's woken (by the `Repaint` it
 //! gave, or at [`CodeState::wake`]), reads the public fields to draw, sends what the user does as
@@ -9,6 +9,7 @@
 //! state starts with its [`Starter`] (DeepSeek Harness, `dsh`).
 use crate::agent::{self, AlwaysRule, ApprovalMode, Cmd, DownReason, Engine, Ev, HistoryMessage, HistoryTool, PermissionDecision, QuestionKind, SessionInfo, StopReason, TodoItem};
 use crate::code_models::Need;
+use crate::dsh::conv::COMPACTED;
 use crate::effort::Effort;
 use crate::mcp;
 use crate::plan;
@@ -20,7 +21,6 @@ use crate::transcript::Items;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,7 +33,7 @@ pub const DIFF_FILE_CAP: u64 = 2 * 1024 * 1024;
 pub const MAX_PROJECTS: usize = 12;
 
 /// Makes the coding agent's engine.
-pub type Starter = Box<dyn FnMut(agent::EngineOpts) -> Box<dyn agent::Backend> + Send>;
+pub type Starter = Box<dyn FnMut() -> Box<dyn agent::Backend> + Send>;
 
 /// What Review mode needs to know of the view's terminal: how often Enter, a paste or Run reached
 /// the shell, and whether a command runs in it now.
@@ -111,9 +111,7 @@ pub struct Env {
     /// The active profile's display name and the id it sends to the server.
     pub model_name: String,
     pub model_id: String,
-    /// The local model server's port (the agent talks to it directly).
-    pub port: u16,
-    /// The active model profile is a remote server; the agent only runs on the local model.
+    /// The active model profile is a remote server.
     pub remote: bool,
     /// How hard the agent reasons before it acts (Off while Think is off).
     pub think: Effort,
@@ -152,7 +150,7 @@ pub enum Out {
 /// by `store::image_attachment` (or one a resumed session sent before).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pic {
-    /// MIME type and plain base64, as jcode takes them.
+    /// MIME type and plain base64, as the agent takes them.
     pub mime: String,
     pub data: Arc<str>,
     /// Its small copy's key (the same as Chat's for the same picture).
@@ -183,8 +181,7 @@ impl Pic {
     }
 }
 
-/// What jcode gets as the text of a message that is only pictures: jcode keeps no transcript row,
-/// and so no place for the pictures, for a message without text. The transcript leaves it out.
+/// What the agent gets as the text of a message that is only pictures. The transcript leaves it out.
 pub fn pictures_only(n: usize) -> String {
     if n == 1 { "See the attached picture.".into() } else { "See the attached pictures.".into() }
 }
@@ -223,13 +220,6 @@ impl PicTx {
     pub fn send(&self, p: PicIn) {
         let _ = self.0.send(p);
         self.1.request_repaint();
-    }
-
-    /// One with nobody's composer at the other end, for tests.
-    #[doc(hidden)]
-    pub fn for_test() -> (PicTx, Receiver<PicIn>) {
-        let (tx, rx) = channel();
-        (PicTx(tx, Repaint::default()), rx)
     }
 }
 
@@ -316,7 +306,7 @@ pub struct Step {
     pub todos: Option<Vec<TodoItem>>,
     /// It never got a result: the session was stopped or closed while it ran.
     pub unfinished: bool,
-    /// The question or plan this call (one of LLM Panel's own tools) waits on the user for.
+    /// The question or plan this call waits on the user for.
     pub ask: Option<Ask>,
     /// What the user's answer told the agent, until the call's result says it.
     pub reply: Option<String>,
@@ -325,7 +315,7 @@ pub struct Step {
     pub background: Option<agent::Background>,
 }
 
-/// A question or plan put to the user through LLM Panel's own tools, while it waits.
+/// A question or plan put to the user, while it waits.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
     pub request_id: String,
@@ -422,7 +412,7 @@ pub enum Kind {
     Search,
     Todo,
     Web,
-    /// A tool of an MCP server, or jcode's `mcp` tool.
+    /// A tool of an MCP server.
     Mcp,
     Other,
 }
@@ -437,11 +427,9 @@ pub fn kind_of(name: &str) -> Kind {
         "write" | "create" | "write_file" => Kind::Write,
         "apply_patch" | "patch" => Kind::Patch,
         "bash" | "shell" | "run" | "exec" => Kind::Run,
-        "agentgrep" | "grep" | "glob" | "ls" | "find" | "search" => Kind::Search,
+        "grep" | "glob" | "ls" | "find" | "search" => Kind::Search,
         "todo" | "todowrite" | "plan" => Kind::Todo,
-        // (dsh's names, then jcode's)
         "web_search" | "web_fetch" | "webfetch" | "websearch" | "fetch" => Kind::Web,
-        "mcp" | "mcp_call" | "mcp_search" => Kind::Mcp,
         _ => Kind::Other,
     }
 }
@@ -465,8 +453,8 @@ pub enum Hist {
     Rebuild,
     /// Find the last user turn, rewind before it, then rebuild.
     Rewind,
-    /// Only count the messages (Compact needs more than 10), and notice a compaction.
-    Count,
+    /// Only notice a compaction.
+    Glance,
     /// See whether the compaction asked for has finished.
     Compaction,
 }
@@ -474,15 +462,15 @@ pub enum Hist {
 /// What "Undo rewind" goes back to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Undo {
-    /// jcode's own undo: the session gets back what the rewind removed.
+    /// The engine's own undo: the session gets back what the rewind removed.
     Rewind,
-    /// This session, as its first turn's rewind left it: jcode can't take back a session's first
-    /// message, so that rewind started a new session instead. Going back is resuming it.
+    /// This session, as its first turn's rewind left it: a session's first message
+    /// can't be taken back, so that rewind started a new session instead. Going back is resuming it.
     Resume(String),
 }
 
-/// A rewind jcode hasn't answered yet: what it put in the composer, and what Undo rewind did before
-/// it, to put back if jcode refuses it.
+/// A rewind the engine hasn't answered yet: what it put in the composer, and what Undo rewind did before
+/// it, to put back if it's refused.
 pub struct Rewinding {
     pub words: String,
     pub pics: Vec<Pic>,
@@ -492,20 +480,18 @@ pub struct Rewinding {
 /// What the screen says when a first turn's rewind starts a new session.
 pub const FIRST_TURN_REWOUND: &str = "Rewound to the start. Your next message opens a new session.";
 
-/// A compaction jcode accepted and is still doing (it gives no word when it's done: the screen
-/// rereads the history until jcode's note about it changes).
+/// A compaction the engine has accepted: the screen rereads the history until its note about it
+/// changes.
 pub struct Compaction {
-    /// jcode's compaction note before it started.
+    /// The history's compaction note before it started.
     pub mark: Option<String>,
     pub t0: Instant,
     pub next: Instant,
 }
 
-/// The `context` request for a resumed session: jcode refuses it while it's still busy with the
-/// attach, so it's sent a moment later and retried a few times.
+/// The `context` request for a resumed session, sent a moment after the attach.
 pub struct CtxQuery {
     pub at: Instant,
-    pub tries: u32,
     pub sent: bool,
 }
 
@@ -514,27 +500,10 @@ pub const COMPACT_POLL: Duration = Duration::from_millis(1500);
 pub const CTX_QUERY_WAIT: Duration = Duration::from_millis(400);
 /// How long a send waits for a transcript on its way (it would wipe what's sent meanwhile).
 pub const LOAD_WAIT: Duration = Duration::from_secs(5);
-/// A call failing the same way this many times in a row stops the turn: the agent is stuck (jcode's
-/// plan tool can keep a model retrying the same mistake a thousand times).
+/// A call failing the same way this many times in a row stops the turn: the agent is stuck (a
+/// model can keep retrying the same mistake a thousand times).
 pub const STUCK_AFTER: u32 = 3;
-pub const CTX_QUERY_TRIES: u32 = 6;
 pub const COMPACT_WAIT: Duration = Duration::from_secs(120);
-
-/// The download of the coding agent, running on its own thread.
-pub struct Install {
-    pub rx: Receiver<InstallMsg>,
-    pub cancel: Arc<AtomicBool>,
-    pub frac: f32,
-    pub line: String,
-}
-
-pub enum InstallMsg {
-    Progress(f32, String),
-    Done(Result<(), String>),
-}
-
-/// jcode refuses to compact a session of this many messages or fewer.
-pub const COMPACT_MIN: usize = 10;
 
 /// Clicks collected while drawing, applied after.
 pub enum Act {
@@ -557,8 +526,6 @@ pub enum Act {
     Send,
     Stop,
     Think(Effort),
-    Install,
-    CancelInstall,
     /// Ask again before what this rule allows.
     Revoke(AlwaysRule),
     Mode(ApprovalMode),
@@ -610,7 +577,7 @@ pub struct CodeState {
     /// The soonest time the view should call [`CodeState::pump`] again without a repaint.
     pub wake: Option<Instant>,
     pub engine: Option<Engine>,
-    /// e.g. `jcode/0.55.1` or `mock/1`, once the engine said hello.
+    /// e.g. `dsh`, once the engine said hello.
     pub server: Option<String>,
     pub down: Option<(DownReason, String)>,
     pub projects: Vec<String>,
@@ -642,11 +609,11 @@ pub struct CodeState {
     pub budget: Option<u64>,
     /// The session's "Always allow" rules.
     pub rules: Vec<AlwaysRule>,
-    /// Tool calls of the resumed session that never finished (from jcode's `context`).
+    /// Tool calls of the resumed session that never finished (from the `context` reply).
     pub unfinished: Vec<HistoryTool>,
     pub ctx_query: Option<CtxQuery>,
     pub compaction: Option<Compaction>,
-    /// jcode's note about the session's last compaction, as of the last history reply.
+    /// The history's note about the session's last compaction, as of the last history reply.
     pub compact_mark: Option<String>,
     pub input: String,
     /// Pictures waiting in the composer: they go with the next message.
@@ -669,19 +636,12 @@ pub struct CodeState {
     pub hist: VecDeque<Hist>,
     /// When the last transcript (resume, rewind, undo) was asked for.
     pub loading: Option<Instant>,
-    /// Messages in the session, as of the last history reply.
-    pub msg_count: usize,
     /// The Think level (from the app, each frame).
     pub think: Effort,
-    /// The reasoning effort a session is known to have: (session, jcode's value). Known only once
-    /// this screen has given the session its level: before that, jcode's reports can be another
-    /// session's (resuming, it can report the level of the session it had before).
+    /// The reasoning effort a session is known to have: (session, `Effort::api`). Known only once
+    /// this screen has given the session its level: before that, a report can be
+    /// of the level it had before.
     pub effort: Option<(String, String)>,
-    /// The model server's context size, shared with the engine.
-    pub n_ctx: Arc<AtomicU64>,
-    pub port: u16,
-    pub install: Option<Install>,
-    pub install_error: Option<String>,
     /// The session's plan as last reported (replies can overtake a history rebuild).
     pub todos: Option<Vec<TodoItem>>,
     /// The screen asked for the engine; it starts once the model's context size is known.
@@ -718,11 +678,7 @@ pub struct CodeState {
     pub held: Option<Held>,
     /// Messages held so far (numbers the next).
     pub held_seq: u64,
-    /// Memory is on (from the app, each frame), shared with the engine.
-    pub memory_on: Arc<AtomicBool>,
-    /// The installed jcode can leave a project's own MCP files alone (once it has started).
-    pub jcode_switch: Option<bool>,
-    /// The open session's MCP servers, as jcode reported them.
+    /// The open session's MCP servers, as the engine reported them.
     pub mcp: McpLive,
     /// The open project's own MCP servers that wait for the user's answer.
     pub mcp_ask: Option<McpAsk>,
@@ -739,9 +695,6 @@ pub struct CodeState {
     pub build_pick: Option<ApprovalMode>,
     /// An approved plan waiting for Review mode's snapshot before the agent hears of it.
     pub pending_build: Option<PendingBuild>,
-    /// The engine works with a model on another computer too (DeepSeek Harness; jcode only uses
-    /// the local model).
-    pub remote_ok: bool,
     /// The models for Plan and Build (`code_models`).
     pub models: crate::code_models::CodeModels,
 }
@@ -763,7 +716,7 @@ pub struct McpAsk {
     pub changed: bool,
 }
 
-/// What jcode said about each session's MCP servers.
+/// What the engine said about each session's MCP servers.
 #[derive(Default)]
 pub struct McpLive {
     /// (tools, servers that failed to start), once they have started.
@@ -842,7 +795,6 @@ pub struct Review {
     /// The engine holds the agent's calls until the snapshot being taken is done (its number).
     pub asked: Option<u64>,
     /// When the last reviewed turn ended.
-    pub last_end: Option<Instant>,
     /// What the agent did in the task in flight, to tell its changes from the user's.
     pub trace: review::Trace,
     /// The terminal was used during a task in the list (Enter, a paste, Run, or a command
@@ -1025,10 +977,9 @@ fn split_rejected(content: &str) -> Option<(&str, Vec<String>)> {
     Some((text, files.split(", ").map(String::from).collect()))
 }
 
-/// What the user typed, from a message as jcode keeps it: without LLM Panel's notes (Plan mode,
-/// rejected files).
+/// What the user typed, from a message as the session keeps it: without LocalLM's note on rejected
+/// files.
 pub fn typed_part(content: &str) -> &str {
-    let content = plan::strip_note(content).unwrap_or(content);
     split_rejected(content).map_or(content, |(text, _)| text)
 }
 
@@ -1109,13 +1060,8 @@ impl CodeState {
             scroll_bottom: true,
             hist: VecDeque::new(),
             loading: None,
-            msg_count: 0,
             think: Effort::default(),
             effort: None,
-            n_ctx: Arc::new(AtomicU64::new(0)),
-            port: crate::server::PORT,
-            install: None,
-            install_error: None,
             todos: None,
             want_engine: false,
             created: Instant::now(),
@@ -1133,8 +1079,6 @@ impl CodeState {
             review: Review::default(),
             held: None,
             held_seq: 0,
-            memory_on: Arc::new(AtomicBool::new(false)),
-            jcode_switch: None,
             mcp: McpLive::default(),
             mcp_ask: None,
             mcp_on: (0, 0),
@@ -1144,7 +1088,6 @@ impl CodeState {
             build_pick: None,
             pending_build: None,
             models: Default::default(),
-            remote_ok: false,
         }
     }
 
@@ -1157,11 +1100,6 @@ impl CodeState {
         self.running
     }
 
-    /// The scripted demo engine is the one running.
-    pub fn is_mock(&self) -> bool {
-        self.engine.as_ref().is_some_and(|e| e.name == "mock")
-    }
-
     pub fn send_cmd(&self, cmd: Cmd) {
         if let Some(e) = &self.engine {
             if let Cmd::SetApprovalMode { session_id, mode } = &cmd {
@@ -1171,37 +1109,26 @@ impl CodeState {
         }
     }
 
-    /// Starts the engine the first time the screen is shown: once the model server is up (so jcode
-    /// gets its real context size), or soon after if it isn't running or loading.
+    /// Starts the engine the first time the screen is shown: once the model server is up, or soon after if it isn't running or loading.
     pub fn ensure_engine(&mut self, env: &Env) {
         self.sync_env(env);
         self.want_engine = true;
         let settled = env.status == Status::Ready || self.model_up_now() == Some(true) || (env.status != Status::Loading && self.created.elapsed() > Duration::from_secs(2));
-        if self.engine.is_none() && (settled || self.is_mock_wanted()) {
+        if self.engine.is_none() && settled {
             self.start_engine();
         }
     }
 
-    pub fn is_mock_wanted(&self) -> bool {
-        std::env::var("LLM_PANEL_CODE_MOCK").is_ok_and(|v| !v.is_empty())
-    }
-
     pub fn start_engine(&mut self) {
-        let opts = agent::EngineOpts { n_ctx: self.n_ctx.clone(), port: self.port, memory: self.memory_on.clone() };
-        self.engine = Some(Engine::start((self.starter)(opts), self.repaint.clone()));
+        self.engine = Some(Engine::start((self.starter)(), self.repaint.clone()));
     }
 
     pub fn sync_env(&mut self, env: &Env) {
         self.think = env.think;
-        self.memory_on.store(env.memory, Ordering::Relaxed);
-        self.port = env.port;
-        if env.n_ctx > 0 {
-            self.n_ctx.store(env.n_ctx, Ordering::Relaxed);
-        }
     }
 
     /// The model stopped (from the sidebar, or it crashed) while the agent works: stop the task
-    /// instead of leaving jcode retrying against a server that's gone.
+    /// instead of leaving it retrying against a server that's gone.
     pub fn watch_model(&mut self, env: &Env) {
         let up = self.model_ok(env);
         if self.model_up && !up && self.running && !self.stopping {
@@ -1226,12 +1153,9 @@ impl CodeState {
         self.start_engine();
     }
 
-    /// Stops the engine (and with it jcode and anything it runs), refusing any tool call still
+    /// Stops the engine (and with it anything it runs), refusing any tool call still
     /// waiting for approval. Called when the app quits.
     pub fn shutdown(&mut self) {
-        if let Some(i) = self.install.take() {
-            i.cancel.store(true, Ordering::Relaxed);
-        }
         self.want_engine = false;
         self.engine = None;
     }
@@ -1257,53 +1181,6 @@ impl CodeState {
         while !self.review_idle() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
             self.pump_review();
-        }
-    }
-
-    pub fn start_install(&mut self) {
-        if self.install.is_some() {
-            return;
-        }
-        let (tx, rx) = channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (stop, ctx, port) = (cancel.clone(), self.repaint.clone(), self.port);
-        let _ = std::thread::Builder::new().name("jcode-install".into()).spawn(move || {
-            let paths = crate::jcode::Paths::new();
-            let (ptx, pctx) = (tx.clone(), ctx.clone());
-            let r = crate::jcode::install(&paths, port, &stop, &mut |f, line| {
-                let _ = ptx.send(InstallMsg::Progress(f, line));
-                pctx.request_repaint();
-            });
-            let _ = tx.send(InstallMsg::Done(r));
-            ctx.request_repaint();
-        });
-        self.install = Some(Install { rx, cancel, frac: 0.0, line: "Starting the download…".into() });
-        self.install_error = None;
-    }
-
-    pub fn pump_install(&mut self) {
-        let Some(inst) = self.install.as_mut() else { return };
-        let mut done = None;
-        while let Ok(m) = inst.rx.try_recv() {
-            match m {
-                InstallMsg::Progress(f, line) => {
-                    inst.frac = f;
-                    inst.line = line;
-                }
-                InstallMsg::Done(r) => done = Some(r),
-            }
-        }
-        match done {
-            Some(Ok(())) => {
-                self.install = None;
-                self.out.push(Out::Toast(format!("jcode {} is installed", crate::jcode::VERSION)));
-                self.restart_engine();
-            }
-            Some(Err(e)) => {
-                self.install = None;
-                self.install_error = Some(e);
-            }
-            None => {}
         }
     }
 
@@ -1432,7 +1309,6 @@ impl CodeState {
         self.undo = None;
         self.rewinding = None;
         self.hist.clear();
-        self.msg_count = 0;
         self.todos = None;
         self.stopping = false;
     }
@@ -1487,8 +1363,8 @@ impl CodeState {
         self.send_cmd(Cmd::AttachSession { session_id: id.clone() });
         self.get_history(&id, Hist::Rebuild);
         self.send_cmd(Cmd::GetTodoState { session_id: id });
-        // its context size and unfinished tool calls (jcode's history has neither)
-        self.ctx_query = Some(CtxQuery { at: Instant::now() + CTX_QUERY_WAIT, tries: 0, sent: false });
+        // its context size and unfinished tool calls (the history has neither)
+        self.ctx_query = Some(CtxQuery { at: Instant::now() + CTX_QUERY_WAIT, sent: false });
     }
 
     pub fn get_history(&mut self, sid: &str, why: Hist) {
@@ -1580,14 +1456,9 @@ impl CodeState {
     }
 
     // ------------------------------------------------------------ actions
-    /// The model is up, or not needed: the demo engine runs without it unless
-    /// `LLM_PANEL_CODE_MOCK=model`.
+    /// The model is up.
     pub fn model_ok(&self, env: &Env) -> bool {
-        if let Some(up) = self.model_up_now().filter(|_| !self.is_mock()) {
-            return up;
-        }
-        let needs = !self.is_mock() || std::env::var("LLM_PANEL_CODE_MOCK").as_deref() == Ok("model");
-        !needs || (env.remote && self.remote_ok) || (env.status == Status::Ready && !env.remote)
+        self.model_up_now().unwrap_or(env.remote || env.status == Status::Ready)
     }
 
     pub fn can_send(&self, env: &Env) -> bool {
@@ -1764,13 +1635,9 @@ impl CodeState {
             self.note(Glyph::Undo, told_rejected(&rejected), Tone::Faint);
             self.save_unheard();
         }
-        // in Plan mode the agent hears, with each task, that it only reads and plans
-        if self.mode() == ApprovalMode::Plan {
-            content = plan::with_note(&content);
-        }
         self.mark_model();
         self.warm_up();
-        // (jcode now closes the unfinished calls; the rows stay as they are)
+        // (the engine now closes the unfinished calls; the rows stay as they are)
         self.unfinished.clear();
         self.ctx_query = None;
         self.running = true;
@@ -1824,7 +1691,7 @@ impl CodeState {
             }
             return;
         }
-        // an open question or plan goes at once (LLM Panel tells the agent the task was stopped)
+        // an open question or plan goes at once
         self.close_asks();
         self.pending_build = None;
         self.models.building = None;
@@ -2233,12 +2100,8 @@ impl CodeState {
             return;
         }
         self.arm_review();
-        // jcode doesn't wait for a snapshot, so a turn right after another keeps that one's: a new
-        // one could be too late. dsh holds the agent's calls until it's taken.
-        let holds = self.engine.as_ref().is_some_and(|e| e.name == "dsh");
-        if holds || !self.review.last_end.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
-            self.queue_job(Job::Prepare(Then::Nothing));
-        }
+        // (the engine holds the agent's calls until it's taken)
+        self.queue_job(Job::Prepare(Then::Nothing));
     }
 
     /// A snapshot is being taken, or is about to be.
@@ -2434,7 +2297,7 @@ impl CodeState {
             (Job::Prepare(Then::Nothing), Err(e)) => {
                 self.review.armed = false;
                 self.review.helper = false;
-                let what = if self.engine.as_ref().is_some_and(|e| e.name == "dsh") { "the agent can't change anything in this turn" } else { "this turn's changes can't be reviewed" };
+                let what = "the agent can't change anything in this turn";
                 self.note(Glyph::Warning, format!("Review mode couldn't take its snapshot, so {what}. {e}"), Tone::Err);
             }
             (Job::Reject(asked), r) => {
@@ -2476,7 +2339,7 @@ impl CodeState {
     }
 
     // ------------------------------------------------------------ events
-    /// Drains the engine, the install and the folder dialog. Call every frame, shown or not.
+    /// Drains the engine. Call every frame, shown or not.
     pub fn pump(&mut self, env: &Env) {
         self.sync_env(env);
         self.watch_model(env);
@@ -2486,7 +2349,6 @@ impl CodeState {
                 self.wake_in(Duration::from_millis(250));
             }
         }
-        self.pump_install();
         self.pump_pics(env);
         let evs = match self.engine.as_mut() {
             Some(e) => e.poll(),
@@ -2518,7 +2380,6 @@ impl CodeState {
     fn end_reviewed_task(&mut self) {
         self.review.armed = false;
         self.review.ended = true;
-        self.review.last_end = Some(Instant::now());
         self.list_changes(false);
     }
 
@@ -2534,7 +2395,6 @@ impl CodeState {
             return;
         }
         q.sent = true;
-        q.tries += 1;
         if let Some(sid) = self.session.clone() {
             self.send_cmd(Cmd::RuntimeCommand { session_id: sid, command: "context".into(), args: vec![] });
         }
@@ -2645,10 +2505,6 @@ impl CodeState {
                 self.sessions = sessions.clone();
                 return;
             }
-            Ev::JcodeBuild { project_switch } => {
-                self.jcode_switch = Some(*project_switch);
-                return;
-            }
             // kept for every session: they can come before the session is the open one
             Ev::McpReady { session_id, tool_count, failed_servers } => {
                 self.mcp.ready.insert(session_id.clone(), (*tool_count, failed_servers.clone()));
@@ -2685,12 +2541,12 @@ impl CodeState {
                         };
                         self.send_cmd(Cmd::SetApprovalMode { session_id: sid.clone(), mode });
                         // the Think level, before the first message: never assumed to be the level
-                        // jcode starts a session at
+                        // a session starts at
                         self.effort = None;
                         self.sync_effort(&sid);
-                        // shown by its task until jcode names it (a name set here would stop jcode's)
+                        // shown by its task until the engine names it
                         if session.title.is_none() {
-                            let title = agent::title_of(plan::strip_note(&text).unwrap_or(&text));
+                            let title = agent::title_of(&text);
                             self.title = Some(title.clone());
                             if let Some(s) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
                                 s.title = Some(title);
@@ -2719,16 +2575,6 @@ impl CodeState {
                 }
                 return;
             }
-            Ev::Error { code, message } if code == "mcp_blocked" => {
-                let message = message.clone();
-                self.take_back_unread(usize::MAX);
-                self.leave_session();
-                self.queued_send = None;
-                self.running = false;
-                self.refresh_mcp();
-                self.note(Glyph::Plug, message, Tone::Warn);
-                return;
-            }
             Ev::Error { code, message } if code == agent::REWIND_REFUSED => {
                 let message = message.clone();
                 self.rewind_refused(&message);
@@ -2745,16 +2591,6 @@ impl CodeState {
                 return;
             }
             Ev::Error { message, .. } => {
-                // jcode still busy with the session: ask again a little later (only a nicety)
-                if let Some(q) = self.ctx_query.as_mut().filter(|q| q.sent && message.contains("Retry this runtime command")) {
-                    if q.tries < CTX_QUERY_TRIES {
-                        q.sent = false;
-                        q.at = Instant::now() + CTX_QUERY_WAIT * (q.tries + 1);
-                    } else {
-                        self.ctx_query = None;
-                    }
-                    return;
-                }
                 if let Some(why) = compact_refusal(message).filter(|_| self.compacting) {
                     self.compacted();
                     self.note(Glyph::Compact, why, Tone::Faint);
@@ -2776,14 +2612,13 @@ impl CodeState {
         if !self.mine(&ev) {
             return;
         }
-        // (jcode doesn't say that it took a message: its first words do)
+        // (whatever the engine said of a message: its first words tell that it took it)
         if matches!(ev, Ev::ReasoningDelta { .. } | Ev::TextDelta { .. } | Ev::ToolStart { .. } | Ev::TurnDone { .. }) {
             self.on_way = None;
         }
         let project = self.project.clone();
         match ev {
             Ev::History { messages, .. } => {
-                self.msg_count = messages.len();
                 let mark = compaction_mark(&messages);
                 let changed = mark != self.compact_mark;
                 self.compact_mark = mark;
@@ -2798,8 +2633,8 @@ impl CodeState {
                         }
                     }
                     Some(Hist::Rewind) => self.rewind_with(messages),
-                    // after a turn: jcode compacts by itself when the context runs full
-                    Some(Hist::Count) if changed && self.compaction.is_none() => {
+                    // after a turn: the engine compacts by itself when the context runs full
+                    Some(Hist::Glance) if changed && self.compaction.is_none() => {
                         self.ctx_stale = false;
                         // it happened during the turn: above the turn's footer
                         let at = self.items.len() - matches!(self.items.last(), Some(Item::End { .. })) as usize;
@@ -2819,7 +2654,7 @@ impl CodeState {
                             self.note(Glyph::Compact, "Compacting is taking long. It finishes in the background; you can carry on.", Tone::Faint);
                         }
                     }
-                    Some(Hist::Count) | None => {}
+                    Some(Hist::Glance) | None => {}
                 }
             }
             Ev::AlwaysRules { rules, .. } => self.rules = rules,
@@ -2839,7 +2674,6 @@ impl CodeState {
                 self.todos = Some(state.todos);
                 self.show_plan();
             }
-            Ev::ContextCapChanged { effective_budget, .. } => self.budget = Some(effective_budget as u64),
             Ev::Compacted { message, .. } => {
                 // accepted, or refused with the reason
                 if let Some(why) = compact_refusal(&message) {
@@ -2879,7 +2713,7 @@ impl CodeState {
                 }
             }
             Ev::MessageAccepted { .. } => self.on_way = None,
-            Ev::TextDone { .. } | Ev::Ok | Ev::Unknown => {}
+            Ev::TextDone { .. } | Ev::Ok => {}
             Ev::ToolBackground { call_id, background, .. } => {
                 let runs = background.running();
                 if let Some(s) = self.step_mut(&call_id) {
@@ -2940,11 +2774,6 @@ impl CodeState {
                     }
                 }
             }
-            Ev::ToolOutputDelta { call_id, delta, .. } => {
-                if let Some(s) = self.step_mut(&call_id) {
-                    s.push_output(&delta);
-                }
-            }
             Ev::ToolDone { call_id, output, error, .. } => {
                 let stopping = self.stopping;
                 let mut failed = None;
@@ -2956,19 +2785,16 @@ impl CodeState {
                         None if sent_back(s, &output) => (String::new(), None),
                         _ => (output, error),
                     };
-                    // jcode ends a command it was told to stop as if it had finished
+                    // (a command told to stop can end as if it had finished)
                     let cut_short = stopping && error.is_none() && s.state == StepState::Running;
                     s.settle_input(project.as_deref());
-                    // (and says it succeeded: not shown for a command that was stopped)
-                    if !(cut_short && output.trim() == NO_OUTPUT) {
-                        s.push_output(&output);
-                    }
+                    s.push_output(&output);
                     s.request = None;
-                    // (LLM Panel closed its question or plan, if it was still open)
+                    // (its question or plan is closed, if it was still open)
                     s.ask = None;
                     s.open = s.open && s.state != StepState::Waiting && panel_kind(s).is_none();
                     s.secs = s.t0.map(|t| t.elapsed().as_secs_f64());
-                    // refused while its card was still up (stopped, or LLM Panel said no for it)
+                    // refused while its card was still up (stopped, or LocalLM said no for it)
                     if s.state == StepState::Waiting {
                         s.state = StepState::Denied;
                     }
@@ -3067,8 +2893,7 @@ impl CodeState {
                     Some(i) => i,
                     None => {
                         self.turn_steps += 1;
-                        let tool = if kind == QuestionKind::Plan { plan::PLAN_TOOL } else { plan::ASK_TOOL };
-                        let name = format!("mcp__{}__{tool}", plan::SERVER);
+                        let name = if kind == QuestionKind::Plan { PLAN_TOOL } else { ASK_TOOL }.to_string();
                         self.items.push(Item::Step(Box::new(Step::new(call_id.unwrap_or_else(|| request_id.clone()), name))));
                         self.items.len() - 1
                     }
@@ -3152,7 +2977,7 @@ impl CodeState {
                     if let Some(s) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
                         s.updated_at_ms = Some(now);
                     }
-                    self.get_history(&sid, Hist::Count);
+                    self.get_history(&sid, Hist::Glance);
                 }
             }
             Ev::SoftInterruptInjected { point, .. } => {
@@ -3194,9 +3019,8 @@ impl CodeState {
                     _ => {}
                 }
             }
-            Ev::ConnectionPhase { phase, .. } => self.phase = phase,
             // handled above
-            Ev::HelloOk { .. } | Ev::EngineDown { .. } | Ev::Error { .. } | Ev::Sessions { .. } | Ev::Attached { .. } | Ev::SessionRenamed { .. } | Ev::JcodeBuild { .. } | Ev::McpReady { .. } | Ev::Tools { .. } => {}
+            Ev::HelloOk { .. } | Ev::EngineDown { .. } | Ev::Error { .. } | Ev::Sessions { .. } | Ev::Attached { .. } | Ev::SessionRenamed { .. } | Ev::McpReady { .. } | Ev::Tools { .. } => {}
         }
     }
 
@@ -3375,7 +3199,7 @@ impl CodeState {
             match m.role.as_str() {
                 "user" if !m.content.trim().is_empty() || !m.images.is_empty() => {
                     let pics: Vec<Pic> = m.images.into_iter().map(|(mime, data)| Pic::new(mime, data)).collect();
-                    let content = plan::strip_note(&m.content).unwrap_or(&m.content);
+                    let content = m.content.as_str();
                     match split_rejected(content) {
                         Some((text, files)) => {
                             let text = typed_with_pics(text, pics.len()).to_string();
@@ -3401,17 +3225,11 @@ impl CodeState {
                         self.items.push(Item::Step(Box::new(s)));
                         continue;
                     }
-                    if s.name == "exit_plan_mode" && m.content.starts_with(plan::DSH_APPROVED) {
+                    if s.name == PLAN_TOOL && m.content.starts_with(plan::DSH_APPROVED) {
                         s.reply = Some(plan::APPROVED.into());
                         s.output.clear();
                     }
-                    // what jcode stores for a call its gate refused, or a tool that failed
-                    if let Some(why) = m.content.strip_prefix("Error: Tool call blocked by pre_tool hook:") {
-                        s.state = StepState::Denied;
-                        if why.contains("user denied") {
-                            s.decision = Some(PermissionDecision::Deny);
-                        }
-                    } else if let Some(why) = m.content.strip_prefix("Error: ").filter(|w| is_plan_refusal(w)) {
+                    if let Some(why) = m.content.strip_prefix("Error: ").filter(|w| is_plan_refusal(w)) {
                         // Plan mode refused it at the gate: it never ran
                         s.output.clear();
                         s.state = StepState::Denied;
@@ -3423,7 +3241,7 @@ impl CodeState {
                         s.decision = why.starts_with(USER_DENIED).then_some(PermissionDecision::Deny);
                         s.error = Some(why.trim().to_string());
                     } else if m.content.trim_start_matches("Error: ").starts_with(TOOL_MISSING) {
-                        // the stand-in result jcode gives a call that never finished
+                        // the stand-in result of a call that never finished
                         s.output.clear();
                         s.mark_unfinished();
                     } else if m.content.starts_with("Error: ") && s.kind() != Kind::Run {
@@ -3465,13 +3283,11 @@ impl CodeState {
     /// Second half of "Rewind last turn": cut before the last message the user sent, put its words
     /// and pictures back in the composer, and reload.
     ///
-    /// jcode can't take back a session's first message: its rewind keeps one at least (its own
-    /// `/rewind N` starts at 1). So rewinding the first turn starts a new session, as jcode's
-    /// `/clear` does, and leaves this one as it was: Resume session still lists it, and Undo rewind
+    /// A session's first message can't be taken back: a rewind keeps one at least. So rewinding the
+    /// first turn starts a new session and leaves this one as it was: Resume session still lists it, and Undo rewind
     /// goes back to it.
     pub fn rewind_with(&mut self, messages: Vec<HistoryMessage>) {
         let Some(sid) = self.session.clone() else { return };
-        // (not a row that only labels a tool's picture: see `HistoryMessage::is_prompt`)
         let Some(last_user) = messages.iter().rposition(HistoryMessage::is_prompt) else {
             self.out.push(Out::Toast("Nothing to rewind".into()));
             return;
@@ -3488,7 +3304,7 @@ impl CodeState {
             put.pics = self.pics.clone();
         }
         self.focus_input = true;
-        // jcode counts only user and assistant messages
+        // (only user and assistant messages count)
         let keep = messages[..last_user].iter().filter(|m| m.role == "user" || m.role == "assistant").count();
         if keep == 0 {
             self.leave_session();
@@ -3502,7 +3318,7 @@ impl CodeState {
         self.get_history(&sid, Hist::Rebuild);
     }
 
-    /// jcode refused the rewind just asked for, saying `why`: the message stays in the session, so
+    /// The engine refused the rewind just asked for, saying `why`: the message stays in the session, so
     /// its words and pictures leave the composer again (unless they were changed meanwhile), and
     /// the transcript, which is as it was, isn't reloaded (that would wipe the note).
     pub fn rewind_refused(&mut self, why: &str) {
@@ -3516,7 +3332,7 @@ impl CodeState {
         }
         self.undo = put.undo;
         if let Some(h) = self.hist.iter_mut().find(|h| **h == Hist::Rebuild) {
-            *h = Hist::Count;
+            *h = Hist::Glance;
         }
         let why = why.trim().trim_end_matches('.');
         self.note(Glyph::Warning, format!("Couldn't rewind: the coding agent said \"{why}\". Nothing was removed."), Tone::Err);
@@ -3591,12 +3407,6 @@ impl CodeState {
             Act::Think(e) => {
                 self.think = e;
                 self.out.push(Out::Think(e));
-            }
-            Act::Install => self.start_install(),
-            Act::CancelInstall => {
-                if let Some(i) = &self.install {
-                    i.cancel.store(true, Ordering::Relaxed);
-                }
             }
             Act::Revoke(rule) => {
                 if let Some(sid) = self.session.clone() {
@@ -4000,24 +3810,9 @@ pub fn secs_label(s: f64) -> String {
     if s < 60.0 { format!("{s:.1}s") } else { format!("{}m {:02}s", (s / 60.0) as u64, (s % 60.0) as u64) }
 }
 
-/// How many matches a search found: jcode's agentgrep says so in its header ("matches: 3 in 2
-/// files"); other search tools list one per line.
-pub fn search_count(output: &str) -> usize {
-    output
-        .lines()
-        .find_map(|l| l.strip_prefix("matches: ").and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse().ok()))
-        .unwrap_or_else(|| output.lines().filter(|l| !l.trim().is_empty()).count())
-}
-
-/// jcode answers a refused Compact with a markdown status report; this keeps only its reason, in
-/// plain words.
+/// Why a compaction was refused, if this is a refusal ("Cannot compact: …").
 pub fn compact_refusal(message: &str) -> Option<String> {
-    let reason = message.split("Cannot compact:").nth(1)?.trim_start_matches('*').trim();
-    let reason = reason.lines().next().unwrap_or_default().replace("**", "");
-    if let Some(pct) = reason.strip_prefix("Context usage too low (").and_then(|r| r.split(')').next()) {
-        return Some(format!("Nothing to compact yet: the session uses only {pct} of the context."));
-    }
-    Some(reason.trim().to_string())
+    Some(message.split("Cannot compact:").nth(1)?.trim().lines().next().unwrap_or_default().trim().to_string())
 }
 
 fn now_ms() -> i64 {
@@ -4029,38 +3824,26 @@ pub const USER_DENIED: &str = "The user denied this tool call.";
 /// How LocalLM's words for a call it never let run end (`dsh::backend`, `dsh::gate`).
 const NOT_RUN: &str = "so this tool call was not run.";
 
-/// The words of Plan mode's refusals at the gate (`dsh::policy`, `jcode`): "Blocked: LocalLM is in
-/// Plan mode, which is read-only, …" (or LLM Panel, in sessions from before the rename).
+/// The words of Plan mode's refusals at the gate (`dsh::policy`): "Blocked: LocalLM is in
+/// Plan mode, which is read-only, …" (or LLM Panel, LocalLM's name before, in older sessions).
 pub fn is_plan_refusal(text: &str) -> bool {
     text.starts_with("Blocked: ") && text.contains(" is in Plan mode, which is read-only")
 }
 
-/// The text jcode gives a tool call that never finished, once the session goes on.
+/// The text the engine gives a tool call that never finished, once the session goes on.
 pub const TOOL_MISSING: &str = "Tool output missing (session interrupted";
-/// jcode's result for a command that printed nothing (also for one it was told to stop).
-pub const NO_OUTPUT: &str = "Command completed successfully (no output)";
 
-/// jcode's note at the top of a compacted session's history, which changes with each compaction.
+/// The engine's note in a compacted session's history (`dsh::conv::COMPACTED`), which changes with each compaction.
 pub fn compaction_mark(messages: &[HistoryMessage]) -> Option<String> {
-    messages.iter().find(|m| m.role == "system" && m.content.starts_with("Earlier conversation compacted")).map(|m| m.content.clone())
+    messages.iter().find(|m| m.role == "system" && m.content.starts_with(COMPACTED)).map(|m| m.content.clone())
 }
 
-/// What the transcript says for jcode's compaction note (`None` for its other system rows).
+/// What the transcript says for that note (`None` for other system rows).
 pub fn compaction_note(content: &str) -> Option<String> {
-    let rest = content.strip_prefix("Earlier conversation compacted")?;
-    // "- 12 older historical messages hidden. …" / "- 12 historical messages hidden from the UI. …"
-    let hidden = rest
-        .split(" historical messages hidden")
-        .next()
-        .filter(|_| rest.contains(" historical messages hidden"))
-        .and_then(|head| head.split_whitespace().filter_map(|w| w.parse::<usize>().ok()).last());
-    Some(match hidden {
-        Some(n) => format!("Older messages were compacted to make room; {n} of them aren't shown."),
-        None => "Older messages were compacted to make room.".to_string(),
-    })
+    content.starts_with(COMPACTED).then(|| "Older messages were compacted to make room.".to_string())
 }
 
-/// Hides plan updates that failed when a later one in the same turn worked (jcode retries them;
+/// Hides plan updates that failed when a later one in the same turn worked (the model tried again;
 /// the failure is noise once it's fixed). Returns how many were hidden.
 pub fn drop_retried_plans(items: &mut Items) -> usize {
     let mut drop = vec![false; items.len()];
@@ -4177,7 +3960,7 @@ pub fn step_label(s: &Step, project: Option<&str>) -> (Glyph, String, String) {
             (Glyph::Web, verb, target)
         }
         Kind::Mcp if panel_tool(s) == Some(plan::SHOT_TOOL) => {
-            let delay = call_args(s)["delay_seconds"].as_f64().unwrap_or(0.0).clamp(0.0, 60.0);
+            let delay = s.input["delay_seconds"].as_f64().unwrap_or(0.0).clamp(0.0, 60.0);
             let asking = || "your desktop may ask you to allow it".to_string();
             let note = match crate::shot::phase(&s.call_id).filter(|_| s.state == StepState::Running) {
                 Some(Phase::Asking) => asking(),
@@ -4191,19 +3974,8 @@ pub fn step_label(s: &Step, project: Option<&str>) -> (Glyph, String, String) {
             (Glyph::Camera, pick("Taking a screenshot", "Take a screenshot", "Took a screenshot", "Screenshot failed", "Didn't take a screenshot"), note)
         }
         Kind::Mcp => {
-            let action = if s.name == "mcp" { s.input["action"].as_str().unwrap_or_default() } else { s.name.trim_start_matches("mcp_") };
-            let called = crate::mcp::split_tool(&s.name).or_else(|| {
-                let (server, tool) = (s.input["server"].as_str()?, s.input["tool"].as_str()?);
-                (action == "call").then(|| (mcp::call_tool(server, tool).to_string(), server.to_string()))
-            });
-            match called {
-                Some((tool, server)) => (Glyph::Plug, pick("Using", "Use", "Used", "Failed:", "Didn't use"), format!("{tool}  ·  {server}")),
-                None if action == "search" || action == "list" => {
-                    let q = str_arg(&["query"]);
-                    (Glyph::Plug, pick("Looking up MCP tools", "Look up MCP tools", "Looked up MCP tools", "MCP lookup failed", "Didn't look up MCP tools"), q)
-                }
-                None => (Glyph::Plug, format!("MCP {action}"), str_arg(&["server"])),
-            }
+            let called = mcp::split_tool(&s.name).map_or(s.name.clone(), |(tool, server)| format!("{tool}  ·  {server}"));
+            (Glyph::Plug, pick("Using", "Use", "Used", "Failed:", "Didn't use"), called)
         }
         Kind::Other => {
             let target = s.input.as_object().and_then(|m| m.values().find_map(|v| v.as_str().map(|x| first_line(x, 80)))).unwrap_or_default();
@@ -4224,28 +3996,21 @@ pub fn has_details(s: &Step) -> bool {
     }
 }
 
-/// Which of LLM Panel's own tools a call is, if it is one (called by name, or through jcode's
-/// `mcp` tool).
+/// Which of LocalLM's own tools a call is, if it is one.
 pub fn panel_tool(s: &Step) -> Option<&str> {
-    match s.name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
-        Some((server, tool)) if server == plan::SERVER => Some(tool),
-        Some(_) => None,
-        None if s.name == "mcp" && s.input["server"].as_str() == Some(plan::SERVER) => s.input["tool"].as_str().map(|t| mcp::call_tool(plan::SERVER, t)),
-        None => None,
-    }
+    let (server, tool) = s.name.strip_prefix("mcp__")?.split_once("__")?;
+    (server == plan::SERVER).then_some(tool)
 }
 
-/// Which of LLM Panel's questions a call is, if it is one.
+/// dsh's tool for a question to the user, and the one for a finished plan.
+pub const ASK_TOOL: &str = "ask_user_question";
+pub const PLAN_TOOL: &str = "exit_plan_mode";
+
+/// Whether a call puts something to the user, and what.
 pub fn panel_kind(s: &Step) -> Option<QuestionKind> {
     match s.name.as_str() {
-        // dsh's own two
-        "ask_user_question" => return Some(QuestionKind::Ask),
-        "exit_plan_mode" => return Some(QuestionKind::Plan),
-        _ => {}
-    }
-    match panel_tool(s)? {
-        plan::ASK_TOOL => Some(QuestionKind::Ask),
-        plan::PLAN_TOOL => Some(QuestionKind::Plan),
+        ASK_TOOL => Some(QuestionKind::Ask),
+        PLAN_TOOL => Some(QuestionKind::Plan),
         _ => None,
     }
 }
@@ -4253,11 +4018,9 @@ pub fn panel_kind(s: &Step) -> Option<QuestionKind> {
 /// The questions a call asks, each with what the user answered (dsh asks several in one call; its
 /// result has the answers).
 pub fn questions(s: &Step) -> Vec<(String, Option<String>)> {
-    let args = call_args(s);
-    let Some(asked) = args["questions"].as_array() else {
-        let q = args["question"].as_str().unwrap_or_default().trim().to_string();
-        let a = plan::answer_in(told(s)).map(str::to_string);
-        return if q.is_empty() && a.is_none() { vec![] } else { vec![(q, a)] };
+    let Some(asked) = s.input["questions"].as_array() else {
+        // (its input isn't here yet)
+        return plan::answer_in(told(s)).map(|a| (String::new(), Some(a.to_string()))).into_iter().collect();
     };
     let result: Value = serde_json::from_str(s.output.trim()).unwrap_or_default();
     let answers = result["answers"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -4278,16 +4041,11 @@ pub fn questions(s: &Step) -> Vec<(String, Option<String>)> {
 /// Takes a plan the user sent back for what it is: an answer, not a failure of the call. `result` is
 /// what dsh gave; whether it was that.
 fn sent_back(s: &mut Step, result: &str) -> bool {
-    let Some(words) = plan::dsh_sent_back(result).filter(|_| s.name == "exit_plan_mode") else { return false };
+    let Some(words) = plan::dsh_sent_back(result).filter(|_| s.name == PLAN_TOOL) else { return false };
     s.reply = Some(plan::keep(words));
     s.output.clear();
     s.error = None;
     true
-}
-
-/// A call's own arguments (jcode's `mcp` tool carries them in `arguments`).
-pub fn call_args(s: &Step) -> &Value {
-    if s.name == "mcp" { &s.input["arguments"] } else { &s.input }
 }
 
 /// What the agent was told: the call's result, or the user's answer while it's on its way.
@@ -4473,7 +4231,7 @@ pub(crate) mod tests {
 
     /// Engines that take commands and do nothing.
     pub(super) fn idle_starter() -> Starter {
-        Box::new(|_| Box::new(Recorder(Default::default())))
+        Box::new(|| Box::new(Recorder(Default::default())))
     }
 
     fn screen() -> CodeState {
@@ -4650,8 +4408,7 @@ pub(crate) mod tests {
         c.answer(2, PermissionDecision::Allow);
         assert_eq!(c.waiting(), None);
         c.on_event(Ev::ToolExec { session_id: sid(), call_id: "c1".into(), name: "bash".into() });
-        c.on_event(Ev::ToolOutputDelta { session_id: sid(), call_id: "c1".into(), delta: "a\n".into() });
-        c.on_event(Ev::ToolDone { session_id: sid(), call_id: "c1".into(), name: "bash".into(), output: "b\n".into(), error: None });
+        c.on_event(Ev::ToolDone { session_id: sid(), call_id: "c1".into(), name: "bash".into(), output: "a\nb\n".into(), error: None });
         let Item::Step(s) = &c.items[2] else { panic!() };
         assert_eq!((s.state, s.output.as_str(), s.input["command"].as_str()), (StepState::Done, "a\nb\n", Some("ls")));
         let Item::Text { text, .. } = &c.items[1] else { panic!() };
@@ -4659,14 +4416,6 @@ pub(crate) mod tests {
         c.on_event(Ev::TurnDone { session_id: sid(), success: Some(true), stop_reason: None });
         assert!(!c.running);
         assert!(matches!(c.items.last(), Some(Item::End { ok: true, steps: 1, .. })));
-    }
-
-    #[test]
-    fn search_counts_come_from_agentgreps_header() {
-        let real = "query: def line_total\nmatches: 1 in 1 files\n\ninvoice.py\n  symbols: 6 total, 1 matched, 5 other\n    - function line_total @ 4-8\n";
-        assert_eq!(search_count(real), 1);
-        assert_eq!(search_count("a.py:3: x\nb.py:9: x\n"), 2);
-        assert_eq!(search_count(""), 0);
     }
 
     /// A session read back says who wrote what: the message heads the turn with that model's name, a
@@ -4692,10 +4441,8 @@ pub(crate) mod tests {
 
     #[test]
     fn compact_refusals_are_said_plainly() {
-        let real = "**Context Status:**\n• Messages: 34 (active), 34 (total history)\n• Token usage: ~25k (estimate ~25k) / 262k (9.6%)\n• Has summary: no\n• Compacting: no\n\n⚠ **Cannot compact:** Context usage too low (9.6%) - nothing to compact";
-        assert_eq!(compact_refusal(real).as_deref(), Some("Nothing to compact yet: the session uses only 9.6% of the context."));
-        let few = "⚠ **Cannot compact:** Not enough messages to compact (have 4, need more than 10)";
-        assert_eq!(compact_refusal(few).as_deref(), Some("Not enough messages to compact (have 4, need more than 10)"));
+        assert_eq!(compact_refusal("Cannot compact: Nothing to compact yet.").as_deref(), Some("Nothing to compact yet."));
+        assert_eq!(compact_refusal("Cannot compact: DeepSeek Harness refused.").as_deref(), Some("DeepSeek Harness refused."));
         assert_eq!(compact_refusal("model not found"), None);
     }
 
@@ -4762,7 +4509,7 @@ pub(crate) mod tests {
         c.session = Some("s".into());
         c.running = true;
         c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: "c1".into(), name: "edit".into() });
-        // jcode's own stream may lag or differ: the gate's copy wins
+        // the engine's own stream may lag or differ: the gate's copy wins
         let input = serde_json::json!({"file_path": "a.txt", "edits": [{"old_string": "two", "new_string": "2"}], "intent": "Use digits"});
         c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: "gate-1".into(), tool_name: "edit".into(), description: "Use digits".into(), call_id: Some("c1".into()), input: Some(input), reason: None });
         let Item::Step(s) = &c.items[0] else { panic!() };
@@ -4839,7 +4586,6 @@ pub(crate) mod tests {
         assert_eq!(got[0], Cmd::Rewind { session_id: "s".into(), message_index: 2 });
         assert_eq!(got[1], Cmd::GetHistory { session_id: "s".into() });
         assert_eq!(c.input, "second", "the removed message goes back to the composer");
-        assert_eq!(c.msg_count, 6);
     }
 
     #[test]
@@ -4850,7 +4596,6 @@ pub(crate) mod tests {
             n_ctx: 262_144,
             model_name: "m".into(),
             model_id: "qwen4-unbound".into(),
-            port: 8080,
             remote: false,
             think: Effort::Off,
             memory: false,
@@ -4868,16 +4613,15 @@ pub(crate) mod tests {
         assert_eq!(got[2], Cmd::SetReasoningEffort { session_id: "s".into(), effort: "none".into() });
         assert_eq!(got[3], Cmd::SendMessage { session_id: "s".into(), content: "go".into(), images: vec![] });
         assert_eq!(c.title.as_deref(), Some("go"));
-        // unchanged: nothing more to say; the server's context reaches the engine
+        // unchanged: nothing more to say
         c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
         c.input = "again".into();
         c.send(&env);
         let got = sent(&log, 6);
         assert_eq!(got[4], Cmd::GetHistory { session_id: "s".into() });
         assert_eq!(got[5], Cmd::SendMessage { session_id: "s".into(), content: "again".into(), images: vec![] });
-        assert_eq!(c.n_ctx.load(Ordering::Relaxed), 262_144);
-        // a remote profile can't run the agent
-        assert!(!c.model_ok(&Env { remote: true, ..env }));
+        // a remote profile works whatever the local server does
+        assert!(c.model_ok(&Env { remote: true, status: Status::Stopped, ..env }));
     }
 
     /// The (session, reasoning effort) pairs sent from the last message up to the one that says
@@ -4899,7 +4643,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn each_think_level_reaches_jcode() {
+    fn each_think_level_reaches_the_engine() {
         let (mut c, log) = recorded();
         let env = test_env();
         // the reasoning efforts sent from the last message up to the one that says `text`
@@ -4922,7 +4666,7 @@ pub(crate) mod tests {
             say(&mut c, level, want);
             assert_eq!(efforts_before(want), [want], "{level:?}");
         }
-        // jcode's report of the level the session has changes nothing
+        // the engine's report of the level the session has changes nothing
         c.on_event(Ev::ModelInfo { session_id: "s".into(), provider: None, model: None, reasoning_effort: Some("high".into()) });
         say(&mut c, Effort::High, "same");
         assert!(efforts_before("same").is_empty());
@@ -4930,8 +4674,7 @@ pub(crate) mod tests {
         c.on_event(Ev::ModelInfo { session_id: "s".into(), provider: None, model: None, reasoning_effort: Some("low".into()) });
         say(&mut c, Effort::High, "moved");
         assert_eq!(efforts_before("moved"), ["high"]);
-        // a new session that comes back at another level (here Low, as when jcode handed back the
-        // session just left): the level still goes before the first message
+        // a new session that comes back at another level (here Low): the level still goes before the first message
         say(&mut c, Effort::Low, "at low");
         c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
         c.new_session();
@@ -4944,9 +4687,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_resumed_session_is_told_the_think_level() {
-        // seen with the real jcode: resumed where a session at Max had been, jcode reported it at
-        // Max too (while loading it, it gives the last session's level), so Max was never sent and
-        // the session ran at its own level
+        // a report from before it was told is no reason not to tell it
         let (mut c, log) = recorded();
         let env = Env { think: Effort::Max, ..test_env() };
         let dir = project_dir("resume-think");
@@ -4999,18 +4740,12 @@ pub(crate) mod tests {
         let (mut c, log) = recorded();
         c.sessions = vec![SessionInfo { session_id: "s".into(), title: None, working_dir: None, status: "idle".into(), updated_at_ms: None }];
         c.resume("s".into());
-        // asked a moment after the attach; asked again while jcode says it's busy
-        for n in [4, 5] {
+        // asked a moment after the attach, once
+        for _ in 0..2 {
             c.ctx_query.as_mut().unwrap().at = Instant::now();
             c.poll_ctx_query();
-            let got = sent(&log, n);
-            assert_eq!(got.len(), n);
-            assert_eq!(got[n - 1], Cmd::RuntimeCommand { session_id: "s".into(), command: "context".into(), args: vec![] });
-            if n == 4 {
-                c.on_event(Ev::Error { code: "internal".into(), message: "Session is busy. Retry this runtime command after the current turn.".into() });
-                assert!(c.items.is_empty(), "no error line for it");
-            }
         }
+        assert_eq!(sent(&log, 4)[3..], [Cmd::RuntimeCommand { session_id: "s".into(), command: "context".into(), args: vec![] }]);
         // the context reply can come before the history
         let data = serde_json::json!({ "messages": [
             { "role": "user", "content": [{ "type": "text", "text": "run it" }] },
@@ -5114,7 +4849,7 @@ pub(crate) mod tests {
         c.on_event(Ev::EngineDown { reason: DownReason::Exited, message: "DeepSeek Harness stopped.".into() });
         c.restart_engine();
         assert_eq!(c.reattach.as_deref(), Some("s"));
-        c.on_event(Ev::HelloOk { version: 1, server: "dsh".into(), capabilities: vec![] });
+        c.on_event(Ev::HelloOk { server: "dsh".into() });
         assert_eq!(c.session.as_deref(), Some("s"), "the same session, not a new one");
         // a dsh that died before it saved the title lists the session without one…
         c.on_event(Ev::Sessions { sessions: vec![info(None)] });
@@ -5126,7 +4861,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn jcodes_stand_in_result_shows_as_not_finished() {
+    fn a_stand_in_result_shows_as_not_finished() {
         let mut c = screen();
         c.session = Some("s".into());
         c.hist.push_back(Hist::Rebuild);
@@ -5169,25 +4904,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn compaction_is_followed_until_jcode_has_done_it() {
+    fn compaction_is_followed_until_the_history_says_so() {
         let (mut c, log) = recorded();
         c.session = Some("s".into());
         c.ctx_used = Some(20_583);
         c.compact();
         assert!(c.compacting);
-        let accepted = "**Context Status:**\n• Messages: 18 (active)\n\n📦 **Compacting context** (manual) — summarizing older messages in the background to stay within the context window.";
+        let accepted = "Compacted the conversation.";
         c.on_event(Ev::Compacted { session_id: "s".into(), message: accepted.into() });
         assert!(c.compacting && c.compaction.is_some());
-        assert!(!c.items.iter().any(|it| matches!(it, Item::Note { text, .. } if text.contains("**"))), "no raw markdown");
         // not done yet: the history has no note about it
         c.compaction.as_mut().unwrap().next = Instant::now();
         c.poll_compaction();
         assert_eq!(sent(&log, 2)[1], Cmd::GetHistory { session_id: "s".into() });
         c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("user", "a")] });
         assert!(c.compacting, "still compacting");
-        // done: jcode's note appears
+        // done: the note appears
         c.hist.push_back(Hist::Compaction);
-        let note = "Earlier conversation compacted - showing all 7 compacted historical messages. Redraw may be slower while this view is open. Hidden user prompts: 0.";
+        let note = "Earlier conversation compacted (at event 7): the messages before this were summarized for the model.";
         c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("system", note), msg("user", "a")] });
         assert!(!c.compacting && c.compaction.is_none());
         assert!(c.ctx_stale, "the meter waits for the next reply");
@@ -5214,7 +4948,7 @@ pub(crate) mod tests {
         c.running = false;
         // refused: said plainly, nothing left waiting
         c.compact();
-        c.on_event(Ev::Compacted { session_id: "s".into(), message: "⚠ **Cannot compact:** Context usage too low (9.6%) - nothing to compact".into() });
+        c.on_event(Ev::Compacted { session_id: "s".into(), message: "Cannot compact: Nothing to compact yet.".into() });
         assert!(!c.compacting && c.compaction.is_none());
     }
 
@@ -5222,27 +4956,26 @@ pub(crate) mod tests {
     fn compaction_during_a_task_is_mentioned_once() {
         let mut c = screen();
         c.session = Some("s".into());
-        c.hist.push_back(Hist::Count);
+        c.hist.push_back(Hist::Glance);
         c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("user", "a")] });
         assert!(c.items.is_empty());
-        let note = "Earlier conversation compacted - showing all 4 compacted historical messages. Redraw may be slower while this view is open. Hidden user prompts: 0.";
+        let note = "Earlier conversation compacted (at event 4): the messages before this were summarized for the model.";
         for _ in 0..2 {
-            c.hist.push_back(Hist::Count);
+            c.hist.push_back(Hist::Glance);
             c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("system", note), msg("user", "a")] });
         }
         let notes = c.items.iter().filter(|it| matches!(it, Item::Note { text, .. } if text.contains("compacted"))).count();
         assert_eq!(notes, 1);
         // after a turn: above its footer
         c.items = vec![Item::User { text: "go".into(), pics: vec![], steer: false, queued: false, by: None }, Item::End { secs: 1.0, ok: true, steps: 1 }].into();
-        c.hist.push_back(Hist::Count);
+        c.hist.push_back(Hist::Glance);
         c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("system", &note.replace('4', "9")), msg("user", "a")] });
         assert!(matches!(&c.items[1], Item::Note { .. }) && matches!(&c.items[2], Item::End { .. }));
-        // a resumed session says it where jcode's note is
+        // a resumed session says it where the note is
         c.hist.push_back(Hist::Rebuild);
         c.on_event(Ev::History { session_id: "s".into(), messages: vec![msg("system", note), msg("user", "a"), msg("system", "📝 Todo reminder: asked the agent to start a plan")] });
         assert!(matches!(&c.items[0], Item::Note { text, .. } if text == "Older messages were compacted to make room."));
         assert_eq!(c.items.len(), 2, "other system rows aren't shown");
-        assert_eq!(compaction_note("Earlier conversation compacted - 12 older historical messages hidden. Showing 4 compacted messages.").as_deref(), Some("Older messages were compacted to make room; 12 of them aren't shown."));
         assert_eq!(compaction_note("📝 Todo reminder"), None);
     }
 
@@ -5400,7 +5133,7 @@ pub(crate) mod tests {
         let parked = |c: &mut CodeState| {
             c.reattach = c.session.take();
             c.parked = true;
-            c.on_event(Ev::HelloOk { version: 1, server: "x".into(), capabilities: vec![] });
+            c.on_event(Ev::HelloOk { server: "x".into() });
         };
         let history = |more: &[&str]| {
             let mut h = vec![msg("user", "look it up"), tool_msg("w", "web_search", json!({"query": "q"}), "found"), msg("assistant", "Here it is.")];
@@ -5480,14 +5213,18 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// One of LLM Panel's own calls in session `s`, as jcode reports it, up to its question.
+    /// A call of dsh's that puts a question or a plan to the user, in session `s`, up to its card.
     fn panel_call(c: &mut CodeState, call: &str, kind: QuestionKind, input: Value) {
-        let tool = if kind == QuestionKind::Plan { plan::PLAN_TOOL } else { plan::ASK_TOOL };
-        let name = format!("mcp__{}__{tool}", plan::SERVER);
+        let name = if kind == QuestionKind::Plan { PLAN_TOOL } else { ASK_TOOL }.to_string();
+        let options: Vec<String> = input["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+        let text = input["question"].as_str().or(input["plan"].as_str()).unwrap().to_string();
+        let input = match kind {
+            QuestionKind::Plan => input,
+            QuestionKind::Ask => json!({"questions": [{"id": "q", "question": text, "options": options.iter().map(|o| json!({"label": o})).collect::<Vec<_>>()}]}),
+        };
         c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: call.into(), name: name.clone() });
         c.on_event(Ev::ToolInputDelta { session_id: "s".into(), call_id: call.into(), delta: input.to_string() });
         c.on_event(Ev::ToolExec { session_id: "s".into(), call_id: call.into(), name });
-        let (text, options) = plan::read_input(tool, &input).unwrap();
         c.on_event(Ev::Question { session_id: "s".into(), request_id: format!("q-{call}"), call_id: Some(call.into()), kind, text, options });
     }
 
@@ -5535,7 +5272,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn messages_sent_in_plan_mode_carry_the_note_and_lose_it_on_resume() {
+    fn messages_sent_in_plan_mode_are_the_users_words() {
         let (mut c, log) = recorded();
         let env = test_env();
         c.projects = vec!["/p".into()];
@@ -5546,14 +5283,14 @@ pub(crate) mod tests {
         c.input = "Add a flag".into();
         c.send(&env);
         let cmds = sent(&log, 3);
-        assert_eq!(cmds.last(), Some(&Cmd::SendMessage { session_id: "s".into(), content: plan::with_note("Add a flag"), images: vec![] }));
+        assert_eq!(cmds.last(), Some(&Cmd::SendMessage { session_id: "s".into(), content: "Add a flag".into(), images: vec![] }));
         assert!(matches!(c.items.last(), Some(Item::User { text, .. }) if text == "Add a flag"));
         // steering adds nothing
         c.input = "only src/".into();
         c.send(&env);
         assert_eq!(sent(&log, 4).last(), Some(&Cmd::SoftInterrupt { session_id: "s".into(), content: "only src/".into(), images: vec![], urgent: false }));
         // resumed, the user's words are shown alone
-        c.rebuild(vec![msg("user", &plan::with_note(&format!("fix it{}", rejected_note(&["a.py".into()])))), msg("assistant", "ok")]);
+        c.rebuild(vec![msg("user", &format!("fix it{}", rejected_note(&["a.py".into()]))), msg("assistant", "ok")]);
         assert!(matches!(&c.items[0], Item::User { text, .. } if text == "fix it"));
         assert!(matches!(&c.items[1], Item::Note { text, .. } if text == "Told the agent you rejected its changes to a.py."));
     }
@@ -5581,16 +5318,16 @@ pub(crate) mod tests {
         assert_eq!(sent(&log, 2).last(), Some(&answer_cmd("c2", plan::answered("Keep the old API too"))));
         assert!(!c.items.iter().any(|it| matches!(it, Item::User { .. })));
         // the call's result arrives: the row keeps the answer
-        c.on_event(Ev::ToolDone { session_id: "s".into(), call_id: "c2".into(), name: String::new(), output: plan::answered("Keep the old API too"), error: None });
+        c.on_event(Ev::ToolDone { session_id: "s".into(), call_id: "c2".into(), name: String::new(), output: r#"{"answers":[{"id":"q","selected":[],"custom":"Keep the old API too"}]}"#.into(), error: None });
         let Item::Step(s) = &c.items[1] else { panic!() };
-        assert_eq!((s.state, plan::answer_in(told(s))), (StepState::Done, Some("Keep the old API too")));
+        assert_eq!((s.state, questions(s)), (StepState::Done, vec![("Anything else?".to_string(), Some("Keep the old API too".to_string()))]));
         // Stop closes an open question at once
         panel_call(&mut c, "c3", QuestionKind::Ask, json!({"question": "Sure?", "options": ["Yes"]}));
         c.cancel();
         assert_eq!(c.open_question(), None);
         let cmds = sent(&log, 3);
         assert_eq!(cmds.last(), Some(&Cmd::Cancel { session_id: "s".into() }));
-        // closed by LLM Panel (the turn ended): no card is left
+        // closed (the turn ended): no card is left
         c.running = true;
         panel_call(&mut c, "c4", QuestionKind::Ask, json!({"question": "Again?"}));
         c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(false), stop_reason: None });
@@ -5958,7 +5695,7 @@ pub(crate) mod tests {
         HistoryMessage { images, ..msg("user", content) }
     }
 
-    /// Pictures go with the message as jcode takes them (MIME type and base64), show above it, and
+    /// Pictures go with the message as the engine takes them (MIME type and base64), show above it, and
     /// steer too. A message of pictures alone gets a line of text, which the transcript leaves out.
     #[test]
     fn pictures_go_with_the_message() {
@@ -5996,7 +5733,7 @@ pub(crate) mod tests {
     }
 
     /// A resumed session shows the pictures each message carried; rewinding puts the message's words
-    /// and pictures back in the composer, without LLM Panel's own notes.
+    /// and pictures back in the composer, without LocalLM's own notes.
     #[test]
     fn pictures_come_back_on_resume_and_rewind() {
         let (mut c, log) = recorded();
@@ -6006,7 +5743,7 @@ pub(crate) mod tests {
         let history = vec![
             with_images("See the attached picture.", vec![("image/png".into(), png.clone())]),
             msg("assistant", "A blue square."),
-            with_images(&plan::with_note(&format!("Make it red{}", rejected_note(&["a.py".into()]))), vec![("image/png".into(), png.clone()), ("image/png".into(), png.clone())]),
+            with_images(&format!("Make it red{}", rejected_note(&["a.py".into()])), vec![("image/png".into(), png.clone()), ("image/png".into(), png.clone())]),
             msg("assistant", "Planned."),
         ];
         c.rebuild(history.clone());
@@ -6029,8 +5766,7 @@ pub(crate) mod tests {
         assert_eq!((c.input.as_str(), c.pics.len()), ("", 1));
     }
 
-    /// jcode can't take back a session's first message (it refuses `rewind` 0, "Invalid message
-    /// number: 0. Valid range: 1-2"). Rewinding a session that holds one user message puts its words
+    /// A session's first message can't be taken back. Rewinding a session that holds one user message puts its words
     /// and pictures back in the composer and leaves the session as it was: the next message starts a
     /// new one.
     #[test]
@@ -6053,7 +5789,7 @@ pub(crate) mod tests {
         assert_eq!(c.undo, Some(Undo::Resume("s".into())));
         assert!(c.out.iter().any(|o| matches!(o, Out::Toast(t) if t == FIRST_TURN_REWOUND)));
         assert!(c.focus_input);
-        // the next message, pictures and all, starts a new session; jcode never heard a rewind
+        // the next message, pictures and all, starts a new session; the engine never heard of a rewind
         c.send(&env);
         let got = sent(&log, 2);
         assert_eq!(got, [Cmd::DetachSession { session_id: "s".into() }, Cmd::CreateSession { working_dir: Some("/p".into()) }]);
@@ -6079,38 +5815,14 @@ pub(crate) mod tests {
         assert_eq!(c.hist, [Hist::Rebuild]);
     }
 
-    /// Should a jcode list the row that labels a picture a tool gave the agent (a `user` row; LLM
-    /// Panel's build of jcode doesn't), the last turn still starts at the user's own message: a
-    /// first turn in which the agent looked at a screenshot is still the first turn, and a later
-    /// one is cut before the user's message.
-    #[test]
-    fn a_tool_pictures_label_is_not_the_users_message() {
-        let (mut c, log) = recorded();
-        c.project = Some("/p".into());
-        let mut read = msg("tool", "Read image /p/shot-small.png");
-        read.tool = Some(agent::HistoryTool { id: "r1".into(), name: "read".into(), input: serde_json::json!({"file_path": "/p/shot-small.png"}), background: None });
-        let label = msg("user", "[Attached image associated with the preceding tool result: /p/shot-small.png]");
-        let turn = |ask: &str| vec![msg("user", ask), read.clone(), label.clone(), msg("assistant", "It looks fine.")];
-        c.session = Some("s".into());
-        c.rewind_with(turn("Check the layout"));
-        assert_eq!((c.input.as_str(), c.session.as_deref()), ("Check the layout", None));
-        c.input.clear();
-        c.session = Some("s".into());
-        let mut two = vec![msg("user", "first"), msg("assistant", "done")];
-        two.extend(turn("Check it again"));
-        c.rewind_with(two);
-        assert_eq!(c.input, "Check it again");
-        assert_eq!(sent(&log, 2)[1], Cmd::Rewind { session_id: "s".into(), message_index: 2 });
-    }
-
-    /// If jcode still refuses a rewind, the screen says so, and the message leaves the composer
+    /// If the engine refuses a rewind, the screen says so, and the message leaves the composer
     /// again: it's still in the session.
     #[test]
     fn a_refused_rewind_says_so_and_takes_the_message_back() {
         let (mut c, log) = recorded();
         c.project = Some("/p".into());
         c.session = Some("s".into());
-        // an earlier rewind jcode can still undo
+        // an earlier rewind that can still be undone
         c.undo = Some(Undo::Rewind);
         let png = png_b64(2, 2);
         let history = vec![msg("user", "first"), msg("assistant", "A"), with_images("second", vec![("image/png".into(), png)]), msg("assistant", "B")];
@@ -6219,7 +5931,6 @@ pub(crate) mod tests {
             n_ctx: 32_768,
             model_name: "m".into(),
             model_id: "qwen4-unbound".into(),
-            port: 8080,
             remote: false,
             think: Effort::High,
             memory: false,
@@ -6245,7 +5956,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_stopped_command_doesnt_say_it_succeeded() {
+    fn a_stopped_command_reads_as_stopped() {
         let mut c = screen();
         c.session = Some("s".into());
         c.running = true;
@@ -6257,10 +5968,10 @@ pub(crate) mod tests {
             if id == "c2" {
                 c.stopping = true;
             }
-            c.on_event(Ev::ToolDone { session_id: sid(), call_id: id.into(), name: "bash".into(), output: NO_OUTPUT.into(), error: None });
+            c.on_event(Ev::ToolDone { session_id: sid(), call_id: id.into(), name: "bash".into(), output: String::new(), error: None });
         }
         let st = steps(&c);
-        assert_eq!((st[0].state, st[0].output.as_str()), (StepState::Done, NO_OUTPUT), "a command that printed nothing");
+        assert_eq!(st[0].state, StepState::Done, "a command that printed nothing");
         assert_eq!((st[1].state, st[1].output.as_str(), st[1].open), (StepState::Stopped, "", false), "one that was stopped");
     }
 
@@ -6292,7 +6003,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Stop while jcode makes the session for a first message: the same, and the session it makes
+    /// Stop while the engine makes the session for a first message: the same, and the session it makes
     /// anyway isn't taken.
     #[test]
     fn stop_while_the_session_is_made_gives_the_message_back() {
@@ -6395,7 +6106,7 @@ pub(crate) mod tests {
         (c.server, c.reattach) = (None, c.session.take());
         c.typed("go".into());
         assert_eq!(c.submit(&env, None, false), Sent::Waits);
-        c.on_event(Ev::HelloOk { version: 1, server: "recorder".into(), capabilities: vec![] });
+        c.on_event(Ev::HelloOk { server: "recorder".into() });
         assert!(c.waits.is_some(), "coming back to the session dropped the message");
         assert_eq!(c.submit(&env, None, false), Sent::Waits);
         c.on_event(Ev::History { session_id: "s".into(), messages: vec![] });
@@ -6647,7 +6358,7 @@ pub(crate) mod tests {
         c.on_event(Ev::Attached { session: SessionInfo { session_id: "s".into(), title: None, working_dir: Some(dir.into()), status: "idle".into(), updated_at_ms: None } });
     }
 
-    /// Review picked just after a new session's first message, while jcode makes the session:
+    /// Review picked just after a new session's first message, while the engine makes the session:
     /// the snapshot is taken first, and the task's changes are listed.
     #[test]
     fn review_picked_while_a_new_sessions_message_waits_snapshots_first() {
@@ -6711,7 +6422,7 @@ pub(crate) mod tests {
         let mut c = screen();
         c.projects = vec!["/p".into()];
         c.project = Some("/p".into());
-        c.server = Some("jcode".into());
+        c.server = Some("dsh".into());
         c.session = Some("s".into());
         c.title = Some("Fix the parser".into());
         c.items.push(Item::User { text: "Fix the parser".into(), pics: vec![], steer: false, queued: false, by: None });
@@ -6719,13 +6430,13 @@ pub(crate) mod tests {
         c.compaction = Some(Compaction { mark: None, t0: Instant::now(), next: Instant::now() });
         // it stops, and stops again while starting
         for _ in 0..2 {
-            c.on_event(Ev::EngineDown { reason: agent::DownReason::Exited, message: "jcode exited".into() });
+            c.on_event(Ev::EngineDown { reason: agent::DownReason::Exited, message: "DeepSeek Harness stopped.".into() });
             c.act(Act::Retry, &env);
         }
         // the new engine (a recorder here) says hello
         let log = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
         c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), crate::repaint::Repaint::default()));
-        c.on_event(Ev::HelloOk { version: 1, server: "recorder".into(), capabilities: vec![] });
+        c.on_event(Ev::HelloOk { server: "recorder".into() });
         assert_eq!(c.session.as_deref(), Some("s"));
         assert!(!c.compacting && c.compaction.is_none());
         let s = || "s".to_string();
@@ -6758,14 +6469,14 @@ pub(crate) mod tests {
         c.input = "go on".into();
         c.send(&env);
         assert!(c.held.is_some());
-        c.on_event(Ev::EngineDown { reason: agent::DownReason::Exited, message: "jcode exited".into() });
+        c.on_event(Ev::EngineDown { reason: agent::DownReason::Exited, message: "DeepSeek Harness stopped.".into() });
         c.act(Act::Retry, &env);
         let log = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
         c.engine = Some(Engine::start(Box::new(Recorder(log.clone())), crate::repaint::Repaint::default()));
         drop(lock);
         settle(&mut c);
         assert!(c.queued_send.is_some());
-        c.on_event(Ev::HelloOk { version: 1, server: "recorder".into(), capabilities: vec![] });
+        c.on_event(Ev::HelloOk { server: "recorder".into() });
         assert!(c.queued_send.is_some() && c.session.is_none(), "the message still waits for its session");
         let cmds = sent_until(&log, |c| c.iter().any(|c| matches!(c, Cmd::ListSessions { .. })));
         assert!(cmds.iter().any(|c| matches!(c, Cmd::CreateSession { .. })), "{cmds:?}");
@@ -6821,7 +6532,6 @@ mod own_turns {
             n_ctx: 32_768,
             model_name: "m".into(),
             model_id: "qwen4-unbound".into(),
-            port: 8080,
             remote: false,
             think: Effort::High,
             memory: false,
@@ -6949,7 +6659,7 @@ mod review_safety {
         }
     }
     fn env() -> Env {
-        Env { status: Status::Ready, n_ctx: 32_768, model_name: "m".into(), model_id: "x".into(), port: 18099, remote: false, think: Effort::High, memory: false }
+        Env { status: Status::Ready, n_ctx: 32_768, model_name: "m".into(), model_id: "x".into(), remote: false, think: Effort::High, memory: false }
     }
     fn settle(c: &mut CodeState) {
         let t0 = Instant::now();
@@ -6990,7 +6700,7 @@ mod review_safety {
         (c, log)
     }
     fn hello() -> Ev {
-        Ev::HelloOk { version: 1, server: "recorder".into(), capabilities: vec![] }
+        Ev::HelloOk { server: "recorder".into() }
     }
     /// The session's transcript arrives (nothing is sent before it).
     fn transcript(c: &mut CodeState) {

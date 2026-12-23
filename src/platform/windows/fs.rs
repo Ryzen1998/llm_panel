@@ -20,7 +20,7 @@ use windows_sys::Win32::Security::{
     OWNER_SECURITY_INFORMATION, PSID, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateFileW, CreateHardLinkW, DELETE, FILE_APPEND_DATA, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, DELETE, FILE_APPEND_DATA, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
     FILE_WRITE_DATA, FILE_WRITE_EA, FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx, LOCKFILE_EXCLUSIVE_LOCK,
     LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, OPEN_EXISTING, WRITE_DAC, WRITE_OWNER,
@@ -53,11 +53,6 @@ pub fn with_mode(opts: &mut OpenOptions, _mode: u32) -> &mut OpenOptions {
 pub fn mode(m: &Metadata) -> u32 {
     let base = if m.is_dir() { 0o040_755 } else { 0o100_644 };
     if m.permissions().readonly() { base & !0o222 } else { base }
-}
-
-/// Windows runs files by their extension; any file can be one.
-pub fn is_executable(m: &Metadata) -> bool {
-    m.is_file()
 }
 
 /// The ACE grants a right that changes the file or who may use it.
@@ -138,11 +133,6 @@ pub fn private_to_me(p: &Path, m: &Metadata) -> bool {
     }
 }
 
-/// A program only this user can change (see [`private_to_me`]).
-pub fn private_executable(p: &Path, m: &Metadata) -> bool {
-    m.is_file() && private_to_me(p, m)
-}
-
 /// `XDG_RUNTIME_DIR` isn't a Windows thing: one that is set (by MSYS, say) is used if it's a folder.
 pub fn usable_runtime_dir(d: &Path) -> bool {
     d.is_dir()
@@ -201,10 +191,6 @@ pub fn plain_path(p: &Path) -> PathBuf {
     } else {
         p.to_path_buf()
     }
-}
-
-pub fn self_exe() -> PathBuf {
-    std::env::current_exe().unwrap_or_default()
 }
 
 /// What the file system says about a file: same volume, file ID, size and times means nobody has
@@ -278,18 +264,6 @@ impl Stamp {
         let [dev, ino, size, ms, mn, cs, cn] = f[..] else { return None };
         Some(Stamp { dev: dev.parse().ok()?, ino: ino.parse().ok()?, size: size.parse().ok()?, mtime: (ms.parse().ok()?, mn.parse().ok()?), ctime: (cs.parse().ok()?, cn.parse().ok()?) })
     }
-}
-
-/// A hard link at `dst` to the binary this process runs (`me` is its stamp), if its path still
-/// names that file (NTFS links a running program's file fine).
-pub fn link_self(dst: &Path, me: &Stamp) -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
-    if !Stamp::at(&exe, true).is_ok_and(|s| s.same_file(me)) {
-        return false;
-    }
-    let (to, from) = (wide(dst), wide(&exe));
-    // SAFETY: two NUL-terminated paths
-    unsafe { CreateHardLinkW(to.as_ptr(), from.as_ptr(), std::ptr::null()) != 0 }
 }
 
 /// Block cloning (ReFS, Dev Drives) isn't used: the caller copies instead.

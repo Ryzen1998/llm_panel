@@ -15,6 +15,7 @@ pub mod address;
 pub mod backend;
 pub mod client;
 pub mod conv;
+pub mod env;
 pub mod gate;
 pub mod home;
 pub mod mcp;
@@ -23,6 +24,7 @@ pub mod opened;
 pub mod page;
 pub mod policy;
 pub mod procs;
+mod rules;
 pub mod run;
 pub mod settings;
 pub mod typed;
@@ -103,7 +105,7 @@ pub fn launch_env(prof: &ModelProfile) -> Vec<(&'static str, String)> {
     std::iter::once((name, api_key(prof))).chain(PRIVACY_ENV.iter().map(|(k, v)| (*k, v.to_string()))).collect()
 }
 
-/// What the Code screen's dsh is started with besides what jcode keeps: "local" as the key of an
+/// What the Code screen's dsh is started with besides `env`: "local" as the key of an
 /// endpoint that has none (dsh wants one), a stand-in for the others' keys, then `PRIVACY_ENV`. Never a real key: the terminals the
 /// agent opens can see dsh's environment.
 pub fn code_env() -> Vec<(&'static str, &'static str)> {

@@ -126,28 +126,6 @@ fn a_file_others_can_write_isnt_private() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// Not a test on its own: crashes after `exit_on_signals(2)`.
-#[cfg(windows)]
-#[test]
-fn crash_child() {
-    if std::env::var_os("LLM_PANEL_TEST_CRASH").is_none() {
-        return;
-    }
-    platform::signals::exit_on_signals(2);
-    // an access violation, as a crash would raise it
-    // SAFETY: raises an exception; nothing returns from it here
-    unsafe { windows_sys::Win32::System::Diagnostics::Debug::RaiseException(0xC000_0005, 0, 0, std::ptr::null()) };
-}
-
-/// The gate's last line of defence on Windows: a crash ends it with 2 ("no"), not with a crash
-/// code that jcode would read as "allow".
-#[cfg(windows)]
-#[test]
-fn a_crash_exits_with_the_code_given() {
-    let st = child_of_this_test("crash_child", &[("LLM_PANEL_TEST_CRASH", "1")]).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
-    assert_eq!(st.code(), Some(2));
-}
-
 /// A process LLM Panel ends exits with 2: a gate killed while it waits means "no".
 #[cfg(windows)]
 #[test]
@@ -452,11 +430,10 @@ fn descendants_are_found_through_the_parent_chain() {
     assert!(!same_process(kid, st));
 }
 
-/// The panel dials jcode's pipes by name on Windows: its names must be jcode's, exactly
-/// (vectors from `crates/jcode-transport/src/windows.rs` in jcode v1.11.5). Checked on both
-/// systems, since the function is plain text work.
+/// A socket path names the same pipe in every version, so that an older program still finds a
+/// newer one's. Checked on both systems, since the function is plain text work.
 #[test]
-fn pipe_names_match_jcodes() {
+fn pipe_names_stay_as_they_are() {
     use std::path::Path;
     assert_eq!(
         platform::pipe_name(Path::new(r"C:\Users\jeremy\AppData\Local\jcode\run\jcode-api.sock")),

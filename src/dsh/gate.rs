@@ -50,7 +50,7 @@ pub enum Msg {
     Panel(PanelAsk),
 }
 
-/// A call of LLM Panel's own MCP server (`llm-panel jcode-mcp`, which dsh runs): answered with
+/// A call of LocalLM's own MCP server (`locallm code-mcp`, which dsh runs): answered with
 /// [`crate::plan::reply`] on `conn`. It says only which tool and with what; the backend matches it
 /// to a call the gate let through.
 pub struct PanelAsk {

@@ -1,11 +1,10 @@
-//! The agent's `screenshot` tool, on the panel's side. LLM Panel's own MCP server passes the call
+//! The agent's `screenshot` tool, on the panel's side. LocalLM's own MCP server passes the call
 //! to the panel, which waits the delay asked for, takes a screenshot of every monitor
 //! (`platform::screen`), saves it in its data folder (`~/local-llm/screenshots`: the full picture,
 //! and a copy at most 1568 px on its long side for the model) and keeps the newest 20.
 //!
-//! jcode turns an image an MCP tool returns into the text "[Image: …]", so the model would never
-//! see it. The result is text with the two paths instead: the model calls `read` on the small
-//! copy, and jcode's `read` sends a picture to the model as an image.
+//! The result is text with the two paths: the agent looks at the picture by calling dsh's
+//! `read_image` on the small copy.
 use crate::platform::{self, Shot, ShotError};
 use image::RgbaImage;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
@@ -25,7 +24,7 @@ pub const MAX_DELAY: u64 = 30;
 
 /// The user stopped the task while the screenshot was being taken.
 pub const STOPPED: &str = "The user stopped the task before the screenshot was taken.";
-/// The call ended some other way first (the turn ended, jcode moved it to the background).
+/// The call ended some other way first (the turn ended).
 pub const ENDED: &str = "The screenshot was called off before it was taken.";
 /// LLM Panel quit meanwhile.
 pub const CLOSED: &str = "LocalLM closed before the screenshot was taken.";
@@ -123,12 +122,6 @@ pub fn take(input: &Value, cancel: &AtomicBool, call: Option<&str>) -> (String, 
     }
 }
 
-/// The answer for DeepSeek Harness's agent, whose `read` reads text: it sees a picture with
-/// `read_image`.
-pub fn for_dsh(text: &str) -> String {
-    text.replace("To see it, call the read tool on the small copy.", "To see it, call read_image on the small copy.")
-}
-
 /// What the agent is told when the screenshot couldn't be taken.
 pub fn not_taken(e: &ShotError) -> String {
     match e {
@@ -162,7 +155,7 @@ fn taken(shot: &Shot, saved: &Saved) -> String {
     };
     let (sw, sh) = saved.small_size;
     format!(
-        "Took a screenshot of the whole screen ({monitors}{w}×{h} pixels) with {}.{missed}\nFull size: {}\nSmall copy ({sw}×{sh}): {}\nTo see it, call the read tool on the small copy. Read the full-size file only if you need finer detail.",
+        "Took a screenshot of the whole screen ({monitors}{w}×{h} pixels) with {}.{missed}\nFull size: {}\nSmall copy ({sw}×{sh}): {}\nTo see it, call read_image on the small copy. Read the full-size file only if you need finer detail.",
         shot.method,
         saved.full.display(),
         saved.small.display()
@@ -325,7 +318,7 @@ mod tests {
         let saved = Saved { full: "/h/local-llm/screenshots/screenshot-1.png".into(), small: "/h/local-llm/screenshots/screenshot-1-small.png".into(), small_size: (1568, 441) };
         let text = taken(&Shot { missed: 1, ..shot(7680, 2160) }, &saved);
         assert!(text.starts_with("Took a screenshot of the whole screen (2 monitors, 7680×2160 pixels) with a test. 1 monitor couldn't be taken"), "{text}");
-        assert!(text.contains("Small copy (1568×441): /h/local-llm/screenshots/screenshot-1-small.png\nTo see it, call the read tool on the small copy."), "{text}");
+        assert!(text.contains("Small copy (1568×441): /h/local-llm/screenshots/screenshot-1-small.png\nTo see it, call read_image on the small copy."), "{text}");
         let undo = "busctl --user call a b c DeletePermission sss screenshot screenshot 'llm-panel'";
         for e in [ShotError::Refused { undo: None }, ShotError::Refused { undo: Some(undo.into()) }, ShotError::Unasked, ShotError::Cancelled, ShotError::Failed("No portal.".into())] {
             assert!(not_taken(&e).contains(NO_WORKAROUND), "{e:?}");

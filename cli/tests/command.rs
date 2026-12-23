@@ -36,12 +36,12 @@ fn version_help_and_an_unknown_command() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The Code screen's agent starts `locallm jcode-mcp` with a cleared environment: it answers
-/// `initialize` and lists LocalLM's own tools.
+/// The Code screen's agent starts `locallm code-mcp` with a cleared environment: it answers
+/// `initialize` and lists LocalLM's own tool.
 #[test]
 fn its_own_mcp_server_answers() {
     let mut child = Command::new(BIN)
-        .arg("jcode-mcp")
+        .arg("code-mcp")
         .env_clear()
         .env("LLM_PANEL_PLAN_SOCK", std::env::temp_dir().join("no-such-panel.sock"))
         .stdin(Stdio::piped())
@@ -60,7 +60,7 @@ fn its_own_mcp_server_answers() {
     let init = ask(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#);
     assert!(init.contains("\"serverInfo\"") && init.contains("\"id\":1"), "{init}");
     let tools = ask(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
-    assert!(tools.contains("ask_user") && tools.contains("present_plan") && tools.contains("screenshot"), "{tools}");
+    assert!(tools.contains("\"screenshot\""), "{tools}");
     let _ = child.kill();
     let _ = child.wait();
 }

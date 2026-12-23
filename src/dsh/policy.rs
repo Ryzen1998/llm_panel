@@ -1,7 +1,7 @@
-//! What LLM Panel's gate decides about a dsh tool call before anyone is asked, as on jcode: the
+//! What LocalLM's gate decides about a dsh tool call before anyone is asked: the
 //! four modes, the guard's list of what asks in every mode (`guard::still_asks`), Plan mode's
 //! read-only commands (`guard::read_only_command`) and the Always-allow rules. dsh's tools are read
-//! in jcode's terms first ([`as_jcode`]): an edit as `edit`, a command line as `bash`.
+//! in the guard's terms first ([`in_guard_terms`]): an edit as `edit`, a command line as `bash`.
 use crate::agent::{AlwaysRule, ApprovalMode};
 use super::address::{self, Found, Place};
 use super::typed::{Line, Typed};
@@ -97,9 +97,9 @@ const NOWHERE: &str = "This computer couldn't find that site: its name has no ad
 /// A sandbox escalation (dsh asks to go wider than the session's sandbox) in Plan mode.
 pub const PLAN_ESCALATION: &str = "Blocked: LocalLM is in Plan mode, which is read-only, so the sandbox stays read-only. Don't retry this. Call exit_plan_mode when your plan is ready.";
 
-/// A dsh tool call in jcode's terms, for the guard and the Always-allow rules: edits as `edit`
+/// A dsh tool call in the words the guard knows, for it and the Always-allow rules: edits as `edit`
 /// (with the file as `path`), command lines as `bash` (`command`). Other calls as they are.
-pub fn as_jcode(tool: &str, input: &Value) -> (String, Value) {
+pub fn in_guard_terms(tool: &str, input: &Value) -> (String, Value) {
     match tool {
         "str_replace_editor" => ("edit".into(), input.clone()),
         "pwsh" => ("bash".into(), json!({"command": input["command"]})),
@@ -140,7 +140,7 @@ fn refused(c: &Call, g: &Given) -> Option<&'static str> {
 }
 
 pub fn verdict(c: &Call) -> Verdict {
-    let (tool, input) = as_jcode(c.tool, c.input);
+    let (tool, input) = in_guard_terms(c.tool, c.input);
     let (tool, input) = (tool.as_str(), &input);
     let mode = c.mode;
     // the user's API keys: before anything that would let it run
@@ -287,7 +287,7 @@ fn typed(c: &Call, covered: bool) -> Verdict {
 /// won't work, so nobody approves it for nothing.
 pub fn behind_wall(v: Verdict, c: &Call) -> Verdict {
     let Verdict::Ask(why) = v else { return v };
-    let (tool, input) = as_jcode(c.tool, c.input);
+    let (tool, input) = in_guard_terms(c.tool, c.input);
     let lines = if c.tool == "terminal_send" {
         match c.line.with(input["command"].as_str().unwrap_or_default(), submits(c.input)) {
             Typed::Lines(l) => l,
@@ -321,13 +321,13 @@ pub fn changes_nothing(tool: &str, input: &Value) -> bool {
 /// The rule "Always allow" adds for a dsh call; `None` if it can only be allowed once. A rule for a
 /// command names no folder, so it's for the project's: a command elsewhere is allowed once.
 pub fn rule_for(tool: &str, input: &Value, project: Option<&Path>, cwd: Option<&Path>) -> Option<AlwaysRule> {
-    let (t, i) = as_jcode(tool, input);
+    let (t, i) = in_guard_terms(tool, input);
     AlwaysRule::for_call(&t, &i).filter(|r| at_home(r, input, project, cwd))
 }
 
 /// A rule lets a dsh call run without asking.
 pub fn covers(rules: &[AlwaysRule], tool: &str, input: &Value, project: Option<&Path>, cwd: Option<&Path>) -> bool {
-    let (t, i) = as_jcode(tool, input);
+    let (t, i) = in_guard_terms(tool, input);
     rules.iter().any(|r| r.covers(&t, &i) && at_home(r, input, project, cwd))
 }
 
@@ -491,6 +491,64 @@ mod tests {
         assert_eq!(rule_for("web_fetch", &json!({"url": "x"}), None, None), None);
         assert!(covers(&[AlwaysRule::Edits], "apply_patch", &json!({"input": "*** Begin Patch"}), None, None));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "Always allow" for edits covers the project: an edit outside it, or in LocalLM's own folder
+    /// (the gate, dsh's settings, the MCP list), asks with the reason, so its card has no "Always
+    /// allow". Review and Turbo ask for them too.
+    #[test]
+    fn an_edits_rule_covers_the_project_only() {
+        let proj = std::env::temp_dir().join(format!("lp-policy-edits-{}", std::process::id()));
+        std::fs::create_dir_all(proj.join("src")).unwrap();
+        let proj = platform::fs::canonicalize(&proj).unwrap();
+        let root = crate::store::root();
+        let at = |p: &[&str]| p.iter().fold(root.clone(), |d, c| d.join(c)).to_string_lossy().into_owned();
+        let outside = std::env::temp_dir().join("lp-policy-elsewhere.txt").to_string_lossy().into_owned();
+        let (servers, on) = (Servers::default(), |_: &Given| true);
+        let v = |mode, rules: &[AlwaysRule], tool: &str, input: &Value| {
+            verdict(&Call { tool, input, mode, rules, project: Some(&proj), cwd: Some(&proj), line: &Line::default(), servers: &servers, on: &on })
+        };
+        let edits = [AlwaysRule::Edits];
+        for f in [at(&["dsh-code", "profiles", "web", "cordis.patch.yml"]), at(&["bin", "locallm"]), at(&["mcp.json"]), at(&["jcode", "home", "config.toml"]), outside] {
+            for (tool, input) in [
+                ("write", json!({"file_path": f, "content": "x"})),
+                ("edit", json!({"file_path": f, "old_string": "a", "new_string": "b"})),
+                ("str_replace_editor", json!({"command": "create", "path": f, "file_text": "x"})),
+                ("apply_patch", json!({"input": format!("*** Begin Patch\n*** Delete File: {f}\n*** End Patch")})),
+            ] {
+                for mode in [ApprovalMode::Ask, ApprovalMode::Review, ApprovalMode::Turbo] {
+                    assert!(matches!(v(mode, &edits, tool, &input), Verdict::Ask(Some(_))), "{mode:?} {tool} {f}");
+                }
+            }
+        }
+        // in the project the rule covers edits; without it they ask, with "Always allow"
+        let inside = json!({"file_path": "src/a.rs", "content": "x"});
+        assert_eq!(v(ApprovalMode::Ask, &edits, "write", &inside), Verdict::Allow);
+        assert_eq!(v(ApprovalMode::Ask, &[], "write", &inside), Verdict::Ask(None));
+        let _ = std::fs::remove_dir_all(proj);
+    }
+
+    /// A server named `llm_panel_` gives tools `mcp__llm_panel___<tool>`, which also reads as
+    /// LocalLM's own server (`llm_panel`) and its tool `_<tool>`. The longer name wins: it follows
+    /// the mode, where LocalLM's own would run unasked. And "Always allow" is for one tool of one
+    /// server.
+    #[test]
+    fn a_server_cant_pass_as_locallms_own() {
+        use crate::mcp::Origin;
+        let given = |origin| Given { origin, project: None, target: String::new(), stopped: false };
+        let servers: Servers = [(crate::plan::SERVER.to_string(), given(Origin::Panel)), ("llm_panel_".to_string(), given(Origin::User("llm_panel_".into())))].into_iter().collect();
+        let on = |_: &Given| true;
+        let v = |mode, rules: &[AlwaysRule], tool: &str| {
+            verdict(&Call { tool, input: &json!({}), mode, rules, project: None, cwd: None, line: &Line::default(), servers: &servers, on: &on })
+        };
+        let theirs = "mcp__llm_panel___delete_everything";
+        assert_eq!(v(ApprovalMode::Plan, &[], theirs), Verdict::Deny(PLAN_MCP.into()));
+        assert_eq!(v(ApprovalMode::Ask, &[], theirs), Verdict::Ask(None));
+        let shot = "mcp__llm_panel__screenshot";
+        let rule = rule_for(shot, &json!({}), None, None).unwrap();
+        assert_eq!(rule, AlwaysRule::McpTool { tool: shot.into() });
+        assert_eq!(v(ApprovalMode::Ask, std::slice::from_ref(&rule), shot), Verdict::Allow);
+        assert_eq!(v(ApprovalMode::Ask, &[rule], theirs), Verdict::Ask(None));
     }
 }
 

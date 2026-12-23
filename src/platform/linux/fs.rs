@@ -20,23 +20,11 @@ pub fn mode(m: &Metadata) -> u32 {
     m.mode()
 }
 
-/// Someone may run it: an execute bit is set.
-pub fn is_executable(m: &Metadata) -> bool {
-    m.permissions().mode() & 0o111 != 0
-}
-
 /// A file only this user can change: theirs, and not writable by group or others. (`m` is the
 /// metadata of `p`; Linux needs only that.)
 pub fn private_to_me(_p: &Path, m: &Metadata) -> bool {
     // SAFETY: getuid can't fail
     m.uid() == unsafe { libc::getuid() } && m.mode() & 0o022 == 0
-}
-
-/// A program only this user can run or change: theirs, executable by them, nothing for group
-/// or others, no set-id bits.
-pub fn private_executable(_p: &Path, m: &Metadata) -> bool {
-    // SAFETY: getuid can't fail
-    m.uid() == unsafe { libc::getuid() } && m.mode() & 0o7077 == 0 && m.mode() & 0o100 != 0
 }
 
 /// `d` is a directory we own and can create files in (not another user's `/run/user/N` kept by
@@ -57,10 +45,6 @@ pub fn change_marks(m: &Metadata) -> (u64, (i64, i64), (i64, i64), u64) {
 /// The real, absolute form of `p` (symlinks resolved).
 pub fn canonicalize(p: &Path) -> std::io::Result<PathBuf> {
     std::fs::canonicalize(p)
-}
-
-pub fn self_exe() -> PathBuf {
-    PathBuf::from("/proc/self/exe")
 }
 
 /// What the file system says about a file: same device, inode, size and times means nobody has
@@ -99,20 +83,6 @@ impl Stamp {
         let [dev, ino, size, ms, mn, cs, cn] = f[..] else { return None };
         Some(Stamp { dev: dev.parse().ok()?, ino: ino.parse().ok()?, size: size.parse().ok()?, mtime: (ms.parse().ok()?, mn.parse().ok()?), ctime: (cs.parse().ok()?, cn.parse().ok()?) })
     }
-}
-
-/// A hard link at `dst` to the binary this process runs (`me` is its stamp): through
-/// `/proc/self/exe`, which names that very file even if its path now holds another one.
-pub fn link_self(dst: &Path, me: &Stamp) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(to) = std::ffi::CString::new(dst.as_os_str().as_bytes()) else { return false };
-    // SAFETY: two valid C strings
-    if unsafe { libc::linkat(libc::AT_FDCWD, c"/proc/self/exe".as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::AT_SYMLINK_FOLLOW) } == 0 {
-        return true;
-    }
-    // where links through /proc are refused: the path, if it still names the same file
-    let same = |p: &PathBuf| Stamp::at(p, true).is_ok_and(|s| s.same_file(me));
-    std::env::current_exe().ok().filter(same).is_some_and(|exe| std::fs::hard_link(exe, dst).is_ok())
 }
 
 /// Makes `to` share `from`'s data on disk (a reflink, on btrfs or XFS), so nothing is copied.

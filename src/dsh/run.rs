@@ -6,7 +6,7 @@
 //!   `~/.agents` (another app's instructions and skills) stays out.
 //! - **Start:** the patches (model, privacy, terminals) are written into `DSH_HOME`, then
 //!   `dsh web --patch … --host 127.0.0.1 --port <free> --no-open` starts with a cleared
-//!   environment: what jcode keeps (`jcode::kept_env`, the desktop session included), the privacy
+//!   environment: what `dsh::env` keeps (the desktop session included), the privacy
 //!   switches (no API key: the gate puts those on each request, see `models::Key`), and `LLM_PANEL_DSH_HOME`, the mark every process that
 //!   inherits dsh's environment carries (dsh's own commands get a cleaned environment, with
 //!   `DSH_PROFILE_DIR` under `DSH_HOME` instead). dsh is in a process group of its own and gets
@@ -63,7 +63,7 @@ impl Config {
 
     /// The same for several models (Plan's and Build's): the first is dsh's default.
     pub fn for_profiles(profs: &[&crate::store::ModelProfile], n_ctx: u64) -> Config {
-        let mut env: Vec<(String, OsString)> = crate::jcode::kept_env().map(|(k, v)| (k.to_string(), v)).collect();
+        let mut env: Vec<(String, OsString)> = crate::dsh::env::kept_env().map(|(k, v)| (k.to_string(), v)).collect();
         for (k, v) in super::code_env() {
             env.push((k.to_string(), v.into()));
         }

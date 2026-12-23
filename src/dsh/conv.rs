@@ -1,6 +1,6 @@
 //! A dsh conversation in the Code screen's terms: the frames of `session/follow` (a snapshot, the
 //! durable events, the live `assistant-stream` frames) become [`Ev`]s, and a session's stored
-//! events become its transcript ([`HistoryMessage`] rows), as jcode gives them.
+//! events become its transcript ([`HistoryMessage`] rows).
 //!
 //! What dsh sends, in order, for one model reply: an `assistant-stream` `start`, `chunk`s (the
 //! model's raw stream: reasoning, text and tool-call deltas, then each block whole at its
@@ -249,7 +249,7 @@ pub fn args_of(raw: &str) -> Value {
 }
 
 /// A tool call's input as the screen reads it: dsh's `apply_patch` names its patch `input`, the
-/// screen (as jcode) `patch_text`, so a patch gets both.
+/// screen `patch_text`, so a patch gets both.
 pub fn screen_input(name: &str, raw: &str) -> Value {
     screen_args(name, args_of(raw))
 }
@@ -772,13 +772,13 @@ fn is_checkpoint(e: &Value) -> bool {
     e["surfaceOp"].get("op").and_then(Value::as_str) == Some("replace") && e.pointer("/data/source/kind").and_then(Value::as_str) == Some("compact-checkpoint")
 }
 
-/// How the transcript's note on a compaction starts (the screen looks for it, as for jcode's).
+/// How the transcript's note on a compaction starts (the screen looks for it).
 pub const COMPACTED: &str = "Earlier conversation compacted";
 
 /// One row of the transcript and the seq of the event it came from.
 pub type Row = (HistoryMessage, u64);
 
-/// A session's transcript from its stored events (oldest first), as jcode's `history` gives it:
+/// A session's transcript from its stored events (oldest first):
 /// the person's messages (with their pictures: `images` maps an attachment id to its bytes),
 /// the replies' text, and each tool call with its result. dsh's notes to the model, reasoning and
 /// the events a compaction replaced are left out; a compaction leaves its summary as a `system`
@@ -839,7 +839,7 @@ pub fn history(records: &[Value], images: &HashMap<String, Image>) -> Vec<Row> {
                 let id = s(m, "toolCallId");
                 let text = text_of(&m["content"]);
                 let text = if m["isError"].as_bool().unwrap_or(false) && !text.starts_with("Error") { format!("Error: {text}") } else { text };
-                // the call a dsh that died never finished: as jcode words it, so the screen shows
+                // the call a dsh that died never finished: worded so that the screen shows
                 // it "not finished" (what it did is unknown)
                 let text = if d.pointer("/error/code").and_then(Value::as_str) == Some(OUTCOME_UNKNOWN) { format!("Error: {})", crate::code_state::TOOL_MISSING) } else { text };
                 if let Some(&i) = calls.get(&id) {
@@ -1146,7 +1146,7 @@ mod tests {
     }
 
     #[test]
-    fn a_patch_reads_as_jcodes() {
+    fn a_patch_reads_as_the_screen_wants_it() {
         let v = screen_input("apply_patch", r#"{"input": "*** Begin Patch\n*** Add File: a.txt\n+a\n*** End Patch"}"#);
         assert_eq!(v["patch_text"], v["input"]);
         assert_eq!(screen_input("edit", r#"{"input": "x"}"#).get("patch_text"), None);
@@ -1154,7 +1154,7 @@ mod tests {
     }
 
     #[test]
-    fn a_streamed_reply_reads_as_jcode_sends_it() {
+    fn a_streamed_reply_reads_in_order() {
         let mut c = Conv::default();
         let mut out = Vec::new();
         let frames = [

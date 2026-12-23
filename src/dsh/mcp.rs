@@ -1,12 +1,12 @@
 //! The Code screen's MCP servers on dsh. dsh's `mcp-manager` keeps one set of servers for the whole
-//! dsh, not one per session or project. LLM Panel sets it with a patch of its own
+//! dsh, not one per session or project. LocalLM sets it with a patch of its own
 //! ([`PATCH_FILE`], given with `--patch`), which dsh reloads by itself about 2 s after the file
 //! changes (its HMR), restarting only the servers whose entries changed. The patch holds:
 //! - the user's servers that are on (`~/local-llm/mcp.json`) and the open project's own servers the
-//!   user allowed (`mcp-projects.json`), named as for jcode ([`crate::mcp::for_jcode`]), each run
-//!   in the project's folder, as jcode runs them;
-//! - LLM Panel's own server (`llm-panel jcode-mcp`, [`crate::plan::SERVER`]) with its screenshot
-//!   tool only: dsh asks its questions and shows its plans with its own tools, which the gate
+//!   user allowed (`mcp-projects.json`), named by [`crate::mcp::for_session`], each run in the
+//!   project's folder;
+//! - LocalLM's own server (`locallm code-mcp`, [`crate::plan::SERVER`]) with its screenshot tool:
+//!   dsh asks its questions and shows its plans with its own tools, which the gate
 //!   plugin already brings to the screen's cards.
 //!
 //! dsh reads no project's or other app's MCP files itself. Every entry is checked before it's
@@ -54,7 +54,7 @@ pub struct Given {
 /// The servers dsh was given, by their names there.
 pub type Servers = BTreeMap<String, Given>;
 
-/// LLM Panel's own server: the program that runs it (`<program> jcode-mcp`) and the socket its calls
+/// LocalLM's own server: the program that runs it (`<program> code-mcp`) and the socket its calls
 /// come to (the gate's panel socket).
 #[derive(Clone, Debug)]
 pub struct Panel {
@@ -113,7 +113,7 @@ impl Mcp {
             home: home.to_path_buf(),
             panel,
             lists: Box::new(Lists::load),
-            env: Box::new(|k| crate::jcode::kept_env().find(|(n, _)| *n == k).map(|(_, v)| v.to_string_lossy().into_owned())),
+            env: Box::new(|k| crate::dsh::env::kept_env().find(|(n, _)| *n == k).map(|(_, v)| v.to_string_lossy().into_owned())),
             state: Mutex::new(State::default()),
         }
     }
@@ -197,7 +197,7 @@ impl Mcp {
         let dir = st.project.clone();
         let lists = (self.lists)(dir.as_deref());
         let on: Vec<&m::ProjectServer> = lists.project.iter().collect();
-        let given = m::for_jcode(&lists.user, &on);
+        let given = m::for_session(&lists.user, &on);
         let mut entries = Map::new();
         let mut servers = Servers::new();
         let mut left_out = Vec::new();
@@ -249,7 +249,7 @@ fn panel_entry(p: &Panel) -> Value {
         "transport": "stdio",
         "command": p.program.to_string_lossy(),
         "args": [plan::MCP_ARG],
-        "env": { plan::SOCK_ENV: p.socket, plan::AGENT_ENV: "dsh" },
+        "env": { plan::SOCK_ENV: p.socket },
         "toolCallTimeoutMs": PANEL_CALL_MS,
     })
 }
@@ -259,8 +259,7 @@ fn name_ok(name: &str) -> bool {
     (1..=32).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// dsh's entry for the server jcode would get as `jc` (an entry of `$JCODE_HOME/mcp.json`), run in
-/// `dir`. `Err` says why dsh can't run it.
+/// dsh's entry for the server `jc` (an entry of [`m::Given::json`]), run in `dir`. `Err` says why dsh can't run it.
 fn entry(name: &str, jc: &Value, dir: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Result<Map<String, Value>, String> {
     if !name_ok(name) {
         return Err(format!("its name ({name}) isn't one DeepSeek Harness takes"));
@@ -304,8 +303,7 @@ fn entry(name: &str, jc: &Value, dir: Option<&Path>, env: &dyn Fn(&str) -> Optio
     Ok(e)
 }
 
-/// `${VAR}` and `${VAR:-default}` filled in from `env` (as jcode fills them in from its own
-/// environment: a variable it doesn't have is empty). dsh refuses any other `${…}` (its own
+/// `${VAR}` and `${VAR:-default}` filled in from `env` (a variable it doesn't have is empty). dsh refuses any other `${…}` (its own
 /// `${credential:…}` aside), which would stop all its servers: such a value is an error.
 pub fn expand(s: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
     let mut out = String::new();
@@ -407,8 +405,8 @@ mod tests {
         assert_eq!(s["slow"]["toolCallTimeoutMs"], 600_000);
         // LLM Panel's own is ours, with the screenshot tool only; the user's of that name gets another
         assert_eq!(s["llm_panel"]["command"], "/opt/llm-panel");
-        assert_eq!(s["llm_panel"]["args"], json!(["jcode-mcp"]));
-        assert_eq!(s["llm_panel"]["env"], json!({ plan::SOCK_ENV: "/run/x/panel.sock", plan::AGENT_ENV: "dsh" }));
+        assert_eq!(s["llm_panel"]["args"], json!([plan::MCP_ARG]));
+        assert_eq!(s["llm_panel"]["env"], json!({ plan::SOCK_ENV: "/run/x/panel.sock" }));
         assert_eq!(s["llm_panel_user"]["command"], "impostor");
         let mut left = mcp.left_out();
         left.sort();

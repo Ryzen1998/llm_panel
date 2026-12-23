@@ -2,8 +2,8 @@
 //! level, picked from a pill in the composer ("Think · High") and its small menu.
 //!
 //! The levels are the model's own. Qwen4's chat template knows off, low, high (its default) and xhigh. Basalt takes
-//! them as the `reasoning_effort` values `none`, `low`, `high` and `max` (it reads `medium` as `high`), and jcode
-//! passes these values to the server unchanged. So both screens send the same values, with no thinking budgets.
+//! them as the `reasoning_effort` values `none`, `low`, `high` and `max` (it reads `medium` as `high`), and dsh
+//! passes these values on. So both screens send the same values, with no thinking budgets.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -74,7 +74,7 @@ impl Effort {
         })
     }
 
-    /// `reasoning_effort` as Basalt and jcode take it (`max` reaches Qwen4's template as `xhigh`).
+    /// `reasoning_effort` as Basalt and the Code screen's engine take it (`max` reaches Qwen4's template as `xhigh`).
     pub fn api(self) -> &'static str {
         match self {
             Effort::Off => "none",

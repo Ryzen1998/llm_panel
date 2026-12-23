@@ -455,14 +455,12 @@ impl Screen {
             n_ctx: LOCAL_CTX,
             model_name: "Scripted".into(),
             model_id: "qwen4-unbound".into(),
-            port: 18080,
             remote: false,
             think: llm_panel_engine::effort::Effort::High,
             memory: false,
         };
         let dir = a.project.to_string_lossy().into_owned();
-        let mut c = CodeState::new(Default::default(), Box::new(|_| unreachable!("the engine is given")), vec![dir.clone()], &Default::default(), &Default::default());
-        c.remote_ok = true;
+        let mut c = CodeState::new(Default::default(), Box::new(|| unreachable!("the engine is given")), vec![dir.clone()], &Default::default(), &Default::default());
         c.engine = Some(a.eng);
         c.want_engine = true;
         c.open_project(dir);

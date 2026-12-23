@@ -10,12 +10,6 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     Command::new(program)
 }
 
-/// A program, with its arguments, that exits 0 whatever it is given (for checking that a broken
-/// gate is refused).
-pub fn always_allow() -> (std::path::PathBuf, Vec<&'static str>) {
-    (std::path::PathBuf::from("/bin/true"), vec![])
-}
-
 /// Linux has no hidden helpers (see `platform::run_helper_if_asked`).
 pub fn helper_main(_args: &[String]) {}
 

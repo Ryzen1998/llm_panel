@@ -1,7 +1,6 @@
 //! dsh as the Code screen's engine ([`Backend`]): the screen's [`Cmd`]s become dsh's calls, and
 //! dsh's conversation streams ([`conv`]) and the gate's requests ([`gate`]) become the screen's
-//! [`Ev`]s, as jcode's client gives them. Review, Plan, the approval cards and the loop guard work
-//! as on jcode.
+//! [`Ev`]s.
 //!
 //! - **Start:** the Running list's engine ([`watch::Engine`]) starts dsh with the gate's patch.
 //!   Nothing is sent to dsh until the gate's plugin said hello; then [`Ev::HelloOk`].
@@ -9,7 +8,7 @@
 //!   stream per session the screen has open.
 //! - **Modes:** Ask and Review run in dsh's `workspace-write` sandbox, Turbo in
 //!   `danger-full-access`, Plan in `read-only` with dsh's own plan mode; the gate ([`policy`])
-//!   decides every call in each mode, as jcode's does.
+//!   decides every call in each mode.
 //! - **Fails closed:** without the gate's hello nothing is sent; if its connection goes, dsh is
 //!   stopped and the screen hears that the engine stopped ([`Ev::EngineDown`]).
 //! - **Rewind:** dsh takes nothing out of a session; it forks the start of one into a new
@@ -32,7 +31,7 @@ use crate::agent::{
     ApprovalMode, Backend, Background, Cmd, DownReason, Emitter, Ev, HistoryMessage, HistoryTool, Image, Link, PermissionDecision, QuestionKind, SessionInfo, StopReason,
 };
 use crate::effort::Effort;
-use crate::jcode::RuleBook;
+use super::rules::RuleBook;
 use crate::mcp::Origin;
 use crate::plan;
 use crate::platform::ipc::Stream;
@@ -55,8 +54,8 @@ const CALL: Duration = Duration::from_secs(30);
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// A compaction (a model call).
 const COMPACT: Duration = Duration::from_secs(900);
-/// The loop guard: the same call failing the same way this many times in a row stops the turn,
-/// as on the jcode screen (`code.rs`'s `STUCK_AFTER`).
+/// The loop guard: the same call failing the same way this many times in a row stops the turn
+/// (the screen's own is `code_state::STUCK_AFTER`).
 pub const STUCK_AFTER: usize = 3;
 /// How many older pages of a session's events the transcript reads at most.
 const HISTORY_PAGES: usize = 40;
@@ -85,7 +84,7 @@ fn shot_tool() -> String {
     format!("mcp__{}__{}", plan::SERVER, plan::SHOT_TOOL)
 }
 
-/// The Think level behind the screen's name for it (it sends jcode's names).
+/// The Think level behind the screen's name for it (`Effort::api`).
 fn screen_level(effort: &str) -> Effort {
     match effort {
         "none" => Effort::Off,
@@ -184,7 +183,7 @@ struct Sess {
     failing: Option<(String, usize)>,
     /// The events of the last transcript read (for `context`'s unfinished calls).
     records: Vec<Value>,
-    /// The Think level the screen gave it (jcode's names).
+    /// The Think level the screen gave it (`Effort::api`).
     effort: Option<String>,
     /// What dsh was last told to use (provider, model, effort).
     selected: Option<(String, String, Option<String>)>,
@@ -574,7 +573,7 @@ impl Worker {
         self.phase = Phase::Up;
         self.say("up");
         self.watch_servers();
-        self.emit(Ev::HelloOk { version: crate::agent::API_VERSION, server: "dsh".into(), capabilities: vec![] });
+        self.emit(Ev::HelloOk { server: "dsh".into() });
         while let Some(c) = self.held.pop_front() {
             self.command(c);
         }
@@ -653,7 +652,6 @@ impl Worker {
             Cmd::Compact { session_id } => self.compact(&session_id),
             Cmd::Rewind { .. } | Cmd::RewindUndo { .. } => {}
             Cmd::SetReasoningEffort { session_id, effort } => self.set_effort(&session_id, &effort),
-            Cmd::SetContextCap { .. } => {}
             Cmd::GetTodoState { session_id } => {
                 let state = self.sessions.get(&session_id).and_then(|x| x.conv.todos.clone()).unwrap_or_default();
                 self.emit(Ev::TodoState { session_id, state });
@@ -909,8 +907,7 @@ impl Worker {
 
     // ------------------------------------------------------------------ rewind
 
-    /// "Rewind": keep the first `keep` messages (the person's and the agent's, as jcode counts
-    /// them) of the screen's session `id`. dsh forks the session before the first message taken
+    /// "Rewind": keep the first `keep` messages (the person's and the agent's) of the screen's session `id`. dsh forks the session before the first message taken
     /// back, and the fork stands behind `id` from then on.
     fn rewind(&mut self, id: &str, keep: usize) {
         let refuse = |w: &Self, message: String| {
@@ -1024,8 +1021,6 @@ impl Worker {
     }
 
     fn prompt(&mut self, sid: &str, text: &str, images: &[Image], steer: bool) {
-        // dsh's own plan mode tells the model what to do: not the note for jcode's tools
-        let text = plan::strip_note(text).unwrap_or(text);
         let mut content = Vec::new();
         if !text.is_empty() {
             content.push(json!({"type": "text", "text": text}));
@@ -1244,7 +1239,7 @@ impl Worker {
             self.emit(Ev::Ok);
             return;
         }
-        // as jcode's `context` gives it: the last call's size, and calls that never finished
+        // what `agent::read_context` reads: the last call's size, and calls that never finished
         let sess = self.sessions.get(sid);
         let used = sess.and_then(|x| x.conv.used);
         let open: Vec<HistoryTool> = sess.map(|x| conv::unfinished(&x.records)).unwrap_or_default();
@@ -1520,7 +1515,7 @@ impl Worker {
         if let Some(x) = self.sessions.get_mut(sid) {
             x.failing = None;
         }
-        // named as the jcode screen names it
+        // named as the screen names it
         let what = match tool {
             "todo_write" => "the plan update".to_string(),
             "bash" => "the command".to_string(),
@@ -1655,7 +1650,7 @@ impl Worker {
             plan::reply(&ask.conn, &format!("There is no tool called {} here.", ask.tool), true);
             return;
         }
-        let at = (0..self.panel_calls.len()).find(|&i| plan::same_args(&self.panel_calls[i].input, &ask.input)).or_else(|| (self.panel_calls.len() == 1).then_some(0));
+        let at = (0..self.panel_calls.len()).find(|&i| self.panel_calls[i].input == ask.input).or_else(|| (self.panel_calls.len() == 1).then_some(0));
         let Some(i) = at else {
             self.say("screenshot: no call the gate let through matches: refused");
             plan::reply(&ask.conn, plan::UNMATCHED, true);
@@ -1670,7 +1665,7 @@ impl Worker {
         let _ = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
             let (text, error) = crate::shot::take(&input, &cancel, p.call_id.as_deref());
             if let Some(c) = conn.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                plan::reply(&c, &crate::shot::for_dsh(&text), error);
+                plan::reply(&c, &text, error);
             }
         });
     }
@@ -2036,7 +2031,7 @@ impl Worker {
         }
     }
 
-    /// The screen's answer, as jcode's tools take it ([`plan::answered`], [`plan::approved`],
+    /// The screen's answer, in the words of `plan` ([`plan::answered`], [`plan::approved`],
     /// [`plan::keep`]).
     fn answer(&mut self, request_id: &str, answer: &str) {
         let (id, at) = match request_id.rsplit_once('#') {

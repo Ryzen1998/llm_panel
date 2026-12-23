@@ -2,17 +2,15 @@
 //!
 //! Each area has a Linux body (`linux/`) and a Windows body (`windows/`) with the same functions.
 //! Nothing outside this folder uses libc, windows-sys, `std::os::{unix,windows}`, `/proc` or a
-//! `cfg` on the OS: `tests/platform_boundary.rs` checks that. The Linux bodies are the code LLM
-//! Panel always had, moved here unchanged; the Windows bodies do the same job with Windows' own
+//! `cfg` on the OS: `tests/platform_boundary.rs` checks that. The Windows bodies do the same job with Windows' own
 //! means (named pipes, job objects, Toolhelp snapshots, console control events).
 //!
-//! The folder is self-contained (no `crate::` paths), so `tests/jcode_gate.rs` builds it too and
-//! runs the gate the way jcode runs it on both systems.
+//! The folder is self-contained (no `crate::` paths), so `tests/platform.rs` tests it on its own.
 //!
-//! Windows in short: a socket path names a named pipe (the way jcode names its own); a process
-//! LLM Panel starts goes into a job object of its own, which stands in for its process group (and
-//! for PDEATHSIG, when Windows is to kill it with LLM Panel); a process LLM Panel ends gets exit
-//! code 2, which jcode reads as "no" from its approval gate; `HOME` is set to `%USERPROFILE%` when
+//! Windows in short: a socket path names a named pipe ([`pipe_name`]); a process
+//! LocalLM starts goes into a job object of its own, which stands in for its process group (and
+//! for PDEATHSIG, when Windows is to kill it with LocalLM); a process LocalLM ends gets exit
+//! code 2; `HOME` is set to `%USERPROFILE%` when
 //! it's missing, so the data folder is `%USERPROFILE%\local-llm`.
 //!
 //! - `ipc`: local connections (Unix sockets / named pipes).
@@ -99,7 +97,7 @@ pub enum ShotError {
     /// The desktop said no. `undo`: it said no without asking, from an earlier "Deny" it keeps,
     /// and this command makes it ask again; `None`: the user said no just now.
     Refused { undo: Option<String> },
-    /// The desktop would ask the user first but couldn't: GNOME asks only while LLM Panel's
+    /// The desktop would ask the user first but couldn't: GNOME asks only while LocalLM's
     /// window is in front.
     Unasked,
     /// The user closed the desktop's question without answering.
@@ -133,11 +131,9 @@ pub fn run_helper_if_asked(args: &[String]) {
     proc::helper_main(args)
 }
 
-/// The Windows named pipe for a socket path, named the way jcode names its own pipes
-/// (`crates/jcode-transport/src/windows.rs`): the file stem (letters, digits, `-` and `_`, at most
-/// 32; `jcode` if none), then the first 16 hex digits of the SHA-256 of the whole path,
-/// lower-cased, with `\` as `/`. The panel and jcode must agree exactly, or a client dials a pipe
-/// nobody listens on.
+/// The Windows named pipe for a socket path, the same in every program that names that path:
+/// the file stem (letters, digits, `-` and `_`, at most 32; `jcode` if none, a name from before),
+/// then the first 16 hex digits of the SHA-256 of the whole path, lower-cased, with `\` as `/`.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn pipe_name(path: &std::path::Path) -> String {
     use sha2::{Digest, Sha256};
@@ -160,7 +156,7 @@ fn file_stem(path: &std::path::Path) -> Option<&str> {
     path.file_stem().and_then(|s| s.to_str())
 }
 
-/// The same for a Windows path seen from Linux (the tests check jcode's pipe names here too):
+/// The same for a Windows path seen from Linux (the tests check the pipe names here too):
 /// `\` and `/` both separate, and a leading dot isn't an extension.
 #[cfg(not(windows))]
 fn file_stem(path: &std::path::Path) -> Option<&str> {
@@ -174,7 +170,7 @@ fn file_stem(path: &std::path::Path) -> Option<&str> {
     }
 }
 
-/// This build is for Windows. For product decisions that differ by system (which jcode build to
-/// install, what setup downloads, features left out on Windows); both branches are compiled
+/// This build is for Windows. For product decisions that differ by system (what
+/// setup downloads, features left out on Windows); both branches are compiled
 /// everywhere, so neither rots.
 pub const WINDOWS: bool = cfg!(windows);

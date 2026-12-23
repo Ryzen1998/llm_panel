@@ -1,21 +1,21 @@
-//! MCP servers for the Code screen's coding agent (jcode).
+//! MCP servers for the Code screen's coding agent (DeepSeek Harness, dsh).
 //!
 //! - **The user's list**, `~/local-llm/mcp.json` (`{"mcpServers": {…}}`, the Claude format):
 //!   [`UserList`]. Only servers on this list, and a project's own servers the user allowed, reach
-//!   jcode. `"disabled": true` turns one off. Fields LLM Panel doesn't use are kept.
-//! - **A project's own servers**, in the files jcode would read there ([`PROJECT_FILES`]): LLM Panel
-//!   reads them with jcode's rules ([`read_project`]), asks the user the first time, and keeps the
-//!   answers in `~/local-llm/mcp-projects.json` ([`Answers`]), never in the project. Each answer has
-//!   a fingerprint of what the server runs: a changed server asks again. A file that can't be read
-//!   or parsed starts nothing.
-//! - **What jcode gets**: [`for_jcode`] writes `$JCODE_HOME/mcp.json` before each session, with the
-//!   user's servers that are on and the project's servers that are allowed, under short names that
-//!   map back to them ([`Origin`]), so the approval gate knows whose tool a call is.
+//!   the agent. `"disabled": true` turns one off. Fields LocalLM doesn't use are kept.
+//! - **A project's own servers**, in the files coding agents read there ([`PROJECT_FILES`]): LocalLM
+//!   reads them ([`read_project`]), asks the user the first time, and keeps the answers in
+//!   `~/local-llm/mcp-projects.json` ([`Answers`]), never in the project. Each answer has a
+//!   fingerprint of what the server runs: a changed server asks again. A file that can't be read or
+//!   parsed starts nothing.
+//! - **What the agent gets**: [`for_session`], the user's servers that are on and the project's
+//!   servers that are allowed, under short names that map back to them ([`Origin`]), so the approval
+//!   gate knows whose tool a call is. `dsh::mcp` hands them over.
 //! - **On this machine**: [`scan`] reads other apps' MCP settings, read only, for the user to copy.
 //! - **Catalog**: the official MCP Registry ([`search`]), fetched only when the user opens it.
-//! - **Check**: [`check`] connects to one server once with `jcode mcp test`, in a private home.
+//! - **Check**: [`probe`] connects to one server once and disconnects.
 //!
-//! Nothing here starts a server except [`check`], which the user asks for.
+//! Nothing here starts a server except [`probe`], which the user asks for.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -26,22 +26,22 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-/// The files in a project folder jcode reads MCP servers from, in jcode's order (a later file's
+/// The files in a project folder MCP servers are read from, in this order (a later file's
 /// server replaces an earlier one of the same name).
 pub const PROJECT_FILES: [&str; 3] = [".jcode/mcp.json", ".mcp.json", ".claude/mcp.json"];
 /// Settings files bigger than this aren't read.
 const FILE_CAP: u64 = 1 << 20;
 /// Shown in place of a secret.
 pub const MASK: &str = "••••";
-/// The longest name jcode is given for a server (tool names must fit in 64 characters).
+/// The longest name the agent is given for a server (tool names must fit in 64 characters).
 const NAME_CAP: usize = 24;
 
 // ======================================================================= one server
 
-/// How jcode reaches a server.
+/// How a server is reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Kind {
-    /// A program LLM Panel's jcode starts, talking over stdin and stdout.
+    /// A program that is started, talking over stdin and stdout.
     #[default]
     Stdio,
     /// A remote server over MCP Streamable HTTP.
@@ -67,15 +67,15 @@ pub struct Server {
     pub env: BTreeMap<String, String>,
     pub url: String,
     pub headers: BTreeMap<String, String>,
-    /// Off: listed, not given to jcode.
+    /// Off: listed, not given to the agent.
     pub disabled: bool,
-    /// jcode's reply timeout for this server, in seconds (30 when not set).
+    /// The reply timeout for this server, in seconds (30 when not set).
     pub timeout_secs: Option<u64>,
     /// What else the entry holds, kept when it is saved again.
     pub extra: Map<String, Value>,
 }
 
-/// Keys of a server entry LLM Panel reads; the rest is kept in [`Server::extra`].
+/// Keys of a server entry LocalLM reads; the rest is kept in [`Server::extra`].
 const KNOWN: [&str; 9] = ["type", "command", "args", "env", "url", "headers", "disabled", "enabled", "timeout_secs"];
 
 fn strings(v: Option<&Value>, what: &str) -> Result<Vec<String>, String> {
@@ -104,7 +104,7 @@ impl Server {
         self.kind
     }
 
-    /// Reads an entry the way jcode does: an explicit `type` of `http` / `streamable-http` or
+    /// Reads an entry: an explicit `type` of `http` / `streamable-http` or
     /// `sse` is remote, any other explicit type is a program, and with no type a `url` without a
     /// `command` is remote.
     pub fn from_json(name: &str, v: &Value) -> Result<Server, String> {
@@ -177,7 +177,7 @@ impl Server {
         Value::Object(o)
     }
 
-    /// Why jcode couldn't use it, if it couldn't.
+    /// Why it can't be used, if it can't.
     pub fn problem(&self) -> Option<String> {
         if self.name.trim().is_empty() {
             return Some("It has no name.".into());
@@ -202,7 +202,7 @@ impl Server {
         self.env.values().filter(|v| !v.is_empty()).count() + self.headers.values().filter(|v| !v.is_empty()).count()
     }
 
-    /// The `${VAR}` references in it. jcode fills them in from its own environment, which LLM Panel
+    /// The `${VAR}` references in it. The agent fills them in from its own environment, which LocalLM
     /// keeps to a few basics, so these are empty for the agent.
     pub fn env_refs(&self) -> Vec<String> {
         let mut out = BTreeSet::new();
@@ -257,7 +257,7 @@ fn hex(b: &[u8]) -> String {
 
 // ======================================================================= names
 
-/// The name jcode gets for a server: lower case letters and digits, single underscores between
+/// The name the agent gets for a server: lower case letters and digits, single underscores between
 /// them, at most [`NAME_CAP`] characters. Tool names are `mcp__<name>__<tool>`, so with these names
 /// a tool name always says which server it belongs to.
 pub fn safe_name(name: &str) -> String {
@@ -273,39 +273,6 @@ pub fn safe_name(name: &str) -> String {
     out.truncate(NAME_CAP);
     let out = out.trim_matches('_').to_string();
     if out.is_empty() { "server".into() } else { out }
-}
-
-/// The tool name jcode gives a server's tool (jcode's `dispatch_name`): characters outside
-/// `[A-Za-z0-9_]` become `_`; past 64 characters it is cut and ends in a hash.
-pub fn dispatch_name(server: &str, tool: &str) -> String {
-    let raw = format!("mcp__{server}__{tool}");
-    let mut name: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
-    if name.len() > 64 {
-        let mut h = 0x811c9dc5u32;
-        for b in server.as_bytes().iter().chain(std::iter::once(&0)).chain(tool.as_bytes()) {
-            h ^= u32::from(*b);
-            h = h.wrapping_mul(0x0100_0193);
-        }
-        let suffix = format!("_{h:08x}");
-        name.truncate(64 - suffix.len());
-        name.push_str(&suffix);
-    }
-    name
-}
-
-/// For a tool name `mcp__<server>__<tool>`: the server's jcode name among `names`, and the rest.
-/// Names may end in `_`, so two can fit (`mcp__llm_panel___x` is `llm_panel`'s `_x` or
-/// `llm_panel_`'s `x`): the longer wins, so a server can't pass for one whose name starts its own,
-/// such as LLM Panel's `llm_panel`, whose tools run unasked.
-pub fn tool_server<'a, V>(tool: &'a str, names: &'a BTreeMap<String, V>) -> Option<(&'a str, &'a str)> {
-    let rest = tool.strip_prefix("mcp__")?;
-    names.keys().filter_map(|n| rest.strip_prefix(n.as_str()).and_then(|r| r.strip_prefix("__")).map(|t| (n.as_str(), t))).max_by_key(|(n, _)| n.len())
-}
-
-/// The tool an `mcp` call names, without the `mcp__<server>__` a model sometimes puts in front
-/// (it calls `{"server": "docs", "tool": "mcp__docs__search"}` as often as `"tool": "search"`).
-pub fn call_tool<'a>(server: &str, tool: &'a str) -> &'a str {
-    tool.strip_prefix(dispatch_name(server, "").as_str()).filter(|t| !t.is_empty()).unwrap_or(tool)
 }
 
 /// For showing a tool name: `(tool, server)` from `mcp__server__tool`.
@@ -478,12 +445,12 @@ pub fn user_path() -> PathBuf {
     crate::store::root().join("mcp.json")
 }
 
-/// The servers set up in LLM Panel.
+/// The servers set up in LocalLM.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UserList {
     /// By name.
     pub servers: Vec<Server>,
-    /// Entries LLM Panel can't read (name, why, the entry): kept in the file, never given to jcode.
+    /// Entries LocalLM can't read (name, why, the entry): kept in the file, never given to the agent.
     pub broken: Vec<(String, String, Value)>,
     /// The file's other top-level keys, and which key holds the servers.
     top: Map<String, Value>,
@@ -626,9 +593,9 @@ impl ProjectRead {
     }
 }
 
-/// Reads the project's MCP files as jcode would: in [`PROJECT_FILES`] order, a later file's server
+/// Reads the project's MCP files: in [`PROJECT_FILES`] order, a later file's server
 /// replaces an earlier one of the same name, except that a remote one never replaces a program. A
-/// file jcode can't parse gives nothing (jcode skips it; LLM Panel reports it).
+/// file that can't be parsed gives nothing (LocalLM reports it).
 pub fn read_project(dir: &Path) -> ProjectRead {
     let mut out = ProjectRead::default();
     let mut merged: BTreeMap<String, ProjectServer> = BTreeMap::new();
@@ -654,7 +621,7 @@ pub fn read_project(dir: &Path) -> ProjectRead {
             out.errors.push(err("it should hold an object"));
             continue;
         };
-        // jcode reads `servers`, or `mcpServers` as another name for it: both at once fail
+        // `servers` counts, or `mcpServers` as another name for it: both at once fail
         let servers = match (o.get("servers"), o.get("mcpServers")) {
             (Some(_), Some(_)) => {
                 out.errors.push(err("it has both \"servers\" and \"mcpServers\""));
@@ -832,28 +799,22 @@ impl ProjectState {
     pub fn on(&self) -> Vec<&ProjectServer> {
         self.rows.iter().filter(|(_, s)| *s == Standing::On).map(|(p, _)| p).collect()
     }
-
-    /// Every server jcode would start by itself is on (for a jcode without the switch).
-    pub fn all_on(&self) -> bool {
-        self.read.errors.is_empty() && self.rows.iter().all(|(p, s)| *s == Standing::On || (p.server.disabled && *s != Standing::Changed))
-    }
 }
 
-// ======================================================================= what jcode gets
+// ======================================================================= what the agent gets
 
-/// Whose a server given to jcode is.
+/// Whose a server given to the agent is.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Origin {
     /// On the user's list, by its name there.
     User(String),
     /// One of the session's project's own servers, by its name in the project's file.
     Project(String),
-    /// LLM Panel's own server, with the agent's tools for questions and plans
-    /// ([`crate::plan::SERVER`]).
+    /// LocalLM's own server, with the screenshot tool ([`crate::plan::SERVER`]).
     Panel,
 }
 
-/// `$JCODE_HOME/mcp.json` for one session, and the jcode name of each server in it.
+/// The servers for one session, and the short name of each.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Given {
     pub json: Value,
@@ -861,10 +822,10 @@ pub struct Given {
 }
 
 /// The servers for a session: the user's that are on, and the project's that are allowed. Each gets
-/// a [`safe_name`]; a project server whose name is taken gets `_project` (and one named like LLM
-/// Panel's own server, `_user` or `_project`). Unless the entry says otherwise, servers run per
+/// a [`safe_name`]; a project server whose name is taken gets `_project` (and one named like
+/// LocalLM's own server, `_user` or `_project`). Unless the entry says otherwise, servers run per
 /// session in the project folder (`shared: false`).
-pub fn for_jcode(user: &UserList, project: &[&ProjectServer]) -> Given {
+pub fn for_session(user: &UserList, project: &[&ProjectServer]) -> Given {
     let mut servers = Map::new();
     let mut names = BTreeMap::new();
     let mut add = |s: &Server, origin: Origin, suffix: &str| {
@@ -910,7 +871,7 @@ pub fn for_jcode(user: &UserList, project: &[&ProjectServer]) -> Given {
     Given { json: json!({ "mcpServers": servers }), names }
 }
 
-/// The command as jcode can start it on Windows. jcode starts servers with Rust's `Command`, which
+/// The command as it can be started on Windows. A program started by its bare name (Rust's `Command`)
 /// finds only `.exe` programs on PATH, while `npx`, `npm` and many others are `.cmd` scripts there:
 /// a bare name that isn't an `.exe` in a PATH folder becomes the `.cmd` (or `.bat`) found first.
 /// Rust then runs it through cmd.exe, quoting the arguments safely. The user's list keeps the name
@@ -930,36 +891,6 @@ fn windows_command(command: &str, path: &std::ffi::OsStr) -> String {
         }
     }
     command.to_string()
-}
-
-/// The names jcode itself gives a project's servers when it reads the project's files (a jcode
-/// without the switch): its own names, made tool-safe. They replace the user's servers of the same
-/// name.
-pub fn jcode_own_names(user: &Given, project: &ProjectState) -> BTreeMap<String, Origin> {
-    let mut names = user.names.clone();
-    for (ps, _) in &project.rows {
-        let n: String = ps.server.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
-        names.retain(|k, o| !(k == &n && matches!(o, Origin::User(_))));
-        names.insert(n, Origin::Project(ps.server.name.clone()));
-    }
-    names
-}
-
-/// Adds LLM Panel's own server (`entry`, a jcode server entry) to a session's servers. Its name
-/// stays another server's if jcode was given one by that name some other way (a project's own file
-/// that jcode reads itself): the gate then judges its tools as that server's.
-pub fn add_panel(given: &mut Given, names: &mut BTreeMap<String, Origin>, entry: Value) {
-    if let Some(servers) = given.json["mcpServers"].as_object_mut() {
-        servers.insert(crate::plan::SERVER.into(), entry);
-    }
-    names.entry(crate::plan::SERVER.into()).or_insert(Origin::Panel);
-}
-
-/// Writes `$JCODE_HOME/mcp.json`.
-pub fn write_given(home: &Path, given: &Given) -> Result<(), String> {
-    let mut text = serde_json::to_string_pretty(&given.json).map_err(|e| e.to_string())?;
-    text.push('\n');
-    write_private(&home.join("mcp.json"), text.as_bytes())
 }
 
 /// The server is still on, as the files say now: the user's list, or for a project's server the
@@ -1113,7 +1044,7 @@ const APPS: &[(&str, &str, Shape)] = &[
     ("LM Studio", ".lmstudio/mcp.json", Shape::McpServers),
 ];
 
-/// Other apps' files in a project folder (the files jcode itself reads are a project's own servers).
+/// Other apps' files in a project folder ([`PROJECT_FILES`] are a project's own servers).
 const PROJECT_APPS: &[(&str, &str, Shape)] = &[("Cursor", ".cursor/mcp.json", Shape::McpServers), ("VS Code", ".vscode/mcp.json", Shape::Servers)];
 
 /// The apps [`scan`] looks for, for the page's footer.
@@ -1477,7 +1408,7 @@ impl Way {
         }
     }
 
-    /// Why LLM Panel can't add it this way yet, if it can't.
+    /// Why LocalLM can't add it this way yet, if it can't.
     pub fn unsupported(&self) -> Option<String> {
         match self {
             Way::Package { transport, .. } if transport != "stdio" => Some("It runs as a local web server, which LocalLM doesn't set up yet.".into()),
@@ -1613,87 +1544,9 @@ pub struct Checked {
 /// How long a Check may take: an `npx` server may download its package the first time.
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Connects to `server` once with `jcode mcp test`, in a private, empty jcode home and folder, and
-/// disconnects. Its processes carry `owner` (LLM Panel's owner tag), lead a group of their own and
-/// are killed when it ends or `cancel` is set. Blocking: run it on a thread.
-pub fn check(jcode: &Path, server: &Server, owner: (&str, &str), cancel: &std::sync::atomic::AtomicBool) -> Checked {
-    let failed = |m: String| Checked { ok: false, server: None, tools: vec![], message: m };
-    if let Some(p) = server.problem() {
-        return failed(p);
-    }
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let dir = base.join(format!("llm-panel-mcp-check-{}-{}", std::process::id(), fastrand::u32(..)));
-    let (home, empty) = (dir.join("home"), dir.join("folder"));
-    if let Err(e) = std::fs::create_dir_all(&home).and_then(|_| std::fs::create_dir_all(&empty)) {
-        return failed(format!("Couldn't make a folder for the check: {e}"));
-    }
-    let list = UserList { servers: vec![Server { disabled: false, ..server.clone() }], ..UserList::default() };
-    let given = for_jcode(&list, &[]);
-    let Some(name) = given.names.keys().next().cloned() else { return failed("Nothing to check.".into()) };
-    let r = (|| -> Checked {
-        if let Err(e) = write_given(&home, &given) {
-            return failed(e);
-        }
-        let _ = std::fs::write(home.join("no_telemetry"), "1");
-        let mut cmd = platform::command(jcode);
-        cmd.args(["--no-update", "mcp", "test", &name])
-            .env_clear()
-            .envs(crate::jcode::kept_env())
-            .env("JCODE_HOME", &home)
-            .env("JCODE_RUNTIME_DIR", &dir)
-            .env("JCODE_NO_AUTO_UPDATE", "1")
-            .env("JCODE_NO_TELEMETRY", "1")
-            .env("DO_NOT_TRACK", "1")
-            .env("JCODE_DISABLE_CLAUDE_MCP", "1")
-            .env("JCODE_DISABLE_PROJECT_MCP", "1")
-            .env(owner.0, owner.1)
-            .current_dir(&empty)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = match platform::proc::spawn_group(&mut cmd) {
-            Ok(c) => c,
-            Err(e) => return failed(format!("jcode couldn't start: {e}")),
-        };
-        let pgid = child.id() as i32;
-        let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
-        let t_out = std::thread::spawn(move || {
-            let mut s = String::new();
-            if let Some(o) = out.as_mut() {
-                let _ = o.take(1 << 20).read_to_string(&mut s);
-            }
-            s
-        });
-        let t_err = std::thread::spawn(move || {
-            let mut s = String::new();
-            if let Some(e) = err.as_mut() {
-                let _ = e.take(1 << 20).read_to_string(&mut s);
-            }
-            s
-        });
-        let t0 = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break Some(st),
-                Ok(None) if t0.elapsed() > CHECK_TIMEOUT || cancel.load(std::sync::atomic::Ordering::Relaxed) => break None,
-                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                Err(_) => break None,
-            }
-        };
-        // whatever it started goes with it
-        platform::proc::signal_group(pgid, Sig::Term);
-        std::thread::sleep(Duration::from_millis(100));
-        platform::proc::signal_group(pgid, Sig::Kill);
-        let _ = child.wait();
-        let (stdout, stderr) = (t_out.join().unwrap_or_default(), t_err.join().unwrap_or_default());
-        match status {
-            None if cancel.load(std::sync::atomic::Ordering::Relaxed) => failed("Stopped.".into()),
-            None => failed(format!("No answer within {} seconds.", CHECK_TIMEOUT.as_secs())),
-            Some(st) => read_check(st.success(), &stdout, &stderr),
-        }
-    })();
-    let _ = std::fs::remove_dir_all(&dir);
-    r
+/// The tag LocalLM's own helper processes carry (a Check of an MCP server).
+pub fn helper_tag() -> (&'static str, String) {
+    ("LLM_PANEL_JCODE", format!("{}:helper", std::process::id()))
 }
 
 // ======================================================================= Probe
@@ -1706,8 +1559,7 @@ const PROBE_PAGES: usize = 20;
 /// Connects to `server` once by itself, with no coding agent: starts a program server (in a group
 /// of its own, in an empty folder, with the basic environment the agent's servers get plus the
 /// server's own `env`, carrying `owner`) or reaches a remote one, sends `initialize`, then
-/// `tools/list`, and stops it with everything it started. The same results and messages as
-/// [`check`] gave through jcode. Gives up after [`CHECK_TIMEOUT`] or when `cancel` is set.
+/// `tools/list`, and stops it with everything it started. Gives up after [`CHECK_TIMEOUT`] or when `cancel` is set.
 /// Blocking: run it on a thread.
 pub fn probe(server: &Server, owner: (&str, &str), cancel: &std::sync::atomic::AtomicBool) -> Checked {
     probe_within(server, owner, cancel, CHECK_TIMEOUT)
@@ -1741,9 +1593,9 @@ enum Stop {
 }
 
 /// `${VAR}` and `${VAR:-default}` filled in as the agent's servers get them
-/// (`dsh::mcp::expand`, from the basic environment LLM Panel keeps; an unknown name is empty).
+/// (`dsh::mcp::expand`, from the basic environment `dsh::env` keeps; an unknown name is empty).
 fn filled(s: &str) -> Result<String, Stop> {
-    crate::dsh::mcp::expand(s, &|k| crate::jcode::kept_env().find(|(n, _)| *n == k).map(|(_, v)| v.to_string_lossy().into_owned())).map_err(|e| Stop::Failed(format!("It can't start: {e}.")))
+    crate::dsh::mcp::expand(s, &|k| crate::dsh::env::kept_env().find(|(n, _)| *n == k).map(|(_, v)| v.to_string_lossy().into_owned())).map_err(|e| Stop::Failed(format!("It can't start: {e}.")))
 }
 
 /// The JSON-RPC messages of a probe: `initialize`, then (after `notifications/initialized`)
@@ -1832,7 +1684,7 @@ fn probe_stdio(server: &Server, owner: (&str, &str), cancel: &std::sync::atomic:
     let command = filled(&server.command)?;
     let args = server.args.iter().map(|a| filled(a)).collect::<Result<Vec<_>, _>>()?;
     let env = server.env.iter().map(|(k, v)| Ok((k.clone(), filled(v)?))).collect::<Result<BTreeMap<_, _>, Stop>>()?;
-    // a bare name is looked for on PATH, as jcode does (on Windows that finds `npx.cmd`)
+    // a bare name is looked for on PATH, (on Windows that finds `npx.cmd`)
     let program = if platform::WINDOWS && !command.contains(['/', '\\']) { platform::sys::which(&command).unwrap_or_else(|| PathBuf::from(&command)) } else { PathBuf::from(&command) };
     let shown = Path::new(&command).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| command.clone());
     let base_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
@@ -1841,7 +1693,7 @@ fn probe_stdio(server: &Server, owner: (&str, &str), cancel: &std::sync::atomic:
     let mut cmd = platform::command(&program);
     cmd.args(&args)
         .env_clear()
-        .envs(crate::jcode::kept_env())
+        .envs(crate::dsh::env::kept_env())
         .envs(env.iter())
         .env(owner.0, owner.1)
         .current_dir(&dir)
@@ -2210,48 +2062,6 @@ fn join_url(base: &str, rel: &str) -> Option<String> {
     Some(format!("{dir}/{rel}"))
 }
 
-/// Reads `jcode mcp test`'s output.
-pub fn read_check(ok: bool, stdout: &str, stderr: &str) -> Checked {
-    if ok {
-        let server = stdout.lines().find_map(|l| l.strip_prefix("Server: ")).map(|s| s.trim().to_string());
-        let mut tools = vec![];
-        let mut in_tools = false;
-        for l in stdout.lines() {
-            if l.starts_with("Tools:") {
-                in_tools = true;
-            } else if in_tools && l.starts_with("  ") {
-                tools.push(l.trim().to_string());
-            } else if in_tools {
-                break;
-            }
-        }
-        return Checked { ok: true, server, tools, message: String::new() };
-    }
-    // "Error: …" then "Caused by:" and numbered causes: the causes say what went wrong
-    let mut causes: Vec<String> = vec![];
-    let mut first = String::new();
-    let mut in_causes = false;
-    for l in stderr.lines() {
-        let t = l.trim();
-        if let Some(e) = t.strip_prefix("Error: ") {
-            first = e.to_string();
-        } else if t == "Caused by:" {
-            in_causes = true;
-        } else if in_causes && !t.is_empty() {
-            let t = t.split_once(": ").filter(|(n, _)| n.chars().all(|c| c.is_ascii_digit())).map(|(_, r)| r).unwrap_or(t);
-            causes.push(t.to_string());
-        }
-    }
-    let message = if causes.is_empty() {
-        if first.is_empty() { crate::setup::tail(stderr.trim(), 300) } else { first }
-    } else {
-        causes.join(": ")
-    };
-    Checked { ok: false, server: None, tools: vec![], message }
-}
-
-// ======================================================================= tests
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2264,7 +2074,7 @@ mod tests {
     }
 
     #[test]
-    fn entries_are_read_like_jcode_reads_them() {
+    fn entries_are_read() {
         let s = Server::from_json("a", &json!({"command": "npx", "args": ["-y", "pkg"], "env": {"K": "v"}, "shared": true})).unwrap();
         // on Windows, `npx` is started as the `npx.cmd` found first on PATH; an `.exe` stays bare
         let d = std::env::temp_dir().join(format!("lpj-mcp-pathext-{}", std::process::id()));
@@ -2286,13 +2096,13 @@ mod tests {
         assert_eq!(Server::from_json("d", &json!({"type": "stdio", "url": "https://x"})).unwrap().kind(), Kind::Stdio);
         assert!(Server::from_json("e", &json!({"command": "x", "args": [1]})).is_err());
         assert!(Server::from_json("f", &json!({"command": "x", "enabled": false})).unwrap().disabled);
-        // round trip keeps what LLM Panel doesn't use
+        // round trip keeps what LocalLM doesn't use
         let back = Server::from_json("a", &s.to_json()).unwrap();
         assert_eq!(back, s);
     }
 
     #[test]
-    fn names_given_to_jcode_map_tools_back_to_one_server() {
+    fn each_server_gets_a_short_name_of_its_own() {
         assert_eq!(safe_name("GitHub MCP"), "github_mcp");
         assert_eq!(safe_name("__x--y__"), "x_y");
         assert_eq!(safe_name("!!!"), "server");
@@ -2301,40 +2111,20 @@ mod tests {
         user.put(None, Server::stdio("a", "x", &[]));
         user.put(None, Server::stdio("a b", "y", &[]));
         let proj = ProjectServer { server: Server::stdio("a", "z", &[]), file: ".mcp.json".into(), fingerprint: "f".into() };
-        let g = for_jcode(&user, &[&proj]);
+        let g = for_session(&user, &[&proj]);
         assert_eq!(g.names.get("a"), Some(&Origin::User("a".into())));
         assert_eq!(g.names.get("a_b"), Some(&Origin::User("a b".into())));
         assert_eq!(g.names.get("a_project"), Some(&Origin::Project("a".into())));
         assert_eq!(g.json["mcpServers"]["a_project"]["command"], "z");
         assert_eq!(g.json["mcpServers"]["a"]["shared"], false);
-        assert_eq!(tool_server("mcp__a_b__do_it", &g.names), Some(("a_b", "do_it")));
-        assert_eq!(tool_server("mcp__a___private", &g.names), Some(("a", "_private")));
-        assert_eq!(tool_server("mcp__a_project__t", &g.names), Some(("a_project", "t")));
-        assert_eq!(tool_server("mcp__other__t", &g.names), None);
-        // two names fit when one ends in `_`: the longer wins
-        let two: BTreeMap<String, ()> = [("llm_panel".to_string(), ()), ("llm_panel_".to_string(), ())].into_iter().collect();
-        assert_eq!(tool_server("mcp__llm_panel___x", &two), Some(("llm_panel_", "x")));
-        assert_eq!(tool_server("mcp__llm_panel__x", &two), Some(("llm_panel", "x")));
         // the app's own server keeps its name, whatever a user's is called
         let mut user = UserList::default();
         user.put(None, Server::stdio("LLM Panel", "x", &[]));
         let proj = ProjectServer { server: Server::stdio("llm_panel", "z", &[]), file: ".mcp.json".into(), fingerprint: "f".into() };
-        let mut g = for_jcode(&user, &[&proj]);
+        let g = for_session(&user, &[&proj]);
         assert_eq!(g.names.get("llm_panel_user"), Some(&Origin::User("LLM Panel".into())));
         assert_eq!(g.names.get("llm_panel_project"), Some(&Origin::Project("llm_panel".into())));
-        let mut names = g.names.clone();
-        add_panel(&mut g, &mut names, json!({"command": "llm-panel", "args": ["jcode-mcp"]}));
-        assert_eq!(names.get(crate::plan::SERVER), Some(&Origin::Panel));
-        assert_eq!(g.json["mcpServers"][crate::plan::SERVER]["args"][0], "jcode-mcp");
-        // a project file jcode reads itself keeps the name its own: the gate judges it as the project's
-        let mut names: BTreeMap<String, Origin> = [(crate::plan::SERVER.to_string(), Origin::Project("llm_panel".into()))].into_iter().collect();
-        add_panel(&mut g, &mut names, json!({}));
-        assert_eq!(names.get(crate::plan::SERVER), Some(&Origin::Project("llm_panel".into())));
-        // jcode's own names, long ones included
-        assert_eq!(dispatch_name("srv", "hiring.create-job"), "mcp__srv__hiring_create_job");
-        let long = dispatch_name("srv", &"t".repeat(90));
-        assert_eq!(long.len(), 64);
-        assert!(long.starts_with("mcp__srv__ttt"));
+        assert!(!g.names.contains_key(crate::plan::SERVER));
     }
 
     #[test]
@@ -2398,7 +2188,7 @@ mod tests {
     }
 
     #[test]
-    fn project_files_merge_with_jcodes_rules() {
+    fn project_files_merge_in_order() {
         let d = scratch("proj");
         write(&d, ".jcode/mcp.json", r#"{"servers": {"one": {"command": "a"}, "keep": {"command": "prog"}}}"#);
         write(&d, ".mcp.json", r#"{"mcpServers": {"one": {"command": "b"}, "keep": {"url": "https://remote"}, "two": {"command": "c", "disabled": true}}}"#);
@@ -2424,7 +2214,6 @@ mod tests {
         let st = ProjectState::load(&d, &ans);
         assert_eq!(st.asking().len(), 2);
         assert_eq!(st.rows.iter().find(|(p, _)| p.server.name == "off").unwrap().1, Standing::Off);
-        assert!(!st.all_on());
         for (p, _) in &st.rows {
             if p.server.name != "off" {
                 ans.set(&d, p, p.server.name == "a");
@@ -2555,14 +2344,6 @@ mod tests {
         let r = entries[3].ways[0].to_server("remote", &BTreeMap::new()).unwrap();
         assert_eq!((r.kind(), r.url.as_str(), r.headers.len()), (Kind::Http, "https://r.example/mcp", 0));
         assert_eq!(short_name(&entries[0]), "fs");
-    }
-
-    #[test]
-    fn check_output_is_read() {
-        let ok = read_check(true, "Connected to MCP server 'm' and disconnected cleanly.\nServer: m 0.1\nTools: 2\n  add\n  sub\n", "");
-        assert_eq!((ok.server.as_deref(), ok.tools.clone()), (Some("m 0.1"), vec!["add".to_string(), "sub".into()]));
-        let bad = read_check(false, "", "Error: Failed to connect to MCP server 'b'. For remote OAuth authentication, run `jcode mcp login b` first.\n\nCaused by:\n    0: Failed to spawn MCP server: /nope\n    1: No such file or directory (os error 2)\n");
-        assert_eq!(bad.message, "Failed to spawn MCP server: /nope: No such file or directory (os error 2)");
     }
 
     // ---- the probe (Check without a coding agent)

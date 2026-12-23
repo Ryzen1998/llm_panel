@@ -1,7 +1,7 @@
-//! `llm-panel jcode-mcp`, LLM Panel's own MCP server (Plan mode's `ask_user` and `present_plan`,
-//! and `screenshot`), run as jcode runs it: JSON-RPC over stdio, with the panel's plan socket in its environment. A
-//! question goes to the panel and the user's answer comes back as the tool's result, while the
-//! server keeps answering jcode; without a panel, a call fails at once instead of hanging.
+//! `locallm code-mcp`, LocalLM's own MCP server (the `screenshot` tool), run as dsh runs it:
+//! JSON-RPC over stdio, with the panel's socket in its environment. A call goes to the panel and its
+//! answer comes back as the tool's result, while the server keeps answering dsh; without a panel, a
+//! call fails at once instead of hanging.
 use llm_panel_engine::platform::ipc::Listener;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -18,10 +18,10 @@ fn dir(name: &str) -> PathBuf {
     d
 }
 
-/// The server with a clean environment, as jcode starts it (on Windows also with no window).
+/// The server with a clean environment, as dsh starts it (on Windows also with no window).
 fn server(sock: &Path) -> (Child, ChildStdin, BufReader<ChildStdout>) {
     let mut cmd = Command::new(BIN);
-    cmd.arg("jcode-mcp").env_clear().env("LLM_PANEL_PLAN_SOCK", sock).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.arg("code-mcp").env_clear().env("LLM_PANEL_PLAN_SOCK", sock).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -49,7 +49,7 @@ fn read(out: &mut BufReader<ChildStdout>) -> Value {
 }
 
 fn start(stdin: &mut ChildStdin, out: &mut BufReader<ChildStdout>) {
-    send(stdin, call(1, "initialize", json!({"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "jcode", "version": "1"}})));
+    send(stdin, call(1, "initialize", json!({"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "dsh", "version": "1"}})));
     let r = read(out);
     assert_eq!(r["id"], 1);
     assert_eq!(r["result"]["protocolVersion"], "2025-03-26");
@@ -57,7 +57,7 @@ fn start(stdin: &mut ChildStdin, out: &mut BufReader<ChildStdout>) {
     send(stdin, json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
 }
 
-/// The server ends by itself once jcode closes its stdin.
+/// The server ends by itself once dsh closes its stdin.
 fn ends(child: &mut Child) -> bool {
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(5) {
@@ -71,17 +71,17 @@ fn ends(child: &mut Child) -> bool {
 }
 
 #[test]
-fn a_question_goes_to_the_panel_and_its_answer_comes_back() {
-    let d = dir("ask");
+fn a_call_goes_to_the_panel_and_its_answer_comes_back() {
+    let d = dir("call");
     let sock = d.join("plan.sock");
     let l = Listener::bind(&sock).unwrap();
-    // the panel: takes the question, and answers when the user has (a moment later)
+    // the panel: takes the call, and answers once the user let it (a moment later)
     let panel = std::thread::spawn(move || {
         let (c, _) = l.accept().unwrap();
         let mut line = String::new();
         BufReader::new(&c).read_line(&mut line).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
-        (&c).write_all(b"{\"text\": \"The user answered: B\", \"error\": false}\n").unwrap();
+        (&c).write_all(b"{\"text\": \"Took a screenshot.\", \"error\": false}\n").unwrap();
         line
     });
     let (mut child, mut stdin, mut out) = server(&sock);
@@ -89,19 +89,19 @@ fn a_question_goes_to_the_panel_and_its_answer_comes_back() {
     send(&mut stdin, call(2, "tools/list", json!({})));
     let r = read(&mut out);
     let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-    assert_eq!(names, ["ask_user", "present_plan", "screenshot"]);
-    send(&mut stdin, call(3, "tools/call", json!({"name": "ask_user", "arguments": {"question": "A or B?", "options": ["A", "B"]}})));
-    // jcode still gets its answers while the question waits
+    assert_eq!(names, ["screenshot"]);
+    send(&mut stdin, call(3, "tools/call", json!({"name": "screenshot", "arguments": {"delay_seconds": 1}})));
+    // dsh still gets its answers while the call waits
     send(&mut stdin, call(4, "ping", json!({})));
     let r = read(&mut out);
     assert_eq!((r["id"].as_u64(), r["result"].is_object()), (Some(4), true), "{r}");
     let r = read(&mut out);
     assert_eq!(r["id"], 3);
-    assert_eq!(r["result"]["content"][0]["text"], "The user answered: B");
+    assert_eq!(r["result"]["content"][0]["text"], "Took a screenshot.");
     assert_eq!(r["result"]["isError"], false);
     let asked: Value = serde_json::from_str(&panel.join().unwrap()).unwrap();
-    assert_eq!(asked["tool"], "ask_user");
-    assert_eq!(asked["input"]["options"], json!(["A", "B"]));
+    assert_eq!(asked["tool"], "screenshot");
+    assert_eq!(asked["input"], json!({"delay_seconds": 1}));
     drop(stdin);
     assert!(ends(&mut child));
     let _ = std::fs::remove_dir_all(d);
@@ -113,7 +113,7 @@ fn without_a_panel_a_call_fails_at_once() {
     let (mut child, mut stdin, mut out) = server(&d.join("missing.sock"));
     start(&mut stdin, &mut out);
     let t0 = Instant::now();
-    send(&mut stdin, call(2, "tools/call", json!({"name": "present_plan", "arguments": {"plan": "1. Do it"}})));
+    send(&mut stdin, call(2, "tools/call", json!({"name": "screenshot", "arguments": {}})));
     let r = read(&mut out);
     assert!(t0.elapsed() < Duration::from_secs(5));
     assert_eq!(r["result"]["isError"], true, "{r}");
@@ -135,12 +135,12 @@ fn a_panel_that_hangs_up_gives_an_error_result() {
         let (c, _) = l.accept().unwrap();
         let mut line = String::new();
         BufReader::new(&c).read_line(&mut line).unwrap();
-        // LLM Panel quits without answering
+        // LocalLM quits without answering
         drop(c);
     });
     let (mut child, mut stdin, mut out) = server(&sock);
     start(&mut stdin, &mut out);
-    send(&mut stdin, call(2, "tools/call", json!({"name": "ask_user", "arguments": {"question": "Still there?"}})));
+    send(&mut stdin, call(2, "tools/call", json!({"name": "screenshot", "arguments": {}})));
     let r = read(&mut out);
     assert_eq!(r["result"]["isError"], true, "{r}");
     panel.join().unwrap();
@@ -167,7 +167,7 @@ fn a_screenshot_is_taken_by_the_panel_and_a_bad_delay_never_gets_there() {
     send(&mut stdin, call(2, "tools/list", json!({})));
     let tools = read(&mut out)["result"]["tools"].clone();
     let shot = tools.as_array().unwrap().iter().find(|t| t["name"] == "screenshot").unwrap().clone();
-    assert!(shot["description"].as_str().unwrap().contains("call the read tool on the smaller copy"));
+    assert!(shot["description"].as_str().unwrap().contains("call read_image on the smaller copy"));
     assert_eq!(shot["inputSchema"]["properties"]["delay_seconds"]["maximum"], 30);
     send(&mut stdin, call(3, "tools/call", json!({"name": "screenshot", "arguments": {"delay_seconds": 31}})));
     let r = read(&mut out);

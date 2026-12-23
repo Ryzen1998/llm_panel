@@ -1,13 +1,13 @@
 //! What still asks in Review and Turbo mode: a short deny list read from the tool call. Running a
 //! command as another user (`sudo`), pushing with git, deleting a folder outside the project (or
-//! the project itself), editing a file outside the project, and anything that names a path in LLM
-//! Panel's own folder (`~/local-llm`: the gate, jcode's settings). Command lines are split the way a
+//! the project itself), editing a file outside the project, and anything that names a path in
+//! LocalLM's own folder (`~/local-llm`: the gate, dsh's settings). Command lines are split the way a
 //! shell splits them, which catches the usual forms (`cd x && sudo …`, `bash -c '…'`, `$( … )`,
-//! `xargs rm -rf`), but this is a safety net, not a sandbox. On Windows jcode's command tool runs
-//! `cmd.exe /D /S /C`, so lines are read as cmd.exe reads them (`rd /s`, `del /s`, `runas`, and
+//! `xargs rm -rf`), but this is a safety net, not a sandbox. On Windows lines are
+//! read as cmd.exe reads them (`rd /s`, `del /s`, `runas`, and
 //! the PowerShell inside: `Remove-Item -Recurse`, `Start-Process -Verb RunAs`), with paths
-//! compared without case. The modes cover jcode's own file and
-//! command tools here; MCP tools have a policy of their own in the gate (`jcode::mcp_check`), which
+//! compared without case. The modes cover the agent's own file and
+//! command tools here; MCP tools have a policy of their own in the gate (`dsh::policy`), which
 //! decides them before this list is asked. Any other tool (one this list doesn't know) still asks.
 use crate::platform;
 use serde_json::Value;
@@ -49,11 +49,11 @@ pub fn still_asks(tool: &str, input: &Value, project: Option<&Path>, cwd: Option
         };
         return if platform::WINDOWS { cmd_risk(line, project.as_deref(), cwd, 0) } else { command_risk(line, project.as_deref(), cwd) };
     }
-    // not jcode's own: asks as in Ask mode (the gate decides MCP tools before this, so these are
+    // not one of these: asks as in Ask mode (the gate decides MCP tools before this, so these are
     // only reached if that ever changes)
     Some(match tool.strip_prefix("mcp__") {
         Some(rest) => format!("it's a tool from an MCP server ({})", rest.split("__").next().unwrap_or(rest)),
-        None => "it isn't one of jcode's own file or command tools".to_string(),
+        None => "it isn't one of the agent's own file or command tools".to_string(),
     })
 }
 
@@ -494,7 +494,7 @@ fn cmd_change_dir(args: &[String], cwd: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-/// The variables a path may use: they're in jcode's environment as in LLM Panel's.
+/// The variables a path may use: they're in the agent's environment as in LocalLM's.
 const PATH_VARS: [&str; 13] =
     ["USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "SystemRoot", "windir", "SystemDrive"];
 
@@ -1023,11 +1023,12 @@ fn place_with(t: &str, project: Option<&Path>, cwd: Option<&Path>, resolve: &dyn
     }
 }
 
-/// LLM Panel's own folder, `~/local-llm`: the approval gate, jcode's home (its settings), program
-/// and approval rules, the MCP lists, Review's copies, and the scripts and programs the panel runs
+/// LocalLM's own folder, `~/local-llm`: the approval gate, dsh's settings, the approval rules, the
+/// MCP lists, Review's copies, and the scripts and programs the panel runs
 /// (`start-server.sh`, `basalt`…). A change there can turn approvals off or run code later without
 /// asking, so a call that names a path in it asks in every mode. A project kept in that folder
-/// (`~/local-llm/panel-rs`) is the user's own, but not one in `jcode`. `p` and `project` are real.
+/// (`~/local-llm/panel-rs`) is the user's own, but not one in `jcode`
+/// (the folder of the agent there was before dsh). `p` and `project` are real.
 fn panel_owns(p: &Path, project: Option<&Path>) -> bool {
     let root = real(&crate::store::root());
     let users = project.filter(|d| d.starts_with(&root) && *d != root && !d.starts_with(root.join("jcode")));
@@ -1838,19 +1839,19 @@ mod tests {
     }
 
     #[test]
-    fn only_jcodes_own_file_and_command_tools_follow_the_mode() {
+    fn only_the_agents_own_file_and_command_tools_follow_the_mode() {
         let why = |tool: &str| still_asks(tool, &json!({ "prompt": "x" }), None, None);
         assert_eq!(why("mcp__pixellab__create_character").as_deref(), Some("it's a tool from an MCP server (pixellab)"));
         assert_eq!(why("mcp__blender").as_deref(), Some("it's a tool from an MCP server (blender)"));
         for tool in ["webfetch", "mcp", "browser", "something_new", ""] {
-            assert_eq!(why(tool).as_deref(), Some("it isn't one of jcode's own file or command tools"), "{tool}");
+            assert_eq!(why(tool).as_deref(), Some("it isn't one of the agent's own file or command tools"), "{tool}");
         }
     }
 
-    /// LLM Panel's own folder asks in every mode: a change there (the approval gate, jcode's
+    /// LocalLM's own folder asks in every mode: a change there (the approval gate, the agent's
     /// settings, the MCP lists) can turn approvals off or run code later without asking.
     #[test]
-    fn llm_panels_own_folder_still_asks() {
+    fn locallms_own_folder_still_asks() {
         let proj = project();
         let root = crate::store::root();
         let at = |p: &[&str]| p.iter().fold(root.clone(), |d, c| d.join(c)).to_string_lossy().into_owned();
@@ -1884,7 +1885,7 @@ mod tests {
         for l in &lines {
             assert!(ask(l).is_some_and(|why| why.contains("LocalLM's own folder")), "{l}: {:?}", ask(l));
         }
-        // a project kept there is the user's, but not one in jcode's folder
+        // a project kept there is the user's, but not one in the old agent's folder
         let users = root.join("panel-rs");
         assert_eq!(edit(&at(&["panel-rs", "src", "a.rs"]), &users), None);
         assert_eq!(still_asks("bash", &json!({ "command": "cargo test" }), Some(&users), None), None);
@@ -1922,7 +1923,7 @@ mod tests {
         }
     }
 
-    /// An edit whose files can't be told asks; one of jcode's patches is read as before.
+    /// An edit whose files can't be told asks; a patch is read under either name of its field.
     #[test]
     fn an_edit_whose_files_cant_be_read_asks() {
         let proj = std::env::temp_dir().join(format!("lp-guard-unread-{}", std::process::id()));

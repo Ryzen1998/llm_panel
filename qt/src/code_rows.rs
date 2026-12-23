@@ -411,7 +411,7 @@ fn step_text(s: &Step) -> std::borrow::Cow<'_, str> {
         return if s.ask.is_some() { "".into() } else { cs::questions(s).into_iter().map(one).collect::<Vec<_>>().join("\n\n").into() };
     }
     if is_plan(s) && s.error.is_none() {
-        let plan = cs::call_args(s)["plan"].as_str().unwrap_or_default().trim();
+        let plan = s.input["plan"].as_str().unwrap_or_default().trim();
         return match answer(s) {
             _ if s.ask.is_some() => "".into(),
             Some(a) => format!("{plan}\n\n→ {a}").into(),
@@ -853,10 +853,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(250));
         w.check(&st, "its clock");
         assert_ne!(w.row(18).row, was);
-        st.on_event(Ev::ToolOutputDelta { session_id: sid(), call_id: "c1".into(), delta: "one\n".into() });
-        w.check(&st, "output");
-        assert_eq!(w.row(18).text, "one\n");
-        done(&mut st, "c1", "two\n", Some("exit status: 2"));
+        done(&mut st, "c1", "one\ntwo\n", Some("exit status: 2"));
         w.check(&st, "it failed");
         st.on_event(Ev::ToolBackground { session_id: sid(), call_id: "c1".into(), background: Background { row_id: "r".into(), status: "running".into(), text: "in background".into(), ..Default::default() } });
         w.check(&st, "in the background");
@@ -885,7 +882,7 @@ mod tests {
         w.check(&st, "the steer was taken");
         assert!(w.row(21).row.contains("\"queued\":false"));
         // a question, answered; a plan's checklist, twice
-        call(&mut st, "q", "mcp__llm_panel__ask_user", json!({"question": "Which?"}));
+        call(&mut st, "q", "ask_user_question", json!({"questions": [{"id": "q", "question": "Which?", "options": [{"label": "A"}]}]}));
         st.on_event(Ev::Question { session_id: sid(), request_id: "q1".into(), call_id: Some("q".into()), kind: QuestionKind::Ask, text: "Which?".into(), options: vec!["A".into()] });
         w.check(&st, "a question");
         st.act(Act::Choose(22, 0), &env);
@@ -924,7 +921,7 @@ mod tests {
         let rows = st.items.len();
         st.on_event(Ev::Compacted { session_id: sid(), message: "scheduled".into() });
         st.compact_mark = Some("before".into());
-        reread(&mut st, Hist::Count, vec![]);
+        reread(&mut st, Hist::Glance, vec![]);
         assert!(st.items.len() == rows + 1 && matches!(st.items.last(), Some(Item::End { .. })));
         w.check(&st, "compacted meanwhile");
         // rewound (the transcript read again, shorter), and undone

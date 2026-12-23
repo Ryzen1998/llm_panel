@@ -1110,7 +1110,7 @@ mod backend {
         evs.iter().filter_map(|e| if let Ev::PermissionRequest { tool_name, reason, .. } = e { Some((tool_name.clone(), reason.clone())) } else { None }).collect()
     }
 
-    /// A whole task in Turbo: the transcript streams as jcode's does (thinking, text, tool rows with
+    /// A whole task in Turbo: the transcript streams (thinking, text, tool rows with
     /// their inputs and results, the context size, the title), the files are written, and the
     /// session lists, reopens and reads back.
     #[test]
@@ -1150,7 +1150,7 @@ mod backend {
         assert_eq!(order.iter().filter(|o| **o == "start").count(), 6, "{order:?}");
         assert_eq!(order.iter().filter(|o| **o == "call").count(), 6, "{order:?}");
 
-        // the transcript reads back as jcode's history: the person, the replies, the tool rows
+        // the transcript reads back: the person, the replies, the tool rows
         a.send(Cmd::GetHistory { session_id: sid.clone() });
         let Ev::History { messages, .. } = a.until(30, |e| matches!(e, Ev::History { .. })) else { unreachable!() };
         let roles: Vec<&str> = messages.iter().map(|m| m.role.as_str()).collect();
@@ -2557,7 +2557,6 @@ mod backend {
             n_ctx: 32_768,
             model_name: "Scripted".into(),
             model_id: "qwen4-unbound".into(),
-            port: 18080,
             remote: false,
             think: llm_panel_engine::effort::Effort::High,
             memory: false,
@@ -2566,7 +2565,7 @@ mod backend {
         // (a repository of its own: the tests' folder is one git ignores)
         assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&project).status().unwrap().success());
         let dir = project.to_string_lossy().into_owned();
-        let mut c = CodeState::new(Repaint::default(), Box::new(|_| unreachable!("the engine is given")), vec![dir.clone()], &Default::default(), &Default::default());
+        let mut c = CodeState::new(Repaint::default(), Box::new(|| unreachable!("the engine is given")), vec![dir.clone()], &Default::default(), &Default::default());
         c.engine = Some(a.eng);
         c.server = Some("dsh".into());
         c.open_project(dir);

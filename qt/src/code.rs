@@ -294,7 +294,7 @@ pub fn shutdown() {
     }
 }
 
-/// The program for LocalLM's own MCP server (`<program> jcode-mcp`): the `locallm` command beside
+/// The program for LocalLM's own MCP server (`<program> code-mcp`): the `locallm` command beside
 /// this program (no Qt, so it starts in a few milliseconds), else this program, which runs it too.
 fn program() -> PathBuf {
     llm_panel_engine::programs::beside_me(llm_panel_engine::programs::COMMAND)
@@ -422,7 +422,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
     let rules = dsh::code_home().join("approvals.json");
     let starter: cs::Starter = {
         let (watch, gate, mcp) = (watch.clone(), gate.clone(), mcp.clone());
-        Box::new(move |_opts| match &gate {
+        Box::new(move || match &gate {
             _ if let Some(script) = crate::code_script::wanted() => Box::new(script),
             Some(g) => Box::new(Dsh::new(watch.clone(), g.clone(), rules.clone(), mcp.clone())),
             None => Box::new(NoGate(gate_err.clone().unwrap_or_default())),
@@ -430,7 +430,6 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
     };
     let settings = Settings::load();
     let mut st = CodeState::new(repaint, starter, settings.code_projects.clone(), &settings.code_modes, &settings.code_run);
-    st.remote_ok = true;
     st.think = Effort::effective(settings.code_think, settings.code_effort);
     let (shown, models) = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone().unzip();
     let mut v = View { settings, shown, models: models.unwrap_or_default(), ..View::default() };
@@ -484,7 +483,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
         }
         if v.open || st.waits.is_some() {
             st.ensure_engine(&env);
-        } else if st.engine.is_some() && !st.running && st.waiting().is_none() && st.open_question().is_none() && st.install.is_none() {
+        } else if st.engine.is_some() && !st.running && st.waiting().is_none() && st.open_question().is_none() {
             park(&mut st);
         }
         st.pump(&env);
@@ -548,13 +547,11 @@ fn env_now(v: &View, _st: &CodeState) -> Env {
         Some("failed") => Status::Crashed,
         _ => Status::Stopped,
     };
-    let port = sh.and_then(|s| s.server_address.rsplit(':').next().and_then(|p| p.parse().ok())).unwrap_or(8080);
     Env {
         status,
         n_ctx: sh.map(|s| s.context_tokens).unwrap_or(0),
         model_name: sh.map(|s| s.model_name.clone()).unwrap_or_default(),
         model_id: sh.map(|s| s.model_id.clone()).unwrap_or_default(),
-        port,
         remote: sh.is_some_and(|s| s.remote),
         think: Effort::effective(v.settings.code_think, v.settings.code_effort),
         memory: sh.map(|s| s.memory).unwrap_or(v.settings.memory),
@@ -1165,7 +1162,7 @@ fn procs(watch: &watch::Engine, v: &mut View) {
 fn card_json(st: &CodeState) -> Value {
     if let Some(i) = st.waiting() {
         if let Some(Item::Step(s)) = st.items.get(i) {
-            let args = cs::call_args(s);
+            let args = &s.input;
             let command = args["command"].as_str().or_else(|| args["cmd"].as_str()).unwrap_or("");
             let what = match s.kind() {
                 Kind::Run => "run a command",
@@ -1642,7 +1639,7 @@ pub(crate) mod tests {
     use llm_panel_engine::code_state::{Pic, Step, StepState};
 
     pub fn state() -> CodeState {
-        let starter: cs::Starter = Box::new(|_| Box::new(NoGate(String::new())));
+        let starter: cs::Starter = Box::new(|| Box::new(NoGate(String::new())));
         CodeState::new(Repaint::default(), starter, vec![], &Default::default(), &Default::default())
     }
 

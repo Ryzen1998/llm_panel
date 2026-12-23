@@ -1,8 +1,8 @@
-//! Signals on Linux: stop requests (SIGTERM, SIGINT, SIGHUP), Ctrl+C while a program has the
-//! terminal, and the gate's "a signal is a no".
+//! Signals on Linux: stop requests (SIGTERM, SIGINT, SIGHUP), Ctrl+C while a program has
+//! the terminal.
 
 use std::process::{Command, ExitStatus};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -58,70 +58,6 @@ pub fn catch_terminal_signals() {
 /// SIGTERM or SIGHUP arrived since [`catch_terminal_signals`].
 pub fn terminal_signalled() -> bool {
     TERM_SIGNAL.load(Ordering::SeqCst)
-}
-
-static EXIT_CODE: AtomicI32 = AtomicI32::new(2);
-
-extern "C" fn exit_now(_: libc::c_int) {
-    // SAFETY: _exit is async-signal-safe
-    unsafe { libc::_exit(EXIT_CODE.load(Ordering::Relaxed)) }
-}
-
-/// Every catchable request to end (SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGUSR1, SIGUSR2) makes the
-/// process exit with `code` at once. (A process killed by a signal has no exit code at all.)
-pub fn exit_on_signals(code: i32) {
-    EXIT_CODE.store(code, Ordering::Relaxed);
-    // SAFETY: the handler only calls _exit
-    unsafe {
-        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT, libc::SIGUSR1, libc::SIGUSR2] {
-            libc::signal(sig, exit_now as *const () as libc::sighandler_t);
-        }
-    }
-}
-
-static TOLD_TO_STOP: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn told_to_stop(_: libc::c_int) {
-    TOLD_TO_STOP.store(true, Ordering::SeqCst);
-}
-
-/// For the reaper: waits until standard input closes (the one process that writes to it ended,
-/// however it ended) or this process is told to stop (SIGTERM, SIGINT, SIGQUIT). A hang-up is
-/// ignored: its process group is orphaned when LLM Panel dies, and then the kernel hangs up on it.
-pub fn wait_for_stdin_eof_or_stop() {
-    use std::io::Read;
-    // SAFETY: plain signal setup at the start of a single-threaded process; the handler only
-    // stores to an atomic.
-    unsafe {
-        libc::signal(libc::SIGHUP, libc::SIG_IGN);
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = told_to_stop as *const () as usize;
-        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGQUIT] {
-            libc::sigaction(sig, &sa, std::ptr::null_mut());
-        }
-    }
-    let mut buf = [0u8; 64];
-    // polled with a timeout, so a signal between the check and the wait isn't missed for long
-    while !TOLD_TO_STOP.load(Ordering::SeqCst) {
-        let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid pollfd
-        match unsafe { libc::poll(&mut p, 1, 500) } {
-            0 => continue,
-            n if n < 0 => {
-                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
-                break;
-            }
-            _ => {}
-        }
-        match std::io::stdin().read(&mut buf) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => break,
-        }
-    }
 }
 
 /// Runs an interactive program in this terminal and waits for it, like system(3): Ctrl+C / Ctrl+\

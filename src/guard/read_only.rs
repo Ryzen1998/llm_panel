@@ -12,7 +12,7 @@ use crate::platform;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// Whether this `bash` call (jcode's command tool) only reads. `project` is the session's folder,
+/// Whether this `bash` call (the agent's command tool) only reads. `project` is the session's folder,
 /// `cwd` the folder the call runs in (the project when not known).
 pub fn read_only_command(input: &Value, project: Option<&Path>, cwd: Option<&Path>) -> bool {
     let Some(line) = input["command"].as_str() else { return false };
@@ -104,7 +104,7 @@ fn has_short(args: &[String], letters: &str) -> bool {
     args.iter().filter(|a| a.starts_with('-') && !a.starts_with("--") && a.len() > 1).any(|a| a[1..].contains(|c| letters.contains(c)))
 }
 
-// ------------------------------------------------------------------ Linux: jcode runs `bash -c`
+// ------------------------------------------------------------------ Linux: the line goes to bash
 
 /// `$` starts an expansion when one of these follows it.
 fn expands(n: char) -> bool {
@@ -266,8 +266,8 @@ fn date_shows(args: &[String]) -> bool {
     true
 }
 
-/// `git …` that only reads. (jcode's git doesn't use a bare repository it finds in the project,
-/// whose settings could run programs: see `safe.bareRepository` in jcode.rs.)
+/// `git …` that only reads. (Git trusts the settings of the repository it
+/// runs in, a bare one inside the project included, and those can name programs.)
 fn git_reads(args: &[String]) -> bool {
     let mut i = 0;
     loop {

@@ -1,8 +1,7 @@
-//! Local connections on Windows: named pipes, which jcode uses there too.
+//! Local connections on Windows: named pipes.
 //!
-//! A socket path names a pipe the way jcode names its own ([`super::pipe_name`]), so the panel
-//! reaches jcode's pipes and the gate reaches the panel's with the paths the Linux code already
-//! uses. The panel's own pipes are for the current user only (a DACL with the user's SID alone),
+//! A socket path names a pipe ([`super::pipe_name`]), so every program reaches the panel's with the
+//! paths the Linux code already uses. The panel's own pipes are for the current user only (a DACL with the user's SID alone),
 //! refuse remote clients, and refuse to start if their name is already taken (another program
 //! can't sit in front of them). Overlapped I/O gives the read and write timeouts the Linux code
 //! sets on its sockets, and lets [`Stream::shutdown`] wake a thread blocked in a read.
