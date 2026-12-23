@@ -601,8 +601,8 @@ fn fake_run(c: &Choice, tx: &Sender<Ev>, cancel: &AtomicBool) {
                 Ok(())
             }
             Part::Agent | Part::OpenCode => {
-                for i in (0..=665u32).step_by(35) {
-                    send(Ev::At(p, f64::from(i) / 665.0, format!("Downloading · {i} of 665 packages")));
+                for i in (0..=667u32).step_by(35) {
+                    send(Ev::At(p, f64::from(i) / 667.0, format!("Downloading · {i} of 667 packages")));
                     pause(60)?;
                 }
                 Ok(())

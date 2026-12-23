@@ -17,7 +17,7 @@ LocalLM used to be called LLM Panel: see [Coming from LLM Panel](#coming-from-ll
 
 | Part | Needed |
 |:--|:--|
-| Graphics card | NVIDIA RTX 50 series, best with 16 GB. With less memory the model gets a shorter context. |
+| Graphics card | NVIDIA RTX 50 series, best with 16 GB. With less memory Qwen4 gets a shorter context, and Glimmer doesn't fit. |
 | Driver | NVIDIA R580 or newer |
 | System | Linux on a 64-bit Intel or AMD processor with AVX2. Made and tested on CachyOS, which is based on Arch. |
 | Qt | 6.12, with Qt WebEngine, from your distribution |
@@ -45,50 +45,29 @@ The last line opens LocalLM with its setup wizard.
 
 ## First start
 
-The wizard does the work. It looks at your computer, lists what it will fetch and how much room that takes, and starts when you press one button. You see the progress of each part. You can stop at any time and carry on later: downloads continue where they stopped.
+The wizard does the work. You tick what you want, see how much room it needs and how much your disk has, and press one button. You can stop at any time, or close LocalLM, and carry on later: downloads continue where they stopped.
 
-![The setup wizard on its Muse Glimmer page: the graphics card, CUDA toolkit, compiler and Git are ticked off, then the five parts it will install with their sizes, and the button Install Glimmer.](assets/readme/wizard.webp)
+![The setup wizard: Qwen4, Muse Glimmer, the coding agent and OpenCode, each with what it is and its size, then the room needed and the button Install.](assets/readme/wizard.webp)
 
-At the top you choose between two models. One is enough, and you can add the other later in Settings › Setup wizard.
+One model is enough. You can add the other, or the coding agent, later in Settings › Setup wizard.
 
-**Qwen4 35B** needs nothing prepared and no administrator rights. The wizard
+**Qwen4 35B** needs nothing prepared and no administrator rights. The wizard installs [Basalt](https://github.com/jesdga95/basalt), the engine that runs it, fetches NVIDIA's cuBLAS library if your system doesn't have it, and downloads the model, about 34 GB.
 
-- installs [Basalt](https://github.com/jesdga95/basalt), the engine that runs it, with its Python packages;
-- fetches NVIDIA's cuBLAS library if your system doesn't have it;
-- downloads the model, about 34 GB;
-- sets up [OpenCode](https://opencode.ai) for it, if you leave that ticked.
+**Muse Glimmer 1.5 30B** has an engine that is built for your card, and the wizard does that too, which takes a while. Then it downloads the model and a small second model that makes it faster. That is about 23 GB in all.
 
-**Muse Glimmer 1.5 30B** has an engine that is built for your card, and the wizard does that too. It
+**The coding agent** for the Code screen is [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), about 0.9 GB, in the version LocalLM is made for. It needs Node.js 24.22.3 or a later 24, or 26.13.1 or newer. You can also install it from the Code screen.
 
-- checks the graphics card, NVIDIA's CUDA toolkit, the C++ compiler and Git. If one is missing that only an administrator can install, it shows the command to copy where it knows one, or a link to NVIDIA's page;
-- fetches the engine and its Python packages, and builds it on your computer, which takes a while;
-- downloads the model and a small second model that makes it faster, and checks every file.
+**[OpenCode](https://opencode.ai)**, another agent for the terminal, is there if you tick it.
 
-That is about 23 GB in all. This part of the wizard is new: it has been tested step by step with stand-ins, but not yet with a whole real install.
+Some parts only an administrator can install: the CUDA toolkit and a C++ compiler for Glimmer, Node.js for the agent. If one is missing, the wizard says so and shows one command to copy where it knows your distribution, or a link. LocalLM never runs `sudo` itself. Come back to the window afterwards, and it looks again.
+
+The wizard also copies LocalLM to `~/local-llm/bin`, adds it to your app menu and links the command `locallm` into `~/.local/bin`, whatever you choose.
 
 When it's done, press Start under the chats, or just send a message. LocalLM can stop the model again when it's idle.
 
-In a terminal, `locallm setup` installs Qwen4 and `locallm setup glimmer` installs Glimmer.
+In a terminal, `locallm setup` does the same. It asks what you want, or you tell it with `--model qwen`, `glimmer` or `both`.
 
-### LocalLM in your app menu
-
-Setting up Qwen4 also copies LocalLM to `~/local-llm/bin`, adds it to your app menu and links the command `locallm` into `~/.local/bin`. If you set up only Glimmer, or want the menu entry's icon, quit LocalLM and run this once in the folder you cloned:
-
-```bash
-packaging/linux/install-local.sh
-```
-
-### The coding agent
-
-The Code screen uses [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), which the wizard doesn't install yet. It needs Node.js 24.22.3 or a later 24, or 26.13.1 or newer:
-
-```bash
-sudo pacman -S --needed nodejs npm
-mkdir -p ~/local-llm/dsh && cd ~/local-llm/dsh
-npm install @deepseek-ai/dsh@0.3.0-rc.2
-```
-
-LocalLM is made for this version.
+The wizard is new: all of it has been tested with stand-ins for the downloads, but not yet with a whole real install.
 
 ### Updating
 
@@ -196,6 +175,7 @@ Turn on **Use from my other devices** in Settings › Model, and programs on you
 | `locallm tui` | the chats in a terminal, without the window |
 | `locallm daemon` | runs LocalLM without a window, until you stop it |
 | `locallm install-service` | sets that up to start at login, through systemd |
+| `locallm setup` | installs the models and the coding agent, like the wizard |
 | `locallm status` | what LocalLM and the model are doing |
 | `locallm stop` | stops that and the model (`--keep-model` leaves the model running) |
 

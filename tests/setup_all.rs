@@ -68,8 +68,17 @@ fn alone(name: &str, f: impl FnOnce(&mut T)) {
     let me = home.join("unpacked/setup-test");
     write(&home.join("unpacked/locallm"), "#!/bin/sh\n");
     write(&home.join("unpacked/locallm-app"), "#!/bin/sh\n");
-    std::fs::copy(std::env::current_exe().unwrap(), &me).unwrap();
-    let out = Command::new(&me)
+    // (a link: a copy just written can be "busy" while another test starts its own)
+    std::fs::hard_link(std::env::current_exe().unwrap(), &me).unwrap();
+    let mut cmd = Command::new(&me);
+    if name == "a_disk_that_fills_up_is_said" {
+        // (3 MB for LocalLM's folder; the made-up model alone has 4. A process list of its own: in there the account's
+        // own model server couldn't be told from one of this home's, and setup leaves a running one alone)
+        std::fs::create_dir(home.join("local-llm")).unwrap();
+        cmd = Command::new("bwrap");
+        cmd.args(["--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc", "--size", "3000000", "--tmpfs"]).arg(home.join("local-llm")).arg("--").arg(&me);
+    }
+    let out = cmd
         .args(["--exact", name, "--nocapture"])
         .env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()))
@@ -299,6 +308,25 @@ fn no_network_and_wrong_sums_are_said_plainly() {
         assert!(r.of(Part::Qwen).as_ref().unwrap_err().contains("failed its checksum"), "{:?}", r.of(Part::Qwen));
         std::fs::write(t.home.join("web/basalt.json"), said).unwrap();
         assert!(t.run(&QWEN, |_| false).fine);
+    });
+}
+
+#[test]
+fn a_disk_that_fills_up_is_said() {
+    if llm_panel_engine::platform::sys::which("bwrap").is_none() {
+        return println!("left out: it wants bwrap for a small disk");
+    }
+    alone("a_disk_that_fills_up_is_said", |t| {
+        let r = t.run(&ALL, |_| false);
+        assert_eq!(r.of(Part::Qwen).as_ref().unwrap_err(), "The disk is full. Make room, then try again: it carries on from here.");
+        assert!(!has_qwen() && t.root.join("models/Qwen4-35B-A3B-Unbound-NVFP4.basalt.part").metadata().unwrap().len() > 0, "what came is kept");
+        for p in [Part::Glimmer, Part::Agent] {
+            assert!(r.of(p).is_err());
+        }
+        // nothing half counts as installed
+        assert!(needs_setup() && !t.root.join("dsh").exists());
+        let c = unfinished().unwrap();
+        assert!(c.qwen && c.glimmer && c.agent);
     });
 }
 

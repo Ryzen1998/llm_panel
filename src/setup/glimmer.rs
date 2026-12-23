@@ -28,7 +28,7 @@ pub const MODEL_URL: &str = "https://huggingface.co/Honkware/Muse-Glimmer-1.5-30
 const MODEL_REVISION: &str = "929df756def2321d221f77672d0e8fb30ec1442b";
 pub const DRAFTER_URL: &str = "https://huggingface.co/aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed";
 const DRAFTER_REVISION: &str = "8412b274ab5db8d7e8ef2603a87ad240fed26adb";
-const CUDA_URL: &str = "https://developer.nvidia.com/cuda-downloads";
+pub const CUDA_URL: &str = "https://developer.nvidia.com/cuda-downloads";
 
 /// The file by which setup knows a folder it made.
 pub const MARK: &str = ".locallm-setup.json";

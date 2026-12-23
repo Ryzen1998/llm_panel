@@ -254,7 +254,8 @@ mod tests {
             assert!(p["resolved"].as_str().is_some_and(|u| u.starts_with("https://registry.npmjs.org/")), "{k}");
         }
         if !platform::WINDOWS && cfg!(target_arch = "x86_64") {
-            assert_eq!(packages(&s.lock), 665);
+            // (npm installs 665 of them: it leaves out two optional ones)
+            assert_eq!(packages(&s.lock), 667);
         }
     }
 }

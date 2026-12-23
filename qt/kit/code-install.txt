@@ -1,0 +1,32 @@
+# The Code screen without its agent: Node.js missing (a command), then installed right there. Made up, as in setup.txt;
+# run it with CODE_NO_DSH=1 through code-run.sh (side-by-side.sh code-run.sh:code-install.txt).
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=needs,qwen
+mark loaded
+app setupclose
+app setting:theme="THEME"
+app resize:1240x860
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:down
+app wait:500
+do shot:SHOTS/setup/THEME-code-node.png
+mine HOMEDIR/fixed yes
+quit
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=needs,qwen
+mark again
+app setupclose
+app resize:1240x860
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:down
+app wait:500
+do shot:SHOTS/setup/THEME-code-install.png
+do agentinstall
+app wait:500
+do shot:SHOTS/setup/THEME-code-installing.png
+wait 2
+do setupstate
+says "agent":{"detail"
+app wait:300
+do shot:SHOTS/setup/THEME-code-installed.png
+quit
