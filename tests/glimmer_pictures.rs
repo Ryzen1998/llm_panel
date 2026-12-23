@@ -4,7 +4,7 @@
 //!   H=$(mktemp -d) && env HOME=$H XDG_RUNTIME_DIR=$H CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup \
 //!     GLIMMER_REAL=$HOME/local-llm/glimmer-exl3-cpp cargo test --release --test glimmer_pictures -- --ignored --exact measure --nocapture
 //!
-//! About 15 minutes; `GLIMMER_PRESETS=fast` (or low, safe) does one, about 5. It starts its own engine, on a port
+//! About 15 minutes (reckoned, not timed); `GLIMMER_PRESETS=fast` (or low, safe) does one, about 5. It starts its own engine, on a port
 //! of its own, only when none runs and the card is free, and stops only that one. The user's settings and
 //! chats aren't touched: it has a HOME of its own. `GLIMMER_LOOK=1` only says whether it would start.
 //!
