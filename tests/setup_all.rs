@@ -47,10 +47,10 @@ fn alone(name: &str, f: impl FnOnce(&mut T)) {
         println!("left out: it wants uv with a Python 3.12, npm and a Node.js for dsh");
         return;
     };
-    let home = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/setup-test").join(name);
+    let home = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("target/setup-test").join(name);
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
-    let mut server = Command::new("python3").args(["-B", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/glimmer/sources.py")]).arg(&home).spawn().unwrap();
+    let mut server = Command::new("python3").args(["-B", concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/glimmer/sources.py")]).arg(&home).spawn().unwrap();
     let t0 = Instant::now();
     while !home.join("sources.json").exists() {
         assert!(t0.elapsed() < Duration::from_secs(20), "the stand-ins didn't start");

@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const REAL_PORT: u16 = 18099;
-const STAND_IN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/glimmer/stand_in.py");
+const STAND_IN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/glimmer/stand_in.py");
 /// Blocks of 28 x 28 pixels, across and down: 0.5, 0.94 (Fast's limit now), 1.4, 1.9, 2.5 and 3.2 megapixels.
 const WIDE: [(u32, u32); 6] = [(33, 19), (46, 26), (56, 32), (65, 36), (75, 42), (85, 48)];
 /// Free memory that should be left at the worst moment, MiB: a desktop takes some more now and then.
@@ -322,7 +322,7 @@ fn read_text(t: &mut T, name: &str) {
 /// The measurement itself, on the stand-in: it tells what fits from what doesn't, and leaves nothing.
 #[test]
 fn the_measurement_works_on_a_stand_in() {
-    let home = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/glimmer-test/measure");
+    let home = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("target/glimmer-test/measure");
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     assert!(Command::new("python3").args(["-B", STAND_IN, "--make"]).arg(&home).status().unwrap().success());
