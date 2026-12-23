@@ -53,7 +53,7 @@ import LlmPanel
 //   setupinstall (the button)  setupbegin (without its question about the disk)  setupwait:PHASE (up to 60 s)  setupfrac:PERCENT
 //   (until the whole install is that far)  setupcancel  setupctx:TOKENS  setupfinish  setupremote (Use a model on another computer…)
 //   setupclose  setupstate (logs what it shows)  agentinstall (the Code screen's button)
-//   The Code screen: screen:chat|code  codeact:NAME[:JSON] (Code.act)  coderesume:N (the N-th session listed)  codetype:TEXT (the composer)
+//   The Code screen: screen:chat|code  codeact:NAME[:JSON] (Code.act)  coderesume:N (the N-th session listed, or its title)  codetype:TEXT (the composer)
 //   codesend:TEXT (typed, then Enter)  codewait:COND (up to 90 s, the terminal's 15 s: ready, idle, running, card,
 //   approval, question, plan, review, noreview, project, down, mcpask, steps=N, alive=N,
 //   text=WORDS: an agent's text row holds them; the terminal: term=WORDS (on its screen), termbusy,
@@ -1058,11 +1058,11 @@ Item {
             }
         case "coderesume":
             {
-                // the N-th session in the sidebar's list (0: the newest)
+                // the N-th session in the sidebar's list (0: the newest), or the one with this title
                 const list = t.win.code.st.sessions || [];
-                const n = parseInt(arg);
-                log("coderesume " + (n < list.length ? list[n].id + " " + list[n].title : "none"));
-                if (n < list.length)
+                const n = /^\d+$/.test(arg) ? parseInt(arg) : list.findIndex(x => x.title === arg);
+                log("coderesume " + (list[n] ? list[n].id + " " + list[n].title : "none"));
+                if (list[n])
                     t.win.code.act("resume", {"id": list[n].id});
                 wait = 100;
                 break;

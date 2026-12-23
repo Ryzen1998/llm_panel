@@ -555,3 +555,28 @@ fn a_dsh_ended_at_stop_keeps_no_message() {
     });
     watch.quit(Duration::from_secs(30));
 }
+
+/// A command the agent left running in the background goes on after Stop, and dsh tells the agent of its end
+/// in a turn by itself, as it does without a Stop: that's how dsh is meant to work.
+#[test]
+fn a_background_command_outlives_stop_and_its_end_is_told() {
+    if !enabled("a_background_command_outlives_stop_and_its_end_is_told") {
+        return;
+    }
+    let mut a = agent("stop-all-background");
+    let sid = a.session(ApprovalMode::Turbo);
+    a.say_to(&sid, "Please run scenario:bgexit secs 9");
+    a.turn_done(&sid, 60);
+    a.say_to(&sid, "Please run scenario:sleep secs 25");
+    a.until(30, |e| matches!(e, Ev::ToolExec { name, .. } if name == "bash"));
+    let at = a.evs.len();
+    a.send(Cmd::Cancel { session_id: sid.clone() });
+    a.turn_done(&sid, 40);
+    assert!(a.until_or(2, |e| matches!(e, Ev::ToolBackground { .. } | Ev::SoftInterruptInjected { .. })).is_none(), "it runs still");
+    a.until(20, |e| matches!(e, Ev::SoftInterruptInjected { point, .. } if point == "turn_start"));
+    a.turn_done(&sid, 40);
+    let end = a.since(at).iter().find_map(|e| if let Ev::ToolBackground { background, .. } = e { Some(background.clone()) } else { None }).expect("its end");
+    say(&format!("STOP ALL a background command: {end:?}"));
+    assert_eq!(end.exit_code, Some(3));
+    a.watch.quit(Duration::from_secs(30));
+}

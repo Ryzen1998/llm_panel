@@ -1,0 +1,53 @@
+# Stop ends the subagents too, and a message the agent hadn't read is in the composer and nowhere else (run with
+# code-run.sh). codestate's "background" is two times "stopped", live and in a new run of the app; codebox
+# shows the message in the composer and not among those sent. (Opened by its title: the subagents' own sessions are
+# in the list too after a restart.) Pictures: code-stop-all/.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do codeact:mode:{"mode":"turbo"}
+do codeact:newSession
+do codesend:Please run scenario:helpers times 2 secs 20
+do codewait:running
+do wait:4000
+do codesend:Use tabs, not spaces
+do wait:700
+app shot:SHOTS/code-stop-all/before.png
+do codeact:stop
+do codewait:idle
+do wait:1000
+mark stopped
+app codestate
+says "background":["stopped: stopped","stopped: stopped"]
+app codebox
+says codebox ["Use tabs, not spaces",
+app shot:SHOTS/code-stop-all/live.png
+do wait:5000
+mark later
+app codestate
+says "running":false
+app log:FIRSTDONE
+waitfor FIRSTDONE 200
+quit
+start
+mark again
+app wait:600
+app resize:1442x902
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do wait:1000
+do coderesume:A scripted test
+do codewait:ready
+do wait:1200
+mark opened
+app codestate
+says "background":["stopped: stopped","stopped: stopped"]
+app shot:SHOTS/code-stop-all/reopened.png
+app log:SECONDDONE
+waitfor SECONDDONE 200
+quit
