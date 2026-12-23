@@ -7,6 +7,8 @@ PyPI's package lists, the engine's sources and Hugging Face's files, on 127.0.0.
 
   sources.py HOME   makes HOME/web and HOME/repo, writes HOME/sources.json (the port, the commit, the
                     files), then serves until its parent ends. HOME/requests.jsonl holds what was asked.
+                    HOME/npm-cache, a link to an npm cache's _cacache: the lock file LocalLM ships and the
+                    real packages from there, in place of the made-up dsh.
                     HOME/cut: the next answer for this path ends after half of it (once)."""
 import base64, hashlib, http.server, io, json, os, pathlib, re, struct, subprocess, sys, tarfile, threading, time, zipfile
 
@@ -32,8 +34,13 @@ for i in range(1, 5):
     if how == "slow" and i == 2: subprocess.run(["sleep", "300"])
 b = pathlib.Path(".work/backend").read_text()
 for f in [f".work/{b}/exllamav3_ext.cpython-312.so", *(f"native/glimmer_{m}.cpython-312.so" for m in ("http", "round", "loop"))]: pathlib.Path(f).write_text("")
-p = pathlib.Path("glimmer-exl3-cpp"); p.write_text("#!/bin/sh\\necho stand-in 0.1\\n"); p.chmod(0o755)
+p = pathlib.Path("glimmer-exl3-cpp"); p.write_text("""#!/bin/bash
+[ "$1" = -m ] || { echo stand-in 0.1; exit; }
+export STAND_IN_HOME="$HOME"
+exec -a ./glimmer-exl3-cpp python3 -B 'STAND_IN_PY' "$@"
+"""); p.chmod(0o755)
 '''
+BUILD = BUILD.replace("STAND_IN_PY", str(pathlib.Path(__file__).resolve().parent / "stand_in.py"))
 SERVE = '''def main():
     with socket.socket() as s:
         s.bind(("127.0.0.1", a.port))
@@ -118,6 +125,14 @@ for n, (v, parts) in npm.items():
     own = json.loads(parts["package/package.json"][0])
     lock["packages"]["node_modules/" + n] = {"version": v, "resolved": "https://registry.npmjs.org/" + file, "integrity": "sha512-" + base64.b64encode(hashlib.sha512(b).digest()).decode()} | {k: own[k] for k in ("bin", "dependencies") if k in own} | ({"hasInstallScript": True} if "scripts" in own else {})
 package = {"name": "locallm-dsh", "private": True, "dependencies": {"@deepseek-ai/dsh": "0.3.0-rc.2"}}
+real = {}
+if (home / "npm-cache").exists():
+    own = pathlib.Path(__file__).resolve().parents[2] / "src/setup/dsh"
+    package, lock = json.loads((own / "package.json").read_text()), json.loads((own / "package-lock.json").read_text())
+    for v in lock["packages"].values():
+        if "resolved" in v:
+            h = base64.b64decode(v["integrity"].split("-", 1)[1]).hex()
+            real["/npm/" + v["resolved"].split("/", 3)[3]] = home / "npm-cache/content-v2/sha512" / h[:2] / h[2:4] / h[4:]
 cuda = home / "cuda/bin"; cuda.mkdir(parents=True)
 (cuda / "nvcc").write_text('#!/bin/sh\nif [ -e "$HOME/nvcc-broken" ]; then echo "unsupported GNU version! gcc versions later than 15 are not supported" >&2; exit 1; fi\necho "Cuda compilation tools, release 13.5, V13.5.79"\n'); (cuda / "nvcc").chmod(0o755)
 
@@ -129,6 +144,7 @@ class H(http.server.BaseHTTPRequestHandler):
         p = self.path.split("?")[0]
         with open(home / "requests.jsonl", "a") as f: f.write(json.dumps({"path": p, "range": self.headers.get("Range")}) + "\n")
         f = web / p.replace("%2B", "+").strip("/")
+        f = real.get(p.replace("%2f", "/"), f)
         if f.is_dir(): f = f / "index.html"
         if not f.is_file(): self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers(); return
         b, at = f.read_bytes(), 0

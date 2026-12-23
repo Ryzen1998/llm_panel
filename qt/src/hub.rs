@@ -149,6 +149,16 @@ pub fn testing() -> bool {
     std::env::var_os("LLM_PANEL_QT_FAKE").is_some()
 }
 
+/// Under test with scripted models: not with `LLM_PANEL_QT_FAKE=own`, where setup's stand-in engines run as the
+/// real ones would, in a network of their own (`main.rs`, qt/kit/setup-real.py).
+pub fn scripted() -> bool {
+    testing() && !own()
+}
+
+pub fn own() -> bool {
+    std::env::var("LLM_PANEL_QT_FAKE").is_ok_and(|f| f == "own")
+}
+
 /// The settings the session starts with: the user's, or under test those of a test server.
 fn settings() -> Settings {
     let mut s = Settings::load();

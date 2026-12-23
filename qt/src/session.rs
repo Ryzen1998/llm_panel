@@ -731,7 +731,7 @@ impl Session {
     /// New profiles and the one in use (Settings, Models). Refused while the local model runs and
     /// the one in use would change, and under test for a local profile on the owner's server's port.
     pub fn set_profiles(&mut self, profiles: Vec<ModelProfile>, active: usize) -> Result<(), String> {
-        if self.test && profiles.iter().any(|p| !p.is_remote && p.port == server::PORT) {
+        if self.test && !crate::hub::own() && profiles.iter().any(|p| !p.is_remote && p.port == server::PORT) {
             return Err(format!("Under test, no local profile may use port {}: it's the model server's", server::PORT));
         }
         self.core.set_profiles(profiles, active)?;

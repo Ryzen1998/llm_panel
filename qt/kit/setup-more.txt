@@ -1,0 +1,53 @@
+# The setup page when something is in the way: things missing (they come while the window is away, and it looks again by
+# itself), a distribution without a command, an old Node.js, a failed download. Made up, as in setup.txt.
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=needs,gentoo
+app setting:theme="THEME"
+app resize:1240x860
+do setupwait:start
+do setupchoose:glimmer=1
+app wait:300
+do shot:SHOTS/setup/THEME-gentoo.png
+quit
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=needs,qwen
+mark loaded
+app setting:theme="THEME"
+app resize:1240x860
+do setupwait:start
+do setupchoose:glimmer=1
+mark needs
+do setupstate
+says "blocked":true
+app wait:300
+do shot:SHOTS/setup/THEME-needs.png
+do resize:760x520
+app wait:300
+do shot:SHOTS/setup/THEME-needs-small.png
+app resize:1240x860
+app wait:300
+hoverlocate
+key shift
+do min
+wait 4
+mine HOMEDIR/fixed yes
+mark back
+key alt+tab
+wait 1
+do setupstate
+says "blocked":false
+quit
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=oldnode,ubuntu,foreign
+app resize:1240x860
+do setupwait:start
+app wait:300
+do shot:SHOTS/setup/THEME-oldnode.png
+quit
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=fail LLM_PANEL_QT_FAKE_SETUP_SPEED=4
+mark fail
+app resize:1240x860
+do setupwait:start
+do setupbegin
+do setupwait:error
+says setup error
+app wait:300
+do shot:SHOTS/setup/THEME-fail.png
+quit

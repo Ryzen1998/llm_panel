@@ -43,7 +43,6 @@ pub mod qobject {
     }
 
     impl cxx_qt::Threading for Setup {}
-    impl cxx_qt::Initialize for Setup {}
 
     #[auto_cxx_name]
     extern "RustQt" {
@@ -82,7 +81,7 @@ pub mod qobject {
 
 #[derive(Clone, Default)]
 struct Row {
-    /// "", "waiting", "running", "done", "failed"
+    /// "", "waiting", "running", "done", "stopped", "failed"
     state: &'static str,
     detail: String,
     frac: f64,
@@ -144,15 +143,6 @@ fn part(key: &str) -> Option<Part> {
 
 fn at(p: Part) -> usize {
     Part::ALL.iter().position(|x| *x == p).unwrap_or(0)
-}
-
-impl cxx_qt::Initialize for qobject::Setup {
-    fn initialize(self: Pin<&mut Self>) {
-        // (nvidia-smi only when there's something to set up)
-        if self.first_run {
-            self.look();
-        }
-    }
 }
 
 impl qobject::Setup {
@@ -340,9 +330,13 @@ impl qobject::Setup {
                             l.here[at(p)] = true;
                         }
                     }
+                    Err(e) if e == CANCELLED => {
+                        row.state = "stopped";
+                        row.detail = "Stopped. What's here is kept.".into();
+                    }
                     Err(e) => {
                         row.state = "failed";
-                        row.detail = if e == CANCELLED { "Stopped. What's here is kept.".into() } else { e };
+                        row.detail = e;
                     }
                 }
             }
@@ -411,6 +405,8 @@ impl SetupRust {
             .zip(&self.rows)
             // (its own programs are copied in a blink: only worth a row when that fails)
             .filter(|(p, row)| *p != Part::Own || row.state == "failed")
+            // (what wasn't chosen would look as if it still waited)
+            .filter(|(p, row)| self.phase != "running" && self.phase != "done" || !row.state.is_empty() || l.has(*p))
             .map(|(p, row)| {
                 let refused = l.refused(p);
                 let state = match row.state {
@@ -421,7 +417,7 @@ impl SetupRust {
                 };
                 let detail = match state {
                     "running" if row.detail.is_empty() => "Starting…",
-                    "running" | "failed" => &row.detail,
+                    "running" | "stopped" | "failed" => &row.detail,
                     "waiting" => "Waiting for its turn.",
                     "refused" => &refused,
                     _ => p.what(),
@@ -430,10 +426,10 @@ impl SetupRust {
                     "running" => format!("{:.0} %", row.frac * 100.0),
                     "done" => took(row.secs),
                     "already" => "installed".into(),
-                    "todo" => size(p.size()),
+                    "todo" | "stopped" => size(p.size()),
                     _ => String::new(),
                 };
-                json!({"key": p.key(), "title": p.name(), "state": state, "on": c.has(p), "can": state == "todo" || state == "failed" && p != Part::Own, "detail": detail, "right": right})
+                json!({"key": p.key(), "title": p.name(), "state": state, "on": c.has(p), "can": matches!(state, "todo" | "stopped") || state == "failed" && p != Part::Own, "detail": detail, "right": right})
             })
             .collect();
         let need = |n: &glimmer::Need| json!({"name": n.name, "detail": n.detail, "fix": n.fix, "link": n.link, "page": match n.link { "" => "", agent::NODE_URL => "Node.js's page", _ => "NVIDIA's page" }});
@@ -491,7 +487,7 @@ impl SetupRust {
             let w = p.size().max(1) as f64;
             all += w;
             done += w * match row.state {
-                "done" | "failed" => 1.0,
+                "done" | "failed" | "stopped" => 1.0,
                 "running" => row.frac,
                 _ => 0.0,
             };

@@ -1,39 +1,44 @@
-# The setup wizard at the first run (design/screens/setup.png, setup-progress.png, setup-done.png):
-# every step is the scripted stand-in (LLM_PANEL_QT_FAKE_SETUP=ok), nothing is downloaded or
-# installed. Start chatting makes the profile the one in use (on a test port, never 8080).
-start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=ok
+# The setup page at the first run: everything the first choice ticks, stopped and carried on, Start chatting; then from
+# Settings with what's installed marked so. The computer and the install are made up (LLM_PANEL_QT_FAKE_SETUP).
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=ok LLM_PANEL_QT_FAKE_SETUP_SPEED=4
 mark loaded
-app wait:800
-app resize:1442x902
-app setupwait:start
+app setting:theme="THEME"
+app resize:1240x860
+do setupwait:start
+mark start
+do setupstate
+says "blocked":false
 app wait:300
-app shot:SHOTS/setup/setup.png
-app setupstate
-app setupctx:131072
-app setupbegin
-app setupfrac:41
-app shot:SHOTS/setup/setup-progress.png
-app setupwait:done
-app wait:300
-app shot:SHOTS/setup/setup-done.png
-app setupstate
-app setupfinish
-app wait:500
-app settings:model
-app wait:400
-app shot:SHOTS/setup/after-model.png
-# from Settings: the wizard again, then Cancel halfway (downloads are kept), then Close
-app setup
-app setupwait:start
-app setupbegin
-app setupfrac:20
-app setupcancel
-app setupwait:error
+do shot:SHOTS/setup/THEME-start.png
+do setupchoose:glimmer=1
+mark both
+do setupstate
+says "glimmer","on":true
 app wait:200
-app shot:SHOTS/setup/setup-cancelled.png
-app setupstate
-app setupclose
+do shot:SHOTS/setup/THEME-both.png
+do setupctx:131072
+do setupbegin
+do setupfrac:20
+do shot:SHOTS/setup/THEME-running.png
+do setupcancel
+do setupwait:error
 app wait:300
-app shot:SHOTS/setup/setup-closed.png
-mark done
+do shot:SHOTS/setup/THEME-stopped.png
+do setupbegin
+do setupwait:done
+app wait:300
+do shot:SHOTS/setup/THEME-done.png
+key enter
+app wait:500
+do shot:SHOTS/setup/THEME-after.png
+do settings:model
+app wait:300
+do shot:SHOTS/setup/THEME-after-model.png
+quit
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_FAKE_SETUP=glimmer,agent
+app resize:1240x860
+do setup
+do setupwait:start
+app wait:300
+do shot:SHOTS/setup/THEME-later.png
 quit

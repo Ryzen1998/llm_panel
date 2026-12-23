@@ -48,7 +48,7 @@ Rectangle {
                 readonly property bool byHand: modelData.fix === ""
 
                 width: list.width
-                height: Math.max(words.y + words.height, page.visible ? page.height : 0)
+                height: Math.max(words.height, page.visible ? page.height - Theme.space4 : 0)
 
                 Text {
                     id: called

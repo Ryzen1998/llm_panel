@@ -177,7 +177,7 @@ Rectangle {
                     Words {
                         width: parent.width
                         font.pixelSize: Theme.fontSize
-                        text: page.phase === "done" && page.v.models ? qsTr("The model is on this computer and starts with one click. Nothing you write to it leaves this computer.") : page.phase === "running" ? qsTr("Everything goes into %1.").arg(page.v.home) : qsTr("A private model on your own graphics card. Choose what to install; you can add the rest later in Settings.")
+                        text: page.phase === "done" && page.v.models ? qsTr("The model is on this computer and starts with one click. Nothing you write to it leaves this computer.") : page.phase === "running" ? qsTr("Everything goes into %1.").arg(page.v.home) : qsTr("Choose what to install. You can add the rest later in Settings.")
                     }
 
                     Mono {
