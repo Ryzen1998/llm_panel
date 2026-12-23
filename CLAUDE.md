@@ -442,12 +442,20 @@ The state and its rules are the engine's (`code_state.rs`); the agent is dsh (`s
       builds in the same session (Review takes its snapshot first); **Keep planning** (N) sends back what's typed.
       `plan.rs` has the words between the card and the engine.
     - Stop, the turn's end and quitting answer an open question, so the call never hangs.
-  - **Stop** (`Worker::cancel`): dsh's `session/cancel` goes first, and only then do the open cards, questions and screenshots get their no. Keep that order.
-    dsh aborts the turn before it answers, and `gate.mjs` then drops what waited, so the turn ends as stopped whatever it waited for. A no sent first is an answer: a
-    plan's ended the turn as finished, a card's sent the model on. Until the turn has ended its new calls and questions are refused (`Sess::stopped`).
-    - No answer within 5 s: the stop goes over the gate's socket, ahead of the no's. After 10 s more dsh is asked once again, and ended if it says nothing.
+  - **Stop** (`Worker::cancel`; the loop guard's too): the gate's `stop` goes first, and only then do the open cards, questions and screenshots get their no, on the
+    same socket. Keep that order: dsh aborts the turn before it answers, and `gate.mjs` then drops what waited, so the turn ends as stopped whatever it waited for. A no sent
+    first is an answer: a plan's ended the turn as finished, a card's sent the model on. Until the turn has ended its new calls and questions are refused (`Sess::stopped`).
+    - `stop` in `gate.mjs` does it in one go, so nothing comes in between: the turn, what the agent hadn't read, the subagents. dsh's own `session/cancel` leaves the last two;
+      only the Stop of a compaction asked for by hand uses it.
+    - **Unread messages:** the gate takes them out of dsh's inbox and names them, and only those go back to the composer (`Ev::Unread`, `CodeState::unread`): one read as Stop
+      came is in the conversation, one sent after Stop goes to the agent. So the composer gets them when dsh answers, not at the click. Leaving a session at work gives them
+      back too. If dsh died with some unread, the next one is told to drop them (`Cmd::DropUnread`): its inbox is on disk.
+    - **Subagents:** all of the session's end, also theirs, those being made and those from before a Rewind (`drainDescendants`, dsh's way for a session that closes; it then refuses new
+      ones, which `closingRoots` undoes: a private field, look at it when dsh changes). Their steps read "stopped", live and reopened (`conv::Jobs`), and the agent hears of it with the
+      next message. A review waits for them (`Ev::HelpersDone`).
+    - What the agent left running in the background stays. dsh tells the agent of its end in a turn by itself, Stop or not: that's how dsh is meant to work.
+    - No answer within 5 s: the stop lies in the gate's socket, ahead of the no's. After 10 s more dsh is asked whether it's there, and ended if it says nothing.
     - What a stop ended reads "stopped", or "not run" if it never ran, live and reopened (`conv::ended_by_stop`).
-    - Subagents aren't part of dsh's cancel: they go on in the background, their open cards get a no, and a result of theirs can start a new turn.
   - **Screenshots:** LocalLM's own MCP server (`plan.rs`: `locallm code-mcp`, `llm_panel` in every session) has one tool,
     `screenshot {delay_seconds?}` (0–30; a bad value is refused before the panel hears of it). The app's process takes the whole
     screen, every monitor (`shot.rs`, `platform::screen`), and
@@ -550,12 +558,12 @@ The state and its rules are the engine's (`code_state.rs`); the agent is dsh (`s
   `engine/`, `cli/`, `qt/`; the engine's sources stay in `src/`, the test files in `tests/` (named in `engine/Cargo.toml` and `cli/Cargo.toml`).
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (861 passed, 16 ignored, as of 2026-12-23: the engine's own, among the ignored `dsh::tests::write_a_launch`, under Platform, and
+  (878 passed, 16 ignored, as of 2026-12-23: the engine's own, among the ignored `dsh::tests::write_a_launch`, under Platform, and
   `a_disk_that_fills_up_during_a_reject`, which wants two small
   disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`; the window's, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
   child process; the command's (`cli/tests/`: `command.rs`, `install.rs`, `plan_mcp.rs`); `tests/platform.rs` (one ignored: a real screenshot, below),
-  `tests/platform_boundary.rs`, `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`), `tests/glimmer*.rs`, `tests/setup_all.rs` and 81 in
+  `tests/platform_boundary.rs`, `tests/vendors.rs` (Chat's requests against `tests/dsh/fake_vendors.py`), `tests/glimmer*.rs`, `tests/setup_all.rs` and 95 in
   `tests/dsh_engine.rs` (two ignored; the real dsh, run in the jail by `tests/dsh/run-engine-tests.sh`; without the jail
   they pass without doing anything). `LLM_PANEL_DSH_TEST_OUT=<repo>/target/dsh-engine-test-<n>` gives a part of the jail
   suite a folder of its own, so parts run side by side (keep that name: some tests check it); run
@@ -1110,7 +1118,7 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
     `apps_drive.py fill`. A real pointer needs scale 1.
   - Code scenarios (`code-run.sh <scenario>`: the scripted model on its own port, a seeded project with git, the
     user's dsh with its own home in the fake one): `code-empty.txt` (`CODE_NO_DSH=1`), `code-task.txt`,
-    `code-plan.txt`, `code-stop.txt` (Stop on a plan, a question, a card and a command, then reopened), `code-settings.txt`, `code-mcp.txt` (`CODE_MCP_ECHO=1`), `code-quit.txt`, `code-more.txt`,
+    `code-plan.txt`, `code-stop.txt` (Stop on a plan, a question, a card and a command, then reopened), `code-stop-all.txt` (subagents and an unread message), `code-settings.txt`, `code-mcp.txt` (`CODE_MCP_ECHO=1`), `code-quit.txt`, `code-more.txt`,
     `code-recent.txt` (recent projects' "N sessions · when"), `code-error.txt` (drive.py's `killdsh` kills the
     test's own dsh by its pid mid-task, then Try again: the same session, ended rows, a new reply),
     `code-resume.txt` (a session from an earlier start resumed in Turbo, Plan, Review and Ask), `code-rules.txt` (its Always-allow rules listed and
@@ -1212,6 +1220,13 @@ Linux x64 is what ships. The Windows bodies (10 from 1903 on, 11) are kept for t
 ## Recent changes
 Installed on the user's PC: the code of `4954b83` (2026-12-23, 19:17). `main` has everything below, but for branches said to be not merged. Git has the
 whole story; here is what is still worth knowing.
+- **2026-12-23, Stop stops all of it** (branch `claude/stop-all`; not merged): a message the agent hadn't read at Stop was in the composer and in dsh's inbox, so the model got it
+  twice, or once unasked; subagents went on after Stop, wrote files, and their result started a new turn. See "Stop" under "Approval modes".
+  - Jail tests: `tests/dsh/stop_all_tests.rs` (each kind 20 of 20, idle and with two threads 90 % busy on two processors: `LLM_PANEL_STOP_BUSY`, passed into the jail; at 100 % dsh often doesn't start in time). Kit: `code-stop-all.txt`.
+  - Seen and left: once a turn has ended with subagents at work, nothing on the screen shows them or stops them. After a restart the sessions list has the subagents' own sessions ("New
+    session"), which can't be opened. A quit during a task leaves an unread message in dsh's inbox, seen nowhere, for the next message. Rewind alone doesn't stop subagents. Try again
+    in the same moment as dsh was ended for not answering can fail once. A subagent's own background server ends when the subagent does (dsh). A session left at work and opened
+    again: a message sent in the first moment, before the old turn's end has come, reads as ended while it runs (no Stop); it isn't lost.
 - **2026-12-23, dsh's own git is off, and Stop always reads as stopped** (branch `claude/no-git-add`; not merged):
   - dsh's list of changed files (`workspace-changes`) ran `git add --all` and `git write-tree` in the project at every turn, Plan's too, without a call the gate sees,
     and with them any program the project's git settings name. `src/dsh/code.patch.yml` turns it off, with the card in dsh's own window that shows it. Review, Rewind and
@@ -1219,7 +1234,6 @@ whole story; here is what is still worth knowing.
   - Stop with a plan open read as a normal end once that git no longer held the turn up (0 of 20 read as stopped). See "Stop" under "Approval modes".
   - Jail tests: `tests/dsh/stop_tests.rs` (14 kinds of wait, each 20 of 20, and again with two busy threads on two processors; `LLM_PANEL_STOP_ROUNDS`, `LLM_PANEL_STOP_LOAD`) and
     `own_programs_tests.rs` (a marker in the git settings; every program dsh starts by itself: only LocalLM's MCP server, and `systemd-run` once, before the agent's first command). Kit: `code-stop.txt`.
-  - Seen and left: a message sent during a task that the agent hadn't read at Stop goes back to the composer, but dsh keeps it too (`keepInbox`) and gives it to the model with the next one.
 - **2026-12-23, two small Code faults**:
   - A session opened again listed no Always-allow rules, though they held, so they couldn't be removed. It lists them now.
   - The agent's `git status` in a bare repository inside the project ran the program its settings name, in Plan mode too (see "A bare repository inside the project").

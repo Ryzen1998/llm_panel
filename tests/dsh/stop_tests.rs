@@ -2,7 +2,8 @@
 //! allowed by it, the model isn't asked again, and the session goes on after it. Part of `dsh_engine.rs`.
 //!
 //! `LLM_PANEL_STOP_ROUNDS=N` stops each kind N times (default 2); `LLM_PANEL_STOP_LOAD=N` keeps N threads
-//! busy meanwhile (with `taskset`, more than there are processors).
+//! busy meanwhile (with `taskset`, as many as there are processors), `LLM_PANEL_STOP_BUSY=P` only P % of the
+//! time: all the time, dsh is 20 times slower and often doesn't start within LocalLM's limit.
 use crate::backend::{Agent, agent, start_with, tool_dones};
 use crate::{enabled, log_lines, requests_since, say, wait};
 use llm_panel_engine::agent::{ApprovalMode, Cmd, DownReason, Ev, HistoryMessage, PermissionDecision, StopReason};
@@ -24,7 +25,18 @@ impl Load {
         let on = Arc::new(AtomicBool::new(true));
         for _ in 0..number("LLM_PANEL_STOP_LOAD", 0) {
             let on = on.clone();
-            std::thread::spawn(move || while on.load(Ordering::Relaxed) { std::hint::spin_loop() });
+            let busy = number("LLM_PANEL_STOP_BUSY", 100) as u64;
+            std::thread::spawn(move || {
+                while on.load(Ordering::Relaxed) {
+                    let t = Instant::now();
+                    while t.elapsed() < Duration::from_micros(busy * 100) {
+                        std::hint::spin_loop()
+                    }
+                    if busy < 100 {
+                        std::thread::sleep(Duration::from_micros((100 - busy) * 100));
+                    }
+                }
+            });
         }
         Load(on)
     }

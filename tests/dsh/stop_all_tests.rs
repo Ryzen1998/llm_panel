@@ -488,6 +488,9 @@ fn leaving_a_session_loses_nothing() {
         same("files", left(&project), vec![])?;
         c.resume(sid);
         pump_until(&mut c, &env, 20, |c| !c.items.is_empty());
+        // (the end of the turn it was left in comes only now; a message sent before it reads as ended at once,
+        // though it goes on: seen under load, in CLAUDE.md's "Seen and left")
+        pump_until(&mut c, &env, 1, |_| false);
         same("in the next request", next(&mut c, &env, Some("Hello there"), &[&a])?, vec![0])
     });
     watch.quit(Duration::from_secs(30));
