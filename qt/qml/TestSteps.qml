@@ -49,10 +49,10 @@ import LlmPanel
 //   dialog, with it typed in)  mcppasteadd  mcpsearch:WORDS  mcpcatwait (until the catalog has
 //   answered)  mcpinstall:N (the dialog for result N)  mcpvalue:N=TEXT (its Nth field)
 //   mcpinstalladd  mcpon:NAME=1|0  mcpanswer:NAME=1|0  mcpremove:NAME  mcpstate (logs the lists)
-//   setup (the wizard, from Settings)  setupbegin  setupinstall (the button)  setupwait:PHASE (up to 60 s)  setupfrac:PERCENT
-//   (until the model's download is that far)  setupcancel
-//   glimmersetup (its second page)  glimmerbegin  glimmercancel  glimmerwait:PHASE|PERCENT  glimmerstate
-//   setupctx:TOKENS  setupopencode:1|0  setupfinish  setupremote (Use a model on another computer…)  setupclose  setupstate (logs what it shows)
+//   setup (setup, from Settings)  glimmersetup (the same with Glimmer ticked)  setupchoose:PART=1|0 (qwen, glimmer, agent, opencode)
+//   setupinstall (the button)  setupbegin (without its question about the disk)  setupwait:PHASE (up to 60 s)  setupfrac:PERCENT
+//   (until the whole install is that far)  setupcancel  setupctx:TOKENS  setupfinish  setupremote (Use a model on another computer…)
+//   setupclose  setupstate (logs what it shows)  agentinstall (the Code screen's button)
 //   The Code screen: screen:chat|code  codeact:NAME[:JSON] (Code.act)  coderesume:N (the N-th session listed)  codetype:TEXT (the composer)
 //   codesend:TEXT (typed, then Enter)  codewait:COND (up to 90 s, the terminal's 15 s: ready, idle, running, card,
 //   approval, question, plan, review, noreview, project, down, mcpask, steps=N, alive=N,
