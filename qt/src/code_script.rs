@@ -47,7 +47,7 @@ impl Backend for Scripted {
 
     fn run(self: Box<Self>, link: Link) {
         let dir = std::env::var("LLM_PANEL_QT_CODE_SCRIPT_DIR").unwrap_or_default();
-        let session = |id: &str| SessionInfo { session_id: id.into(), title: Some(format!("Session of {id} rows")), working_dir: Some(dir.clone()), status: "idle".into(), updated_at_ms: Some(1) };
+        let session = |id: &str| SessionInfo { session_id: id.into(), title: Some(format!("Session of {id} rows")), working_dir: Some(dir.clone()), status: "idle".into(), updated_at_ms: Some(llm_panel_engine::dsh::run::now_ms() as i64) };
         // what each session holds beyond its script (rewind cuts it)
         let mut held: HashMap<String, Vec<HistoryMessage>> = HashMap::new();
         for id in self.0.split(',') {

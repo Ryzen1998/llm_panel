@@ -2558,7 +2558,8 @@ mod tests {
 
     /// A tool that opens as `sleep` in a process group of its own, as a terminal is started.
     fn sleeper(_: &tools::Launch) -> Result<Child, String> {
-        platform::proc::spawn_group(Command::new("sleep").arg("30")).map_err(|e| e.to_string())
+        let mut c = if platform::WINDOWS { platform::command("ping") } else { Command::new("sleep") };
+        platform::proc::spawn_group(if platform::WINDOWS { c.args(["-n", "31", "127.0.0.1"]) } else { c.arg("30") }).map_err(|e| e.to_string())
     }
 
     #[test]
@@ -2572,7 +2573,8 @@ mod tests {
             let tools = t.s.tools();
             assert_eq!(tools["model"], "Scripted replies");
             let keys: Vec<&str> = tools["tools"].as_array().unwrap().iter().map(|t| t["key"].as_str().unwrap()).collect();
-            assert_eq!(keys, ["hermes", "opencode", "dsh", "aider"]);
+            // (Hermes is offered on Linux only)
+            assert_eq!(keys, if platform::WINDOWS { vec!["opencode", "dsh", "aider"] } else { vec!["hermes", "opencode", "dsh", "aider"] });
             assert!(tools["tools"].as_array().unwrap().iter().all(|t| t["installed"] == true));
             assert_eq!(tools["recent"], json!([]));
 
@@ -2582,7 +2584,7 @@ mod tests {
             t.pump();
             assert!(toasts(&t).last().is_some_and(|m| m.starts_with("OpenCode opened")), "{:?}", toasts(&t));
             let recent = t.s.tools()["recent"].clone();
-            assert_eq!(recent, json!([{"label": "~/proj", "path": proj.canonicalize().unwrap().to_string_lossy()}]));
+            assert_eq!(recent, json!([{"label": "~/proj", "path": platform::fs::canonicalize(&proj).unwrap().to_string_lossy()}]));
             assert_eq!(t.s.running(), json!({"items": ["OpenCode — proj"], "generating": false, "replyChat": "", "devices": []}));
             let pid = t.s.opened[0].1.id() as i32;
 
@@ -2592,7 +2594,7 @@ mod tests {
             t.s.open_tool("aider", &gone.to_string_lossy());
             // (the menu gives back the path it was given)
             let recorded = t.s.tools()["recent"][0]["path"].as_str().unwrap().to_string();
-            assert!(recorded.ends_with("/gone"), "{recorded}");
+            assert!(Path::new(&recorded).ends_with("gone"), "{recorded}");
             std::fs::remove_dir_all(&gone).unwrap();
             assert_eq!(t.s.tools()["recent"].as_array().unwrap().len(), 2);
             t.s.open_tool("aider", &recorded);
@@ -2678,7 +2680,7 @@ mod tests {
             t.s.own_server_only();
             let before = t.s.profiles().0.len();
             let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/glimmer/stand_in.py");
-            let made = std::process::Command::new("python3").args(["-B", script, "--make"]).arg(std::env::var("HOME").unwrap()).status().unwrap();
+            let made = platform::command("python3").args(["-B", script, "--make"]).arg(std::env::var("HOME").unwrap()).status().unwrap();
             assert!(made.success());
             t.s.glimmer_installed();
             let (now, at) = t.s.profiles();
@@ -2991,12 +2993,21 @@ mod tests {
             t.send("[[short]] hello");
             t.done();
             let shut = |mode| llm_panel_engine::platform::fs::set_mode(&store::chat_dir(), mode).unwrap();
-            shut(0o500);
+            // (a folder's mode keeps nobody out on Windows: there a file takes the folder's place)
+            let (dir, aside) = (store::chat_dir(), store::root().join("chats-aside"));
+            if platform::WINDOWS {
+                std::fs::rename(&dir, &aside).unwrap();
+                std::fs::write(&dir, "").unwrap();
+            } else {
+                shut(0o500);
+            }
             let chat_id = t.chat().id;
             t.act(Act::Core(Cmd::Rename { chat_id, title: "After".into() }));
             t.s.shutdown(false);
             t.pump();
-            shut(0o700);
+            if !platform::WINDOWS {
+                shut(0o700);
+            }
             let told = t.other.iter().any(|o| matches!(o, Out::Notify { body, .. } if body.contains("After")));
             assert!(told);
         });
@@ -3237,7 +3248,15 @@ mod tests {
             assert!(matches!(daemon::start_window(), daemon::WindowStart::Raised), "a second launch raises the first");
             rx.recv_timeout(Duration::from_secs(5)).expect("the first window was asked to come forward");
             // without its socket, the lock still keeps a second window out
-            std::fs::remove_file(daemon::window_sock_path()).unwrap();
+            if platform::WINDOWS {
+                // (a pipe is there as long as its program: a second window that looks for another one)
+                let other = store::root().join("elsewhere");
+                std::fs::create_dir_all(&other).unwrap();
+                // SAFETY: Windows, where the environment can be changed at any time
+                unsafe { std::env::set_var("XDG_RUNTIME_DIR", &other) };
+            } else {
+                std::fs::remove_file(daemon::window_sock_path()).unwrap();
+            }
             match daemon::start_window() {
                 daemon::WindowStart::Refused(msg) => assert!(msg.starts_with("LocalLM is already open"), "{msg}"),
                 _ => panic!("the lock keeps a second window out"),

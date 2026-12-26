@@ -82,6 +82,13 @@ pub fn install_launchers(exe: &str, program: &Path) -> io::Result<()> {
             let _ = std::fs::remove_file(&to);
             std::fs::hard_link(program, &to).or_else(|_| std::fs::copy(program, &to).map(|_| ()))?;
         }
+        // (the window's program, and so its copies, load Qt's DLLs, which lie beside it as it ships)
+        let mut path = vec![program.parent().unwrap_or(&root).to_path_buf()];
+        path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+        if let Ok(p) = std::env::join_paths(path) {
+            // SAFETY: Windows only (above), where the environment can be changed at any time
+            unsafe { std::env::set_var("PATH", p) };
+        }
         return Ok(());
     }
     let start = format!(
@@ -222,8 +229,9 @@ fn linger() -> Duration {
 pub fn install_tool_stubs() -> io::Result<()> {
     let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
     let stub = "#!/bin/sh\n# LocalLM under test: a tool that is never run (the Tools menu opens a stand-in)\nexit 1\n";
-    for p in [".local/bin/hermes", ".local/bin/opencode", "local-llm/dsh/node_modules/.bin/dsh", ".local/bin/aider"] {
-        let p = home.join(p);
+    let dsh = llm_panel_engine::dsh::program();
+    let of = if platform::WINDOWS { [home.join(".opencode/bin/opencode.exe"), home.join(".local/bin/aider.exe"), dsh, home.join(".local/bin/hermes")] } else { [home.join(".local/bin/hermes"), home.join(".local/bin/opencode"), dsh, home.join(".local/bin/aider")] };
+    for p in of {
         if let Some(d) = p.parent() {
             std::fs::create_dir_all(d)?;
         }

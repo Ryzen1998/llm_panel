@@ -152,6 +152,29 @@ pub fn log_file() -> PathBuf {
 
 /// Records which model server LocalLM launched: one line `"<pid> <start time>\n"`, the start time
 /// being field 22 of `/proc/<pid>/stat` (clock ticks after boot), so a reused pid doesn't match.
+/// How the engine ended, as the log's last line (Windows): one that Windows itself couldn't start, for a
+/// missing DLL say, wrote nothing there.
+fn note_end(code: i32) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_file()) {
+        let _ = writeln!(f, "LocalLM: {}", end_in_words(code));
+    }
+}
+
+fn end_in_words(code: i32) -> String {
+    let why = match code as u32 {
+        0xC000_0135 => " A DLL it needs isn't on this computer (often Microsoft's Visual C++ runtime).",
+        0xC000_007B => " One of its DLLs is damaged or made for another kind of processor.",
+        0xC000_0139 => " One of its DLLs is of another version than it needs.",
+        0xC000_0005 => " It crashed (an access violation).",
+        0xC000_001D => " It uses instructions this processor doesn't have.",
+        0xC000_0409 => " It stopped itself after an error.",
+        _ => "",
+    };
+    let code = if (code as u32) >= 0x8000_0000 { format!("0x{:08X}", code as u32) } else { code.to_string() };
+    format!("the engine ended with code {code}.{why}")
+}
+
 fn launch_record() -> PathBuf {
     root().join(".llm-panel-server.pid")
 }
@@ -575,7 +598,8 @@ impl Server {
     /// Whether a stop may signal the server `pid`: always, except under [`Server::own_only`], where
     /// only the process `start` launched (still running) may be.
     fn may_signal(&self, pid: i32) -> bool {
-        !self.own_only.load(Ordering::Relaxed) || self.child_alive().is_some_and(|c| c as i32 == pid)
+        // (on Windows the engine's launcher starts the server as a process under it)
+        !self.own_only.load(Ordering::Relaxed) || self.child_alive().is_some_and(|c| c as i32 == pid || platform::WINDOWS && descends_from(pid, c as i32))
     }
 
     /// True when the model server that is currently running (or loading) was launched by LocalLM
@@ -1029,6 +1053,9 @@ impl Server {
             // a non-zero exit or death by signal that we didn't ask for is a crash
             Some(Ok(Some(st))) => {
                 crashed = !st.success() && self.stopping.lock().unwrap().is_none();
+                if crashed && platform::WINDOWS {
+                    note_end(st.code().unwrap_or(-1));
+                }
                 *guard = None;
             }
             Some(Ok(None)) => child_pid = guard.as_ref().map(|c| c.id() as i32),
@@ -1216,6 +1243,12 @@ pub fn tail_log(max_lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_engines_end_is_told_in_words() {
+        assert_eq!(end_in_words(1), "the engine ended with code 1.");
+        assert_eq!(end_in_words(0xC000_0135_u32 as i32), "the engine ended with code 0xC0000135. A DLL it needs isn't on this computer (often Microsoft's Visual C++ runtime).");
+    }
 
     /// Out of sight the server's state is looked at every 10 s, one that starts or stops as closely
     /// as ever, and coming back ends the rest at once.

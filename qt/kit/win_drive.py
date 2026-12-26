@@ -150,6 +150,10 @@ class Run:
                 line = line.strip()
                 if line and not line.startswith("#"):
                     self.line(line.replace("SHOTS", OUT.as_posix()).replace("HOMEDIR", self.home.as_posix()).replace("QTKIT", KIT.as_posix()))
+            # a state that never came (the app only logs it)
+            late = [l for l in self.seen if "(waited for " in l]
+            if late:
+                raise Failed(" ".join(late))
             # words read in the wrong encoding, in any of the pictures (the kit's own test texts hold none)
             wrong = [l for l in self.seen if "garbled " in l and "garbled 0" not in l]
             if wrong:

@@ -10,6 +10,10 @@ $Out = (Resolve-Path $Out).Path
 $fresh = "$Out\home"
 New-Item -ItemType Directory -Force -Path $fresh, "$Out\run" | Out-Null
 
+# (a user's folder is theirs alone; one made on the build machine's D: may be written by everyone, and
+# LocalLM rightly takes no Always-allow rules from there)
+icacls $Out /inheritance:r /grant "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
+
 # 1. setup, on a computer without a Node.js that will do (nothing but Windows is on the PATH)
 $path = $env:PATH
 $kept = @{ HOME = $env:HOME; USERPROFILE = $env:USERPROFILE }

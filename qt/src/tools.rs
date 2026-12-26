@@ -278,6 +278,7 @@ mod tests {
         with_home("plans", |home| {
             // (and a PATH with nothing on it: an OpenCode installed for real isn't found)
             std::fs::create_dir_all(home.join("empty")).unwrap();
+            let path = std::env::var_os("PATH").unwrap_or_default();
             // SAFETY: this process runs this one test, on one thread
             unsafe {
                 std::env::set_var("HOME", home);
@@ -302,8 +303,8 @@ mod tests {
             }
             stub(&home.join(".local/bin/hermes"));
             stub(&home.join(".local/bin/opencode"));
-            stub(&home.join("local-llm/dsh/node_modules/.bin/dsh"));
-            stub(&home.join(".local/bin/aider"));
+            stub(&dsh::program());
+            stub(&home.join(".local/bin").join(programs::file_name("aider")));
 
             let h = plan(Tool::Hermes, &home.to_string_lossy(), &local, 65536).unwrap();
             assert_eq!((h.title.as_str(), h.label()), ("Hermes Agent", "Hermes TUI".to_string()));
@@ -332,7 +333,15 @@ mod tests {
             let a = plan(Tool::Aider, &dir, &glimmer, 262_144).unwrap();
             assert!(!a.args.iter().any(|x| x.contains("g-secret")) && a.env[0].1 == "g-secret");
 
-            let d = plan(Tool::Dsh, &dir, &local, 65536).unwrap();
+            if platform::WINDOWS {
+                // (Node.js runs dsh there: the computer's own)
+                // SAFETY: as above
+                unsafe { std::env::set_var("PATH", &path) };
+            }
+            let mut d = plan(Tool::Dsh, &dir, &local, 65536).unwrap();
+            if platform::WINDOWS {
+                assert_eq!(d.args.remove(0), dsh::program().to_string_lossy());
+            }
             let patch = home.join("local-llm/dsh-patch.yml");
             assert_eq!(d.args, ["web", "--patch", &patch.to_string_lossy()]);
             assert_eq!(std::fs::read_to_string(&patch).unwrap(), dsh::launch_patch(&local, 65536), "the model, then the privacy layer");
