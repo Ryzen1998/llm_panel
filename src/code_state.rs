@@ -430,7 +430,7 @@ pub fn kind_of(name: &str) -> Kind {
         "edit" | "multiedit" | "str_replace" | "str_replace_editor" => Kind::Edit,
         "write" | "create" | "write_file" => Kind::Write,
         "apply_patch" | "patch" => Kind::Patch,
-        "bash" | "shell" | "run" | "exec" => Kind::Run,
+        "bash" | "pwsh" | "shell" | "run" | "exec" => Kind::Run,
         "grep" | "glob" | "ls" | "find" | "search" => Kind::Search,
         "todo" | "todowrite" | "plan" => Kind::Todo,
         "web_search" | "web_fetch" | "webfetch" | "websearch" | "fetch" => Kind::Web,

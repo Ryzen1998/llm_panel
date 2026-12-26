@@ -5,14 +5,74 @@ use super::win::wide;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::ptr::{null, null_mut};
+use std::time::Duration;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW};
+use windows_sys::Win32::UI::Shell::{NIF_ICON, NIF_INFO, NIF_TIP, NIIF_NOSOUND, NIIF_RESPECT_QUIET_TIME, NIIF_USER, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, DispatchMessageW, HWND_MESSAGE, IDI_APPLICATION, LoadIconW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MSG, MessageBoxW, PM_REMOVE, PeekMessageW,
+};
 
-/// A notification that doesn't need an answer ("Reply ready"). Not shown on Windows: a toast needs
-/// an installed app identity, and the window already flashes on the taskbar when it wants
-/// attention.
-pub fn notify(_title: &str, _body: &str) {}
+/// A notification that doesn't need an answer ("Reply ready"), shown as one of an icon in the
+/// notification area that is there for as long: a toast of its own would need an installed identity.
+pub fn notify(title: &str, body: &str) {
+    let (title, body) = (title.to_string(), body.to_string());
+    std::thread::spawn(move || note(&title, &body, Duration::from_secs(12)));
+}
+
+/// Shows the notification for `stay`; whether Windows took it.
+fn note(title: &str, body: &str, stay: Duration) -> bool {
+    /// As much of `s` as fits, with "…" for the rest.
+    fn put(s: &str, into: &mut [u16]) {
+        let room = into.len() - 1;
+        let mut all: Vec<u16> = s.encode_utf16().collect();
+        if all.len() > room {
+            all.truncate(room - 1);
+            // (not half a character)
+            if all.last().is_some_and(|u| (0xD800..0xDC00).contains(u)) {
+                all.pop();
+            }
+            all.push('…' as u16);
+        }
+        into[..all.len()].copy_from_slice(&all);
+    }
+    // SAFETY: a hidden window of a class Windows has, made, used and destroyed on this thread; the
+    // structure is zeroed, sized, and outlives each call
+    unsafe {
+        let class = wide("STATIC");
+        let window = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), null_mut(), null_mut());
+        if window.is_null() {
+            return false;
+        }
+        let mut n: NOTIFYICONDATAW = std::mem::zeroed();
+        n.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        n.hWnd = window;
+        n.uFlags = NIF_ICON | NIF_TIP | NIF_INFO;
+        // (the program's own icon, the first it has; else Windows' plain one)
+        let own = LoadIconW(GetModuleHandleW(null()), 1 as _);
+        n.hIcon = if own.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { own };
+        n.dwInfoFlags = NIIF_USER | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+        put("LocalLM", &mut n.szTip);
+        put(title, &mut n.szInfoTitle);
+        put(body, &mut n.szInfo);
+        let shown = Shell_NotifyIconW(NIM_ADD, &n) != 0;
+        let end = std::time::Instant::now() + stay;
+        while shown && std::time::Instant::now() < end {
+            let mut m: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut m, window, 0, 0, PM_REMOVE) != 0 {
+                DispatchMessageW(&m);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if shown {
+            Shell_NotifyIconW(NIM_DELETE, &n);
+        }
+        DestroyWindow(window);
+        shown
+    }
+}
 
 /// A message the user must see before LocalLM exits ("LocalLM didn't open"). Waits until it's
 /// dismissed.
@@ -122,4 +182,23 @@ pub fn allow_raise() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
     // SAFETY: no preconditions
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Long words are cut to what Windows takes, and it takes the notification.
+    #[test]
+    fn a_notification_is_shown() {
+        let long = "Zoë’s reply 🙂 ".repeat(60);
+        for (title, body) in [("Reply ready — Zoë", "Here it is."), (long.as_str(), long.as_str())] {
+            let shown = note(title, body, Duration::from_millis(300));
+            // (a service's session has no taskbar: there nobody can take it)
+            // SAFETY: looks a window up by its class
+            let taskbar = unsafe { !windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(wide("Shell_TrayWnd").as_ptr(), null()).is_null() };
+            println!("shown: {shown}, a taskbar: {taskbar}");
+            assert!(shown || !taskbar);
+        }
+    }
 }

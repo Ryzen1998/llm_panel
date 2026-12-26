@@ -68,7 +68,7 @@ Rectangle {
                     anchors.rightMargin: page.visible ? Theme.space8 : 0
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    text: need.modelData.detail + (need.byHand && need.modelData.link === "" ? " " + qsTr("Install it with your system's package manager.") : "")
+                    text: need.modelData.detail + (need.byHand && need.modelData.link === "" && Qt.platform.os !== "windows" ? " " + qsTr("Install it with your system's package manager.") : "")
                     color: Theme.textDim
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSizeSmall

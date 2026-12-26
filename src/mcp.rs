@@ -1022,7 +1022,16 @@ enum Shape {
     Gemini,
 }
 
-/// The files looked at, relative to the home folder (Linux paths; the Windows port adds its own).
+/// Where one of [`APPS`]' files is on this system: on Windows most of what's in `~/.config` is in the
+/// roaming application data.
+fn app_file(home: &Path, rel: &str) -> PathBuf {
+    match rel.strip_prefix(".config/") {
+        Some(r) if platform::WINDOWS && !r.starts_with("opencode/") => home.join("AppData/Roaming").join(r),
+        _ => home.join(rel),
+    }
+}
+
+/// The files looked at, relative to the home folder, as on Linux ([`app_file`]).
 const APPS: &[(&str, &str, Shape)] = &[
     ("Claude Desktop", ".config/Claude/claude_desktop_config.json", Shape::McpServers),
     ("Claude Code", ".claude.json", Shape::ClaudeJson),
@@ -1059,7 +1068,7 @@ pub fn scanned_apps() -> Vec<&'static str> {
 pub fn scan(home: &Path, project: Option<&Path>) -> Vec<Found> {
     let mut out = vec![];
     for (app, rel, shape) in APPS {
-        scan_file(&mut out, app, &home.join(rel), *shape);
+        scan_file(&mut out, app, &app_file(home, rel), *shape);
     }
     if let Some(p) = project {
         for (app, rel, shape) in PROJECT_APPS {
@@ -2252,6 +2261,10 @@ mod tests {
         }
     }
 
+    fn write_app(home: &Path, rel: &str, text: &str) {
+        write(home, &app_file(home, rel).strip_prefix(home).unwrap().to_string_lossy(), text);
+    }
+
     #[test]
     fn json_with_comments_is_read() {
         let s = "{\n // c\n \"a\": \"//not a comment\", /* x */ \"b\": [1, 2,],\n}";
@@ -2263,13 +2276,13 @@ mod tests {
     #[test]
     fn other_apps_files_are_read_in_their_own_formats() {
         let h = scratch("home");
-        write(&h, ".config/Claude/claude_desktop_config.json", r#"{"mcpServers": {"fs": {"command": "npx", "args": ["-y", "@m/fs", "/home"], "env": {"TOKEN": "s"}}}}"#);
+        write_app(&h, ".config/Claude/claude_desktop_config.json", r#"{"mcpServers": {"fs": {"command": "npx", "args": ["-y", "@m/fs", "/home"], "env": {"TOKEN": "s"}}}}"#);
         write(&h, ".claude.json", r#"{"mcpServers": {"g": {"type": "http", "url": "https://api/mcp", "headers": {"Authorization": "Bearer x"}}}, "projects": {"/p": {"mcpServers": {"local": {"command": "node", "args": ["s.js"]}}}}}"#);
-        write(&h, ".config/Code/User/settings.json", "{ // comment\n \"mcp\": {\"servers\": {\"v\": {\"type\": \"stdio\", \"command\": \"x\", \"env\": {\"T\": \"${input:tok}\"}}}},\n}");
+        write_app(&h, ".config/Code/User/settings.json", "{ // comment\n \"mcp\": {\"servers\": {\"v\": {\"type\": \"stdio\", \"command\": \"x\", \"env\": {\"T\": \"${input:tok}\"}}}},\n}");
         write(&h, ".config/opencode/opencode.json", r#"{"mcp": {"oc": {"type": "local", "command": ["bun", "run", "s.ts"], "environment": {"A": "b"}, "enabled": false}, "rm": {"type": "remote", "url": "https://r/mcp"}}}"#);
         write(&h, ".codex/config.toml", "[mcp_servers.cx]\ncommand = \"uvx\"\nargs = [\"pkg\"]\nenv = { K = \"v\" }\n");
         write(&h, ".gemini/settings.json", r#"{"mcpServers": {"gh": {"httpUrl": "https://g/mcp"}, "gs": {"url": "https://g/sse"}}}"#);
-        write(&h, ".config/zed/settings.json", r#"{"context_servers": {"z1": {"command": {"path": "zs", "args": ["a"], "env": {}}}, "z2": {"command": "zz", "args": []}}}"#);
+        write_app(&h, ".config/zed/settings.json", r#"{"context_servers": {"z1": {"command": {"path": "zs", "args": ["a"], "env": {}}}, "z2": {"command": "zz", "args": []}}}"#);
         write(&h, ".cursor/mcp.json", "{ broken");
         let f = scan(&h, None);
         let find = |app: &str, name: &str| f.iter().filter(|x| x.app == app).flat_map(|x| &x.servers).find(|s| s.server.name == name).map(|s| s.server.clone());
@@ -2298,7 +2311,7 @@ mod tests {
     #[test]
     fn a_server_is_offered_once_and_only_if_it_can_be_added() {
         let h = scratch("offer");
-        write(&h, ".config/Claude/claude_desktop_config.json", r#"{"mcpServers": {"fs": {"command": "npx", "args": ["fs"]}, "mine": {"command": "m"}}}"#);
+        write_app(&h, ".config/Claude/claude_desktop_config.json", r#"{"mcpServers": {"fs": {"command": "npx", "args": ["fs"]}, "mine": {"command": "m"}}}"#);
         write(&h, ".claude.json", r#"{"mcpServers": {"r": {"type": "http", "url": "https://api/mcp"}, "bad": {"url": "nowhere"}},
             "projects": {"/a": {"mcpServers": {"r": {"type": "http", "url": "https://api/mcp"}}}, "/b": {"mcpServers": {"files": {"command": "npx", "args": ["fs"]}}}}}"#);
         let f = scan(&h, None);

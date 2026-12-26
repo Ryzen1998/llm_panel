@@ -1763,7 +1763,7 @@ impl Worker {
                 sess.failing = None;
                 continue;
             };
-            let key = format!("{tool}\u{1}{err}\u{1}{}", if tool == "bash" { input["command"].as_str().unwrap_or("") } else { "" });
+            let key = format!("{tool}\u{1}{err}\u{1}{}", if matches!(tool.as_str(), "bash" | "pwsh") { input["command"].as_str().unwrap_or("") } else { "" });
             let n = match &sess.failing {
                 // (searches asked at once all fail alike when the service is down: that's one try)
                 Some((k, n)) if *k == key && *together && tool.starts_with("web_") => *n,
@@ -1821,7 +1821,7 @@ impl Worker {
         // named as the screen names it
         let what = match tool {
             "todo_write" => "the plan update".to_string(),
-            "bash" => "the command".to_string(),
+            "bash" | "pwsh" => "the command".to_string(),
             "edit" | "write" | "apply_patch" | "str_replace_editor" => "the edit".to_string(),
             t => format!("the {} call", conv::screen_tool(t)),
         };
