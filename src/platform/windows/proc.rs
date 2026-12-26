@@ -39,7 +39,7 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, DETACHED_PROCESS, EVENT_MODIFY_STATE,
-    GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, OpenEventW, OpenProcess, OpenProcessToken, OpenThread,
+    GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, OpenEventW, OpenProcess, OpenProcessToken, OpenThread,
     PROCESS_BASIC_INFORMATION, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
     PROCESS_VM_READ, ResumeThread, SetEvent, THREAD_SUSPEND_RESUME, TerminateProcess,
 };
@@ -146,6 +146,13 @@ fn spawn_in_job(cmd: &mut Command, flags: u32, kill_on_close: bool) -> std::io::
         jobs.push((child.id(), start, job));
     }
     Ok(child)
+}
+
+/// Ends this process at once: no other thread is waited for, nothing is cleaned up.
+pub fn end_me(code: i32) -> ! {
+    // SAFETY: ends this process (not `ExitProcess`, which waits for what the graphics driver does as it's unloaded)
+    unsafe { TerminateProcess(GetCurrentProcess(), code as u32) };
+    std::process::abort()
 }
 
 /// Starts `cmd` with a job of its own (its "process group"): [`signal_group`] reaches it and what

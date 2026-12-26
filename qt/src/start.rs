@@ -16,6 +16,11 @@ pub mod ffi {
         icon_dir: String,
     }
 
+    extern "Rust" {
+        /// The event loop of [`run`] or [`run_app`] ended; the window hasn't been taken down yet.
+        fn loop_ended(code: i32);
+    }
+
     unsafe extern "C++" {
         include!("llm-panel-qt/cpp/app.h");
         /// Starts Qt, loads `LlmPanel/Main.qml` and runs until the window closes; the exit code.
@@ -52,5 +57,56 @@ pub mod ffi {
         /// Tests: what a selection leaves behind once it's cleared (see there).
         #[allow(dead_code)]
         fn marks_left(items: &str) -> String;
+    }
+}
+
+use std::sync::Mutex;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// What has to be done as the program ends, whatever becomes of its window.
+type Last = Box<dyn FnOnce() + Send>;
+static LAST: Mutex<Option<Last>> = Mutex::new(None);
+static DOING: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+/// How long the window may take to be taken down once `last` is done. Usually some milliseconds, but it's
+/// up to the graphics driver, and one that never comes back (seen with Windows' software renderer) would keep
+/// the program, and its lock, for good.
+const TAKE_DOWN: Duration = Duration::from_secs(8);
+
+/// Before the event loop starts: `last` runs beside the taking down of the window as soon as the loop ends.
+pub fn at_the_end(last: impl FnOnce() + Send + 'static) {
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(last));
+}
+
+fn loop_ended(code: i32) {
+    let Some(last) = LAST.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    let (done, doing) = std::sync::mpsc::channel();
+    let h = std::thread::Builder::new().name("last".into()).spawn(move || {
+        last();
+        let _ = done.send(());
+    });
+    // (a thread of its own: `last` that panicked counts as done too)
+    std::thread::spawn(move || {
+        let _ = doing.recv();
+        std::thread::sleep(TAKE_DOWN);
+        eprintln!("locallm-app: the window couldn't be taken down: ended without it");
+        llm_panel_engine::platform::proc::end_me(code);
+    });
+    *DOING.lock().unwrap_or_else(|e| e.into_inner()) = h.ok();
+    // under test, a graphics driver that never comes back
+    if std::env::var_os("LLM_PANEL_QT_FAKE").is_some() && std::env::var_os("LLM_PANEL_QT_STUCK").is_some() {
+        println!("quit: the window is stuck");
+        std::thread::sleep(Duration::from_secs(600));
+    }
+}
+
+/// After the window is gone: waits until what [`at_the_end`] was given is done (or does it, if no loop ever ran).
+pub fn finish() {
+    let doing = DOING.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(h) = doing {
+        let _ = h.join();
+    } else if let Some(last) = LAST.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        last();
     }
 }

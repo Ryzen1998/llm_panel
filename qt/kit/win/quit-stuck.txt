@@ -1,0 +1,11 @@
+# A window that can't be taken down (its graphics driver never comes back) while a reply streams: the program
+# ends all the same, and the reply is there as far as it came.
+run --demo-data
+start LLM_PANEL_QT_FAKE=1 LLM_PANEL_QT_STUCK=1
+app resize:1280x800
+app newchat
+app wait:300
+app send:[[slow]] Tell me something long, saved-at-quit
+app wait:2500
+quit
+saved saved-at-quit

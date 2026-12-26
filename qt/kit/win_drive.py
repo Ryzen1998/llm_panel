@@ -17,10 +17,11 @@ Lines (# comments), as drive.py has them:
   mkdir PATH | write PATH TEXT
   put FROM|TO              the files of the folder FROM into TO, in place of any there
   quit                     asks it to quit and waits
+  saved WORDS              after a quit: one chat on the disk has a message with WORDS, and the reply so far
   SHOTS, HOMEDIR, QTKIT: the pictures' folder, the test home, qt/kit. SKIPWIN at a line's start: not on Windows.
 The run fails if a scenario does; the others go on.
 """
-import os, pathlib, queue, shlex, shutil, subprocess, sys, tempfile, threading, time
+import json, os, pathlib, queue, shlex, shutil, subprocess, sys, tempfile, threading, time
 
 APP, OUT = os.path.abspath(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve()
 KIT = pathlib.Path(__file__).resolve().parent
@@ -157,6 +158,13 @@ class Run:
             path, _, text = arg.partition("|")
             pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
             pathlib.Path(path).write_text(text.replace("\\n", "\n"), encoding="utf-8")
+        elif cmd == "saved":
+            # a chat on the disk with these words of the user's, and with what the reply had said so far
+            chats = [json.loads(p.read_text(encoding="utf-8")) for p in (self.home / "local-llm" / "chats").glob("*.json")]
+            mine = [c["messages"] for c in chats if any(arg in str(m.get("content")) for m in c.get("messages", []))]
+            if len(mine) != 1 or len(mine[0]) < 2 or not str(mine[0][-1].get("content")).strip():
+                raise Failed(f"no saved reply to {arg!r}: {mine}")
+            self.say("saved:", str(mine[0][-1]["content"])[:80])
         elif cmd == "quit":
             self.step("quit")
             try:

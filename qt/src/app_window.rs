@@ -284,6 +284,8 @@ pub fn run(id: &str) -> i32 {
         storage: places.web_dir(id).to_string_lossy().into_owned(),
         icon_dir: places.dir(id).join("icon").to_string_lossy().into_owned(),
     };
+    // (nothing of its own to save: only that it ends)
+    crate::start::at_the_end(|| {});
     let code = crate::start::ffi::run_app(&start);
     *HOST.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let _ = std::fs::remove_file(&sock);

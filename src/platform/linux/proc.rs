@@ -13,6 +13,12 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
 /// Linux has no hidden helpers (see `platform::run_helper_if_asked`).
 pub fn helper_main(_args: &[String]) {}
 
+/// Ends this process at once: no other thread is waited for, nothing is cleaned up.
+pub fn end_me(code: i32) -> ! {
+    // SAFETY: ends the process
+    unsafe { libc::_exit(code) }
+}
+
 /// Starts `cmd` leading a process group of its own: a Ctrl+C in a terminal LocalLM runs in
 /// doesn't reach it, and [`signal_group`] reaches it and what it starts.
 pub fn spawn_group(cmd: &mut Command) -> std::io::Result<Child> {

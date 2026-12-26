@@ -125,13 +125,17 @@ fn main() {
     artifacts::before_qt(artifacts::Net::Pane);
     // a logout, a shutdown or `kill` ends it as closing the window does (the chat thread sees to it)
     platform::signals::catch_stop_requests();
+    // (beside the taking down of the window, which may never end: `start::TAKE_DOWN`)
+    start::at_the_end(|| {
+        #[cfg(feature = "webengine")]
+        saved::flush();
+        // the coding agent ends, and what it started with it, whatever the quit prompt said
+        code::shutdown();
+        // a reply still streaming is saved as far as it came
+        hub::shutdown();
+    });
     let code = start::ffi::run();
-    #[cfg(feature = "webengine")]
-    saved::flush();
-    // the coding agent ends, and what it started with it, whatever the quit prompt said
-    code::shutdown();
-    // a reply still streaming is saved as far as it came
-    hub::shutdown();
+    start::finish();
     drop(window);
     std::process::exit(code);
 }

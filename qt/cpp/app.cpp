@@ -102,7 +102,10 @@ std::int32_t run()
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); },
         Qt::QueuedConnection);
     engine.loadFromModule("LlmPanel", "Main");
-    return app.exec();
+    const int code = app.exec();
+    // (before the window and its graphics device go)
+    loop_ended(code);
+    return code;
 }
 
 std::int32_t run_app(const AppStart &start)
@@ -144,7 +147,10 @@ std::int32_t run_app(const AppStart &start)
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); },
         Qt::QueuedConnection);
     engine.loadFromModule("LlmPanel", "AppMain");
-    return app.exec();
+    const int code = app.exec();
+    // (before the window and its graphics device go)
+    loop_ended(code);
+    return code;
 #else
     (void)start;
     return 1;
