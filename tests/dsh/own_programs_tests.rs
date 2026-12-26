@@ -86,7 +86,8 @@ fn no_turn_runs_a_program_the_projects_git_names() {
             turn(&mut a, &sid, text);
             let got = marks(&a.project);
             say(&format!("{name}, {}: {} marks: {:?}", mode.key(), got.len(), got.iter().collect::<std::collections::BTreeSet<_>>()));
-            // (Windows: Plan's sandbox lets Git's own sh start, but not run the marker)
+            // (Windows: Plan's sandbox lets Git's own sh start, but not run the marker, so there "a plan: no marks"
+            // below shows nothing; `the_programs_dsh_starts_by_itself` looks at what a turn in Plan starts)
             if platform::WINDOWS && mode == ApprovalMode::Plan {
                 continue;
             }

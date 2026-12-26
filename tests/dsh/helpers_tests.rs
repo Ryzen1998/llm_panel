@@ -654,15 +654,26 @@ fn unread_messages_come_before_the_history() {
         return;
     }
     let name = "helpers-told";
-    let mut s = screen(agent(name), ApprovalMode::Turbo);
-    let sid = unread(&mut s, &notes("told", 0));
-    quit(s);
-    let mut a = agent(name);
-    let evs = crate::backend::open_again(&mut a, &sid);
-    let at = |f: fn(&Ev) -> bool| evs.iter().position(f);
-    let l = at(|e| matches!(e, Ev::Leftover { .. })).expect("told");
-    assert!(l < at(|e| matches!(e, Ev::History { .. })).unwrap());
-    let Ev::Leftover { messages, .. } = &evs[l] else { unreachable!() };
-    assert_eq!(messages.iter().map(|m| (m.text.clone(), m.images.len())).collect::<Vec<_>>(), [(notes("told", 0)[0].clone(), 0), (notes("told", 0)[1].clone(), 1)]);
-    a.watch.quit(Duration::from_secs(30));
+    // (once in a while, on Windows often, the agent takes them up in the very moment dsh closes: then
+    // they're in the conversation, which another round shows)
+    for round in 0..6 {
+        let mut s = screen(agent(name), ApprovalMode::Turbo);
+        let n = notes("told", round);
+        let sid = unread(&mut s, &n);
+        quit(s);
+        let mut a = agent(name);
+        let evs = crate::backend::open_again(&mut a, &sid);
+        a.watch.quit(Duration::from_secs(30));
+        let h = evs.iter().position(|e| matches!(e, Ev::History { .. })).unwrap();
+        let Some(l) = evs.iter().position(|e| matches!(e, Ev::Leftover { .. })) else {
+            assert!(n.iter().all(|n| format!("{:?}", evs[h]).contains(n)), "neither told nor in the conversation: {:?}", evs[h]);
+            say("STOP ALL (read just as dsh closed)");
+            continue;
+        };
+        assert!(l < h);
+        let Ev::Leftover { messages, .. } = &evs[l] else { unreachable!() };
+        assert_eq!(messages.iter().map(|m| (m.text.clone(), m.images.len())).collect::<Vec<_>>(), [(n[0].clone(), 0), (n[1].clone(), 1)]);
+        return;
+    }
+    panic!("read at the close in every round");
 }

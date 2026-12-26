@@ -4,6 +4,7 @@
 # this computer go to a dead proxy.
 param([string]$Locallm = 'target/release/locallm.exe', [string]$Out = 'target/dsh-engine-test', [string]$Log = 'target/logs/agent.txt', [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
+if (-not $env:GITHUB_ACTIONS) { throw 'only on the build machine: it changes the hosts file' }
 $repo = (Resolve-Path "$PSScriptRoot/../..").Path
 New-Item -ItemType Directory -Force -Path $Out, (Split-Path $Log) | Out-Null
 $Out = (Resolve-Path $Out).Path
@@ -37,6 +38,8 @@ $exe = cargo test --release --locked -p locallm --test dsh_engine --no-run --mes
 if (-not $exe) { "the tests weren't built"; Get-Content "$Out\build.err" -Tail 20; exit 1 }
 
 # 3. the scripted models and the tests
+# (made-up names: one of the public internet, one of a home network. Nothing is asked at either address.)
+Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`r`n93.184.0.1 public.garden.example`r`n10.66.0.1 router.example`r`n"
 $env:FAKE_HOME = $fresh
 $python = (Get-Command python).Source
 $fakes = @(@('fake_llm', 18080, 'llm'), @('fake_vendors', 18081, 'vendors'), @('fake_search', 18082, 'search')) | ForEach-Object {

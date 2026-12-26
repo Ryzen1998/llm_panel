@@ -21,9 +21,9 @@ fn asked() -> Vec<Value> {
     text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
-/// Who was asked since `from`, one after the other.
+/// Who was asked since `from`, one after the other (but for pages it gave as a proxy: `on_the_web`).
 fn services(from: usize) -> Vec<String> {
-    asked()[from..].iter().filter_map(|v| v["service"].as_str().map(str::to_string)).collect()
+    asked()[from..].iter().filter(|v| !v["at"].as_str().is_some_and(|a| a.starts_with("http"))).filter_map(|v| v["service"].as_str().map(str::to_string)).collect()
 }
 
 /// Sets the services up as Settings does: `tavily`'s key, `sx` a path of the stand-in.
@@ -37,8 +37,21 @@ fn set_up(tavily: Option<&str>, sx: Option<&str>) {
     }
 }
 
+/// [`models`], and on Windows, which has no jail, the stand-in as dsh's proxy: it answers for every page.
+/// (The two names have their addresses from the machine's hosts file: `agent-tests.ps1`.)
+fn on_the_web(cfg: &mut llm_panel_engine::dsh::run::Config) {
+    models(cfg);
+    if llm_panel_engine::platform::WINDOWS {
+        for (k, v) in &mut cfg.env {
+            if k.to_lowercase().ends_with("_proxy") && !k.to_lowercase().starts_with("no") {
+                *v = format!("http://127.0.0.1:{PORT}").into();
+            }
+        }
+    }
+}
+
 fn start(name: &str) -> Agent {
-    let mut a = start_with(name, |_| {}, false, models);
+    let mut a = start_with(name, |_| {}, false, on_the_web);
     a.until(120, |e| matches!(e, Ev::HelloOk { .. }));
     a
 }
@@ -162,7 +175,7 @@ fn plan_asks_before_a_local_address() {
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(f, "- id: web\n  config:\n    searchProvider: deepseek-search-api\n").unwrap();
     };
-    let mut a = start_with("web-local", old, false, models);
+    let mut a = start_with("web-local", old, false, on_the_web);
     a.until(120, |e| matches!(e, Ev::HelloOk { .. }));
     let client = a.watch.client().unwrap();
     let p = Providers::read(&client).unwrap();

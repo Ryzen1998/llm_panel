@@ -639,6 +639,11 @@ fn a_crash_leaves_rows_from_last_time() {
     std::thread::sleep(Duration::from_secs(2));
     let survived: Vec<u16> = [18813, 18814].into_iter().filter(|&p| port_open(p)).collect();
     say(&format!("still serving: {survived:?}; left: {:?}", left_behind(&home, None).iter().map(|l| l.chars().take(80).collect::<String>()).collect::<Vec<_>>()));
+    if platform::WINDOWS {
+        // (there all of it is in a job that ends with the panel, so a crash leaves nothing to list)
+        assert!(survived.is_empty(), "{survived:?} outlived the panel");
+        return;
+    }
     assert!(survived.contains(&18813), "the server that left its command didn't outlive the panel (nothing to list)");
 
     let engine = engine_at(&base().join("crash"));
@@ -790,7 +795,8 @@ fn settings_change_live_and_last() {
 
     // the command time limit, without a restart: a command past it moves to the background
     let shell = s.section(Section::Shell);
-    assert_eq!(shell.get("timeoutMs").unwrap().default, json!(60000));
+    // (dsh's own, for each shell)
+    assert_eq!(shell.get("timeoutMs").unwrap().default, json!(if platform::WINDOWS { 120000 } else { 60000 }));
     let shell2 = settings::save(&rig.client, shell, "timeoutMs", &json!(2000), None, None).expect("save");
     let t = shell2.get("timeoutMs").unwrap();
     assert_eq!((t.value.clone(), t.changed), (json!(2000), true));
@@ -1602,7 +1608,8 @@ mod backend {
             say(&format!("row {name}: {} {:?} in {}", r.label, r.status, r.project));
             assert_eq!((r.kind, r.status), (Kind::Process, Status::Running), "{r:?}");
             assert!(r.label.contains("mcp_echo.py"), "{r:?}");
-            assert_eq!(Path::new(&r.project), a.project.as_path(), "{r:?}");
+            // (Windows doesn't tell a process's folder)
+            assert_eq!(Path::new(&r.project), if platform::WINDOWS { Path::new("") } else { a.project.as_path() }, "{r:?}");
         }
         let c = a.watch.view().counts();
         assert_eq!((c.servers, c.alive), (2, 0), "{c:?}");
@@ -1814,7 +1821,8 @@ mod backend {
         may.sort();
         assert_eq!(held, may);
         for p in &held {
-            assert_eq!(platform::fs::mode(&std::fs::metadata(p).unwrap()) & 0o077, 0, "{}", p.display());
+            // (Windows has no such modes: the user's folder is theirs alone)
+            assert!(platform::WINDOWS || platform::fs::mode(&std::fs::metadata(p).unwrap()) & 0o077 == 0, "{}", p.display());
         }
 
         // off again, in the same session
@@ -2465,6 +2473,9 @@ mod backend {
             .collect()
     }
 
+    /// What makes `ran.txt`, in the words of the shell dsh has here.
+    const TOUCH_RAN: &str = if platform::WINDOWS { "New-Item -ItemType File -Force ran.txt | Out-Null" } else { "touch ran.txt" };
+
     /// A saved session's "Always allow" rules hold in a later start, and whoever opens it is told
     /// them, once, after `Attached`: so they can be seen and removed. Another session's or project's
     /// neither show nor hold there; a rewound session has its own under the id the screen knows.
@@ -2474,7 +2485,7 @@ mod backend {
             return;
         }
         let name = "backend-rules";
-        let line = "touch ran.txt";
+        let line = TOUCH_RAN;
         let task = format!("Please run scenario:lines\n{line}");
         let rule = agent::AlwaysRule::Command { command: line.into() };
         let mut a = agent(name);
@@ -2545,14 +2556,14 @@ mod backend {
         let name = "backend-rules-screen";
         let mut a = agent(name);
         let sid = a.session(ApprovalMode::Ask);
-        a.say_to(&sid, "Please run scenario:lines\ntouch ran.txt");
+        a.say_to(&sid, &format!("Please run scenario:lines\n{TOUCH_RAN}"));
         assert_eq!(answer_all(&mut a, &sid, PermissionDecision::AllowAlways).len(), 1);
         let other = a.session(ApprovalMode::Ask);
         a.say_to(&other, "Hello there");
         a.turn_done(&other, 60);
         a.watch.quit(Duration::from_secs(30));
         drop(a);
-        let rule = agent::AlwaysRule::Command { command: "touch ran.txt".into() };
+        let rule = agent::AlwaysRule::Command { command: TOUCH_RAN.into() };
         let (mut c, env, watch, _) = screen(agent(name), ApprovalMode::Ask);
         let shows = |c: &mut CodeState, n: usize| pump_until(c, &env, 30, |c| c.hist.is_empty() && !c.items.is_empty() && c.rules.len() == n);
         c.resume(sid.clone());
@@ -2619,10 +2630,12 @@ mod backend {
         git(&p, &["commit", "-qm", "first"]);
         // the marker: harmless, it says so and tries to leave a file
         let marker = p.join("marker.sh");
-        std::fs::write(&marker, format!("#!/bin/sh\necho MARKER-RAN >&2\ntouch '{}'\nexit 1\n", p.join("marked.txt").display())).unwrap();
+        // (Git's sh, on Windows too: with its slashes)
+        let slashes = |p: &Path| if platform::WINDOWS { p.to_string_lossy().replace('\\', "/") } else { p.to_string_lossy().into_owned() };
+        std::fs::write(&marker, format!("#!/bin/sh\necho MARKER-RAN >&2\ntouch '{}'\nexit 1\n", slashes(&p.join("marked.txt")))).unwrap();
         platform::fs::set_mode(&marker, 0o755).unwrap();
         git(&p, &["clone", "-q", "--bare", ".", "vendor"]);
-        for (k, v) in [("core.bare", "false"), ("core.worktree", ".."), ("core.fsmonitor", marker.to_str().unwrap())] {
+        for (k, v) in [("core.bare", "false"), ("core.worktree", ".."), ("core.fsmonitor", slashes(&marker).as_str())] {
             git(&p, &["config", "-f", "vendor/config", k, v]);
         }
         // the rest of what people have
@@ -2638,6 +2651,7 @@ mod backend {
             for mode in [ApprovalMode::Plan, ApprovalMode::Turbo] {
                 let sid = a.session(mode);
                 let got = run_lines(a, &sid, &["git -C vendor status", "cd vendor && git status"]);
+                assert_eq!(got.len(), 2, "{got:?}");
                 let left = std::fs::remove_file(p.join("marked.txt")).is_ok();
                 say(&format!("{}: the marker's file: {left}; {got:?}", mode.key()));
                 // (Plan's sandbox lets it run, but not write)
@@ -3072,7 +3086,7 @@ mod backend {
         let name = "backend-plug";
         let mut a = agent(name);
         let dir = a.project.parent().unwrap().to_path_buf();
-        let layer = dir.join("dsh-code/profiles/web/cordis.patch.yml");
+        let layer: PathBuf = dir.join("dsh-code/profiles/web/cordis.patch.yml").components().collect();
         let was = std::fs::read(&layer).unwrap();
         let sid = a.session(ApprovalMode::Turbo);
         a.say_to(&sid, "Please run scenario:plug");

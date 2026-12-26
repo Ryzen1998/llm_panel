@@ -1,7 +1,6 @@
 //! Chat's requests to DeepSeek, OpenAI and Anthropic, their model lists and Check, against
 //! `tests/dsh/fake_vendors.py`: scripted stand-ins on 127.0.0.1 that refuse what the companies'
 //! documentation says the real ones refuse. Nothing here reaches a company.
-#![cfg(target_os = "linux")]
 use llm_panel_engine::api::{self, Event, Sampling};
 use llm_panel_engine::effort::Effort;
 use llm_panel_engine::repaint::Repaint;
@@ -36,7 +35,7 @@ impl Fake {
     fn start(name: &str) -> Fake {
         let log = std::env::temp_dir().join(format!("locallm-vendors-{}-{name}.jsonl", std::process::id()));
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/dsh/fake_vendors.py");
-        let child = Command::new("python3").arg("-B").arg(script).arg("0").arg(&log).stdout(Stdio::piped()).spawn().expect("python3 runs the scripted companies");
+        let child = Command::new(if cfg!(windows) { "python" } else { "python3" }).arg("-B").arg(script).arg("0").arg(&log).stdout(Stdio::piped()).spawn().expect("python3 runs the scripted companies");
         // it takes a port itself and says which: one picked here could be another test's by then,
         // and a connection to it would prove nothing
         let mut fake = Fake { child, port: 0, log };
