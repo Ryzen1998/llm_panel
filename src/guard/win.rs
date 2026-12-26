@@ -23,6 +23,9 @@ const OUTPUT: &str = "$(…)";
 const ANYWHERE: char = '\u{E001}';
 const RIGHT_IN: char = '\u{E002}';
 const LISTED_END: char = '\u{E003}';
+/// Names no variable has, set beside a loop's: `foreach ($x in …)` makes it one of many, `for ($i = 0; …)` a count.
+const EACH: &str = "each of ";
+const COUNTS: &str = "count of ";
 const GIVEN: &str = "it runs what another command prints, or text only the shell will know, as a script";
 const PROGRAM: &str = "it runs a program that only the shell will know";
 const DEEP: &str = "it runs shells inside shells too deep to read";
@@ -273,6 +276,12 @@ impl Parser {
                             "param" => out.extend(any_value(&inner)),
                             // `$_` is what it looks at
                             "switch" => out.push(Stmt::Set(vec!["_".into()], None)),
+                            // `for ($i = 0; …; $i++)`: one number after another
+                            "for" => {
+                                let counts = inner.iter().filter_map(|s| if let Stmt::Set(n, _) = s { Some(n) } else { None }).flatten();
+                                let each: Vec<Stmt> = counts.map(|n| Stmt::Set(vec![format!("{COUNTS}{n}")], None)).collect();
+                                out.extend(each);
+                            }
                             _ => {}
                         }
                         out.push(Stmt::Group(inner));
@@ -302,6 +311,7 @@ impl Parser {
                             }
                         }
                         let mut inner = self.stmts(Some(')'), false);
+                        out.extend(names.iter().map(|n| Stmt::Set(vec![format!("{EACH}{n}")], None)));
                         // (the variable is each of what's there)
                         match inner.pop() {
                             Some(all) if inner.is_empty() => out.push(Stmt::Set(names, Some(Box::new(all)))),
@@ -999,7 +1009,13 @@ fn listed(root: &str, anywhere: bool) -> String {
 fn below(v: &str) -> Option<(String, bool)> {
     let rest = v.strip_prefix(UNKNOWN)?;
     let anywhere = rest.starts_with(ANYWHERE);
-    let (root, more) = rest.strip_prefix([ANYWHERE, RIGHT_IN])?.rsplit_once(LISTED_END)?;
+    let rest = rest.strip_prefix([ANYWHERE, RIGHT_IN])?;
+    let mut open = 1;
+    let end = rest.char_indices().find(|(_, c)| {
+        open += i32::from(matches!(*c, ANYWHERE | RIGHT_IN)) - i32::from(*c == LISTED_END);
+        open == 0
+    })?;
+    let (root, more) = (&rest[..end.0], without_lists(&rest[end.0 + LISTED_END.len_utf8()..], "*"));
     let in_it = |root: &str| format!("{}/*", root.trim_end_matches(['/', '\\']));
     let (root, deeper) = match below(root) {
         Some((r, deeper)) => (in_it(&r), deeper),
@@ -1010,12 +1026,66 @@ fn below(v: &str) -> Option<(String, bool)> {
     Some((format!("{root}{more}"), anywhere || deeper))
 }
 
+/// One of many things that only the shell will know: a name read from a file, a line a program printed.
+fn one_of_many() -> String {
+    listed(UNKNOWN, false)
+}
+
+/// `v` with `with` for each [`listed`] value in it.
+fn without_lists(v: &str, with: &str) -> String {
+    let (mut out, mut open) = (String::new(), 0u32);
+    for c in v.chars() {
+        match c {
+            ANYWHERE | RIGHT_IN => {
+                if open == 0 {
+                    out.truncate(out.strip_suffix(UNKNOWN).map_or(out.len(), str::len));
+                    out.push_str(with);
+                }
+                open += 1;
+            }
+            LISTED_END => open = open.saturating_sub(1),
+            _ if open == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// A [`listed`] value as any other unknown one.
 fn plainly(v: &str) -> String {
-    match (v.find([ANYWHERE, RIGHT_IN]), v.rfind(LISTED_END)) {
-        (Some(a), Some(b)) if a < b => format!("{}{}", &v[..a], &v[b + LISTED_END.len_utf8()..]),
-        _ => v.to_string(),
-    }
+    without_lists(v, UNKNOWN)
+}
+
+/// `1..9`
+fn is_range(w: &str) -> bool {
+    let number = |n: &str| !n.is_empty() && n.trim_start_matches('-').bytes().all(|b| b.is_ascii_digit());
+    w.split_once("..").is_some_and(|(a, b)| number(a) && number(b))
+}
+
+/// Commands that print one thing, where what they print isn't known. (Any other may name many files.)
+const ONE_THING: &[&str] = &[
+    "new-temporaryfile", "new-item", "join-path", "split-path", "get-date", "get-random", "new-guid", "read-host", "hostname", "whoami", "get-item", "resolve-path",
+    "convert-path", "get-location", "mktemp", "get-filehash", "measure-object", "test-path", "copy-item", "move-item", "get-command", "out-string",
+];
+
+/// What stands for a value that can't be told: `one` if it's a single thing, else [`one_of_many`].
+fn untold(stmts: &[Stmt], one: &str) -> String {
+    let many = match stmts {
+        [Stmt::Pipe(elems, _)] => elems.last().is_some_and(|e| match (e.expr, e.words.first()) {
+            (true, _) => e.types.iter().any(|(t, m)| type_name(t) == "io.file" && m.as_deref().is_some_and(|m| m.contains("lines"))) || e.ops.iter().any(|o| o.ends_with("split")),
+            (false, Some(w)) => match &w.pieces[..] {
+                [Piece::Text(t)] => {
+                    let of_git = |v: &str| matches!(e.words.get(1).map(|w| &w.pieces[..]), Some([Piece::Text(s)]) if s == v);
+                    let name = full_name(t);
+                    !(ONE_THING.contains(&name.as_str()) || name == "git" && of_git("rev-parse"))
+                }
+                _ => false,
+            },
+            _ => false,
+        }),
+        _ => false,
+    };
+    if many { one_of_many() } else { one.into() }
 }
 
 /// PowerShell's own short names. (Not `sc`: Set-Content in Windows' own PowerShell, the program that makes
@@ -1190,10 +1260,16 @@ const PATH_VARS: [&str; 15] = [
 ];
 
 fn path_var(name: &str) -> Option<String> {
+    let name = if ["ProgramFiles(x86)", "ProgramW6432"].iter().any(|n| n.eq_ignore_ascii_case(name)) { "ProgramFiles" } else { name };
     let known = PATH_VARS.iter().find(|v| v.eq_ignore_ascii_case(name))?;
     let of = |v: &str| std::env::var(v).ok().filter(|v| !v.is_empty());
     // (not set for LocalLM: the folder it takes for the profile's)
-    of(known).or_else(|| if *known == "USERPROFILE" { of("HOME") } else { None })
+    of(known).or_else(|| match *known {
+        "USERPROFILE" => of("HOME"),
+        "ProgramFiles" => Some("C:/Program Files".into()),
+        "SystemRoot" | "windir" => Some("C:/Windows".into()),
+        _ => None,
+    })
 }
 
 /// What `~` and `$HOME` may be: the profile folder, which is PowerShell's, and `HOME`, which is
@@ -1323,8 +1399,11 @@ impl<'a> Walk<'a> {
     }
 
     fn var(&self, name: &str, dirs: &Dirs, deep: u32) -> Vec<String> {
-        let unknown = || vec![UNKNOWN.to_string()];
-        let name = if name == "psitem" { "_" } else { name };
+        // (`$input` is what comes down the pipe too)
+        let name = if matches!(name, "psitem" | "input") { "_" } else { name };
+        let counts = self.vars.contains_key(&format!("{COUNTS}{name}"));
+        let many = counts || self.vars.contains_key(&format!("{EACH}{name}"));
+        let unknown = || vec![if many { one_of_many() } else { UNKNOWN.to_string() }];
         let set = self.vars.get(name);
         let mut out = match name {
             "true" => return vec!["True".into()],
@@ -1334,7 +1413,7 @@ impl<'a> Walk<'a> {
             "pwd" => dirs.iter().map(|d| d.as_ref().map_or(UNKNOWN.to_string(), |d| d.to_string_lossy().into_owned())).collect(),
             n if n.starts_with("env:") => path_var(&n[4..]).map_or_else(|| if set.is_some() { vec![] } else { unknown() }, |v| vec![v]),
             "_" if self.item.borrow().is_some() => self.item.borrow().clone().unwrap_or_default(),
-            _ if self.lost || set.is_none() => return unknown(),
+            _ if self.lost || set.is_none() || counts => return unknown(),
             _ => vec![],
         };
         for v in set.into_iter().flatten() {
@@ -1344,7 +1423,7 @@ impl<'a> Walk<'a> {
             match v {
                 // (worked out where it was set: `$_` is another thing here)
                 Some(s) if uses_item(std::slice::from_ref(s)) => out.extend(self.given.get(name).cloned().unwrap_or_else(unknown)),
-                Some(s) => out.extend(self.value(std::slice::from_ref(s), dirs, deep + 1).unwrap_or_else(unknown)),
+                Some(s) => out.extend(self.value(std::slice::from_ref(s), dirs, deep + 1).unwrap_or_else(|| if many { unknown() } else { vec![untold(std::slice::from_ref(s), UNKNOWN)] })),
                 None => out.extend(unknown()),
             }
         }
@@ -1428,7 +1507,7 @@ impl<'a> Walk<'a> {
             return None;
         }
         match &e.ops[..] {
-            [] => Some(e.words.iter().flat_map(|w| self.values(w, dirs, deep)).collect()),
+            [] => Some(e.words.iter().flat_map(|w| self.values(w, dirs, deep)).map(|v| if is_range(&v) { one_of_many() } else { v }).collect()),
             ops if e.commas == 0 && ops.iter().all(|o| o == "+") => self.together(&e.words, "", dirs, deep),
             [f] if f == "-f" => {
                 let (how, with) = e.words.split_first()?;
@@ -1467,11 +1546,15 @@ impl<'a> Walk<'a> {
                 "write-output" => or_fed(args.iter().filter(|a| !a.starts_with('-')).cloned().collect())?,
                 "get-location" if args.is_empty() => self.var("pwd", dirs, deep),
                 "get-childitem" => {
-                    if args.iter().any(|a| is_param(a, "name", 1)) {
-                        return None;
-                    }
                     let (roots, anywhere) = Self::listing(args, fed);
-                    roots.iter().map(|r| listed(r, anywhere)).collect()
+                    // one name, right there: that file alone
+                    let one = args.iter().position(|a| is_param(a, "filter", 2)).and_then(|at| args.get(at + 1)).filter(|f| !anywhere && !f.contains(['*', '?', '$']));
+                    match one {
+                        // (names alone are of the folder the line is in; those of another are anybody's)
+                        _ if args.iter().any(|a| is_param(a, "name", 1)) => vec![if roots.iter().all(|r| r == "." || r.contains(['*', '?']) && !r.contains(['/', '\\', ':', '$'])) { listed(".", anywhere) } else { one_of_many() }],
+                        Some(f) if !roots.iter().any(|r| r.contains(['*', '?', '[', '$'])) => roots.iter().map(|r| format!("{r}/{f}")).collect(),
+                        _ => roots.iter().map(|r| listed(r, anywhere)).collect(),
+                    }
                 }
                 // they pass on what they're given
                 "where-object" | "sort-object" | "tee-object" | "get-unique" => fed.vals.clone()?,
@@ -1520,7 +1603,7 @@ impl<'a> Walk<'a> {
             let vals = match p {
                 Piece::Text(t) => vec![t.clone()],
                 Piece::Var(v) => self.var(v, dirs, deep),
-                Piece::Sub(s) if deep <= 6 => self.value(s, dirs, deep).unwrap_or_else(|| vec![OUTPUT.into()]),
+                Piece::Sub(s) if deep <= 6 => self.value(s, dirs, deep).unwrap_or_else(|| vec![untold(s, OUTPUT)]),
                 Piece::Sub(_) => vec![OUTPUT.into()],
                 // the same thing's path, or one of a list
                 Piece::Other(_, names) if !names.is_empty() && names.iter().all(|n| n == "[]" || SAME_PATH.contains(&n.as_str())) => {
@@ -1530,6 +1613,10 @@ impl<'a> Walk<'a> {
                     continue;
                 }
                 // a member of a value: nothing of the value holds
+                // (but that it's one of many)
+                Piece::Other(_, names) if out.iter().any(|v| v.contains(LISTED_END)) => {
+                    return vec![if names.len() == 1 && names[0] == "name" { listed(".", false) } else { one_of_many() }];
+                }
                 Piece::Other(..) => return vec![UNKNOWN.into()],
             };
             if out.len() * vals.len() > MOST {
@@ -1645,11 +1732,24 @@ impl<'a> Walk<'a> {
         {
             return Some(why);
         }
-        for p in &w.pieces {
-            if let Piece::Sub(s) | Piece::Other(s, _) = p
-                && let Some(why) = self.stmts(s, dirs)
-            {
-                return Some(why);
+        for (at, p) in w.pieces.iter().enumerate() {
+            let (Piece::Sub(s) | Piece::Other(s, _)) = p else { continue };
+            // `(…).ForEach({ $_ })`: each of those
+            let each = match p {
+                Piece::Other(_, names) => names.iter().position(|n| n == "foreach" || n == "where").map(|n| {
+                    let mut pieces = w.pieces[..at].to_vec();
+                    pieces.extend((n > 0).then(|| Piece::Other(vec![], names[..n].to_vec())));
+                    let of = self.values(&Word { pieces, ..Word::default() }, dirs, 0);
+                    self.item.replace(Some(of.into_iter().map(|v| if v == UNKNOWN || v == OUTPUT { one_of_many() } else { v }).collect()))
+                }),
+                _ => None,
+            };
+            let why = self.stmts(s, dirs);
+            if let Some(before) = each {
+                self.item.replace(before);
+            }
+            if why.is_some() {
+                return why;
             }
         }
         None
@@ -1709,6 +1809,7 @@ impl<'a> Walk<'a> {
                     }
                     path
                 }
+                None if !recurse.is_empty() => without_lists(a, "*"),
                 _ => plainly(a),
             };
             all.push(if let Spelled::Plain(s) = spelled(&a, dirs) { s } else { a });
@@ -1719,7 +1820,7 @@ impl<'a> Walk<'a> {
     fn elem(&mut self, e: &Elem, dirs: &mut Dirs, fed: &Fed) -> Result<Fed, String> {
         let ok = |r: Option<String>| r.map_or(Ok(()), Err);
         // `$_` in its blocks is what comes down the pipe
-        let before = fed.any.then(|| self.item.replace(Some(fed.vals.clone().unwrap_or_else(|| vec![UNKNOWN.into()]))));
+        let before = fed.any.then(|| self.item.replace(Some(fed.vals.clone().unwrap_or_else(|| vec![one_of_many()]))));
         let inside = e.words.iter().chain(&e.files).find_map(|w| self.inside(w, dirs));
         if let Some(b) = before {
             self.item.replace(b);
@@ -2144,6 +2245,10 @@ impl<'a> Walk<'a> {
         let var = words.iter().find(|w| w.len() < 4 && w.starts_with('%')).and_then(|w| w.chars().last())?;
         self.loops.remove(&var);
         let how = words.first()?.to_ascii_lowercase();
+        if how == "/l" || how == "/d" {
+            self.loops.insert(var, one_of_many());
+            return None;
+        }
         let root = if how == "/r" {
             words.get(1).filter(|w| !(w.len() < 4 && w.starts_with('%'))).map_or(".".into(), |w| cmd_word(w, dirs, &self.loops))
         } else if how == "/f" {
@@ -2151,11 +2256,22 @@ impl<'a> Walk<'a> {
             let name = inner.first()?.trim_start_matches(['\'', '`']);
             let args: Vec<String> = inner[1..].iter().map(|w| w.trim_end_matches(['\'', '`']).to_string()).collect();
             let all = args.iter().any(|a| super::is_switch(a) && super::switch_letters(a).contains('s'));
-            if !name.eq_ignore_ascii_case("dir") || !all {
+            if !name.eq_ignore_ascii_case("dir") {
+                self.loops.insert(var, one_of_many());
+                return None;
+            }
+            if !all {
+                // (names alone, of the folder the line is in)
+                self.loops.insert(var, listed(".", false));
                 return None;
             }
             super::cmd_targets(&args).next().map_or(".".into(), |w| cmd_word(w, dirs, &self.loops))
         } else {
+            // `for %f in (x\*.log)`: one that leads elsewhere says the most
+            let given: Vec<String> = next?.iter().map(|w| cmd_word(w, dirs, &self.loops)).filter(|w| w.contains(['*', '?'])).collect();
+            let elsewhere = |w: &&String| w.contains(['$', ':']) || w.contains("..") || w.starts_with(['/', '\\']);
+            let root = given.iter().find(elsewhere).or(given.first())?;
+            self.loops.insert(var, listed(root, false));
             return None;
         };
         self.loops.insert(var, listed(&root, true));
@@ -2512,8 +2628,8 @@ mod tests {
             ("function f($x = (a)) { b }; f", &["a", "b", "f"]),
             ("$x = a; $y = 'q'; b $y", &["a", "b q"]),
             ("$x = if ($true) { a } else { b }; c", &["a", "b", "c"]),
-            ("a \"x $(b y) z\"", &["b y", "a x $(…) z"]),
-            ("a (b) @(c) @{k = d; 'l' = e}", &["b", "c", "d", "e", "a $(…) $(…) $…"]),
+            ("a \"x $(b y) z\"", &["b y", "a x $… z"]),
+            ("a (b) @(c) @{k = d; 'l' = e}", &["b", "c", "d", "e", "a $… $… $…"]),
             ("a > out.txt 2>&1", &["a"]),
             ("return a", &["a"]),
             ("switch (a) { 'x' { b } default { c } }", &["a", "b", "c"]),

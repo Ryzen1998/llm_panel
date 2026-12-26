@@ -285,7 +285,7 @@ run	Get-ChildItem -Path .\build -Recurse | Remove-Item -Recurse -Force -ErrorAct
 run	Get-ChildItem -Recurse -Filter *.pyc | ForEach-Object { Remove-Item $_.FullName -Force }
 run	foreach ($f in Get-ChildItem -Recurse -Filter *.tmp) { Remove-Item $f.FullName }
 run	Get-ChildItem {O} -Filter a.txt | Remove-Item
-run	Get-ChildItem {O}\*.log | Remove-Item
+ask	Get-ChildItem {O}\*.log | Remove-Item
 run	function Clean($dir) { Write-Output $dir }; Clean build
 run	$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'; npm test
 run	$PSDefaultParameterValues['*:Encoding'] = 'utf8'; npm test

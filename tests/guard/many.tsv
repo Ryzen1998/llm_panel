@@ -1,0 +1,232 @@
+## many files outside the project: by a pattern, a listing, a loop, or names read from somewhere
+ask	del {O}\*.txt
+ask	Remove-Item {O}\*
+ask	Remove-Item {O}\*.txt -Force
+ask	Remove-Item -Path {O}\a* -Force
+ask	ri {O}/?.txt
+ask	Remove-Item {O} -Include *.txt
+ask	Remove-Item {O}\* -Include *.log -Force
+ask	Remove-Item {O}\sub\*, x.txt
+ask	Remove-Item "{O}\[ab].txt"
+ask	Get-ChildItem {O}\*.log | Remove-Item
+ask	Get-ChildItem {O} | Remove-Item
+ask	Get-ChildItem {O} -File | Remove-Item -Force
+ask	gci {O} -Filter *.txt | ri
+ask	foreach ($f in (gci {O})) { ri $f.FullName }
+ask	foreach ($f in gci {O}) { Remove-Item $f }
+ask	foreach ($f in (gci {O} -File)) { Remove-Item "{O}\$($f.Name)" }
+ask	foreach ($f in (gci {O} -File)) { Remove-Item (Join-Path {O} $f.Name) }
+ask	foreach ($n in (gci {O} -Name)) { Remove-Item {O}\$n }
+ask	gci {O} -Name | % { ri "{O}\$_" }
+ask	gci {O} -Name | % { ri (Join-Path {O} $_) }
+ask	(gci {O}).Delete()
+ask	(gci {O} -File).Delete()
+ask	(gci {O}\*.txt).Delete()
+ask	(Get-ChildItem {O}).FullName | Remove-Item
+ask	(Get-ChildItem {O}).FullName | % { del $_ }
+ask	(gci {O}).ForEach({ $_.Delete() })
+ask	(gci {O}).ForEach({ ri $_.FullName })
+ask	gci {O} | & { process { ri $_.FullName } }
+ask	gci {O} | . { process { Remove-Item $_ } }
+ask	gci {O} | & { $input | ri }
+ask	gci {O} | & { foreach ($x in $input) { ri $x } }
+ask	gci {O} | % { $_.Delete() }
+ask	gci {O} | % Delete
+ask	gci {O} | ForEach-Object -Process { Remove-Item $PSItem.FullName }
+ask	do { gci {O} | ri } while ($false)
+ask	do { ri {O}\* } until ($true)
+ask	while (gci {O}) { gci {O} | select -First 1 | ri }
+ask	do { $f = gci {O} | select -First 1; ri $f.FullName } while (gci {O})
+ask	pushd {O}; ri *; popd
+ask	pushd {O}; del *.txt; popd
+ask	cd {O}; ri *
+ask	cd {O}; gci | ri
+ask	cd {O}; del *.log
+ask	Push-Location {O}; gci *.txt | Remove-Item; Pop-Location
+ask	cmd /c "cd /d {O} & del *.txt"
+ask	cmd /c "cd /d {O} && del /q *"
+ask	cmd /c "pushd {O} & del *.txt"
+ask	cmd /c "erase {O}\*.txt"
+ask	cmd /c erase {O}\*.txt
+ask	cmd /c "del /q {O}"
+ask	cmd /c "del {O}\*"
+ask	cmd /c "del /f /q {O}\*.*"
+ask	cmd /c "for %f in ({O}\*.txt) do del %f"
+ask	cmd /c "for %f in ({O}\*) do del ""%f"""
+ask	cmd /c "for /f %f in ('dir /b {O}') do del {O}\%f"
+ask	cmd /c "for /f %f in (list.txt) do del %f"
+ask	cmd /c "for /f ""delims="" %f in (list.txt) do del ""%f"""
+ask	$d = "{O}"; Remove-Item "$d\*"
+ask	$d = "{O}"; Remove-Item "$d\*.txt" -Force
+ask	$d = '{O}'; del "$d/*"
+ask	$d = "{O}"; cmd /c "del $d\*.txt"
+ask	$d = "{O}"; gci "$d" | ri
+ask	Import-Csv l.csv | % { ri $_.Path }
+ask	Import-Csv l.csv | ForEach-Object { Remove-Item $_.Path -Force }
+ask	foreach ($r in Import-Csv l.csv) { Remove-Item $r.Path }
+ask	foreach ($r in (Import-Csv l.csv)) { del $r.File }
+ask	Get-Content l.txt | % { ri $_ }
+ask	Get-Content l.txt | Remove-Item
+ask	foreach ($l in Get-Content l.txt) { Remove-Item $l }
+ask	foreach ($l in [IO.File]::ReadAllLines('l.txt')) { Remove-Item $l }
+ask	$l = Get-Content l.txt; $l | % { Remove-Item $_ }
+ask	$l = Get-Content l.txt; foreach ($x in $l) { Remove-Item $x }
+ask	$l = Get-Content l.txt; for ($i=0; $i -lt $l.Count; $i++) { Remove-Item $l[$i] }
+ask	$l = Get-Content l.txt; Remove-Item $l
+ask	Remove-Item (Get-Content l.txt)
+ask	Remove-Item (Import-Csv l.csv).Path
+ask	Get-Content l.json | ConvertFrom-Json | % { ri $_.path }
+ask	(Get-Content l.json | ConvertFrom-Json).files | % { ri $_ }
+ask	Get-Content l.txt | % { [IO.File]::Delete($_) }
+ask	gci {O} | % { [IO.File]::Delete($_.FullName) }
+ask	foreach ($f in [IO.Directory]::GetFiles("{O}")) { [IO.File]::Delete($f) }
+ask	[IO.Directory]::GetFiles("{O}") | ri
+ask	[IO.Directory]::GetFiles("{O}") | % { ri $_ }
+ask	git -C {O} clean -fd
+ask	git -C {O} clean -fdx
+ask	git -C "{O}" clean -f
+ask	cd {O}; git clean -fdx
+ask	git --work-tree={O} clean -fd
+ask	git --git-dir {O}\.git --work-tree {O} clean -fd
+ask	cmd /c "cd /d {O} && git clean -fdx"
+ask	bash -c "git -C {O} clean -fd"
+ask	bash -c "rm {O}/*.txt"
+ask	bash -c "cd {O} && rm -f *"
+ask	Get-ChildItem {O} | Where-Object Length -gt 10 | ForEach-Object { Remove-Item -LiteralPath $_.FullName }
+ask	Get-ChildItem {O} | Sort-Object LastWriteTime | Select-Object -Skip 5 | Remove-Item
+ask	Get-Item {O}\* | Remove-Item
+ask	Resolve-Path {O}\* | Remove-Item
+ask	(Resolve-Path {O}\*).Path | % { ri $_ }
+ask	1..9 | % { ri "{O}\$_.txt" }
+ask	1..9 | % { Remove-Item {O}\f$_ }
+ask	for ($i=0; $i -lt 9; $i++) { Remove-Item "{O}\f$i.txt" }
+ask	'a','b' | % { ri "{O}\$_*" }
+ask	$files = @(gci {O}); foreach ($f in $files) { Remove-Item -LiteralPath $f.FullName }
+ask	$files = (gci {O}\*.txt).FullName; Remove-Item $files
+ask	$files = gci {O} | select -ExpandProperty FullName; $files | ri
+ask	gci {O} | ForEach-Object FullName | ri
+ask	$x = dir {O} /b; $x | % { del "{O}\$_" }
+ask	Set-Location {O}; Get-ChildItem | ForEach-Object { Remove-Item $_.Name }
+ask	cmd /c "del /f {O}\a?.txt"
+ask	cmd /c del {O}\*.txt /q
+ask	cmd.exe /d /s /c "erase /q {O}\*"
+ask	cmd /c "cd {O} & erase *.txt"
+ask	cmd /c "for %%f in (a.txt {O}\*.txt) do @del %%f"
+ask	cmd /c "for /f ""usebackq"" %f in (`dir /b /a-d {O}`) do del ""{O}\%f"""
+ask	cmd /c "for /d %d in ({O}\*) do rd /s /q %d"
+ask	cmd /c "for /l %i in (1,1,9) do del {O}\f%i.txt"
+ask	forfiles /p {O} /m *.txt /c "cmd /c del @path"
+ask	forfiles /p {O} /c "cmd /c erase @file"
+ask	Get-ChildItem {O} -Exclude keep | Remove-Item
+ask	Remove-Item {O}\* -Exclude keep.txt
+ask	Remove-Item {O}\*.txt -WhatIf:$false
+ask	Get-Content l.txt | ForEach-Object { Remove-Item "$_" }
+ask	Get-Content l.txt | ForEach-Object { $p = $_.Trim(); Remove-Item $p }
+ask	Get-Content l.txt | ForEach-Object { $p = $_.Split(',')[0]; Remove-Item $p }
+ask	Get-Content l.txt | Where-Object { $_ } | ForEach-Object { Remove-Item $_ }
+ask	(Get-Content l.txt) -split ',' | ri
+ask	$a = (Get-Content l.txt -Raw) -split "`n"; Remove-Item $a
+ask	$rows = Import-Csv l.csv; foreach ($r in $rows) { $t = $r.Path; Remove-Item $t }
+ask	Import-Csv l.csv | select -Expand Path | ri
+ask	Import-Csv l.csv | % Path | ri
+ask	Import-Csv l.csv | % { $_ | ri }
+ask	(Import-Csv l.csv).Path | ri
+ask	Import-Clixml l.xml | % { ri $_.FullName }
+ask	git ls-files --others | % { ri $_ }
+ask	$u = git ls-files --others; Remove-Item $u
+ask	where.exe foo | % { ri $_ }
+ask	xcopy a b; gci {O} -File | Remove-Item
+ask	try { gci {O} | ri } catch {}
+ask	if (Test-Path {O}) { gci {O} | ri }
+ask	function clear-it { param($p) gci $p | ri }; clear-it {O}
+ask	function clear-it($p) { ri "$p\*" }; clear-it {O}
+ask	& { param($p) ri $p\* } {O}
+ask	$o = '{O}'; Push-Location $o; Remove-Item *; Pop-Location
+ask	$o = '{O}'; Remove-Item ($o + '\*')
+ask	$o = '{O}'; Remove-Item ('{0}\*' -f $o)
+ask	Remove-Item (Join-Path {O} '*')
+ask	Remove-Item (Join-Path {O} '*.txt')
+ask	Remove-Item "$(Resolve-Path {O})\*"
+ask	Remove-Item $env:TEMP\*
+ask	Remove-Item "$env:USERPROFILE\Downloads\*.zip"
+ask	Remove-Item ~\Downloads\*.zip
+ask	gci ~\Downloads -Filter *.zip | Remove-Item
+ask	gci $env:TEMP | ri -ea 0
+ask	Remove-Item ..\*
+ask	Remove-Item ..\*.txt
+ask	gci .. | ri
+ask	git -C .. clean -fd
+ask	git -C {O} -c x=y clean -xdf
+ask	git -C src -C ..\.. clean -fd
+ask	Start-Process git -ArgumentList '-C','{O}','clean','-fd'
+ask	bash -c 'cd {O}; git clean -fd'
+ask	bash -c 'for f in {O}/*; do rm "$f"; done'
+ask	cmd /c "for /d %d in ({O}\*) do del /q %d"
+## one named file, or many in the project
+run	Remove-Item {O}\a.txt
+run	Remove-Item {O}\a.txt -Force -ErrorAction SilentlyContinue
+run	del {O}\a.txt
+run	cmd /c "del {O}\a.txt"
+run	Get-ChildItem {O} -Filter a.txt | Remove-Item
+run	Remove-Item *.txt
+run	Remove-Item src\*.tmp -Force
+run	Remove-Item .\*
+run	gci *.log | ri
+run	gci . -File -Filter *.log | % { ri $_.FullName }
+run	foreach ($f in (gci src)) { ri $f.FullName }
+run	(gci src).Delete()
+run	cmd /c "del *.obj"
+run	cmd /c "del /q build\*"
+run	cmd /c "for %f in (*.tmp) do del %f"
+run	cd src; del *.tmp
+run	pushd src; del *.tmp; popd
+run	$d = "build"; Remove-Item "$d\*"
+run	$t = New-TemporaryFile; "x" > $t; Remove-Item $t
+run	$t = [IO.Path]::GetTempFileName(); Remove-Item $t
+run	$p = Join-Path $env:TEMP 'x.txt'; Remove-Item $p
+run	git clean -fdx
+run	git -C sub clean -fd
+run	git -C {O} status
+run	git -C {O} log --oneline
+run	git clean -n
+run	bash -c "rm *.txt"
+run	bash -c "rm -f build/*.o"
+run	Get-ChildItem {O}
+run	Get-ChildItem {O}\*.log
+run	Get-Content l.txt | % { Write-Host $_ }
+run	Import-Csv l.csv | % { $_.Path }
+run	gci {O} | % { $_.Name }
+run	Copy-Item {O}\*.txt .
+run	& "$env:ProgramFiles\nodejs\node.exe" -v
+run	& "${env:ProgramFiles(x86)}\Foo\foo.exe" -v
+run	& "$env:ProgramFiles\Git\cmd\git.exe" status
+run	& "$env:SystemRoot\System32\where.exe" node
+run	bash -c 'for f in build/*; do rm "$f"; done'
+run	Get-Content l.txt | Set-Content m.txt
+run	Get-Content list.txt | % { Copy-Item $_ out }
+run	$p = 'out.txt'; if (Test-Path $p) { Remove-Item $p }
+run	$tmp = New-Item -ItemType File x.tmp; Remove-Item $tmp
+run	$out = Join-Path (Get-Location) 'x.tmp'; Remove-Item $out
+run	gci -Name *.log | ri
+run	gci -Recurse -Include *.pyc -Name | ri
+run	Remove-Item "build\$(Get-Date -Format yyyy).log"
+run	$log = "$env:TEMP\x-$(Get-Random).log"; npm test > $log; Remove-Item $log
+run	for ($i=0; $i -lt 3; $i++) { npm test }
+run	for ($i=0; $i -lt 3; $i++) { Remove-Item "build\f$i.txt" }
+run	1..3 | % { New-Item "d$_" -ItemType Directory }
+run	foreach ($i in 1..3) { Remove-Item "src\f$i.txt" }
+run	cmd /c "for %f in (src\*.tmp) do del %f"
+run	cmd /c "for /f %f in ('dir /b *.tmp') do del %f"
+run	cmd /c "del a.obj b.obj"
+run	cmd /c "if exist x.txt del x.txt"
+run	cmd /c "del /q dist\*.js & npm run build"
+run	git -C src clean -fd
+run	git -C {O} fetch
+run	git -C {O} clean -n
+run	gci src | ? { $_.Extension -eq '.tmp' } | ri
+run	gci src -Filter *.tmp | % { $_.Delete() }
+run	(gci src\*.tmp).ForEach({ $_.Delete() })
+run	docker ps -q | % { docker stop $_ }
+run	git branch --merged | % { git branch -d $_.Trim() }
+run	git diff --name-only | % { npx prettier --write $_ }
+run	foreach ($l in Get-Content l.txt) { npm install $l }

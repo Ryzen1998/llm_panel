@@ -317,6 +317,11 @@ impl shell::See for WinRisk<'_> {
             "remove-item" => each(&|d| ps_remove_risk(args, project, d, fed)),
             "rd" => each(&|d| rd_risk(args, project, d)),
             "del" => each(&|d| del_risk(args, project, d)),
+            "rm" if args.iter().any(|a| !a.starts_with('-') && a.contains(['*', '?', '['])) => {
+                let all: Vec<String> = args.iter().cloned().chain(["-r".into()]).collect();
+                each(&|d| rm_risk(&all, project, d, false))
+            }
+            "git" if git_subcommand(args) == Some("clean") && !has(&["-n", "--dry-run"]) => each(&|d| git_clean_risk(args, project, d)).or_else(|| shell::See::program(&mut self.0, name, args, fed, dirs)),
             "robocopy" => each(&|d| robocopy_risk(args, project, d)),
             "mklink" => args.iter().find_map(|t| {
                 let out = dirs.iter().any(|d| !matches!(place(t, project, d.as_deref()), Place::Inside | Place::Project));
@@ -436,10 +441,9 @@ fn rd_risk(args: &[String], project: Option<&Path>, cwd: Option<&Path>) -> Optio
 /// `del /s`: deletes files under a folder and all its subfolders, judged like `folder\*`.
 fn del_risk(args: &[String], project: Option<&Path>, cwd: Option<&Path>) -> Option<String> {
     let recursive = args.iter().any(|a| is_switch(a) && switch_letters(a).contains('s'));
-    if !recursive {
-        return None;
-    }
-    cmd_targets(args).find_map(|t| under_risk(t, project, cwd))
+    // one named file is left to the agent, as on Linux; a folder's files, or those a pattern takes, are many
+    let many = |t: &str| t.contains(['*', '?']) || t.ends_with(SEPS) || resolve(t, cwd).is_some_and(|p| p.is_dir());
+    cmd_targets(args).filter(|t| recursive || many(t)).find_map(|t| under_risk(t, project, cwd))
 }
 
 /// Deleting files under `t` (a folder, or a pattern in one).
@@ -577,10 +581,9 @@ fn ps_remove_risk(args: &[String], project: Option<&Path>, cwd: Option<&Path>, f
     if fed || targets.is_empty() {
         return (recursive || fed).then(|| "it deletes what its input names (… | Remove-Item), which may be outside the project".into());
     }
-    if !recursive {
-        return None;
-    }
-    targets.into_iter().find_map(|t| {
+    // one named file is left to the agent, as on Linux; what a pattern takes is many
+    let picks = args.iter().any(|a| a.len() > 2 && a.strip_prefix('-').is_some_and(|n| "include".starts_with(&n.to_ascii_lowercase())));
+    targets.into_iter().filter(|t| recursive || picks || t.contains(['*', '?', '['])).find_map(|t| {
         if ps_other_drive(t) {
             return Some(format!("it deletes {t}, outside the project"));
         }
@@ -608,6 +611,25 @@ fn git_subcommand(args: &[String]) -> Option<&str> {
         }
     }
     None
+}
+
+/// `git clean` in a folder outside the project (`-C`, `--work-tree`, or the one it runs in).
+fn git_clean_risk(args: &[String], project: Option<&Path>, cwd: Option<&Path>) -> Option<String> {
+    let mut at = cwd.map(Path::to_path_buf);
+    let mut tree = None;
+    for (i, a) in args.iter().enumerate().take_while(|(_, a)| *a != "clean") {
+        match (a.as_str(), args.get(i + 1)) {
+            ("-C", Some(d)) => at = resolve(d, at.as_deref()),
+            ("--work-tree", Some(d)) => tree = Some(d.as_str()),
+            _ => tree = a.strip_prefix("--work-tree=").or(tree),
+        }
+    }
+    let at = tree.map_or(at.clone(), |t| resolve(t, at.as_deref()));
+    match at.map_or(Place::Unknown, |d| place(&format!("{}/*", d.to_string_lossy()), project, None)) {
+        Place::Inside | Place::Project => None,
+        Place::Outside => Some("it deletes files outside the project (git clean)".into()),
+        Place::Unknown => Some("it deletes files that may be outside the project (git clean)".into()),
+    }
 }
 
 /// `rm`: asks when it deletes recursively anything outside the project, or the project itself.
@@ -1744,6 +1766,7 @@ mod tests {
     fn listed_lines() -> Vec<(&'static str, &'static str, &'static str)> {
         let files = [
             ("asks", include_str!("../tests/guard/asks.tsv")),
+            ("many", include_str!("../tests/guard/many.tsv")),
             ("everyday", include_str!("../tests/guard/everyday.tsv")),
             ("keys", include_str!("../tests/guard/keys.tsv")),
             ("own-folder", include_str!("../tests/guard/own-folder.tsv")),
