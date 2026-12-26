@@ -28,7 +28,11 @@ pub const MODEL_URL: &str = "https://huggingface.co/Honkware/Muse-Glimmer-1.5-30
 const MODEL_REVISION: &str = "929df756def2321d221f77672d0e8fb30ec1442b";
 pub const DRAFTER_URL: &str = "https://huggingface.co/aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed";
 const DRAFTER_REVISION: &str = "8412b274ab5db8d7e8ef2603a87ad240fed26adb";
-pub const CUDA_URL: &str = "https://developer.nvidia.com/cuda-downloads";
+/// (on Windows the engine is built with 12.8 only)
+pub const CUDA_URL: &str = if platform::WINDOWS { "https://developer.nvidia.com/cuda-12-8-0-download-archive" } else { "https://developer.nvidia.com/cuda-downloads" };
+/// Windows has no package tool setup could name a command for: these pages have the installers.
+pub const GIT_URL: &str = "https://git-scm.com/downloads/win";
+pub const BUILD_TOOLS_URL: &str = "https://aka.ms/vs/17/release/vs_BuildTools.exe";
 
 /// The file by which setup knows a folder it made.
 pub const MARK: &str = ".locallm-setup.json";
@@ -161,7 +165,7 @@ impl Machine {
         Machine {
             gpu: crate::server::detect_gpu_full(),
             cuda: find_cuda(),
-            compiler: has("c++"),
+            compiler: platform::sys::cxx().is_some(),
             git: has("git"),
             curl: has("curl"),
             uv: find_uv().is_some(),
@@ -178,11 +182,16 @@ impl Machine {
 
 fn find_cuda() -> Option<(PathBuf, (u32, u32))> {
     let by_path = platform::sys::which("nvcc").and_then(|p| platform::fs::canonicalize(&p).ok()).and_then(|p| Some(p.parent()?.parent()?.to_path_buf()));
-    let places = [std::env::var_os("CUDA_HOME").map(PathBuf::from), Some("/opt/cuda".into()), Some("/usr/local/cuda".into()), by_path];
-    places.into_iter().flatten().find_map(|dir| {
-        let out = platform::command(dir.join("bin/nvcc")).arg("--version").stdin(Stdio::null()).output().ok()?;
+    let mut found = platform::sys::cuda_places().into_iter().chain(by_path).filter_map(|dir| {
+        let out = platform::command(dir.join("bin").join("nvcc")).arg("--version").stdin(Stdio::null()).output().ok()?;
         Some((dir, nvcc_version(&String::from_utf8_lossy(&out.stdout))?))
-    })
+    });
+    if !platform::WINDOWS {
+        return found.next();
+    }
+    // several can be there side by side: one that will do goes first
+    let all: Vec<_> = found.collect();
+    all.iter().find(|(_, v)| v.0 == 12 && v.1 >= 8).or(all.first()).cloned()
 }
 
 /// "Cuda compilation tools, release 13.5, V13.5.79" → (13, 5)
@@ -205,9 +214,6 @@ pub struct Plan {
 
 /// What fits the card and the toolkit, or why nothing does.
 pub fn plan(m: &Machine) -> Result<Plan, String> {
-    if platform::WINDOWS {
-        return Err("Glimmer runs on Linux only for now.".into());
-    }
     let Some((name, mib, cap)) = &m.gpu else { return Err("No NVIDIA card was found.".into()) };
     if *mib < CARD_MIB {
         return Err(format!("Glimmer needs a card with 16 GB of memory. This one ({name}) has {:.0}.", *mib as f64 / 1024.0));
@@ -215,12 +221,14 @@ pub fn plan(m: &Machine) -> Result<Plan, String> {
     let src = m.blackwell();
     let Some((dir, (major, minor))) = &m.cuda else { return Err("NVIDIA's CUDA toolkit is missing.".into()) };
     // (the folder goes into a script and a PATH)
-    if !dir.is_absolute() || !dir.to_string_lossy().chars().all(|c| c.is_alphanumeric() || "/._-+".contains(c)) {
+    if !dir.is_absolute() || !platform::WINDOWS && !dir.to_string_lossy().chars().all(|c| c.is_alphanumeric() || "/._-+".contains(c)) {
         return Err(format!("CUDA's folder has a name setup can't use: {}", dir.display()));
     }
     let torch = match (src, major, minor) {
-        (true, 13, _) => "cu130",
+        (true, 13, _) if !platform::WINDOWS => "cu130",
         (_, 12, 8..) => "cu128",
+        // (its Windows build takes no other)
+        _ if platform::WINDOWS => return Err(format!("The engine needs CUDA toolkit 12.8. Version {major}.{minor} is installed; 12.8 can be installed beside it.")),
         (true, ..) => return Err(format!("This card needs CUDA toolkit 12.8 or 13. Version {major}.{minor} is installed.")),
         (false, ..) => return Err(format!("With this card the engine needs CUDA toolkit 12.8. Version {major}.{minor} is installed.")),
     };
@@ -289,8 +297,16 @@ pub fn needs(m: &Machine) -> Vec<Need> {
         }
     }
     out.push(cuda);
-    out.push(need("compiler", "C++ compiler", m.compiler, "Installed", "Missing. It builds the engine."));
-    out.push(need("git", "Git", m.git, "Installed", "Missing. It fetches the engine."));
+    let mut compiler = need("compiler", "C++ compiler", m.compiler, "Installed", if platform::WINDOWS { "Missing. It builds the engine: Visual Studio 2022 Build Tools, with \"Desktop development with C++\" ticked. A few GB." } else { "Missing. It builds the engine." });
+    let mut git = need("git", "Git", m.git, "Installed", "Missing. It fetches the engine.");
+    if platform::WINDOWS {
+        for (n, url) in [(&mut compiler, BUILD_TOOLS_URL), (&mut git, GIT_URL)] {
+            if n.state == "missing" {
+                n.link = url;
+            }
+        }
+    }
+    out.extend([compiler, git]);
     if !m.curl {
         out.push(need("curl", "curl", false, "", "Missing. It downloads the model."));
     }
@@ -391,13 +407,15 @@ pub fn run(src: &Source, plan: &Plan, dir: &Path, tx: &Sender<Event>, cancel: &A
     r.files("model", &src.model, &src.model_files, MODEL)?;
     r.row(4);
     r.files("drafter", &src.drafter, &src.drafter_files, DRAFTER)?;
-    // last: with it the folder is whole
-    let script = dir.join("start-glimmer.sh");
-    let tmp = part_of(&script);
-    std::fs::write(&tmp, start_script(&plan.cuda))
-        .and_then(|_| platform::fs::set_mode(&tmp, 0o755))
-        .and_then(|_| std::fs::rename(&tmp, &script))
-        .map_err(|e| format!("Couldn't write {}: {e}", script.display()))?;
+    if !platform::WINDOWS {
+        // last: with it the folder is whole (on Windows, with the drafter)
+        let script = dir.join("start-glimmer.sh");
+        let tmp = part_of(&script);
+        std::fs::write(&tmp, start_script(&plan.cuda))
+            .and_then(|_| platform::fs::set_mode(&tmp, 0o755))
+            .and_then(|_| std::fs::rename(&tmp, &script))
+            .map_err(|e| format!("Couldn't write {}: {e}", script.display()))?;
+    }
     match missing(dir) {
         m if m.is_empty() => {
             r.log("Glimmer is installed.");
@@ -417,6 +435,10 @@ pub fn foreign_words(lacks: &[&'static str]) -> String {
 fn start_script(cuda: &Path) -> String {
     include_str!("start-glimmer.sh").replace("${CUDA_HOME:-/opt/cuda}", &format!("${{CUDA_HOME:-{}}}", cuda.display()))
 }
+
+/// CUDA's compiler tried on Windows, where it needs Visual Studio's environment (values come in variables:
+/// no folder's name is read as part of the script).
+const TRY_CMD: &str = "@echo off\r\nsetlocal\r\nif not defined VSCMD_VER call \"%LOCALLM_VS%\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul\r\nnvcc.exe -std=c++17 -c try.cu -o try.obj -arch=%LOCALLM_ARCH%\r\nexit /b %ERRORLEVEL%\r\n";
 
 /// The engine looks whether its port is free with a socket that a connection just closed can block
 /// for a minute: one line lets it start again at once.
@@ -445,15 +467,25 @@ impl Run<'_> {
         }
         self.progress(-1.0, "Installing uv, for your user…");
         self.log("Installing uv to ~/.local/bin…");
-        run_installer("https://astral.sh/uv/install.sh", "sh", "uv", self.cancel).map_err(|e| format!("uv couldn't be installed: {e}"))?;
+        let (from, shell) = if platform::WINDOWS { ("https://astral.sh/uv/install.ps1", "powershell") } else { ("https://astral.sh/uv/install.sh", "sh") };
+        run_installer(from, shell, "uv", self.cancel).map_err(|e| format!("uv couldn't be installed: {e}"))?;
         find_uv().ok_or_else(|| "uv was installed but isn't in ~/.local/bin".into())
     }
 
     /// A program of the build, with the toolkit first on the PATH and nobody else's Python settings.
     fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
-        // the wrapper ends the whole group when LocalLM dies: the signal reaches only itself
-        let mut c = platform::command("sh");
-        c.args(["-c", r#"trap 'trap - TERM; kill 0' TERM; "$@" & wait $!"#, "sh"]).arg(program).current_dir(self.dir);
+        let mut c = if platform::WINDOWS {
+            // (its job ends with LocalLM, with all that's in it)
+            let mut c = platform::command(program);
+            c.env("CUDA_PATH", &self.plan.cuda).env("PYTHONUTF8", "1");
+            c
+        } else {
+            // the wrapper ends the whole group when LocalLM dies: the signal reaches only itself
+            let mut c = platform::command("sh");
+            c.args(["-c", r#"trap 'trap - TERM; kill 0' TERM; "$@" & wait $!"#, "sh"]).arg(program);
+            c
+        };
+        c.current_dir(self.dir);
         let path = std::env::var_os("PATH").unwrap_or_default();
         let dirs = std::iter::once(self.plan.cuda.join("bin")).chain(std::env::split_paths(&path));
         c.env("PATH", std::env::join_paths(dirs).unwrap_or(path)).env("CUDA_HOME", &self.plan.cuda);
@@ -473,9 +505,16 @@ impl Run<'_> {
         let dir = up.join(".glimmer-setup-try");
         let _ = std::fs::remove_dir_all(&dir);
         let made = std::fs::create_dir(&dir).and_then(|_| std::fs::write(dir.join("try.cu"), "#include <vector>\n__global__ void one(float *x) { x[0] = 1.f; }\nint size() { return (int)std::vector<int>(3).size(); }\n"));
+        let arch = format!("sm_{}", self.plan.arch.replace('.', ""));
+        let made = made.and_then(|_| if platform::WINDOWS { std::fs::write(dir.join("try.cmd"), TRY_CMD) } else { Ok(()) });
         let r = made.map_err(|e| format!("Couldn't make {}: {e}", dir.display())).and_then(|_| {
+            if platform::WINDOWS {
+                let mut c = self.command(dir.join("try.cmd"));
+                c.current_dir(&dir).env("LOCALLM_VS", platform::sys::cxx().unwrap_or_default()).env("LOCALLM_ARCH", &arch);
+                return self.watch(&mut c, "", "CUDA's compiler doesn't work with the C++ compiler here. It");
+            }
             let mut c = self.command(self.plan.cuda.join("bin/nvcc"));
-            c.current_dir(&dir).args(["-std=c++17", "-c", "try.cu", "-o", "try.o"]).arg(format!("-arch=sm_{}", self.plan.arch.replace('.', "")));
+            c.current_dir(&dir).args(["-std=c++17", "-c", "try.cu", "-o", "try.o"]).arg(format!("-arch={arch}"));
             self.watch(&mut c, "", "CUDA's compiler doesn't work with the C++ compiler here. It")
         });
         let _ = std::fs::remove_dir_all(&dir);
@@ -502,7 +541,8 @@ impl Run<'_> {
         git(&["checkout", "-q", "--force", "--detach", &self.src.commit])?;
         let serve = self.dir.join("scripts/serve.py");
         let text = std::fs::read_to_string(&serve).map_err(|e| format!("The engine's scripts/serve.py can't be read: {e}"))?;
-        if let Some(t) = reuse_port(&text) {
+        // (Windows frees a port at once, and there the option would let another program take it)
+        if let Some(t) = reuse_port(&text).filter(|_| !platform::WINDOWS) {
             std::fs::write(&serve, t).map_err(|e| format!("Couldn't write {}: {e}", serve.display()))?;
         }
         set_done(self.dir, Some(&name))
@@ -522,7 +562,7 @@ impl Run<'_> {
         self.log(format!("Installing PyTorch 2.10.0 ({})", self.plan.torch));
         self.watch(self.command(uv).args(["pip", "install", "--python"]).arg(&py).args(["torch==2.10.0", "--index-url", &list]), "Installing PyTorch, about 4 GB", "Installing PyTorch")?;
         let mut c = self.command(uv);
-        c.args(["pip", "install", "--python"]).arg(&py).args(["-r", "requirements-linux.txt"]);
+        c.args(["pip", "install", "--python"]).arg(&py).args(["-r", if platform::WINDOWS { "requirements-win.txt" } else { "requirements-linux.txt" }]);
         if let Some(p) = &self.src.packages {
             c.args(["--index-url", p]);
         }
@@ -541,8 +581,13 @@ impl Run<'_> {
             }
         }
         self.watch(self.command(&py).args(["-B", "tools/prepare.py", "--backend", self.plan.backend]), "Fetching the sources", "Preparing the engine's sources")?;
-        self.watch(self.command(&py).args(["-B", "tools/build_linux.py"]), "Building", "Building the engine")?;
-        self.watch(self.command(self.dir.join(PROGRAM)).arg("--version"), "Trying the engine", "The engine was built, but it")
+        if platform::WINDOWS {
+            // the engine's own: it finds Visual Studio and runs `tools/build.py`
+            self.watch(&mut self.command(self.dir.join("build.cmd")), "Building", "Building the engine")?;
+        } else {
+            self.watch(self.command(&py).args(["-B", "tools/build_linux.py"]), "Building", "Building the engine")?;
+        }
+        self.watch(self.command(self.dir.join(crate::programs::file_name(PROGRAM))).arg("--version"), "Trying the engine", "The engine was built, but it")
     }
 
     /// Fetches what isn't there of a repository's files, each to `<name>.part` first.

@@ -51,6 +51,16 @@ fn what_is_ticked_at_first_fits_the_computer() {
 #[test]
 fn one_command_for_everything_that_is_missing() {
     let mut l = look();
+    if platform::WINDOWS {
+        // no commands there: pages for Glimmer's needs, and Node.js holds nothing up
+        l.machine = glimmer::Machine { cuda: None, compiler: false, git: false, distro: String::new(), ..l.machine };
+        l.node = agent::Node::Missing;
+        let named: Vec<_> = l.missing(&BOTH).iter().map(|n| (n.key, n.link)).collect();
+        assert_eq!(named, [("cuda", glimmer::CUDA_URL), ("compiler", glimmer::BUILD_TOOLS_URL), ("git", glimmer::GIT_URL)]);
+        assert_eq!(l.command(&BOTH), "");
+        assert!(!l.blocked(&BOTH) && l.blocked(&Choice { qwen: false, ..BOTH }) && !l.blocked(&Choice { agent: true, ..Choice::default() }));
+        return;
+    }
     assert_eq!((l.missing(&BOTH).len(), l.command(&BOTH), l.blocked(&BOTH)), (0, String::new(), false));
     l.machine = glimmer::Machine { cuda: None, compiler: false, git: false, ..l.machine };
     l.node = agent::Node::Missing;

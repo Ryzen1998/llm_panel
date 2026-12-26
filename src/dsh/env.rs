@@ -27,7 +27,7 @@ const KEEP_ENV: [&str; 19] = [
 ];
 /// The same on Windows, where programs need more of it to run at all (an empty environment
 /// breaks the C runtime's temp files, Winsock and many tools).
-const KEEP_ENV_WINDOWS: [&str; 26] = [
+const KEEP_ENV_WINDOWS: [&str; 29] = [
     "HOME",
     "PATH",
     "PATHEXT",
@@ -45,6 +45,9 @@ const KEEP_ENV_WINDOWS: [&str; 26] = [
     "APPDATA",
     "LOCALAPPDATA",
     "ProgramData",
+    "ALLUSERSPROFILE",
+    "PUBLIC",
+    "PSModulePath",
     "ProgramFiles",
     "ProgramFiles(x86)",
     "ProgramW6432",

@@ -78,6 +78,16 @@ fn distro_of(os_release: &str) -> String {
     format!("{} {}", value("ID="), value("ID_LIKE=")).trim().to_lowercase()
 }
 
+/// Where CUDA's toolkit may be, the likeliest first.
+pub fn cuda_places() -> Vec<PathBuf> {
+    [std::env::var_os("CUDA_HOME").map(PathBuf::from), Some("/opt/cuda".into()), Some("/usr/local/cuda".into())].into_iter().flatten().collect()
+}
+
+/// A C++ compiler for CUDA's: its folder, where one must be named (Windows).
+pub fn cxx() -> Option<PathBuf> {
+    which("c++")
+}
+
 /// Where `name` is on the `PATH`, as `which` finds it.
 pub fn which(name: &str) -> Option<PathBuf> {
     let out = Command::new("which").arg(name).stderr(Stdio::null()).output().ok()?;

@@ -187,7 +187,12 @@ impl Sources {
                 python_bytes: 1000,
                 build_bytes: 1000,
             },
-            agent: agent::Source { registry: Some(format!("{web}/npm/")), package: word("dsh_package")?, lock: word("dsh_lock")? },
+            agent: agent::Source {
+                node: (format!("{web}/node.zip"), word("node_sha").unwrap_or_default()),
+                registry: Some(format!("{web}/npm/")),
+                package: word("dsh_package")?,
+                lock: word("dsh_lock")?,
+            },
         })
     }
 }
@@ -228,7 +233,8 @@ impl Look {
             crate::programs::installed(crate::programs::COMMAND).is_file(),
             super::has_qwen(),
             gstate == glimmer::State::Installed,
-            matches!(astate, agent::State::Installed(_)),
+            // (Windows: its Node.js is setup's too)
+            matches!(astate, agent::State::Installed(_)) && (!platform::WINDOWS || agent::node().runs()),
             super::has_opencode(),
         ];
         Look {
@@ -280,7 +286,6 @@ impl Look {
             (Part::Qwen | Part::Glimmer, None) => "Needs an NVIDIA card. None was found; if there is one, its driver may be missing.".into(),
             (Part::Qwen, Some((name, _))) if !self.blackwell() => format!("Needs an NVIDIA RTX 50 card. Found: {name}."),
             (Part::Qwen, _) if self.basalt_foreign => super::BASALT_FOREIGN.into(),
-            (Part::Glimmer, _) if platform::WINDOWS => "Runs on Linux only for now.".into(),
             (Part::Glimmer, Some((name, gb))) if gb * 1024.0 < glimmer::CARD_MIB as f64 => format!("Needs a card with 16 GB of memory. {name} has {gb:.0}."),
             (Part::Glimmer, _) => match &self.glimmer {
                 glimmer::State::Foreign(l) => glimmer::foreign_words(l),

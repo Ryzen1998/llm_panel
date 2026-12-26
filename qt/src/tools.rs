@@ -8,7 +8,7 @@
 //! when the window does (`fake_server::stand_in_tool`).
 use llm_panel_engine::platform::{self, Sig};
 use llm_panel_engine::store::{self, ModelProfile};
-use llm_panel_engine::{apps, dsh, setup};
+use llm_panel_engine::{apps, dsh, programs, setup};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -53,9 +53,9 @@ impl Tool {
         self != Tool::Hermes
     }
 
-    /// It is offered here: Hermes Agent and DeepSeek Harness only on Linux.
+    /// It is offered here: Hermes Agent only on Linux.
     pub fn offered(self) -> bool {
-        !matches!(self, Tool::Hermes | Tool::Dsh) || cfg!(target_os = "linux")
+        self != Tool::Hermes || cfg!(target_os = "linux")
     }
 
     /// Its program, if it is installed.
@@ -63,8 +63,8 @@ impl Tool {
         match self {
             Tool::Hermes => apps::hermes_installed().then(apps::hermes_bin),
             Tool::OpenCode => setup::opencode_bin(),
-            Tool::Dsh => Some(store::root().join("dsh/node_modules/.bin/dsh")).filter(|p| p.is_file()),
-            Tool::Aider => Some(home().join(".local/bin/aider")).filter(|p| p.is_file()),
+            Tool::Dsh => Some(dsh::program()).filter(|p| p.is_file()),
+            Tool::Aider => Some(home().join(".local/bin").join(programs::file_name("aider"))).filter(|p| p.is_file()),
         }
     }
 }
@@ -163,6 +163,13 @@ pub fn plan(tool: Tool, dir: &str, prof: &ModelProfile, n_ctx: u64) -> Result<La
             ];
             (args.map(String::from).to_vec(), vec![("OPENAI_API_KEY".into(), key_or(prof, "none"))])
         }
+    };
+    // (on Windows dsh's program is a script: Node.js runs it)
+    let (program, args) = if platform::WINDOWS && tool == Tool::Dsh {
+        let node = setup::agent::node_for(std::env::var_os("PATH").as_deref()).ok_or("Node.js isn't here any more: Settings › Setup wizard gets it")?;
+        (node, std::iter::once(program.to_string_lossy().into_owned()).chain(args).collect())
+    } else {
+        (program, args)
     };
     Ok(Launch { tool, title, dir: dir.to_string(), program, args, env, warning })
 }

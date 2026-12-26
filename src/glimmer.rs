@@ -2,7 +2,8 @@
 //! this computer, beside Basalt's.
 //!
 //! - **The folder**, `~/local-llm/glimmer-exl3-cpp`, is the user's or setup's (`setup::glimmer`):
-//!   here it's only looked at ([`missing`]) and started, through its `start-glimmer.sh`.
+//!   here it's only looked at ([`missing`]) and started, through its `start-glimmer.sh` (on Windows
+//!   the engine's program itself, with the same arguments).
 //! - **The profile**: a local one whose model lies in that folder ([`ModelProfile::is_glimmer`]),
 //!   which an older LocalLM reads as a model file it can't start. It's put in the list when the
 //!   folder is whole ([`list_in`]).
@@ -192,7 +193,7 @@ pub fn missing(dir: &Path) -> Vec<&'static str> {
     };
     let has = |p: &str| dir.join(p).is_file();
     let backend = std::fs::read_to_string(dir.join(".work/backend")).unwrap_or_default();
-    let built = has(PROGRAM) && !backend.trim().is_empty() && !backend.contains(['/', '\\']) && lib(dir.join(".work").join(backend.trim()), "exllamav3_ext") && ["glimmer_http", "glimmer_round", "glimmer_loop"].iter().all(|m| lib(dir.join("native"), m));
+    let built = has(&crate::programs::file_name(PROGRAM)) && !backend.trim().is_empty() && !backend.contains(['/', '\\']) && lib(dir.join(".work").join(backend.trim()), "exllamav3_ext") && ["glimmer_http", "glimmer_round", "glimmer_loop"].iter().all(|m| lib(dir.join("native"), m));
     let mut out = Vec::new();
     let mut want = |ok: bool, what| {
         if !ok {
@@ -200,7 +201,8 @@ pub fn missing(dir: &Path) -> Vec<&'static str> {
         }
     };
     want(has("scripts/serve.py"), "the engine's files");
-    want(has("start-glimmer.sh"), "start-glimmer.sh");
+    // (Windows has no such script: LocalLM gives the engine its arguments itself)
+    want(platform::WINDOWS || has("start-glimmer.sh"), "start-glimmer.sh");
     want(platform::sys::venv_python(&dir.join(".venv")).exists(), "the Python environment");
     want(has(".work/tabby/main.py") && built, "the built engine");
     let m = dir.join(MODEL);
@@ -261,7 +263,7 @@ pub fn list_in(s: &mut Settings) {
     for p in s.profiles.iter_mut().filter(|p| p.is_glimmer()) {
         p.default_ctx = p.preset().ctx();
     }
-    if platform::WINDOWS || s.glimmer_removed || s.profiles.iter().any(ModelProfile::is_glimmer) || !missing(&folder()).is_empty() {
+    if s.glimmer_removed || s.profiles.iter().any(ModelProfile::is_glimmer) || !missing(&folder()).is_empty() {
         return;
     }
     s.profiles.push(profile());
@@ -308,17 +310,35 @@ pub fn is_server(argv: &[&[u8]], port: u16) -> bool {
 
 /// The engine itself, not something that only names it: its program comes first.
 pub fn is_engine(argv: &[&[u8]]) -> bool {
-    argv.first().is_some_and(|a| a.rsplit(|b| *b == b'/').next() == Some(PROGRAM.as_bytes())) && argv.iter().any(|a| *a == b"-m" || *a == b"--model")
+    let is = |a: &[u8]| {
+        let name = a.rsplit(|b| *b == b'/' || platform::WINDOWS && *b == b'\\').next().unwrap_or(a);
+        name == PROGRAM.as_bytes() || platform::WINDOWS && name.eq_ignore_ascii_case(crate::programs::file_name(PROGRAM).as_bytes())
+    };
+    argv.first().is_some_and(|a| is(a)) && argv.iter().any(|a| *a == b"-m" || *a == b"--model")
 }
 
 /// The command that starts it with a settled preset.
 pub fn command(p: Preset, port: u16) -> std::process::Command {
     let dir = folder();
-    let mut c = platform::command(dir.join("start-glimmer.sh"));
-    c.current_dir(&dir).env("PORT", port.to_string());
-    for (k, v) in p.env() {
-        c.env(k, v);
-    }
+    let mut c = if platform::WINDOWS {
+        // what the start script does, without a cmd.exe between LocalLM and the engine
+        let mut c = platform::command(dir.join(crate::programs::file_name(PROGRAM)));
+        let [ctx, kv, draft] = p.env().map(|(_, v)| v);
+        c.arg("-m").arg(dir.join(MODEL));
+        if draft != "0" {
+            c.arg("--draft-model").arg(dir.join(DRAFTER));
+        }
+        c.args(["--draft", draft, "--ctx", ctx, "--chunk", "256", "--kv", kv, "--cache-ram", "8192", "--vision", "ram", "--effort", "low"]);
+        c.args(["--engine", "native", "--http", "cpp", "--port", &port.to_string()]);
+        // (its log is UTF-8, whatever the computer's language)
+        c.env("PYTHONUTF8", "1").env_remove("GLIMMER_VENV");
+        c
+    } else {
+        let mut c = platform::command(dir.join("start-glimmer.sh"));
+        c.env("PORT", port.to_string()).envs(p.env());
+        c
+    };
+    c.current_dir(&dir);
     // (only the folder's own model and settings: whatever LocalLM was started with)
     for k in ["GLIMMER_MODEL", "GLIMMER_DRAFT", "CHUNK", "CACHE_RAM", "EFFORT"] {
         c.env_remove(k);
@@ -338,7 +358,7 @@ pub fn fault(log: &str) -> Fault {
     let has = |w: &str| log.contains(w);
     if has("OutOfMemoryError") || has("CUDA out of memory") || has("CUDA_ERROR_OUT_OF_MEMORY") || has("Insufficient VRAM") {
         Fault::NoRoom
-    } else if has("Address already in use") {
+    } else if has("Address already in use") || has("WinError 10048") {
         Fault::Port
     } else if has("lock_instance") && (has("BlockingIOError") || has("PermissionError")) {
         Fault::Said("Glimmer is already running from its folder, on another port. Stop that one first.".into())

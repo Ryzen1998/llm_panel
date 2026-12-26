@@ -128,7 +128,7 @@ pub fn opencode_bin() -> Option<PathBuf> {
 }
 
 pub fn has_dsh() -> bool {
-    root().join("dsh/node_modules/.bin/dsh").is_file()
+    crate::dsh::program().is_file()
 }
 
 fn find_uv() -> Option<PathBuf> {

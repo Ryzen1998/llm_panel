@@ -432,7 +432,7 @@ impl SetupRust {
                 json!({"key": p.key(), "title": p.name(), "state": state, "on": c.has(p), "can": matches!(state, "todo" | "stopped") || state == "failed" && p != Part::Own, "detail": detail, "right": right})
             })
             .collect();
-        let need = |n: &glimmer::Need| json!({"name": n.name, "detail": n.detail, "fix": n.fix, "link": n.link, "page": match n.link { "" => "", agent::NODE_URL => "Node.js's page", _ => "NVIDIA's page" }});
+        let need = |n: &glimmer::Need| json!({"name": n.name, "detail": n.detail, "fix": n.fix, "link": n.link, "page": match n.link { "" => "", agent::NODE_URL => "Node.js's page", glimmer::GIT_URL => "Git's page", glimmer::BUILD_TOOLS_URL => "Microsoft's installer", _ => "NVIDIA's page" }});
         let asks = self.phase != "running" && self.phase != "done";
         let missing = if asks { l.missing(&c) } else { vec![] };
         let room = l.room_for(&c);

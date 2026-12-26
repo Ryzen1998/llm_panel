@@ -17,7 +17,12 @@ fn machine() -> Machine {
 #[test]
 fn the_build_fits_the_card_and_the_toolkit() {
     if platform::WINDOWS {
-        assert!(plan(&machine()).is_err());
+        let with = |name: &str, cap: &str, v| plan(&Machine { gpu: Some((name.into(), 16303, cap.into())), cuda: Some((r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8".into(), v)), ..machine() });
+        let p = with("NVIDIA GeForce RTX 5070 Ti", "12.0", (12, 8)).unwrap();
+        assert_eq!((p.backend, p.torch, p.arch.as_str()), ("src", "cu128", "12.0"));
+        assert_eq!(with("NVIDIA GeForce RTX 4080", "8.9", (12, 8)).unwrap().backend, "release");
+        let e = with("NVIDIA GeForce RTX 5080", "12.0", (13, 5)).unwrap_err();
+        assert!(e.contains("12.8. Version 13.5") && e.contains("beside it"), "its Windows build takes no other: {e}");
         return;
     }
     let with = |name: &str, cap: &str, v: (u32, u32)| plan(&Machine { gpu: Some((name.into(), 16303, cap.into())), cuda: Some(("/usr/local/cuda-12.8".into(), v)), ..machine() });
@@ -39,6 +44,10 @@ fn the_build_fits_the_card_and_the_toolkit() {
 #[test]
 fn what_is_missing_comes_with_the_command_for_it() {
     if platform::WINDOWS {
+        // no command: each has its maker's page, and what setup gets itself holds nothing up
+        let l = needs(&Machine { gpu: machine().gpu, ..Machine::default() });
+        let missing: Vec<_> = l.iter().filter(|n| n.state == "missing").map(|n| (n.key, n.link, n.fix.as_str())).collect();
+        assert_eq!(missing, [("cuda", CUDA_URL, ""), ("compiler", BUILD_TOOLS_URL, ""), ("git", GIT_URL, ""), ("curl", "", "")]);
         return;
     }
     assert!(needs(&machine()).iter().all(|n| n.state == "ok" && n.fix.is_empty()));

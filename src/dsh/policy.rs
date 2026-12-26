@@ -649,9 +649,13 @@ mod odd_calls {
                 assert!(asks(v(&[], text, true, m)), "{m:?} {text:?}");
             }
             // a line Enter didn't end
-            assert!(asks(v(&[("su\\", true)], "do ls", true, m)));
+            // (sudo is no program Windows' guard asks about: `runas` is)
+            let (begun, rest) = if platform::WINDOWS { ("runas `", "/user:x ls") } else { ("su\\", "do ls") };
+            assert!(asks(v(&[(begun, true)], rest, true, m)));
             assert!(asks(v(&[("echo '", true)], "'; sudo ls", true, m)));
-            assert!(asks(v(&[("echo $'\\'' '", true)], "'; sudo ls", true, m)));
+            if !platform::WINDOWS {
+                assert!(asks(v(&[("echo $'\\'' '", true)], "'; sudo ls", true, m)));
+            }
             // a quote that went to another program, closed or not: the line alone counts too
             assert!(asks(v(&[("cat", true), ("'", true)], "sudo ls '", true, m)));
             // the folder it moved to

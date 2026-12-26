@@ -67,6 +67,15 @@ impl Config {
         for (k, v) in super::code_env() {
             env.push((k.to_string(), v.into()));
         }
+        // setup's own Node.js, for MCP servers too (`npx`): after what the user has
+        if platform::WINDOWS
+            && let Some((_, path)) = env.iter_mut().find(|(k, _)| k == "PATH")
+        {
+            let own = crate::setup::agent::own_node_dir();
+            if own.is_dir() && let Ok(p) = std::env::join_paths(std::env::split_paths(path).chain([own])) {
+                *path = p;
+            }
+        }
         Config {
             program: super::program(),
             home: super::code_home(),
@@ -166,7 +175,8 @@ impl Instance {
             return Err(format!("DeepSeek Harness isn't installed at {}.", cfg.program.display()));
         }
         // (it runs on Node.js, which the system may have lost or updated since)
-        let path = cfg.env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.as_os_str());
+        let path = cfg.env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone());
+        let path = path.as_deref();
         if let Some(why) = crate::setup::agent::cant_run(&cfg.program, path) {
             return Err(why);
         }
@@ -174,7 +184,7 @@ impl Instance {
         super::home::check(&cfg.home)?;
         let port = free_port().ok_or("No free local port for DeepSeek Harness.")?;
         let command = || {
-            let mut cmd = platform::command(&cfg.program);
+            let mut cmd = super::command(&cfg.program, path);
             cmd.arg("web");
             for p in &patches {
                 cmd.arg("--patch").arg(p);

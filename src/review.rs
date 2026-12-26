@@ -929,7 +929,10 @@ impl Store {
     }
 
     fn same(&self, b: &Base, m: &std::fs::Metadata, path: &Path) -> bool {
-        if Stat::of(path, m) == b.stat {
+        // (Windows' clock for files goes in steps of up to 16 ms: what was written right before the
+        // snapshot can be written again with the same time and size, so its bytes are looked at)
+        let sure = !platform::WINDOWS || b.copy.is_none() || b.stat.mtime.max(b.stat.ctime) < (self.state.at.0 - 1, self.state.at.1);
+        if sure && Stat::of(path, m) == b.stat {
             return true;
         }
         match &b.copy {

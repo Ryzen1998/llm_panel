@@ -57,7 +57,24 @@ pub const CODE_PATCH: &str = include_str!("dsh/code.patch.yml");
 
 /// dsh as installed by Setup.
 pub fn program() -> PathBuf {
-    store::root().join("dsh/node_modules/.bin/dsh")
+    program_in(&store::root().join("dsh"))
+}
+
+/// dsh's program in the folder it's installed in. On Windows its script itself: npm puts only `.cmd`
+/// files into `.bin` there, and one of these between LocalLM and dsh would get dsh's Ctrl+C and quote
+/// its arguments anew ([`command`]).
+pub fn program_in(dir: &std::path::Path) -> PathBuf {
+    if crate::platform::WINDOWS { ["node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"].iter().fold(dir.to_path_buf(), |d, p| d.join(p)) } else { dir.join("node_modules/.bin/dsh") }
+}
+
+/// What runs dsh's program, with `path` as its `PATH`: itself, or on Windows Node.js with it.
+pub fn command(program: &std::path::Path, path: Option<&std::ffi::OsStr>) -> std::process::Command {
+    if crate::platform::WINDOWS && program.extension().is_some_and(|e| e == "js") {
+        let mut c = crate::platform::command(crate::setup::agent::node_for(path).unwrap_or_else(|| "node.exe".into()));
+        c.arg(program);
+        return c;
+    }
+    crate::platform::command(program)
 }
 
 /// The Code screen's dsh keeps its data here (its `DSH_HOME`), apart from a standalone dsh's

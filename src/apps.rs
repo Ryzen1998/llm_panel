@@ -59,7 +59,9 @@ fn runs_tool(argv: &[&[u8]], name: &str) -> bool {
 
 /// `argv` is a DeepSeek Harness launched by the panel (`node …/dsh … --patch <patch>`).
 fn is_panel_dsh(argv: &[&[u8]], patch: &str) -> bool {
-    runs_tool(argv, "dsh") && has_flag_value(argv, "--patch", patch)
+    // (on Windows `node …\\dsh\\lib\\bin.js`)
+    let script = crate::platform::WINDOWS && argv.get(1).is_some_and(|a| String::from_utf8_lossy(a).replace('\\', "/").ends_with("/dsh/lib/bin.js"));
+    (script || runs_tool(argv, "dsh")) && has_flag_value(argv, "--patch", patch)
 }
 
 /// `argv` is an Aider launched by the panel (`python …/aider … --model-metadata-file <meta>`).

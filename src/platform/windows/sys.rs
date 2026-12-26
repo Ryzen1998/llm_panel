@@ -91,6 +91,26 @@ pub fn distro() -> String {
     String::new()
 }
 
+/// Where CUDA's toolkit may be, the likeliest first: 12.8, what Glimmer's engine is built with, then
+/// the one the environment names, then the others in NVIDIA's folder.
+pub fn cuda_places() -> Vec<PathBuf> {
+    let var = |n: &str| std::env::var_os(n).map(PathBuf::from);
+    let all = var("ProgramFiles").map(|p| p.join(r"NVIDIA GPU Computing Toolkit\CUDA"));
+    let mut out: Vec<PathBuf> = [var("CUDA_PATH_V12_8"), all.as_ref().map(|a| a.join("v12.8")), var("CUDA_HOME"), var("CUDA_PATH")].into_iter().flatten().collect();
+    out.extend(all.and_then(|a| std::fs::read_dir(a).ok()).into_iter().flatten().flatten().map(|e| e.path()));
+    out
+}
+
+/// The folder of a Visual Studio (or its Build Tools) from 2022 on with the C++ tools, as Microsoft's own
+/// `vswhere` names it.
+pub fn cxx() -> Option<PathBuf> {
+    let at = PathBuf::from(std::env::var_os("ProgramFiles(x86)")?).join(r"Microsoft Visual Studio\Installer\vswhere.exe");
+    let args = ["-version", "17", "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath", "-utf8"];
+    let out = super::proc::command(at).args(args).stdin(std::process::Stdio::null()).output().ok()?;
+    let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).lines().next()?.trim());
+    dir.join(r"VC\Auxiliary\Build\vcvars64.bat").is_file().then_some(dir)
+}
+
 /// The first `name` in the folders of `PATH` (with the extensions of `PATHEXT` unless the name has
 /// one), as `where` finds it.
 pub fn which(name: &str) -> Option<PathBuf> {
