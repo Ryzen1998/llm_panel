@@ -13,6 +13,9 @@ on:
       package:
         description: "again: the run whose finished package is tried again, without a build"
         default: ""
+      scenarios:
+        description: "again: lines for qt/kit/win_drive.py instead of the engine test, each scenario after a line '=== NAME'; ENGINE is engine-test.py's stand-in"
+        default: ""
 
 permissions:
   contents: read
@@ -265,10 +268,28 @@ jobs:
           Expand-Archive (Get-ChildItem package/*.zip).FullName -DestinationPath finished
       - name: A model server built like Basalt's, started and stopped
         timeout-minutes: 6
+        if: ${{ inputs.scenarios == '' }}
         run: |
           # (no card: Direct3D's own software drawing)
           $env:QSG_RHI_PREFER_SOFTWARE_RENDERER = '1'
           python -B packaging/windows/engine-test.py finished/LocalLM again
+          exit $LASTEXITCODE
+      - name: The scenarios given
+        if: ${{ inputs.scenarios != '' }}
+        env:
+          SCENARIOS: ${{ inputs.scenarios }}
+        run: |
+          $env:QSG_RHI_PREFER_SOFTWARE_RENDERER = '1'
+          python -B packaging/windows/engine-test.py --make engine
+          $engine = (Resolve-Path engine).Path.Replace('\', '/')
+          $files = @()
+          foreach ($part in ($env:SCENARIOS -split '(?m)^=== ' | Where-Object { $_.Trim() })) {
+            $name, $lines = $part -split "`r?`n", 2
+            $file = "$($name.Trim() -replace '[^A-Za-z0-9-]', '').txt"
+            [IO.File]::WriteAllText("$PWD/$file", $lines.Replace('ENGINE', $engine))
+            $files += $file
+          }
+          python -B qt/kit/win_drive.py finished/LocalLM/locallm-app.exe again @files
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}

@@ -83,6 +83,22 @@ class Run:
             self.seen.append(l)
             self.say(l)
 
+    def stuck(self):
+        """What it said last, and where each of its threads is (Windows' own debugger, if it's there)."""
+        time.sleep(1)
+        while not self.lines.empty():
+            l = self.lines.get()
+            if l is not None:
+                self.say(l)
+        cdb = pathlib.Path(os.environ.get("ProgramFiles(x86)", "")) / "Windows Kits" / "10" / "Debuggers" / "x64" / "cdb.exe"
+        if not WIN or not cdb.is_file():
+            return self.say("(no debugger here: its threads aren't shown)" if WIN else "")
+        r = subprocess.run([cdb, "-pv", "-p", str(self.app.pid), "-y", "srv*" + tempfile.gettempdir() + "*https://msdl.microsoft.com/download/symbols", "-c", "~*kc 30; qd"],
+                           capture_output=True, timeout=180)
+        for l in r.stdout.decode("utf-8", "replace").splitlines():
+            if l.strip() and not l.startswith(("ModLoad", "****")):
+                self.say("  |", l[:160])
+
     def step(self, s):
         try:
             self.app.stdin.write((s + "\n").encode())
@@ -142,6 +158,7 @@ class Run:
             try:
                 code = self.app.wait(40)
             except subprocess.TimeoutExpired:
+                self.stuck()
                 raise Failed("it didn't quit within 40 s") from None
             self.say("quit: exit", code)
             self.app = None

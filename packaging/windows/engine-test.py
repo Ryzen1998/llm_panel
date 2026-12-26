@@ -8,12 +8,12 @@ the test window's own rules about which server may be stopped), and from the win
   with the daemon; started and stopped twice from the window. Each time nothing of it may be left.
 
 usage: engine-test.py FOLDER OUT     (FOLDER has locallm.exe and locallm-app.exe; OUT gets the window's log and pictures; needs rustc)
+       engine-test.py --make TO      (only the stand-in, for another scenario's `put TO|HOMEDIR/local-llm/basalt`)
 """
 import hashlib, json, os, pathlib, socket, subprocess, sys, tempfile, time
 
 if os.name != "nt":
     sys.exit("engine-test.py: on Windows only (it uses LocalLM's own port)")
-APP, WINDOW = (pathlib.Path(sys.argv[1]).resolve() / n for n in ("locallm.exe", "locallm-app.exe"))
 OUT = pathlib.Path(sys.argv[2]).resolve()
 HERE = pathlib.Path(__file__).resolve().parent
 PORT = 8080
@@ -71,13 +71,23 @@ says server stopped after
 quit
 """
 
+
+def make(basalt):
+    for d in (basalt / "bin", basalt / "serve"):
+        d.mkdir(parents=True)
+    (basalt / "serve" / "server.py").write_text(SERVER, encoding="utf-8")
+    (basalt / "basalt_config.json").write_text("{}")
+    subprocess.run(["rustc", "--edition", "2021", "-O", "-o", str(basalt / "bin" / "basalt.exe"), str(HERE / "engine-test.rs")], check=True)
+
+
+if sys.argv[1] == "--make":
+    make(OUT)
+    sys.exit()
+APP, WINDOW = (pathlib.Path(sys.argv[1]).resolve() / n for n in ("locallm.exe", "locallm-app.exe"))
 home = pathlib.Path(tempfile.mkdtemp(prefix="lp-engine-")) / "Zoë Test"
 basalt, run = home / "local-llm" / "basalt", home / "run"
-for d in (basalt / "bin", basalt / "serve", run):
-    d.mkdir(parents=True)
-(basalt / "serve" / "server.py").write_text(SERVER, encoding="utf-8")
-(basalt / "basalt_config.json").write_text("{}")
-subprocess.run(["rustc", "--edition", "2021", "-O", "-o", str(basalt / "bin" / "basalt.exe"), str(HERE / "engine-test.rs")], check=True)
+run.mkdir(parents=True)
+make(basalt)
 sock = run / "d.sock"
 env = {k: v for k, v in os.environ.items() if not k.startswith("LLM_PANEL_")}
 env.update(HOME=str(home), XDG_RUNTIME_DIR=str(run), LLM_PANEL_DAEMON_SOCK=str(sock), ENGINE_TEST_PYTHON=sys.executable)
