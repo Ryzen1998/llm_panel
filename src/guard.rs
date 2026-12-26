@@ -638,6 +638,8 @@ const SEPS: &[char] = if platform::WINDOWS { &['/', '\\'] } else { &['/'] };
 fn place(t: &str, project: Option<&Path>, cwd: Option<&Path>) -> Place {
     let Some(root) = project else { return Place::Unknown };
     let (path, glob) = match t.find(['*', '?', '[']) {
+        // (`src*/../../x`: up from a folder only the shell will know)
+        Some(at) if t[at..].split(SEPS).any(|c| c == "..") => return Place::Unknown,
         Some(at) => (&t[..t[..at].rfind(SEPS).map_or(0, |p| p + 1)], true),
         None => (t, false),
     };
@@ -1893,6 +1895,13 @@ mod links {
         assert_eq!(why.as_deref(), Some("it changes s/../probe, outside the project"));
         assert!(ask("bash", json!({"command": "rm -rf s/../sub"})).is_some());
         assert!(ask("bash", json!({"command": "cd s && rm -rf ../sub"})).is_some());
+        // up from what a wildcard finds
+        for up in ["s*/../../x", "src*/../../../Documents", "*/..", "src/*/../*"] {
+            assert_eq!(ask("bash", json!({"command": format!("rm -rf {up}")})), Some(format!("it deletes {up}, which may be outside the project")));
+        }
+        for inside in ["src/../src/*", "*/node_modules", "src/*.o", "src/..x*/y", "src/*..o"] {
+            assert_eq!(ask("bash", json!({"command": format!("rm -rf {inside}")})), None, "{inside}");
+        }
         // inside the project, through the link or not
         assert_eq!(ask("write", json!({"file_path": "src/../src/a.rs", "content": "x"})), None);
         assert_eq!(ask("bash", json!({"command": "rm -rf src/../target"})), None);
