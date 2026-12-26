@@ -33,6 +33,7 @@ What it answers, by the words of the person's last message (case does not matter
     helpwait      starts a subagent that writes a file, and waits for it
     helpers       starts N subagents ("times N", default 1), each told "scenario:K as I" ("do K", default
                   childwrite; "secs N" is passed on), then runs a command for 25 s. A turn after it writes woken.txt
+    after         helpers, but the turn ends once they're started; a result's turn writes woken.txt
     childnest     starts a subagent of its own (childwrite) and waits for it (the subagent's part of helpers)
     childserve    starts a server on port N in the background, then sleeps (the same)
     models        one list_subagent_models, then says what the tool answered
@@ -119,7 +120,7 @@ SCENARIOS = ("bgserver", "ampserver", "nohupserver", "setsidserver", "termserver
              "parallel", "delegate", "search", "models", "delegateto", "bgexit", "loosesleep", "asktwo", "flaky",
              "mcpcall", "mcpshot", "planbuild", "env", "auditkeys", "auditkeyword", "wall", "keyfile", "sudo", "prose", "openapp", "openserver", "wakeup", "childwrite", "patchin", "patchout", "plug",
              "lines", "openterm", "typeparts", "typekeys", "typeplan", "typeplain", "lookup", "openpage", "searches", "curl",
-             "silent", "slowthink", "several", "queued", "helpwait", "wakelate", "helpers", "helploop", "childnest", "childserve")
+             "silent", "slowthink", "several", "queued", "helpwait", "wakelate", "helpers", "helploop", "childnest", "childserve", "after")
 
 
 def kind_of(words):
@@ -375,10 +376,13 @@ def steps_for(kind, names, words="", messages=()):
         return [("Hand part of it to a subagent.", "", [(pick(names, "subagent"), args)]),
                 ("Wait for it.", "", [(pick(names, "wait_agent"), {})]),
                 ("", "The helper is done.", [])]
-    if kind == "helpers":
+    if kind in ("helpers", "after"):
         do = (re.search(r"do (\w+)", words) or [None, "childwrite"])[1]
         more = "".join(f" {w} {number_after(words, w, 0)}" for w in ("secs", "port") if number_after(words, w, 0))
         helper = lambda i: (pick(names, "subagent"), {"description": f"Part {i}", "prompt": f"Please run scenario:{do} as {i}{more}"})
+        if kind == "after":
+            return [("Hand it out.", "", [helper(i + 1) for i in range(number_after(words, "times", 1))]), ("", "They're at it.", []),
+                    ("That one is done: my part.", "", [(pick(names, "bash"), {"command": "echo woken > woken.txt", "description": "Write my part"})]), ("", "Noted.", [])]
         return [("Hand it out.", "", [helper(i + 1) for i in range(number_after(words, "times", 1))]),
                 ("Meanwhile, my part.", "", [(pick(names, "bash"), {"command": "sleep 25", "description": "Work"})]),
                 ("They're done: my part.", "", [(pick(names, "bash"), {"command": "echo woken > woken.txt", "description": "Write my part"})]),

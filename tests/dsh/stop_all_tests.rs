@@ -7,41 +7,45 @@ use crate::{enabled, log_lines, port_open, requests_since, say, tool_said, wait}
 use llm_panel_engine::agent::{ApprovalMode, Cmd, Ev, PermissionDecision, StopReason};
 use llm_panel_engine::code_state::{CodeState, Env, Item, Pic, StepState};
 use llm_panel_engine::dsh::backend::Dsh;
+use llm_panel_engine::dsh::gate::Gate;
+use llm_panel_engine::dsh::mcp::Mcp;
 use llm_panel_engine::dsh::settings::{self, Section, Settings};
+use llm_panel_engine::dsh::watch::Engine;
 use serde_json::json;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+pub const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 /// Runs `round` as often as asked, and says how many went right.
-fn count(what: &str, mut round: impl FnMut(usize) -> Result<(), String>) {
+pub fn count(what: &str, mut round: impl FnMut(usize) -> Result<(), String>) {
     let n = number("LLM_PANEL_STOP_ROUNDS", 2);
     let bad: Vec<String> = (0..n).filter_map(|i| round(i).err().map(|e| format!("round {i}: {e}"))).collect();
     say(&format!("STOP ALL {what}: {} of {n} right{}", n - bad.len(), bad.first().map(|b| format!("; {b}")).unwrap_or_default()));
     assert!(bad.is_empty(), "{what}: {bad:#?}");
 }
 
-fn same<T: PartialEq + std::fmt::Debug>(what: &str, got: T, want: T) -> Result<(), String> {
+pub fn same<T: PartialEq + std::fmt::Debug>(what: &str, got: T, want: T) -> Result<(), String> {
     if got == want { Ok(()) } else { Err(format!("{what}: {got:?}, not {want:?}")) }
 }
 
 // ----------------------------------------------------------------------- what the agent hadn't read
 
 /// How often `words` stand in the newest request with tools since line `from`; `None`: there was none.
-fn told(from: usize, words: &str) -> Option<usize> {
+pub fn told(from: usize, words: &str) -> Option<usize> {
     let all = requests_since(from);
     let r = all.iter().rev().find(|r| r["body"]["tools"].as_array().is_some_and(|t| !t.is_empty()))?;
     Some(r["body"]["messages"].to_string().matches(words).count())
 }
 
-fn say_it(c: &mut CodeState, env: &Env, words: &str) {
+pub fn say_it(c: &mut CodeState, env: &Env, words: &str) {
     c.input = words.into();
     c.send(env);
 }
 
 /// A new session whose task runs a command.
-fn at_a_command(c: &mut CodeState, env: &Env, task: &str) {
+pub fn at_a_command(c: &mut CodeState, env: &Env, task: &str) {
     c.leave_session();
     c.input.clear();
     c.pics.clear();
@@ -53,12 +57,12 @@ fn ended(c: &mut CodeState, env: &Env) -> Result<(), String> {
     if pump_until(c, env, 40, |c| !c.running) { Ok(()) } else { Err("the turn didn't end".into()) }
 }
 
-fn in_transcript(c: &CodeState, words: &str) -> usize {
+pub fn in_transcript(c: &CodeState, words: &str) -> usize {
     c.items.iter().filter(|i| matches!(i, Item::User { text, .. } if text.contains(words))).count()
 }
 
 /// The next message, and how often each of `words` reached the model with it.
-fn next(c: &mut CodeState, env: &Env, text: Option<&str>, words: &[&str]) -> Result<Vec<usize>, String> {
+pub fn next(c: &mut CodeState, env: &Env, text: Option<&str>, words: &[&str]) -> Result<Vec<usize>, String> {
     let from = log_lines();
     if let Some(t) = text {
         c.input = t.into();
@@ -170,7 +174,7 @@ fn a_message_read_as_stop_comes_is_in_one_place() {
 // ----------------------------------------------------------------------- subagents
 
 /// Requests of subagents told to do `what` since line `from`.
-fn helpers_asked(from: usize, what: &str) -> usize {
+pub fn helpers_asked(from: usize, what: &str) -> usize {
     let own = format!("Please run scenario:{what}");
     requests_since(from).iter().filter(|r| r["body"]["messages"].as_array().is_some_and(|m| m.iter().any(|m| m["role"] == "user" && m["content"].to_string().contains(&own)))).count()
 }
@@ -182,7 +186,7 @@ fn working(a: &Agent) -> usize {
     v["items"].as_array().expect("a list").iter().filter(|i| i["running"] == true).count()
 }
 
-fn left(p: &Path) -> Vec<String> {
+pub fn left(p: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(p).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("child") || n == "woken.txt").collect();
     v.sort();
     for f in &v {
@@ -254,7 +258,7 @@ fn helpers_stopped(a: &mut Agent, k: &Kind) -> Result<(), String> {
 }
 
 /// Subagents of subagents: dsh's limit is one level.
-fn deeper(a: &Agent) {
+pub fn deeper(a: &Agent) {
     let client = a.watch.client().unwrap();
     let sub = Settings::read(&client).unwrap().section(Section::Subagents).clone();
     settings::save(&client, &sub, "maxDepth", &json!(2), None, None).expect("save");
@@ -523,6 +527,15 @@ fn a_dsh_that_stood_still_stops_all_of_it() {
     watch.quit(Duration::from_secs(30));
 }
 
+/// A new backend on the same dsh engine, as the app's Try again makes it.
+pub fn try_again(c: &mut CodeState, watch: &Arc<Engine>, gate: &Arc<Gate>, mcp: &Arc<Mcp>, project: &Path) {
+    (c.reattach, c.engine, c.down) = (c.session.take(), None, None);
+    (c.stops, c.steered) = (0, 0);
+    let approvals = project.with_file_name("dsh-code").join("approvals.json");
+    c.engine = Some(llm_panel_engine::agent::Engine::start(Box::new(Dsh::new(watch.clone(), gate.clone(), approvals, mcp.clone())), Default::default()));
+    c.server = None;
+}
+
 /// It stands still for good, so it's ended: the next one doesn't have the message that the composer has back.
 #[test]
 fn a_dsh_ended_at_stop_keeps_no_message() {
@@ -544,12 +557,7 @@ fn a_dsh_ended_at_stop_keeps_no_message() {
         same("dsh is ended", pump_until(&mut c, &env, 60, |c| c.down.is_some()), true)?;
         same("composer, rows", (c.input.as_str(), in_transcript(&c, &a)), (a.as_str(), 0))?;
         same("it's gone", wait(20, || !llm_panel_engine::platform::proc::running(pid) && watch.view().pid != pid), true)?;
-        // Try again, as the app does it: a new backend on the same dsh engine
-        (c.reattach, c.engine, c.down) = (c.session.take(), None, None);
-        (c.stops, c.steered) = (0, 0);
-        let approvals = project.with_file_name("dsh-code").join("approvals.json");
-        c.engine = Some(llm_panel_engine::agent::Engine::start(Box::new(Dsh::new(watch.clone(), gate.clone(), approvals, mcp.clone())), Default::default()));
-        c.server = None;
+        try_again(&mut c, &watch, &gate, &mcp, &project);
         same("dsh is up again", pump_until(&mut c, &env, 60, |c| c.server.is_some() && c.session.is_some()), true)?;
         pump_until(&mut c, &env, 30, |c| !c.items.is_empty());
         pump_until(&mut c, &env, 3, |c| c.running);
