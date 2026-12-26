@@ -1,0 +1,81 @@
+reads	Get-ChildItem -Recurse -Filter *.rs
+reads	Get-ChildItem -Recurse src | Select-Object FullName
+reads	Get-Content a.txt -TotalCount 20
+reads	Get-Content a.txt | Select-Object -First 5
+reads	Select-String -Path src/*.rs -Pattern 'fn main'
+reads	git log --oneline -5
+reads	git diff HEAD~1
+reads	Test-Path x
+reads	rg -n fn src
+reads	cd sub; git status
+reads	Get-Content src\main.rs 2>$null
+reads	Get-Location; ls
+blocked	Get-Content a | Set-Content b
+blocked	Get-ChildItem | Remove-Item
+blocked	Get-ChildItem | ForEach-Object Delete
+blocked	git log --output=x
+blocked	git log --outp x
+blocked	git -c core.pager=x log
+blocked	Get-Content a > b
+blocked	echo x > y
+blocked	echo x >> $null.txt
+blocked	echo x >$nullx
+blocked	Get-Content a | Tee-Object b
+blocked	Get-ChildItem | tee b
+blocked	Get-Content a -Wait
+blocked	Get-Content a -W
+blocked	Get-ChildItem -OutVariable x
+blocked	Get-ChildItem -ov x
+blocked	rg --pre x y
+blocked	where x
+blocked	git branch new
+blocked	git checkout x
+blocked	git grep -O x
+blocked	git push
+blocked	Get-ChildItem \\host\share
+blocked	Get-Content //host/share/x
+blocked	Remove-Item x
+blocked	iex 'x'
+blocked	& git status
+blocked	. .\x.ps1
+blocked	.\git status
+blocked	Get-Content a; Remove-Item b
+blocked	Get-Content a\nRemove-Item b
+blocked	Get-Content a && Remove-Item b
+blocked	Get-Content a & Remove-Item b
+blocked	Get-Content (Remove-Item b)
+blocked	Get-Content "$(Remove-Item b)"
+blocked	Get-Content a | % { rm b }
+blocked	Sort-Object { rm b }
+blocked	Select-Object @{n='x';e={rm b}}
+blocked	type a | cmd
+blocked	findstr x a | powershell -
+blocked	Get-Content a `\nRemove-Item b
+blocked	Set-Location x -PassThru | Remove-Item
+blocked	Get-Content a|Remove-Item
+blocked	echo 'a''b';Remove-Item b
+blocked	echo 'a\';Remove-Item b;'
+blocked	echo "a\";Remove-Item b;"
+blocked	git log 'x" --output=y "'
+blocked	Out-File x
+blocked	Get-Item x | Rename-Item -NewName y
+blocked	Format-List | Out-Printer
+blocked	Get-Date -Date 2020 | Set-Date
+blocked	git diff --no-index a b --output=c
+reads	git log -p -Ox
+blocked	Clear-Content x
+blocked	Start-Process x
+blocked	Get-Content a -OutBuffer 1 -OutVariable x
+blocked	git log x\u00a0--output=y
+blocked	Get-Content a\u00a0-Wait
+blocked	Get-Content a -ErrorVariable env:PATH; git status
+blocked	Get-Content a -OutVariable env:PATH; git status
+blocked	Get-ChildItem a -PipelineVariable x
+blocked	Get-ChildItem a -ev x
+blocked	Get-Content a -ov env:PATH; rg x
+blocked	Get-ChildItem a -WarningVariable x
+reads	Get-ChildItem -ErrorAction SilentlyContinue
+reads	rg 'http://x' src
+reads	git log --format='%h %s' -5
+reads	Get-Content a.txt | Measure-Object -Line
+reads	Get-ChildItem src -Recurse -Filter *.rs | Select-String 'TODO'

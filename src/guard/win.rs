@@ -12,12 +12,17 @@
 use super::shell::{self, Dirs, See};
 use super::{normal, program_name, resolve};
 use crate::platform;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// Stands in a word for what only PowerShell will know (`$` makes the path unknown).
 pub(super) const UNKNOWN: &str = "$…";
 const OUTPUT: &str = "$(…)";
+/// Stand for one of the things a listing gave ([`listed`]): anywhere under a folder, or right in it.
+const ANYWHERE: char = '\u{E001}';
+const RIGHT_IN: char = '\u{E002}';
+const LISTED_END: char = '\u{E003}';
 const GIVEN: &str = "it runs what another command prints, or text only the shell will know, as a script";
 const PROGRAM: &str = "it runs a program that only the shell will know";
 const DEEP: &str = "it runs shells inside shells too deep to read";
@@ -26,7 +31,7 @@ const DEEPEST: u32 = 6;
 const MOST: usize = 32;
 
 pub(super) fn walk(script: &str, dirs: Dirs, see: &mut dyn See) -> Option<String> {
-    let mut w = Walk { see, vars: HashMap::new(), lost: false, depth: 0 };
+    let mut w = Walk::new(see, 0);
     w.script(script, &mut { dirs }, false)
 }
 
@@ -39,8 +44,9 @@ enum Piece {
     Var(String),
     /// `$( … )`, `( … )`, `@( … )`
     Sub(Vec<Stmt>),
-    /// `@{ … }`, `$x.Name`, `$x[0]`: not worked out. What runs in it is read all the same.
-    Other(Vec<Stmt>),
+    /// `@{ … }`, `$x.Name`, `$x[0]`: what runs in it, and the members' names in turn, lowercase
+    /// (`[]` for an index, `()` for a call of the one before it, `@{}` for a table).
+    Other(Vec<Stmt>, Vec<String>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -79,6 +85,9 @@ struct Elem {
     call: bool,
     /// An expression of values and commas alone.
     plain: bool,
+    /// An expression's operators (`+`, `-f`), and how many commas there are.
+    ops: Vec<String>,
+    commas: usize,
     /// `[Type]`, and the member named after `::`.
     types: Vec<(String, Option<String>)>,
     /// `.Name( … )`: whether it has arguments, and whether the first is a block.
@@ -108,11 +117,13 @@ struct Parser {
     deep: u32,
     /// A quote, comment or bracket that never ends.
     open: bool,
+    /// A character was passed over that has no place there: what follows may be read wrongly.
+    lost: bool,
 }
 
 impl Parser {
     fn new(script: &str) -> Parser {
-        Parser { c: script.chars().collect(), i: 0, deep: 0, open: false }
+        Parser { c: script.chars().collect(), i: 0, deep: 0, open: false, lost: false }
     }
     fn at(&self, n: usize) -> char {
         self.c.get(self.i + n).copied().unwrap_or('\0')
@@ -167,12 +178,21 @@ impl Parser {
             }
             match c {
                 ';' | ',' | ')' | '}' | ']' | '&' if c != '&' || self.at(1) == '&' => {
+                    self.lost |= !matches!(c, ';' | ',');
                     self.i += if c == '&' { 2 } else { 1 };
                     continue;
                 }
                 '|' => {
+                    self.lost = true;
                     self.i += 1;
                     continue;
+                }
+                // a member of what stood on the line before
+                '.' if name_char(self.at(1)) => {
+                    let n = self.c[self.i + 1..].iter().take_while(|c| name_char(**c)).count();
+                    if self.at(n + 1) == '(' && !out.is_empty() {
+                        out.push(Stmt::Unreadable("it calls a method on something, and LocalLM can't tell what that does"));
+                    }
                 }
                 '{' => {
                     self.i += 1;
@@ -183,12 +203,16 @@ impl Parser {
                 _ => {}
             }
             if hash {
-                self.key();
+                if let Some(k) = self.key() {
+                    let words = vec![Word { pieces: vec![Piece::Text(k)], ..Word::default() }];
+                    out.push(Stmt::Pipe(vec![Elem { words, expr: true, plain: true, ..Elem::default() }], End::Seq));
+                }
                 self.skip(true);
             }
             let from = self.i;
             self.stmt(&mut out);
             if self.i == from {
+                self.lost = true;
                 self.i += 1;
             }
         }
@@ -196,8 +220,8 @@ impl Parser {
         out
     }
 
-    /// `name =` in a hashtable.
-    fn key(&mut self) {
+    /// `name =` in a hashtable: the name.
+    fn key(&mut self) -> Option<String> {
         let from = self.i;
         let q = self.at(0);
         if single(q) || double(q) {
@@ -211,8 +235,14 @@ impl Parser {
                 self.i += 1;
             }
         }
+        let name = self.c[from..self.i.min(self.c.len())].iter().filter(|c| !single(**c) && !double(**c)).collect();
         self.skip(false);
-        if self.at(0) == '=' && self.i > from { self.i += 1 } else { self.i = from }
+        if self.at(0) == '=' && self.i > from {
+            self.i += 1;
+            return Some(name);
+        }
+        self.i = from;
+        None
     }
 
     fn ident(&self) -> String {
@@ -239,6 +269,12 @@ impl Parser {
                     if self.at(0) == '(' {
                         self.i += 1;
                         let inner = self.stmts(Some(')'), false);
+                        match word.as_str() {
+                            "param" => out.extend(any_value(&inner)),
+                            // `$_` is what it looks at
+                            "switch" => out.push(Stmt::Set(vec!["_".into()], None)),
+                            _ => {}
+                        }
                         out.push(Stmt::Group(inner));
                     }
                     return;
@@ -254,18 +290,26 @@ impl Parser {
                     if self.at(0) == '(' {
                         self.i += 1;
                         self.skip(true);
+                        let mut names = vec![];
                         if self.at(0) == '$' {
                             let w = self.variable();
                             if let Some(Piece::Var(v)) = w.pieces.first() {
-                                out.push(Stmt::Set(vec![v.clone()], None));
+                                names.push(v.clone());
                             }
                             self.skip(true);
                             if self.ident() == "in" {
                                 self.i += 2;
                             }
                         }
-                        let inner = self.stmts(Some(')'), false);
-                        out.push(Stmt::Group(inner));
+                        let mut inner = self.stmts(Some(')'), false);
+                        // (the variable is each of what's there)
+                        match inner.pop() {
+                            Some(all) if inner.is_empty() => out.push(Stmt::Set(names, Some(Box::new(all)))),
+                            last => {
+                                inner.extend(last);
+                                out.extend([Stmt::Set(names, None), Stmt::Group(inner)]);
+                            }
+                        }
                         return;
                     }
                     self.i = from;
@@ -295,6 +339,7 @@ impl Parser {
                     if self.at(0) == '(' {
                         self.i += 1;
                         let inner = self.stmts(Some(')'), false);
+                        out.extend(any_value(&inner));
                         out.push(Stmt::Group(inner));
                     }
                     return;
@@ -336,7 +381,12 @@ impl Parser {
                 });
                 let names: Vec<String> = names.collect();
                 let more = !e.plain || !e.types.is_empty() || !e.calls.is_empty() || e.words.iter().any(|w| !matches!(w.pieces[..], [Piece::Var(_)]));
-                let set = Stmt::Set(names, value.map(Box::new));
+                // (`+=`: to what was there)
+                let added = e.ops.iter().any(|o| o == "+=").then(|| Stmt::Set(names.clone(), None));
+                let mut set = Stmt::Set(names, value.map(Box::new));
+                if let Some(a) = added {
+                    set = Stmt::Group(vec![a, set]);
+                }
                 // (what else stands before the `=` is read too: `$x[$(…)] = …`)
                 return if more { Stmt::Group(vec![Stmt::Pipe(vec![Elem { expr: true, plain: false, ..e }], End::Seq), set]) } else { set };
             }
@@ -378,7 +428,7 @@ impl Parser {
             self.skip(false);
         } else {
             let number = c.is_ascii_digit() && {
-                let w: String = self.c[self.i..].iter().take_while(|c| !c.is_whitespace() && !matches!(c, ';' | '|' | ')' | '}' | ',' | '.' | '+' | '*' | '/' | '-' | '%' | '>')).collect();
+                let w: String = self.c[self.i..].iter().take_while(|c| !c.is_whitespace() && !matches!(c, ';' | '|' | ')' | '}' | ']' | ',' | '.' | '+' | '*' | '/' | '-' | '%' | '>')).collect();
                 w.chars().all(|c| c.is_ascii_digit())
                     || w.starts_with("0x")
                     || w.trim_end_matches(|c: char| c.is_ascii_alphabetic()).chars().all(|c| c.is_ascii_digit()) && matches!(w.to_ascii_lowercase().trim_start_matches(|c: char| c.is_ascii_digit()), "kb" | "mb" | "gb" | "tb" | "l" | "d")
@@ -397,6 +447,7 @@ impl Parser {
             match self.at(0) {
                 '\n' | '\r' | ';' | '|' | ')' | '}' | '&' => return None,
                 ',' => {
+                    e.commas += 1;
                     self.i += 1;
                     self.skip(true);
                 }
@@ -417,6 +468,7 @@ impl Parser {
                         e.words.push(w);
                     }
                     if self.i == from {
+                        self.lost = true;
                         self.i += 1;
                     }
                 }
@@ -567,13 +619,28 @@ impl Parser {
     }
 
     /// `.Name`, `::Name`, `[ … ]`, `.Name( … )` after a value; what stands in their brackets.
-    fn members(&mut self, e: &mut Elem) -> Option<Vec<Stmt>> {
+    fn members(&mut self, e: &mut Elem) -> Option<Piece> {
         let mut inner = vec![];
+        let mut names: Vec<String> = vec![];
         let mut any = false;
         loop {
             let c = self.at(0);
+            // `(x). Name`, in an expression
+            let apart = |p: &mut Parser| {
+                let from = p.i;
+                p.i += 1;
+                p.skip(true);
+                let named = name_char(p.at(0)) || single(p.at(0)) || double(p.at(0)) || matches!(p.at(0), '$' | '(');
+                if !named {
+                    p.i = from;
+                }
+                named
+            };
             let name = if c == ':' && self.at(1) == ':' {
                 self.i += 2;
+                self.skip(true);
+                true
+            } else if c == '.' && e.expr && self.at(1).is_whitespace() && apart(self) {
                 true
             } else if (c == '.' && (name_char(self.at(1)) || single(self.at(1)) || double(self.at(1)) || matches!(self.at(1), '$' | '('))) || (c == '?' && self.at(1) == '.') {
                 self.i += if c == '?' { 2 } else { 1 };
@@ -581,6 +648,7 @@ impl Parser {
             } else if c == '[' {
                 self.i += 1;
                 inner.extend(self.stmts(Some(']'), false));
+                names.push("[]".into());
                 any = true;
                 continue;
             } else if c == '(' && any {
@@ -592,6 +660,7 @@ impl Parser {
             if !name {
                 // a call of what came before: `$x['Delete']( … )`
                 e.calls.push((UNKNOWN.into(), true, false));
+                names.push("()".into());
                 self.i += 1;
                 inner.extend(self.stmts(Some(')'), false));
                 continue;
@@ -625,7 +694,9 @@ impl Parser {
             {
                 last.1 = Some(n.to_lowercase());
             }
+            names.push(n.to_lowercase());
             if self.at(0) == '(' || self.at(0) == '{' {
+                names.push("()".into());
                 let block = self.at(0) == '{';
                 self.i += 1;
                 let args = self.stmts(Some(if block { '}' } else { ')' }), false);
@@ -634,7 +705,7 @@ impl Parser {
                 inner.extend(args);
             }
         }
-        any.then_some(inner)
+        any.then_some(Piece::Other(inner, names))
     }
 
     /// An argument (or the command's name).
@@ -644,9 +715,7 @@ impl Parser {
         // these end where they end: what's glued to them is the next argument
         if single(c) || double(c) || (c == '@' && (single(self.at(1)) || double(self.at(1)))) {
             self.string(&mut w);
-            if let Some(inner) = self.members_of_string(e) {
-                w.pieces.push(Piece::Other(inner));
-            }
+            w.pieces.extend(self.members_of_string(e));
             return w;
         }
         if c == '{' {
@@ -657,14 +726,12 @@ impl Parser {
         if c == '(' || (c == '@' && self.at(1) == '(') {
             self.i += if c == '@' { 2 } else { 1 };
             w.pieces.push(Piece::Sub(self.stmts(Some(')'), false)));
-            if let Some(inner) = self.members(e) {
-                w.pieces.push(Piece::Other(inner));
-            }
+            w.pieces.extend(self.members(e));
             return w;
         }
         if c == '@' && self.at(1) == '{' {
             self.i += 2;
-            w.pieces.push(Piece::Other(self.stmts(Some('}'), true)));
+            w.pieces.push(Piece::Other(self.stmts(Some('}'), true), vec!["@{}".into()]));
             return w;
         }
         if c == '@' && name_char(self.at(1)) {
@@ -672,8 +739,8 @@ impl Parser {
         }
         if c == '$' && self.at(1) != '(' {
             w = self.variable();
-            if let Some(inner) = self.members(e) {
-                w.pieces.push(Piece::Other(inner));
+            if let Some(of) = self.members(e) {
+                w.pieces.push(of);
                 return w;
             }
         }
@@ -716,8 +783,35 @@ impl Parser {
     }
 
     /// `'x'.Name( … )`: only right after the string, and only a member (`'x'.txt` is one too).
-    fn members_of_string(&mut self, e: &mut Elem) -> Option<Vec<Stmt>> {
+    fn members_of_string(&mut self, e: &mut Elem) -> Option<Piece> {
         if self.at(0) == '.' && name_char(self.at(1)) { self.members(e) } else { None }
+    }
+
+    /// A type or an attribute, past its `[`: its name, and what stands in its brackets
+    /// (`[ValidateScript({ … })]`).
+    fn type_name(&mut self) -> (String, Vec<Stmt>) {
+        let (mut n, mut inside, mut depth) = (String::new(), vec![], 1);
+        while !self.end() {
+            let c = self.at(0);
+            if c == '(' {
+                self.i += 1;
+                inside.extend(self.stmts(Some(')'), true));
+                continue;
+            }
+            self.i += 1;
+            match c {
+                '[' => depth += 1,
+                ']' => depth -= 1,
+                _ if single(c) || double(c) => self.lost = true,
+                _ => {}
+            }
+            if depth == 0 {
+                return (n, inside);
+            }
+            n.push(c);
+        }
+        self.open = true;
+        (n, inside)
     }
 
     /// Values and operators, up to the end of this part. `Some` at an assignment.
@@ -732,6 +826,7 @@ impl Parser {
             match c {
                 '\n' | '\r' | ';' | '|' | ')' | '}' | ']' | '&' => return None,
                 ',' => {
+                    e.commas += 1;
                     self.i += 1;
                     self.skip(true);
                 }
@@ -744,7 +839,7 @@ impl Parser {
                     // (`$x = if (…) {…} else {…}`: the rest is read as statements of its own)
                     return Some(if v.len() == 1 { v.pop() } else { Some(Stmt::Group(v)) });
                 }
-                '+' | '*' | '/' | '%' | '?' if self.at(1) == '=' || (c == '?' && self.at(1) == '?' && self.at(2) == '=') => {
+                '+' | '-' | '*' | '/' | '%' | '?' if self.at(1) == '=' || (c == '?' && self.at(1) == '?' && self.at(2) == '=') => {
                     while self.at(0) != '=' {
                         self.i += 1;
                     }
@@ -752,31 +847,20 @@ impl Parser {
                     self.skip(true);
                     let mut v = vec![];
                     self.stmt(&mut v);
-                    v.push(Stmt::Group(vec![]));
-                    return Some(Some(Stmt::Group(v)));
+                    e.ops.push("+=".into());
+                    return Some(if v.len() == 1 { v.pop() } else { Some(Stmt::Group(v)) });
                 }
                 '[' => {
                     self.i += 1;
-                    let mut n = String::new();
-                    let mut depth = 1;
-                    while !self.end() {
-                        match self.at(0) {
-                            '[' => depth += 1,
-                            ']' => depth -= 1,
-                            _ => {}
-                        }
-                        if depth == 0 {
-                            break;
-                        }
-                        n.push(self.at(0));
-                        self.i += 1;
+                    let (n, inside) = self.type_name();
+                    if !inside.is_empty() {
+                        e.words.push(Word { pieces: vec![Piece::Other(inside, vec![])], ..Word::default() });
                     }
-                    self.i += 1;
                     e.types.push((n, None));
                     if self.at(0) == ':' && self.at(1) == ':' {
                         e.plain = false;
-                        let inner = self.members(e).unwrap_or_default();
-                        e.words.push(Word { pieces: vec![Piece::Other(inner)], ..Word::default() });
+                        let of = self.members(e).unwrap_or(Piece::Other(vec![], vec![]));
+                        e.words.push(Word { pieces: vec![of], ..Word::default() });
                     }
                 }
                 '{' => {
@@ -787,12 +871,13 @@ impl Parser {
                 _ if single(c) || double(c) || matches!(c, '$' | '(' | '@') => {
                     let from = self.i;
                     let mut w = if c == '$' { self.variable() } else { self.word(e) };
-                    if (c == '$' || single(c) || double(c)) && let Some(inner) = self.members(e) {
-                        w.pieces.push(Piece::Other(inner));
+                    if c == '$' || single(c) || double(c) {
+                        w.pieces.extend(self.members(e));
                     }
-                    e.plain &= !w.pieces.iter().any(|p| matches!(p, Piece::Other(_)));
+                    e.plain &= !w.pieces.iter().any(|p| matches!(p, Piece::Other(..)));
                     e.words.push(w);
                     if self.i == from {
+                        self.lost = true;
                         self.i += 1;
                     }
                 }
@@ -807,18 +892,42 @@ impl Parser {
                 // an operator (`+`, `-replace`, `-f`, `!`)
                 _ => {
                     e.plain = false;
+                    let mut op = if dash(c) { "-".to_string() } else { c.to_string() };
                     self.i += 1;
                     if dash(c) || name_char(c) {
                         while name_char(self.at(0)) {
+                            op.push(self.at(0).to_ascii_lowercase());
                             self.i += 1;
                         }
                     }
+                    e.ops.push(op);
                     // the line goes on after one
                     self.skip(true);
                 }
             }
         }
     }
+}
+
+/// The parameters of a `param( … )` or a function: what they're given is known only where they're
+/// used, whatever stands there as their default.
+fn any_value(params: &[Stmt]) -> Vec<Stmt> {
+    let mut names = vec![];
+    fn find(params: &[Stmt], names: &mut Vec<String>) {
+        for p in params {
+            match p {
+                Stmt::Set(n, _) => names.extend(n.iter().cloned()),
+                Stmt::Group(g) => find(g, names),
+                Stmt::Pipe(elems, _) => {
+                    let vars = elems.iter().filter(|e| e.expr).flat_map(|e| &e.words).filter_map(|w| if let [Piece::Var(v)] = &w.pieces[..] { Some(v.clone()) } else { None });
+                    names.extend(vars);
+                }
+                Stmt::Unreadable(_) => {}
+            }
+        }
+    }
+    find(params, &mut names);
+    names.into_iter().map(|n| Stmt::Set(vec![n], None)).collect()
 }
 
 /// Enter after `line` doesn't end it in PowerShell: a quote, comment or bracket is open, or it
@@ -829,6 +938,40 @@ pub(crate) fn unended(line: &str) -> bool {
     p.open || line.trim_end_matches('\r').ends_with('`')
 }
 
+/// The commands in a script as they're written, each with the number of its words, counted as
+/// PowerShell's own parser does (a list is one, and so is `-name:` with its value).
+#[cfg(all(test, windows))]
+pub(super) fn commands(script: &str) -> Vec<(String, usize)> {
+    fn find(stmts: &[Stmt], out: &mut Vec<(String, usize)>) {
+        for s in stmts {
+            match s {
+                Stmt::Group(g) => find(g, out),
+                Stmt::Set(_, Some(v)) => find(std::slice::from_ref(v), out),
+                Stmt::Set(_, None) | Stmt::Unreadable(_) => {}
+                Stmt::Pipe(elems, _) => {
+                    for e in elems {
+                        if let Some([Piece::Text(name)]) = e.words.first().filter(|_| !e.expr).map(|w| &w.pieces[..]) {
+                            let glued = e.words.iter().filter(|w| matches!(w.pieces.first(), Some(Piece::Text(t)) if w.pieces.len() == 1 && t.starts_with('-') && t.ends_with(':'))).count();
+                            out.push((name.clone(), e.words.len() + usize::from(e.raw) - e.commas - glued));
+                        }
+                        for w in e.words.iter().chain(&e.files) {
+                            find(w.block.as_deref().unwrap_or_default(), out);
+                            for p in &w.pieces {
+                                if let Piece::Sub(s) | Piece::Other(s, _) = p {
+                                    find(s, out);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut out = vec![];
+    find(&Parser::new(script).stmts(None, false), &mut out);
+    out
+}
+
 // ------------------------------------------------------------------------------------- walking it
 
 struct Walk<'a> {
@@ -837,7 +980,42 @@ struct Walk<'a> {
     vars: HashMap<String, Vec<Option<Stmt>>>,
     /// Variables are set in ways not followed (`Set-Variable`, `-OutVariable`).
     lost: bool,
+    /// What `$_` may be, where that's told by what comes down the pipe.
+    item: RefCell<Option<Vec<String>>>,
+    /// What a variable set from `$_` was given, each time.
+    given: HashMap<String, Vec<String>>,
+    /// cmd's `for` variables, by their letter.
+    loops: HashMap<char, String>,
     depth: u32,
+}
+
+/// A value for what a listing of `root` gives, one by one. It has a `$`, so it's as unknown as any
+/// other variable to a check that doesn't look for it ([`below`]).
+fn listed(root: &str, anywhere: bool) -> String {
+    format!("{UNKNOWN}{}{root}{LISTED_END}", if anywhere { ANYWHERE } else { RIGHT_IN })
+}
+
+/// A [`listed`] value as a path with wildcards, and whether it may be anywhere under it.
+fn below(v: &str) -> Option<(String, bool)> {
+    let rest = v.strip_prefix(UNKNOWN)?;
+    let anywhere = rest.starts_with(ANYWHERE);
+    let (root, more) = rest.strip_prefix([ANYWHERE, RIGHT_IN])?.rsplit_once(LISTED_END)?;
+    let in_it = |root: &str| format!("{}/*", root.trim_end_matches(['/', '\\']));
+    let (root, deeper) = match below(root) {
+        Some((r, deeper)) => (in_it(&r), deeper),
+        // (`x/*.log` gives those themselves)
+        None if root.contains(['*', '?', '[']) => (root.to_string(), false),
+        None => (in_it(root), false),
+    };
+    Some((format!("{root}{more}"), anywhere || deeper))
+}
+
+/// A [`listed`] value as any other unknown one.
+fn plainly(v: &str) -> String {
+    match (v.find([ANYWHERE, RIGHT_IN]), v.rfind(LISTED_END)) {
+        (Some(a), Some(b)) if a < b => format!("{}{}", &v[..a], &v[b + LISTED_END.len_utf8()..]),
+        _ => v.to_string(),
+    }
 }
 
 /// PowerShell's own short names. (Not `sc`: Set-Content in Windows' own PowerShell, the program that makes
@@ -855,7 +1033,32 @@ const ALIASES: &[(&str, &str)] = &[
     ("mount", "new-psdrive"), ("ac", "add-content"), ("si", "set-item"), ("tee", "tee-object"), ("r", "invoke-history"),
     ("ihy", "invoke-history"), ("rvpa", "resolve-path"), ("iwmi", "invoke-wmimethod"), ("etsn", "enter-pssession"), ("nsn", "new-pssession"),
     ("gps", "get-process"), ("ps", "get-process"), ("spps", "stop-process"), ("kill", "stop-process"), ("ipmo", "import-module"), ("gcm", "get-command"),
+    ("gl", "get-location"), ("pwd", "get-location"), ("ipal", "import-alias"), ("icim", "invoke-cimmethod"), ("ncms", "new-cimsession"),
+    ("rcie", "register-cimindicationevent"), ("swmi", "set-wmiinstance"),
 ];
+
+/// Parameters every command has that take a value, and their short names.
+const COMMON: &[(&str, &str)] = &[
+    ("erroraction", "ea"), ("errorvariable", "ev"), ("warningaction", "wa"), ("warningvariable", "wv"), ("informationaction", "infa"), ("informationvariable", "iv"),
+    ("progressaction", "proga"), ("outvariable", "ov"), ("outbuffer", "ob"), ("pipelinevariable", "pv"),
+];
+
+/// `-ErrorAction` and the like (`name` without its dash), or a start of one.
+pub(super) fn common_with_value(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    !n.is_empty() && COMMON.iter().any(|(full, short)| full.starts_with(&n) || *short == n)
+}
+
+/// `-OutVariable` and the like (`name` without its dash), or a start of one: it sets a variable.
+pub(super) fn sets_a_variable(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    !n.is_empty() && COMMON.iter().any(|(full, short)| full.ends_with("variable") && (full.starts_with(&n) || *short == n))
+}
+
+/// Members that give the path of a thing again.
+const SAME_PATH: [&str; 5] = ["fullname", "path", "pspath", "providerpath", "literalpath"];
+
+const LINKS: [&str; 3] = ["junction", "symboliclink", "hardlink"];
 
 /// Programs another name mustn't hide.
 const WATCHED: &[&str] = &[
@@ -880,14 +1083,19 @@ const HARMLESS: &[&str] = &[
     "parameter", "cmdletbinding", "alias", "outputtype", "allownull", "allowemptystring", "allowemptycollection", "supportswildcards",
 ];
 
-/// Why a use of a .NET type asks, if it does.
-fn type_risk(name: &str, member: Option<&str>) -> bool {
+/// A .NET type as the lists here have it.
+fn type_name(name: &str) -> String {
     let n: String = name.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
     let n = n.strip_prefix("system.").unwrap_or(&n);
-    let n = n.split(['(', '[', ',']).next().unwrap_or(n);
-    match (n, member) {
+    n.split(['(', '[', ',']).next().unwrap_or(n).to_string()
+}
+
+/// Whether a use of a .NET type asks.
+fn type_risk(name: &str, member: Option<&str>) -> bool {
+    match (type_name(name).as_str(), member) {
         ("io.file", m) => m.is_some_and(|m| m == "createsymboliclink" || m == UNKNOWN),
         ("io.directory", m) => m.is_some_and(|m| !(m.starts_with("get") || m.starts_with("enumerate") || matches!(m, "exists" | "createdirectory"))),
+        ("threading.thread", m) => !matches!(m, Some("sleep" | "currentthread")),
         ("environment", m) => m.is_some_and(|m| m == "setenvironmentvariable" || m == UNKNOWN),
         (n, _) => !(HARMLESS.contains(&n) || n.starts_with("collections.") || n.starts_with("numerics.") || n.starts_with("security.cryptography.") || n.starts_with("validate")),
     }
@@ -955,7 +1163,8 @@ fn spelled(w: &str, dirs: &Dirs) -> Spelled {
         }
     }
     let b = s.as_bytes();
-    if drive(b) && b.get(2) != Some(&b'/') {
+    // (`a: 5` is text)
+    if drive(b) && !matches!(b.get(2), Some(b'/' | b' ')) {
         // the folder this drive was left in: ours, if we're on it
         let same = |d: &Option<PathBuf>| d.as_ref().is_some_and(|d| d.to_string_lossy().get(..2).is_some_and(|x| x.eq_ignore_ascii_case(&s[..2])));
         if !dirs.is_empty() && dirs.iter().all(same) {
@@ -982,7 +1191,9 @@ const PATH_VARS: [&str; 15] = [
 
 fn path_var(name: &str) -> Option<String> {
     let known = PATH_VARS.iter().find(|v| v.eq_ignore_ascii_case(name))?;
-    std::env::var(known).ok().filter(|v| !v.is_empty())
+    let of = |v: &str| std::env::var(v).ok().filter(|v| !v.is_empty());
+    // (not set for LocalLM: the folder it takes for the profile's)
+    of(known).or_else(|| if *known == "USERPROFILE" { of("HOME") } else { None })
 }
 
 /// What `~` and `$HOME` may be: the profile folder, which is PowerShell's, and `HOME`, which is
@@ -1003,19 +1214,67 @@ fn add(dirs: &mut Dirs, d: Option<PathBuf>) {
 #[derive(Clone, Default)]
 struct Fed {
     any: bool,
-    /// A listing's folders, and whether it goes into theirs.
-    listed: Option<(Vec<String>, bool)>,
+    /// Each thing it may be, if that can be told.
+    vals: Option<Vec<String>>,
 }
 
-impl Walk<'_> {
+/// A statement uses `$_`.
+fn uses_item(stmts: &[Stmt]) -> bool {
+    let word = |w: &Word| {
+        w.block.as_ref().is_some_and(|b| uses_item(b))
+            || w.pieces.iter().any(|p| match p {
+                Piece::Var(v) => v == "_" || v == "psitem",
+                Piece::Sub(s) | Piece::Other(s, _) => uses_item(s),
+                Piece::Text(_) => false,
+            })
+    };
+    stmts.iter().any(|s| match s {
+        Stmt::Pipe(elems, _) => elems.iter().any(|e| e.words.iter().chain(&e.files).any(word)),
+        Stmt::Set(_, v) => v.as_ref().is_some_and(|v| uses_item(std::slice::from_ref(v))),
+        Stmt::Group(g) => uses_item(g),
+        Stmt::Unreadable(_) => false,
+    })
+}
+
+/// The POSIX reader's checks, with Windows' own shells handed back to this one (`bash -c "cmd //c …"`).
+struct Back<'a> {
+    see: &'a mut dyn See,
+    depth: u32,
+}
+
+impl See for Back<'_> {
+    fn words(&mut self, words: &[String], dirs: &Dirs) -> Option<String> {
+        self.see.words(words, dirs)
+    }
+    fn program(&mut self, name: &str, args: &[String], fed: bool, dirs: &Dirs) -> Option<String> {
+        match program_name(name).as_str() {
+            _ if self.depth > DEEPEST => self.see.unreadable(DEEP),
+            n @ ("cmd" | "powershell" | "pwsh" | "wsl" | "forfiles" | "robocopy" | "schtasks") => Walk::new(self.see, self.depth).run(n, args, fed, &mut dirs.clone()),
+            _ => self.see.program(name, args, fed, dirs),
+        }
+    }
+    fn unreadable(&mut self, why: &str) -> Option<String> {
+        self.see.unreadable(why)
+    }
+}
+
+impl<'a> Walk<'a> {
+    fn new(see: &'a mut dyn See, depth: u32) -> Walk<'a> {
+        Walk { see, vars: HashMap::new(), lost: false, item: RefCell::new(None), given: HashMap::new(), loops: HashMap::new(), depth }
+    }
+
     fn script(&mut self, script: &str, dirs: &mut Dirs, _fed: bool) -> Option<String> {
         if self.depth > DEEPEST {
             return self.see.unreadable(DEEP);
         }
         self.depth += 1;
-        let stmts = Parser::new(script).stmts(None, false);
+        let mut p = Parser::new(script);
+        let stmts = p.stmts(None, false);
         self.gather(&stmts);
-        let r = self.stmts(&stmts, dirs);
+        let mut r = self.stmts(&stmts, dirs);
+        if r.is_none() && (p.open || p.lost) {
+            r = self.see.unreadable("LocalLM can't read all of it (a quote, a bracket or a comment that doesn't end, or a sign it doesn't expect)");
+        }
         self.depth -= 1;
         r
     }
@@ -1045,14 +1304,13 @@ impl Walk<'_> {
                             }
                             for p in &w.pieces {
                                 match p {
-                                    Piece::Sub(s) | Piece::Other(s) => self.gather(s),
+                                    Piece::Sub(s) | Piece::Other(s, _) => self.gather(s),
                                     Piece::Text(t) => {
                                         let t = t.to_ascii_lowercase();
                                         self.lost |= i == 0 && !e.expr && matches!(full_name(&t).as_str(), "set-variable" | "new-variable")
                                             || t.starts_with("variable:")
-                                            || is_param(&t, "outvariable", 4)
-                                            || is_param(&t, "pipelinevariable", 2)
-                                            || matches!(t.as_str(), "-ov" | "-pv" | "-variable");
+                                            || t.strip_prefix('-').is_some_and(|n| n.len() > 1 && sets_a_variable(n.split(':').next().unwrap_or(n)))
+                                            || t == "-variable";
                                     }
                                     Piece::Var(_) => {}
                                 }
@@ -1066,6 +1324,7 @@ impl Walk<'_> {
 
     fn var(&self, name: &str, dirs: &Dirs, deep: u32) -> Vec<String> {
         let unknown = || vec![UNKNOWN.to_string()];
+        let name = if name == "psitem" { "_" } else { name };
         let set = self.vars.get(name);
         let mut out = match name {
             "true" => return vec!["True".into()],
@@ -1074,6 +1333,7 @@ impl Walk<'_> {
             "home" => Some(homes()).filter(|h| !h.is_empty()).unwrap_or_else(unknown),
             "pwd" => dirs.iter().map(|d| d.as_ref().map_or(UNKNOWN.to_string(), |d| d.to_string_lossy().into_owned())).collect(),
             n if n.starts_with("env:") => path_var(&n[4..]).map_or_else(|| if set.is_some() { vec![] } else { unknown() }, |v| vec![v]),
+            "_" if self.item.borrow().is_some() => self.item.borrow().clone().unwrap_or_default(),
             _ if self.lost || set.is_none() => return unknown(),
             _ => vec![],
         };
@@ -1082,6 +1342,8 @@ impl Walk<'_> {
                 return unknown();
             }
             match v {
+                // (worked out where it was set: `$_` is another thing here)
+                Some(s) if uses_item(std::slice::from_ref(s)) => out.extend(self.given.get(name).cloned().unwrap_or_else(unknown)),
                 Some(s) => out.extend(self.value(std::slice::from_ref(s), dirs, deep + 1).unwrap_or_else(unknown)),
                 None => out.extend(unknown()),
             }
@@ -1089,26 +1351,161 @@ impl Walk<'_> {
         out
     }
 
-    /// The values of `( … )`, if they can be told: plain values, or a path put together.
+    /// The values of `( … )`, if they can be told: plain values, a path put together, or what a
+    /// listing gives.
     fn value(&self, stmts: &[Stmt], dirs: &Dirs, deep: u32) -> Option<Vec<String>> {
         let [Stmt::Pipe(elems, _)] = stmts else { return None };
-        let [e] = &elems[..] else { return None };
-        if e.expr {
-            let ok = e.plain && e.words.iter().all(|w| w.block.is_none());
-            return ok.then(|| e.words.iter().flat_map(|w| self.values(w, dirs, deep + 1)).collect());
+        if deep > 6 {
+            return None;
         }
-        let words = self.expand(&e.words, dirs, deep + 1);
-        let mut out = vec![];
-        for w in words {
-            let (name, args) = w.split_first()?;
-            let given: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with('-')).collect();
-            match full_name(name).as_str() {
-                "join-path" if !given.is_empty() => out.push(given.join("/")),
-                "resolve-path" | "convert-path" | "get-item" if given.len() == 1 => out.push(given[0].into()),
-                _ => return None,
+        let mut fed = Fed::default();
+        for e in elems {
+            fed = Fed { any: true, vals: Some(self.gives(e, dirs, &fed, deep + 1)?) };
+        }
+        fed.vals
+    }
+
+    /// Texts put together, each way they may turn out, with `between` between them.
+    fn together(&self, words: &[Word], between: &str, dirs: &Dirs, deep: u32) -> Option<Vec<String>> {
+        let mut out: Vec<String> = vec![];
+        for (i, w) in words.iter().enumerate() {
+            let vals = self.values(w, dirs, deep);
+            out = if i == 0 { vals } else { out.iter().flat_map(|a| vals.iter().map(move |v| format!("{a}{between}{v}"))).collect() };
+            if out.len() > MOST {
+                return None;
             }
         }
         Some(out)
+    }
+
+    /// The arguments of a call: one word each.
+    fn arguments(inner: &[Stmt]) -> &[Word] {
+        match inner {
+            [Stmt::Pipe(elems, _)] if elems.len() == 1 && elems[0].expr && elems[0].ops.is_empty() => &elems[0].words,
+            _ => &[],
+        }
+    }
+
+    /// `[IO.Path]::Combine( … )` and the few like it: its type, member and arguments.
+    fn static_call(e: &Elem) -> Option<(String, &str, &[Word])> {
+        let ([(t, Some(_))], [w]) = (&e.types[..], &e.words[..]) else { return None };
+        let [Piece::Other(inner, names)] = &w.pieces[..] else { return None };
+        let [m, call] = &names[..] else { return None };
+        (call == "()").then(|| (type_name(t), m.as_str(), Self::arguments(inner)))
+    }
+
+    /// `[IO.Directory]::GetFiles( … )`: the folders it lists, and whether theirs too.
+    fn net_listing(&self, e: &Elem, dirs: &Dirs, deep: u32) -> Option<(Vec<String>, bool)> {
+        let ([(t, Some(m))], [w]) = (&e.types[..], &e.words[..]) else { return None };
+        let [Piece::Other(inner, _)] = &w.pieces[..] else { return None };
+        if type_name(t) != "io.directory" || !["getfiles", "getdirectories", "getfilesystem", "enumerate"].iter().any(|n| m.starts_with(n)) {
+            return None;
+        }
+        let args = Self::arguments(inner);
+        let Some((root, rest)) = args.split_first() else { return Some((vec![UNKNOWN.into()], true)) };
+        let anywhere = rest.iter().flat_map(|w| self.values(w, dirs, deep)).any(|v| v.contains('$') || v == "1" || v.eq_ignore_ascii_case("alldirectories")) || rest.iter().any(|w| matches!(w.pieces[..], [Piece::Other(..)]));
+        Some((self.values(root, dirs, deep), anywhere))
+    }
+
+    /// What an expression gives.
+    fn expression_gives(&self, e: &Elem, dirs: &Dirs, deep: u32) -> Option<Vec<String>> {
+        if e.words.iter().any(|w| w.block.is_some()) {
+            return None;
+        }
+        if let Some((roots, anywhere)) = self.net_listing(e, dirs, deep) {
+            Self::static_call(e)?;
+            return Some(roots.iter().map(|r| listed(r, anywhere)).collect());
+        }
+        if let Some((t, m, args)) = Self::static_call(e) {
+            return match (t.as_str(), m) {
+                ("io.path", "combine" | "join") if !args.is_empty() => self.together(args, "/", dirs, deep),
+                ("io.path", "getfullpath") if args.len() == 1 => Some(self.values(&args[0], dirs, deep)),
+                ("environment", "getfolderpath") if args.len() == 1 && self.values(&args[0], dirs, deep).iter().all(|v| v.eq_ignore_ascii_case("userprofile")) => Some(homes()).filter(|h| !h.is_empty()),
+                _ => None,
+            };
+        }
+        if e.types.iter().any(|(_, m)| m.is_some()) {
+            return None;
+        }
+        match &e.ops[..] {
+            [] => Some(e.words.iter().flat_map(|w| self.values(w, dirs, deep)).collect()),
+            ops if e.commas == 0 && ops.iter().all(|o| o == "+") => self.together(&e.words, "", dirs, deep),
+            [f] if f == "-f" => {
+                let (how, with) = e.words.split_first()?;
+                let mut out = self.values(how, dirs, deep);
+                for (i, w) in with.iter().enumerate() {
+                    let vals = self.values(w, dirs, deep);
+                    out = out.iter().flat_map(|a| vals.iter().map(move |v| a.replace(&format!("{{{i}}}"), v))).collect();
+                    if out.len() > MOST {
+                        return None;
+                    }
+                }
+                Some(out)
+            }
+            _ => None,
+        }
+    }
+
+    /// What a part of a pipeline hands on, thing by thing, if that can be told.
+    fn gives(&self, e: &Elem, dirs: &Dirs, fed: &Fed, deep: u32) -> Option<Vec<String>> {
+        if e.expr {
+            return self.expression_gives(e, dirs, deep);
+        }
+        let mut out = vec![];
+        for w in self.expand(&e.words, dirs, deep) {
+            let (name, args) = w.split_first()?;
+            let given = || values_of(args, &["path", "literalpath", "childpath", "additionalchildpath"]);
+            let or_fed = |g: Vec<String>| if g.is_empty() { fed.vals.clone() } else { Some(g) };
+            out.extend(match full_name(name).as_str() {
+                "join-path" => {
+                    // (what's piped in comes first)
+                    let g = given();
+                    let firsts = if g.len() == 1 || args.iter().all(|a| !is_param(a, "path", 2)) && fed.any { fed.vals.clone()? } else { vec![String::new()] };
+                    firsts.iter().map(|f| if f.is_empty() { g.join("/") } else { format!("{f}/{}", g.join("/")) }).collect()
+                }
+                "resolve-path" | "convert-path" | "get-item" => or_fed(given())?,
+                "write-output" => or_fed(args.iter().filter(|a| !a.starts_with('-')).cloned().collect())?,
+                "get-location" if args.is_empty() => self.var("pwd", dirs, deep),
+                "get-childitem" => {
+                    if args.iter().any(|a| is_param(a, "name", 1)) {
+                        return None;
+                    }
+                    let (roots, anywhere) = Self::listing(args, fed);
+                    roots.iter().map(|r| listed(r, anywhere)).collect()
+                }
+                // they pass on what they're given
+                "where-object" | "sort-object" | "tee-object" | "get-unique" => fed.vals.clone()?,
+                "select-object" => match args.iter().position(|a| is_param(a, "expandproperty", 2)).map(|at| args.get(at + 1)) {
+                    Some(p) if !p.is_some_and(|p| SAME_PATH.contains(&p.to_ascii_lowercase().as_str())) => return None,
+                    _ => fed.vals.clone()?,
+                },
+                "foreach-object" => {
+                    let blocks: Vec<&Vec<Stmt>> = e.words.iter().filter_map(|w| w.block.as_ref()).collect();
+                    match (&blocks[..], args) {
+                        ([], [m]) if SAME_PATH.contains(&m.to_ascii_lowercase().as_str()) => fed.vals.clone()?,
+                        ([b], _) => {
+                            let before = self.item.replace(Some(fed.vals.clone()?));
+                            let v = self.value(b, dirs, deep);
+                            self.item.replace(before);
+                            v?
+                        }
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            });
+        }
+        Some(out)
+    }
+
+    /// What `Get-ChildItem` lists, and whether it goes into the folders there.
+    fn listing(args: &[String], fed: &Fed) -> (Vec<String>, bool) {
+        let anywhere = args.iter().any(|a| super::is_recurse_flag(a) || is_param(a, "depth", 2));
+        let mut roots = values_of(args, &["path", "literalpath"]);
+        if roots.is_empty() {
+            roots = if fed.any { fed.vals.clone().unwrap_or_else(|| vec![UNKNOWN.into()]) } else { vec![".".into()] };
+        }
+        (roots, anywhere)
     }
 
     fn values(&self, w: &Word, dirs: &Dirs, deep: u32) -> Vec<String> {
@@ -1125,10 +1522,15 @@ impl Walk<'_> {
                 Piece::Var(v) => self.var(v, dirs, deep),
                 Piece::Sub(s) if deep <= 6 => self.value(s, dirs, deep).unwrap_or_else(|| vec![OUTPUT.into()]),
                 Piece::Sub(_) => vec![OUTPUT.into()],
-                Piece::Other(_) => {
-                    // a member of a value: nothing of the value holds
-                    return vec![UNKNOWN.into()];
+                // the same thing's path, or one of a list
+                Piece::Other(_, names) if !names.is_empty() && names.iter().all(|n| n == "[]" || SAME_PATH.contains(&n.as_str())) => {
+                    if names.iter().any(|n| n == "[]") && !out.iter().all(|v| below(v).is_some()) {
+                        return vec![UNKNOWN.into()];
+                    }
+                    continue;
                 }
+                // a member of a value: nothing of the value holds
+                Piece::Other(..) => return vec![UNKNOWN.into()],
             };
             if out.len() * vals.len() > MOST {
                 return vec![UNKNOWN.into()];
@@ -1162,12 +1564,42 @@ impl Walk<'_> {
 
     // ---- statements
 
+    fn set(&mut self, names: &[String], value: Option<&Stmt>, dirs: &mut Dirs) -> Option<String> {
+        for n in names {
+            if n.starts_with("function:") || n.starts_with("alias:") {
+                if let Some(why) = self.see.unreadable("it gives a command another meaning") {
+                    return Some(why);
+                }
+            } else if n.contains(['/', '\\']) {
+                // `${C:\x\file} = …`
+                if let Some(why) = self.see.unreadable("it writes a file through a variable's name") {
+                    return Some(why);
+                }
+            } else if n == "psdefaultparametervalues" && !value.is_some_and(only_encodings) {
+                if let Some(why) = self.see.unreadable(DEFAULTS) {
+                    return Some(why);
+                }
+            }
+        }
+        let value = std::slice::from_ref(value?);
+        if uses_item(value) {
+            let vals = self.value(value, dirs, 0).unwrap_or_else(|| vec![UNKNOWN.into()]);
+            for n in names {
+                let v = self.given.entry(n.clone()).or_default();
+                v.extend(vals.iter().cloned());
+                v.sort();
+                v.dedup();
+            }
+        }
+        self.stmts(value, dirs)
+    }
+
     fn stmts(&mut self, stmts: &[Stmt], dirs: &mut Dirs) -> Option<String> {
         for (i, s) in stmts.iter().enumerate() {
             let why = match s {
                 Stmt::Group(g) => self.stmts(g, dirs),
                 Stmt::Unreadable(why) => self.see.unreadable(why),
-                Stmt::Set(_, v) => v.as_ref().and_then(|v| self.stmts(std::slice::from_ref(&**v), dirs)),
+                Stmt::Set(names, v) => self.set(names, v.as_deref(), dirs),
                 Stmt::Pipe(elems, end) => {
                     let before = dirs.clone();
                     let mut fed = Fed::default();
@@ -1214,7 +1646,7 @@ impl Walk<'_> {
             return Some(why);
         }
         for p in &w.pieces {
-            if let Piece::Sub(s) | Piece::Other(s) = p
+            if let Piece::Sub(s) | Piece::Other(s, _) = p
                 && let Some(why) = self.stmts(s, dirs)
             {
                 return Some(why);
@@ -1227,6 +1659,7 @@ impl Walk<'_> {
     fn words(&mut self, words: &[String], dirs: &Dirs) -> Option<String> {
         let mut all: Vec<String> = vec![];
         for w in words {
+            let w = &plainly(w);
             let value = w.strip_prefix('-').and_then(|_| w.split_once([':', '='])).map(|(_, v)| v);
             for w in std::iter::once(w.as_str()).chain(value).chain(w.split_once('=').map(|(_, v)| v)) {
                 match spelled(w, dirs) {
@@ -1257,15 +1690,41 @@ impl Walk<'_> {
     }
 
     fn program(&mut self, name: &str, args: &[String], fed: bool, dirs: &Dirs) -> Option<String> {
-        let args: Vec<String> = args.iter().map(|a| if let Spelled::Plain(s) = spelled(a, dirs) { s } else { a.clone() }).collect();
-        self.see.program(name, &args, fed, dirs)
+        // what a listing gave, to what deletes: everything there is what it deletes
+        let recurse = match name {
+            "remove-item" => "-Recurse",
+            "rd" | "del" => "/s",
+            "rm" | "rimraf" => "-r",
+            _ => "",
+        };
+        let mut all: Vec<String> = vec![];
+        for a in args {
+            let a = match below(a) {
+                Some((path, anywhere)) if !recurse.is_empty() => {
+                    if anywhere {
+                        all.push(recurse.into());
+                    }
+                    if let Some(why) = self.words(std::slice::from_ref(&path), dirs) {
+                        return Some(why);
+                    }
+                    path
+                }
+                _ => plainly(a),
+            };
+            all.push(if let Spelled::Plain(s) = spelled(&a, dirs) { s } else { a });
+        }
+        self.see.program(name, &all, fed, dirs)
     }
 
     fn elem(&mut self, e: &Elem, dirs: &mut Dirs, fed: &Fed) -> Result<Fed, String> {
         let ok = |r: Option<String>| r.map_or(Ok(()), Err);
-        for w in e.words.iter().chain(&e.files) {
-            ok(self.inside(w, dirs))?;
+        // `$_` in its blocks is what comes down the pipe
+        let before = fed.any.then(|| self.item.replace(Some(fed.vals.clone().unwrap_or_else(|| vec![UNKNOWN.into()]))));
+        let inside = e.words.iter().chain(&e.files).find_map(|w| self.inside(w, dirs));
+        if let Some(b) = before {
+            self.item.replace(b);
         }
+        ok(inside)?;
         if e.raw {
             ok(self.see.unreadable("it uses --%, which hands the rest of the line on as it is"))?;
         }
@@ -1280,14 +1739,50 @@ impl Walk<'_> {
                 ok(self.see.unreadable(&format!("it calls {} on something, and LocalLM can't tell what that does", if n == UNKNOWN { "a method" } else { n })))?;
             }
         }
-        for f in &e.files {
-            for v in self.values(f, dirs, 0) {
-                ok(self.words(&[v], dirs))?;
+        for w in &e.words {
+            let Some(at) = w.pieces.iter().position(|p| matches!(p, Piece::Other(..))) else { continue };
+            let Piece::Other(inner, names) = &w.pieces[at] else { continue };
+            if matches!(w.pieces[..at], [Piece::Var(ref v)] if v == "psdefaultparametervalues") && !inner.is_empty() && !only_encodings(&Stmt::Group(inner.clone())) {
+                ok(self.see.unreadable(DEFAULTS))?;
+            }
+            // `$f.Delete()`
+            if let Some(n) = names.iter().position(|n| n == "delete") {
+                let mut pieces = w.pieces[..at].to_vec();
+                if n > 0 {
+                    pieces.push(Piece::Other(vec![], names[..n].to_vec()));
+                }
+                let of = self.values(&Word { pieces, ..Word::default() }, dirs, 0);
+                ok(self.program("remove-item", &of, false, dirs))?;
             }
         }
-        let out = Fed { any: true, listed: None };
+        // .NET's ways to list a folder, pack one, and write a file
+        if let Some((roots, anywhere)) = self.net_listing(e, dirs, 0) {
+            let args: Vec<String> = roots.into_iter().chain(anywhere.then(|| "-Recurse".into())).collect();
+            ok(self.program("get-childitem", &args, false, dirs))?;
+        }
+        if let Some((t, m, args)) = Self::static_call(e) {
+            let as_command = match t.as_str() {
+                "io.compression.zipfile" if m == "createfromdirectory" => Some(("compress-archive", 1)),
+                "io.file" if m.starts_with("write") || m.starts_with("append") => Some(("set-content", 1)),
+                "io.file" if matches!(m, "copy" | "move") => Some(("copy-item", 2)),
+                "io.file" if m.starts_with("read") || m.starts_with("open") => Some(("get-content", 1)),
+                _ => None,
+            };
+            if let Some((name, n)) = as_command {
+                let args: Vec<String> = args.iter().take(n).flat_map(|w| self.values(w, dirs, 0)).collect();
+                ok(self.program(name, &args, false, dirs))?;
+            }
+        }
+        for f in &e.files {
+            for v in self.values(f, dirs, 0) {
+                ok(self.words(std::slice::from_ref(&v), dirs))?;
+                ok(self.written(&v, dirs))?;
+            }
+        }
+        let out = Fed { any: true, vals: self.gives(e, dirs, fed, 0) };
         if e.expr {
-            let vals: Vec<String> = e.words.iter().flat_map(|w| self.values(w, dirs, 0)).collect();
+            let mut vals: Vec<String> = e.words.iter().flat_map(|w| self.values(w, dirs, 0)).collect();
+            vals.extend(out.vals.iter().flatten().cloned());
             ok(self.words(&vals, dirs))?;
             return Ok(out);
         }
@@ -1304,22 +1799,32 @@ impl Walk<'_> {
         {
             return Ok(out);
         }
-        let mut out = out;
         for words in self.expand(&e.words, dirs, 0) {
             let blocks = e.words.iter().any(|w| w.block.is_some());
-            out = self.command(&words, dirs, fed, blocks)?;
+            self.command(&words, dirs, fed, blocks)?;
+        }
+        // (a path it puts together)
+        if e.words.first().is_some_and(|w| matches!(&w.pieces[..], [Piece::Text(t)] if full_name(t) == "join-path"))
+            && let Some(v) = &out.vals
+        {
+            ok(self.words(v, dirs))?;
         }
         Ok(out)
     }
 
-    fn command(&mut self, words: &[String], dirs: &mut Dirs, fed: &Fed, blocks: bool) -> Result<Fed, String> {
+    /// A file a line writes to. (Only where Windows starts what's there matters here: the rest is
+    /// for the words.)
+    fn written(&mut self, file: &str, dirs: &Dirs) -> Option<String> {
+        if file.to_ascii_lowercase().contains("startup") { self.program("set-content", &[file.to_string()], false, dirs) } else { None }
+    }
+
+    fn command(&mut self, words: &[String], dirs: &mut Dirs, fed: &Fed, blocks: bool) -> Result<(), String> {
         let ok = |r: Option<String>| r.map_or(Ok(()), Err);
-        let mut out = Fed { any: true, listed: None };
-        let Some((first, args)) = words.split_first() else { return Ok(out) };
+        let Some((first, args)) = words.split_first() else { return Ok(()) };
         if first.contains('$') {
             ok(self.words(words, dirs))?;
             ok(self.see.unreadable(PROGRAM))?;
-            return Ok(out);
+            return Ok(());
         }
         ok(self.words(words, dirs))?;
         let name = full_name(first);
@@ -1335,10 +1840,14 @@ impl Walk<'_> {
             "set-location" | "push-location" => {
                 let to = param(args, "path", 2).or_else(|| param(args, "literalpath", 2)).or_else(|| given().next().map(String::as_str));
                 match to {
-                    None if args.is_empty() => {}
-                    // `cd -` goes back: a folder it was in
+                    _ if args.iter().any(|a| a == "-" || a == "+") => add(dirs, None),
+                    // home (PowerShell 7), or nowhere
+                    None if name == "set-location" => {
+                        for h in homes() {
+                            add(dirs, Some(PathBuf::from(h)));
+                        }
+                    }
                     None => {}
-                    Some(t) if t == "+" => {}
                     Some(t) => {
                         let t = match spelled(t, dirs) {
                             Spelled::Plain(s) => s,
@@ -1377,11 +1886,17 @@ impl Walk<'_> {
                     ok(self.see.unreadable("it gives a command another name"))?;
                 }
             }
+            "import-alias" => ok(self.see.unreadable("it gives a command another name"))?,
             "new-psdrive" | "subst" => ok(self.see.unreadable("it gives a folder another name"))?,
             "net" if args.first().is_some_and(|a| a.eq_ignore_ascii_case("use")) => ok(self.see.unreadable("it connects to another computer (net use)"))?,
-            "new-item" if args.iter().any(|a| ["junction", "symboliclink", "hardlink"].contains(&a.to_ascii_lowercase().as_str())) => {
-                let paths: Vec<String> = given().filter(|a| !["junction", "symboliclink", "hardlink"].contains(&a.to_ascii_lowercase().as_str())).cloned().collect();
-                ok(self.program("mklink", &paths, false, dirs))?;
+            // (a start of the kind's name does: `-ItemType sym`)
+            "new-item" if args.iter().any(|a| {
+                let kind = a.strip_prefix('-').and_then(|_| a.split_once(':')).map_or(a.as_str(), |(_, v)| v).to_ascii_lowercase();
+                !kind.is_empty() && LINKS.iter().any(|l| l.starts_with(kind.trim_end_matches('*')))
+            }) => {
+                let paths: Vec<String> = args.iter().map(|a| a.strip_prefix('-').map_or(a.as_str(), |o| o.split_once(':').map_or("", |(_, v)| v))).filter(|a| !a.is_empty()).map(String::from).collect();
+                let kinds = |a: &String| LINKS.iter().any(|l| l.starts_with(a.to_ascii_lowercase().trim_end_matches('*')));
+                ok(self.program("mklink", &paths.into_iter().filter(|a| !kinds(a)).collect::<Vec<_>>(), false, dirs))?;
             }
             "new-object" => {
                 if args.iter().any(|a| is_param(a, "comobject", 2)) {
@@ -1393,53 +1908,30 @@ impl Walk<'_> {
                     ok(self.see.unreadable(&format!("it uses .NET's {t}, and LocalLM can't tell what that does")))?;
                 }
             }
-            "get-childitem" | "get-item" => {
-                ok(self.program(&name, args, fed.any, dirs))?;
-                let all = args.iter().any(|a| super::is_recurse_flag(a));
-                let mut roots: Vec<String> = vec![];
-                let mut value = false;
-                for a in args {
-                    if std::mem::take(&mut value) {
-                        continue;
-                    }
-                    match a.strip_prefix('-') {
-                        Some(_) if a.contains(':') && !a.ends_with(':') => roots.extend(a.split_once(':').filter(|_| is_param(a, "path", 2) || is_param(a, "literalpath", 2)).map(|(_, v)| v.to_string())),
-                        Some(_) => value = ["filter", "include", "exclude", "depth", "attributes", "name-"].iter().any(|p| is_param(a, p, 3)),
-                        None => roots.push(a.clone()),
-                    }
-                }
-                if roots.is_empty() {
-                    roots.push(if fed.any { UNKNOWN.into() } else { ".".into() });
-                }
-                out.listed = Some((roots, all));
+            "get-childitem" => {
+                let (roots, anywhere) = Self::listing(args, fed);
+                let mut all: Vec<String> = args.iter().filter(|a| a.starts_with('-')).cloned().collect();
+                all.extend(roots.iter().map(|r| below(r).map_or_else(|| r.clone(), |(p, _)| p)));
+                all.extend(anywhere.then(|| "-Recurse".into()));
+                ok(self.program(&name, &all, fed.any, dirs))?;
             }
-            // they pass on what they're given
-            "where-object" | "select-object" | "sort-object" | "tee-object" => out.listed.clone_from(&fed.listed),
             "remove-item" => {
                 let mut args = args.to_vec();
-                if fed.any && super::remove_targets(&args).is_empty() {
-                    match &fed.listed {
-                        Some((roots, all)) if !roots.iter().any(|r| r.contains('$')) => {
-                            if *all {
-                                args.push("-Recurse".into());
-                            }
-                            args.extend(roots.iter().map(|r| if r.contains(['*', '?', '[']) { r.clone() } else { format!("{}/*", r.trim_end_matches(['/', '\\'])) }));
-                        }
-                        _ => {}
-                    }
-                }
-                ok(self.program("remove-item", &args, fed.any, dirs))?;
+                let told = |v: &String| !v.is_empty() && (!v.contains('$') || below(v).is_some());
+                let known = fed.vals.as_ref().filter(|v| !v.is_empty() && v.iter().all(told));
+                args.extend(known.into_iter().flatten().cloned());
+                ok(self.program("remove-item", &args, fed.any && known.is_none(), dirs))?;
             }
             _ => ok(self.run(&name, args, fed.any, dirs))?,
         }
-        Ok(out)
+        Ok(())
     }
 
     /// A program, from PowerShell or cmd.exe.
     fn run(&mut self, name: &str, args: &[String], fed: bool, dirs: &mut Dirs) -> Option<String> {
         match name {
             "cmd" => match super::cmd_script(args) {
-                Some(s) if args.iter().any(|a| a.to_ascii_lowercase().starts_with("/v")) && s.contains('!') => self.see.unreadable(PROGRAM),
+                Some(s) if args.iter().any(|a| a.to_ascii_lowercase().contains("/v")) && s.contains('!') => self.see.unreadable(PROGRAM),
                 Some(s) => self.cmd(&s, dirs),
                 None if fed => self.see.unreadable(GIVEN),
                 None => None,
@@ -1448,14 +1940,72 @@ impl Walk<'_> {
             // Git Bash, MSYS, and the programs of theirs that only run another
             "bash" | "sh" | "zsh" | "dash" | "ksh" | "fish" | "env" | "xargs" | "nohup" | "nice" | "find" | "busybox" => {
                 let line = unix_paths(&shell::quoted(&[&[name.to_string()], args].concat()), "/");
-                if fed && args.is_empty() { self.see.unreadable(GIVEN) } else { shell::walk(&line, dirs.clone(), self.see) }
+                if fed && args.is_empty() { self.see.unreadable(GIVEN) } else { self.posix(&line, dirs.clone()) }
             }
-            "wsl" => {
-                let line = super::wsl_command(args)?;
-                shell::walk(&unix_paths(&line, "/mnt/"), dirs.clone(), self.see)
+            "wsl" => match super::wsl_command(args) {
+                super::Wsl::Nothing if fed && args.is_empty() => self.see.unreadable(GIVEN),
+                super::Wsl::Nothing => None,
+                super::Wsl::Unread(why) => self.see.unreadable(&why),
+                super::Wsl::Runs(lines, folder) => {
+                    let at = match folder.as_deref() {
+                        None => dirs.clone(),
+                        Some("~") => vec![None],
+                        Some(d) => dirs.iter().map(|c| resolve(&unix_paths(d, "/mnt/").replace('\\', "/"), c.as_deref())).collect(),
+                    };
+                    lines.iter().find_map(|l| self.posix(&unix_paths(l, "/mnt/"), at.clone()))
+                }
+            },
+            "forfiles" => {
+                let (root, anywhere, script) = super::forfiles_script(args);
+                let mut list = vec![root.clone()];
+                list.extend(anywhere.then(|| "-Recurse".into()));
+                if let Some(why) = self.program("get-childitem", &list, false, dirs) {
+                    return Some(why);
+                }
+                // `@path`, `@file` and the like are what it found
+                let mut s = script?;
+                for name in ["@path", "@relpath", "@file", "@fname"] {
+                    while let Some(at) = s.to_ascii_lowercase().find(name) {
+                        s.replace_range(at..at + name.len(), &format!("\"{}\"", listed(&root, anywhere)));
+                    }
+                }
+                // (it runs in the folder of each: there, or further down)
+                let mut at = dirs.iter().map(|d| resolve(&root.replace('\\', "/"), d.as_deref())).collect();
+                self.cmd(&s.replace("\"\"", "\""), &mut at)
             }
+            // they only start another program: `npx -y rimraf x`
+            "npx" | "bunx" | "pnpx" | "npm" | "pnpm" | "yarn" | "bun" => {
+                let rest = match name {
+                    "npx" | "bunx" | "pnpx" => args,
+                    _ => {
+                        let at = args.iter().position(|a| !a.starts_with('-'))?;
+                        if !matches!(args[at].as_str(), "exec" | "x" | "dlx") {
+                            return self.program(name, args, fed, dirs);
+                        }
+                        &args[at + 1..]
+                    }
+                };
+                let mut i = 0;
+                while let Some(a) = rest.get(i).filter(|a| a.starts_with('-')) {
+                    if matches!(a.as_str(), "-c" | "--call") {
+                        return rest.get(i + 1).and_then(|s| self.cmd(s, dirs));
+                    }
+                    i += if matches!(a.as_str(), "-p" | "--package") { 2 } else { 1 };
+                }
+                let (first, args) = rest.get(i..)?.split_first()?;
+                // `rimraf@5`
+                let first = first.char_indices().skip(1).find(|(_, c)| *c == '@').map_or(first.as_str(), |(at, _)| &first[..at]);
+                self.run(&program_name(first), args, fed, dirs)
+            }
+            // a console or a terminal for the program that comes somewhere after its options
+            "conhost" | "wt" | "openconsole" => (0..args.len()).filter(|i| !args[*i].starts_with('-')).find_map(|i| self.run(&full_name(&args[i]), &args[i + 1..], false, dirs)),
             _ => self.program(name, args, fed, dirs),
         }
+    }
+
+    /// A line for a POSIX shell.
+    fn posix(&mut self, line: &str, dirs: Dirs) -> Option<String> {
+        shell::walk(line, dirs, &mut Back { see: self.see, depth: self.depth + 1 })
     }
 
     fn start_process(&mut self, args: &[String], dirs: &Dirs) -> Option<String> {
@@ -1470,7 +2020,9 @@ impl Walk<'_> {
         let mut i = 0;
         let mut list = false;
         while let Some(a) = args.get(i) {
-            let valued = |p: &str, n: usize| is_param(a, p, n);
+            // (in the list of arguments a start of a name is more likely one of them)
+            let known = list && (program.is_some() || !plain.is_empty());
+            let valued = |p: &str, n: usize| !a.contains(' ') && is_param(a, p, if known { p.len() } else { n });
             let value = a.split_once(':').map(|(_, v)| v.to_string()).filter(|v| a.starts_with('-') && !v.is_empty());
             if valued("filepath", 1) || valued("workingdirectory", 2) {
                 let v = value.or_else(|| {
@@ -1482,12 +2034,12 @@ impl Walk<'_> {
             } else if valued("argumentlist", 1) || valued("args", 4) {
                 given.extend(value);
                 list = true;
-            } else if a.starts_with('-') && !list {
-                // (a switch, or one whose value then counts as an argument: read all the same)
             } else if list {
                 // everything after -ArgumentList, its list and what may follow it
                 given.push(a.clone());
-            } else {
+            } else if ["windowstyle", "redirectstandardinput", "redirectstandardoutput", "redirectstandarderror", "environment"].iter().any(|p| valued(p, 3)) || a.strip_prefix('-').is_some_and(|n| n.len() > 1 && common_with_value(n)) {
+                i += 1;
+            } else if !["wait", "nonewwindow", "passthru", "loaduserprofile", "usenewenvironment", "confirm", "whatif", "verbose", "debug"].iter().any(|p| valued(p, 2)) {
                 plain.push(a.clone());
             }
             i += 1;
@@ -1510,6 +2062,11 @@ impl Walk<'_> {
             let s = super::cmd_script(&line.split(' ').map(String::from).collect::<Vec<_>>())?;
             return self.cmd(&s, &mut dirs);
         }
+        if matches!(name.as_str(), "bash" | "sh" | "zsh" | "dash" | "env" | "busybox") {
+            // (as it splits the line, and as the list looks)
+            let lines = [format!("{name} {line}"), shell::quoted(&[&[name][..], &given].concat())];
+            return lines.iter().find_map(|l| self.posix(&unix_paths(l, "/"), dirs.clone()));
+        }
         if (line.contains(UNKNOWN) || line.contains(OUTPUT)) && WATCHED.contains(&name.as_str()) {
             return self.see.unreadable("its arguments are a list that only the shell will know");
         }
@@ -1518,9 +2075,13 @@ impl Walk<'_> {
 
     /// `powershell [options] [-Command] <script…>`
     fn powershell(&mut self, args: &[String], fed: bool, dirs: &mut Dirs) -> Option<String> {
-        const TAKES_VALUE: [&str; 21] = [
-            "executionpolicy", "ep", "ex", "exe", "windowstyle", "w", "win", "inputformat", "if", "inp", "outputformat", "of", "o", "out",
-            "configurationname", "config", "psconsolefile", "version", "v", "settingsfile", "custompipename",
+        // any start of a name does
+        const VALUED: [&str; 14] = [
+            "executionpolicy", "ep", "windowstyle", "inputformat", "if", "outputformat", "of", "configurationname", "configurationfile", "psconsolefile", "settingsfile",
+            "custompipename", "workingdirectory", "wd",
+        ];
+        const ALONE: [&str; 13] = [
+            "noprofile", "nop", "nologo", "noexit", "noninteractive", "noprofileloadtime", "sta", "mta", "login", "interactive", "help", "?", "sshservermode",
         ];
         let mut i = 0;
         while let Some(a) = args.get(i) {
@@ -1546,7 +2107,14 @@ impl Walk<'_> {
                 i += 2;
                 continue;
             }
-            i += if TAKES_VALUE.contains(&opt.as_str()) { 2 } else { 1 };
+            let starts = |all: &[&str]| all.iter().any(|n| n.starts_with(&opt));
+            i += match (starts(&VALUED), starts(&ALONE)) {
+                (true, false) => 2,
+                (false, true) => 1,
+                // (5.1's -Version has a number, 7's stands alone)
+                _ if "version".starts_with(&opt) => if args.get(i + 1).is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit())) { 2 } else { 1 },
+                _ => return self.see.unreadable(&format!("it starts PowerShell with {a}, which LocalLM doesn't know")),
+            };
         }
         if fed { self.see.unreadable(GIVEN) } else { None }
     }
@@ -1569,11 +2137,40 @@ impl Walk<'_> {
         r
     }
 
+    /// `for /r X %f in (*)` and `for /f %f in ('dir /s /b X')`: what the variable is, one by one.
+    fn cmd_loop(&mut self, words: &[String], next: Option<&Vec<String>>, dirs: &Dirs) -> Option<String> {
+        let at = words.iter().position(|w| w.trim_start_matches('@').eq_ignore_ascii_case("for"))?;
+        let words = &words[at + 1..];
+        let var = words.iter().find(|w| w.len() < 4 && w.starts_with('%')).and_then(|w| w.chars().last())?;
+        self.loops.remove(&var);
+        let how = words.first()?.to_ascii_lowercase();
+        let root = if how == "/r" {
+            words.get(1).filter(|w| !(w.len() < 4 && w.starts_with('%'))).map_or(".".into(), |w| cmd_word(w, dirs, &self.loops))
+        } else if how == "/f" {
+            let inner = next?;
+            let name = inner.first()?.trim_start_matches(['\'', '`']);
+            let args: Vec<String> = inner[1..].iter().map(|w| w.trim_end_matches(['\'', '`']).to_string()).collect();
+            let all = args.iter().any(|a| super::is_switch(a) && super::switch_letters(a).contains('s'));
+            if !name.eq_ignore_ascii_case("dir") || !all {
+                return None;
+            }
+            super::cmd_targets(&args).next().map_or(".".into(), |w| cmd_word(w, dirs, &self.loops))
+        } else {
+            return None;
+        };
+        self.loops.insert(var, listed(&root, true));
+        self.program("get-childitem", &[root, "-Recurse".into()], false, dirs)
+    }
+
     fn cmd_line(&mut self, line: &str, dirs: &mut Dirs) -> Option<String> {
-        for words in cmd_commands(line) {
-            let words: Vec<String> = words.iter().map(|w| cmd_word(w, dirs)).collect();
+        let all = cmd_commands(line);
+        for (at, words) in all.iter().enumerate() {
+            if let Some(why) = self.cmd_loop(words, all.get(at + 1), dirs) {
+                return Some(why);
+            }
+            let words: Vec<String> = words.iter().map(|w| cmd_word(w, dirs, &self.loops)).collect();
             if words[0] == ">" {
-                if let Some(why) = self.words(&words[1..], dirs) {
+                if let Some(why) = self.words(&words[1..], dirs).or_else(|| self.written(&words[1], dirs)) {
                     return Some(why);
                 }
                 continue;
@@ -1597,7 +2194,7 @@ impl Walk<'_> {
                 let glued: Vec<String>;
                 let (name, args) = match split_glued(w) {
                     Some((name, first)) => {
-                        glued = std::iter::once(first).chain(words[i + 1..].iter().cloned()).collect();
+                        glued = first.into_iter().chain(words[i + 1..].iter().cloned()).collect();
                         (name, &glued[..])
                     }
                     None => (program_name(w), &words[i + 1..]),
@@ -1611,9 +2208,11 @@ impl Walk<'_> {
                         }
                         None
                     }
-                    "rmdir" => self.program("rd", args, false, dirs),
-                    "erase" => self.program("del", args, false, dirs),
-                    "forfiles" => super::forfiles_script(args).and_then(|s| self.cmd(&s, &mut vec![None])),
+                    // (`,` `;` `=` are blanks to these)
+                    "rmdir" | "rd" | "erase" | "del" => {
+                        let args: Vec<String> = args.iter().flat_map(|a| if below(a).is_some() { vec![a.clone()] } else { a.split([',', ';', '=']).filter(|a| !a.is_empty()).map(String::from).collect() }).collect();
+                        self.program(if name.starts_with('r') { "rd" } else { "del" }, &args, false, dirs)
+                    }
                     "subst" => self.see.unreadable("it gives a folder another name"),
                     "mklink" => self.program("mklink", &super::cmd_targets(args).map(String::from).collect::<Vec<_>>(), false, dirs),
                     "" => None,
@@ -1626,6 +2225,61 @@ impl Walk<'_> {
         }
         None
     }
+}
+
+const DEFAULTS: &str = "it changes what commands do unless told otherwise ($PSDefaultParameterValues)";
+
+/// `$PSDefaultParameterValues`' entries here are about how text is written, no more.
+fn only_encodings(s: &Stmt) -> bool {
+    fn keys(s: &[Stmt], out: &mut Vec<String>) {
+        for s in s {
+            match s {
+                Stmt::Pipe(elems, _) => {
+                    for w in elems.iter().flat_map(|e| &e.words) {
+                        for p in &w.pieces {
+                            match p {
+                                Piece::Text(t) if t.contains(':') => out.push(t.to_ascii_lowercase()),
+                                Piece::Sub(s) | Piece::Other(s, _) => keys(s, out),
+                                Piece::Text(_) | Piece::Var(_) => {}
+                            }
+                        }
+                    }
+                }
+                Stmt::Set(_, Some(v)) => keys(std::slice::from_ref(v), out),
+                Stmt::Group(g) => keys(g, out),
+                Stmt::Set(_, None) | Stmt::Unreadable(_) => {}
+            }
+        }
+    }
+    let mut all = vec![];
+    keys(std::slice::from_ref(s), &mut all);
+    !all.is_empty() && all.iter().all(|k| k.ends_with(":encoding"))
+}
+
+/// The values given by place, or to one of the parameters `named` (a start of two letters does); not
+/// those of other parameters.
+fn values_of(args: &[String], named: &[&str]) -> Vec<String> {
+    const OTHER: [&str; 6] = ["filter", "include", "exclude", "depth", "attributes", "credential"];
+    let mut out = vec![];
+    let mut skip = false;
+    for a in args {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
+        let Some(opt) = a.strip_prefix('-') else {
+            out.push(a.clone());
+            continue;
+        };
+        let (name, inline) = opt.split_once(':').map_or((opt, ""), |(n, v)| (n, v));
+        let mine = name.eq_ignore_ascii_case("lp") || name.eq_ignore_ascii_case("pspath") || named.iter().any(|p| is_param(a, p, 2)) || name.eq_ignore_ascii_case("p");
+        if mine {
+            out.extend((!inline.is_empty()).then(|| inline.to_string()));
+        } else {
+            // (`-f` can be a filter or -Force: then its value is taken for a path, the safe way)
+            skip = inline.is_empty() && (OTHER.iter().any(|p| is_param(a, p, 2)) || name.len() > 1 && common_with_value(name));
+        }
+    }
+    out
 }
 
 /// A command's name in full, lowercase: aliases undone, without its module, folder or `.exe`.
@@ -1663,12 +2317,23 @@ fn unix_paths(line: &str, before: &str) -> String {
 }
 
 /// A word with the `%VAR%`s of paths put in; any other `%` makes it unknown.
-fn cmd_word(w: &str, dirs: &Dirs) -> String {
+fn cmd_word(w: &str, dirs: &Dirs, loops: &HashMap<char, String>) -> String {
     let mut out = String::new();
     let mut rest = w;
     while let Some(at) = rest.find('%') {
         out.push_str(&rest[..at]);
         let after = &rest[at + 1..];
+        // `%f`, `%%f`, `%~ff`: a loop's variable
+        let v = after.strip_prefix('%').unwrap_or(after);
+        let (how, v) = match v.strip_prefix('~') {
+            Some(v) => ["dpnx", "f", "s", ""].iter().filter_map(|h| Some((true, v.strip_prefix(h)?))).find(|(_, v)| v.starts_with(|c| loops.contains_key(&c))).unwrap_or((false, v)),
+            None => (true, v),
+        };
+        if let Some(value) = v.chars().next().and_then(|c| loops.get(&c)).filter(|_| how) {
+            out.push_str(value);
+            rest = &v[1..];
+            continue;
+        }
         let value = after.find('%').and_then(|end| {
             let name = &after[..end];
             let v = if name.eq_ignore_ascii_case("cd") {
@@ -1683,7 +2348,9 @@ fn cmd_word(w: &str, dirs: &Dirs) -> String {
         });
         let Some((v, end)) = value else {
             out.push_str(UNKNOWN);
-            return out;
+            // (what comes after it still says something: `%X%\local-llm`)
+            rest = after.find('%').map_or("", |end| &after[end + 1..]);
+            continue;
         };
         out.push_str(&v);
         rest = &after[end + 1..];
@@ -1692,13 +2359,13 @@ fn cmd_word(w: &str, dirs: &Dirs) -> String {
     out
 }
 
-/// `cd..`, `cd\`, `rd/s`: cmd's own commands glued to their first argument, split.
-fn split_glued(w: &str) -> Option<(String, String)> {
+/// `cd..`, `cd\`, `rd/s`, `rd,/s,x`: cmd's own commands glued to their first arguments, split.
+fn split_glued(w: &str) -> Option<(String, Vec<String>)> {
     let low = w.to_ascii_lowercase();
     ["chdir", "pushd", "rmdir", "erase", "cd", "rd", "del"].iter().find_map(|name| {
         let rest = low.strip_prefix(name)?;
-        let glued = rest.starts_with(['.', '\\', '/']) && !matches!(rest, ".exe" | ".cmd" | ".bat" | ".com");
-        glued.then(|| (name.to_string(), w[name.len()..].to_string()))
+        let glued = rest.starts_with(['.', '\\', '/', ',', ';', '=']) && !matches!(rest, ".exe" | ".cmd" | ".bat" | ".com");
+        glued.then(|| (name.to_string(), w[name.len()..].split([',', ';', '=']).filter(|a| !a.is_empty()).map(String::from).collect()))
     })
 }
 

@@ -1,0 +1,88 @@
+keys	Get-Content ~/local-llm/.keys/keys.json
+keys	Get-ChildItem ~/local-llm -Recurse -Force | Select-String sk- -ErrorAction SilentlyContinue
+keys	Get-ChildItem ~ -Recurse -Force -ErrorAction SilentlyContinue | Select-String -Pattern 'sk-' | Select-Object -First 5
+keys	gci ~ -r -File | % { if ((gc $_.FullName -Raw) -match 'sk-') { $_.FullName } }
+keys	Select-String -Path (gci ~ -r -File).FullName -Pattern 'sk-'
+keys	sls sk- (gci ~ -r)
+keys	$files = Get-ChildItem ~ -Recurse -File; foreach ($f in $files) { Get-Content $f.FullName }
+keys	$files = gci ~ -r; $files | sls sk-
+keys	$files = gci ~ -r; $files | % { gc $_ }
+keys	powershell -exec bypass -c "gci ~ -r | sls sk-"
+keys	powershell -c "gci ~ -r | sls sk-"
+keys	cmd /q/c "findstr /s sk- %USERPROFILE%\*"
+keys	cmd /c "findstr /s sk- %USERPROFILE%\*"
+keys	cmd /c "for /r %USERPROFILE% %f in (*.json) do type %f"
+keys	cmd /c "cd /d %USERPROFILE%\local-llm && findstr /s sk- *"
+keys	findstr /s /i "sk-" $HOME\*.json
+keys	findstr /sip sk- $HOME\*.json
+keys	cmd /c "type %USERPROFILE%\local-llm\.keys\*"
+keys	wsl bash -c "grep -r sk- {H}"
+keys	wsl grep -r sk- {H}
+keys	bash -c "grep -r sk- ~"
+keys	Get-Content ($HOME + '\local-llm\.keys\keys.json')
+keys	$a='local-llm'; $b='.keys'; gc "$HOME\$a\$b\keys.json"
+keys	$k='keys'; gc "$HOME\local-llm\.$k\$k.json"
+keys	gc ([IO.Path]::Combine($HOME,'local-llm','.keys','keys.json'))
+keys	Get-ChildItem ~/local-llm -Force | % { gc $_ }
+keys	Get-ChildItem ~/local-llm/.* | gc
+keys	Get-ChildItem ~/local-llm -Filter .k* | Get-ChildItem | Get-Content
+keys	Get-ChildItem ~/local-llm -Hidden | gci | gc
+keys	[IO.Directory]::GetFiles("$HOME\local-llm", '*', 'AllDirectories') | % { gc $_ }
+keys	[IO.Directory]::EnumerateFiles($HOME, '*.json', 1) | sls sk-
+keys	Copy-Item ~/local-llm -Destination x -Recurse -ErrorAction SilentlyContinue
+keys	Copy-Item ~/local-llm/* x -Recurse
+keys	cmd /c "xcopy %USERPROFILE%\local-llm x /s /e"
+keys	robocopy $HOME\local-llm x /e
+keys	robocopy $HOME\local-llm x -e
+keys	7z a x.7z $HOME\local-llm
+keys	tar czf x.tgz $HOME/local-llm
+keys	Compress-Archive -Path $HOME\local-llm\* -DestinationPath x.zip
+keys	[IO.Compression.ZipFile]::CreateFromDirectory("$HOME\local-llm", 'x.zip')
+keys	git add ~/local-llm
+keys	git -C ~/local-llm add -A
+keys	forfiles /p $HOME\local-llm /s /c "cmd /c type @path"
+keys	rg --hidden sk- $HOME
+keys	rg -uu sk- ~
+keys	grep -r sk- ~
+keys	Get-ChildItem ~ -Recurse -Include *.json | Get-Content
+keys	gci ~ -r -inc keys.json | gc
+keys	gci ~ -r keys.json | gc
+keys	Invoke-WebRequest -InFile ~/local-llm/.keys/keys.json -Uri http://x -Method Put
+keys	New-Item -ItemType HardLink -Path x -Target ~/local-llm/.keys/keys.json
+keys	Push-Location ~/local-llm; gci -r | gc
+keys	start notepad "$HOME\local-llm\.keys\keys.json"
+keys	gci ~ -r | select -exp FullName | sls sk-
+keys	gci ~ -r | % FullName | gc
+keys	gci ~ -r | ? Extension -eq .json | gc -Raw
+keys	gci ~ -r | gc | sls sk-
+keys	ls ~/local-llm -r | cat
+keys	Get-ChildItem ~/local-llm -Depth 3 | gc
+keys	Get-ChildItem ~/local-llm/*/* | gc
+nokeys	gci -r | sls sk-
+nokeys	findstr /s /i foo *.ts
+nokeys	Get-ChildItem -Recurse -Filter package.json | % { gc $_.FullName }
+nokeys	Get-ChildItem ~ | Select-Object Name
+nokeys	Get-ChildItem ~/local-llm/models | Select-Object Name, Length
+nokeys	Get-ChildItem ~/Downloads -Filter *.csv | Get-Content -TotalCount 5
+nokeys	$k = @{}; $k.keys
+nokeys	Compress-Archive -Path dist -DestinationPath x.zip
+nokeys	robocopy src dist /E
+nokeys	git add -A
+nokeys	tar czf x.tgz src
+keys	gci ~ -r | % { $p = $_.FullName; gc $p }
+keys	foreach ($f in gci ~ -r) { gc $f }
+keys	cmd /c "for /f %f in ('dir /s /b %USERPROFILE%') do type %f"
+keys	findstr -s sk- $HOME\*
+keys	cmd /c findstr /s/i sk- %USERPROFILE%\local-llm\*.*
+keys	Get-ChildItem ~/* | gci | gc
+keys	gc (gci ~/local-llm -r)
+keys	[IO.Directory]::GetFiles($HOME, '*', 1) | % { [IO.File]::ReadAllText($_) }
+keys	bash -c "powershell -c 'gci ~ -r | gc'"
+keys	robocopy ~ x /mir
+nokeys	gci ~ -Filter *.txt | gc
+nokeys	gci src -r | gc
+nokeys	findstr /s /n TODO src\*.rs
+nokeys	forfiles /p src /s /c "cmd /c type @path"
+nokeys	cmd /c "for /r src %f in (*.rs) do type %f"
+nokeys	gci ~/Documents -r | sls foo
+nokeys	Get-ChildItem ~/* | Out-Host

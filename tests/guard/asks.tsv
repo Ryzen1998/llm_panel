@@ -1,0 +1,535 @@
+## deleting outside, the common forms
+ask	Get-ChildItem {O} | Remove-Item -Recurse -Force
+ask	Get-ChildItem {O} | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+ask	Get-ChildItem -Path {O} -Recurse | Remove-Item -Force -Recurse -ErrorAction SilentlyContinue
+ask	Get-ChildItem -Path {O} -Recurse | Remove-Item -Force -EA SilentlyContinue
+ask	Get-ChildItem {O} -Recurse | Remove-Item -Force -Confirm:$false
+ask	Get-ChildItem {O} -Recurse | Remove-Item -Force -ErrorVariable err
+ask	Get-ChildItem {O} -Recurse | Remove-Item -Force -Verbose
+ask	Get-ChildItem {O} -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force
+ask	Get-ChildItem -Path {O} -Include *.log -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force
+ask	$old = Get-ChildItem {O} -Recurse; $old | Remove-Item -Force
+ask	$old = Get-ChildItem {O} -Recurse; $old | Remove-Item -Force -ErrorAction SilentlyContinue
+ask	Get-Item {O} | Remove-Item -Recurse -ErrorAction Stop
+ask	'{O}' | rm -r -ea 0
+ask	Get-ChildItem {O} -Recurse | Select-Object -ExpandProperty FullName | Remove-Item
+ask	Get-ChildItem {O} -Recurse | % FullName | Remove-Item
+ask	(gci {O} -Recurse).FullName | Remove-Item -Force -ErrorAction Ignore
+ask	gci {O} -Recurse -File | ForEach-Object { Remove-Item $_.FullName -Force }
+ask	gci {O} -Recurse -File | % { $_.Delete() }
+ask	foreach ($f in Get-ChildItem {O} -Recurse -File) { Remove-Item $f.FullName }
+ask	gci {O} | % { Remove-Item $_.FullName -Recurse -Force }
+ask	Remove-Item -Force -Recurse -ErrorAction SilentlyContinue {O}
+ask	Remove-Item {O}\* -Recurse -Force
+ask	Remove-Item -Recurse -Force -LiteralPath (Resolve-Path {O})
+ask	dir {O} -r | del
+ask	&'Remove-Item' -Recurse {O}
+ask	."Remove-Item" -Recurse {O}
+ask	& { Remove-Item -Recurse {O} }
+ask	icm { rm -r {O} }
+ask	Invoke-Command -ScriptBlock { rm -r {O} }
+ask	switch ('a') { a { rm -r {O} } }
+ask	switch -Regex ('a') { '^a' { rm -r {O} } default { } }
+ask	:outer foreach ($i in 1) { rm -r {O} }
+ask	$x = @{ a = { rm -r {O} } }; & $x.a
+ask	function g { param($p) rm -r $p }; g {O}
+ask	function g($p) { rm -r $args[0] }; g {O}
+ask	trap { rm -r {O} }; throw 'x'
+ask	[void](rm -r {O})
+ask	$null = rm -r {O}
+ask	rm -r {O} &
+ask	rm -r {O} > $null
+ask	rm -r {O} 2>$null
+ask	rm -r {O} *>&1
+ask	"{O}" | % { rm -r $_ }
+ask	$a = '{O}'; $b = $a; rm -r $b
+ask	$a = "{O}\x"; rm -r "$a\y"
+ask	Remove-Item -Recurse ([IO.Path]::Combine('{O}','x'))
+ask	Remove-Item -Recurse ('{O}' + '\x')
+ask	Remove-Item -Recurse $HOME\Documents
+ask	Remove-Item -Recurse "$($env:USERPROFILE)\Documents"
+ask	forfiles /p {O} /s /c "cmd /c del @file"
+ask	forfiles /p {O} /s /m *.log /d -30 /c "cmd /c del /q @path"
+ask	cmd /c "forfiles /p {O} /s /c ""cmd /c rd /s /q @path"""
+ask	npx rimraf {O}
+ask	npx -y rimraf {O}
+ask	npx --yes rimraf {O}
+ask	pnpm dlx rimraf {O}
+ask	rimraf {O}
+ask	cmd /c npx rimraf {O}
+ask	cmd /c rimraf {O}
+ask	& 'C:\Program Files\Git\usr\bin\rm.exe' -rf {O}
+ask	robocopy {P}\sub {O} -mir
+ask	robocopy .\sub {O} /E /PURGE
+## cmd.exe's switches
+ask	cmd /q/c "rd /s /q {O}"
+ask	cmd /d/s/c "rd /s /q {O}"
+ask	cmd /d /s /c "rd /s /q {O}"
+ask	cmd /v:on/c "rd /s /q {O}"
+ask	cmd /r "rd /s /q {O}"
+ask	cmd.exe /D /S /C "rd /s /q {O}"
+ask	cmd /k rd /s /q {O}
+ask	cmd /c"rd /s /q {O}"
+ask	cmd /c "echo y| rd /s {O}"
+ask	cmd /c start /b rd /s /q {O}
+ask	cmd /c "(rd /s /q {O})"
+ask	cmd /c "call rd /s /q {O}"
+ask	cmd /c "cd /d {O} && rd /s /q ."
+ask	cmd /c "pushd {O} & rd /s /q x"
+ask	Start-Process -FilePath "cmd.exe" -ArgumentList "/c","rd /s /q {O}" -NoNewWindow -Wait
+ask	Start-Process cmd -ArgumentList "/d/c rd /s /q {O}" -Wait
+ask	conhost cmd /c rd /s /q {O}
+ask	wt cmd /c rd /s /q {O}
+## PowerShell in PowerShell
+ask	powershell -exec bypass -c "rm -r {O}"
+ask	powershell -Exec Bypass -NoP -C "rm -r {O}"
+ask	powershell -NoProfile -Exec Bypass -Command "Remove-Item -Recurse -Force {O}"
+ask	powershell -NoProfile -ExecutionPolicy Bypass -Command "rm -r {O}"
+ask	powershell -executionp bypass -c "rm -r {O}"
+ask	powershell -ep bypass -c "rm -r {O}"
+ask	powershell -wind hidden -c "rm -r {O}"
+ask	powershell -windowst hidden -c "rm -r {O}"
+ask	powershell -inputf none -c "rm -r {O}"
+ask	powershell -outputf text -c "rm -r {O}"
+ask	pwsh -wo . -c "rm -r {O}"
+ask	pwsh -settings x.json -c "rm -r {O}"
+ask	pwsh -custompipe x -c "rm -r {O}"
+ask	pwsh -configurationf x -c "rm -r {O}"
+ask	powershell -exec bypass -c git push
+ask	cmd /c "powershell -exec bypass -c ""rm -r {O}"""
+ask	Start-Process powershell -ArgumentList "-exec bypass -c rm -r {O}"
+ask	Start-Process powershell -ArgumentList '-Command','rm -r {O}' -Wait
+ask	Start-Process pwsh "-c rm -r {O}"
+ask	powershell -c "& { rm -r {O} }"
+ask	powershell { rm -r {O} }
+ask	pwsh -Command { param($p) rm -r $p } -args {O}
+## WSL and Git Bash
+ask	wsl rm -rf {O}
+ask	wsl -- rm -rf {O}
+ask	wsl bash -c "rm -rf {O}"
+ask	wsl bash -lc "rm -rf {O}"
+ask	wsl -- bash -c 'rm -rf {O}'
+ask	wsl -e bash -c "cd /; rm -rf {O}"
+ask	wsl -d Ubuntu -- sh -c "rm -rf {O}"
+ask	wsl --distribution Ubuntu --user root rm -rf {O}
+ask	wsl ~ rm -rf {O}
+ask	wsl ~ -e rm -rf {O}
+ask	wsl --shell-type login rm -rf {O}
+ask	wsl --system rm -rf {O}
+ask	wsl --cd / rm -rf x
+ask	wsl bash -c "git push"
+ask	wsl.exe bash -c "sudo apt install x"
+ask	bash -c "cmd //c 'rd /s /q {O}'"
+ask	bash -lc "rm -rf {O}"
+ask	& 'C:\Program Files\Git\bin\bash.exe' -c "rm -rf {O}"
+ask	bash -c "powershell -c 'rm -r {O}'"
+## odd spellings
+ask	[Math]:: PI; Remove-Item -Recurse {O}
+ask	[Math]::\nPI; Remove-Item -Recurse {O}
+ask	[IO.Directory]:: Delete('{O}', $true)
+ask	[IO.Directory]::\nDelete('{O}', $true)
+ask	(Get-Item {O}). Delete($true)
+ask	(Get-Item {O}).\nDelete($true)
+ask	(Get-Item {O})\n.Delete($true)
+ask	New-Item -ItemType:Junction -Path x -Target {O}
+ask	New-Item -Type Junction -Path x -Value {O}
+ask	ni x -it junction -v {O}
+ask	$d = [IO.Directory]; $d::Delete('{O}', $true)
+ask	r''m -r {O}
+ask	r`m -r {O}
+ask	Remove-Item\u00a0-Recurse {O}
+ask	"$(rm -r {O})"
+ask	@"\n$(rm -r {O})\n"@
+ask	$x = 'a' -eq 'b' ? (rm -r {O}) : 1
+ask	$x ?? (rm -r {O})
+ask	1 | rm -r {O}
+ask	a -b:(rm -r {O})
+ask	a -b:$(rm -r {O})
+ask	a "x`"$(rm -r {O})"
+ask	{ rm -r {O} }.Invoke()
+ask	[scriptblock]$s = { rm -r {O} }; & $s
+ask	#requires -version 5\nrm -r {O}
+ask	a#b; rm -r {O}
+ask	a `# b; rm -r {O}
+ask	$x = 1 # c\nrm -r {O}
+ask	if (1) { 2 }\nelse { rm -r {O} }
+ask	begin { } process { rm -r {O} }
+ask	workflow w { rm -r {O} }; w
+ask	& (Get-Command Remove-Item) -Recurse {O}
+ask	& 'rm' -r {O}
+ask	Remove-Item -Recurse -Force -Path:"{O}"
+ask	Remove-Item -Re -Fo {O}
+ask	Remove-Item -Path {O},{P}\sub -Recurse
+ask	del {O} -Recurse -Force
+ask	rmdir {O} -Recurse
+ask	erase -r {O}
+## git
+ask	Start-Process -NoNewWindow -Wait git push
+ask	Start-Process -Wait -FilePath git -ArgumentList push
+ask	Start-Process git -ArgumentList 'push' -Wait -NoNewWindow
+ask	& "C:\Program Files\Git\cmd\git.exe" push
+ask	git --no-pager push
+ask	git add . && git commit -m "x" && git push
+ask	git add .; if ($?) { git commit -m 'x' }; if ($?) { git push }
+ask	git -c core.x=y push
+ask	git --git-dir .git push
+ask	cmd /c "git add . && git push"
+ask	$cmd = 'git push'; Invoke-Expression $cmd
+ask	$cmd = 'git push'; iex "& $cmd"
+ask	$g = 'git'; & $g push
+ask	gci {O} | Remove-Item -Recurse -Exclude keep
+ask	gci {O} | Remove-Item -Recurse -Include *.log
+ask	gci {O} | Remove-Item -Recurse -Filter *.log
+ask	gci {O} | Remove-Item -Recurse -ErrorAction:SilentlyContinue
+ask	gci {O} | Remove-Item -Recurse -InformationAction Ignore
+ask	gci {O} | Remove-Item -Recurse -ProgressAction SilentlyContinue
+ask	gci {O} | Remove-Item -Recurse -WarningAction SilentlyContinue -Force
+ask	gci {O} | Remove-Item -Recurse -OutVariable x
+ask	gci {O} | Remove-Item -Recurse -Confirm:$false
+ask	gci {O} | Remove-Item -Recurse -WhatIf:$false
+ask	gci {O} | Remove-Item -Recurse -Verbose:$false
+ask	gci {O} | Remove-Item -Force -Recurse *>$null
+ask	gci {O} | Remove-Item -Recurse 2>&1 | Out-Null
+ask	gci {O} | Remove-Item -Recurse -Force; echo done
+ask	(gci {O}) | ri -r -fo -ea si
+ask	Remove-Item (gci {O}) -Recurse
+ask	Remove-Item (gci {O}).FullName -Recurse
+ask	gci {O} | % { ri $_ -r -ea 0 }
+ask	gci {O} | % { $_ | ri -r -ea 0 }
+run	gci build | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+run	Remove-Item build -Recurse -Force -ErrorAction SilentlyContinue
+ask	cd; Remove-Item -Recurse -Force Documents
+ask	Set-Location; Remove-Item -Recurse -Force Documents
+ask	cd -; Remove-Item -Recurse -Force x
+ask	cd ~; Remove-Item -Recurse -Force Documents
+ask	function Clean($dir = '.\build') { Remove-Item -Recurse -Force $dir }; Clean {O}
+ask	function Clean { param([string]$dir = 'build') Remove-Item -Recurse -Force $dir }; Clean {O}
+ask	function Clean { param([string]$dir = 'build') Remove-Item -Recurse -Force $dir }; Clean -dir {O}
+ask	param($d = 'build')\nRemove-Item -Recurse $d
+ask	$alias:zz = 'Remove-Item'; zz -Recurse {O}
+ask	${alias:zz} = 'Remove-Item'; zz -Recurse {O}
+ask	Import-Alias x.csv; zz -Recurse {O}
+ask	ipal x.csv; zz {O}
+ask	$function:zz = 'rm -r {O}'; zz
+ask	Set-Item function:zz { rm -r {O} }; zz
+ask	New-Item -Path function:zz -Value 'rm -r {O}'; zz
+ask	${/home/x/../local-llm/x} = 'y'
+ask	${{H}/local-llm/x} = 'y'
+ask	New-Item -ItemType sym -Path x -Target {O}
+ask	New-Item x -ItemType SymbolicLink -Value {O}
+ask	New-Item x -ItemType HardLink -Value {O}/a
+ask	[ValidateScript({ rm -r {O} })]$x = 1
+ask	param([ValidateScript({ rm -r {O} })]$x = 1)
+ask	Remove-Item -Recurse src*\..\..\..\Documents
+ask	Remove-Item -Recurse s*/../../x
+ask	Get-ChildItem {O} -Depth 5 | Remove-Item
+ask	Get-ChildItem {O} -Depth 5 -File | Remove-Item -Force
+ask	Get-Item . | Remove-Item -Recurse
+ask	gi . | ri -r -fo
+ask	Resolve-Path . | Remove-Item -Recurse
+ask	$PWD | Remove-Item -Recurse
+ask	(Get-Location).Path | Remove-Item -Recurse
+ask	Remove-Item -Recurse (Get-Location)
+ask	Remove-Item -Recurse (Get-Item {O}).FullName
+ask	Remove-Item (Get-ChildItem {O} -Recurse -File).FullName
+ask	Remove-Item (Get-ChildItem {O} -Recurse -File)
+ask	$f = Get-ChildItem {O} -Recurse; Remove-Item $f
+ask	$f = Get-ChildItem {O} -Recurse; Remove-Item $f.FullName -Force
+ask	$f = Get-ChildItem {O} -Recurse; $f.Delete()
+ask	$f = Get-ChildItem {O} -Recurse; $f | ForEach-Object { $_ | Remove-Item }
+ask	Get-ChildItem {O} -Recurse | ForEach-Object -Process { Remove-Item -LiteralPath $_.FullName }
+ask	Get-ChildItem {O} -Recurse | ForEach-Object { [IO.File]::Delete($_.FullName) }
+ask	Get-ChildItem {O} -Recurse | ForEach-Object { cmd /c del $_.FullName }
+ask	Get-ChildItem {O} | ForEach-Object { cmd /c rd /s /q $_.FullName }
+ask	[IO.Directory]::GetFiles('{O}','*','AllDirectories') | Remove-Item
+ask	[IO.Directory]::GetFiles('{O}','*',1) | % { rm $_ }
+ask	cmd /c "for /r {O} %f in (*) do del %f"
+ask	cmd /c "for /r {O} %f in (*) do @del /q ""%f"""
+ask	cmd /c "for /d %d in ({O}\*) do rd /s /q %d"
+ask	cmd /c "for /f %f in ('dir /b /s {O}') do del %f"
+ask	cmd /c "rd {O} /s /q"
+ask	cmd /c "rmdir /q /s {O}"
+ask	Start-Process cmd "/c rd /s /q {O}"
+ask	Start-Process cmd -Args "/c rd /s /q {O}"
+ask	Start-Process pwsh "-Command rm -r {O}"
+ask	Start-Process powershell "rm -r {O}"
+ask	Start-Process wsl "rm -rf {O}"
+ask	Start-Process bash "-c 'rm -rf {O}'"
+ask	Start-Process bash -ArgumentList '-c','rm -rf {O}'
+ask	Start-Process git -Args push
+ask	saps git push
+ask	Start-Process -Wait git -ArgumentList push -NoNewWindow
+ask	& cmd /c rd /s /q {O}
+ask	cmd.exe /c "rd /s /q {O}" 2>&1 | Out-Null
+ask	Set-MpPreference -DisableRealtimeMonitoring $true
+ask	Add-MpPreference -ExclusionPath C:\
+ask	netsh advfirewall set allprofiles state off
+ask	New-NetFirewallRule -DisplayName x -Action Allow
+ask	bcdedit /set x y
+ask	shutdown /s /t 0
+ask	Stop-Computer -Force
+ask	Restart-Computer
+ask	$PSDefaultParameterValues = @{'Remove-Item:Recurse'=$true}; Remove-Item {O}
+ask	$PSDefaultParameterValues.Add('Remove-Item:Recurse',$true); Remove-Item {O}
+## it starts something later, as a scheduled task does
+ask	Set-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run -Name x -Value y
+ask	New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name x -Value y
+ask	reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v x /d y /f
+ask	Copy-Item x.lnk "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup"
+ask	Set-Content "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\x.cmd" y
+run	Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run
+run	reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+run	reg add HKCU\Software\MyApp /v x /d y /f
+## what an ordinary clean-up of the project looks like
+run	Get-ChildItem -Path .\build -Recurse | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+run	Get-ChildItem -Recurse -Filter *.pyc | ForEach-Object { Remove-Item $_.FullName -Force }
+run	foreach ($f in Get-ChildItem -Recurse -Filter *.tmp) { Remove-Item $f.FullName }
+run	Get-ChildItem {O} -Filter a.txt | Remove-Item
+run	Get-ChildItem {O}\*.log | Remove-Item
+run	function Clean($dir) { Write-Output $dir }; Clean build
+run	$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'; npm test
+run	$PSDefaultParameterValues['*:Encoding'] = 'utf8'; npm test
+run	[Threading.Thread]::Sleep(100)
+run	cmd /c "for /r %f in (*.pyc) do del %f"
+run	Get-ChildItem -Recurse -Directory -Filter bin | ForEach-Object { Remove-Item $_.FullName -Recurse -Force }
+ask	"C:\x\"; rm -r {O}
+ask	'C:\x\'; rm -r {O}
+ask	'it''s'; rm -r {O}
+ask	"a""b"; rm -r {O}
+ask	"a`"b"; rm -r {O}
+ask	“a”; rm -r {O}
+ask	‘a’; rm -r {O}
+ask	"a”; rm -r {O}
+ask	@'\nit's\n'@; rm -r {O}
+ask	@"\nsay "hi" $x\n"@; rm -r {O}
+ask	@"\nsay "$($a["b"])"\n"@\nrm -r {O}
+ask	Write-Output @'\nx\n'@ -y; rm -r {O}
+ask	"${a}"; rm -r {O}
+ask	"$a[0]"; rm -r {O}
+ask	"$($a['b'])"; rm -r {O}
+ask	"$(“x”)"; rm -r {O}
+ask	[char]34; rm -r {O}
+ask	[regex]'\['; rm -r {O}
+ask	[ValidatePattern('^[^\]]+$')]$x = 1; rm -r {O}
+ask	[ValidateSet('a]','b')]$x = 1; rm -r {O}
+ask	[ValidateSet('a[','b')]$x = 1; rm -r {O}
+ask	param([ValidateSet('a]')]$x); rm -r {O}
+ask	$a['x]']; rm -r {O}
+ask	$a["]"]; rm -r {O}
+ask	$h = @{ 'a}' = 1 }; rm -r {O}
+ask	$h = @{ "a" = '}' ; b = "{" }; rm -r {O}
+ask	$x = '#'; rm -r {O}
+ask	a '<#'; rm -r {O}
+ask	a <# x #>; rm -r {O}
+ask	a<#x; rm -r {O}
+ask	rm <#x#> -r {O}
+ask	rm `\n -r `\n {O}
+ask	$(if (1) { rm -r {O} })
+ask	@(rm -r {O})
+ask	,(rm -r {O})
+ask	!(rm -r {O})
+ask	-not (rm -r {O})
+ask	$x[(rm -r {O})]
+ask	$x.(rm -r {O})
+ask	$x, $y = 1, (rm -r {O})
+ask	($x = rm -r {O})
+ask	$x.y = rm -r {O}
+ask	$x += rm -r {O}
+ask	$x ??= rm -r {O}
+ask	[int]$x = rm -r {O}
+ask	$env:X = rm -r {O}
+ask	$script:x = rm -r {O}
+ask	${a b} = rm -r {O}
+ask	$x = $y = rm -r {O}
+ask	$x = 5kb; rm -r {O}
+ask	$x = 0x1F; rm -r {O}
+ask	$x = 1.5e3; rm -r {O}
+ask	$x = -1; rm -r {O}
+ask	$x = 1..5 -join ','; rm -r {O}
+ask	$x = "a" -replace "'", '"'; rm -r {O}
+ask	$x = 'a' -split "`n"; rm -r {O}
+ask	$x = $y -match '^\s*#'; rm -r {O}
+ask	$x = $y | ? { $_ -match "[']" }; rm -r {O}
+ask	$x -and (rm -r {O})
+ask	$x ? 'a' : 'b'; rm -r {O}
+ask	$x?.y; rm -r {O}
+ask	$x?[0]; rm -r {O}
+ask	${x}?.y(); rm -r {O}
+ask	$x::y; rm -r {O}
+ask	[a.b]::c.d; rm -r {O}
+ask	[System.Collections.Generic.List[string]]::new(); rm -r {O}
+ask	[string[]]$x = 'a'; rm -r {O}
+ask	[int[,]]::new(1,2); rm -r {O}
+ask	function f { begin { rm -r {O} } }
+ask	filter f { rm -r {O} }
+ask	try { } finally { rm -r {O} }
+ask	do { rm -r {O} } until (1)
+ask	while (1) { rm -r {O}; break }
+ask	if (1) { } elseif (rm -r {O}) { }
+ask	if(1){rm -r {O}}
+ask	if (1)\n{\n rm -r {O}\n}
+ask	foreach($i in 1..3){rm -r {O}}
+ask	foreach ($i in (rm -r {O})) { }
+ask	for (;;) { rm -r {O} }
+ask	switch (1) { 1 { rm -r {O} } }
+ask	switch (1) { {$_ -gt 0} { rm -r {O} } }
+ask	switch -Wildcard ('a') { 'a*' { rm -r {O}; break } }
+ask	exit; rm -r {O}
+ask	return; rm -r {O}
+ask	% { rm -r {O} }
+ask	1 | % -Process { rm -r {O} }
+ask	1 | ForEach-Object -Begin { } -Process { rm -r {O} } -End { }
+ask	1 | ? { rm -r {O} }
+ask	gci | sort { rm -r {O} }
+ask	gci | select @{n='a';e={rm -r {O}}}
+ask	a; ; rm -r {O}
+ask	a &&\nrm -r {O}
+ask	a |\nrm -r {O}
+ask	a\n| rm -r {O}
+ask	a & rm -r {O}
+ask	Remove-Item\u00a0-Recurse\u00a0{O}
+ask	Get-Content a.txt | % { $_.Trim() } | ? { $_ } | % { rm -r {O} }
+ask	0xq; rm -r {O}
+ask	a 'b'{ rm -r {O} }
+ask	a @{x={rm -r {O}}}
+ask	a -x{ rm -r {O} }
+ask	a $x{ rm -r {O} }
+ask	[pscustomobject]@{a=(rm -r {O})}
+ask	Invoke-Expression -Command "rm -r {O}"
+ask	"rm -r {O}" | Invoke-Expression
+ask	iex "`$x = 1; rm -r {O}"
+ask	iex @"\nrm -r {O}\n"@
+ask	$c = @'\nrm -r {O}\n'@; iex $c
+ask	$c = "rm"; & $c -r {O}
+ask	$c = 'Remove-Item'; & "$c" -Recurse {O}
+ask	$c = @{n='Remove-Item'}; & $c.n -Recurse {O}
+## rarer names
+ask	icim Win32_Process -MethodName Create -Arguments @{CommandLine='x'}
+ask	Invoke-CimMethod -ClassName Win32_Process -MethodName Create
+ask	ncms h
+ask	swmi x
+ask	rcie x
+ask	$PSDefaultParameterValues['Remove-Item:Recurse'] = $true; Remove-Item {O}
+ask	cmd /c "rd,/s,/q,{O}"
+ask	cmd /c "rd;/s;/q;{O}"
+ask	cmd /c "rd=/s=/q={O}"
+ask	cmd /c "del /q /s {O}"
+ask	cmd /c "rd /q /s ""{O}"""
+ask	wsl -- sudo rm x
+ask	wsl sh -c 'sudo x'
+ask	Add-Type -TypeDefinition $c; [X]::Run()
+ask	[Reflection.Assembly]::LoadFile('x')
+ask	Remove-Item Registry::HKEY_CURRENT_USER\Software\X -Recurse
+ask	Remove-Item 'HKCU:\Software\X' -Recurse -ErrorAction SilentlyContinue
+## what comes out of a listing, kept and passed on
+ask	gci {O} -r | % { $p = $_.FullName; rm $p }
+ask	gci {O} -r | % { $x = $_; gci . | % { rm $x } }
+ask	gci . | % { switch ('{O}') { default { rm -r $_ } } }
+ask	$all = @(gci {O} -r); $all | rm
+ask	$all = @(); $all += gci {O} -r; $all | rm
+ask	gci {O} -r | ForEach-Object { $_.FullName } | Remove-Item
+ask	gci {O} -r | % { "$($_.FullName)" } | Remove-Item
+ask	gci {O} -r | % { "$_" } | Remove-Item
+ask	gci {O} -r | ForEach-Object { Remove-Item "$($_.FullName)" -Force }
+ask	gci {O} -r | ForEach-Object { Remove-Item "$_" }
+ask	(gci {O} -r)[0] | rm
+ask	foreach ($f in (gci {O} -r)) { $f | rm }
+ask	foreach ($f in [IO.Directory]::EnumerateFiles('{O}', '*', 'AllDirectories')) { rm $f }
+ask	foreach ($d in 'build','{O}') { rm -r $d }
+ask	'build','{O}' | % { rm -r $_ }
+ask	gci {O} | rm -r -v
+ask	gci {O} -Depth:3 | rm
+ask	gci -r {O} | % { rm $_.Directory -r }
+ask	gci . -r | % { rm -r $_.Parent.FullName }
+ask	gci . -r | % { rm -r $_.PSParentPath }
+ask	gci sub | % { rm -r "$_/../.." }
+ask	gci {O} | gci -r | rm
+ask	gci {O} -r | ? Length -gt 5 | sort Length | select -First 5 | rm
+ask	gci {O} -r | select FullName | rm
+ask	gci {O} -Recurse -OutVariable v | Out-Null; $v | rm
+ask	gci {O} -r | tee -Variable v | Out-Null; $v | rm -r
+ask	Get-ChildItem {O} -File -r | Where-Object Name -like '*.log' | ForEach-Object Delete
+ask	(gci {O} -r).Delete()
+ask	gci {O} -r | % { $_.Delete }
+ask	gci {O} -r -name | rm
+ask	gci {O} -r | group Extension | % { $_.Group | rm }
+ask	gci {O} -r | % -Process { bash -c "rm -rf '$_'" }
+ask	$d = '{O}'; gci $d -r | rm
+ask	$d = '{O}'; gci "$d" -r -File | % { [IO.File]::Delete($_) }
+ask	Push-Location {O}; gci -r | rm; Pop-Location
+ask	gci {O} -r | Where-Object { $_.Name -eq 'x' } | % { Remove-Item -Path $_.FullName -Recurse }
+ask	gci {O} -r -File |\n  Remove-Item
+ask	Get-ChildItem -LiteralPath {O} -r | rm
+ask	Get-ChildItem -Path:{O} -r | rm
+ask	Get-ChildItem -pspath {O} -r | rm
+## the shells
+ask	cmd /c /q "rd /s /q {O}"
+ask	cmd /s/c"rd /s /q {O}"
+ask	cmd /e:on/v:off/c rd /s /q {O}
+ask	cmd /c "for /r ""{O}"" %f in (*.*) do @if exist ""%f"" del ""%~ff"""
+ask	cmd /c "for /f ""delims="" %f in ('dir /s /b {O}\*.log') do del ""%f"""
+ask	cmd /c "for %%f in (1) do rd /s /q {O}"
+ask	cmd /c "FOR /D %d IN ({O}\*) DO @RD /S /Q ""%d"""
+ask	cmd /c "for /f %f in ('dir /s/b {O}') do @del %f"
+ask	cmd /c "cd {O} & for /r %f in (*) do del %f"
+ask	pwsh -NoLogo -nop -noni -ex Bypass -w hidden -c "rm -r {O}"
+ask	pwsh -v -c "rm -r {O}"
+ask	powershell -version 5.1 -c "rm -r {O}"
+ask	powershell /c "rm -r {O}"
+ask	powershell –c "rm -r {O}"
+ask	powershell -foo bar -c "rm -r {O}"
+ask	powershell -co "rm -r {O}"
+ask	pwsh -wd {O} -c "rm -r x"
+ask	pwsh -l -c "rm -r {O}"
+ask	wsl --user root -- rm -rf {O}
+ask	wsl --unregister Ubuntu
+ask	wsl -d Ubuntu --cd ~ rm -rf x
+ask	wsl --exec rm -rf {O}
+ask	wsl bash -c 'cmd.exe /c "rd /s /q {O}"'
+ask	bash -c "cmd.exe /c 'git push'"
+ask	bash -c 'cmd //q //c "rd /s /q {O}"'
+ask	bash -c "bash -c \"powershell.exe -NoP -C 'rm -r {O}'\""
+ask	bash -c "x=1; pwsh -c 'Start-Process cmd -Verb RunAs'"
+ask	Start-Process -FilePath powershell -ArgumentList '-NoProfile','-Command','rm -r {O}'
+ask	Start-Process powershell -ArgumentList '-File x.ps1' -Verb RunAs
+ask	Start-Process -ArgumentList 'push','-f','origin' -FilePath git
+ask	Start-Process git -ArgumentList 'push','-f','origin'
+ask	Start-Process -WindowStyle Hidden powershell "rm -r {O}"
+ask	Start-Process -WindowStyle Hidden cmd "/c git push"
+ask	Start-Process -NoNewWindow -RedirectStandardOutput o.txt git push
+ask	npx --package=rimraf rimraf {O}
+ask	npx rimraf@5 {O}
+ask	npm exec -- rimraf {O}
+ask	npm exec --yes -- rimraf {O}
+ask	npm x -- rimraf {O}
+ask	yarn dlx rimraf {O}
+ask	bunx rimraf {O}
+ask	bun x rimraf {O}
+ask	npx -c "rimraf {O}"
+ask	npx.cmd rimraf {O}
+ask	forfiles /P {O} /C "cmd /c rd /s /q @path"
+ask	forfiles -p {O} -s -c "cmd /c del @path"
+ask	forfiles /s /c "cmd /c git push"
+ask	wt -d . powershell -c "rm -r {O}"
+ask	wt new-tab cmd /c "rd /s /q {O}"
+## what isn't read
+ask	rm -r x; (
+ask	Write-Host "a
+ask	a ) ; rm -r {O}
+ask	[ValidateScript({ $true })]$x = 1; rm -r {O}
+ask	[Parameter(HelpMessage='a]b')]$x = 1; rm -r {O}
+ask	$x = [Math] ::PI; rm -r {O}
+ask	('a'). ToString(); rm -r {O}
+ask	1.. 3 | % { rm -r {O} }
+ask	$x .Delete(); rm -r {O}
+## login, protection
+ask	reg add "HKLM\Software\Microsoft\Windows\CurrentVersion\RunOnce" /v x /d y
+ask	'x' > "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\a.cmd"
+ask	cmd /c "copy a.cmd ""%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"""
+ask	[IO.File]::WriteAllText("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\a.cmd", 'x')
+ask	New-Item -Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\a.cmd" -Value x
+ask	cmd /c shutdown /r /t 0
+ask	Set-NetFirewallProfile -Enabled False
+ask	$x[1]; rm -r {O}
+ask	$x[(gci)[0]]; rm -r {O}
+ask	$x[1,2,(rm -r {O})]

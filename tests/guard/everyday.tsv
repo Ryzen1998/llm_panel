@@ -1,0 +1,203 @@
+run	Get-ChildItem -Force | Format-Table Name, Length
+run	Get-Content package.json | ConvertFrom-Json | Select-Object -ExpandProperty scripts
+run	python -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirements.txt
+run	& .\.venv\Scripts\python.exe main.py
+run	npm create vite@latest app -- --template react; cd app; npm install
+run	if (-not (Test-Path node_modules)) { npm ci }
+run	Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
+run	Start-Process -FilePath python -ArgumentList '-m http.server 8000' -PassThru
+run	$p = Start-Process npm.cmd -ArgumentList 'run dev' -PassThru -WindowStyle Hidden; Start-Sleep 5; Stop-Process -Id $p.Id
+run	Invoke-RestMethod http://localhost:8000/api | ConvertTo-Json -Depth 5
+run	(Invoke-WebRequest http://localhost:8000).StatusCode
+run	Get-NetTCPConnection -LocalPort 3000 | Select OwningProcess
+run	netstat -ano | findstr :3000
+run	Write-Host "Done" -ForegroundColor Green
+run	$env:PATH -split ';'
+run	$env:NODE_ENV='production'; npm run build
+run	Get-ChildItem -Recurse -Include *.py | ForEach-Object { (Get-Content $_.FullName) -replace 'a','b' | Set-Content $_.FullName }
+run	[System.IO.File]::WriteAllText("$PWD\out.txt", $text)
+run	$content = @"\nhello $name\n"@; Set-Content -Path a.txt -Value $content -Encoding utf8
+run	1..10 | % { "$_" }
+run	Measure-Command { cargo build }
+run	Select-String -Path src\*.rs -Pattern 'TODO' | Group-Object Path | Select Count, Name
+run	git status --short; git diff --stat
+run	Get-Command python | Select-Object Source
+run	where.exe python
+run	$PSVersionTable.PSVersion
+run	Compress-Archive -Path dist\* -DestinationPath app.zip -Force
+run	Expand-Archive app.zip -DestinationPath out -Force
+run	Rename-Item a.txt b.txt; Move-Item b.txt sub\
+run	Remove-Item a.txt, b.txt -ErrorAction SilentlyContinue
+run	Remove-Item -Recurse -Force node_modules, package-lock.json
+run	Remove-Item -Recurse -Force .\build -ErrorAction Ignore
+run	Remove-Item -Recurse -Force {P}\build -ErrorAction SilentlyContinue
+run	Get-ChildItem -Path . -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
+run	Get-ChildItem -Path . -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+run	Get-ChildItem -Recurse -Filter *.log | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-7) } | Remove-Item
+run	Get-ChildItem -Recurse -Filter *.tmp | ForEach-Object { Remove-Item $_.FullName }
+run	try { npm test } catch { Write-Host $_.Exception.Message; exit 1 }
+run	cargo test -- --nocapture 2>&1 | Tee-Object test.log
+run	dotnet new console -o app; cd app; dotnet run
+run	docker ps --format "{{.Names}}"
+run	node -e "console.log(require('./package.json').version)"
+run	$json = '{ "a": 1 }' | ConvertFrom-Json; $json.a
+run	foreach ($i in 1..5) { Write-Output "Line $i" }
+run	cmd /c "npm run build && echo done"
+run	cmd /c mklink /D link sub
+run	Get-FileHash a.zip -Algorithm SHA256
+run	(Get-Item a.txt).Length; (Get-ChildItem).Count; (Get-Content a.txt | Measure-Object -Line).Lines
+run	"hello".ToUpper(); 'a,b'.Split(','); $x.Replace('a','b')
+run	[Environment]::GetFolderPath('Desktop')
+run	[System.Text.Encoding]::UTF8.GetBytes('x')
+run	[Convert]::ToBase64String([IO.File]::ReadAllBytes('a.png'))
+run	Add-Type -AssemblyName System.Drawing
+run	New-Object System.Net.Sockets.TcpClient('localhost', 8080)
+run	New-Object -TypeName PSObject -Property @{a=1}
+run	[PSCustomObject]@{ a = 1 } | Format-List
+run	[xml]$x = Get-Content a.xml
+run	[int]::Parse('5'); [guid]::NewGuid(); [DateTime]::Now
+run	[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; cargo test
+run	$OutputEncoding = [System.Text.UTF8Encoding]::new($false); node x.js
+run	[System.IO.Directory]::GetFiles('.')
+run	[System.IO.Path]::GetFullPath('.')
+run	[System.Diagnostics.Stopwatch]::StartNew()
+run	[System.Threading.Thread]::Sleep(100)
+run	[System.Environment]::OSVersion
+run	Get-CimInstance Win32_OperatingSystem | Select Caption
+run	Get-ItemProperty HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\* | Select DisplayName
+run	Test-NetConnection localhost -Port 3000
+run	ipconfig; hostname; whoami
+run	code .
+run	Start-Process http://localhost:3000
+run	Invoke-Item .\index.html
+run	Push-Location sub; npm test; Pop-Location; Remove-Item -Recurse dist
+run	cd {P}; npm test
+run	cd {P}\sub; Remove-Item -Recurse gen -Force -ErrorAction SilentlyContinue
+run	$ErrorActionPreference = 'Stop'; npm run build
+run	npx prettier --write .
+run	npx -y create-react-app my-app
+run	Get-ChildItem | Where-Object { $_.PSIsContainer } | ForEach-Object { $_.Name }
+run	Get-ChildItem -Recurse | Where-Object { !$_.PSIsContainer } | Measure-Object -Property Length -Sum
+run	Start-Job { npm run dev }; Start-Sleep 3; Receive-Job 1
+run	$r = Invoke-WebRequest http://localhost:3000 -UseBasicParsing; $r.Content.Substring(0, 200)
+run	curl.exe -s http://localhost:3000/api | jq .
+run	Get-Content .\log.txt -Tail 50 -Wait
+run	$h = @{ 'Content-Type' = 'application/json' }; Invoke-RestMethod -Uri http://localhost:3000 -Method Post -Headers $h -Body '{"a":1}'
+run	$params = @{ Uri = 'http://localhost:3000'; Method = 'Get' }; Invoke-RestMethod @params
+run	powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+run	powershell -exec bypass -File .\build.ps1 -Release
+run	taskkill /F /IM node.exe
+run	py -3.12 -m pytest -q
+run	msbuild App.sln /p:Configuration=Release /m
+run	cmake -S . -B build -G Ninja; cmake --build build
+run	wsl ls -la
+run	wsl --list --verbose
+run	wsl --shutdown
+run	bash -c "ls -la && npm test"
+run	bash ./scripts/build.sh
+run	$files = Get-ChildItem src -Filter *.ts; foreach ($f in $files) { Write-Host $f.Name }
+run	"a b c" -split ' ' | Sort-Object -Unique
+run	Get-Date -Format 'yyyy-MM-dd'
+run	Write-Output "x: $($x.Count)"
+run	[regex]::Matches((Get-Content a.txt -Raw), '\d+').Count
+run	$s = [System.Text.StringBuilder]::new(); [void]$s.Append('x'); $s.ToString()
+run	mkdir build -Force | Out-Null
+run	New-Item -Path src\components -ItemType Directory -Force
+run	Set-Location -Path .\sub; Get-Location
+run	Get-Content a.txt | Out-File -FilePath b.txt -Encoding utf8
+run	gradlew.bat build; .\gradlew.bat test
+run	Test-Path $env:LOCALAPPDATA\x
+run	Get-ChildItem Env: | Sort-Object Name
+run	icacls .\x
+run	attrib -r a.txt
+run	git config user.name
+## what a build and its clean-up look like
+run	gci build -r | % { $p = $_.FullName; rm $p }
+run	foreach ($d in 'bin','obj') { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue }
+run	'bin','obj' | % { if (Test-Path $_) { rm -r $_ } }
+run	@('dist','build') | ForEach-Object { if (Test-Path $_) { Remove-Item $_ -Recurse -Force } }
+run	Get-ChildItem -Recurse -Directory | Where-Object { $_.Name -in 'bin','obj' } | Remove-Item -Recurse -Force
+run	Get-ChildItem -Path src -Recurse -Include *.js,*.map | Remove-Item -Force
+run	Get-ChildItem dist | Remove-Item -Recurse -Force
+run	$files = Get-ChildItem -Recurse -Filter *.bak; $files | Remove-Item; Write-Host "$($files.Count) removed"
+run	gci | % { $_.Name }
+run	gci ~ | Select-Object Name
+run	gci ~ | % { $_.Name }
+run	gci C:\ -ErrorAction SilentlyContinue | Out-Host
+run	gci *.tmp | % { $_.Delete() }
+run	(Get-Item build/x.txt).Delete()
+run	forfiles /p build /s /m *.tmp /c "cmd /c del @path"
+run	npm run build -- --watch
+run	npm exec -- eslint .
+run	pnpm install; pnpm run dev
+run	yarn build
+run	bash -c "cmd //c dir"
+run	powershell -NoProfile -Command "Get-Date"
+run	pwsh -v
+run	powershell -NonInteractive -NoLogo -File x.ps1
+run	cmd /c "for %f in (*.txt) do type %f"
+run	cmd /c "rd /s /q build"
+run	cmd /c "set X=1,2 && npm test"
+run	wsl bash -c "ls | wc -l"
+run	wsl -d Ubuntu -- make
+run	$list = 1..5; $list[-1]
+run	$x = @{ a = 1; b = @{ c = 2 } }; $x.b.c
+run	function Get-X { [CmdletBinding()] param([Parameter(Mandatory=$true, Position=0)][string]$Name, [ValidateSet('a','b')][string]$Kind = 'a') Write-Output $Name }; Get-X hi
+run	[CmdletBinding()] param([switch]$Release) \nif ($Release) { cargo build --release } else { cargo build }
+run	$x = Get-Content a.txt |\n  Where-Object { $_ -ne '' } |\n  ForEach-Object { $_.Trim() }
+run	"{0:N2}" -f 3.14159
+run	('a', 'b') -join ','
+run	$a = 1; $a++; $a -= 2; $a
+run	if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+run	Get-Content x.json -Raw | ConvertFrom-Json | ForEach-Object { $_.scripts.build }
+run	$s = 'x'.PadLeft(5).Trim(); $s
+run	$env:PATH = "C:\tools;$env:PATH"; node -v
+run	$x = if ($true) { 'a' } else { 'b' }; Write-Output $x
+run	git log --pretty=format:"%h %an" -3
+run	git commit -m "Fix: a (b) [c] {d} | e & f; g"
+run	$h = @{}; $h['a'] = 1; $h.Keys | % { $_ }
+run	[string]$s = "a"; [int[]]$n = 1,2,3
+run	python -c "import sys; print(sys.version)"
+run	(1..3 | Measure-Object -Sum).Sum
+run	try { throw 'x' } catch [System.Exception] { Write-Host $_ } finally { Write-Host done }
+run	& { param($a) $a } 5
+run	Get-ChildItem -Path . -Filter *.cs -Recurse | Select-String -Pattern "class (\w+)" | ForEach-Object { $_.Matches[0].Groups[1].Value }
+run	shutdown /a
+run	netsh advfirewall show allprofiles
+run	Get-NetFirewallRule | Select -First 3
+run	Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup"
+run	New-Item src/startup.ts; Set-Content src/startup.ts x
+run	npm start --startup x
+run	Set-ItemProperty HKCU:\Software\MyApp -Name Run -Value y
+## real-looking scripts
+run	$ErrorActionPreference = 'Stop'\n$root = Split-Path -Parent $MyInvocation.MyCommand.Path\nSet-Location $root\nnpm ci\nif ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+run	$results = @()\nforeach ($file in Get-ChildItem src -Filter *.ts -Recurse) {\n  $lines = (Get-Content $file.FullName | Measure-Object -Line).Lines\n  $results += [PSCustomObject]@{ File = $file.Name; Lines = $lines }\n}\n$results | Sort-Object Lines -Descending | Format-Table -AutoSize
+run	$body = @{ name = 'x'; tags = @('a','b') } | ConvertTo-Json -Depth 4\nInvoke-RestMethod -Method Post -Uri "http://localhost:3000/items" -Body $body -ContentType 'application/json'
+run	(Get-Content src/app.ts -Raw) -replace '(?m)^\s*console\.log\(.*\);\r?\n', '' | Set-Content src/app.ts -NoNewline
+run	$c = Get-Content a.txt; $c[0..2]; $c[-1]; $c[1] = 'x'; $c | Set-Content a.txt
+run	Get-ChildItem -Recurse -File | Where-Object { $_.Length -gt 1MB } | Select-Object FullName, @{Name='MB';Expression={[math]::Round($_.Length / 1MB, 2)}}
+run	$sw = [Diagnostics.Stopwatch]::StartNew(); cargo build; $sw.Stop(); "Took $($sw.Elapsed.TotalSeconds) s"
+run	$job = Start-Job -ScriptBlock { Set-Location $using:PWD; npm start }; Start-Sleep -Seconds 3; Stop-Job $job; Remove-Job $job
+run	if (!(Test-Path "$PWD\build")) { New-Item -ItemType Directory "$PWD\build" | Out-Null }
+run	$map = [ordered]@{ one = 1; two = 2 }; foreach ($k in $map.Keys) { "$k = $($map[$k])" }
+run	while ($true) { try { Invoke-WebRequest http://localhost:3000 -UseBasicParsing | Out-Null; break } catch { Start-Sleep 1 } }
+run	Get-Content log.txt | Select-String 'error' -Context 2,3 | Out-String
+run	$x = 5; switch ($x) { { $_ -gt 3 } { 'big' } default { 'small' } }
+run	[System.IO.File]::ReadAllLines("$PWD\a.txt") | ForEach-Object { $_.Split(',')[0] }
+run	$t = @'\nclass A { }\nfunction f($x) { return $x[0] }\n'@\nSet-Content a.js $t
+run	1..5 | ForEach-Object { $i = $_; Write-Output "item $i of 5" }
+run	$procs = Get-Process | Where-Object { $_.CPU -gt 10 } | Sort-Object CPU -Descending | Select-Object -First 5 Name, CPU; $procs
+run	Copy-Item -Path src\* -Destination dist -Recurse -Force; Get-ChildItem dist -Recurse | Measure-Object | Select-Object -ExpandProperty Count
+run	$lines = Get-Content a.txt; for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match 'x') { "$($i+1): $($lines[$i])" } }
+run	git diff --stat HEAD~1; git show HEAD:src/main.rs | Select-Object -First 40
+run	$pinfo = Get-Item .\package.json; $pinfo.LastWriteTime.ToString('s')
+run	$null = New-Item -Force -ItemType File a.txt; 'x' | Add-Content a.txt
+run	$v = (Get-Content package.json | ConvertFrom-Json).version; "v$v"
+run	(Get-ChildItem -Recurse -Filter *.rs | Get-Content | Measure-Object -Line).Lines
+run	Get-ChildItem | ForEach-Object -Begin { $n = 0 } -Process { $n++ } -End { $n }
+run	$b = [byte[]](1,2,3); $b.Length; [array]::Reverse($b); $b -join ' '
+run	Write-Host "C:\path\with (parens) and 'quotes'"; echo 'done'
+run	$q = "SELECT * FROM t WHERE a = 'b'"; sqlite3 x.db $q
+run	curl.exe -X POST -H "Content-Type: application/json" -d '{\"a\":1}' http://localhost:3000
+run	$a, $b = 1, 2; $a + $b
+run	$x[1..3]; $x[$i + 1]; $x["a"]; $x[-1]

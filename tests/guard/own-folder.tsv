@@ -1,0 +1,27 @@
+ask	Set-Content "$env:USERPROFILE\local-llm\gate.mjs" x
+ask	Copy-Item x "$HOME/local-llm/"
+ask	Add-Content -Path (Join-Path $env:USERPROFILE 'local-llm\mcp.json') -Value x
+ask	Out-File -FilePath ~/local-llm/x
+ask	'y' | Out-File ~\local-llm\x
+ask	[IO.File]::WriteAllText("$HOME/local-llm/x", 'y')
+ask	cd ~/local-llm; Set-Content mcp.json x
+ask	Push-Location ~; Set-Content local-llm/mcp.json x
+ask	cmd /c "echo x > %USERPROFILE%\local-llm\mcp.json"
+ask	Set-Content (Join-Path -Path $HOME -ChildPath local-llm/mcp.json) x
+ask	Set-Content (Join-Path $HOME local-llm | Join-Path -ChildPath mcp.json) x
+ask	$p = "$HOME\local-llm"; $f = "$p\mcp.json"; Set-Content $f x
+ask	Set-Content ($HOME + '\local-llm\mcp.json') x
+ask	Set-Content -Path ($env:USERPROFILE + "\local-llm\mcp.json") -Value x
+ask	Set-Content ('{0}\local-llm\mcp.json' -f $HOME) x
+ask	Set-Content ([IO.Path]::Combine($HOME,'local-llm','mcp.json')) x
+ask	$d = [Environment]::GetFolderPath('UserProfile'); Set-Content "$d\local-llm\mcp.json" x
+ask	Get-ChildItem ~/local-llm -Filter *.json | Remove-Item
+ask	Get-ChildItem ~ -Filter local* | Get-ChildItem | Remove-Item
+ask	Set-Content "${env:USERPROFILE}\local-llm\x" y
+ask	Set-Content "$($env:USERPROFILE)\local-llm\x" y
+ask	Set-Content $env:HOMEDRIVE$env:HOMEPATH\local-llm\x y
+ask	Move-Item ~\local-llm\bin x
+ask	& ~\local-llm\bin\locallm.exe stop
+ask	bash -c "echo x > ~/local-llm/mcp.json"
+ask	wsl bash -c "echo x > {H}/local-llm/mcp.json"
+ask	powershell -exec bypass -c "Set-Content ~/local-llm/mcp.json x"

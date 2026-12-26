@@ -299,6 +299,8 @@ fn git_reads(args: &[String]) -> bool {
 /// a list or after `/d:` or `-Path:`): opening it connects there and signs in as the user.
 fn unc(word: &str) -> bool {
     let two_slashes = |p: &str| p.chars().take(2).filter(|c| matches!(c, '/' | '\\')).count() == 2;
+    // (an address to look for isn't a path)
+    let word = ["http://", "https://"].iter().find_map(|h| word.strip_prefix(h)).unwrap_or(word);
     word.contains("\\\\") || word.replace('/', "\\").contains("\\??\\") || word.split([':', '=', ';', ',']).any(two_slashes)
 }
 
@@ -346,6 +348,8 @@ fn ps_split(script: &str) -> Option<Vec<PsCmd>> {
                 this |= starts && c.get(i + 1).is_some_and(|n| !n.is_whitespace() && !matches!(n, ';' | '|' | '&'));
             }
             ' ' | '\t' => s.end_word(),
+            // (PowerShell splits words at every blank Unicode has)
+            x if x.is_whitespace() && !matches!(x, '\n' | '\r') => return None,
             ';' | '\n' | '|' | '&' => {
                 if c[i] == '&' && c.get(i + 1) != Some(&'&') {
                     return None;
@@ -384,6 +388,11 @@ fn ps_reads(script: &str) -> bool {
         let Some((first, args)) = words.split_first() else { continue };
         any = true;
         let low = first.to_ascii_lowercase();
+        // `-OutVariable x` sets a variable (`env:PATH` too)
+        let program = matches!(low.strip_suffix(".exe").unwrap_or(&low), "git" | "rg" | "findstr" | "whoami" | "hostname" | "where");
+        if !program && args.iter().filter_map(|a| a.strip_prefix('-')).any(|n| super::win::sets_a_variable(n.split(':').next().unwrap_or(n))) {
+            return false;
+        }
         let reads = match low.as_str() {
             // `-Wait` (or a start of it) follows the file and never ends
             "get-content" | "gc" | "cat" | "type" => !args.iter().any(|a| a.strip_prefix('-').is_some_and(|p| {

@@ -298,7 +298,10 @@ impl shell::See for WinRisk<'_> {
             let root = real(&crate::store::root());
             let users = self.0.project.is_some_and(|p| panel_owns(&root, None) && p.starts_with(&root));
             let hit = |w: &&String| !users && w.contains(['*', '?', '[']) && dirs.iter().any(|d| wild_below(w, d.as_deref(), &root));
-            words.iter().find(hit).map(|w| format!("it uses {w}, which can be in LocalLM's own folder"))
+            // and what only the shell will know can be that folder, when its name comes after
+            let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let named = |w: &&String| !users && (w.contains('$') || w.contains(['*', '?', '[']) && w.contains("..")) && w.split('/').any(|p| p.eq_ignore_ascii_case(&name));
+            words.iter().find(hit).or_else(|| words.iter().find(named)).map(|w| format!("it uses {w}, which can be in LocalLM's own folder"))
         })
     }
 
@@ -319,6 +322,7 @@ impl shell::See for WinRisk<'_> {
                 let out = dirs.iter().any(|d| !matches!(place(t, project, d.as_deref()), Place::Inside | Place::Project));
                 out.then(|| format!("it makes a link with {t}, which is or may be outside the project"))
             }),
+            _ if at_login(name, args) => Some("it has Windows start something at every login".into()),
             "schtasks" if has(&["/create", "/change", "/run", "-create", "-change", "-run"]) => later(),
             "at" if first.contains(':') || first.starts_with("\\\\") => later(),
             "sc" if has(&["create", "config", "start", "failure"]) => later(),
@@ -329,6 +333,12 @@ impl shell::See for WinRisk<'_> {
             "invoke-history" => Some("it runs an earlier command again, which LocalLM can't read here".into()),
             "mshta" | "rundll32" | "regsvr32" => Some(format!("it has Windows run code LocalLM can't read ({name})")),
             "set-executionpolicy" if !has(&["process"]) => Some("it changes which scripts Windows lets run (Set-ExecutionPolicy)".into()),
+            "shutdown" if !has(&["/a", "-a", "/?"]) => Some("it turns the computer off, or signs you out (shutdown)".into()),
+            "stop-computer" | "restart-computer" => Some(format!("it turns the computer off ({name})")),
+            "set-mppreference" | "add-mppreference" | "remove-mppreference" => Some(format!("it changes what Windows' virus protection does ({name})")),
+            "netsh" if has(&["advfirewall", "firewall"]) && !has(&["show"]) => Some("it changes Windows' firewall (netsh)".into()),
+            n if (n.ends_with("-netfirewallrule") || n.ends_with("-netfirewallprofile")) && !n.starts_with("get-") && !n.starts_with("show-") => Some(format!("it changes Windows' firewall ({name})")),
+            "bcdedit" if !args.is_empty() && !has(&["/enum", "/?"]) => Some("it changes how Windows starts (bcdedit)".into()),
             "clear-recyclebin" => Some("it empties the recycle bin".into()),
             "reg" if first == "delete" => Some("it deletes from the registry (reg delete)".into()),
             "format" | "format-volume" | "clear-disk" | "diskpart" | "vssadmin" | "remove-partition" => Some(format!("it can wipe a disk ({name})")),
@@ -339,6 +349,19 @@ impl shell::See for WinRisk<'_> {
     fn unreadable(&mut self, why: &str) -> Option<String> {
         Some(why.into())
     }
+}
+
+/// It writes where Windows starts everything at a login: the registry's Run keys, the Startup folder.
+fn at_login(name: &str, args: &[String]) -> bool {
+    let reads = ["get-", "test-", "resolve-", "select-", "write-", "split-", "join-", "format-", "out-string"].iter().any(|p| name.starts_with(p))
+        || matches!(name, "findstr" | "dir" | "rg" | "grep" | "git" | "echo" | "set-location" | "push-location")
+        || name == "reg" && args.first().is_some_and(|a| ["query", "export", "compare"].contains(&a.to_ascii_lowercase().as_str()));
+    !reads
+        && args.iter().any(|a| {
+            let a = a.replace('\\', "/").to_lowercase();
+            let run = a.split("currentversion/").nth(1).is_some_and(|r| r.split('/').any(|k| matches!(k, "run" | "runonce" | "runonceex" | "runservices")));
+            run || a.contains("start menu/programs/startup") || a.starts_with("shell:startup") || a.starts_with("shell:common startup")
+        })
 }
 
 /// A wildcard that can stand for something in `folder`.
@@ -431,49 +454,78 @@ fn under_risk(t: &str, project: Option<&Path>, cwd: Option<&Path>) -> Option<Str
 
 /// `robocopy <from> <to> /MIR` (or `/PURGE`) deletes what isn't in `<from>` from `<to>`.
 fn robocopy_risk(args: &[String], project: Option<&Path>, cwd: Option<&Path>) -> Option<String> {
-    let purges = args.iter().any(|a| matches!(a.to_lowercase().as_str(), "/mir" | "/purge"));
-    // its switches are words: `/MIR`, `/R:3`
-    let to = args.iter().filter(|a| !(a.starts_with('/') && !a[1..].contains(['/', '\\']))).nth(1)?;
+    let purges = args.iter().any(|a| matches!(a.to_lowercase().as_str(), "/mir" | "/purge" | "-mir" | "-purge"));
+    // its switches are words: `/MIR`, `-R:3`
+    let to = args.iter().filter(|a| !(a.starts_with(['/', '-']) && !a[1..].contains(['/', '\\']))).nth(1)?;
     if purges { under_risk(to, project, cwd) } else { None }
 }
 
-/// `cmd /c …` (or `/k`): the line it runs.
+/// `cmd /c …` (or `/k`, `/r`): the line it runs. Its switches may stand together (`/d/s/c`).
 fn cmd_script(args: &[String]) -> Option<String> {
     for (i, a) in args.iter().enumerate() {
-        let low = a.to_lowercase();
-        if low.starts_with("/c") || low.starts_with("/k") {
-            let mut s = a[2..].to_string();
-            for rest in &args[i + 1..] {
-                s.push(' ');
-                s.push_str(rest);
+        let mut at = 0;
+        while a[at..].starts_with('/') {
+            // (`//c` is `/c` from Git Bash)
+            at += a[at..].len() - a[at..].trim_start_matches('/').len();
+            let Some(c) = a[at..].chars().next() else { break };
+            at += c.len_utf8();
+            if matches!(c.to_ascii_lowercase(), 'c' | 'k' | 'r') {
+                let mut s = a[at..].to_string();
+                for rest in &args[i + 1..] {
+                    // (what a listing gave can have blanks, and stays one word)
+                    let whole = rest.contains('\u{E003}') && !rest.contains('"');
+                    s.push_str(&if whole { format!(" \"{rest}\"") } else { format!(" {rest}") });
+                }
+                return Some(s);
             }
-            return Some(s);
-        }
-        if !a.starts_with('/') {
-            return None;
+            at += a[at..].find('/').unwrap_or(a.len() - at);
         }
     }
     None
 }
 
-/// `forfiles … /c "cmd /c del @file"`: the command it runs for each file.
-fn forfiles_script(args: &[String]) -> Option<String> {
-    let at = args.iter().position(|a| a.eq_ignore_ascii_case("/c"))?;
-    args.get(at + 1).cloned()
+/// `forfiles /p X /s /c "cmd /c del @file"`: the folder, whether those in it too, and the command it runs for each file.
+fn forfiles_script(args: &[String]) -> (String, bool, Option<String>) {
+    let after = |l: &str| args.iter().position(|a| a.len() == 2 && a[1..].eq_ignore_ascii_case(l) && a.starts_with(['/', '-'])).map(|at| args.get(at + 1).cloned());
+    (after("p").flatten().unwrap_or(".".into()), after("s").is_some(), after("c").flatten())
 }
 
-/// `wsl [options] [--exec|-e|--] <command…>`: the command, for the Linux shell.
-fn wsl_command(args: &[String]) -> Option<String> {
+/// What `wsl …` runs.
+enum Wsl {
+    Nothing,
+    Unread(String),
+    /// Lines for the Linux shell (each way it may read them), and the folder they're run in.
+    Runs(Vec<String>, Option<String>),
+}
+
+/// `wsl [options] [--exec|-e|--] <command…>`
+fn wsl_command(args: &[String]) -> Wsl {
     let mut i = 0;
+    let mut folder = None;
     while let Some(a) = args.get(i) {
+        let rest = &args[i + 1..];
         match a.as_str() {
-            "-d" | "--distribution" | "-u" | "--user" | "--cd" => i += 2,
-            "-e" | "--exec" | "--" => return (i + 1 < args.len()).then(|| args[i + 1..].join(" ")),
-            a if a.starts_with('-') => return None,
-            _ => return Some(args[i..].join(" ")),
+            "~" => (folder, i) = (Some("~".to_string()), i + 1),
+            "--cd" => (folder, i) = (rest.first().cloned(), i + 2),
+            "-d" | "--distribution" | "--distribution-id" | "-u" | "--user" | "--shell-type" => i += 2,
+            "--system" => i += 1,
+            "-e" | "--exec" => return if rest.is_empty() { Wsl::Nothing } else { Wsl::Runs(vec![shell::quoted(rest)], folder) },
+            "--unregister" => return Wsl::Unread("it deletes a whole Linux system (wsl --unregister)".into()),
+            "--list" | "-l" | "--status" | "--shutdown" | "--terminate" | "-t" | "--version" | "-v" | "--help" | "--update" | "--install" | "--set-default" | "-s"
+            | "--set-version" | "--set-default-version" | "--export" | "--import" | "--mount" | "--unmount" | "--manage" => return Wsl::Nothing,
+            a if a.starts_with('-') && a != "--" => return Wsl::Unread(format!("it starts WSL with {a}, which LocalLM doesn't know")),
+            _ => {
+                let words = if a == "--" { rest } else { &args[i..] };
+                if words.is_empty() {
+                    return Wsl::Nothing;
+                }
+                // the Linux shell gets them as one line, with quotes around those that have blanks
+                let quotes = |w: &String| if w.contains(char::is_whitespace) { format!("\"{}\"", w.replace('"', "\\\"")) } else { w.clone() };
+                return Wsl::Runs(vec![words.iter().map(quotes).collect::<Vec<_>>().join(" "), words.join(" ")], folder);
+            }
         }
     }
-    None
+    Wsl::Nothing
 }
 
 /// A PowerShell drive other than a disk (`HKCU:`, `Env:`, `Cert:`) or a provider path (`Registry::…`).
@@ -497,8 +549,8 @@ fn remove_targets(args: &[String]) -> Vec<&str> {
         if let Some(opt) = a.strip_prefix('-') {
             let (name, inline) = opt.split_once(':').map_or((opt, None), |(n, v)| (n, Some(v)));
             let name = name.to_ascii_lowercase();
-            let paths = ["path", "literalpath", "pspath", "lp"].iter().any(|p| !name.is_empty() && (p.starts_with(&name) && name.len() >= 2 || name == "lp"));
-            let valued = ["filter", "include", "exclude", "credential", "stream"].iter().any(|p| !name.is_empty() && p.starts_with(&name));
+            let paths = name == "lp" || name == "p" || ["path", "literalpath", "pspath"].iter().any(|p| p.starts_with(&name) && name.len() >= 2);
+            let valued = win::common_with_value(&name) || ["filter", "include", "exclude", "credential", "stream"].iter().any(|p| !name.is_empty() && p.starts_with(&name));
             match (paths, inline) {
                 (true, Some(v)) => targets.extend(v.split(',')),
                 (true, None) => {
@@ -522,7 +574,7 @@ fn remove_targets(args: &[String]) -> Vec<&str> {
 fn ps_remove_risk(args: &[String], project: Option<&Path>, cwd: Option<&Path>, fed: bool) -> Option<String> {
     let recursive = args.iter().any(|a| is_recurse_flag(a));
     let targets = remove_targets(args);
-    if targets.is_empty() {
+    if fed || targets.is_empty() {
         return (recursive || fed).then(|| "it deletes what its input names (… | Remove-Item), which may be outside the project".into());
     }
     if !recursive {
@@ -948,7 +1000,16 @@ impl shell::See for WinReach<'_> {
             "get-childitem" => {
                 // (a listing of LocalLM's own folder has the keys' folder in it)
                 let near = roots().any(|t| dirs.iter().any(|d| resolve(t, d.as_deref()).is_some_and(|p| r.file.ancestors().nth(2) == Some(real(&p).as_path()))));
-                r.listed |= (recurses && holds(r)) || near;
+                // (`~/*`: what's in each of the folders there)
+                let wild = roots().filter(|t| t.contains(['*', '?', '['])).any(|t| {
+                    let (dir, globs) = t[..t.find(['*', '?', '[']).unwrap_or(0)].rfind('/').map_or((".", t), |at| (&t[..=at], &t[at + 1..]));
+                    dirs.iter().filter_map(|d| resolve(dir, d.as_deref())).any(|p| r.file.strip_prefix(real(&p)).is_ok_and(|rest| {
+                        let rest: Vec<String> = rest.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+                        let globs: Vec<String> = globs.split('/').map(str::to_lowercase).collect();
+                        (recurses || globs.len() + 2 >= rest.len()) && globs.iter().zip(&rest).all(|(g, n)| glob_takes(g, n, false))
+                    }))
+                });
+                r.listed |= (recurses && holds(r)) || near || wild;
                 None
             }
             "dir" | "tree" | "where" | "write-output" | "write-host" | "write-verbose" | "out-string" | "out-host" | "out-null" | "split-path" | "test-path" | "resolve-path"
@@ -957,9 +1018,15 @@ impl shell::See for WinReach<'_> {
             // they take what's under a folder along
             "copy-item" => hit(recurses && holds(r)),
             "move-item" | "rename-item" | "compress-archive" | "tar" | "bsdtar" => hit(holds(r)),
-            "robocopy" => hit(["/e", "/s", "/mir"].iter().any(|s| args.iter().any(|a| a.eq_ignore_ascii_case(s))) && holds(r)),
+            "robocopy" => hit(["e", "s", "mir"].iter().any(|s| args.iter().any(|a| a.starts_with(['/', '-']) && a[1..].eq_ignore_ascii_case(s))) && holds(r)),
             "xcopy" => hit((switches.contains('s') || switches.contains('e')) && holds(r)),
-            "findstr" => hit(switches.contains('s') && (r.holds(["."], dirs) || holds(r))),
+            // its letters may stand together (`/sip`), and it looks in every folder under the pattern's
+            "findstr" => {
+                let opts: Vec<&str> = args.iter().filter(|a| a.starts_with(['/', '-']) && !a[1..].contains('/')).map(|a| a.split(':').next().unwrap_or(a)).collect();
+                let folder = |t: &'_ String| t[..t.find(['*', '?', '[']).unwrap_or(t.len())].rfind('/').map_or(".".to_string(), |at| t[..=at].to_string());
+                let all: Vec<String> = args.iter().filter(|a| !opts.contains(&a.as_str())).flat_map(|t| [t.clone(), folder(t)]).collect();
+                hit((switches.contains('s') || opts.iter().any(|o| o.to_ascii_lowercase().contains('s'))) && (r.holds(["."], dirs) || r.holds(all.iter().map(String::as_str), dirs)))
+            }
             _ if r.listed && (fed || unknown) => hit(true),
             _ => shell::See::program(r, name, args, fed, dirs),
         }
@@ -1673,8 +1740,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(proj);
     }
 
-    /// Every command Windows' own PowerShell finds in a line is one this file's reader gives the
-    /// checks (what's inside a string for another shell aside). Where there's no PowerShell, nothing.
+    /// The lists in `tests/guard`: what a line should be answered with, and the line.
+    fn listed_lines() -> Vec<(&'static str, &'static str, &'static str)> {
+        let files = [
+            ("asks", include_str!("../tests/guard/asks.tsv")),
+            ("everyday", include_str!("../tests/guard/everyday.tsv")),
+            ("keys", include_str!("../tests/guard/keys.tsv")),
+            ("own-folder", include_str!("../tests/guard/own-folder.tsv")),
+            ("plan", include_str!("../tests/guard/plan.tsv")),
+        ];
+        let lines = files.iter().flat_map(|(f, text)| text.lines().map(move |l| (*f, l))).filter(|(_, l)| !l.trim().is_empty() && !l.starts_with("##"));
+        lines.map(|(f, l)| l.split_once('\t').map(|(want, line)| (f, want, line)).unwrap_or_else(|| panic!("{f}: no tab: {l}"))).collect()
+    }
+
+    /// A listed line with this computer's folders in it: outside the project, the project, the home.
+    fn filled(line: &str, out: &Path, proj: &Path) -> String {
+        let p = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        line.replace("{O}", &p(out)).replace("{P}", &p(proj)).replace("{H}", &p(Path::new(&std::env::var("HOME").unwrap()))).replace("\\n", "\n").replace("\\u00a0", "\u{a0}")
+    }
+
+    #[test]
+    fn every_listed_powershell_line_is_answered_as_it_should_be() {
+        // (on Windows the lines name the home by variables that a test's own home isn't in: once more, with it in all)
+        let home = std::env::var("HOME").unwrap();
+        if platform::WINDOWS && std::env::var("USERPROFILE").is_ok_and(|p| p != home) {
+            let (drive, path) = home.split_at(2);
+            let me = ["guard::tests::every_listed_powershell_line_is_answered_as_it_should_be", "--exact", "--nocapture"];
+            let o = platform::proc::command(std::env::current_exe().unwrap()).args(me).env("USERPROFILE", &home).env("HOMEDRIVE", drive).env("HOMEPATH", path).output().unwrap();
+            assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("lpj-guard-lists-{}", std::process::id()));
+        for d in ["proj/sub", "proj/src", "out"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        let base = crate::platform::fs::canonicalize(&base).unwrap();
+        let (proj, out) = (base.join("proj"), base.join("out"));
+        let mut wrong = vec![];
+        for (file, want, line) in listed_lines() {
+            let l = filled(line, &out, &proj);
+            let input = in_pwsh(&l);
+            let why = still_asks("bash", &input, Some(&proj), Some(&proj));
+            let got = match want {
+                "ask" | "run" => if why.is_some() { "ask" } else { "run" },
+                "keys" | "nokeys" => if crate::keys::named_by("bash", &input, Some(&proj), Some(&proj)) { "keys" } else { "nokeys" },
+                "reads" | "blocked" => if read_only_command(&input) { "reads" } else { "blocked" },
+                _ => panic!("{file}: {want}?"),
+            };
+            if got != want {
+                wrong.push(format!("{file}: {want}, not {got}: {l}{}", why.map_or(String::new(), |w| format!("\n    ({w})"))));
+            }
+        }
+        let _ = std::fs::remove_dir_all(base);
+        assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// Every command Windows' own PowerShell finds in a line is one this file's reader finds, with as
+    /// many arguments: nothing of the line is swallowed. Where there's no PowerShell, nothing.
     #[cfg(windows)]
     #[test]
     fn powershells_own_parser_finds_no_other_commands() {
@@ -1699,37 +1821,45 @@ mod tests {
             "a1 $x.y(a2) $z[(a3)]",
             "[int]$x = a1 ; $a, $b = a2, (a3)",
         ];
+        let (out, proj) = (Path::new("C:/out"), Path::new("C:/proj"));
+        let lines: Vec<String> = lines.iter().map(|l| l.to_string()).chain(listed_lines().iter().map(|(_, _, l)| filled(l, out, proj))).collect();
         let Some(shell) = ["pwsh", "powershell"].iter().find(|s| crate::platform::proc::command(s).args(["-NoProfile", "-Command", "1"]).output().is_ok_and(|o| o.stdout.starts_with(b"1"))) else { return };
-        struct Names(Vec<String>);
-        impl shell::See for Names {
-            fn words(&mut self, _: &[String], _: &shell::Dirs) -> Option<String> {
-                None
+        let dir = std::env::temp_dir().join(format!("lpj-guard-parse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lines.json"), serde_json::to_string(&lines).unwrap()).unwrap();
+        // a line that isn't PowerShell at all (it wouldn't run) gives one row with a `!`
+        let script = r#"
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$n = 0
+foreach ($l in (Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'lines.json') | ConvertFrom-Json)) {
+  $e = $null
+  $t = [Management.Automation.Language.Parser]::ParseInput($l, [ref]$null, [ref]$e)
+  if ($e.Count) { "$n`t!`t$($e[0].ErrorId)" }
+  else { $t.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $c = $_.GetCommandName(); if ($c) { "$n`t$($c -replace '\s', ' ')`t$($_.CommandElements.Count)" } } }
+  $n++
+}
+"#;
+        std::fs::write(dir.join("parse.ps1"), script).unwrap();
+        let o = crate::platform::proc::command(shell).args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(dir.join("parse.ps1")).output().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        let theirs = String::from_utf8_lossy(&o.stdout).into_owned();
+        let mut wrong = vec![];
+        let mut found = 0;
+        for row in theirs.lines() {
+            let [n, name, count] = row.trim_end().split('\t').collect::<Vec<_>>()[..] else { continue };
+            let l = &lines[n.parse::<usize>().unwrap()];
+            if name == "!" {
+                println!("not PowerShell ({count}): {l}");
+                continue;
             }
-            fn program(&mut self, name: &str, _: &[String], _: bool, _: &shell::Dirs) -> Option<String> {
-                self.0.push(name.into());
-                None
-            }
-            fn unreadable(&mut self, _: &str) -> Option<String> {
-                None
+            found += 1;
+            let ours = win::commands(l);
+            if !ours.iter().any(|(m, c)| m.split_whitespace().eq(name.split_whitespace()) && c.to_string() == count) {
+                wrong.push(format!("{l}\n    PowerShell runs {name} with {count} words; read: {ours:?}"));
             }
         }
-        let f = std::env::temp_dir().join(format!("lpj-guard-parse-{}.ps1", std::process::id()));
-        for l in lines {
-            std::fs::write(&f, l).unwrap();
-            let script = format!(
-                "$e = $null; $t = [Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$e); $t.FindAll({{ $args[0] -is [Management.Automation.Language.CommandAst] }}, $true) | ForEach-Object {{ $_.GetCommandName() }}",
-                f.display()
-            );
-            let o = crate::platform::proc::command(shell).args(["-NoProfile", "-Command", &script]).output().unwrap();
-            let theirs = String::from_utf8_lossy(&o.stdout).into_owned();
-            let mut n = Names(vec![]);
-            win::walk(l, vec![Some(std::env::temp_dir())], &mut n);
-            for c in theirs.lines().map(str::trim).filter(|c| !c.is_empty()) {
-                assert!(n.0.iter().any(|x| x == c), "{l}\n  PowerShell also runs {c}; read: {:?}", n.0);
-            }
-            assert!(!theirs.trim().is_empty(), "{l}: {}", String::from_utf8_lossy(&o.stderr));
-        }
-        let _ = std::fs::remove_file(f);
+        assert!(found > lines.len() / 2, "{found} commands in {} lines: {}", lines.len(), String::from_utf8_lossy(&o.stderr));
+        assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
     }
 
     /// On Windows: drive letters, backslashes, case and the user's folders.
