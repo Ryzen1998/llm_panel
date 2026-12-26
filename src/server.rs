@@ -333,6 +333,15 @@ pub fn engine_name(p: &ModelProfile) -> String {
         .map_or_else(|| "Basalt".into(), |v| format!("Basalt {v}"))
 }
 
+/// llama.cpp's server, by the program's name (`llama-server.exe` on Windows, in any case).
+fn is_llama_server(program: &[u8]) -> bool {
+    if program.ends_with(b"llama-server") {
+        return true;
+    }
+    let p = program.to_ascii_lowercase();
+    p.ends_with(b"llama-server.exe") || platform::WINDOWS && p.ends_with(b"llama-server")
+}
+
 /// Any model server — `llama-server`, or Basalt's `python -m serve.server` — whose command line holds
 /// `model_file` or names `port`, whoever started it: setup changes the engine only while there's
 /// none. A profile's own server is [`profile_server_pid`].
@@ -342,7 +351,7 @@ pub fn find_pid(port: u16, model_file: &str) -> Option<i32> {
     for pid in platform::proc::pids() {
         let Some(cmd) = platform::proc::cmdline(pid) else { continue };
         let parts: Vec<&[u8]> = cmd.split(|&b| b == 0).collect();
-        let is_llama = parts.first().is_some_and(|a| a.ends_with(b"llama-server"));
+        let is_llama = parts.first().is_some_and(|a| is_llama_server(a));
         let is_basalt_server = parts.windows(2).any(|w| w[0] == b"-m" && w[1] == b"serve.server");
         if !is_llama && !is_basalt_server {
             continue;
@@ -396,7 +405,7 @@ fn asked_ctx(argv: &[&[u8]], p: &ModelProfile) -> Option<u64> {
 
 /// [`profile_server_pid`]'s test of one command line.
 fn is_profile_server(argv: &[&[u8]], port: &str, model_file: &[u8]) -> bool {
-    let is_llama = argv.first().is_some_and(|a| a.ends_with(b"llama-server"));
+    let is_llama = argv.first().is_some_and(|a| is_llama_server(a));
     let is_basalt_server = argv.windows(2).any(|w| w[0] == b"-m" && w[1] == b"serve.server");
     if !is_llama && !is_basalt_server {
         return false;
@@ -1344,6 +1353,11 @@ mod tests {
         assert!(is_profile_server(&llama, "8080", b"qwen-8b.gguf"));
         assert!(!is_profile_server(&llama, "8080", b"8b.gguf"), "only the end of its file name");
         assert!(!is_profile_server(&llama, "8080", b""));
+        let llama = argv(&["C:\\Users\\Zoë\\local-llm\\bin\\llama-server.exe", "-m", "C:\\m\\qwen-8b.gguf", "--port", "8081"]);
+        assert!(is_profile_server(&llama, "8081", b"qwen-8b.gguf"), "Windows' name for it");
+        assert!(!is_profile_server(&llama, "8080", b"qwen-8b.gguf"));
+        assert!(is_profile_server(&argv(&["LLAMA-SERVER.EXE", "--port", "8081"]), "8081", b""));
+        assert!(!is_profile_server(&argv(&["C:\\x\\llama-server.exe.txt", "--port", "8081"]), "8081", b""));
         assert!(!is_profile_server(&argv(&["vim", "--port", "8080", "qwen-8b.gguf"]), "8080", b"qwen-8b.gguf"));
     }
 
