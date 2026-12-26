@@ -529,6 +529,10 @@ The state and its rules are the engine's (`code_state.rs`); the agent is dsh (`s
     (what asks) and `Reach` (the keys). A new shape goes into `no_shape_of_a_line_hides_what_asks`; an everyday line
     that asked wrongly into `everyday_lines_dont_ask`.
   - Not on the list: `git clean` and `rsync --delete` outside the project, script files, other languages' code.
+  - **On Windows** (`guard/win.rs`, `WinRisk` and `WinReach` in `guard.rs`): PowerShell, cmd.exe inside it, and Git Bash and WSL through the reader above. What isn't
+    read asks. It follows what a listing gives (`gci X | % { ri $_ }`): `listed` is a value that stands for one of the things there, `one_of_many` for one that only the shell will know.
+    One named file outside the project runs, as on Linux; many ask (a pattern, a listing, a loop, names read from a file, `git clean` elsewhere).
+    The lines and their answers are in `tests/guard/*.tsv`: add every new one there. `powershells_own_parser…` and `windows_does_what_the_lists_say` hold it to the real thing (runner only).
 - **Clean-up:** dsh and what it started end with the app (`dsh/run.rs`, `watch.rs`, `procs.rs`; "Running" under "Qt app"). Apps the
   desktop's launcher started for the agent (GLib's, behind `xdg-open` and `gio open`; it sets `GIO_LAUNCHED_DESKTOP_FILE`) are the
   user's and stay. Tests whose processes stand in for the agent's clear that variable (a test run from a desktop-launched app inherits it).
@@ -1198,8 +1202,10 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
   - For the owner's own try on the real screen, `qt/kit/try.sh` runs the built app on a throwaway home with the demo
     chats and the scripted server (`LLM_PANEL_QT_FAKE=1`, a socket in its own runtime folder) and removes both on
     exit. Never run it in a test.
-- Windows: `.github/workflows/qt-windows.yml` (by hand only, not run yet) builds it with Qt for MSVC and windeployqt;
-  the Windows workflow leaves the Qt app out until then.
+- **Quitting:** `start::at_the_end` holds what must be saved and ended (artifacts' data, dsh, the streaming reply). It runs as the event loop ends, beside the
+  taking down of the window (`loop_ended`, called from `cpp/app.cpp`); 8 s after it's done (`TAKE_DOWN`) the program ends without the window, since a graphics
+  driver may never come back from that (seen with Windows' software renderer). Kit: `qt/kit/win/quit-stuck.txt` (`LLM_PANEL_QT_STUCK=1`).
+- Windows: `.github/workflows/qt-windows.yml` (see "Platform").
 
 ## Design
 LocalLM's window is Graphite, the default, or one of five other themes (Umber, Onyx; Chalk, Vellum, Fog): `design/` holds
@@ -1208,15 +1214,22 @@ them, `design/system/tokens.toml` Graphite's values and all sizes, `design/syste
 The user cares a lot about looks: new UI must match.
 
 ## Platform
-Linux x64 is what ships. The Windows bodies (10 from 1903 on, 11) are kept for the window's build there: they compile, and ran under Wine
-(2026-12-20) with the older app; never on a Windows PC.
+Linux x64 is what ships; Windows (64-bit, 10 from 1809 on, 11) has a first test version (2026-12-26), run on GitHub's Windows machine only: no real model or card, no user's PC.
+- **Windows' build and tests:** `.github/workflows/qt-windows.yml`, started by hand (`-f jobs="engine agent window"`; `again` with `-f package=RUN` tries a finished
+  package). It builds with MSVC and Qt from Qt's own server (`packaging/windows/get-qt.ps1`), runs all tests, the real dsh (`agent-tests.ps1`), a stand-in built like Basalt
+  there (`engine-test.py`), the scenarios of `qt/kit/win/` with pictures (`win_drive.py`; on Linux too, with `QT_QPA_PLATFORM=offscreen`), and installs, upgrades and removes the
+  package (`package-test.ps1`). Results are the run's own files, never a release.
+- **Package:** `package.ps1` makes the installer (Inno Setup, `locallm.iss`: for one user, no administrator) and a zip. Removing it leaves `local-llm`. Not signed, so SmartScreen warns.
+- **A model server there** is two processes: `basalt.exe`, which LocalLM starts, and `python -m serve.server` under it, which Stop looks for. Ctrl+C is sent by a helper: our own
+  program with `__llm-panel-ctrl-c` (`platform::run_helper_if_asked`, first in every `main`). A test program isn't one, so there the forced end after 10 s does it.
+- **No wall for the keys** there: only the words (`keys::named_by`). dsh runs its commands in PowerShell (`pwsh`).
 - All OS code is in `src/platform/`. Linux: Unix sockets, signals, process groups, `PR_SET_PDEATHSIG`, `/proc`. Windows:
   named pipes with a user-only DACL (named from the path, `platform::pipe_name`), "kill on close" job objects, Toolhelp
   snapshots, ACLs, `LockFileEx`, ConPTY through alacritty. Product code decides with `platform::WINDOWS`;
   `tests/platform_boundary.rs` fails on `libc::`, `windows_sys`, `cfg(unix)`, `Command::new(` and the like outside it.
 - On Windows: data in `%USERPROFILE%\local-llm` (`HOME` is set from the profile when missing); subcommands print to the console
   they were started from.
-- `guard.rs` reads a line as cmd.exe and PowerShell do there.
+- `guard/win.rs` reads a line as PowerShell and cmd.exe do there (see "How a line is read").
 - Windows has no process groups. `proc::signal_group(pid)` ends the jobs made for `pid`, and reaches the process and its
   tree only while `pid` is a process started from LocalLM (running, or ended but still open), checked by its recorded
   parents and start times (`started_here`). `descendants(pid)` is empty once `pid` is gone. Windows reuses pids and
@@ -1233,12 +1246,15 @@ Linux x64 is what ships. The Windows bodies (10 from 1903 on, 11) are kept for t
   (installs, npm update checks, the market), recommendations and upstream skills. `web_fetch` stays. Every row the
   layer names must exist in dsh's web profile (dsh warns about one it can't find), and `plugin-manager` must stay on.
   `dsh::tests::write_a_launch` (ignored) writes the exact patch and environment for a check in a network jail.
-- Hermes and DeepSeek Harness are hidden on Windows; OpenCode is found, not installed; `install-service` is an HKCU Run
+- Hermes is hidden on Windows; OpenCode is found, not installed; `install-service` is an HKCU Run
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
 Installed on the user's PC: the code of `5297551` (2026-12-26, 14:32). `main` has everything below, but for branches said to be not merged. Git has the
 whole story; here is what is still worth knowing.
+- **2026-12-26, Windows** (branch `claude/windows`; not merged): the window, the engine and the agent built and tested there, an installer, setup's Windows way, and a guard that
+  reads PowerShell (see "Platform", "On Windows"). Every command still asks there. For Linux too: quitting always ends (see "Quitting"), and `..` after a wildcard asks in the guard.
+  Seen on GitHub's machine and under Wine only. Not tried: a real Basalt, Glimmer or card there, the Tailscale switch behind Windows' firewall.
 - **2026-12-26, subagents seen, and nothing unread is lost** (branch `claude/helpers-seen`): subagents that worked on after the turn showed nowhere and couldn't be
   stopped, and leaving the Code screen lost their work; their sessions were listed as "New session"; a message unread at a quit was gone, or went along with the next one. See
   "Unread messages" and "Subagents after the turn" under "Stop".
