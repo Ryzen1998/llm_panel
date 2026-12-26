@@ -38,6 +38,19 @@ $env:PATH = $path
 Look "its window opens: $($window.MainWindowTitle)" ([bool]$window)
 Start-Sleep 3
 if ($window) {
+  # started again while it's open: one window still, and it comes to the front over another program's
+  Add-Type -Namespace Lp -Name Win -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();'
+  $other = Start-Process -PassThru notepad
+  Start-Sleep 3
+  $before = [Lp.Win]::GetForegroundWindow()
+  Start-Process $menu
+  $front = $false
+  for ($i = 0; $i -lt 20 -and -not $front; $i++) { Start-Sleep -Milliseconds 500; $front = [Lp.Win]::GetForegroundWindow() -eq $window.MainWindowHandle }
+  Start-Sleep 2
+  $n = @(Get-Process locallm-app -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }).Count
+  Look "started again, there is one window ($n)" ($n -eq 1)
+  Look "and it is in front (before: $before, now: $([Lp.Win]::GetForegroundWindow()), LocalLM: $($window.MainWindowHandle))" ($front -and $before -ne $window.MainWindowHandle)
+  Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue
   $un = Start-Process -PassThru -Wait "$bin\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
   Look 'it is not uninstalled while it is open' (Test-Path "$bin\locallm-app.exe")
   [void]$window.CloseMainWindow()

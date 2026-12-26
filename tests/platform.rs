@@ -593,3 +593,22 @@ fn a_program_behind_the_wall_ends_with_its_owner() {
     assert!(!c.wait().unwrap().success() && t0.elapsed() < Duration::from_secs(5));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Another launch says "raise" and is gone before the window listens again: it's heard all the same.
+#[test]
+fn a_client_that_is_gone_already_is_still_heard() {
+    use std::io::{Read, Write};
+    let sock = std::env::temp_dir().join(format!("lp-gone-{}.sock", std::process::id()));
+    let l = platform::ipc::Listener::bind(&sock).unwrap();
+    for i in 0..5 {
+        let mut c = platform::ipc::Stream::connect(&sock).unwrap();
+        c.write_all(format!("raise{i}").as_bytes()).unwrap();
+        drop(c);
+        let (mut s, _) = l.accept().expect("the one that has gone");
+        let mut said = String::new();
+        s.read_to_string(&mut said).unwrap();
+        assert_eq!(said, format!("raise{i}"));
+    }
+    drop(l);
+    let _ = std::fs::remove_file(&sock);
+}

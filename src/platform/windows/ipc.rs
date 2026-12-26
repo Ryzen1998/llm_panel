@@ -104,7 +104,8 @@ fn wait_for_client(h: HANDLE) -> io::Result<()> {
         }
         let e = last_error();
         match e.raw_os_error().map(|c| c as u32) {
-            Some(ERROR_PIPE_CONNECTED) => Ok(()),
+            // (`ERROR_NO_DATA`: it came, wrote and went before anyone waited: what it wrote can still be read)
+            Some(ERROR_PIPE_CONNECTED | ERROR_NO_DATA) => Ok(()),
             Some(ERROR_IO_PENDING) => {
                 let mut n = 0u32;
                 if GetOverlappedResult(h, &ov, &mut n, 1) != 0 { Ok(()) } else { Err(last_error()) }
@@ -143,7 +144,7 @@ impl Listener {
             None => instance(&self.name, &self.sd, false)?,
         };
         if let Err(e) = wait_for_client(h.0) {
-            // a client that came and went: the instance can wait for the next one
+            // the instance can wait for the next one
             // SAFETY: an instance of ours
             unsafe { DisconnectNamedPipe(h.0) };
             *waiting = Some(h);
