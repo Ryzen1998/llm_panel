@@ -31,12 +31,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
+            target/release
           key: engine-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
           restore-keys: engine-${{ hashFiles('Cargo.lock') }}-
       - name: What the machine has
@@ -46,7 +46,17 @@ jobs:
           [Environment]::OSVersion.VersionString
           Get-ChildItem 'C:\Program Files (x86)\Inno Setup*' -ErrorAction SilentlyContinue | Select-Object -Expand FullName
       - name: Build
+        id: build
         run: cargo build --release --locked -p llm-panel-engine -p locallm --all-targets
+      # (kept for the next run even when a test fails)
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+          key: engine-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
       - name: Test
         if: ${{ !cancelled() }}
         run: ./packaging/windows/test.ps1 -Packages llm-panel-engine,locallm -Log target/logs/engine.txt
@@ -65,7 +75,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -73,27 +83,40 @@ jobs:
             target/release
           key: window-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
           restore-keys: window-${{ hashFiles('Cargo.lock') }}-
-      # Qt for MSVC from Qt's own mirrors (aqtinstall), with WebEngine and what it needs; the version is
-      # the one the Linux build uses
-      - name: Qt for MSVC
-        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+      # Qt for MSVC with WebEngine from Qt's own index, each archive by its checksum
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: qt-kept
         with:
-          version: "6.12.*"
-          host: windows
-          target: desktop
-          arch: win64_msvc2022_64
-          modules: qtwebengine qtwebchannel qtpositioning
-          cache: true
+          path: qt-msvc
+          key: ${{ hashFiles('packaging/windows/get-qt.ps1') }}
+      - name: Qt for MSVC
+        run: ./packaging/windows/get-qt.ps1 -To qt-msvc
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ steps.qt-kept.outputs.cache-hit != 'true' }}
+        with:
+          path: qt-msvc
+          key: ${{ hashFiles('packaging/windows/get-qt.ps1') }}
       # (cxx-qt-build finds Qt through QMAKE)
       - name: Build
         id: build
         run: |
           New-Item -ItemType Directory -Force target/logs | Out-Null
-          $env:QMAKE = (Get-Command qmake6, qmake -ErrorAction SilentlyContinue)[0].Source
+          $env:QMAKE = (Resolve-Path qt-msvc/bin/qmake.exe).Path
           "QMAKE=$env:QMAKE" >> $env:GITHUB_ENV
+          # (the tests load Qt from there)
+          Split-Path $env:QMAKE >> $env:GITHUB_PATH
           & $env:QMAKE -query QT_VERSION
           cargo build --release --locked -p llm-panel-qt -p locallm 2>&1 | Tee-Object target/logs/window-build.txt
           exit $LASTEXITCODE
+      # (kept for the next run even when a test fails)
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+          key: window-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
       # the programs and the Qt they load (QML modules from qt/qml's imports, WebEngine's process and
       # resources), as they ship
       - name: Deploy
@@ -108,7 +131,6 @@ jobs:
           $env:QSG_INFO = '1'
           # only what was deployed: Qt's own folder isn't on the PATH for these
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0;" + (Split-Path (Get-Command python).Source) + ";" + (Split-Path (Get-Command git).Source)
-          Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH, Env:QT_ROOT_DIR -ErrorAction SilentlyContinue
           python -B qt/kit/win_drive.py target/LocalLM/locallm-app.exe target/shots (Get-ChildItem qt/kit/win/*.txt).FullName
           exit $LASTEXITCODE
       - name: Test

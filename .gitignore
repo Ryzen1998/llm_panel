@@ -3,3 +3,4 @@ design-shots/
 __pycache__/
 *.swp
 .DS_Store
+/qt-msvc
