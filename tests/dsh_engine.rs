@@ -67,7 +67,7 @@ fn config_for(prof: &ModelProfile, home: &Path) -> Config {
 
 /// Whether dsh puts its commands in systemd scopes here (the real user manager is reachable).
 fn scope_mode() -> bool {
-    std::env::var_os("LLM_PANEL_DSH_TEST_PROXY").is_some()
+    !platform::WINDOWS && std::env::var_os("LLM_PANEL_DSH_TEST_PROXY").is_some()
 }
 
 struct Rig {

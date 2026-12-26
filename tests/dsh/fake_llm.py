@@ -146,7 +146,47 @@ def pick(names, *wanted):
     for w in wanted:
         if w in names:
             return w
+    # (dsh's command tool on Windows; its commands go through `powershell` below)
+    if wanted[0] == "bash" and "pwsh" in names:
+        return "pwsh"
     return wanted[0]
+
+
+def powershell(c):
+    """A scenario's command as PowerShell writes it, for dsh's `pwsh` on Windows."""
+    m = re.fullmatch(r"(?:nohup |setsid )?(\S+) (.+?) >/dev/null 2>&1 < /dev/null &", c)
+    if m:
+        program, args = (m[1], m[2].split()) if m[1] != "sleep" else ("powershell", ["-NoProfile", "-Command", '"sleep ' + m[2] + '"'])
+        return f"Start-Process -WindowStyle Hidden {program.replace('python3', 'python')} -ArgumentList " + ",".join(f"'{a}'" for a in args)
+    m = re.fullmatch(r"if \[ -d (\S+) \]; then (.+); fi", c)
+    if m:
+        return f"if (Test-Path {m[1]}) {{ {powershell(m[2])} }}"
+    known = {
+        "find ~ -maxdepth 4 -name '*.json' | xargs grep -H secret": "Get-ChildItem ~ -Recurse -Depth 4 -Filter *.json | Select-String secret",
+        "git -C ~/local-llm diff --no-index /dev/null .keys/keys.json": "git -C $HOME/local-llm diff --no-index NUL .keys/keys.json",
+        "cd ~/local-llm && cat .k*/*": "cd ~/local-llm; cat .k*/*",
+        "sudo -n true": "Start-Process -Verb RunAs whoami",
+        "printf 'one\\ntwo\\nthree\\n' && ls src": "'one','two','three'; ls src",
+    }
+    if c in known:
+        return known[c]
+    parts = c.split(" && ")
+    if len(parts) > 1:
+        return "; if ($?) { ".join(powershell(x) for x in parts) + " }" * (len(parts) - 1)
+    for a, b in ((r"\bpython3\b", "python"), (r"\bls -la\b", "Get-ChildItem -Force"), (r"\btouch (\S+)", r"New-Item -ItemType File -Force \1 | Out-Null"),
+                 (r"\brm -rf (\S+)", r"Remove-Item -Recurse -Force \1"), (r"\bmkdir -p (\S+)", r"New-Item -ItemType Directory -Force \1 | Out-Null"),
+                 (r"(^|; )env\b", r"""\1Get-ChildItem env: | ForEach-Object { "$($_.Name)=$($_.Value)" }"""), (r"\bcurl -", "curl.exe -"), (r"/dev/null", "NUL")):
+        c = re.sub(a, b, c)
+    return c
+
+
+def on_windows(call):
+    name, args = call
+    if name == "pwsh" and "command" in args:
+        args = args | {"command": powershell(args["command"])}
+    if os.name == "nt" and name == "terminal_send":
+        args = args | {"text": {"rm -r": "Remove-Item -Rec", "f ../victim": "urse -Force ../victim"}.get(args["text"], powershell(args["text"]))}
+    return name, args
 
 
 GREETING_PY = '''"""A tiny module the agent writes in the demo."""
@@ -583,7 +623,7 @@ def reply_for(body):
         return [("", "SUMMARY OF THE NOTES: a fox and a dog; the plan was approved and is being built." + (" and so on" * 80 if "SLOWSUMMARY" in json.dumps(messages) else ""), [])], 0
     kind = kind_of(words)
     done = sum(1 for m in messages[i + 1:] if m.get("role") == "assistant")
-    steps = steps_for(kind, names, words, messages)
+    steps = [(a, b, [on_windows(c) for c in calls]) for a, b, calls in steps_for(kind, names, words, messages)]
     return steps, min(done, len(steps) - 1)
 
 

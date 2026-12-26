@@ -68,12 +68,47 @@ jobs:
           key: engine-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
       - name: Test
         if: ${{ !cancelled() }}
+        timeout-minutes: 25
         run: ./packaging/windows/test.ps1 -Packages llm-panel-engine,locallm -Log target/logs/engine.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: engine-logs
           path: target/logs
+          if-no-files-found: warn
+
+  # the real dsh, got by LocalLM's own setup, against scripted models on this machine
+  agent:
+    name: Coding agent
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+          key: engine-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: engine-${{ hashFiles('Cargo.lock') }}-
+      - name: Build
+        run: cargo build --release --locked -p locallm
+      - name: Setup, then the agent's tests
+        timeout-minutes: 60
+        run: ./packaging/windows/agent-tests.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: agent-logs
+          path: |
+            target/logs
+            target/dsh-engine-test/*.jsonl
+            target/dsh-engine-test/*.err
           if-no-files-found: warn
 
   window:
@@ -153,6 +188,7 @@ jobs:
           exit $LASTEXITCODE
       - name: Test
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 25
         run: ./packaging/windows/test.ps1 -Packages llm-panel-qt -Log target/logs/window.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
