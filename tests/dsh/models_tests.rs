@@ -513,6 +513,16 @@ impl Screen {
         }
     }
 
+    /// Until the message has reached a model (on a busy computer dsh can take seconds), and its command runs.
+    fn asked(&mut self) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while self.sent().is_empty() {
+            assert!(std::time::Instant::now() < end, "no model was asked");
+            self.rest(100);
+        }
+        self.rest(700);
+    }
+
     /// Chat's profile, changed as the window does it.
     fn chat(&mut self, id: &str) {
         self.s.active_profile = self.s.profiles.iter().position(|p| p.id == id).unwrap();
@@ -696,7 +706,7 @@ fn a_task_stays_with_its_model_when_chats_changes() {
     x.c.new_session();
     x.c.set_approval_mode(ApprovalMode::Turbo);
     x.send("Please run scenario:sleep secs 3");
-    x.rest(1500);
+    x.asked();
     x.c.pick_model("both", Some("gpt".into()));
     assert_eq!(x.now(), "gpt");
     assert!(x.until(60, |c| !c.running));
@@ -704,7 +714,7 @@ fn a_task_stays_with_its_model_when_chats_changes() {
     assert_eq!(x.got(), ["claude", "gpt"]);
     // its key goes while it works: the task stops, and no other model takes over
     x.send("Please run scenario:sleep secs 20");
-    x.rest(1500);
+    x.asked();
     x.s.profiles.iter_mut().find(|p| p.id == "gpt").unwrap().api_key.clear();
     assert!(x.until(15, |c| !c.running), "the task went on without its model");
     assert!(!x.c.can_send(&x.env));
