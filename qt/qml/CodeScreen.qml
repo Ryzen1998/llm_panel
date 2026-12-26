@@ -836,7 +836,7 @@ Item {
             model: [
                 {"mode": "ask", "icon": "shield", "name": qsTr("Ask"), "line": qsTr("Each command, edit and tool call asks first."), "hint": ""},
                 {"mode": "review", "icon": "eye", "name": qsTr("Review"), "line": qsTr("Nothing asks. You accept or reject the changes when the task ends."), "hint": ""},
-                {"mode": "turbo", "icon": "zap", "name": qsTr("Turbo"), "line": qsTr("Nothing asks. sudo, git push and deletes outside the project still do."), "hint": ""},
+                {"mode": "turbo", "icon": "zap", "name": qsTr("Turbo"), "line": Qt.platform.os === "windows" ? qsTr("Nothing asks. Administrator rights, git push and deletes outside the project still do.") : qsTr("Nothing asks. sudo, git push and deletes outside the project still do."), "hint": ""},
                 {"mode": "plan", "icon": "list-checks", "name": qsTr("Plan"), "line": qsTr("Read-only. The agent asks questions and proposes a plan."), "hint": "Shift Tab"}
             ]
 

@@ -76,7 +76,8 @@ fn what_the_folder_lacks_is_named() {
     std::fs::remove_file(d.join("drafts/assistant/config.json")).unwrap();
     assert_eq!(missing(&d), ["the built engine", "the model", "the drafter"]);
     assert_eq!(missing_words(&missing(&d)), "Glimmer's folder isn't complete: the built engine, the model and the drafter are missing in ~/local-llm/glimmer-exl3-cpp");
-    assert_eq!(missing(&home.join("nowhere")).len(), 6);
+    // (Windows has no start script)
+    assert_eq!(missing(&home.join("nowhere")).len(), if platform::WINDOWS { 5 } else { 6 });
     std::fs::remove_dir_all(&home).unwrap();
 }
 

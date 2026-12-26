@@ -568,7 +568,7 @@ SettingsSheet {
 
         SettingRow {
             label: qsTr("Shell")
-            desc: qsTr("From $SHELL. It runs in the project folder, as you: nothing in it asks for approval.")
+            desc: Qt.platform.os === "windows" ? qsTr("Windows' command prompt. It runs in the project folder, as you: nothing in it asks for approval.") : qsTr("From $SHELL. It runs in the project folder, as you: nothing in it asks for approval.")
             words: qsTr("shell terminal bash fish zsh")
 
             Text {

@@ -11,6 +11,7 @@ import LlmPanel
 //   artlink:URL  artproblem:TEXT (the pane's two banners, as if its page had reported them)
 //   branch:MSG:N (version N of a reply, from 0)  artbanners (what they say, and the version shown)  runagain  stoppage (its buttons)
 //   choices (every Preview | Code and the like on screen, and which is lit)
+//   garbled (words on screen that were read in the wrong encoding)
 //   saved (what the artifact in the pane, and all on disk, have saved)
 //   pagesave:PATH  pagefile:PATH (the answer to a page that saves or opens a file; "" cancels)
 //   zoom[:in|out|full|fit|png|png-clear|svg] (the page's size, logged after)  composer (what it holds, logged)
@@ -359,6 +360,23 @@ Item {
         case "saved":
             log("saved pane=" + (t.artifactPane.item ? t.artifactPane.item.saves.has : "-") + " disk=" + Backend.savedData());
             break;
+        case "garbled":
+            {
+                // words on screen that were read in the wrong encoding (`Â·` for `·`)
+                const bad = [];
+                const go = item => {
+                    if (!item || !item.visible)
+                        return;
+                    if (typeof item.text === "string" && /[\u00c2\u00c3][\u0080-\u00bf\u20ac]|\u00e2[\u0080\u20ac\u2020]|\ufffd/.test(item.text))
+                        bad.push(item.text.slice(0, 60));
+                    for (const c of item.children)
+                        go(c);
+                };
+                go(t.win.contentItem);
+                go(Overlay.overlay);
+                log("garbled " + bad.length + " " + JSON.stringify(bad));
+                break;
+            }
         case "choices":
             {
                 // each row of choices on screen, and the one that is drawn as picked

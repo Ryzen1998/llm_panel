@@ -102,8 +102,12 @@ class Run:
             self.start(shlex.split(arg))
         elif cmd == "app":
             self.step(arg)
+            if arg.startswith("shot:"):
+                self.step("garbled")
         elif cmd == "do":
             self.step(arg)
+            if arg.startswith("shot:"):
+                self.step("garbled")
             self.mark()
         elif cmd == "try":
             self.step(arg)
@@ -146,6 +150,10 @@ class Run:
                 line = line.strip()
                 if line and not line.startswith("#"):
                     self.line(line.replace("SHOTS", OUT.as_posix()).replace("HOMEDIR", self.home.as_posix()).replace("QTKIT", KIT.as_posix()))
+            # words read in the wrong encoding, in any of the pictures (the kit's own test texts hold none)
+            wrong = [l for l in self.seen if "garbled " in l and "garbled 0" not in l]
+            if wrong:
+                raise Failed("garbled words: " + " ".join(sorted(set(wrong))))
             return True
         except Failed as e:
             self.say("FAILED:", e)

@@ -132,6 +132,8 @@ fn main() {
     // SAFETY: only turns a warning off
     builder = unsafe { builder.cc_builder(|cc| {
         cc.flag_if_supported("-Wno-maybe-uninitialized");
+        // MSVC reads sources in the computer's own code page: the `·` of the compiled QML came out as `Â·`
+        cc.flag_if_supported("/utf-8");
     }) };
     if webengine {
         // SAFETY: only adds a preprocessor define, which cxx-qt's own setup doesn't touch

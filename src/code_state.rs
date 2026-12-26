@@ -1051,6 +1051,7 @@ pub fn mode_text(m: ApprovalMode) -> (&'static str, &'static str) {
     match m {
         ApprovalMode::Ask => ("Ask", "Asks before every edit and command."),
         ApprovalMode::Review => ("Review", "Commands and edits run without asking. Afterwards, accept or reject each changed file. Only changes inside the project can be rejected."),
+        ApprovalMode::Turbo if crate::platform::WINDOWS => ("Turbo", "Nothing asks, except administrator rights, git push, and deleting or editing outside the project."),
         ApprovalMode::Turbo => ("Turbo", "Nothing asks, except sudo, git push, and deleting or editing outside the project."),
         ApprovalMode::Plan => ("Plan", "Read-only. The agent looks around, asks you questions and proposes a plan. Nothing changes until you approve it."),
     }

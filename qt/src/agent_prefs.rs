@@ -461,7 +461,7 @@ impl qobject::AgentPrefs {
         let installed = program.exists();
         // the install folder: …/dsh/node_modules/.bin/dsh → …/dsh
         let folder = program.ancestors().nth(3).map(tilde).unwrap_or_default();
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+        let shell = if llm_panel_engine::platform::WINDOWS { llm_panel_engine::platform::term::user_shell() } else { std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()) };
         let terminal = system_terminal();
         QString::from(
             &json!({
