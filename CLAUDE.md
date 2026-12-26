@@ -280,7 +280,7 @@ project; ignore it here.
 ## Use from my other devices (Qt app and daemon)
 - **Shape** (`share.rs`, run by `Core`): `Settings::share` (off by default) opens a forwarder on this computer's own
   Tailscale addresses (IPv4 and IPv6), at the profile's port, to the model on 127.0.0.1. The model server isn't touched. It works
-  only while LocalLM (or its daemon) runs, and only for a local profile in use. Windows: "not available yet".
+  only while LocalLM (or its daemon) runs, and only for a local profile in use. On Windows it is built and tested with a stand-in only, never behind its firewall.
 - **Where it listens:** an address in 100.64.0.0/10 counts only on Tailscale's interface (its name, or its
   fd7a:115c:a1e0::/48 address beside it); never 0.0.0.0. Only peers with a tailnet address are let in. The addresses are looked at
   every 4 s: Tailscale off, another address, a taken port are said in Settings and come right by themselves. `tailscale status --json`
@@ -578,7 +578,7 @@ The state and its rules are the engine's (`code_state.rs`); the agent is dsh (`s
   `engine/`, `cli/`, `qt/`; the engine's sources stay in `src/`, the test files in `tests/` (named in `engine/Cargo.toml` and `cli/Cargo.toml`).
 - Test **only under a fake HOME**:
   `env HOME=$TMP CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup XDG_RUNTIME_DIR=$TMP cargo test --release --workspace`
-  (898 passed, 17 ignored, as of 2026-12-26: the engine's own, among the ignored `dsh::tests::write_a_launch`, under Platform, and
+  (912 passed, 17 ignored, as of 2026-12-26: the engine's own, among the ignored `dsh::tests::write_a_launch`, under Platform, and
   `a_disk_that_fills_up_during_a_reject`, which wants two small
   disks: `LLM_PANEL_SMALL_DISKS=<store>:<project>` on bwrap's `--size N --tmpfs`; the window's, three ignored (`standalone.rs` writes the canary page;
   `time_a_streamed_word` and `what_streaming_code_costs`, by hand), its chat backend's (`qt/src/session.rs`) each in a
@@ -605,7 +605,7 @@ The state and its rules are the engine's (`code_state.rs`); the agent is dsh (`s
 - Windows check from Linux (cargo-xwin, MSVC; Microsoft's CRT and SDK are cached in `~/.cache/cargo-xwin`), for the engine and the command
   (the window needs Qt for MSVC, see "Qt app"):
   `XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 CARGO_BUILD_RUSTC_WRAPPER= CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/ignore:4099" cargo xwin check --target x86_64-pc-windows-msvc -p llm-panel-engine -p locallm`.
-  With `--all-targets`, `tests/dsh_engine.rs` doesn't compile there (it reads Unix file modes).
+  `--all-targets` compiles the tests too.
 - Windows tests under Wine: `cargo xwin test --no-run …`, then each test program in a Wine prefix of its own (never
   `~/.wine`) as `wine cmd /c "set HOME=<scratch folder>&& <program>.exe"`: Wine doesn't pass the Unix `HOME` on, and
   without it the tests use `\tmp\local-llm`. Last run 2026-12-20, so not on anything since.
@@ -1205,6 +1205,8 @@ tool runs, what quitting lists and stops), `rows.rs` (a message's
 - **Quitting:** `start::at_the_end` holds what must be saved and ended (artifacts' data, dsh, the streaming reply). It runs as the event loop ends, beside the
   taking down of the window (`loop_ended`, called from `cpp/app.cpp`); 8 s after it's done (`TAKE_DOWN`) the program ends without the window, since a graphics
   driver may never come back from that (seen with Windows' software renderer). Kit: `qt/kit/win/quit-stuck.txt` (`LLM_PANEL_QT_STUCK=1`).
+  The clock stops as soon as the window is gone. An artifact's last save can come while the web engine is taken down, so `main` saves once more after `finish`. On Windows the end is
+  `start::end` (`TerminateProcess`): `ExitProcess` would wait for the driver. An installed app's "Restart now" and "Remove" aren't done after a stuck window.
 - Windows: `.github/workflows/qt-windows.yml` (see "Platform").
 
 ## Design
@@ -1221,7 +1223,7 @@ Linux x64 is what ships; Windows (64-bit, 10 from 1809 on, 11) has a first test 
   package (`package-test.ps1`). Results are the run's own files, never a release.
 - **Package:** `package.ps1` makes the installer (Inno Setup, `locallm.iss`: for one user, no administrator) and a zip. Removing it leaves `local-llm`. Not signed, so SmartScreen warns.
 - **A model server there** is two processes: `basalt.exe`, which LocalLM starts, and `python -m serve.server` under it, which Stop looks for. Ctrl+C is sent by a helper: our own
-  program with `__llm-panel-ctrl-c` (`platform::run_helper_if_asked`, first in every `main`). A test program isn't one, so there the forced end after 10 s does it.
+  program with `__llm-panel-ctrl-c` (`platform::run_helper_if_asked`, at the start of both `main`s). A test program isn't one, so there the forced end after 10 s does it.
 - **No wall for the keys** there: only the words (`keys::named_by`). dsh runs its commands in PowerShell (`pwsh`).
 - All OS code is in `src/platform/`. Linux: Unix sockets, signals, process groups, `PR_SET_PDEATHSIG`, `/proc`. Windows:
   named pipes with a user-only DACL (named from the path, `platform::pipe_name`), "kill on close" job objects, Toolhelp
