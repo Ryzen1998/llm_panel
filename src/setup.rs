@@ -445,13 +445,23 @@ fn basalt_foreign() -> bool {
 fn ensure_model_stopped() -> Result<(), String> {
     // (one that runs in another folder, such as another account's, isn't this engine's)
     let engine = platform::fs::canonicalize(&root().join("basalt")).unwrap_or_else(|_| root().join("basalt"));
-    let ours = |pid| platform::proc::cwd(pid).is_none_or(|d| d.starts_with(&engine));
-    match server::find_pid(server::PORT, MODEL_NAME).filter(|pid| ours(*pid)) {
+    let ours = |pid, argv: &[&[u8]]| match platform::proc::cwd(pid) {
+        Some(d) => d.starts_with(&engine),
+        None => !platform::WINDOWS || may_be_basalt(argv, &engine.to_string_lossy()),
+    };
+    match server::find_pid_where(server::PORT, MODEL_NAME, ours) {
         Some(_) => Err("The model server is running — stop the model first (Stop in LocalLM), then run setup again. \
              Setup doesn't change the Basalt engine while it is in use."
             .into()),
         None => Ok(()),
     }
+}
+
+/// Windows doesn't tell a process's folder: Basalt's server then is what runs its module, or a program that lies
+/// in `engine`. (A `llama-server.exe` on the same port is the user's own.)
+fn may_be_basalt(argv: &[&[u8]], engine: &str) -> bool {
+    let plain = |s: &str| s.replace('/', "\\").trim_end_matches('\\').to_lowercase() + "\\";
+    argv.windows(2).any(|w| w[0] == b"-m" && w[1] == b"serve.server") || argv.first().is_some_and(|p| plain(&String::from_utf8_lossy(p)).starts_with(&plain(engine)))
 }
 
 /// A program in Windows' own System32 folder (not whatever the PATH finds first).
@@ -1236,6 +1246,21 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_basalts_own_server_is_in_setups_way_on_windows() {
+        let engine = r"C:\Users\Me\local-llm\basalt";
+        for (argv, want) in [
+            (&[r"C:\tools\llama-server.exe", "--port", "8080"][..], false),
+            (&["llama-server", "--port", "8080"], false),
+            (&[r"C:\Users\Me\local-llm\basalt-old\bin\llama-server.exe", "--port", "8080"], false),
+            (&[r"c:/users/me/local-llm/basalt/bin/basalt.exe", "serve"], true),
+            (&[r"C:\py\python.exe", "-m", "serve.server", "--port", "8080"], true),
+        ] {
+            let argv: Vec<&[u8]> = argv.iter().map(|a| a.as_bytes()).collect();
+            assert_eq!(super::may_be_basalt(&argv, engine), want, "{argv:?}");
+        }
+    }
+
     use super::*;
 
     #[test]

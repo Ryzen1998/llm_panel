@@ -198,11 +198,7 @@ fn dsh_version(program: &Path) -> Option<String> {
 }
 
 fn tilde(p: &Path) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    match p.strip_prefix(&home) {
-        Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
-        _ => p.display().to_string(),
-    }
+    llm_panel_engine::store::tilde(&p.to_string_lossy())
 }
 
 /// The terminal "Open in system terminal" starts: the first of the launch buttons' list

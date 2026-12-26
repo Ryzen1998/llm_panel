@@ -150,8 +150,6 @@ pub fn log_file() -> PathBuf {
     root().join("server.log")
 }
 
-/// Records which model server LocalLM launched: one line `"<pid> <start time>\n"`, the start time
-/// being field 22 of `/proc/<pid>/stat` (clock ticks after boot), so a reused pid doesn't match.
 /// How the engine ended, as the log's last line (Windows): one that Windows itself couldn't start, for a
 /// missing DLL say, wrote nothing there.
 fn note_end(code: i32) {
@@ -175,6 +173,8 @@ fn end_in_words(code: i32) -> String {
     format!("the engine ended with code {code}.{why}")
 }
 
+/// Records which model server LocalLM launched: one line `"<pid> <start time>\n"`, the start time
+/// being field 22 of `/proc/<pid>/stat` (clock ticks after boot), so a reused pid doesn't match.
 fn launch_record() -> PathBuf {
     root().join(".llm-panel-server.pid")
 }
@@ -346,6 +346,11 @@ fn is_llama_server(program: &[u8]) -> bool {
 /// `model_file` or names `port`, whoever started it: setup changes the engine only while there's
 /// none. A profile's own server is [`profile_server_pid`].
 pub fn find_pid(port: u16, model_file: &str) -> Option<i32> {
+    find_pid_where(port, model_file, |_, _| true)
+}
+
+/// The first of them that `ours` takes, by its pid and command line.
+pub fn find_pid_where(port: u16, model_file: &str, ours: impl Fn(i32, &[&[u8]]) -> bool) -> Option<i32> {
     let port_str = port.to_string();
     let model_bytes = model_file.as_bytes();
     for pid in platform::proc::pids() {
@@ -358,7 +363,7 @@ pub fn find_pid(port: u16, model_file: &str) -> Option<i32> {
         }
         let matches_model = !model_bytes.is_empty() && cmd.windows(model_bytes.len()).any(|w| w == model_bytes);
         let matches_port = parts.windows(2).any(|w| w[0] == b"--port" && w[1] == port_str.as_bytes());
-        if matches_model || matches_port {
+        if (matches_model || matches_port) && ours(pid, &parts) {
             return Some(pid);
         }
     }

@@ -826,7 +826,7 @@ impl Session {
         let dir = match dir {
             _ if !tool.per_project() => home.to_string_lossy().into_owned(),
             "~" => home.to_string_lossy().into_owned(),
-            d => d.strip_prefix("~/").map(|r| home.join(r).to_string_lossy().into_owned()).unwrap_or_else(|| d.to_string()),
+            d => d.strip_prefix("~/").or_else(|| d.strip_prefix("~\\").filter(|_| llm_panel_engine::platform::WINDOWS)).map(|r| home.join(r).to_string_lossy().into_owned()).unwrap_or_else(|| d.to_string()),
         };
         if !Path::new(&dir).is_dir() {
             self.out.push(Out::Toast { text: "That folder no longer exists".into(), err: true, stay: false });

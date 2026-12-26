@@ -342,7 +342,7 @@ mod tests {
             if platform::WINDOWS {
                 assert_eq!(d.args.remove(0), dsh::program().to_string_lossy());
             }
-            let patch = home.join("local-llm/dsh-patch.yml");
+            let patch = home.join("local-llm").join("dsh-patch.yml");
             assert_eq!(d.args, ["web", "--patch", &patch.to_string_lossy()]);
             assert_eq!(std::fs::read_to_string(&patch).unwrap(), dsh::launch_patch(&local, 65536), "the model, then the privacy layer");
             let want: Vec<(String, String)> = dsh::launch_env(&local).into_iter().map(|(k, v)| (k.to_string(), v)).collect();

@@ -7,10 +7,19 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// `/home/me/x` as `~/x`.
+/// A path as the user knows it: `/home/me/x` as `~/x`, on Windows `C:\Users\me\x` as `~\x`.
 pub fn tilde(p: &str) -> String {
-    let h = std::env::var("HOME").unwrap_or_default();
-    if !h.is_empty() && (p == h || p.starts_with(&format!("{h}/"))) { format!("~{}", &p[h.len()..]) } else { p.to_string() }
+    let Ok(home) = std::env::var("HOME") else { return p.to_string() };
+    // (also the home as a canonical path is spelled: one reached through a link, or `..`)
+    let real = crate::platform::fs::canonicalize(Path::new(&home)).ok().map(|r| r.to_string_lossy().into_owned());
+    std::iter::once(home).chain(real).find_map(|h| under(p, &h, crate::platform::WINDOWS)).unwrap_or_else(|| p.to_string())
+}
+
+fn under(p: &str, home: &str, windows: bool) -> Option<String> {
+    let sep: &[char] = if windows { &['/', '\\'] } else { &['/'] };
+    let home = home.trim_end_matches(sep);
+    let rest = p.strip_prefix(home).filter(|r| !home.is_empty() && (r.is_empty() || r.starts_with(sep)))?;
+    Some(format!("~{rest}"))
 }
 
 pub fn root() -> PathBuf {
@@ -834,6 +843,22 @@ pub fn fmt_k(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_home_folder_reads_as_a_tilde() {
+        for (p, home, windows, want) in [
+            ("/home/me/x", "/home/me", false, Some("~/x")),
+            ("/home/me", "/home/me/", false, Some("~")),
+            ("/home/mei/x", "/home/me", false, None),
+            ("/home/me\\x", "/home/me", false, None),
+            ("C:\\Users\\me\\proj", "C:\\Users\\me", true, Some("~\\proj")),
+            ("C:\\Users\\me/proj", "C:\\Users\\me\\", true, Some("~/proj")),
+            ("C:\\Users\\mei", "C:\\Users\\me", true, None),
+            ("/x", "", false, None),
+        ] {
+            assert_eq!(super::under(p, home, windows).as_deref(), want, "{p} in {home}");
+        }
+    }
+
     use super::*;
 
     fn chat_with(text: &str) -> Chat {

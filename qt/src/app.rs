@@ -1026,23 +1026,7 @@ fn changed_note(now: &str, op: &str, line: Option<usize>, text: &str, was: &str)
 
 /// A path as the user knows it: the home folder as "~".
 pub fn tilde(p: &std::path::Path) -> String {
-    let p = p.to_string_lossy().into_owned();
-    let Ok(home) = std::env::var("HOME") else { return p };
-    // (also the home as a canonical path is spelled: one reached through a link, or `..`)
-    let real = std::fs::canonicalize(&home).ok().map(|r| r.to_string_lossy().into_owned());
-    for h in std::iter::once(home).chain(real) {
-        let h = h.trim_end_matches(['/', '\\']);
-        if h.is_empty() {
-            continue;
-        }
-        if p == h {
-            return "~".into();
-        }
-        if p.starts_with(h) && p[h.len()..].starts_with(['/', '\\']) {
-            return format!("~{}", &p[h.len()..]);
-        }
-    }
-    p
+    store::tilde(&p.to_string_lossy())
 }
 
 /// "15 facts, 431 of 2,048 tokens"

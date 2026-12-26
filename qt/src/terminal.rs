@@ -222,18 +222,11 @@ pub fn sync(project: Option<&str>, run: Option<String>) -> Shown {
     let s = &t.session;
     Shown {
         shell: s.shell_name(),
-        place: tilde(&s.place().to_string_lossy()),
+        place: llm_panel_engine::store::tilde(&s.place().to_string_lossy()),
         busy,
         ended: s.shell().and_then(|sh| sh.ended()),
         failed: s.failed().map(String::from),
         activity: s.activity(),
-    }
-}
-
-fn tilde(p: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() && (p == h || p.starts_with(&format!("{h}/"))) => format!("~{}", &p[h.len()..]),
-        _ => p.to_string(),
     }
 }
 
