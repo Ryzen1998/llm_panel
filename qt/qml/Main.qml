@@ -200,7 +200,7 @@ ApplicationWindow {
                 codeScreen.act("stop", {});
             else if (codeScreen.st.waits)
                 codeScreen.act("unsend", {});
-            else if (codeScreen.st.compacting)
+            else if (codeScreen.st.compacting || codeScreen.st.helpers > 0)
                 codeScreen.act("stop", {});
             else if (win.codePane)
                 win.codePane = false;

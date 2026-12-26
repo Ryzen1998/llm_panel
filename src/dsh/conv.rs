@@ -916,6 +916,62 @@ pub fn fork_boundary(records: &[Value], first_out: u64) -> Option<u64> {
     Some(at)
 }
 
+/// The pictures of a message, as dsh names them.
+pub fn pictures_of(content: &Value) -> Vec<Value> {
+    content.as_array().into_iter().flatten().filter(|b| b["type"] == "image" && b["attachment"].is_object()).map(|b| b["attachment"].clone()).collect()
+}
+
+/// The person's messages dsh had taken out of its inbox when it was closed, for its next step or because
+/// it was closed ("canceled"): they are in no conversation and in no queue, only here. (One a Stop took is
+/// back with the person; its turn ends as the person's.) Not once the person has sent another since: the
+/// talk went on without them.
+pub fn lost(records: &[Value]) -> Vec<Value> {
+    let seed = records.iter().rposition(|r| r["event"]["type"] == "session/end-seed" && r["event"]["data"]["inherited"] == true);
+    let mut queues: HashMap<String, Vec<Value>> = HashMap::new();
+    let (mut taken, mut lost) = (Vec::<Value>::new(), Vec::<Value>::new());
+    let mut turn = false;
+    for (i, r) in records.iter().enumerate() {
+        let (e, d) = (&r["event"], &r["event"]["data"]);
+        match e["type"].as_str() {
+            Some("agent/inbox/spliced") => {
+                let q = queues.entry(s(d, "target")).or_default();
+                let n = |k: &str| d[k].as_u64().unwrap_or(0) as usize;
+                let at = n("start").min(q.len());
+                let end = (at + n("removedCount")).min(q.len());
+                let new: Vec<Value> = d["inserted"].as_array().cloned().unwrap_or_default();
+                // (back in the inbox: a step that never opened)
+                taken.retain(|m| !new.iter().any(|x| x["id"] == m["id"]));
+                let out: Vec<Value> = q.splice(at..end, new).collect();
+                if turn || d["outcome"].is_null() {
+                    taken.extend(out.into_iter().filter(typed));
+                }
+            }
+            Some("user/message") => {
+                taken.retain(|m| m["id"] != d["id"]);
+                if typed(d) {
+                    lost.clear();
+                }
+            }
+            Some("turn/start") => turn = true,
+            Some("turn/end") => {
+                turn = false;
+                let gone = std::mem::take(&mut taken);
+                if d.pointer("/reason/reason/kind").and_then(Value::as_str) == Some("disposed") {
+                    lost.extend(gone);
+                }
+            }
+            _ => {}
+        }
+        // (a fork's own story starts here)
+        if Some(i) == seed {
+            queues.clear();
+            taken.clear();
+            lost.clear();
+        }
+    }
+    lost
+}
+
 /// The attachment ids of the pictures in the person's messages.
 pub fn picture_ids(records: &[Value]) -> Vec<(String, Value)> {
     let mut out = Vec::new();
@@ -955,6 +1011,36 @@ pub fn unfinished(records: &[Value]) -> Vec<HistoryTool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Which messages dsh lost as it was closed, from its log alone.
+    #[test]
+    fn what_a_closing_dsh_lost_is_found_in_its_log() {
+        let msg = |id: &str| json!({"id": id, "role": "user", "source": {"kind": "user"}, "content": [{"type": "text", "text": id}]});
+        let put = |at: usize, id: &str| ("agent/inbox/spliced", json!({"target": "next-step", "start": at, "inserted": [msg(id)]}));
+        let take = |n: usize, how: Option<&str>| {
+            let mut d = json!({"target": "next-step", "start": 0, "removedCount": n, "inserted": []});
+            how.inspect(|h| d["outcome"] = json!(h));
+            ("agent/inbox/spliced", d)
+        };
+        let start = || ("turn/start", json!({"turn": 1}));
+        let end = |why: &str| ("turn/end", json!({"turn": 1, "reason": {"kind": "aborted", "reason": {"kind": why}}}));
+        let read = |id: &str| ("user/message", msg(id));
+        let ids = |evs: Vec<(&str, Value)>| lost(&evs.into_iter().map(|(t, d)| json!({"event": {"type": t, "data": d}})).collect::<Vec<_>>()).iter().map(|m| s(m, "id")).collect::<Vec<_>>();
+        // taken for the next step, or thrown out, as dsh closed
+        assert_eq!(ids(vec![start(), put(0, "a"), put(1, "b"), take(2, None), end("disposed")]), ["a", "b"]);
+        assert_eq!(ids(vec![start(), put(0, "a"), put(1, "b"), take(2, Some("canceled")), end("disposed")]), ["a", "b"]);
+        // read; stopped by the person; still queued; put back
+        assert!(ids(vec![start(), put(0, "a"), take(1, None), read("a"), end("disposed")]).is_empty());
+        assert!(ids(vec![start(), put(0, "a"), take(1, Some("canceled")), end("user")]).is_empty());
+        assert!(ids(vec![start(), put(0, "a"), end("disposed")]).is_empty());
+        assert!(ids(vec![start(), put(0, "a"), take(1, None), put(0, "a"), end("disposed")]).is_empty());
+        // dropped with no turn on: given back before
+        assert!(ids(vec![put(0, "a"), take(1, Some("canceled")), start(), end("disposed")]).is_empty());
+        // the person has gone on since; a fork's parent isn't asked
+        assert!(ids(vec![start(), put(0, "a"), take(1, None), end("disposed"), read("next")]).is_empty());
+        assert!(ids(vec![start(), put(0, "a"), take(1, None), end("disposed"), ("session/end-seed", json!({"inherited": true}))]).is_empty());
+        assert_eq!(ids(vec![start(), put(0, "a"), take(1, None), end("disposed"), ("session/end-seed", json!({}))]), ["a"]);
+    }
 
     /// What Stop ended reads as stopped, or as not run, live and in the session's history: never as a
     /// failure with dsh's words for it.

@@ -22,6 +22,10 @@ Rectangle {
     readonly property bool running: st.running === true
     // a compaction the user asked for: Stop ends it, and what's sent waits for it
     readonly property bool compacting: st.compacting === true && !running
+    // subagents work on after the turn: Stop ends them, and a message goes to the agent as ever
+    readonly property int helpers: running || compacting ? 0 : st.helpers || 0
+    // Stop beside Send
+    readonly property bool both: compacting || helpers > 0
     // how long the older messages have been summed up, in seconds
     readonly property int summed: st.summingAt ? Math.max(0, Math.floor((Date.now() - st.summingAt) / 1000)) + clock * 0 : 0
     readonly property var card: st.card || null
@@ -95,7 +99,7 @@ Rectangle {
     Timer {
         interval: 1000
         repeat: true
-        running: c.running || (c.st.summingAt || 0) > 0
+        running: c.running || c.helpers > 0 || (c.st.summingAt || 0) > 0
         onTriggered: c.clock++
     }
 
@@ -206,7 +210,7 @@ Rectangle {
                         event.accepted = true;
                         c.submit();
                     } else if (event.key === Qt.Key_Escape) {
-                        if (c.running || c.compacting || c.waits !== "") {
+                        if (c.running || c.both || c.waits !== "") {
                             event.accepted = true;
                             c.act(c.running || c.waits === "" ? "stop" : "unsend", {});
                         }
@@ -326,7 +330,7 @@ Rectangle {
                 Row {
                     id: doing
 
-                    visible: (c.running || c.card !== null || (c.compacting && c.waits === "")) && bar.width - chips.x - chips.width - 3 * Theme.space10 - Theme.space8 - (c.running ? stopButton.width : c.compacting ? stopButton.width + Theme.space10 + sendButton.width : sendButton.width) >= implicitWidth
+                    visible: (c.running || c.card !== null || (c.both && c.waits === "")) && bar.width - chips.x - chips.width - 3 * Theme.space10 - Theme.space8 - (c.running ? stopButton.width : c.both ? stopButton.width + Theme.space10 + sendButton.width : sendButton.width) >= implicitWidth
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: Theme.space6
 
@@ -338,15 +342,18 @@ Rectangle {
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         text: {
-                            const t = c.since(c.st.turnAt ? Math.max(0, Math.floor((Date.now() - c.st.turnAt) / 1000)) + c.clock * 0 : 0);
+                            const from = c.helpers > 0 ? c.st.helpersAt : c.st.turnAt;
+                            const t = c.since(from ? Math.max(0, Math.floor((Date.now() - from) / 1000)) + c.clock * 0 : 0);
                             if (c.card && c.card.kind === "approval")
-                                return qsTr("waiting for you · %1").arg(t);
+                                return (c.helpers > 0 ? qsTr("subagent waiting for you · %1") : qsTr("waiting for you · %1")).arg(t);
                             if (c.card)
                                 return qsTr("the agent asked · %1").arg(t);
                             if (c.waits !== "")
                                 return c.waitText;
-                            if (c.st.stopping)
+                            if (c.st.stopping || (c.helpers > 0 && c.st.helpersStopping))
                                 return qsTr("stopping…");
+                            if (c.helpers > 0)
+                                return (c.helpers === 1 ? qsTr("1 subagent working · %1") : qsTr("%1 subagents working · %2").arg(c.helpers)).arg(t);
                             if (c.st.summingAt)
                                 return qsTr("compacting") + " · " + c.since(c.summed);
                             return (c.st.phase && c.st.phase !== "" ? c.st.phase : qsTr("working")) + " · " + t;
@@ -361,12 +368,12 @@ Rectangle {
                     id: stopButton
 
                     objectName: "code-stop"
-                    visible: c.running || c.compacting
-                    enabled: !c.compacting || c.st.stopping !== true
+                    visible: c.running || c.both
+                    enabled: c.compacting ? c.st.stopping !== true : c.helpers === 0 || c.st.helpersStopping !== true
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "octagon-pause"
                     text: qsTr("Stop")
-                    hint: bar.units < 330 || (c.compacting && c.waits !== "") ? "" : "Esc"
+                    hint: bar.units < 330 || (c.both && c.waits !== "") ? "" : "Esc"
                     onClicked: c.act("stop", {})
                 }
 

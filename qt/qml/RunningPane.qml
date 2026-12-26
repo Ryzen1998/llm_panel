@@ -222,7 +222,7 @@ Item {
         Text {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
-            text: qsTr("Servers and commands the agent starts in the background are listed here, with their address, how long they have run and a Stop button.")
+            text: qsTr("Servers and commands the agent starts in the background, and its subagents, are listed here, with how long they have run and a Stop button.")
             wrapMode: Text.WordWrap
             lineHeight: Math.round(17 * Theme.zoom)
             lineHeightMode: Text.FixedHeight

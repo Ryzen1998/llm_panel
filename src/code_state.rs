@@ -10,6 +10,7 @@
 use crate::agent::{self, AlwaysRule, ApprovalMode, Cmd, DownReason, Engine, Ev, HistoryMessage, HistoryTool, PermissionDecision, QuestionKind, SessionInfo, StopReason, TodoItem};
 use crate::code_models::Need;
 use crate::dsh::conv::COMPACTED;
+use crate::dsh::procs::Helper;
 use crate::effort::Effort;
 use crate::mcp;
 use crate::plan;
@@ -313,6 +314,8 @@ pub struct Step {
     /// Its command went on running after the step ended (DeepSeek Harness): the Running list's row
     /// and the step's line ("in background", "exited with code 3 after 4s").
     pub background: Option<agent::Background>,
+    /// A subagent's call that had a card (the subagent's session): it outlives the agent's turn.
+    pub helper: Option<String>,
 }
 
 /// A question or plan put to the user, while it waits.
@@ -350,6 +353,7 @@ impl Step {
             ask: None,
             reply: None,
             background: None,
+            helper: None,
         }
     }
 
@@ -497,6 +501,8 @@ pub struct CtxQuery {
 
 /// How often, and for how long, the screen looks for the end of a compaction.
 pub const COMPACT_POLL: Duration = Duration::from_millis(1500);
+/// How long after the last subagent went a turn may still start by its result.
+pub const HELPERS_QUIET: Duration = Duration::from_secs(2);
 pub const CTX_QUERY_WAIT: Duration = Duration::from_millis(400);
 /// How long a send waits for a transcript on its way (it would wipe what's sent meanwhile).
 pub const LOAD_WAIT: Duration = Duration::from_secs(5);
@@ -642,6 +648,14 @@ pub struct CodeState {
     pub left: Vec<Left>,
     /// Sessions whose unread messages came back as the engine died: the next one still has them.
     pub took_back: BTreeSet<String>,
+    /// Messages in the composer that the session keeps too, until they go another way.
+    pub leftover: Option<Leftover>,
+    /// The session's subagents at work; they may go on after its turn.
+    pub helpers: Vec<Helper>,
+    /// When that last changed.
+    pub helpers_at: Option<Instant>,
+    /// Stop was pressed for them, with no turn running.
+    pub helpers_stopping: bool,
     /// The message that started this turn is back in the composer: its end leaves no row.
     pub turn_gone: bool,
     pub focus_input: bool,
@@ -751,6 +765,20 @@ pub struct Left {
     pub session: String,
     pub first: Option<Held>,
     pub steers: Vec<(String, Vec<Pic>)>,
+}
+
+/// Messages no agent read, back in the composer ([`Ev::Leftover`]).
+#[derive(Clone, Debug, Default)]
+pub struct Leftover {
+    pub session: String,
+    pub ids: Vec<String>,
+    /// What of them stands at the composer's start: the words, and the pictures' keys.
+    pub text: String,
+    pub pics: Vec<u64>,
+    /// They were given back before the session told of them, so where in the composer isn't known.
+    pub mixed: bool,
+    /// How many the transcript still has to say so of.
+    pub told: usize,
 }
 
 /// A message waiting for Review mode's snapshot before it goes to the agent.
@@ -1081,6 +1109,10 @@ impl CodeState {
             steered: 0,
             left: vec![],
             took_back: BTreeSet::new(),
+            leftover: None,
+            helpers: vec![],
+            helpers_at: None,
+            helpers_stopping: false,
             turn_gone: false,
             focus_input: true,
             scroll_bottom: true,
@@ -1158,7 +1190,7 @@ impl CodeState {
     /// instead of leaving it retrying against a server that's gone.
     pub fn watch_model(&mut self, env: &Env) {
         let up = self.model_ok(env);
-        if self.model_up && !up && self.running && !self.stopping {
+        if self.model_up && !up && (self.running || !self.helpers.is_empty()) && !self.stopping && !self.helpers_stopping {
             self.cancel();
             self.note(Glyph::Stop, "The model stopped, so the agent stopped too. Start the model, then send a message to carry on.", Tone::Faint);
             self.scroll_bottom = true;
@@ -1217,7 +1249,115 @@ impl CodeState {
         if self.running {
             self.out.push(Out::Toast("A task is running. Stop it first (Esc).".into()));
         }
-        self.running
+        self.running || self.refuse_with_helpers()
+    }
+
+    /// The same for subagents that work on after the turn.
+    fn refuse_with_helpers(&mut self) -> bool {
+        match self.helpers.len() {
+            0 => return false,
+            1 => self.out.push(Out::Toast("A subagent is still at work. Stop it first (Esc).".into())),
+            n => self.out.push(Out::Toast(format!("{n} subagents are still at work. Stop them first (Esc)."))),
+        }
+        true
+    }
+
+    /// Nothing of the agent's is on its way in the session: the screen may let the engine go. (A subagent's
+    /// result starts a turn, whose start may come a moment after the subagent's end.)
+    pub fn quiet(&self) -> bool {
+        !self.running && self.helpers.is_empty() && self.helpers_at.is_none_or(|t| t.elapsed() > HELPERS_QUIET)
+    }
+
+    fn set_helpers(&mut self, helpers: Vec<Helper>) {
+        if helpers.is_empty() && self.helpers.is_empty() {
+            return;
+        }
+        self.helpers = helpers;
+        self.helpers_at = Some(Instant::now());
+        self.wake_in(HELPERS_QUIET + Duration::from_millis(50));
+        self.helpers_stopping &= !self.helpers.is_empty();
+        // (what one that's gone still had open won't end any more)
+        let here: Vec<String> = self.helpers.iter().map(|h| h.id.clone()).collect();
+        self.end_steps(|s| s.helper.as_ref().is_some_and(|h| !here.contains(h)));
+    }
+
+    // ------------------------------------------------------------ messages no agent has read
+    /// The session was opened with messages the agent before this one never read: they go back into the
+    /// composer, before what's there.
+    fn take_leftover(&mut self, sid: String, messages: Vec<agent::Unread>) {
+        // (the engine died a while ago, and the screen gave them back then)
+        let here = self.took_back.remove(&sid);
+        let mut l = self.leftover.take().filter(|l| l.session == sid).unwrap_or(Leftover { session: sid, ..Default::default() });
+        let mut new: Vec<agent::Unread> = messages.into_iter().filter(|m| !l.ids.contains(&m.id)).collect();
+        l.ids.extend(new.iter().map(|m| m.id.clone()));
+        if here {
+            l.mixed = true;
+            new.clear();
+        }
+        if !new.is_empty() {
+            let at = self.items.len();
+            l.told = new.len();
+            let mut texts = Vec::new();
+            for m in new.into_iter().rev() {
+                let (text, rejected) = split_rejected(&m.text).map_or((m.text.as_str(), vec![]), |(t, f)| (t, f));
+                let text = typed_with_pics(text, m.images.len()).to_string();
+                let pics: Vec<Pic> = m.images.into_iter().map(|(mime, data)| Pic::new(mime, data)).collect();
+                l.pics.splice(0..0, pics.iter().map(|p| p.key));
+                if !text.is_empty() {
+                    texts.insert(0, text.clone());
+                }
+                self.give_back(Held { id: 0, content: String::new(), text, pics, rejected, at });
+            }
+            texts.extend(Some(std::mem::take(&mut l.text)).filter(|t| !t.is_empty()));
+            l.text = texts.join("\n");
+        }
+        self.leftover = Some(l).filter(|l| !l.ids.is_empty());
+    }
+
+    /// Says why the composer isn't empty, under the transcript that just came.
+    fn tell_leftover(&mut self) {
+        let n = self.leftover.as_mut().map_or(0, |l| std::mem::take(&mut l.told));
+        let said = match n {
+            0 => return,
+            1 => "The agent stopped before it read your last message. It's back in the box below and wasn't sent.".to_string(),
+            n => format!("The agent stopped before it read your last {n} messages. They're back in the box below and weren't sent."),
+        };
+        // (Chat and back: the rows stayed)
+        if !self.items.iter().any(|it| matches!(it, Item::Note { text, .. } if *text == said)) {
+            self.note(Glyph::Undo, said, Tone::Faint);
+        }
+    }
+
+    /// What was left unread goes with the next message, or the user took it out of the composer: the
+    /// session forgets it.
+    fn settle_leftover(&mut self) {
+        if self.server.is_none() {
+            return;
+        }
+        if let Some(l) = self.leftover.take() {
+            self.send_cmd(Cmd::DropUnread { session_id: l.session, ids: l.ids });
+        }
+    }
+
+    /// The session is left: what it left unread stays its own, and is there when it's opened again. If the
+    /// user has worked on it, it's their draft now and goes where they go.
+    fn put_leftover_away(&mut self) {
+        let Some(l) = &self.leftover else { return };
+        let rest = match self.input.strip_prefix(l.text.as_str()) {
+            Some("") => Some(""),
+            Some(r) if l.text.is_empty() => Some(r),
+            Some(r) => r.strip_prefix('\n'),
+            None => None,
+        };
+        let pics = self.pics.len() >= l.pics.len() && self.pics.iter().zip(&l.pics).all(|(p, k)| p.key == *k);
+        match rest.filter(|_| pics && !l.mixed) {
+            Some(rest) => {
+                self.input = rest.to_string();
+                self.pics.drain(..l.pics.len());
+                self.leftover = None;
+            }
+            None => self.settle_leftover(),
+        }
     }
 
     pub fn open_project(&mut self, dir: String) {
@@ -1306,6 +1446,9 @@ impl CodeState {
             self.keep_rejected(&sid);
         }
         self.review.rejected.clear();
+        self.put_leftover_away();
+        self.helpers.clear();
+        (self.helpers_at, self.helpers_stopping) = (None, false);
         if let Some(sid) = self.session.take() {
             if self.running {
                 self.send_cmd(Cmd::Cancel { session_id: sid.clone() });
@@ -1653,6 +1796,8 @@ impl CodeState {
             }
             return;
         }
+        // (first: else dsh would send what it still has along with this)
+        self.settle_leftover();
         let pics = std::mem::take(&mut self.pics);
         let said = if text.is_empty() { pictures_only(pics.len()) } else { text.clone() };
         if self.running {
@@ -1727,6 +1872,10 @@ impl CodeState {
         if !self.running {
             if let (true, Some(sid)) = (self.compacting && !self.stopping, self.session.clone()) {
                 self.stopping = true;
+                self.stops += 1;
+                self.send_cmd(Cmd::Cancel { session_id: sid });
+            } else if let (false, false, Some(sid)) = (self.compacting || self.helpers_stopping, self.helpers.is_empty(), self.session.clone()) {
+                self.helpers_stopping = true;
                 self.stops += 1;
                 self.send_cmd(Cmd::Cancel { session_id: sid });
             }
@@ -1998,13 +2147,18 @@ impl CodeState {
 
     pub fn rewind(&mut self) {
         if let (Some(sid), false) = (self.session.clone(), self.running) {
+            // (the session it becomes wouldn't know them, nor the cards they may have up)
+            if self.refuse_with_helpers() {
+                return;
+            }
+            self.settle_leftover();
             self.unfinished.clear();
             self.get_history(&sid, Hist::Rewind);
         }
     }
 
     pub fn undo_rewind(&mut self) {
-        if self.running {
+        if self.running || self.refuse_with_helpers() {
             return;
         }
         match self.undo.take() {
@@ -2456,6 +2610,10 @@ impl CodeState {
         for ev in evs {
             self.on_event(ev);
         }
+        // (the user took it all out)
+        if self.leftover.is_some() && self.input.trim().is_empty() && self.pics.is_empty() && !self.making_pictures() && !self.loading() {
+            self.settle_leftover();
+        }
         if self.review.armed && !self.running && !self.review.helper {
             self.end_reviewed_task();
         }
@@ -2569,10 +2727,12 @@ impl CodeState {
                 (self.models.building, self.pending_build) = (None, None);
                 // the turn's calls won't finish: one that waited for a yes wasn't run, one that
                 // ran was cut short (code-error.png)
-                if self.running {
+                if self.running || !self.helpers.is_empty() {
                     self.close_thinking(None);
-                    self.end_open_steps();
+                    self.end_steps(|_| true);
                 }
+                self.helpers.clear();
+                (self.helpers_at, self.helpers_stopping) = (None, false);
                 // and what went on in the background ended with it (its row's clock stops too)
                 self.items.change(
                     |_, it| matches!(it, Item::Step(s) if s.background.as_ref().is_some_and(agent::Background::running)),
@@ -2586,7 +2746,7 @@ impl CodeState {
                 );
                 self.running = false;
                 (self.review.helper, self.review.asked) = (false, None);
-                let unread = self.items.iter().any(|it| matches!(it, Item::User { queued: true, .. }));
+                let unread = self.on_way.is_some() || self.items.iter().any(|it| matches!(it, Item::User { queued: true, .. }));
                 self.take_back_unread(usize::MAX);
                 self.took_back.extend(self.session.clone().filter(|_| unread));
                 // (what a session left just now had sent: nobody will say any more what was read)
@@ -2622,9 +2782,6 @@ impl CodeState {
                 return;
             }
             Ev::Attached { session } => {
-                if self.took_back.remove(&session.session_id) {
-                    self.send_cmd(Cmd::DropUnread { session_id: session.session_id.clone() });
-                }
                 match self.sessions.iter_mut().find(|s| s.session_id == session.session_id) {
                     Some(s) => *s = session.clone(),
                     None => self.sessions.push(session.clone()),
@@ -2743,6 +2900,7 @@ impl CodeState {
                         } else {
                             self.rebuild(messages);
                         }
+                        self.tell_leftover();
                     }
                     Some(Hist::Rewind) => self.rewind_with(messages),
                     // after a turn: the engine compacts by itself when the context runs full
@@ -2952,7 +3110,7 @@ impl CodeState {
                     self.count_failure(failed);
                 }
             }
-            Ev::PermissionRequest { request_id, tool_name, description, call_id, input, reason, .. } => {
+            Ev::PermissionRequest { request_id, tool_name, description, call_id, input, reason, helper, .. } => {
                 let reason = reason.map(|r| format!("Asks even in {} mode, because {r}.", mode_text(self.mode()).0));
                 self.close_thinking(None);
                 let found = match &call_id {
@@ -2987,6 +3145,7 @@ impl CodeState {
                     s.request = Some(request_id);
                     s.description = description;
                     s.reason = reason;
+                    s.helper = helper;
                     s.open = true;
                     let id = s.call_id.clone();
                     self.trace(|t, _| t.waits(&id));
@@ -3114,6 +3273,8 @@ impl CodeState {
                     }
                 }
             }
+            Ev::Leftover { session_id, messages } => self.take_leftover(session_id, messages),
+            Ev::Helpers { helpers, .. } => self.set_helpers(helpers),
             Ev::HelpersWork { .. } => self.review.stays = true,
             // (what they changed is listed at the next look)
             Ev::HelpersDone { .. } => self.review.helper &= self.running,
@@ -3146,9 +3307,15 @@ impl CodeState {
     }
 
     /// Steps that won't finish now: one that waited for a yes wasn't run, one that ran was cut short.
+    /// (A subagent at work goes on, and its card still waits.)
     fn end_open_steps(&mut self) {
+        let here: Vec<String> = self.helpers.iter().map(|h| h.id.clone()).collect();
+        self.end_steps(|s| s.helper.as_ref().is_none_or(|h| !here.contains(h)));
+    }
+
+    fn end_steps(&mut self, which: impl Fn(&Step) -> bool) {
         self.items.change(
-            |_, it| matches!(it, Item::Step(s) if s.ask.is_some() || !s.finished()),
+            |_, it| matches!(it, Item::Step(s) if (s.ask.is_some() || !s.finished()) && which(s)),
             |_, it| {
                 if let Item::Step(s) = it {
                     s.ask = None;
@@ -4529,7 +4696,7 @@ pub(crate) mod tests {
         c.on_event(Ev::ToolStart { session_id: sid(), call_id: "c1".into(), name: "bash".into() });
         c.on_event(Ev::ToolInputDelta { session_id: sid(), call_id: "c1".into(), delta: "{\"command\":".into() });
         c.on_event(Ev::ToolInputDelta { session_id: sid(), call_id: String::new(), delta: "\"ls\"}".into() });
-        c.on_event(Ev::PermissionRequest { session_id: sid(), request_id: "r".into(), tool_name: "bash".into(), description: "Run ls".into(), call_id: None, input: None, reason: None });
+        c.on_event(Ev::PermissionRequest { session_id: sid(), request_id: "r".into(), tool_name: "bash".into(), description: "Run ls".into(), call_id: None, input: None, reason: None, helper: None });
         assert_eq!(c.waiting(), Some(2));
         // events for another session are ignored
         c.on_event(Ev::TextDelta { session_id: "other".into(), text: "x".into(), message_id: None });
@@ -4640,7 +4807,7 @@ pub(crate) mod tests {
         c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: "c1".into(), name: "edit".into() });
         // the engine's own stream may lag or differ: the gate's copy wins
         let input = serde_json::json!({"file_path": "a.txt", "edits": [{"old_string": "two", "new_string": "2"}], "intent": "Use digits"});
-        c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: "gate-1".into(), tool_name: "edit".into(), description: "Use digits".into(), call_id: Some("c1".into()), input: Some(input), reason: None });
+        c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: "gate-1".into(), tool_name: "edit".into(), description: "Use digits".into(), call_id: Some("c1".into()), input: Some(input), reason: None, helper: None });
         let Item::Step(s) = &c.items[0] else { panic!() };
         assert_eq!(s.state, StepState::Waiting);
         let d = s.diff.as_ref().expect("diff from the gate input");
@@ -4659,7 +4826,7 @@ pub(crate) mod tests {
         c.session = Some("s".into());
         c.running = true;
         c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: "c1".into(), name: "bash".into() });
-        c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: "gate-1".into(), tool_name: "bash".into(), description: String::new(), call_id: Some("c1".into()), input: Some(serde_json::json!({"command": "ls"})), reason: None });
+        c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: "gate-1".into(), tool_name: "bash".into(), description: String::new(), call_id: Some("c1".into()), input: Some(serde_json::json!({"command": "ls"})), reason: None, helper: None });
         c.on_event(Ev::ToolExec { session_id: "s".into(), call_id: "c1".into(), name: "bash".into() });
         assert_eq!(c.waiting(), Some(0));
         let Item::Step(s) = &c.items[0] else { panic!() };
@@ -4674,7 +4841,7 @@ pub(crate) mod tests {
         for (id, cmd) in [("c1", "ls"), ("c2", "pwd")] {
             c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: id.into(), name: "bash".into() });
             let input = serde_json::json!({ "command": cmd });
-            c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: format!("r-{id}"), tool_name: "bash".into(), description: String::new(), call_id: Some(id.into()), input: Some(input), reason: None });
+            c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: format!("r-{id}"), tool_name: "bash".into(), description: String::new(), call_id: Some(id.into()), input: Some(input), reason: None, helper: None });
         }
         assert_eq!(c.waiting(), Some(0), "the keys answer the oldest card");
         c.answer(1, PermissionDecision::Deny);
@@ -5114,7 +5281,7 @@ pub(crate) mod tests {
         c.session = Some("s".into());
         c.running = true;
         c.on_event(Ev::ToolStart { session_id: "s".into(), call_id: "w1".into(), name: "webfetch".into() });
-        c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: "r1".into(), tool_name: "webfetch".into(), description: String::new(), call_id: Some("w1".into()), input: Some(serde_json::json!({"url": "https://example.com"})), reason: None });
+        c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: "r1".into(), tool_name: "webfetch".into(), description: String::new(), call_id: Some("w1".into()), input: Some(serde_json::json!({"url": "https://example.com"})), reason: None, helper: None });
         c.answer(0, PermissionDecision::AllowAlways);
         assert_eq!(c.waiting(), Some(0), "no rule for other tools: the card stays");
         c.answer(0, PermissionDecision::Allow);
@@ -5189,6 +5356,7 @@ pub(crate) mod tests {
             call_id: Some("c1".into()),
             input: Some(input),
             reason: Some("it runs a command as another user (sudo)".into()),
+            helper: None,
         });
         let Item::Step(s) = &c.items[0] else { panic!() };
         assert_eq!(s.reason.as_deref(), Some("Asks even in Ask mode, because it runs a command as another user (sudo)."));
@@ -6400,14 +6568,122 @@ pub(crate) mod tests {
                 c.on_event(unread(1, false, c.steered));
             }
             assert_eq!((c.input.as_str(), c.items.len(), c.left.len()), ("one", 0, 0));
-            // (the recorder has a thread of its own)
-            let told = || log.lock().unwrap().iter().any(|c| matches!(c, Cmd::DropUnread { .. }));
-            let end = Instant::now() + Duration::from_secs(if dies { 5 } else { 0 });
-            while !told() && Instant::now() < end {
-                std::thread::sleep(Duration::from_millis(5));
+            // the next agent tells of it again as the session is opened: it's here already, and goes once
+            if dies {
+                c.session = Some("s".into());
+                c.on_event(leftover(&[("m1", "one", 0)]));
+                assert_eq!((c.input.as_str(), c.leftover.as_ref().map(|l| l.ids.clone())), ("one", Some(vec!["m1".to_string()])));
+                (c.running, c.down, c.server) = (false, None, Some("recorder".into()));
+                c.submit(&env, None, false);
             }
-            assert_eq!(told(), dies);
+            let cmds = sent_until(&log, |l| !dies || l.iter().any(|c| matches!(c, Cmd::DropUnread { .. })));
+            assert_eq!(dropped(&cmds), if dies { vec![vec!["m1".to_string()]] } else { vec![] });
         }
+    }
+
+    fn leftover(messages: &[(&str, &str, usize)]) -> Ev {
+        let messages = messages.iter().map(|(id, text, pics)| agent::Unread { id: id.to_string(), text: text.to_string(), images: vec![("image/png".into(), "AA==".into()); *pics] }).collect();
+        Ev::Leftover { session_id: "s".into(), messages }
+    }
+
+    fn dropped(cmds: &[Cmd]) -> Vec<Vec<String>> {
+        cmds.iter().filter_map(|c| if let Cmd::DropUnread { ids, .. } = c { Some(ids.clone()) } else { None }).collect()
+    }
+
+    /// Messages no agent read, told as the session is opened: they stand before the draft, and the session
+    /// forgets them only once they went another way.
+    #[test]
+    fn leftover_messages_are_the_sessions_until_they_go() {
+        let open = || {
+            let (mut c, log, env) = at_work();
+            (c.running, c.input) = (false, "a draft".into());
+            c.on_event(leftover(&[("m1", "one", 0), ("m2", "See the attached picture.", 1)]));
+            assert_eq!((c.input.as_str(), c.pics.len()), ("one\na draft", 1));
+            c.on_event(leftover(&[("m1", "one", 0), ("m2", "See the attached picture.", 1)]));
+            assert_eq!((c.input.as_str(), c.pics.len()), ("one\na draft", 1), "told twice");
+            c.hist.push_back(Hist::Rebuild);
+            c.on_event(Ev::History { session_id: "s".into(), messages: vec![] });
+            assert_eq!(c.items.iter().filter(|i| matches!(i, Item::Note { .. })).count(), 1);
+            assert!(dropped(&log.lock().unwrap()).is_empty());
+            (c, log, env)
+        };
+        let ids = vec![vec!["m1".to_string(), "m2".to_string()]];
+        let gone = |log: &_| dropped(&sent_until(log, |l| !dropped(l).is_empty()));
+        // left as they are: they stay the session's, and only the draft goes along
+        let (mut c, log, _env) = open();
+        c.leave_session();
+        assert_eq!((c.input.as_str(), c.pics.len(), c.leftover.is_none()), ("a draft", 0, true));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(dropped(&log.lock().unwrap()).is_empty());
+        // worked on: the user's draft
+        let (mut c, log, _env) = open();
+        c.typed("one, or two\na draft".into());
+        c.leave_session();
+        assert_eq!((c.input.as_str(), c.pics.len(), gone(&log)), ("one, or two\na draft", 1, ids.clone()));
+        // a picture taken out is work too
+        let (mut c, log, _env) = open();
+        c.pics.clear();
+        c.leave_session();
+        assert_eq!((c.input.as_str(), gone(&log)), ("one\na draft", ids.clone()));
+        // sent: forgotten first, then sent
+        let (mut c, log, env) = open();
+        c.submit(&env, None, false);
+        let cmds = sent_until(&log, |l| l.iter().any(|c| matches!(c, Cmd::SendMessage { .. })));
+        let at = |f: fn(&Cmd) -> bool| cmds.iter().position(f).unwrap();
+        assert!(at(|c| matches!(c, Cmd::DropUnread { .. })) < at(|c| matches!(c, Cmd::SendMessage { .. })));
+        // taken out, words and pictures
+        let (mut c, log, env) = open();
+        c.typed(String::new());
+        c.pump(&env);
+        assert!(c.leftover.is_some(), "the picture is there still");
+        c.pics.clear();
+        c.pump(&env);
+        assert_eq!((c.leftover.is_none(), gone(&log)), (true, ids));
+    }
+
+    fn helper(id: &str) -> Helper {
+        Helper { id: id.into(), root: "s".into(), label: "Part".into(), since_ms: 1 }
+    }
+
+    /// Subagents after the turn: their card stays, Stop ends them without a turn, and nothing else goes on
+    /// in the session meanwhile but a message.
+    #[test]
+    fn helpers_work_on_after_the_turn() {
+        let (mut c, log, _env) = at_work();
+        let tell = |c: &mut CodeState, h: &[&str]| c.on_event(Ev::Helpers { session_id: "s".into(), helpers: h.iter().map(|h| helper(h)).collect() });
+        let card = |c: &mut CodeState, id: &str, of: Option<&str>| {
+            c.on_event(Ev::PermissionRequest { session_id: "s".into(), request_id: format!("r-{id}"), tool_name: "bash".into(), description: String::new(), call_id: Some(id.into()), input: Some(serde_json::json!({"command": "ls"})), reason: None, helper: of.map(str::to_string) })
+        };
+        tell(&mut c, &["h1", "h2"]);
+        card(&mut c, "a", None);
+        card(&mut c, "b", Some("h1"));
+        card(&mut c, "c", Some("h2"));
+        c.on_event(Ev::TurnDone { session_id: "s".into(), success: Some(true), stop_reason: None });
+        let states = |c: &CodeState| c.items.iter().filter_map(|i| if let Item::Step(s) = i { Some(s.request.is_some()) } else { None }).collect::<Vec<_>>();
+        assert_eq!(states(&c), [false, true, true]);
+        assert!(!c.running && !c.quiet());
+        c.new_session();
+        assert_eq!(c.session.as_deref(), Some("s"), "they'd be left at work");
+        // one ends: its card goes, the other's stays
+        tell(&mut c, &["h2"]);
+        assert_eq!(states(&c), [false, false, true]);
+        c.cancel();
+        assert!(c.helpers_stopping);
+        c.cancel();
+        let n = |l: &[Cmd]| l.iter().filter(|c| matches!(c, Cmd::Cancel { .. })).count();
+        sent_until(&log, |l| n(l) > 0);
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(n(&log.lock().unwrap()), 1, "once is enough");
+        tell(&mut c, &[]);
+        assert_eq!((states(&c), c.helpers_stopping, c.quiet()), (vec![false; 3], false, false));
+        // (a turn by its result may still start)
+        c.helpers_at = Some(Instant::now() - HELPERS_QUIET - Duration::from_millis(1));
+        assert!(c.quiet());
+        // the engine goes with some at work
+        tell(&mut c, &["h3"]);
+        card(&mut c, "d", Some("h3"));
+        c.on_event(Ev::EngineDown { reason: agent::DownReason::Exited, message: "gone".into() });
+        assert_eq!((c.helpers.len(), states(&c)), (0, vec![false; 4]));
     }
 
     /// The messages the screen has sent so far.

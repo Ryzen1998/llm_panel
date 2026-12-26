@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import LlmPanel
 
-// One process the coding agent started. Line 1: its status and the command. Line 2: the address it
+// One process the coding agent started, or a subagent of its at work. Line 1: its status and the command. Line 2: the address it
 // listens on, then what it is and its project. Right: how long it has run, then Stop. Only the
 // address, Stop and the cross take the pointer and the keyboard; the row itself is not a button.
 Item {
@@ -35,8 +35,8 @@ Item {
         return parts.length > 0 ? parts[parts.length - 1] : project;
     }
     readonly property var places: typeof addresses === "string" ? addresses.split(" ").filter(a => a !== "") : addresses ? Array.from(addresses) : []
-    readonly property string kindWord: kind === "terminal" ? qsTr("terminal") : kind === "process" ? qsTr("process") : kind === "desktop" ? qsTr("opened on your desktop") : qsTr("background")
-    readonly property string statusWord: status === "stopping" ? qsTr("stopping…") : status === "exited" ? (watch.coded(exitCode) ? qsTr("exited %1").arg(exitCode) : qsTr("exited")) : status === "failed" ? qsTr("failed") : status === "stopped" ? qsTr("stopped") : ""
+    readonly property string kindWord: kind === "terminal" ? qsTr("terminal") : kind === "process" ? qsTr("process") : kind === "helper" ? qsTr("subagent") : kind === "desktop" ? qsTr("opened on your desktop") : qsTr("background")
+    readonly property string statusWord: status === "stopping" ? qsTr("stopping…") : status === "exited" && kind === "helper" ? qsTr("finished") : status === "exited" ? (watch.coded(exitCode) ? qsTr("exited %1").arg(exitCode) : qsTr("exited")) : status === "failed" ? qsTr("failed") : status === "stopped" ? qsTr("stopped") : ""
 
     signal stopRequested(key: string)
     signal dismissRequested(key: string)

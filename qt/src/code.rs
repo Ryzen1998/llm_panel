@@ -482,7 +482,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
         }
         if v.open || st.waits.is_some() {
             st.ensure_engine(&env);
-        } else if st.engine.is_some() && !st.running && st.waiting().is_none() && st.open_question().is_none() {
+        } else if st.engine.is_some() && st.quiet() && st.waiting().is_none() && st.open_question().is_none() {
             park(&mut st);
         }
         st.pump(&env);
@@ -1277,6 +1277,10 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "running": st.running,
         "stopping": st.stopping,
         "compacting": st.compacting,
+        // the session's subagents at work, also after its turn: how many, and since when (ms since 1970)
+        "helpers": st.helpers.len(),
+        "helpersAt": st.helpers.iter().map(|h| h.since_ms).min().unwrap_or(0),
+        "helpersStopping": st.helpers_stopping,
         // the older messages are being summed up, by hand or by itself, since then (ms since 1970)
         "summingAt": st.summing.unwrap_or(0),
         "phase": st.phase,
@@ -1310,7 +1314,7 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "modelOk": st.model_ok(env),
         "loading": st.loading(),
         "canUndo": st.undo.is_some(),
-        "canRewind": st.items.iter().any(|it| matches!(it, Item::User { .. })) && !st.running,
+        "canRewind": st.items.iter().any(|it| matches!(it, Item::User { .. })) && !st.running && st.helpers.is_empty(),
         "canCompact": st.session.is_some() && !st.running && !st.compacting,
         "changes": {"n": n, "added": added, "removed": removed},
         "runCommand": st.run_command(),

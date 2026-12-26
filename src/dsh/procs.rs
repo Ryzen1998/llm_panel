@@ -5,7 +5,9 @@
 //! What the rows are built from:
 //! - **dsh's jobs** (`job/list`, a stream per session): every command the agent runs is a job from
 //!   its start, foreground or in the background, with its command as the label. Jobs of other
-//!   kinds (subagents, workflows) are agent work, not processes, and aren't listed.
+//!   kinds (workflows) are agent work, not processes, and aren't listed.
+//! - **Subagents** aren't processes either, but they work on after their turn and can be stopped, so
+//!   they have rows too: the gate says who is at work (`Engine::helpers` in `watch`).
 //! - **dsh's terminals** (`terminal/watch`): a terminal the agent opened, and what runs in it.
 //! - **The processes themselves**, in a scan: dsh's own tree, and anything carrying dsh's marks
 //!   (`DSH_PROFILE_DIR` under its home, LocalLM's `LLM_PANEL_DSH_HOME`), in a process group or
@@ -40,6 +42,8 @@ pub enum Kind {
     Leftover,
     /// An app the agent opened on the user's desktop (`opened`): only its own Stop ends it.
     Desktop,
+    /// A subagent at work.
+    Helper,
 }
 
 impl Kind {
@@ -51,6 +55,7 @@ impl Kind {
             Kind::Process => "process",
             Kind::Leftover => "leftover",
             Kind::Desktop => "desktop",
+            Kind::Helper => "helper",
         }
     }
 }
@@ -100,7 +105,7 @@ impl Status {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     /// Unique and stable for the row's whole life: `job:<session>:<job>`,
-    /// `term:<session>:<terminal>`, `other:<group>`, `app:<pid>`, `last:<id>`. (Should a group's number come
+    /// `term:<session>:<terminal>`, `other:<group>`, `app:<pid>`, `helper:<its session>:<started ms>`, `last:<id>`. (Should a group's number come
     /// back while an ended row still has it, the ended row's id gets `~<ended ms>`.)
     pub id: String,
     pub kind: Kind,
@@ -157,13 +162,51 @@ pub fn elapsed_text(ms: u64) -> String {
     }
 }
 
-/// The quit prompt's line while processes run (running or stopping ones).
-pub fn quit_note(running: usize) -> Option<String> {
-    match running {
-        0 => None,
-        1 => Some("1 process is running; quitting stops it.".into()),
-        n => Some(format!("{n} processes are running; quitting stops them.")),
+/// A subagent at work, as the gate tells it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Helper {
+    /// Its session.
+    pub id: String,
+    /// The session of the agent it works for (the one above all, for a subagent's subagent).
+    pub root: String,
+    /// What it was asked to do, in a few words.
+    #[serde(default)]
+    pub label: String,
+    /// Since when, in ms since the epoch.
+    #[serde(rename = "at")]
+    pub since_ms: u64,
+}
+
+impl Helper {
+    /// The list the gate sends.
+    pub fn list(v: &Value) -> Vec<Helper> {
+        v["list"].as_array().into_iter().flatten().filter_map(|h| serde_json::from_value(h.clone()).ok()).collect()
     }
+
+    /// Its row's id. One that a message wakes again gets another row.
+    pub fn row(&self) -> String {
+        format!("helper:{}:{}", self.id, self.since_ms)
+    }
+
+    /// The subagent's session, from its row's id.
+    pub fn of_row(id: &str) -> Option<&str> {
+        id.strip_prefix("helper:")?.rsplit_once(':').map(|(s, _)| s)
+    }
+}
+
+/// The quit prompt's line while processes run (running or stopping ones).
+/// `helpers`: how many of them are subagents.
+pub fn quit_note(running: usize, helpers: usize) -> Option<String> {
+    let of = |n: usize, one: &str, more: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {more}") };
+    let processes = running.saturating_sub(helpers);
+    let what = match (processes, helpers) {
+        (0, 0) => return None,
+        (p, 0) => of(p, "process", "processes"),
+        (0, h) => of(h, "subagent", "subagents"),
+        (p, h) => format!("{} and {}", of(h, "subagent", "subagents"), of(p, "process", "processes")),
+    };
+    let (is, it) = if running == 1 { ("is running", "it") } else { ("are running", "them") };
+    Some(format!("{what} {is}; quitting stops {it}."))
 }
 
 /// The note above the rows after a crash, while rows from last time run.
@@ -950,9 +993,11 @@ mod tests {
         assert_eq!(elapsed_text(185_000), "3m 05s");
         assert_eq!(elapsed_text(7_620_000), "2h 07m");
         assert_eq!(elapsed_text(273_600_000), "3d 04h");
-        assert_eq!(quit_note(0), None);
-        assert_eq!(quit_note(1).unwrap(), "1 process is running; quitting stops it.");
-        assert_eq!(quit_note(2).unwrap(), "2 processes are running; quitting stops them.");
+        assert_eq!(quit_note(0, 0), None);
+        assert_eq!(quit_note(1, 0).unwrap(), "1 process is running; quitting stops it.");
+        assert_eq!(quit_note(2, 0).unwrap(), "2 processes are running; quitting stops them.");
+        assert_eq!(quit_note(1, 1).unwrap(), "1 subagent is running; quitting stops it.");
+        assert_eq!(quit_note(3, 2).unwrap(), "2 subagents and 1 process are running; quitting stops them.");
         assert_eq!(leftover_note(0), None);
         assert_eq!(leftover_note(2).unwrap(), "LocalLM didn't shut down cleanly last time, so 2 processes it had started are still running.");
     }

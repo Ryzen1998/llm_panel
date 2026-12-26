@@ -860,7 +860,7 @@ mod tests {
         // an approval card, answered
         call(&mut st, "c2", "write", write(9));
         let ask = |st: &mut CodeState, id: &str| {
-            st.on_event(Ev::PermissionRequest { session_id: sid(), request_id: "p".into(), tool_name: "write".into(), description: String::new(), call_id: Some(id.into()), input: None, reason: None })
+            st.on_event(Ev::PermissionRequest { session_id: sid(), request_id: "p".into(), tool_name: "write".into(), description: String::new(), call_id: Some(id.into()), input: None, reason: None, helper: None })
         };
         ask(&mut st, "c2");
         w.check(&st, "an approval card");

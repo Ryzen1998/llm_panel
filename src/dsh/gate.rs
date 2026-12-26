@@ -10,9 +10,11 @@
 //! to a model; `search`: the words of a `web_search` call, which the panel looks up;
 //! `failed`: Glimmer answered such a request with a 500, and the answer may say why) and `{"type":"cancel","id"}` (the turn was
 //! stopped while it waited), and `{"type":"stopped","id",…}`, the answer to a stop ([`Gate::ask`]), then
-//! `{"type":"helpers_gone","session"}` once the subagents it ended are gone. To it: `{"stop":SESSION,"id","take":[…],"also":[…]}`
-//! (see `stop` in the plugin) `{"drop":SESSION,"id"}` or `{"ping":true,"id"}`, `{"id","allow":bool,"reason"?}` for a tool call or an
-//! escalation (for a request to a model also its `key`), `{"id","answers":[…]}` or `{"id","dismissed":true}` for a question,
+//! `{"type":"helpers_gone","session"}` once the subagents it ended are gone. `{"type":"helpers","list":[{"id","root","label","at"}],"gone"?:{"id","how"}}`:
+//! the subagents at work, at each change; `{"type":"helper_result","sessionId","callId","error","text"}`: how a subagent's call that had a card ended. To it: `{"stop":SESSION,"id","take":[…],"also":[…]}`
+//! (see `stop` in the plugin) `{"unread":SESSION,"id"}` (what the session still has unread: `queued`), `{"drop":SESSION,"id","ids":[…]}`, `{"ping":true,"id"}`,
+//! `{"helpers":true}` (the list again), `{"stop_helpers":[…]}`, `{"id","allow":bool,"reason"?,"tell"?}` for a tool call or an
+//! escalation (`tell`: LocalLM wants to hear its result; for a request to a model also its `key`), `{"id","answers":[…]}` or `{"id","dismissed":true}` for a question,
 //! `{"id","answers":[{"sources":[…]}|{"error"}]}` for a search, one per query.
 use crate::platform::{
     self,
