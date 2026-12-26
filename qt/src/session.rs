@@ -1727,7 +1727,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&run).unwrap();
-        let out = Command::new(std::env::current_exe().unwrap())
+        let (ok, o, e) = crate::child_test::run(Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("session::tests::{name}"), "--nocapture", "--test-threads=1"])
             .env("LLM_PANEL_QT_CHILD", name)
             .env("HOME", &home)
@@ -1735,13 +1735,10 @@ mod tests {
             .env_remove("LLM_PANEL_SOCK")
             .env_remove("LLM_PANEL_SHOT")
             .env_remove("LLM_PANEL_QT_FAKE_MS")
-            .env("LLM_PANEL_QT_FAKE_LOAD_MS", "300")
-            .output()
-            .unwrap();
+            .env("LLM_PANEL_QT_FAKE_LOAD_MS", "300"));
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&run);
-        let (o, e) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert!(out.status.success() && o.contains("1 passed"), "{name} failed in its child process:\n{o}\n{e}");
+        assert!(ok && o.contains("1 passed"), "{name} failed in its child process:\n{o}\n{e}");
     }
 
     /// A window: takes in a view's updates as `MessageModel` does, and checks none went missing.

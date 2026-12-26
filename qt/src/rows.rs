@@ -353,16 +353,14 @@ mod tests {
     fn the_pointer_takes_the_line_it_is_on() {
         const MARK: &str = "LP_TEST_AIM";
         if std::env::var_os(MARK).is_none() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
+            let (ok, o, e) = crate::child_test::run(std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "rows::tests::the_pointer_takes_the_line_it_is_on", "--nocapture"])
                 .env(MARK, "1")
                 .env("QT_QPA_PLATFORM", "offscreen")
-                .env("QT_QUICK_BACKEND", "software")
-                .output()
-                .unwrap();
+                .env("QT_QUICK_BACKEND", "software"));
             // `cargo test the_pointer -- --nocapture` shows the table, without the fix and with it
-            println!("{}", String::from_utf8_lossy(&out.stdout));
-            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            println!("{o}");
+            assert!(ok, "{o}{e}");
             return;
         }
         let look = Look { syntax: "graphite".into(), ..Default::default() };
@@ -420,14 +418,12 @@ mod tests {
     fn a_cleared_selection_leaves_no_mark() {
         const MARK: &str = "LP_TEST_MARKS";
         if std::env::var_os(MARK).is_none() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
+            let (ok, o, e) = crate::child_test::run(std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "rows::tests::a_cleared_selection_leaves_no_mark", "--nocapture"])
                 .env(MARK, "1")
                 .env("QT_QPA_PLATFORM", "offscreen")
-                .env("QT_QUICK_BACKEND", "software")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                .env("QT_QUICK_BACKEND", "software"));
+            assert!(ok, "{o}{e}");
             return;
         }
         let in_theme = |key: &str| {
@@ -490,13 +486,11 @@ mod tests {
     fn code_that_grows_on_screen_looks_as_if_set_whole() {
         const MARK: &str = "LP_TEST_GROWN";
         if std::env::var_os(MARK).is_none() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
+            let (ok, o, e) = crate::child_test::run(std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "rows::tests::code_that_grows_on_screen_looks_as_if_set_whole", "--nocapture"])
                 .env(MARK, "1")
-                .env("QT_QPA_PLATFORM", "offscreen")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                .env("QT_QPA_PLATFORM", "offscreen"));
+            assert!(ok, "{o}{e}");
             return;
         }
         let mut rng = fastrand::Rng::with_seed(5);

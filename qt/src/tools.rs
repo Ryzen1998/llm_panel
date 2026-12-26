@@ -269,13 +269,10 @@ mod tests {
     fn each_tool_runs_for_the_model_in_use() {
         // (HOME is read by the engine: this test's process runs alone, in a home of its own)
         if std::env::var_os("LLM_PANEL_QT_TOOLS_CHILD").is_none() {
-            let out = Command::new(std::env::current_exe().unwrap())
+            let (ok, o, e) = crate::child_test::run(Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "tools::tests::each_tool_runs_for_the_model_in_use", "--nocapture", "--test-threads=1"])
-                .env("LLM_PANEL_QT_TOOLS_CHILD", "1")
-                .output()
-                .unwrap();
-            let (o, e) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            assert!(out.status.success() && o.contains("1 passed"), "failed in its child process:\n{o}\n{e}");
+                .env("LLM_PANEL_QT_TOOLS_CHILD", "1"));
+            assert!(ok && o.contains("1 passed"), "failed in its child process:\n{o}\n{e}");
             return;
         }
         with_home("plans", |home| {
