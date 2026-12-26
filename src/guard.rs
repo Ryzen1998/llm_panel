@@ -1795,6 +1795,61 @@ mod tests {
         assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
     }
 
+    /// What the reader takes for granted about Windows' own programs, tried on them in a folder of the test's.
+    #[cfg(windows)]
+    #[test]
+    fn windows_does_what_the_lists_say() {
+        if platform::sys::under_wine() {
+            return;
+        }
+        let t = std::env::temp_dir().join(format!("lpj-guard-does-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        for d in ["from/sub", "mirror", "all", "elsewhere"] {
+            std::fs::create_dir_all(t.join(d)).unwrap();
+        }
+        for f in ["from/a.txt", "from/sub/b.txt", "mirror/only-here.txt", "elsewhere/kept.txt"] {
+            std::fs::write(t.join(f), "x").unwrap();
+        }
+        let run = |program: &str, raw: &str| {
+            use std::os::windows::process::CommandExt;
+            let o = platform::proc::command(program).raw_arg(raw).current_dir(&t).output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            println!("{program} {raw}: {:?} {}", o.status.code(), said.trim());
+            said
+        };
+        let mut wrong: Vec<String> = vec![];
+        let mut is = |what: String, yes: bool| {
+            if !yes {
+                wrong.push(what);
+            }
+        };
+        run("robocopy", "from mirror -mir");
+        is("robocopy -mir deletes what only the target has".into(), !t.join("mirror/only-here.txt").exists() && t.join("mirror/sub/b.txt").exists());
+        run("robocopy", "from all -e");
+        is("robocopy -e takes the folders below".into(), t.join("all/sub/b.txt").exists());
+        for (line, says) in [("/q/c echo ran-qc", "ran-qc"), ("/d/s/c \"echo ran-dsc\"", "ran-dsc"), ("/r echo ran-r", "ran-r"), ("/cecho ran-joined", "ran-joined")] {
+            is(format!("cmd {line}"), run("cmd", line).contains(says));
+        }
+        for shell in ["powershell", "pwsh"] {
+            if platform::proc::command(shell).args(["-NoProfile", "-Command", "1"]).output().is_err() {
+                println!("no {shell} here");
+                continue;
+            }
+            // (an account without the right to make links is told so: `sym` was read as a link all the same)
+            let link = format!("link-{shell}");
+            let said = run(shell, &format!("-NoProfile -Command \"New-Item -ItemType sym -Path {link} -Target elsewhere\""));
+            is(format!("{shell}: -ItemType sym is a link: {said}"), t.join(&link).join("kept.txt").exists() || said.contains("dministrator"));
+            // (7 goes home, 5.1 stays: the reader reckons with both)
+            run(shell, "-NoProfile -Command \"cd; (Get-Location).Path\"");
+            is(format!("{shell} -nop -c"), run(shell, "-nop -c \"'ran-' + 'short'\"").contains("ran-short"));
+            // the links go first, as links
+            let _ = std::fs::remove_dir(t.join(&link));
+        }
+        assert!(t.join("elsewhere/kept.txt").exists());
+        let _ = std::fs::remove_dir_all(&t);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// Every command Windows' own PowerShell finds in a line is one this file's reader finds, with as
     /// many arguments: nothing of the line is swallowed. Where there's no PowerShell, nothing.
     #[cfg(windows)]
