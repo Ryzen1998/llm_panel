@@ -840,7 +840,8 @@ struct Walk<'a> {
     depth: u32,
 }
 
-/// PowerShell's own short names.
+/// PowerShell's own short names. (Not `sc`: Set-Content in Windows' own PowerShell, the program that makes
+/// services in PowerShell 7. The program's name says more to the checks.)
 const ALIASES: &[(&str, &str)] = &[
     ("rm", "remove-item"), ("ri", "remove-item"), ("rmdir", "remove-item"), ("rd", "remove-item"), ("del", "remove-item"), ("erase", "remove-item"),
     ("cd", "set-location"), ("chdir", "set-location"), ("sl", "set-location"), ("pushd", "push-location"), ("popd", "pop-location"),
@@ -851,7 +852,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("type", "get-content"), ("cp", "copy-item"), ("copy", "copy-item"), ("cpi", "copy-item"), ("mv", "move-item"), ("move", "move-item"), ("mi", "move-item"),
     ("ren", "rename-item"), ("rni", "rename-item"), ("sls", "select-string"), ("select", "select-object"), ("sort", "sort-object"), ("measure", "measure-object"),
     ("ft", "format-table"), ("fl", "format-list"), ("echo", "write-output"), ("write", "write-output"), ("ni", "new-item"), ("ndr", "new-psdrive"),
-    ("mount", "new-psdrive"), ("sc", "set-content"), ("ac", "add-content"), ("si", "set-item"), ("tee", "tee-object"), ("r", "invoke-history"),
+    ("mount", "new-psdrive"), ("ac", "add-content"), ("si", "set-item"), ("tee", "tee-object"), ("r", "invoke-history"),
     ("ihy", "invoke-history"), ("rvpa", "resolve-path"), ("iwmi", "invoke-wmimethod"), ("etsn", "enter-pssession"), ("nsn", "new-pssession"),
     ("gps", "get-process"), ("ps", "get-process"), ("spps", "stop-process"), ("kill", "stop-process"), ("ipmo", "import-module"), ("gcm", "get-command"),
 ];

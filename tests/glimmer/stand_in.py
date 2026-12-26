@@ -40,7 +40,7 @@ def make(home):
     for p in ["scripts/serve.py", ".work/tabby/main.py", ".work/src/exllamav3_ext.so", "native/glimmer_http.so", "native/glimmer_round.so", "native/glimmer_loop.so"]:
         write(os.path.join(g, p), "")
     write(os.path.join(g, ".work/backend"), "src")
-    write(os.path.join(g, "glimmer-exl3-cpp"), "", 0o755)
+    write(os.path.join(g, "glimmer-exl3-cpp" + (".exe" if os.name == "nt" else "")), "", 0o755)
     write(os.path.join(g, ".venv", *(("Scripts", "python.exe") if os.name == "nt" else ("bin", "python"))), "", 0o755)
     m = os.path.join(g, "models/honkware-uncensored-sc")
     for p in ["config.json", "generation_config.json", "processor_config.json", "tokenizer.json"]:
