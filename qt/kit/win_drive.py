@@ -15,11 +15,12 @@ Lines (# comments), as drive.py has them:
   try STEP                 a step that may fail (its picture is the answer)
   run ARGS                 the app itself with ARGS, to its end (--demo-data)
   mkdir PATH | write PATH TEXT
+  put FROM|TO              the files of the folder FROM into TO, in place of any there
   quit                     asks it to quit and waits
   SHOTS, HOMEDIR, QTKIT: the pictures' folder, the test home, qt/kit. SKIPWIN at a line's start: not on Windows.
 The run fails if a scenario does; the others go on.
 """
-import os, pathlib, queue, shlex, subprocess, sys, tempfile, threading, time
+import os, pathlib, queue, shlex, shutil, subprocess, sys, tempfile, threading, time
 
 APP, OUT = os.path.abspath(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve()
 KIT = pathlib.Path(__file__).resolve().parent
@@ -123,6 +124,15 @@ class Run:
                 raise Failed(f"{arg} failed")
         elif cmd == "mkdir":
             pathlib.Path(arg).mkdir(parents=True, exist_ok=True)
+        elif cmd == "put":
+            a, b = map(pathlib.Path, arg.split("|"))
+            for f in (f for f in a.rglob("*") if f.is_file()):
+                to = b / f.relative_to(a)
+                to.parent.mkdir(parents=True, exist_ok=True)
+                if to.exists():
+                    # (renamed, not written over: it may be a hard link to the app itself)
+                    to.rename(to.with_name(to.name + ".before"))
+                shutil.copy2(f, to)
         elif cmd == "write":
             path, _, text = arg.partition("|")
             pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)

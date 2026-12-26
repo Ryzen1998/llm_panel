@@ -198,7 +198,8 @@ jobs:
         if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
         timeout-minutes: 6
         run: |
-          python -B packaging/windows/engine-test.py target/LocalLM 2>&1 | Tee-Object target/logs/engine-test.txt
+          $env:QSG_RHI_PREFER_SOFTWARE_RENDERER = '1'
+          python -B packaging/windows/engine-test.py target/LocalLM target/shots/engine 2>&1 | Tee-Object target/logs/engine-test.txt
           exit $LASTEXITCODE
       - name: Pictures of each screen
         if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
@@ -264,15 +265,10 @@ jobs:
           Expand-Archive (Get-ChildItem package/*.zip).FullName -DestinationPath finished
       - name: A model server built like Basalt's, started and stopped
         timeout-minutes: 6
-        run: python -B packaging/windows/engine-test.py finished/LocalLM
-      - name: The same from the window
-        if: ${{ !cancelled() }}
         run: |
           # (no card: Direct3D's own software drawing)
           $env:QSG_RHI_PREFER_SOFTWARE_RENDERER = '1'
-          # (the window's stand-in engine is a copy of the window's program, elsewhere: it finds Qt on the PATH)
-          $env:PATH = "$((Resolve-Path finished/LocalLM).Path);$env:PATH"
-          python -B qt/kit/win_drive.py finished/LocalLM/locallm-app.exe again qt/kit/win/server.txt
+          python -B packaging/windows/engine-test.py finished/LocalLM again
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
