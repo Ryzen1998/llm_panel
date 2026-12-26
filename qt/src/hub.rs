@@ -256,7 +256,7 @@ fn run(rx: Receiver<Msg>, wake: Sender<Msg>) {
             // (longer than the coding agent gets to end, for a window that no longer answers)
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_secs(40));
-                std::process::exit(143);
+                crate::start::end(143);
             });
             return;
         }

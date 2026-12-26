@@ -66,7 +66,7 @@ fn main() {
             std::process::exit(daemon::run().map_or(1, |_| 0));
         }
         // an installed app's own window: the artifact alone, no chat, no model
-        Some("--app") => std::process::exit(app_window::run(&std::env::args().nth(2).unwrap_or_default())),
+        Some("--app") => start::end(app_window::run(&std::env::args().nth(2).unwrap_or_default())),
         _ => {}
     }
     // the data folder is `$HOME/local-llm` (on Windows `HOME` becomes `%USERPROFILE%` if unset)
@@ -127,8 +127,7 @@ fn main() {
     platform::signals::catch_stop_requests();
     // (beside the taking down of the window, which may never end: `start::TAKE_DOWN`)
     start::at_the_end(|| {
-        #[cfg(feature = "webengine")]
-        saved::flush();
+        save_artifacts();
         // the coding agent ends, and what it started with it, whatever the quit prompt said
         code::shutdown();
         // a reply still streaming is saved as far as it came
@@ -136,8 +135,15 @@ fn main() {
     });
     let code = start::ffi::run();
     start::finish();
+    // (what an artifact saved in its last moment was still on its way then: it comes while the web engine is taken down)
+    save_artifacts();
     drop(window);
-    std::process::exit(code);
+    start::end(code);
+}
+
+fn save_artifacts() {
+    #[cfg(feature = "webengine")]
+    saved::flush();
 }
 
 /// Test windows talk only to the scripted server, in a home and a runtime folder of their own:
