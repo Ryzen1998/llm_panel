@@ -8,8 +8,14 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: which jobs (engine, agent, window)
+        description: which jobs (engine, agent, window; or again)
         default: engine agent window
+      package:
+        description: "again: the run whose finished package is tried again, without a build"
+        default: ""
+      scenarios:
+        description: "again: lines for qt/kit/win_drive.py instead of the engine test, each scenario after a line '=== NAME'; ENGINE is engine-test.py's stand-in"
+        default: ""
 
 permissions:
   contents: read
@@ -191,6 +197,13 @@ jobs:
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         timeout-minutes: 15
         run: ./packaging/windows/package-test.ps1
+      - name: A model server built like Basalt's, started and stopped
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
+        timeout-minutes: 6
+        run: |
+          $env:QSG_RHI_PREFER_SOFTWARE_RENDERER = '1'
+          python -B packaging/windows/engine-test.py target/LocalLM target/shots/engine 2>&1 | Tee-Object target/logs/engine-test.txt
+          exit $LASTEXITCODE
       - name: Pictures of each screen
         if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
         run: |
@@ -211,6 +224,7 @@ jobs:
             target/logs/window-build.txt
             target/logs/install.txt
             target/logs/upgrade.txt
+            target/logs/engine-test.txt
           if-no-files-found: warn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
@@ -228,4 +242,58 @@ jobs:
           name: window-test-log
           path: |
             target/logs/window.txt
+          if-no-files-found: warn
+
+  # the package an earlier run made (kept for 7 days), as its user has it: a few minutes instead of a build
+  again:
+    name: A finished package
+    if: ${{ contains(inputs.jobs, 'again') }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.package }}
+        run: |
+          gh run download $env:RUN -R $env:GITHUB_REPOSITORY -n LocalLM-windows-package -D package
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-FileHash package/* | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)" }
+          Expand-Archive (Get-ChildItem package/*.zip).FullName -DestinationPath finished
+      - name: A model server built like Basalt's, started and stopped
+        timeout-minutes: 6
+        if: ${{ inputs.scenarios == '' }}
+        run: |
+          # (no card: Direct3D's own software drawing)
+          $env:QSG_RHI_PREFER_SOFTWARE_RENDERER = '1'
+          python -B packaging/windows/engine-test.py finished/LocalLM again
+          exit $LASTEXITCODE
+      - name: The scenarios given
+        if: ${{ inputs.scenarios != '' }}
+        env:
+          SCENARIOS: ${{ inputs.scenarios }}
+        run: |
+          $env:QSG_RHI_PREFER_SOFTWARE_RENDERER = '1'
+          python -B packaging/windows/engine-test.py --make engine
+          $engine = (Resolve-Path engine).Path.Replace('\', '/')
+          $files = @()
+          foreach ($part in ($env:SCENARIOS -split '(?m)^=== ' | Where-Object { $_.Trim() })) {
+            $name, $lines = $part -split "`r?`n", 2
+            $file = "$($name.Trim() -replace '[^A-Za-z0-9-]', '').txt"
+            [IO.File]::WriteAllText("$PWD/$file", $lines.Replace('ENGINE', $engine))
+            $files += $file
+          }
+          python -B qt/kit/win_drive.py finished/LocalLM/locallm-app.exe again @files
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: again
+          path: again
           if-no-files-found: warn
