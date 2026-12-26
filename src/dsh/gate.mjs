@@ -67,14 +67,37 @@ export function apply(ctx, config) {
           send({ type: 'stopped', id: msg.id, session: msg.stop, ...done })
           continue
         }
-        // the messages the dsh before this one left unread: the user has them back
+        // messages the dsh before this one left unread: which of them it still has, unless the agent is
+        // at work (then it's about to read them)
+        if (typeof msg?.unread === 'string') {
+          let queued = null
+          try {
+            const agent = ctx.get('agents')?.get(msg.unread)
+            if (agent && agent.status !== 'running') queued = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter((m) => m.source?.kind === 'user').map((m) => ({ id: m.id, content: m.content }))
+          } catch {}
+          send({ type: 'stopped', id: msg.id, queued })
+          continue
+        }
+        // the user has these back
         if (typeof msg?.drop === 'string') {
           let dropped = 0
           try {
             const inbox = ctx.get('agents')?.get(msg.drop)?.inbox
-            for (const m of [...(inbox?.nextStep ?? [])]) if (m.source?.kind === 'user' && inbox.remove(m.id)) dropped++
+            for (const id of Array.isArray(msg.ids) ? msg.ids : []) if (inbox?.remove(id)) dropped++
           } catch {}
           send({ type: 'stopped', id: msg.id, dropped })
+          continue
+        }
+        // a new Code screen asks who is at work
+        if (msg?.helpers === true) {
+          tellHelpers()
+          continue
+        }
+        // Stop on subagents' own rows
+        if (Array.isArray(msg?.stop_helpers)) {
+          try { stopSome(new Set(msg.stop_helpers.map(String))) } catch (e) {
+            try { ctx.logger?.warn(`llm-panel-gate: a subagent wasn't stopped: ${e?.message}`) } catch {}
+          }
           continue
         }
         if (msg?.ping === true) {
@@ -105,6 +128,7 @@ export function apply(ctx, config) {
   const open = new Map() // session -> the number of the turn it's in
   const taken = new Map() // agent -> the messages it took for a step and that aren't in its conversation yet
   const ending = new Map() // session -> its subagents end: a promise
+  const told = new Set() // calls of subagents that had a card: LocalLM hears how each ended
   const NEWS = ['subagent-settled', 'tool-jobs'] // what dsh tells the agent of its subagents and commands
   ctx.on('session/event', (session, event) => {
     if (event.type === 'turn/start') open.set(session.id, event.data.turn)
@@ -112,6 +136,12 @@ export function apply(ctx, config) {
     else if (event.type === 'user/message') {
       const agent = ctx.get('agents')?.get(session.id)
       if (taken.has(agent)) taken.set(agent, taken.get(agent).filter((m) => m.id !== event.data.id))
+    } else if (event.type === 'tool/result' && told.size) {
+      const m = event.data.message
+      const key = `${session.id} ${m?.toolCallId}`
+      if (!told.delete(key)) return
+      const text = (Array.isArray(m.content) ? m.content : []).map((b) => (b?.type === 'text' ? b.text : '')).join('')
+      send({ type: 'helper_result', sessionId: session.id, callId: m.toolCallId, error: m.isError === true, text: text.slice(0, 100000) })
     }
   }, { global: true })
   ctx.on('agent/inbox/claimed', ({ agent, message }) => {
@@ -164,6 +194,45 @@ export function apply(ctx, config) {
     })
     ending.set(id, gone)
   }
+  // The subagents at work, for LocalLM's Running list: from dsh's word that one started (or was woken by a
+  // message) until it's gone. The whole list goes at each change. A subagent's end wakes its agent
+  // before dsh says it's gone, so there is no moment with neither.
+  const helpers = new Map() // session -> { id, root, label, at }
+  const tellHelpers = (gone) => send({ type: 'helpers', list: [...helpers.values()], ...(gone ? { gone } : {}) })
+  ctx.on('subagent/start', (info) => {
+    const manager = ctx.get('subagents')?.manager
+    const id = String(info.id)
+    const parent = String(info.parentSessionId)
+    let root, label
+    try { root = manager?.resident?.get(info.id)?.root?.id } catch {}
+    try { label = manager?.host?.identityOf(ctx.get('agents')?.get(info.id)?.session)?.label } catch {}
+    helpers.set(id, { id, root: String(root ?? helpers.get(parent)?.root ?? parent), label: String(label ?? ''), at: Date.now() })
+    tellHelpers()
+  }, { global: true })
+  ctx.on('subagent/end', (info) => {
+    for (const key of told) if (key.startsWith(`${info.id} `)) told.delete(key)
+    const h = helpers.get(String(info.id))
+    if (!h) return
+    helpers.delete(h.id)
+    tellHelpers({ id: h.id, how: info.stopReason === 'completed' ? 'finished' : info.stopReason === 'aborted' || ending.has(h.root) ? 'stopped' : 'failed' })
+  }, { global: true })
+  // Ends these subagents, each with those it started itself. Their agent is told and goes on with the
+  // others' results, in a turn by itself if it's idle. When none is left at work it's a Stop like the
+  // composer's: nothing starts, and the agent hears of it with the next message.
+  const ended = new WeakSet() // those a Stop ends
+  const stopSome = (ids) => {
+    const manager = ctx.get('subagents')?.manager
+    const all = [...(manager?.resident?.values() ?? [])]
+    for (const root of new Set(all.map((a) => a.root))) {
+      const tree = all.filter((a) => a.root === root)
+      const mine = tree.filter((a) => ids.has(String(a.childId)) || a.ancestors.some((i) => ids.has(String(i))))
+      if (!mine.length) continue
+      for (const a of mine) ended.add(a)
+      if (tree.every((a) => ended.has(a))) endHelpers(root.id, [root])
+      else for (const a of mine) Promise.resolve(manager.dispose(a)).catch(() => {})
+    }
+  }
+
   // A new turn's subagents (the session's own agent asks for them) wait until the stopped ones are gone (a moment).
   const HELPERS = ['subagent', 'subagent_fork', 'send_message']
   const ENDING_WAIT = 10000
@@ -258,6 +327,7 @@ export function apply(ctx, config) {
     if (answer?.allow !== true) {
       return { kind: 'deny', reason: String(answer?.reason || NO_PANEL) }
     }
+    if (answer.tell === true) told.add(`${exec.agent?.id} ${exec.callId}`)
     await helpersGone(exec)
     return next() // dsh's own listeners and guards still run
   }, { prepend: true })
@@ -478,6 +548,7 @@ export function apply(ctx, config) {
       answer = null
     }
     if (answer?.cancelled) return 'cancelled'
+    if (answer?.tell === true) told.add(`${req.agent?.id} ${req.callId}`)
     return answer?.allow === true ? 'allowed-once' : 'rejected'
   }, { prepend: true })
 

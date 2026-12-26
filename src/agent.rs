@@ -293,9 +293,9 @@ pub enum Cmd {
     },
     /// Attach to an existing session and subscribe to its events. Reply: [`Ev::Attached`].
     AttachSession { session_id: String },
-    /// The engine before this one ended with messages the agent hadn't read. They went back to the
-    /// composer, so the session mustn't keep them too.
-    DropUnread { session_id: String },
+    /// Messages of [`Ev::Leftover`] go another way now (they're sent anew, or the user took them out of
+    /// the composer), so the session mustn't keep them, nor tell of them again.
+    DropUnread { session_id: String, ids: Vec<String> },
     DetachSession { session_id: String },
     /// Reply: [`Ev::History`].
     GetHistory { session_id: String },
@@ -463,6 +463,12 @@ pub enum Ev {
     /// The turn about to end leaves a subagent at work, and it may change files still: Review goes on
     /// with the turn's snapshot. Before the turn's [`Ev::TurnDone`].
     HelpersWork { session_id: String },
+    /// The session was opened, and the agent before this one ended without having read these: the user
+    /// gets them back. Before the [`Ev::History`]. The session keeps them until [`Cmd::DropUnread`], so
+    /// they're there again after a crash.
+    Leftover { session_id: String, messages: Vec<Unread> },
+    /// The session's subagents at work, all of them; sent at each change.
+    Helpers { session_id: String, helpers: Vec<crate::dsh::procs::Helper> },
     /// Stop ended those subagents, and now they're gone: nothing changes files any more.
     HelpersDone { session_id: String },
     /// The agent wants to run something that needs the user's yes.
@@ -478,6 +484,8 @@ pub enum Ev {
         /// Why it asks although the session's mode lets calls run (Review and Turbo), read after
         /// "because". Such a call can't be allowed for good.
         reason: Option<String>,
+        /// The subagent's session, when one asks: the call outlives the agent's turn.
+        helper: Option<String>,
     },
     /// About how much of the context is used, until the next reply's [`Ev::TokenUsage`] says: a
     /// compaction made it smaller.
@@ -547,6 +555,15 @@ pub enum Ev {
     },
 }
 
+/// A message of the user's that no agent has read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unread {
+    /// Its id in the session.
+    pub id: String,
+    pub text: String,
+    pub images: Vec<Image>,
+}
+
 /// What [`Ev::Question`] asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -584,6 +601,8 @@ impl Ev {
             | SnapshotNeeded { session_id, .. }
             | HelpersWork { session_id }
             | HelpersDone { session_id }
+            | Helpers { session_id, .. }
+            | Leftover { session_id, .. }
             | Unread { session_id, .. }
             | PermissionRequest { session_id, .. }
             | TokenUsage { session_id, .. }
@@ -626,6 +645,8 @@ impl Ev {
             | SnapshotNeeded { session_id, .. }
             | HelpersWork { session_id }
             | HelpersDone { session_id }
+            | Helpers { session_id, .. }
+            | Leftover { session_id, .. }
             | Unread { session_id, .. }
             | PermissionRequest { session_id, .. }
             | TokenUsage { session_id, .. }
@@ -651,7 +672,7 @@ impl Cmd {
         use Cmd::*;
         Some(match self {
             AttachSession { session_id }
-            | DropUnread { session_id }
+            | DropUnread { session_id, .. }
             | DetachSession { session_id }
             | GetHistory { session_id }
             | SendMessage { session_id, .. }

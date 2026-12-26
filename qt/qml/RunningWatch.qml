@@ -10,7 +10,8 @@ import QtQuick
 //   kind       string  "background" (a command left running) | "terminal" | "process" (anything else
 //                      the engine started) | "leftover" (still running from last time) | "desktop" (an app the
 //                      agent opened on the desktop: only its own Stop ends it)
-//   label      string  what it is: usually the command
+//                      | "helper" (a subagent at work: no process of its own; "exited" when it finished)
+//   label      string  what it is: usually the command, a subagent's task
 //   project    string  the project's folder; a row shows the folder's name
 //   status     string  "running" | "stopping" | "exited" | "failed" | "stopped" (ended by Stop)
 //   exitCode   int     of an exited one; -1, or nothing at all, when it isn't known (a process the

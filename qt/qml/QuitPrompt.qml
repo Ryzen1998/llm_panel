@@ -67,6 +67,16 @@ Popup {
     // a button answered: the prompt's closing isn't a Cancel
     property bool answering: false
     readonly property int processCount: processes ? processes.length : 0
+    // of those, the subagents: they aren't processes
+    readonly property int helperCount: processCount > 0 ? Array.from(processes).filter(p => p.kind === "helper").length : 0
+    // what of the agent's runs, in words
+    readonly property string runningWords: {
+        const n = processCount - helperCount;
+        const procs = n === 1 ? qsTr("1 process") : qsTr("%1 processes").arg(n);
+        const subs = helperCount === 1 ? qsTr("1 subagent") : qsTr("%1 subagents").arg(helperCount);
+        const what = helperCount === 0 ? procs : n === 0 ? subs : qsTr("%1 and %2").arg(subs).arg(procs);
+        return (processCount === 1 ? qsTr("%1 is running") : qsTr("%1 are running")).arg(what);
+    }
     readonly property int deviceCount: devices ? devices.length : 0
     readonly property int keepCount: keeps ? keeps.length : 0
     readonly property var shownProcesses: processCount > 0 ? Array.from(processes).slice(0, named) : []
@@ -85,7 +95,7 @@ Popup {
         if (canLeave)
             return keepCount === 1 ? qsTr("%1 LocalLM started is running: stop it, or leave it running?").arg(strong(qsTr("1 program"))) : qsTr("%1 LocalLM started are running: stop them, or leave them running?").arg(strong(qsTr("%1 programs").arg(keepCount)));
         if (processCount > 0)
-            return processCount === 1 ? qsTr("%1; quitting stops it.").arg(strong(qsTr("1 process is running"))) : qsTr("%1; quitting stops them.").arg(strong(qsTr("%1 processes are running").arg(processCount)));
+            return (processCount === 1 ? qsTr("%1; quitting stops it.") : qsTr("%1; quitting stops them.")).arg(strong(runningWords));
         if (task)
             return qsTr("%1; quitting stops it.").arg(strong(qsTr("The coding agent is in the middle of a task")));
         if (generating)

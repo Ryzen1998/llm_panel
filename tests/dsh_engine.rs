@@ -3105,3 +3105,6 @@ mod stop_all_tests;
 /// What dsh starts by itself.
 #[path = "dsh/own_programs_tests.rs"]
 mod own_programs_tests;
+
+#[path = "dsh/helpers_tests.rs"]
+mod helpers_tests;

@@ -129,6 +129,7 @@ fn kind_word(r: &Row) -> &'static str {
         Kind::Process => "process",
         Kind::Leftover => "leftover",
         Kind::Desktop => "desktop",
+        Kind::Helper => "helper",
     }
 }
 

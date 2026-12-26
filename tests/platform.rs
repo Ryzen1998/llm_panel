@@ -552,6 +552,11 @@ fn a_folder_is_hidden_from_a_program_and_all_it_starts() {
     std::fs::write(dir.join("new"), "SECRET-KEY 2").unwrap();
     std::fs::rename(dir.join("new"), dir.join("k.json")).unwrap();
     // what the Running list reads of a program
+    // (a program that has just started has an empty environment for some milliseconds)
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while platform::proc::starting(pid) && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     assert_eq!(platform::proc::env_value(pid, "WALL_TEST").as_deref(), Some("yes"));
     assert_eq!(platform::proc::cwd(pid), Some(std::fs::canonicalize(&base).unwrap()));
     assert!(std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap().count() >= 3);

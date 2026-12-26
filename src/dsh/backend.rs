@@ -24,6 +24,7 @@ use super::conv::{self, Conv};
 use super::gate::{self, Gate};
 use super::mcp::Mcp;
 use super::models::{self, Picks, Route};
+use super::procs::{Helper, Status};
 use super::policy::{self, Verdict};
 use super::typed::Line;
 use super::watch::{self, DshState};
@@ -63,6 +64,8 @@ const COMPACT: Duration = Duration::from_secs(900);
 /// The loop guard: the same call failing the same way this many times in a row stops the turn
 /// (the screen's own is `code_state::STUCK_AFTER`).
 pub const STUCK_AFTER: usize = 3;
+/// How many settled messages' ids are kept.
+const SETTLED_KEPT: usize = 2000;
 /// How many older pages of a session's events the transcript reads at most.
 const HISTORY_PAGES: usize = 40;
 
@@ -224,6 +227,8 @@ struct Sess {
     compacting: bool,
     /// Stop was pressed and the turn hasn't ended yet: what it still asks gets a no ([`Worker::cancel`]).
     stopped: bool,
+    /// It was just opened: what the agent before didn't read is looked for with its history.
+    opened: bool,
     /// Which turn that is, once dsh said.
     stop_turn: Option<u64>,
     /// dsh didn't answer that: when it's asked again.
@@ -366,6 +371,11 @@ struct Worker {
     sessions: HashMap<String, Sess>,
     /// Subagents' sessions: their parent.
     parents: HashMap<String, String>,
+    /// The subagents at work, as the gate last told.
+    helpers: Vec<Helper>,
+    /// Subagents' calls the user let run from a card: the screen hears how each ended from the gate,
+    /// since it doesn't follow their sessions. By session and call: the screen's session, the tool.
+    helper_calls: HashMap<(String, String), (String, String)>,
     waiting: HashMap<String, Waiting>,
     /// Calls that wait for Review mode's snapshot.
     early: Vec<Early>,
@@ -376,6 +386,9 @@ struct Worker {
     rules_path: PathBuf,
     rewinds: Rewinds,
     rewinds_path: PathBuf,
+    /// Messages dsh's log says no agent read, but that went another way since ([`Cmd::DropUnread`]).
+    settled: Vec<String>,
+    settled_path: PathBuf,
     mcp: Arc<Mcp>,
     panel_calls: Vec<PanelCall>,
     shots: Vec<Shooting>,
@@ -414,6 +427,7 @@ impl Drop for Worker {
 impl Worker {
     fn new(d: Dsh, out: Emitter, tx: Sender<In>) -> Worker {
         let rewinds_path = d.rules.with_file_name("rewinds.json");
+        let settled_path = d.rules.with_file_name("settled.json");
         let rules_path = d.rules.clone();
         super::home::found(&rules_path);
         let (rules, why) = RuleBook::load(d.rules);
@@ -434,6 +448,8 @@ impl Worker {
             held: VecDeque::new(),
             sessions: HashMap::new(),
             parents: HashMap::new(),
+            helpers: Vec::new(),
+            helper_calls: HashMap::new(),
             waiting: HashMap::new(),
             early: Vec::new(),
             lines: HashMap::new(),
@@ -441,6 +457,8 @@ impl Worker {
             rules,
             rewinds: Rewinds::load(&rewinds_path),
             rewinds_path,
+            settled: std::fs::read(&settled_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
+            settled_path,
             mcp: d.mcp,
             panel_calls: Vec::new(),
             shots: Vec::new(),
@@ -609,6 +627,9 @@ impl Worker {
         self.phase = Phase::Up;
         self.say("up");
         self.watch_servers();
+        let gate = self.gate.clone();
+        self.watch.stop_helpers_with(Box::new(move |ids| _ = gate.send(no, &json!({"stop_helpers": ids}))));
+        self.gate.send(no, &json!({"helpers": true}));
         self.emit(Ev::HelloOk { server: "dsh".into() });
         while let Some(c) = self.held.pop_front() {
             self.command(c);
@@ -686,12 +707,7 @@ impl Worker {
                 self.steered += 1;
                 self.prompt(&session_id, &content, &images, true)
             }
-            Cmd::DropUnread { session_id } => {
-                self.n += 1;
-                let v = json!({"drop": session_id, "id": format!("drop-{}", self.n)});
-                let told = self.gate_no.and_then(|no| self.gate.ask(no, &v, STOP_WITHIN));
-                self.say(&format!("{session_id}: dropped what was given back: {told:?}"));
-            }
+            Cmd::DropUnread { session_id, ids } => self.drop_unread(&session_id, ids),
             Cmd::Cancel { session_id } => self.cancel(&session_id),
             Cmd::PermissionResponse { request_id, decision, .. } => self.decide(&request_id, decision),
             Cmd::Compact { session_id } => self.compact(&session_id),
@@ -737,7 +753,9 @@ impl Worker {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter(|i| !i["blank"].as_bool().unwrap_or(false) && i["cwd"].is_string())
+                    // (a subagent's session is its agent's business; a fork of the user's has a parent
+                    // too, but not this origin)
+                    .filter(|i| !i["blank"].as_bool().unwrap_or(false) && i["cwd"].is_string() && i["origin"] != "subagent")
                     .filter_map(session_info)
                     .collect();
                 sessions.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
@@ -794,6 +812,7 @@ impl Worker {
             self.prepare_mcp(Path::new(d));
         }
         let sess = self.sessions.entry(sid.to_string()).or_default();
+        sess.opened = true;
         if let Some(d) = &info.working_dir {
             sess.project = Some(PathBuf::from(d));
             self.watch.track(sid, d);
@@ -818,6 +837,7 @@ impl Worker {
         self.emit(Ev::Attached { session: info });
         // the rules kept for it: they hold from now on, so the screen lists them
         self.tell_rules(sid);
+        self.tell_helpers(sid);
         self.mcp_ready_to(sid);
     }
 
@@ -855,15 +875,13 @@ impl Worker {
             Ok(r) => r,
             Err(e) => return self.error(format!("Couldn't read the session: {e}")),
         };
-        let mut images: HashMap<String, Image> = HashMap::new();
-        for (id, att) in conv::picture_ids(&records) {
-            if let Ok(v) = self.call("session/attachment", json!({"request": {"sessionId": sid, "attachment": att}})) {
-                let mime = v.pointer("/attachment/mediaType").and_then(Value::as_str).or_else(|| att["mediaType"].as_str()).unwrap_or("image/png");
-                if let Some(data) = v["data"].as_str() {
-                    images.insert(id, (mime.to_string(), data.to_string()));
-                }
+        if self.sessions.get_mut(sid).is_some_and(|x| std::mem::take(&mut x.opened)) {
+            let messages = self.leftover(sid, &records);
+            if !messages.is_empty() {
+                self.emit(Ev::Leftover { session_id: sid.to_string(), messages });
             }
         }
+        let images: HashMap<String, Image> = conv::picture_ids(&records).into_iter().filter_map(|(id, att)| Some((id, self.picture(sid, &att)?))).collect();
         let mut messages: Vec<HistoryMessage> = conv::history(&records, &images).into_iter().map(|(m, _)| m).collect();
         // the models by the names the user knows; one that isn't in their list any more has none
         for m in &mut messages {
@@ -875,6 +893,54 @@ impl Worker {
             sess.inherited = inherited;
         }
         self.emit(Ev::History { session_id: sid.to_string(), messages });
+    }
+
+    /// A picture dsh keeps for the session.
+    fn picture(&self, sid: &str, att: &Value) -> Option<Image> {
+        let v = self.call("session/attachment", json!({"request": {"sessionId": sid, "attachment": att}})).ok()?;
+        let mime = v.pointer("/attachment/mediaType").and_then(Value::as_str).or_else(|| att["mediaType"].as_str()).unwrap_or("image/png");
+        Some((mime.to_string(), v["data"].as_str()?.to_string()))
+    }
+
+    /// What the user sent in the session that no agent read: LocalLM quit or died first. dsh has some of
+    /// it in its inbox still, and would send it along with the next message. A steer it had taken for its
+    /// next step when it was closed is in its log only ([`conv::lost`]).
+    fn leftover(&mut self, sid: &str, records: &[Value]) -> Vec<crate::agent::Unread> {
+        self.n += 1;
+        let v = json!({"unread": sid, "id": format!("unread-{}", self.n)});
+        let told = self.gate_no.and_then(|no| self.gate.ask(no, &v, STOP_WITHIN));
+        self.say(&format!("{sid}: unread: {told:?}"));
+        // (an agent at work reads them itself)
+        let Some(queued) = told.as_ref().and_then(|t| t["queued"].as_array()) else { return Vec::new() };
+        let mut all = conv::lost(records);
+        all.retain(|m| !queued.iter().any(|q| q["id"] == m["id"]));
+        all.extend(queued.iter().cloned());
+        let (settled, open): (Vec<Value>, Vec<Value>) = all.into_iter().partition(|m| self.settled.contains(&s(m, "id")));
+        // (dsh was gone before it heard)
+        let again: Vec<String> = settled.iter().map(|m| s(m, "id")).filter(|id| queued.iter().any(|q| q["id"] == **id)).collect();
+        if !again.is_empty() {
+            self.drop_unread(sid, again);
+        }
+        open.iter()
+            .map(|m| crate::agent::Unread {
+                id: s(m, "id"),
+                text: conv::text_of(&m["content"]).trim_end().to_string(),
+                images: conv::pictures_of(&m["content"]).iter().filter_map(|att| self.picture(sid, att)).collect(),
+            })
+            .collect()
+    }
+
+    fn drop_unread(&mut self, sid: &str, ids: Vec<String>) {
+        self.settled.extend(ids.iter().filter(|i| !self.settled.contains(i)).cloned().collect::<Vec<_>>());
+        let over = self.settled.len().saturating_sub(SETTLED_KEPT);
+        self.settled.drain(..over);
+        if let Err(e) = crate::mcp::write_private(&self.settled_path, json!(self.settled).to_string().as_bytes()) {
+            eprintln!("dsh: couldn't keep which messages were given back: {e}");
+        }
+        self.n += 1;
+        let v = json!({"drop": sid, "id": format!("drop-{}", self.n), "ids": ids});
+        let told = self.gate_no.and_then(|no| self.gate.ask(no, &v, STOP_WITHIN));
+        self.say(&format!("{sid}: dropped what was given back: {told:?}"));
     }
 
     /// Steps of a fork whose command was started in the session it was forked from: how each ended
@@ -1234,6 +1300,52 @@ impl Worker {
 
     fn unread(&self, sid: &str, steers: usize, first: bool) {
         self.emit(Ev::Unread { session_id: sid.to_string(), steers, first, seen: self.steered });
+    }
+
+    /// The subagents at work changed: the Running list and the session they work for hear of it.
+    fn helpers_at_work(&mut self, v: &Value) {
+        let was = std::mem::replace(&mut self.helpers, Helper::list(v));
+        let gone = v["gone"]["id"].as_str().map(|id| {
+            let how = match v["gone"]["how"].as_str() {
+                Some("stopped") => Status::Stopped,
+                Some("failed") => Status::Failed,
+                _ => Status::Exited(None),
+            };
+            (id.to_string(), how)
+        });
+        if let Some((id, _)) = &gone {
+            self.helper_calls.retain(|k, _| k.0 != *id);
+            // (its card has nobody to answer to any more)
+            self.waiting.retain(|_, w| w.req["sessionId"] != **id);
+        }
+        self.watch.helpers(self.helpers.clone(), gone);
+        let roots: BTreeSet<String> = was.iter().chain(&self.helpers).map(|h| h.root.clone()).collect();
+        for sid in roots {
+            self.tell_helpers(&sid);
+        }
+    }
+
+    fn tell_helpers(&self, sid: &str) {
+        let helpers = self.helpers.iter().filter(|h| h.root == sid).cloned().collect();
+        self.emit(Ev::Helpers { session_id: sid.to_string(), helpers });
+    }
+
+    /// How a subagent's call that had a card ended.
+    fn helper_result(&mut self, v: &Value) {
+        let Some((sid, name)) = self.helper_calls.remove(&(s(v, "sessionId"), s(v, "callId"))) else { return };
+        let text = s(v, "text");
+        let error = (v["error"] == true).then(|| text.clone());
+        self.emit(Ev::ToolDone { session_id: sid, call_id: s(v, "callId"), name, output: if error.is_some() { String::new() } else { text }, error });
+    }
+
+    /// The gate's yes to a call that had a card. A subagent's is told how it ends.
+    fn allow(&mut self, w: &Waiting) {
+        let own = s(&w.req, "sessionId");
+        let helper = own != w.session;
+        if let (true, Some(c)) = (helper, &w.call_id) {
+            self.helper_calls.insert((own, c.clone()), (w.session.clone(), conv::screen_tool(&w.tool).to_string()));
+        }
+        self.gate.send(w.gate, &json!({"id": w.id, "allow": true, "tell": helper}));
     }
 
     /// The subagents a Stop ended are gone. If the turn ended before them, the review waited.
@@ -1916,6 +2028,8 @@ impl Worker {
                     // (a Stop dsh answers late)
                     Some("stopped") if v["session"].is_string() => self.stop_answered(&s(&v, "session"), &v),
                     Some("helpers_gone") => self.helpers_gone(&s(&v, "session")),
+                    Some("helpers") => self.helpers_at_work(&v),
+                    Some("helper_result") => self.helper_result(&v),
                     Some("cancel") => {
                         let id = s(&v, "id");
                         self.waiting.retain(|_, w| w.id != id);
@@ -2091,6 +2205,7 @@ impl Worker {
                     call_id: call_id.clone(),
                     input: Some(conv::screen_args(&tool, input.clone())),
                     reason: reason.clone(),
+                    helper: (s(v, "sessionId") != sid).then(|| s(v, "sessionId")),
                 };
                 if self.emit(ev) {
                     self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input, reason, escalation: false, call_id, req: v.clone() });
@@ -2129,6 +2244,7 @@ impl Worker {
             call_id: call_id.clone(),
             input: None,
             reason: Some(reason.clone()),
+            helper: (s(v, "sessionId") != sid).then(|| s(v, "sessionId")),
         };
         if self.emit(ev) {
             self.waiting.insert(id.clone(), Waiting { gate: no, id, session: sid, tool, input: Value::Null, reason: Some(reason), escalation: true, call_id, req: v.clone() });
@@ -2143,20 +2259,15 @@ impl Worker {
         if d != PermissionDecision::Deny && !w.escalation {
             self.let_through(&w.session, &w.tool, w.call_id.clone(), &w.input);
         }
-        let allow = |w: &Waiting, gate: &Gate| gate.send(w.gate, &json!({"id": w.id, "allow": true}));
         match d {
             PermissionDecision::Deny => {
                 self.gate.send(w.gate, &json!({"id": w.id, "allow": false, "reason": DENIED}));
             }
-            PermissionDecision::Allow => {
-                allow(&w, &self.gate);
-            }
+            PermissionDecision::Allow => self.allow(&w),
             // a call that asked despite the mode, or an escalation, can only be allowed once
-            PermissionDecision::AllowAlways if w.reason.is_some() || w.escalation => {
-                allow(&w, &self.gate);
-            }
+            PermissionDecision::AllowAlways if w.reason.is_some() || w.escalation => self.allow(&w),
             PermissionDecision::AllowAlways => {
-                allow(&w, &self.gate);
+                self.allow(&w);
                 let Some(rule) = policy::rule_for(&w.tool, &w.input, self.project_of(&w), w.cwd()) else { return };
                 if self.rules.add(&w.session, rule) {
                     self.save_rules();
@@ -2173,7 +2284,7 @@ impl Worker {
                 for k in covered {
                     if let Some(x) = self.waiting.remove(&k) {
                         self.let_through(&x.session, &x.tool, x.call_id.clone(), &x.input);
-                        allow(&x, &self.gate);
+                        self.allow(&x);
                     }
                 }
             }

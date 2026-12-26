@@ -20,7 +20,7 @@
 use super::client::{Client, Mux, StreamMsg};
 use super::mcp::Mcp;
 use super::opened::Apps;
-use super::procs::{self, Built, Inputs, Job, Kind, Proc, Row, Saved, Status, Targets, Terminal};
+use super::procs::{self, Built, Helper, Inputs, Job, Kind, Proc, Row, Saved, Status, Targets, Terminal};
 use super::run::{self, Config, Instance};
 use crate::platform::{self, Sig};
 use crate::repaint::Repaint;
@@ -34,6 +34,8 @@ use std::time::{Duration, Instant};
 
 /// How often the processes are scanned while something runs.
 pub const SCAN_EVERY: Duration = Duration::from_secs(2);
+/// A process younger than this whose environment reads as empty is looked at again.
+const STARTING_MS: u64 = 3000;
 /// How long a stopped process gets before SIGKILL.
 pub const GRACE: Duration = Duration::from_secs(3);
 /// How long dsh gets to close an MCP server after its patch changed (dsh reads a patch file about
@@ -97,6 +99,8 @@ pub struct Counts {
     pub failed: usize,
     /// Rows from last time still alive.
     pub leftover: usize,
+    /// Subagents among those alive.
+    pub helpers: usize,
     /// MCP servers running ([`Row::mcp_server`]): not in the counts above.
     pub servers: usize,
     /// Apps the agent opened on the user's desktop that are still open ([`Row::desktop_app`]): not in
@@ -125,8 +129,10 @@ impl View {
             }
             if r.status.live() {
                 c.alive += 1;
-                if r.kind == Kind::Leftover {
-                    c.leftover += 1;
+                match r.kind {
+                    Kind::Leftover => c.leftover += 1,
+                    Kind::Helper => c.helpers += 1,
+                    _ => {}
                 }
             } else {
                 c.ended += 1;
@@ -137,7 +143,8 @@ impl View {
 
     /// The quit prompt's line, while processes run (or are stopping).
     pub fn quit_note(&self) -> Option<String> {
-        procs::quit_note(self.counts().alive)
+        let c = self.counts();
+        procs::quit_note(c.alive, c.helpers)
     }
 
     /// The note after a crash, while rows from last time run.
@@ -262,10 +269,15 @@ enum Msg {
     ClearEnded,
     StopDsh(String),
     StopIdle(Sender<bool>),
+    Helpers(Vec<Helper>, Option<(String, Status)>),
+    HelperStop(HelperStop),
     Quit(Sender<()>),
     Stream(Key, StreamMsg),
     Rescan,
 }
+
+/// Stops these subagents (by their sessions), through the gate.
+pub type HelperStop = Box<dyn Fn(Vec<String>) + Send>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Key {
@@ -319,6 +331,7 @@ impl Engine {
             built: Built::default(),
             recorded: Recorded::default(),
             agent_seen: false,
+            starting: Default::default(),
             next_scan: None,
             dirty: false,
             saved_text: String::new(),
@@ -326,6 +339,8 @@ impl Engine {
             dsh_ms: 0,
             apps: HashSet::new(),
             moved: HashMap::new(),
+            helpers: Vec::new(),
+            stop_helpers: None,
         };
         let thread = std::thread::Builder::new().name("dsh-engine".into()).spawn(move || w.run(rx)).ok();
         Engine { tx, view, client, quitting, thread, home }
@@ -384,6 +399,16 @@ impl Engine {
     /// Take every ended row off the list ("Clear ended").
     pub fn clear_ended(&self) {
         let _ = self.tx.send(Msg::ClearEnded);
+    }
+
+    /// The subagents at work, all of them, and how the one that just went ended.
+    pub fn helpers(&self, list: Vec<Helper>, gone: Option<(String, Status)>) {
+        let _ = self.tx.send(Msg::Helpers(list, gone));
+    }
+
+    /// How subagents' rows are stopped.
+    pub fn stop_helpers_with(&self, stop: HelperStop) {
+        let _ = self.tx.send(Msg::HelperStop(stop));
     }
 
     pub fn view(&self) -> View {
@@ -509,6 +534,8 @@ struct Worker {
     recorded: Recorded,
     /// The last scan found an agent process (listed or not yet).
     agent_seen: bool,
+    /// A process of the last look had only just started, so it couldn't be told whose it is.
+    starting: std::cell::Cell<bool>,
     next_scan: Option<Instant>,
     /// A stream brought news: scan soon.
     dirty: bool,
@@ -521,6 +548,9 @@ struct Worker {
     apps: HashSet<(i32, u64)>,
     /// Those of them moved out of dsh's scopes, or tried (how often).
     moved: HashMap<(i32, u64), u32>,
+    /// Subagents at work, as rows.
+    helpers: Vec<Row>,
+    stop_helpers: Option<HelperStop>,
 }
 
 impl Worker {
@@ -559,6 +589,7 @@ impl Worker {
             || !self.last_time.is_empty()
             || !self.stopping.is_empty()
             || self.agent_seen
+            || self.starting.get()
     }
 
     fn next_deadline(&self) -> Option<Instant> {
@@ -599,6 +630,10 @@ impl Worker {
             }
             Msg::Stop(id) => self.stop_row(&id),
             Msg::StopAll => {
+                // (the subagents at once and first: else one's end would have its agent go on, and a
+                // command one waits for would only fail)
+                let all: Vec<String> = self.helpers.iter().filter(|r| r.status == Status::Running).map(|r| r.id.clone()).collect();
+                self.stop_helper_rows(&all);
                 let ids: Vec<String> =
                     self.live_rows().iter().filter(|r| r.status == Status::Running && r.mcp_server().is_none() && !r.desktop_app()).map(|r| r.id.clone()).collect();
                 for id in ids {
@@ -644,7 +679,53 @@ impl Worker {
                 let _ = done.send(!busy);
             }
             Msg::Stream(key, msg) => self.stream(key, msg),
+            Msg::Helpers(list, gone) => self.set_helpers(list, gone),
+            Msg::HelperStop(f) => self.stop_helpers = Some(f),
             Msg::Quit(_) => {}
+        }
+    }
+
+    fn set_helpers(&mut self, list: Vec<Helper>, gone: Option<(String, Status)>) {
+        // (the gate's word can come after its dsh went)
+        if self.dsh.is_none() {
+            return;
+        }
+        let was = std::mem::take(&mut self.helpers);
+        self.helpers = list
+            .iter()
+            .map(|h| {
+                let id = h.row();
+                was.iter().find(|r| r.id == id).cloned().unwrap_or_else(|| Row {
+                    id,
+                    kind: Kind::Helper,
+                    label: if h.label.trim().is_empty() { "Subagent".into() } else { procs::first_line(&h.label) },
+                    project: self.sessions.get(&h.root).map(|s| s.project.clone()).unwrap_or_default(),
+                    status: Status::Running,
+                    started_ms: h.since_ms,
+                    ended_ms: 0,
+                    ports: Vec::new(),
+                })
+            })
+            .collect();
+        let left: Vec<Row> = was.into_iter().filter(|r| !self.helpers.iter().any(|n| n.id == r.id)).collect();
+        for r in left {
+            let how = gone.as_ref().filter(|(id, _)| Helper::of_row(&r.id) == Some(id)).map_or(Status::Exited(None), |g| g.1);
+            // (one that finished as its Stop was pressed did finish)
+            let how = if how != Status::Exited(None) && self.user_stopped.contains(&r.id) { Status::Stopped } else { how };
+            self.end(r, Some(how));
+        }
+    }
+
+    fn stop_helper_rows(&mut self, ids: &[String]) {
+        let Some(stop) = &self.stop_helpers else { return };
+        let mut who = Vec::new();
+        for r in self.helpers.iter_mut().filter(|r| ids.contains(&r.id) && r.status == Status::Running) {
+            r.status = Status::Stopping;
+            who.extend(Helper::of_row(&r.id).map(str::to_string));
+            self.user_stopped.insert(r.id.clone());
+        }
+        if !who.is_empty() {
+            stop(who);
         }
     }
 
@@ -819,6 +900,7 @@ impl Worker {
             s.jobs.clear();
             s.terminals.clear();
         }
+        self.helpers.clear();
     }
 
     /// dsh stopped by itself.
@@ -998,6 +1080,8 @@ impl Worker {
         let mut apps = Apps::new(self.dsh_ms);
         let scope_pids: HashSet<i32> = self.recorded.cgroups.iter().flat_map(|c| platform::proc::cgroup_pids(c)).collect();
         let mut out = Vec::new();
+        self.starting.set(false);
+        let young = run::now_ms().saturating_sub(STARTING_MS);
         for f in &facts {
             if f.pid == me || f.pid == dsh_pid || f.pid <= 1 {
                 continue;
@@ -1013,6 +1097,9 @@ impl Worker {
                 }
                 continue;
             };
+            if f.start_ms > young && env.iter().all(Option::is_none) && platform::proc::starting(f.pid) {
+                self.starting.set(true);
+            }
             let marked = env[3].as_deref().is_some_and(|m| same_path(m, home))
                 || env[2].as_deref().is_some_and(|d| PathBuf::from(d).starts_with(home));
             let cgroup = platform::proc::cgroup(f.pid);
@@ -1165,6 +1252,7 @@ impl Worker {
         let mut rows: Vec<Row> =
             self.built.rows.iter().filter(|r| !ended.contains(r.id.as_str()) && !self.dismissed.contains(&r.id)).cloned().collect();
         rows.extend(self.last_time.iter().map(|(r, _)| r.clone()));
+        rows.extend(self.helpers.iter().filter(|r| !ended.contains(r.id.as_str())).cloned());
         rows.sort_by(|a, b| (a.started_ms, &a.id).cmp(&(b.started_ms, &b.id)));
         rows
     }
@@ -1410,6 +1498,9 @@ impl Worker {
     // ------------------------------------------------------------------ stop
 
     fn stop_row(&mut self, id: &str) {
+        if Helper::of_row(id).is_some() {
+            return self.stop_helper_rows(&[id.to_string()]);
+        }
         if self.stopping.contains_key(id) {
             return;
         }
@@ -1642,7 +1733,7 @@ mod tests {
         v.rows.push(row("c", Kind::Background, Status::Exited(Some(1))));
         v.rows.push(row("d", Kind::Background, Status::Failed));
         v.rows.push(row("e", Kind::Terminal, Status::Stopped));
-        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 3, failed: 2, leftover: 1, servers: 0, apps: 0 }, "exit 1 and never started");
+        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 3, failed: 2, leftover: 1, helpers: 0, servers: 0, apps: 0 }, "exit 1 and never started");
         assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");
         assert!(v.clear_ended_shown());
         // MCP servers: listed, counted apart, never in the quit prompt or Stop all
@@ -1652,7 +1743,7 @@ mod tests {
         assert_eq!(v.rows[5].mcp_server(), Some("files"));
         assert_eq!(v.rows[7].mcp_server(), Some("old"));
         assert_eq!(v.rows[0].mcp_server(), None);
-        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 4, failed: 2, leftover: 1, servers: 2, apps: 0 });
+        assert_eq!(v.counts(), Counts { running: 1, stopping: 1, alive: 2, ended: 4, failed: 2, leftover: 1, helpers: 0, servers: 2, apps: 0 });
         assert_eq!(v.quit_note().unwrap(), "2 processes are running; quitting stops them.");
         assert!(!v.stop_all_shown());
     }
@@ -1717,6 +1808,46 @@ mod audit_procs {
     use std::process::{Child, Command, Stdio};
 
     struct Kid(Child);
+    /// A look at the moment a command starts (its environment still reads as empty) isn't the last one: else
+    /// what left its command just as the turn ended would never be listed.
+    #[test]
+    fn a_program_that_has_just_started_is_looked_at_again() {
+        let home = std::env::temp_dir().join(format!("lp-starting-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut w = worker(&home);
+        let mut early = 0;
+        for i in 0..20 {
+            let mut c = Command::new("/usr/bin/sleep");
+            c.arg("600").env_clear().env("DSH_SHELL", "1").env(run::MARK_ENV, &home);
+            c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+            let kid = Kid(c.spawn().unwrap());
+            w.scan();
+            early += !w.agent_seen as usize;
+            assert!(w.something_runs(), "{i}: not looked at again");
+            let end = Instant::now() + Duration::from_secs(5);
+            while !w.agent_seen && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+                w.scan();
+            }
+            assert!(w.agent_seen, "{i}: not found");
+            drop(kid);
+        }
+        println!("{early} of 20 were looked at too early");
+        // one that has no environment at all isn't waited for for ever
+        let mut c = Command::new("/usr/bin/sleep");
+        let kid = Kid(c.arg("600").env_clear().stdin(Stdio::null()).stdout(Stdio::null()).process_group(0).spawn().unwrap());
+        w.scan();
+        assert!(w.starting.get());
+        let end = Instant::now() + Duration::from_secs(20);
+        while w.starting.get() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(100));
+            w.scan();
+        }
+        assert!(!w.starting.get());
+        drop(kid);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     impl Kid {
         fn pid(&self) -> i32 {
             self.0.id() as i32
@@ -1762,6 +1893,7 @@ mod audit_procs {
             built: Built::default(),
             recorded: Recorded::default(),
             agent_seen: false,
+            starting: Default::default(),
             next_scan: None,
             dirty: false,
             saved_text: String::new(),
@@ -1769,6 +1901,8 @@ mod audit_procs {
             dsh_ms: 0,
             apps: HashSet::new(),
             moved: HashMap::new(),
+            helpers: Vec::new(),
+            stop_helpers: None,
         }
     }
 
