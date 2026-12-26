@@ -390,6 +390,12 @@ pub fn env_values(pid: i32, keys: &[&str]) -> Option<Vec<Option<String>>> {
     Some(out)
 }
 
+/// The process has only just started its program, whose environment can't be seen yet: it reads as empty for
+/// some milliseconds. (So does one that really has none.)
+pub fn starting(pid: i32) -> bool {
+    std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|d| d.is_empty())
+}
+
 /// The process's working folder.
 pub fn cwd(pid: i32) -> Option<std::path::PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()

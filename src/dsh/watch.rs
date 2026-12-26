@@ -34,6 +34,8 @@ use std::time::{Duration, Instant};
 
 /// How often the processes are scanned while something runs.
 pub const SCAN_EVERY: Duration = Duration::from_secs(2);
+/// A process younger than this whose environment reads as empty is looked at again.
+const STARTING_MS: u64 = 3000;
 /// How long a stopped process gets before SIGKILL.
 pub const GRACE: Duration = Duration::from_secs(3);
 /// How long dsh gets to close an MCP server after its patch changed (dsh reads a patch file about
@@ -329,6 +331,7 @@ impl Engine {
             built: Built::default(),
             recorded: Recorded::default(),
             agent_seen: false,
+            starting: Default::default(),
             next_scan: None,
             dirty: false,
             saved_text: String::new(),
@@ -531,6 +534,8 @@ struct Worker {
     recorded: Recorded,
     /// The last scan found an agent process (listed or not yet).
     agent_seen: bool,
+    /// A process of the last look had only just started, so it couldn't be told whose it is.
+    starting: std::cell::Cell<bool>,
     next_scan: Option<Instant>,
     /// A stream brought news: scan soon.
     dirty: bool,
@@ -584,6 +589,7 @@ impl Worker {
             || !self.last_time.is_empty()
             || !self.stopping.is_empty()
             || self.agent_seen
+            || self.starting.get()
     }
 
     fn next_deadline(&self) -> Option<Instant> {
@@ -1074,6 +1080,8 @@ impl Worker {
         let mut apps = Apps::new(self.dsh_ms);
         let scope_pids: HashSet<i32> = self.recorded.cgroups.iter().flat_map(|c| platform::proc::cgroup_pids(c)).collect();
         let mut out = Vec::new();
+        self.starting.set(false);
+        let young = run::now_ms().saturating_sub(STARTING_MS);
         for f in &facts {
             if f.pid == me || f.pid == dsh_pid || f.pid <= 1 {
                 continue;
@@ -1089,6 +1097,9 @@ impl Worker {
                 }
                 continue;
             };
+            if f.start_ms > young && env.iter().all(Option::is_none) && platform::proc::starting(f.pid) {
+                self.starting.set(true);
+            }
             let marked = env[3].as_deref().is_some_and(|m| same_path(m, home))
                 || env[2].as_deref().is_some_and(|d| PathBuf::from(d).starts_with(home));
             let cgroup = platform::proc::cgroup(f.pid);
@@ -1797,6 +1808,46 @@ mod audit_procs {
     use std::process::{Child, Command, Stdio};
 
     struct Kid(Child);
+    /// A look at the moment a command starts (its environment still reads as empty) isn't the last one: else
+    /// what left its command just as the turn ended would never be listed.
+    #[test]
+    fn a_program_that_has_just_started_is_looked_at_again() {
+        let home = std::env::temp_dir().join(format!("lp-starting-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut w = worker(&home);
+        let mut early = 0;
+        for i in 0..20 {
+            let mut c = Command::new("/usr/bin/sleep");
+            c.arg("600").env_clear().env("DSH_SHELL", "1").env(run::MARK_ENV, &home);
+            c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+            let kid = Kid(c.spawn().unwrap());
+            w.scan();
+            early += !w.agent_seen as usize;
+            assert!(w.something_runs(), "{i}: not looked at again");
+            let end = Instant::now() + Duration::from_secs(5);
+            while !w.agent_seen && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+                w.scan();
+            }
+            assert!(w.agent_seen, "{i}: not found");
+            drop(kid);
+        }
+        println!("{early} of 20 were looked at too early");
+        // one that has no environment at all isn't waited for for ever
+        let mut c = Command::new("/usr/bin/sleep");
+        let kid = Kid(c.arg("600").env_clear().stdin(Stdio::null()).stdout(Stdio::null()).process_group(0).spawn().unwrap());
+        w.scan();
+        assert!(w.starting.get());
+        let end = Instant::now() + Duration::from_secs(20);
+        while w.starting.get() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(100));
+            w.scan();
+        }
+        assert!(!w.starting.get());
+        drop(kid);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     impl Kid {
         fn pid(&self) -> i32 {
             self.0.id() as i32
@@ -1842,6 +1893,7 @@ mod audit_procs {
             built: Built::default(),
             recorded: Recorded::default(),
             agent_seen: false,
+            starting: Default::default(),
             next_scan: None,
             dirty: false,
             saved_text: String::new(),

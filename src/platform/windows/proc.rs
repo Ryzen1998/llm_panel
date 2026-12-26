@@ -783,6 +783,11 @@ pub fn env_values(pid: i32, keys: &[&str]) -> Option<Vec<Option<String>>> {
     Some(keys.iter().map(|k| env_value(pid, k)).collect())
 }
 
+/// A process's environment is there from its start on Windows.
+pub fn starting(_pid: i32) -> bool {
+    false
+}
+
 /// Another process's working folder isn't read on Windows.
 pub fn cwd(_pid: i32) -> Option<std::path::PathBuf> {
     None
