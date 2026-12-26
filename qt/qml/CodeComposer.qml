@@ -233,8 +233,9 @@ Rectangle {
             id: bar
 
             readonly property real units: width / Theme.zoom
-            readonly property bool narrow: units < 400
-            readonly property bool tiny: units < (c.models ? 330 : 270)
+            // (Stop beside Send takes more of it)
+            readonly property bool narrow: units < (c.both ? 470 : 400)
+            readonly property bool tiny: units < (c.models ? 330 : 270) + (c.both ? 140 : 0)
 
             width: parent.width
             height: Math.round(40 * Theme.zoom)
@@ -373,7 +374,7 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "octagon-pause"
                     text: qsTr("Stop")
-                    hint: bar.units < 330 || (c.both && c.waits !== "") ? "" : "Esc"
+                    hint: bar.units < (c.both ? 510 : 330) || (c.both && c.waits !== "") ? "" : "Esc"
                     onClicked: c.act("stop", {})
                 }
 

@@ -144,6 +144,8 @@ fn a_helpers_result_starts_a_turn_that_shows() {
             same("the files", left(&project), vec!["child.txt".to_string(), "woken.txt".to_string()].into_iter().map(|f| f.replace("child.", "child-1.")).collect())?;
         }
         left(&project);
+        // (dsh says that it ended just after it woke the agent; a quick Stop comes in between)
+        wait(3, || watch.view().counts().alive == 0);
         same("its row", statuses(&watch), vec![Status::Exited(None)])
     });
     watch.quit(Duration::from_secs(30));
@@ -379,6 +381,17 @@ fn notes(what: &str, i: usize) -> Vec<String> {
     vec![format!("NOTE-{what}-{i}-one"), format!("NOTE-{what}-{i}-two")]
 }
 
+/// As dsh closes, its command ends, and once in a while the agent still takes up what waits: then the messages
+/// are in the conversation, each once, and not in the composer. `Some` if so, and whether all is right.
+fn read_at_the_close(c: &CodeState, n: &[String], draft: &str) -> Option<Result<(), String>> {
+    if in_transcript(c, "NOTE-") == 0 {
+        return None;
+    }
+    say("STOP ALL (read just as dsh closed)");
+    let each: Vec<usize> = n.iter().map(|x| in_transcript(c, x)).collect();
+    Some(same("read at the close: rows, composer, pictures, settled", (each, c.input.as_str(), c.pics.len(), c.leftover.is_none()), (vec![1; n.len()], draft, 0, true)))
+}
+
 fn in_the_composer(c: &CodeState, want: &str, pics: usize) -> Result<(), String> {
     same("the composer", (c.input.as_str(), c.pics.len()), (want, pics))?;
     same("in the transcript", in_transcript(c, "NOTE-"), 0)
@@ -401,6 +414,10 @@ fn unread_at_a_quit_is_in_the_composer() {
         let both = n.join("\n");
         // opened, and quit again without sending
         let s = opened(name, &sid, "");
+        if let Some(r) = read_at_the_close(&s.0, &n, "") {
+            quit(s);
+            return r;
+        }
         let first = in_the_composer(&s.0, &both, 1);
         quit(s);
         first?;
@@ -437,6 +454,10 @@ fn unread_messages_taken_out_of_the_composer_are_gone() {
         let sid = unread(&mut s, &n);
         quit(s);
         let mut s = opened(name, &sid, "");
+        if let Some(r) = read_at_the_close(&s.0, &n, "") {
+            quit(s);
+            return r;
+        }
         in_the_composer(&s.0, &n.join("\n"), 1)?;
         s.0.typed(String::new());
         s.0.pics.clear();
@@ -470,6 +491,10 @@ fn unread_messages_stay_with_their_session() {
         quit(s);
         let both = n.join("\n");
         let mut s = opened(name, &sid, "a draft");
+        if let Some(r) = read_at_the_close(&s.0, &n, "a draft") {
+            quit(s);
+            return r;
+        }
         open(&mut s, &other);
         same("the other's composer", (s.0.input.as_str(), s.0.pics.len()), ("a draft", 0))?;
         let sent = next(&mut s.0, &s.1, None, &[&n[0], "a draft"])?;
@@ -532,6 +557,10 @@ fn unread_at_a_crash_is_in_the_composer() {
             same("dsh is gone", wait(20, || !platform::proc::running(pid)), true)?;
             let n = notes("crash", i);
             let mut s = opened("helpers-crash", sid.trim(), "");
+            if let Some(r) = read_at_the_close(&s.0, &n, "") {
+                quit(s);
+                return r;
+            }
             in_the_composer(&s.0, &n.join("\n"), 1)?;
             let sent = next(&mut s.0, &s.1, None, &[&n[0], &n[1]])?;
             quit(s);
@@ -598,6 +627,10 @@ fn unread_messages_and_rewind() {
         let sid = s.0.session.clone().unwrap();
         quit(s);
         let mut s = opened(name, &sid, "");
+        if let Some(r) = read_at_the_close(&s.0, &n, "") {
+            quit(s);
+            return r;
+        }
         let (c, env) = (&mut s.0, &s.1);
         in_the_composer(c, &n.join("\n"), 0)?;
         c.rewind();

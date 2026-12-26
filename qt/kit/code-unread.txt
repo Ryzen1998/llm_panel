@@ -1,0 +1,71 @@
+# Messages the agent hadn't read when LocalLM quit, then when it crashed (run with code-run.sh): they're
+# in that session's composer when it's opened, and nowhere else. Fails by itself. Pictures: code-unread/.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app setting:theme="THEME"
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do codeact:mode:{"mode":"turbo"}
+do codeact:newSession
+do codesend:Please run scenario:sleep secs 25
+do codewait:running
+do wait:2500
+do codesend:Use tabs, not spaces
+do wait:300
+do codesend:And keep the old names
+do wait:900
+quit
+start
+mark again
+app wait:600
+app resize:1442x902
+app setting:theme="THEME"
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do wait:1000
+do coderesume:0
+do codewait:ready
+do wait:1200
+mark opened
+do codebox
+says codebox ["Use tabs, not spaces\nAnd keep the old names",
+do shot:SHOTS/code-unread/THEME-quit.png
+do codeact:newSession
+do wait:500
+mark other
+do codebox
+says codebox ["",
+do coderesume:0
+do codewait:ready
+do wait:1200
+mark return
+do codebox
+says codebox ["Use tabs, not spaces\nAnd keep the old names",
+do codesend:Please run scenario:sleep secs 25
+do codewait:running
+do wait:2500
+do codesend:One more thing
+do wait:900
+killapp
+wait 2
+start
+mark crashed
+app wait:600
+app resize:1442x902
+app setting:theme="THEME"
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do wait:1000
+do coderesume:0
+do codewait:ready
+do wait:1200
+mark after
+do codebox
+says codebox ["One more thing",
+do shot:SHOTS/code-unread/THEME-crash.png
+quit

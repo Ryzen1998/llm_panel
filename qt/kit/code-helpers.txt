@@ -1,0 +1,91 @@
+# Subagents that work on after the turn (run with code-run.sh): the composer says so and has Stop beside
+# Send, the Running list and the status bar have them, the quit prompt names them, Esc ends them. One that
+# waits for a card says so. Chat and back leaves them at work, and the turn a result starts shows with
+# Stop. The sessions list has only the user's own, after a restart too. Fails by itself. Pictures:
+# code-helpers/.
+start
+mark loaded
+app wait:600
+app resize:1442x902
+app setting:theme="THEME"
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do codeact:mode:{"mode":"turbo"}
+do codeact:newSession
+do codesend:Please run scenario:after times 2 secs 45
+do codewait:helpers=2
+do wait:1200
+do shot:SHOTS/code-helpers/THEME-after.png
+do codetype:Is it going well?
+do wait:300
+do shot:SHOTS/code-helpers/THEME-draft.png
+do codetype:
+do runningpop
+do wait:400
+do shot:SHOTS/code-helpers/THEME-popover.png
+key esc
+do codepane:running
+do wait:400
+do shot:SHOTS/code-helpers/THEME-pane.png
+do close
+do wait:600
+do shot:SHOTS/code-helpers/THEME-quit.png
+do quitchoice:cancel
+do wait:400
+do resize:860x700
+do wait:400
+do shot:SHOTS/code-helpers/THEME-narrow.png
+do codepane:
+do resize:560x700
+do wait:400
+do shot:SHOTS/code-helpers/THEME-tiny.png
+do resize:1442x902
+do screen:chat
+do wait:3500
+do shot:SHOTS/code-helpers/THEME-chat.png
+do screen:code
+do codewait:ready
+do wait:500
+mark back
+do codestate
+says "helpers":2
+mark esc
+key esc
+do codewait:helpers=0
+do wait:3000
+do codestate
+says "running":false
+says "background":["stopped: stopped","stopped: stopped"]
+do codepane:running
+do wait:400
+do shot:SHOTS/code-helpers/THEME-stopped.png
+do codepane:
+do codeact:mode:{"mode":"ask"}
+do codeact:newSession
+do codesend:Please run scenario:after secs 1
+do codewait:helpers=1
+do codewait:approval
+do wait:600
+do shot:SHOTS/code-helpers/THEME-card.png
+do codeall:allow
+do codewait:running
+do wait:300
+do shot:SHOTS/code-helpers/THEME-result.png
+do codeall:allow
+do codewait:idle
+quit
+start
+mark again
+app wait:600
+app resize:1442x902
+app setting:theme="THEME"
+app screen:code
+app codeact:openProject:{"dir":"HOMEDIR/proj/tollbooth"}
+do codewait:ready
+do wait:1500
+mark listed
+do codestate
+says "titles":["A scripted test","A scripted test"]
+do shot:SHOTS/code-helpers/THEME-list.png
+quit

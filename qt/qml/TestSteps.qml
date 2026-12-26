@@ -1097,6 +1097,10 @@ Item {
                 case "running":
                     ok = st.running === true;
                     break;
+                case "helpers":
+                    // (N subagents at work with no turn on)
+                    ok = !st.running && st.helpers === parseInt(val);
+                    break;
                 case "sum":
                     ok = (st.summingAt || 0) > 0;
                     break;
@@ -1299,6 +1303,8 @@ Item {
                 }
                 const listed = (st.sessions || []).filter(x => x.id === st.session);
                 log("codestate " + JSON.stringify({
+                    "helpers": st.helpers,
+                    "titles": (st.sessions || []).map(x => x.title),
                     "errors": errors,
                     "background": bg,
                     // the open session's rows in the sidebar, by title
