@@ -6,6 +6,10 @@ name: Qt app (Windows)
 
 on:
   workflow_dispatch:
+    inputs:
+      jobs:
+        description: which jobs (engine, agent, window)
+        default: engine agent window
 
 permissions:
   contents: read
@@ -23,6 +27,7 @@ jobs:
   # no Qt: quick, so what's wrong in the engine shows early
   engine:
     name: Engine and command
+    if: ${{ contains(inputs.jobs, 'engine') }}
     runs-on: windows-2025
     timeout-minutes: 60
     env:
@@ -80,6 +85,7 @@ jobs:
   # the real dsh, got by LocalLM's own setup, against scripted models on this machine
   agent:
     name: Coding agent
+    if: ${{ contains(inputs.jobs, 'agent') }}
     runs-on: windows-2025
     timeout-minutes: 90
     env:
@@ -113,6 +119,7 @@ jobs:
 
   window:
     name: Window
+    if: ${{ contains(inputs.jobs, 'window') }}
     runs-on: windows-2025
     timeout-minutes: 120
     steps:

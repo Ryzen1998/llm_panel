@@ -46,7 +46,7 @@ fn at_a_command(c: &mut CodeState, env: &Env, task: &str) {
     c.input.clear();
     c.pics.clear();
     say_it(c, env, task);
-    assert!(pump_until(c, env, 60, |c| c.items.iter().any(|i| matches!(i, Item::Step(s) if s.name == "bash" && s.state == StepState::Running))), "the command runs");
+    assert!(pump_until(c, env, 60, |c| c.items.iter().any(|i| matches!(i, Item::Step(s) if s.name == crate::SHELL && s.state == StepState::Running))), "the command runs");
 }
 
 fn ended(c: &mut CodeState, env: &Env) -> Result<(), String> {
@@ -218,7 +218,7 @@ fn helpers_stopped(a: &mut Agent, k: &Kind) -> Result<(), String> {
             match e {
                 Ev::PermissionRequest { input, .. } if input.as_ref().is_some_and(|i| i["command"].as_str().is_some_and(|c| c.contains("by the helper"))) => open += 1,
                 Ev::PermissionRequest { session_id, request_id, .. } => a.send(Cmd::PermissionResponse { session_id, request_id, decision: PermissionDecision::Allow }),
-                Ev::ToolExec { name, .. } if name == "bash" => own = true,
+                Ev::ToolExec { name, .. } if name == crate::SHELL => own = true,
                 _ => {}
             }
         }
@@ -319,7 +319,7 @@ fn a_rewound_sessions_helpers_end() {
         let e = a.until(30, |e| matches!(e, Ev::Error { .. } | Ev::Ok));
         same("rewound", matches!(e, Ev::Ok), true)?;
         a.say_to(&sid, "Please run scenario:sleep secs 25");
-        a.until(30, |e| matches!(e, Ev::ToolExec { name, .. } if name == "bash"));
+        a.until(30, |e| matches!(e, Ev::ToolExec { name, .. } if name == crate::SHELL));
         same("it still is", working(&a), 2)?;
         a.send(Cmd::Cancel { session_id: sid.clone() });
         a.turn_done(&sid, 40);
@@ -571,7 +571,7 @@ fn a_background_command_outlives_stop_and_its_end_is_told() {
     a.say_to(&sid, "Please run scenario:bgexit secs 9");
     a.turn_done(&sid, 60);
     a.say_to(&sid, "Please run scenario:sleep secs 25");
-    a.until(30, |e| matches!(e, Ev::ToolExec { name, .. } if name == "bash"));
+    a.until(30, |e| matches!(e, Ev::ToolExec { name, .. } if name == crate::SHELL));
     let at = a.evs.len();
     a.send(Cmd::Cancel { session_id: sid.clone() });
     a.turn_done(&sid, 40);

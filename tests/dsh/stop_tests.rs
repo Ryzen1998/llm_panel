@@ -180,7 +180,7 @@ fn stop_while_cards_wait() {
     rounds(&mut a, "a card with calls behind it", ApprovalMode::Ask, "Please run scenario:queued", &card, &ran);
     // two subagents' cards and the agent's own question
     let three = |a: &mut Agent, from: usize| {
-        let up = |a: &Agent| a.since(from).iter().filter(|e| matches!(e, Ev::PermissionRequest { tool_name, .. } if tool_name == "bash")).count();
+        let up = |a: &Agent| a.since(from).iter().filter(|e| matches!(e, Ev::PermissionRequest { tool_name, .. } if tool_name == crate::SHELL)).count();
         let mut seen = from;
         let mut asked = false;
         while up(a) < 2 || !asked {
@@ -188,7 +188,7 @@ fn stop_while_cards_wait() {
             for i in seen..a.evs.len() {
                 match a.evs[i].clone() {
                     // (the subagents themselves)
-                    Ev::PermissionRequest { session_id, request_id, tool_name, .. } if tool_name != "bash" => {
+                    Ev::PermissionRequest { session_id, request_id, tool_name, .. } if tool_name != crate::SHELL => {
                         a.send(Cmd::PermissionResponse { session_id, request_id, decision: PermissionDecision::Allow });
                     }
                     Ev::Question { .. } => asked = true,
@@ -264,7 +264,7 @@ fn stop_while_a_subagent_works() {
         // the subagent itself, then what it wants to write
         let Ev::PermissionRequest { request_id, .. } = a.until(60, |e| matches!(e, Ev::PermissionRequest { .. })) else { unreachable!() };
         let mut cards = 1;
-        if !a.since(from).iter().any(|e| matches!(e, Ev::PermissionRequest { tool_name, .. } if tool_name == "bash")) {
+        if !a.since(from).iter().any(|e| matches!(e, Ev::PermissionRequest { tool_name, .. } if tool_name == crate::SHELL)) {
             a.send(Cmd::PermissionResponse { session_id: sid.clone(), request_id, decision: PermissionDecision::Allow });
             card(&mut a, from);
             cards += 1;
@@ -329,7 +329,7 @@ fn a_stopped_call_reads_as_not_run() {
         return;
     }
     let mut a = agent("stop-history");
-    for (mode, message, tool) in [(ApprovalMode::Ask, "Please run scenario:lines\ntouch lines.txt", "bash"), (ApprovalMode::Ask, "Please run scenario:patchin", "apply_patch"), (ApprovalMode::Plan, "Please plan a --name option", "exit_plan_mode"), (ApprovalMode::Ask, "Please run scenario:ask", "ask_user_question"), (ApprovalMode::Turbo, "Please run scenario:sleep secs 25", "bash")] {
+    for (mode, message, tool) in [(ApprovalMode::Ask, "Please run scenario:lines\ntouch lines.txt", crate::SHELL), (ApprovalMode::Ask, "Please run scenario:patchin", "apply_patch"), (ApprovalMode::Plan, "Please plan a --name option", "exit_plan_mode"), (ApprovalMode::Ask, "Please run scenario:ask", "ask_user_question"), (ApprovalMode::Turbo, "Please run scenario:sleep secs 25", crate::SHELL)] {
         let from = a.evs.len();
         let sid = a.session(mode);
         a.say_to(&sid, message);
@@ -344,7 +344,7 @@ fn a_stopped_call_reads_as_not_run() {
         let kept: Vec<&HistoryMessage> = messages.iter().filter(|m| m.tool.as_ref().is_some_and(|t| t.name == tool)).collect();
         say(&format!("STOPPED {tool}: live {live:?}, kept {:?}", kept.iter().map(|m| &m.content).collect::<Vec<_>>()));
         assert_eq!((live.len(), kept.len()), (1, 1));
-        let want = if runs || tool != "bash" && tool != "apply_patch" { "interrupted" } else { "The task was stopped, so this tool call was not run." };
+        let want = if runs || tool != crate::SHELL && tool != "apply_patch" { "interrupted" } else { "The task was stopped, so this tool call was not run." };
         assert!(live[0].1.as_deref() == Some(want) && kept[0].content == format!("Error: {want}"));
         assert!(!a.project.join("lines.txt").exists() && !a.project.join("in.txt").exists());
     }
@@ -355,6 +355,12 @@ fn a_stopped_call_reads_as_not_run() {
 pub fn stand_still(watch: &llm_panel_engine::dsh::watch::Engine, on: bool) {
     let pid = watch.view().pid;
     assert!(pid > 1);
+    if llm_panel_engine::platform::WINDOWS {
+        // (what Resource Monitor's "Suspend process" does)
+        let code = format!("import ctypes as c; k = c.windll.kernel32; k.OpenProcess.restype = c.c_void_p; h = c.c_void_p(k.OpenProcess(0x800, 0, {pid})); r = c.windll.ntdll.{}(h); assert r == 0, r", if on { "NtSuspendProcess" } else { "NtResumeProcess" });
+        assert!(std::process::Command::new(crate::PYTHON).args(["-I", "-c", &code]).status().unwrap().success());
+        return;
+    }
     assert!(std::process::Command::new("kill").args([if on { "-STOP" } else { "-CONT" }, &pid.to_string()]).status().unwrap().success());
 }
 

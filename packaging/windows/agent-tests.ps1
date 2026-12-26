@@ -28,9 +28,9 @@ if (-not (Test-Path $dsh)) { "the agent isn't there"; exit 1 }
 & "$fresh\local-llm\node\node.exe" $dsh --version
 
 # 2. the test program, built as the account
-$exe = cargo test --release --locked -p llm-panel-engine --test dsh_engine --no-run --message-format=json 2>$null |
+$exe = cargo test --release --locked -p locallm --test dsh_engine --no-run --message-format=json 2>"$Out\build.err" |
   ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'dsh_engine' -and $_.executable } | ForEach-Object executable
-if (-not $exe) { "the tests weren't built"; exit 1 }
+if (-not $exe) { "the tests weren't built"; Get-Content "$Out\build.err" -Tail 20; exit 1 }
 
 # 3. the scripted models and the tests
 $env:FAKE_HOME = $fresh

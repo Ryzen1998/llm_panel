@@ -24,6 +24,10 @@ fn enabled(test: &str) -> bool {
     on
 }
 
+/// dsh's command tool, and what runs the tests' own servers.
+const SHELL: &str = if platform::WINDOWS { "pwsh" } else { "bash" };
+const PYTHON: &str = if platform::WINDOWS { "python" } else { "/usr/bin/python3" };
+
 fn say(line: &str) {
     eprintln!("[{:>7.1}s] {line}", START.elapsed().as_secs_f64());
 }
@@ -1133,7 +1137,7 @@ mod backend {
         assert!(has(&|e| matches!(e, Ev::SessionRenamed { display_title, .. } if !display_title.is_empty())), "no title");
         let done = tool_dones(&evs);
         say(&format!("tools: {done:?}"));
-        assert_eq!(done.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), ["bash", "write", "write", "edit", "edit", "bash"]);
+        assert_eq!(done.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), [SHELL, "write", "write", "edit", "edit", SHELL]);
         assert!(done.iter().all(|d| d.1.is_none()), "{done:?}");
         assert!(a.project.join("hello.py").is_file() && std::fs::read_to_string(a.project.join("main.py")).unwrap().contains("greet"));
         // every tool row starts, gets its input, runs, ends: in that order
@@ -1159,8 +1163,8 @@ mod backend {
         assert_eq!(messages[0].content, "Please write a greeting function");
         assert_eq!(messages.iter().filter(|m| m.role == "user").count(), 1, "dsh's notes leaked into the transcript");
         let tools: Vec<&str> = messages.iter().filter_map(|m| m.tool.as_ref().map(|t| t.name.as_str())).collect();
-        assert_eq!(tools, ["bash", "write", "write", "edit", "edit", "bash"]);
-        assert!(messages.iter().any(|m| m.tool.as_ref().is_some_and(|t| t.name == "bash") && m.content.contains("Hello")), "no command output");
+        assert_eq!(tools, [SHELL, "write", "write", "edit", "edit", SHELL]);
+        assert!(messages.iter().any(|m| m.tool.as_ref().is_some_and(|t| t.name == SHELL) && m.content.contains("Hello")), "no command output");
         assert!(messages.last().is_some_and(|m| m.role == "assistant" && m.content.contains("hello.py")));
 
         // listed with its title and folder; reopened, it reads the same
@@ -1205,7 +1209,7 @@ mod backend {
             let Ev::PermissionRequest { request_id, tool_name, call_id, reason, input, .. } = e else { break };
             assert!(call_id.is_some() && reason.is_none() && input.is_some(), "{tool_name}");
             let d = match (tool_name.as_str(), answered.len()) {
-                ("bash", 0) => PermissionDecision::Allow,
+                (SHELL, 0) => PermissionDecision::Allow,
                 ("write", _) => PermissionDecision::AllowAlways,
                 _ => PermissionDecision::Deny,
             };
@@ -1213,7 +1217,7 @@ mod backend {
             answered.push(tool_name);
             a.send(Cmd::PermissionResponse { session_id: sid.clone(), request_id, decision: d });
         }
-        assert_eq!(answered, ["bash", "write", "bash"], "the rule didn't cover the other edits");
+        assert_eq!(answered, [SHELL, "write", SHELL], "the rule didn't cover the other edits");
         let evs = a.since(from).to_vec();
         assert!(evs.iter().any(|e| matches!(e, Ev::AlwaysRules { rules, .. } if rules == &[agent::AlwaysRule::Edits])));
         let done = tool_dones(&evs);
@@ -1230,7 +1234,7 @@ mod backend {
         assert!(cards(&evs).is_empty(), "{:?}", cards(&evs));
         let done = tool_dones(&evs);
         say(&format!("plan mode: {done:?}"));
-        assert_eq!(done[0], ("bash".to_string(), None), "the read-only look around was refused");
+        assert_eq!(done[0], (SHELL.to_string(), None), "the read-only look around was refused");
         assert!(done[1..].iter().all(|d| d.1.as_deref().is_some_and(|e| e.contains("Plan mode"))), "{done:?}");
         assert!(!a.project.join("hello.py").exists());
     }
@@ -1548,7 +1552,7 @@ mod backend {
         let dir = base().join("backend-mcp");
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("echo.jsonl");
-        let entry = serde_json::json!({"command": "/usr/bin/python3", "args": ["-I", echo, log]});
+        let entry = serde_json::json!({"command": PYTHON, "args": ["-I", echo, log]});
         let root = llm_panel_engine::store::root();
         std::fs::create_dir_all(&root).unwrap();
         let _files = McpFiles(vec![root.join("mcp.json"), llm_panel_engine::mcp::answers_path()]);
@@ -1710,7 +1714,7 @@ mod backend {
             use std::io::BufRead;
             let log = dir.join("remote.jsonl");
             let server = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("tests/dsh/mcp_http.py");
-            let mut child = std::process::Command::new("/usr/bin/python3").args(["-I".as_ref(), server.as_os_str(), "0".as_ref(), key.as_ref(), log.as_os_str()]).stdout(std::process::Stdio::piped()).spawn().unwrap();
+            let mut child = std::process::Command::new(PYTHON).args(["-I".as_ref(), server.as_os_str(), "0".as_ref(), key.as_ref(), log.as_os_str()]).stdout(std::process::Stdio::piped()).spawn().unwrap();
             let mut line = String::new();
             std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
             let port = line.trim().strip_prefix("port ").and_then(|p| p.parse().ok()).expect("its port");
@@ -1768,7 +1772,7 @@ mod backend {
         let echo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("tests/dsh/mcp_echo.py");
         let set = |off: bool| {
             let v = serde_json::json!({"mcpServers": {
-                "echo": {"command": "/usr/bin/python3", "args": ["-I", echo], "env": {"ECHO_TOKEN": "made-up-env-value"}},
+                "echo": {"command": PYTHON, "args": ["-I", echo], "env": {"ECHO_TOKEN": "made-up-env-value"}},
                 "pixels": {"type": "http", "url": url, "headers": {"Authorization": format!("Bearer {KEY}")}, "disabled": off},
             }});
             llm_panel_engine::mcp::write_private(&list, v.to_string().as_bytes()).unwrap();
@@ -1829,7 +1833,7 @@ mod backend {
         let dir = base().join("backend-mcp-quit");
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("echo.jsonl");
-        let entry = serde_json::json!({"command": "/usr/bin/python3", "args": ["-I", echo, log]});
+        let entry = serde_json::json!({"command": PYTHON, "args": ["-I", echo, log]});
         let root = llm_panel_engine::store::root();
         std::fs::create_dir_all(&root).unwrap();
         let _files = McpFiles(vec![root.join("mcp.json")]);
@@ -2407,7 +2411,7 @@ mod backend {
             b.say_to(&sid, "Please run scenario:sleep secs 1");
             if mode == ApprovalMode::Ask {
                 let Ev::PermissionRequest { request_id, tool_name, .. } = b.until(60, |e| matches!(e, Ev::PermissionRequest { .. })) else { unreachable!() };
-                assert_eq!(tool_name, "bash");
+                assert_eq!(tool_name, SHELL);
                 b.send(Cmd::PermissionResponse { session_id: sid.clone(), request_id, decision: PermissionDecision::Allow });
             }
             let done = b.turn_done(&sid, 90);
@@ -2416,7 +2420,7 @@ mod backend {
             let tools = tool_dones(&evs);
             say(&format!("{}: {tools:?}", mode.key()));
             assert_eq!(tools.len(), 1, "{}: {tools:?}", mode.key());
-            assert_eq!(tools[0].0, "bash");
+            assert_eq!(tools[0].0, SHELL);
             if mode == ApprovalMode::Plan {
                 assert!(tools[0].1.as_deref().is_some_and(|e| e.contains("Plan mode")), "{tools:?}");
             } else {
@@ -2708,7 +2712,7 @@ mod backend {
             let v = offers(from);
             assert!(!v.is_empty(), "{what}: no request with tools");
             for (_, names, _) in &v {
-                assert!(["bash", "read", "edit", "subagent", "web_fetch"].iter().all(|t| names.iter().any(|n| n == t)) || what == "subagent", "{what}: {names:?}");
+                assert!([SHELL, "read", "edit", "subagent", "web_fetch"].iter().all(|t| names.iter().any(|n| n == t)) || what == "subagent", "{what}: {names:?}");
                 assert!(!names.iter().any(|n| hidden.contains(&n.as_str())), "{what}: {names:?}");
             }
             v
@@ -2844,7 +2848,7 @@ mod backend {
         b.send(Cmd::GetHistory { session_id: sid.clone() });
         let s2 = sid.clone();
         let Ev::History { messages, .. } = b.until(30, move |e| matches!(e, Ev::History { session_id, .. } if *session_id == s2)) else { unreachable!() };
-        let bash: Vec<&llm_panel_engine::agent::HistoryTool> = messages.iter().filter_map(|m| m.tool.as_ref()).filter(|t| t.name == "bash").collect();
+        let bash: Vec<&llm_panel_engine::agent::HistoryTool> = messages.iter().filter_map(|m| m.tool.as_ref()).filter(|t| t.name == SHELL).collect();
         say(&format!("history's bash rows: {bash:?}"));
         assert_eq!(bash.len(), 1);
         if in_background {
