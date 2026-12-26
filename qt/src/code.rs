@@ -1290,6 +1290,8 @@ fn state_json(st: &CodeState, v: &View, env: &Env) -> Value {
         "ctxAbout": st.ctx_about,
         "budget": st.budget.or(st.models.of(st.mode()).map(|m| m.context)).or(Some(env.n_ctx)).unwrap_or(0),
         "mode": mode_key(st.mode()),
+        // every command asks, whatever the mode
+        "commandsAsk": llm_panel_engine::dsh::policy::COMMANDS_ASK,
         "buildMode": mode_key(st.build_mode()),
         "think": env.think.key(),
         "models": crate::code_models::json(st, env.think),

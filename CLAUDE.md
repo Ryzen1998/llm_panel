@@ -416,6 +416,10 @@ The state and its rules are the engine's (`code_state.rs`); the agent is dsh (`s
       rejecting one asks first ("Reject anyway"). The tags are kept over a restart. Files the agent changed through bash in such a task are tagged too
       (the safe side). Without terminal use, nothing changes.
   - **Turbo:** nothing asks.
+  - **On Windows every command asks, in every mode** (`policy::COMMANDS_ASK`, 2026-12-26): the guard's reading of PowerShell
+    isn't good enough yet to say which may run by themselves. A command that Review, Turbo or Plan would let run is judged as
+    in Ask (`policy::commands_ask`); edits, MCP tools and the web go by the mode. The screen gets it as `commandsAsk`; tests of the
+    modes against the real dsh leave it out (`Dsh::by_the_mode`). It goes once the guard is good enough.
   - **Plan:** read-only. The agent looks around, asks questions and proposes a plan; nothing changes until the user
     approves it. Shift+Tab turns it on and off (back to the mode before it), anywhere but in the terminal.
     - The gate runs what reads (`policy::FREE`), LocalLM's own tool, `web_search` and `web_fetch` (see "Web search"). `bash` runs only

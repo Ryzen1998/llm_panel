@@ -16,6 +16,13 @@ Copy-Item "$crt\*.dll" $Out
 foreach ($f in 'Qt6Core.dll', 'Qt6WebEngineCore.dll', 'QtWebEngineProcess.exe', 'platforms/qwindows.dll', 'vcruntime140.dll', 'msvcp140.dll') {
     if (-not (Test-Path "$Out/$f")) { throw "missing in the folder: $f" }
 }
+# the licences of all that's in the folder, with Qt's own lists of the parts its libraries are made of
+New-Item -ItemType Directory -Force -Path "$Out/licenses/artifact-libraries", "$Out/licenses/qt" | Out-Null
+Copy-Item packaging/windows/licenses/*, assets/*-OFL.txt, assets/Phosphor-LICENSE, design/src/icons/LICENSE-lucide.txt "$Out/licenses"
+Copy-Item qt/vendor/licenses/* "$Out/licenses/artifact-libraries"
+$lists = Join-Path (qmake -query QT_INSTALL_PREFIX) 'sbom'
+if (Test-Path $lists) { Copy-Item "$lists/*.spdx" "$Out/licenses/qt" }
+'Qt lists of parts: {0}' -f (Get-ChildItem "$Out/licenses/qt").Count
 # what setup copies when LocalLM is started from this folder (setup.rs, install_programs)
 $root = (Resolve-Path $Out).Path
 $files = Get-ChildItem -Recurse -File $root | ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace('\', '/') }

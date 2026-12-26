@@ -835,8 +835,8 @@ Item {
         Repeater {
             model: [
                 {"mode": "ask", "icon": "shield", "name": qsTr("Ask"), "line": qsTr("Each command, edit and tool call asks first."), "hint": ""},
-                {"mode": "review", "icon": "eye", "name": qsTr("Review"), "line": qsTr("Nothing asks. You accept or reject the changes when the task ends."), "hint": ""},
-                {"mode": "turbo", "icon": "zap", "name": qsTr("Turbo"), "line": qsTr("Nothing asks. sudo, git push and deletes outside the project still do."), "hint": ""},
+                {"mode": "review", "icon": "eye", "name": qsTr("Review"), "line": scr.st.commandsAsk ? qsTr("Edits don't ask: you accept or reject them when the task ends. Commands still ask, on Windows.") : qsTr("Nothing asks. You accept or reject the changes when the task ends."), "hint": ""},
+                {"mode": "turbo", "icon": "zap", "name": qsTr("Turbo"), "line": scr.st.commandsAsk ? qsTr("Edits in the project don't ask. Commands still do, on Windows.") : qsTr("Nothing asks. sudo, git push and deletes outside the project still do."), "hint": ""},
                 {"mode": "plan", "icon": "list-checks", "name": qsTr("Plan"), "line": qsTr("Read-only. The agent asks questions and proposes a plan."), "hint": "Shift Tab"}
             ]
 

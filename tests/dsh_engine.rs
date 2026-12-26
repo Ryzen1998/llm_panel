@@ -1030,7 +1030,7 @@ mod backend {
         })
         .with_mcp(mcp.clone());
         let watch = Arc::new(Engine::new(setup));
-        let dsh = Dsh::new(watch.clone(), gate.clone(), home.join("approvals.json"), mcp.clone());
+        let dsh = Dsh::new(watch.clone(), gate.clone(), home.join("approvals.json"), mcp.clone()).by_the_mode();
         let eng = agent::Engine::start(Box::new(dsh), Repaint::default());
         Agent { watch, gate, mcp, eng, project, evs: Vec::new(), at: 0 }
     }
