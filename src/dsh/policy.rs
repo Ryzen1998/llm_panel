@@ -132,6 +132,17 @@ pub struct Call<'a> {
     pub on: &'a dyn Fn(&Given) -> bool,
 }
 
+/// On Windows every command asks first, in every mode, until the guard reads PowerShell well enough
+/// to say which may run by themselves. Edits, MCP tools and the web go by the mode.
+pub const COMMANDS_ASK: bool = platform::WINDOWS;
+
+/// Where every command asks ([`COMMANDS_ASK`]): one that the mode lets run is judged as in Ask mode,
+/// so it asks unless an Always-allow rule names it. All else stays as it was.
+pub fn commands_ask(v: Verdict, c: &Call) -> Verdict {
+    let runs = matches!(c.tool, "bash" | "pwsh" | "terminal_send");
+    if runs && v == Verdict::Allow { verdict(&Call { mode: ApprovalMode::Ask, ..*c }) } else { v }
+}
+
 /// Why a server's tools can't run for this call, if they can't.
 fn refused(c: &Call, g: &Given) -> Option<&'static str> {
     if g.stopped {
@@ -371,6 +382,41 @@ mod tests {
         assert_eq!(see("bash", json!({"command": "make"}), ApprovalMode::Ask, &none), Verdict::Ask(None));
         assert_eq!(see("bash", json!({"command": "make"}), ApprovalMode::Turbo, &none), Verdict::Allow);
         assert!(matches!(see("bash", json!({"command": "sudo ls"}), ApprovalMode::Plan, &none), Verdict::Deny(_)));
+    }
+
+    /// Where every command asks, no mode lets one run by itself; what was refused, or asked with a
+    /// reason, stays so, and so does all that isn't a command.
+    #[test]
+    fn where_every_command_asks_no_mode_lets_one_run() {
+        let proj = std::env::temp_dir().join(format!("lp-commands-ask-{}", std::process::id()));
+        std::fs::create_dir_all(&proj).unwrap();
+        let (servers, on) = (Servers::default(), |_: &Given| true);
+        let none = Line::default();
+        let see = |tool: &str, input: Value, mode, rules: &[AlwaysRule]| {
+            let c = Call { tool, input: &input, mode, rules, project: Some(&proj), cwd: Some(&proj), line: &none, servers: &servers, on: &on };
+            commands_ask(verdict(&c), &c)
+        };
+        use ApprovalMode::*;
+        let build = AlwaysRule::Command { command: "cargo build".into() };
+        for m in [Ask, Review, Turbo] {
+            for (tool, cmd) in [("bash", "ls"), ("pwsh", "Get-ChildItem"), ("pwsh", "cargo build"), ("pwsh", "Get-Content a.txt | Select-Object -First 3")] {
+                assert_eq!(see(tool, json!({"command": cmd}), m, &[]), Verdict::Ask(None), "{cmd} in {m:?}");
+            }
+            assert_eq!(see("terminal_send", json!({"sessionId": "t", "text": "cargo build"}), m, &[]), Verdict::Ask(None));
+            assert!(matches!(see("terminal_send", json!({"sessionId": "t", "text": "cargo", "submit": false}), m, &[]), Verdict::Ask(Some(_))));
+            // Ctrl+C runs nothing, and a rule is the user's own yes
+            assert_eq!(see("terminal_send", json!({"sessionId": "t", "text": "\u{3}", "submit": false}), m, &[]), Verdict::Allow);
+            assert_eq!(see("pwsh", json!({"command": "cargo build"}), m, std::slice::from_ref(&build)), Verdict::Allow);
+        }
+        for m in [Review, Turbo] {
+            assert!(matches!(see("pwsh", json!({"command": "git push"}), m, &[]), Verdict::Ask(Some(_))), "the guard's reason stays on the card");
+            assert_eq!(see("edit", json!({"file_path": proj.join("src/a.rs").to_string_lossy()}), m, &[]), Verdict::Allow);
+            assert!(matches!(see("edit", json!({"file_path": proj.join("../a.rs").to_string_lossy()}), m, &[]), Verdict::Ask(Some(_))));
+            assert_eq!(see("web_search", json!({"queries": ["a"]}), m, &[]), Verdict::Allow);
+        }
+        assert_eq!(see("pwsh", json!({"command": "git status"}), Plan, &[]), Verdict::Ask(None));
+        assert!(matches!(see("pwsh", json!({"command": "New-Item x"}), Plan, &[]), Verdict::Deny(_)));
+        let _ = std::fs::remove_dir_all(proj);
     }
 
     #[test]

@@ -125,13 +125,21 @@ pub struct Dsh {
     rules: PathBuf,
     /// dsh's MCP servers.
     mcp: Arc<Mcp>,
+    /// Every command asks first, whatever the mode ([`policy::COMMANDS_ASK`]).
+    commands_ask: bool,
 }
 
 impl Dsh {
     /// The Running list's engine must start dsh with `gate`'s patch ([`watch::Setup::with_patch`])
     /// and `mcp`'s ([`watch::Setup::with_mcp`]).
     pub fn new(watch: Arc<watch::Engine>, gate: Arc<Gate>, rules: PathBuf, mcp: Arc<Mcp>) -> Dsh {
-        Dsh { watch, gate, rules, mcp }
+        Dsh { watch, gate, rules, mcp, commands_ask: policy::COMMANDS_ASK }
+    }
+
+    /// For the tests of what the modes do: commands go by the mode on Windows too.
+    pub fn by_the_mode(mut self) -> Dsh {
+        self.commands_ask = false;
+        self
     }
 }
 
@@ -384,6 +392,8 @@ struct Worker {
     asking: HashMap<String, Asking>,
     rules: RuleBook,
     rules_path: PathBuf,
+    /// [`Dsh::commands_ask`].
+    commands_ask: bool,
     rewinds: Rewinds,
     rewinds_path: PathBuf,
     /// Messages dsh's log says no agent read, but that went another way since ([`Cmd::DropUnread`]).
@@ -444,6 +454,7 @@ impl Worker {
             client: None,
             mux: None,
             rules_path,
+            commands_ask: d.commands_ask,
             gate_no: None,
             held: VecDeque::new(),
             sessions: HashMap::new(),
@@ -2180,6 +2191,9 @@ impl Worker {
             on: &on,
         };
         let mut verdict = policy::verdict(&call);
+        if self.commands_ask {
+            verdict = policy::commands_ask(verdict, &call);
+        }
         if self.watch.view().walled {
             verdict = policy::behind_wall(verdict, &call);
         }

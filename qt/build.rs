@@ -132,9 +132,15 @@ fn main() {
     // SAFETY: only turns a warning off
     builder = unsafe { builder.cc_builder(|cc| {
         cc.flag_if_supported("-Wno-maybe-uninitialized");
-        // MSVC reads sources in the computer's own code page: the `·` of the compiled QML came out as `Â·`
-        cc.flag_if_supported("/utf-8");
     }) };
+    // MSVC reads sources in the computer's own code page unless told: the QML's texts, compiled ahead
+    // of time, are UTF-8 ("Ready · 128K" would show as "Ready Â· 128K")
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // SAFETY: only says how the sources are written
+        builder = unsafe { builder.cc_builder(|cc| {
+            cc.flag("/utf-8");
+        }) };
+    }
     if webengine {
         // SAFETY: only adds a preprocessor define, which cxx-qt's own setup doesn't touch
         builder = unsafe { builder.cc_builder(|cc| {

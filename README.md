@@ -204,7 +204,7 @@ It puts LocalLM in LLM Panel's place. `--undo` brings LLM Panel back.
 
 ## Windows
 
-LocalLM isn't available for Windows yet; it is planned for later. The older app, LLM Panel, is no longer in this repository; the tag `last-with-llm-panel` still has it, with the scripts that build it for Windows.
+There is a first test version, an installer for 64-bit Windows 10 (1809 or later) and 11, on the [releases page](https://github.com/Ryzen1998/llm_panel/releases). It isn't signed, so Windows warns before it starts. In the Code screen every command asks first there, in every mode. The older app, LLM Panel, is no longer in this repository; the tag `last-with-llm-panel` still has it, with the scripts that build it for Windows.
 
 ## Working on LocalLM
 
@@ -221,7 +221,7 @@ These are separate programs and files under their own terms. LocalLM uses, downl
 
 | Name | Licence |
 |:--|:--|
-| [Qt 6](https://www.qt.io) | LGPL 3, from your distribution |
+| [Qt 6](https://www.qt.io) | LGPL 3; from your distribution, and inside the Windows installer |
 | [Basalt](https://github.com/jesdga95/basalt) | MIT |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | MIT |
 | [glimmer-exl3-cpp](https://github.com/snirjhar-colab/glimmer-exl3-cpp) | AGPL 3 |

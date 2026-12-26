@@ -532,7 +532,7 @@ pub fn try_again(c: &mut CodeState, watch: &Arc<Engine>, gate: &Arc<Gate>, mcp: 
     (c.reattach, c.engine, c.down) = (c.session.take(), None, None);
     (c.stops, c.steered) = (0, 0);
     let approvals = project.with_file_name("dsh-code").join("approvals.json");
-    c.engine = Some(llm_panel_engine::agent::Engine::start(Box::new(Dsh::new(watch.clone(), gate.clone(), approvals, mcp.clone())), Default::default()));
+    c.engine = Some(llm_panel_engine::agent::Engine::start(Box::new(Dsh::new(watch.clone(), gate.clone(), approvals, mcp.clone()).by_the_mode()), Default::default()));
     c.server = None;
 }
 
