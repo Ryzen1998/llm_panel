@@ -1,0 +1,27 @@
+# The model started and stopped from the window: ready, a reply, stopped by a Ctrl+C on its hidden console, and all of it again.
+run --demo-data
+start LLM_PANEL_QT_FAKE=local
+app resize:1280x800
+mark
+app startmodel
+do serverwait:ready
+says server ready after
+app send:Hello
+app waitreply
+app wait:300
+do shot:SHOTS/server-01-ready.png
+mark
+app stopmodel
+do serverwait:stopped
+says server stopped after
+app wait:300
+do shot:SHOTS/server-02-stopped.png
+mark
+app startmodel
+do serverwait:ready
+says server ready after
+mark
+app stopmodel
+do serverwait:stopped
+says server stopped after
+quit
