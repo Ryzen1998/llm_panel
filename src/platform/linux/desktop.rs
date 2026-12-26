@@ -210,6 +210,9 @@ pub fn install_autostart(exe: &Path, locked_exit: i32) -> Result<Vec<String>, St
 /// Lets the running instance bring its window to the front. (Nothing to allow on Linux.)
 pub fn allow_raise() {}
 
+/// (Windows' uninstaller asks for it; here install-local.sh has its own way.)
+pub fn remove_entries() {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

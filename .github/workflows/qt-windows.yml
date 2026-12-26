@@ -176,6 +176,14 @@ jobs:
         id: deploy
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ./packaging/windows/deploy.ps1 -Out target/LocalLM
+      - name: Installer and zip
+        id: package
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
+        run: ./packaging/windows/package.ps1
+      - name: Installed, started, upgraded, removed
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        timeout-minutes: 15
+        run: ./packaging/windows/package-test.ps1
       - name: Pictures of each screen
         if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
         run: |
@@ -199,8 +207,8 @@ jobs:
             target/logs
           if-no-files-found: warn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         with:
-          name: LocalLM-windows-folder
-          path: target/LocalLM
+          name: LocalLM-windows-package
+          path: target/package
           retention-days: 7

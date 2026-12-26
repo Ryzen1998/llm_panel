@@ -66,23 +66,6 @@ pub fn launch_in_terminal(dir: &str, title: &str, program: &Path, args: &[&str],
     start_in_console(Path::new(dir), title, program, args, env).map_err(|e| format!("Couldn't open terminal: {e}"))
 }
 
-/// `assets/icon.png` as an icon file (an .ico holding one PNG image, which Windows Vista and
-/// later read).
-fn ico_bytes() -> Vec<u8> {
-    let png: &[u8] = include_bytes!("../../../assets/icon.png");
-    // width and height from the PNG header (0 in an .ico entry means 256 or more)
-    let dim = |at: usize| u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]);
-    let size = |d: u32| if d >= 256 { 0u8 } else { d as u8 };
-    let mut ico = vec![0, 0, 1, 0, 1, 0];
-    ico.extend_from_slice(&[size(dim(16)), size(dim(20)), 0, 0]);
-    ico.extend_from_slice(&1u16.to_le_bytes());
-    ico.extend_from_slice(&32u16.to_le_bytes());
-    ico.extend_from_slice(&(png.len() as u32).to_le_bytes());
-    ico.extend_from_slice(&22u32.to_le_bytes());
-    ico.extend_from_slice(png);
-    ico
-}
-
 /// LocalLM's AppUserModelID: its window's and its shortcut's, so the taskbar shows them as one.
 pub const APP_ID: &str = "LocalLM";
 
@@ -92,7 +75,7 @@ pub const APP_ID: &str = "LocalLM";
 pub fn install_launcher(_home: &Path, exe: &Path, _icon: &Path) {
     let Some(dir) = exe.parent() else { return };
     let ico = dir.join("locallm.ico");
-    let _ = std::fs::write(&ico, ico_bytes());
+    let _ = std::fs::write(&ico, include_bytes!("../../../assets/icon.ico"));
     let Some(programs) = super::launcher::known_folders().0 else { return };
     let _ = std::fs::create_dir_all(&programs);
     let _ = super::launcher::shortcut(&programs.join("LocalLM.lnk"), &dir.join("locallm-app.exe"), "", dir, &ico, "Chat with a local model", APP_ID);
@@ -120,6 +103,17 @@ pub fn install_autostart(exe: &Path, _locked_exit: i32) -> Result<Vec<String>, S
         "it starts at your next login; to start it now:   locallm daemon".into(),
         "to undo: Task Manager → Startup apps, or delete that value with regedit".into(),
     ])
+}
+
+/// Takes away what [`install_autostart`] and [`install_launcher`] made, for LocalLM's uninstaller.
+pub fn remove_entries() {
+    use windows_sys::Win32::System::Registry::RegDeleteKeyValueW;
+    let (key, name) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Run"), wide("LocalLM daemon"));
+    // SAFETY: NUL-terminated strings
+    unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
+    if let Some(programs) = super::launcher::known_folders().0 {
+        let _ = std::fs::remove_file(programs.join("LocalLM.lnk"));
+    }
 }
 
 /// Lets the running instance bring its window to the front when this, the program the user just

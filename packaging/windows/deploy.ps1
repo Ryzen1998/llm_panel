@@ -16,4 +16,8 @@ Copy-Item "$crt\*.dll" $Out
 foreach ($f in 'Qt6Core.dll', 'Qt6WebEngineCore.dll', 'QtWebEngineProcess.exe', 'platforms/qwindows.dll', 'vcruntime140.dll', 'msvcp140.dll') {
     if (-not (Test-Path "$Out/$f")) { throw "missing in the folder: $f" }
 }
+# what setup copies when LocalLM is started from this folder (setup.rs, install_programs)
+$root = (Resolve-Path $Out).Path
+$files = Get-ChildItem -Recurse -File $root | ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace('\', '/') }
+[IO.File]::WriteAllLines("$root\files.txt", [string[]]$files)
 '{0:N0} MB in {1} files' -f ((Get-ChildItem -Recurse -File $Out | Measure-Object Length -Sum).Sum / 1MB), (Get-ChildItem -Recurse -File $Out).Count

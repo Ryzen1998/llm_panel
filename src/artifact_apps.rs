@@ -851,6 +851,17 @@ pub fn repair(places: &Places, program: &Path) -> Vec<String> {
     fixed
 }
 
+/// Takes every app's launchers away and leaves the apps with what they saved, for LocalLM's
+/// uninstaller: [`repair`] makes them again at the first start after LocalLM is back.
+pub fn rest(places: &Places) {
+    for mut m in list(places) {
+        remove_launchers(places, &m, |_| true);
+        m.launchers.clear();
+        m.program.clear();
+        let _ = write_manifest(&places.dir(&m.id), &m);
+    }
+}
+
 /// The app's window, while it's open: holds the app's lock, so a second window of the same app
 /// (whose web storage the first has open) isn't started.
 pub struct Running {
@@ -1429,6 +1440,13 @@ mod tests {
             assert!(t.contains(&format!("Exec={} --app {}", exec_arg(moved.to_str().unwrap()), m.id)), "{t}");
         }
         assert!(repair(&places, &moved).is_empty(), "nothing left to do");
+        // LocalLM's uninstaller takes the launchers, not the app; they're back at the next start
+        rest(&places);
+        let (m, _) = load(&places, &m.id).unwrap();
+        assert!(m.launchers.is_empty() && places.dir(&m.id).is_dir());
+        assert_eq!(repair(&places, &moved), vec![m.id.clone()]);
+        let (m, _) = load(&places, &m.id).unwrap();
+        assert!(!m.launchers.is_empty() && m.launchers.iter().all(|l| Path::new(l).is_file()), "{:?}", m.launchers);
     }
 
     #[test]

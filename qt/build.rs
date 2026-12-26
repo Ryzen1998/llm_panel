@@ -2,6 +2,8 @@
 //! QObjects the Rust side gives QML (cxx-qt), and the C++ start (`cpp/`), and links Qt.
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
+include!("../packaging/windows/resource.rs");
+
 /// The libraries of `vendor/more/`, compressed, as a table for `src/assets.rs`.
 fn pack_libraries() {
     use std::io::Write;
@@ -31,6 +33,7 @@ fn pack_libraries() {
 
 fn main() {
     pack_libraries();
+    windows_resource("LocalLM", "locallm-app.exe");
     let webengine = std::env::var_os("CARGO_FEATURE_WEBENGINE").is_some();
 
     // Singletons: the design's tokens and icons (both written by design/src), how the Rust side's

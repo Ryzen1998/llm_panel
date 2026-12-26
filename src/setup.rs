@@ -333,6 +333,9 @@ pub fn install_self_once() -> bool {
     !programs::installed(programs::COMMAND).is_file() && install_self().is_ok()
 }
 
+/// The list of what the Windows package holds beside the two programs (packaging/windows/deploy.ps1).
+const PACKAGE_FILES: &str = "files.txt";
+
 /// Copies LocalLM's programs from `exe`'s folder into `bin`, each through a new file renamed into
 /// place (a running copy keeps running): the command `locallm` and the window `locallm-app`, which
 /// on Linux needs system Qt 6 (said here when a library is missing). What to log.
@@ -341,17 +344,33 @@ pub fn install_programs(exe: &std::path::Path, bin: &std::path::Path) -> Result<
     let from = exe.parent().ok_or("LocalLM's own folder wasn't found")?;
     let same = |a: &std::path::Path, b: &std::path::Path| platform::fs::canonicalize(a).ok().zip(platform::fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b);
     let mut log = Vec::new();
-    for name in [programs::COMMAND, programs::APP] {
-        let file = programs::file_name(name);
+    let mut files = vec![programs::file_name(programs::COMMAND), programs::file_name(programs::APP)];
+    // Windows: what the window loads (Qt) lies beside it, and the package says which files those are
+    if let Ok(list) = std::fs::read_to_string(from.join(PACKAGE_FILES)) {
+        for l in list.lines().map(str::trim).chain([PACKAGE_FILES]).filter(|l| !l.is_empty()) {
+            if !files.iter().any(|f| f == l) {
+                files.push(l.into());
+            }
+        }
+        if let Some(bad) = files.iter().find(|f| !std::path::Path::new(f).components().all(|c| matches!(c, std::path::Component::Normal(_)))) {
+            return Err(format!("{PACKAGE_FILES} names a file outside its folder: {bad}"));
+        }
+    }
+    for file in files {
         let src = from.join(&file);
         let dst = bin.join(&file);
         if !src.is_file() {
             return Err(format!("{file} wasn't found beside {}, so LocalLM wasn't installed", exe.display()));
         }
         if !same(&src, &dst) {
+            if let Some(d) = dst.parent() {
+                std::fs::create_dir_all(d).map_err(|e| format!("Couldn't create {}: {e}", d.display()))?;
+            }
             copy_file(&src, &dst)?;
             let _ = platform::fs::set_mode(&dst, 0o755);
-            log.push(format!("Installed {file} to {}", dst.display()));
+            if [programs::COMMAND, programs::APP].iter().any(|p| programs::file_name(p) == file) {
+                log.push(format!("Installed {file} to {}", dst.display()));
+            }
         }
     }
     if !platform::WINDOWS {
@@ -369,6 +388,15 @@ fn copy_file(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String>
     let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let part = dst.with_file_name(format!(".{name}.part"));
     std::fs::copy(src, &part).map_err(|err| format!("couldn't copy {}: {err}", src.display()))?;
+    // (Windows doesn't let a running program's file be written over, but it may be renamed)
+    if platform::WINDOWS && dst.is_file() && std::fs::rename(&part, dst).is_err() {
+        let old = dst.with_file_name(format!(".{name}.old"));
+        let _ = std::fs::remove_file(&old);
+        let _ = std::fs::rename(dst, &old);
+    }
+    if platform::WINDOWS && !part.exists() {
+        return Ok(());
+    }
     std::fs::rename(&part, dst).map_err(|err| {
         let _ = std::fs::remove_file(&part);
         format!("couldn't put {name} in place: {err}")
@@ -1209,6 +1237,30 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_package_brings_what_its_list_names() {
+        let d = std::env::temp_dir().join(format!("lp-package-{}", std::process::id()));
+        let (from, bin) = (d.join("unpacked"), d.join("bin"));
+        std::fs::create_dir_all(from.join("qml/Qt")).unwrap();
+        let (command, app) = (programs::file_name(programs::COMMAND), programs::file_name(programs::APP));
+        for f in [command.as_str(), &app, "Qt.lib", "qml/Qt/a.qml", "not ours.txt"] {
+            std::fs::write(from.join(f), f).unwrap();
+        }
+        std::fs::write(from.join(PACKAGE_FILES), format!("{command}\r\n{app}\r\nQt.lib\r\nqml/Qt/a.qml\r\n")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(&app), "older").unwrap();
+        install_programs(&from.join(&command), &bin).unwrap();
+        for f in [command.as_str(), &app, "Qt.lib", "qml/Qt/a.qml", PACKAGE_FILES] {
+            assert_eq!(std::fs::read(bin.join(f)).unwrap(), std::fs::read(from.join(f)).unwrap(), "{f}");
+        }
+        assert!(!bin.join("not ours.txt").exists());
+        // from its own place there's nothing to copy; a list that leads out of the folder is refused
+        install_programs(&bin.join(&command), &bin).unwrap();
+        std::fs::write(from.join(PACKAGE_FILES), "../elsewhere.txt\n").unwrap();
+        assert!(install_programs(&from.join(&command), &bin).unwrap_err().contains("outside"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn setup_keeps_user_fields_of_its_profile() {

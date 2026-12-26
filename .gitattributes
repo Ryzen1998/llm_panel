@@ -5,3 +5,4 @@
 # (fonts, pictures) are left as they are.
 * text=auto eol=lf
 qt/vendor/more/** -text
+packaging/windows/locallm.cmd -text
