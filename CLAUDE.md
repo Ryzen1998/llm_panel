@@ -1233,9 +1233,9 @@ Linux x64 is what ships. The Windows bodies (10 from 1903 on, 11) are kept for t
   entry; Basalt starts as `basalt.exe serve` (`start-server.cmd`).
 
 ## Recent changes
-Installed on the user's PC: the code of `c7e323a` (2026-12-23, 22:20). `main` has everything below, but for branches said to be not merged. Git has the
+Installed on the user's PC: the code of `5297551` (2026-12-26, 14:32). `main` has everything below, but for branches said to be not merged. Git has the
 whole story; here is what is still worth knowing.
-- **2026-12-26, subagents seen, and nothing unread is lost** (branch `claude/helpers-seen`; not merged): subagents that worked on after the turn showed nowhere and couldn't be
+- **2026-12-26, subagents seen, and nothing unread is lost** (branch `claude/helpers-seen`): subagents that worked on after the turn showed nowhere and couldn't be
   stopped, and leaving the Code screen lost their work; their sessions were listed as "New session"; a message unread at a quit was gone, or went along with the next one. See
   "Unread messages" and "Subagents after the turn" under "Stop".
   - Jail tests: `tests/dsh/helpers_tests.rs` (each kind 20 of 20, idle and with two threads 90 % busy). Kit: `code-helpers.txt`, `code-unread.txt`.
