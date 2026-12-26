@@ -55,7 +55,7 @@ pub fn addresses() -> Vec<IpAddr> {
 /// 100.64.0.0/10 is also what some internet providers and other VPNs give out, so an address there
 /// counts only on an interface that is Tailscale's: by its name, or by the IPv6 address beside it.
 fn of(all: &[(String, IpAddr)]) -> Vec<IpAddr> {
-    let its = |name: &str| name.starts_with("tailscale") || all.iter().any(|(n, a)| n == name && own_v6(*a));
+    let its = |name: &str| name.starts_with(if platform::WINDOWS { "Tailscale" } else { "tailscale" }) || all.iter().any(|(n, a)| n == name && own_v6(*a));
     all.iter().filter(|(n, a)| in_tailnet(*a) && its(n)).map(|(_, a)| *a).collect()
 }
 
@@ -92,13 +92,21 @@ pub fn names(json: &[u8]) -> Names {
     out
 }
 
+/// The `tailscale` program: on the PATH, or on Windows where its installer puts it.
+fn program() -> Option<std::path::PathBuf> {
+    platform::sys::which("tailscale").or_else(|| {
+        let p = std::path::PathBuf::from(std::env::var_os("ProgramFiles").filter(|_| platform::WINDOWS)?).join("Tailscale").join("tailscale.exe");
+        p.is_file().then_some(p)
+    })
+}
+
 /// Asks the `tailscale` program; `None` when there's none or it doesn't answer.
 pub fn ask() -> Option<Names> {
     use std::io::Read;
     if !may_look() {
         return None;
     }
-    let mut c = platform::command(platform::sys::which("tailscale")?).args(["status", "--json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut c = platform::command(program()?).args(["status", "--json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut out = c.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -125,15 +133,16 @@ mod tests {
         for (a, yes) in [("100.64.0.1", true), ("100.127.255.254", true), ("100.63.255.255", false), ("100.128.0.1", false), ("192.168.1.4", false), ("127.0.0.1", false), ("fd7a:115c:a1e0::5", true), ("fd7a:115c:a1e1::5", false), ("::1", false)] {
             assert_eq!(in_tailnet(ip(a)), yes, "{a}");
         }
+        let own = if platform::WINDOWS { "Tailscale" } else { "tailscale0" };
         let all: Vec<(String, IpAddr)> = [
             ("lo", "127.0.0.1"),
             ("eth0", "192.168.1.4"),
             // an internet provider's, and another VPN's
             ("ppp0", "100.70.1.1"),
             ("wg0", "100.90.1.1"),
-            ("tailscale0", "100.100.1.2"),
-            ("tailscale0", "fd7a:115c:a1e0::102"),
-            ("tailscale0", "fe80::1"),
+            (own, "100.100.1.2"),
+            (own, "fd7a:115c:a1e0::102"),
+            (own, "fe80::1"),
             // Tailscale's under another name
             ("ts-lab", "100.101.1.2"),
             ("ts-lab", "fd7a:115c:a1e0::103"),

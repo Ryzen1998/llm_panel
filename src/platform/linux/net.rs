@@ -34,6 +34,11 @@ pub fn shut_listener(l: &TcpListener) {
     unsafe { libc::shutdown(l.as_raw_fd(), libc::SHUT_RDWR) };
 }
 
+/// Ends a connection another thread may be reading from or writing to.
+pub fn end_connection(s: &TcpStream) {
+    let _ = s.shutdown(std::net::Shutdown::Both);
+}
+
 /// Notices a connection whose other end went without a word (a laptop that sleeps, a network that
 /// went), within about a minute: then reads and writes on it fail.
 pub fn watch_peer(s: &TcpStream) {

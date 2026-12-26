@@ -138,16 +138,37 @@ pub fn usable_runtime_dir(d: &Path) -> bool {
     d.is_dir()
 }
 
-/// 100 ns units since 1601 → (seconds, nanoseconds).
-fn split_time(t: u64) -> (i64, i64) {
-    ((t / 10_000_000) as i64, ((t % 10_000_000) * 100) as i64)
+/// For tests: `file` can't be replaced or deleted until the answer is dropped, as while another
+/// program has it open. (A folder's read-only mark keeps nobody out on Windows.)
+#[cfg(test)]
+pub fn hold_still(_folder: &Path, file: &Path) -> impl Drop + use<> {
+    use std::os::windows::fs::OpenOptionsExt;
+    struct Open(#[allow(dead_code)] File);
+    impl Drop for Open {
+        fn drop(&mut self) {}
+    }
+    Open(std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(file).unwrap())
 }
 
-/// What tells that a file changed: size and modification time. (Windows' metadata has no change
-/// time or inode number to add; both places hold the modification time and 0.)
-pub fn change_marks(m: &Metadata) -> (u64, (i64, i64), (i64, i64), u64) {
-    let t = split_time(m.last_write_time());
-    (m.len(), t, t, 0)
+/// From 1601, where Windows' file times begin, to 1970.
+const TO_1970: i64 = 11_644_473_600;
+
+/// 100 ns units since 1601 → (seconds, nanoseconds) since 1970, as `SystemTime` counts.
+fn split_time(t: u64) -> (i64, i64) {
+    ((t / 10_000_000) as i64 - TO_1970, ((t % 10_000_000) * 100) as i64)
+}
+
+/// What tells that a file changed: size, modification time, change time, file ID. The metadata has
+/// only the first two, so the file (or link) at `p` is asked; if it can't be, the modification time
+/// stands for the change time, and there's no ID (0).
+pub fn change_marks(p: &Path, m: &Metadata) -> (u64, (i64, i64), (i64, i64), u64) {
+    match Stamp::at(p, false) {
+        Ok(s) => (s.size, s.mtime, s.ctime, s.ino),
+        Err(_) => {
+            let t = split_time(m.last_write_time());
+            (m.len(), t, t, 0)
+        }
+    }
 }
 
 /// The executable of this process. (Windows can't delete a running program's file, but it can

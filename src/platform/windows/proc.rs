@@ -426,6 +426,12 @@ fn started_here(pid: u32) -> bool {
     false
 }
 
+/// Windows still has this process, running or ended: ended, only while somebody has it open.
+#[doc(hidden)]
+pub fn there(pid: i32) -> bool {
+    start_time(pid as u32).is_some()
+}
+
 /// All live descendants of `pid` as (pid, start time), found by following parent links (a child
 /// counts only if it started after its parent: a dead parent's pid may belong to someone else now).
 /// None once `pid` itself is gone: Windows keeps a dead parent's pid in its children and gives it

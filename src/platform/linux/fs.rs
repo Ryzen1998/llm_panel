@@ -35,9 +35,23 @@ pub fn usable_runtime_dir(d: &Path) -> bool {
     std::fs::metadata(d).is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o300 == 0o300)
 }
 
+/// For tests: nothing in `folder` can be made, replaced or deleted until the answer is dropped (on
+/// Windows, only `file` in it).
+#[cfg(test)]
+pub fn hold_still(folder: &Path, _file: &Path) -> impl Drop + use<> {
+    struct Again(std::path::PathBuf);
+    impl Drop for Again {
+        fn drop(&mut self) {
+            let _ = set_mode(&self.0, 0o700);
+        }
+    }
+    set_mode(folder, 0o500).unwrap();
+    Again(folder.to_path_buf())
+}
+
 /// What tells that a file changed: size, modification time and status-change time (seconds,
 /// nanoseconds), inode.
-pub fn change_marks(m: &Metadata) -> (u64, (i64, i64), (i64, i64), u64) {
+pub fn change_marks(_: &Path, m: &Metadata) -> (u64, (i64, i64), (i64, i64), u64) {
     (m.len(), (m.mtime(), m.mtime_nsec()), (m.ctime(), m.ctime_nsec()), m.ino())
 }
 

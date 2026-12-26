@@ -95,6 +95,8 @@ fn installed_dirs(home: &Path, env: impl Fn(&str) -> Option<String>) -> Vec<Path
 mod tests {
     use super::*;
 
+    /// (Desktop files are Linux's.)
+    #[cfg_attr(windows, ignore)]
     #[test]
     fn only_installed_desktop_files_count() {
         let home = std::env::temp_dir().join(format!("lp-opened-{}", std::process::id()));

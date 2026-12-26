@@ -342,7 +342,7 @@ SettingsSheet {
         SettingRow {
             label: qsTr("Use from my other devices")
             desc: pg.share.note || qsTr("Opens this model to your own Tailscale network, and to no other, while LocalLM is open. A device needs the address and the key.")
-            why: pg.remote ? pg.localWhy : pg.share.state === "windows" ? qsTr("Not available on Windows yet.") : ""
+            why: pg.remote ? pg.localWhy : ""
             words: qsTr("tailscale network remote share address key phone laptop endpoint")
 
             Row {
@@ -412,7 +412,7 @@ SettingsSheet {
         }
 
         SettingRow {
-            visible: hit && pg.share.on === true && !pg.remote && pg.share.state !== "windows"
+            visible: hit && pg.share.on === true && !pg.remote
             label: qsTr("Key for other devices")
             desc: qsTr("Goes where a program asks for an API key. Without it nothing gets through.")
             words: qsTr("tailscale api key password copy")

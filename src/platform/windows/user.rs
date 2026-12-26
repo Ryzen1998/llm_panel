@@ -31,9 +31,22 @@ pub fn init_home() {
     }
 }
 
-/// The account's own home folder, whatever `HOME` says (tests check they don't run in it).
+/// The account's own home folder, whatever `HOME` and `USERPROFILE` say (tests check they don't
+/// run in it).
 #[allow(dead_code)]
 pub fn real_home() -> Option<String> {
+    // SAFETY: a query on this process's own token, into a buffer of the length given
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) != 0 {
+            let token = Handle(token);
+            let mut buf = vec![0u16; 1024];
+            let mut len = buf.len() as u32;
+            if windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW(token.0, buf.as_mut_ptr(), &mut len) != 0 {
+                return Some(from_wide(buf.as_ptr()));
+            }
+        }
+    }
     profile().map(|p| p.to_string_lossy().into_owned())
 }
 

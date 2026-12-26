@@ -41,7 +41,7 @@ def make(home):
         write(os.path.join(g, p), "")
     write(os.path.join(g, ".work/backend"), "src")
     write(os.path.join(g, "glimmer-exl3-cpp"), "", 0o755)
-    write(os.path.join(g, ".venv/bin/python"), "", 0o755)
+    write(os.path.join(g, ".venv", *(("Scripts", "python.exe") if os.name == "nt" else ("bin", "python"))), "", 0o755)
     m = os.path.join(g, "models/honkware-uncensored-sc")
     for p in ["config.json", "generation_config.json", "processor_config.json", "tokenizer.json"]:
         write(os.path.join(m, p), "{}")

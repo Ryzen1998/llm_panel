@@ -768,7 +768,7 @@ mod tests {
         let backup = root().join("backup/switch-20261222-100000/panel-state.json");
         for (p, ours) in [(backup.clone(), true), (root().join("panel-state.json.corrupt-1"), true), (Settings::path(), false), (backup.with_file_name("notes.txt"), false)] {
             assert_eq!(named_by("read", &json!({"file_path": p.to_string_lossy()}), None, None), ours, "{}", p.display());
-            assert_eq!(named_by("bash", &json!({"command": format!("cat {}", p.display())}), None, None), ours, "{}", p.display());
+            assert_eq!(named_by("bash", &json!({"command": format!("cat {}", p.to_string_lossy().replace('\\', "/"))}), None, None), ours, "{}", p.display());
         }
         std::fs::remove_dir_all(root().join("backup")).unwrap();
         clear();

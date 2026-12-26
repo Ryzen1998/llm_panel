@@ -1687,7 +1687,7 @@ mod tests {
             "a1 $x.y(a2) $z[(a3)]",
             "[int]$x = a1 ; $a, $b = a2, (a3)",
         ];
-        let Some(shell) = ["pwsh", "powershell"].iter().find(|s| crate::platform::proc::command(s).args(["-NoProfile", "-Command", "1"]).output().is_ok_and(|o| o.status.success())) else { return };
+        let Some(shell) = ["pwsh", "powershell"].iter().find(|s| crate::platform::proc::command(s).args(["-NoProfile", "-Command", "1"]).output().is_ok_and(|o| o.stdout.starts_with(b"1"))) else { return };
         struct Names(Vec<String>);
         impl shell::See for Names {
             fn words(&mut self, _: &[String], _: &shell::Dirs) -> Option<String> {

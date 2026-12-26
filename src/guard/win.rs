@@ -984,6 +984,14 @@ fn path_var(name: &str) -> Option<String> {
     std::env::var(known).ok().filter(|v| !v.is_empty())
 }
 
+/// What `~` and `$HOME` may be: the profile folder, which is PowerShell's, and `HOME`, which is
+/// LocalLM's (and Git Bash's) and can be another.
+fn homes() -> Vec<String> {
+    let mut out: Vec<String> = ["HOME", "USERPROFILE"].iter().filter_map(|v| path_var(v)).collect();
+    out.dedup();
+    out
+}
+
 fn add(dirs: &mut Dirs, d: Option<PathBuf>) {
     if !dirs.contains(&d) {
         dirs.push(d);
@@ -1062,7 +1070,7 @@ impl Walk<'_> {
             "true" => return vec!["True".into()],
             "false" => return vec!["False".into()],
             "null" => return vec![String::new()],
-            "home" => path_var("USERPROFILE").or_else(|| path_var("HOME")).map_or_else(unknown, |h| vec![h]),
+            "home" => Some(homes()).filter(|h| !h.is_empty()).unwrap_or_else(unknown),
             "pwd" => dirs.iter().map(|d| d.as_ref().map_or(UNKNOWN.to_string(), |d| d.to_string_lossy().into_owned())).collect(),
             n if n.starts_with("env:") => path_var(&n[4..]).map_or_else(|| if set.is_some() { vec![] } else { unknown() }, |v| vec![v]),
             _ if self.lost || set.is_none() => return unknown(),
@@ -1126,6 +1134,10 @@ impl Walk<'_> {
             }
             out = out.iter().flat_map(|a| vals.iter().map(move |v| format!("{a}{v}"))).collect();
         }
+        // (`~` alone is read as `HOME` later: here it's the profile folder too)
+        let tilde = |v: &str| v.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with(['/', '\\'])).map(String::from);
+        let more: Vec<String> = out.iter().filter_map(|v| tilde(v)).flat_map(|r| homes().into_iter().skip(1).map(move |h| format!("{h}{r}"))).collect();
+        out.extend(more);
         out
     }
 

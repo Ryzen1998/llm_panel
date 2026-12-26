@@ -8,6 +8,7 @@
 //! the asserts below pin; only some of their fields are read.
 use std::ffi::c_void;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
+use std::os::windows::io::AsRawSocket;
 
 const AF_UNSPEC: u16 = 0;
 const AF_INET: u16 = 2;
@@ -15,7 +16,6 @@ const AF_INET6: u16 = 23;
 const GAA_FLAG_SKIP_ANYCAST: u32 = 0x2;
 const GAA_FLAG_SKIP_MULTICAST: u32 = 0x4;
 const GAA_FLAG_SKIP_DNS_SERVER: u32 = 0x8;
-const GAA_FLAG_SKIP_FRIENDLY_NAME: u32 = 0x20;
 const ERROR_BUFFER_OVERFLOW: u32 = 111;
 
 /// SOCKADDR_IN
@@ -63,7 +63,7 @@ struct Unicast {
     on_link_prefix_length: u8,
 }
 
-/// IP_ADAPTER_ADDRESSES_LH, up to FirstUnicastAddress
+/// IP_ADAPTER_ADDRESSES_LH, up to OperStatus
 #[allow(dead_code)]
 #[repr(C)]
 struct Adapter {
@@ -72,7 +72,22 @@ struct Adapter {
     next: *const Adapter,
     adapter_name: *const u8,
     first_unicast: *const Unicast,
+    first_anycast: *const c_void,
+    first_multicast: *const c_void,
+    first_dns_server: *const c_void,
+    dns_suffix: *const u16,
+    description: *const u16,
+    friendly_name: *const u16,
+    physical_address: [u8; 8],
+    physical_address_length: u32,
+    flags: u32,
+    mtu: u32,
+    if_type: u32,
+    oper_status: i32,
 }
+
+/// IfOperStatusUp
+const UP: i32 = 1;
 
 /// SOCKADDR_INET: SOCKADDR_IN or SOCKADDR_IN6 in 28 bytes, the family first
 #[repr(C)]
@@ -119,6 +134,7 @@ struct ForwardTable {
 // the layouts of Windows' headers (x64)
 const _: () = assert!(std::mem::offset_of!(Unicast, on_link_prefix_length) == 56);
 const _: () = assert!(std::mem::offset_of!(Adapter, first_unicast) == 24);
+const _: () = assert!(std::mem::offset_of!(Adapter, friendly_name) == 72 && std::mem::offset_of!(Adapter, oper_status) == 104);
 const _: () = assert!(std::mem::size_of::<SockaddrInet>() == 28 && std::mem::size_of::<AddressPrefix>() == 32);
 const _: () = assert!(std::mem::offset_of!(ForwardRow, next_hop) == 44 && std::mem::size_of::<ForwardRow>() == 104);
 const _: () = assert!(std::mem::offset_of!(ForwardTable, rows) == 8);
@@ -139,24 +155,100 @@ pub fn local_networks() -> Vec<(IpAddr, u8)> {
     out
 }
 
-/// Not on Windows yet: the model isn't opened to other devices there (`share`), and says so.
+/// The addresses of this computer's adapters that are up, with each adapter's name as the user
+/// sees it ("Tailscale", "Wi-Fi").
 pub fn addresses_by_interface() -> Vec<(String, IpAddr)> {
-    Vec::new()
+    let mut out = Vec::new();
+    each_address(|a, u, ip| {
+        // (an address still being checked for a double, or a double, can't be listened on)
+        if a.oper_status == UP && u.dad_state == DAD_PREFERRED && !a.friendly_name.is_null() {
+            // SAFETY: the name is a NUL-terminated string in the list, which is still alive
+            let name = unsafe { super::win::from_wide(a.friendly_name) };
+            out.push((name, ip));
+        }
+    });
+    out
 }
 
-/// See Linux's; nothing listens for other devices on Windows yet.
-pub fn shut_listener(_l: &TcpListener) {}
+/// IpDadStatePreferred
+const DAD_PREFERRED: i32 = 4;
 
-/// See Linux's.
-pub fn watch_peer(_s: &TcpStream) {}
+/// Ends a listener another thread waits on: its `accept` returns with an error, and nothing new
+/// comes in. (`shutdown` does nothing to a listener on Windows: the wait is called off, and one
+/// about to begin returns at once.)
+pub fn shut_listener(l: &TcpListener) {
+    let _ = l.set_nonblocking(true);
+    call_off(l.as_raw_socket());
+}
 
-/// (Glimmer, which this is for, isn't there on Windows.)
-pub fn connections_to(_port: u16) -> usize {
+/// Ends a connection another thread may be reading from or writing to: on Windows the read goes on
+/// waiting after a `shutdown` alone.
+pub fn end_connection(s: &TcpStream) {
+    let _ = s.shutdown(std::net::Shutdown::Both);
+    call_off(s.as_raw_socket());
+}
+
+/// Everything that waits on this socket returns with an error.
+fn call_off(socket: u64) {
+    // SAFETY: the socket is open for as long as its owner is borrowed by the caller; no OVERLAPPED
+    // named means all that's under way on it
+    unsafe { windows_sys::Win32::System::IO::CancelIoEx(socket as usize as _, std::ptr::null()) };
+}
+
+/// Notices a connection whose other end went without a word, within about a minute: then reads
+/// and writes on it fail.
+pub fn watch_peer(s: &TcpStream) {
+    let set = |level: i32, name: i32, value: i32| {
+        // SAFETY: the option's value is an int that lives through the call; the socket is open
+        unsafe { setsockopt(s.as_raw_socket() as usize, level, name, (&raw const value).cast(), 4) };
+    };
+    // SOL_SOCKET, SO_KEEPALIVE; then IPPROTO_TCP: TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_KEEPCNT, TCP_MAXRT
+    // (seconds a write may go unanswered)
+    set(0xffff, 0x0008, 1);
+    set(6, 3, 20);
+    set(6, 17, 10);
+    set(6, 16, 3);
+    set(6, 5, 60);
+}
+
+#[link(name = "ws2_32")]
+unsafe extern "system" {
+    fn setsockopt(s: usize, level: i32, name: i32, value: *const u8, len: i32) -> i32;
+}
+
+/// How many connections to `port` of this computer (IPv4) are open, seen from the side that listens.
+pub fn connections_to(port: u16) -> usize {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetTcpTable, MIB_TCPTABLE};
+    let mut size: u32 = 16 * 1024;
+    for _ in 0..4 {
+        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+        let t = buf.as_mut_ptr().cast::<MIB_TCPTABLE>();
+        // SAFETY: the buffer holds `size` bytes, and Windows writes the table into it
+        match unsafe { GetTcpTable(t, &mut size, 0) } {
+            // ERROR_INSUFFICIENT_BUFFER
+            122 => continue,
+            0 => {
+                // SAFETY: the table's count says how many rows follow it, all in `buf`
+                let rows = unsafe { std::slice::from_raw_parts((&raw const (*t).table).cast::<windows_sys::Win32::NetworkManagement::IpHelper::MIB_TCPROW_LH>(), (*t).dwNumEntries as usize) };
+                // (5: MIB_TCP_STATE_ESTAB; the port lies in network order)
+                // SAFETY: the union's two forms are the same number
+                return rows.iter().filter(|r| unsafe { r.Anonymous.dwState } == 5 && u16::from_be(r.dwLocalPort as u16) == port).count();
+            }
+            _ => return 0,
+        }
+    }
     0
 }
 
 fn adapters() -> Vec<(IpAddr, u8)> {
-    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME;
+    let mut out = Vec::new();
+    each_address(|_, u, ip| out.push((ip, u.on_link_prefix_length)));
+    out
+}
+
+/// Every unicast address of every adapter.
+fn each_address(mut f: impl FnMut(&Adapter, &Unicast, IpAddr)) {
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     let mut size: u32 = 16 * 1024;
     for _ in 0..4 {
         // 8-byte aligned, as the structures are
@@ -167,9 +259,8 @@ fn adapters() -> Vec<(IpAddr, u8)> {
             continue;
         }
         if r != 0 {
-            return Vec::new();
+            return;
         }
-        let mut out = Vec::new();
         let mut a = buf.as_ptr().cast::<Adapter>();
         while !a.is_null() {
             // SAFETY: `a` points into the list in `buf`, which is still alive
@@ -180,15 +271,14 @@ fn adapters() -> Vec<(IpAddr, u8)> {
                 let unicast = unsafe { &*u };
                 // SAFETY: the socket address is as long as its length says
                 if let Some(ip) = unsafe { ip_of(&unicast.address) } {
-                    out.push((ip, unicast.on_link_prefix_length));
+                    f(adapter, unicast, ip);
                 }
                 u = unicast.next;
             }
             a = adapter.next;
         }
-        return out;
+        return;
     }
-    Vec::new()
 }
 
 /// The IP address in a SOCKET_ADDRESS, when it's an IPv4 or IPv6 one.
@@ -242,4 +332,52 @@ fn routes(out: &mut Vec<(IpAddr, u8)>) {
     }
     // SAFETY: the table GetIpForwardTable2 gave, freed once
     unsafe { FreeMibTable(table.cast()) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn open_connections_are_counted_on_the_side_that_listens() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert_eq!(connections_to(port), 0, "listening alone is no connection");
+        let c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let held = l.accept().unwrap();
+        assert_eq!(connections_to(port), 1);
+        drop((held, c));
+        let t0 = Instant::now();
+        while connections_to(port) != 0 && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(connections_to(port), 0);
+    }
+
+    #[test]
+    fn waits_on_a_socket_end_when_it_does() {
+        let l = std::sync::Arc::new(TcpListener::bind("127.0.0.1:0").unwrap());
+        let c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (mut held, _) = l.accept().unwrap();
+        let handle = held.try_clone().unwrap();
+        let read = std::thread::spawn(move || held.read(&mut [0u8; 8]).map_or(0, |n| n));
+        let l2 = l.clone();
+        let accept = std::thread::spawn(move || l2.accept().is_err());
+        std::thread::sleep(Duration::from_millis(200));
+        let t0 = Instant::now();
+        end_connection(&handle);
+        shut_listener(&l);
+        assert_eq!(read.join().unwrap(), 0);
+        assert!(accept.join().unwrap());
+        assert!(t0.elapsed() < Duration::from_secs(2));
+        drop(c);
+    }
+
+    #[test]
+    fn the_loopback_adapter_has_its_name_and_address() {
+        let all = addresses_by_interface();
+        assert!(all.iter().any(|(n, a)| a.is_loopback() && !n.is_empty()), "{all:?}");
+    }
 }

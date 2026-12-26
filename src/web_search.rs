@@ -1365,7 +1365,7 @@ mod tests {
     fn the_key_lives_with_the_other_keys() {
         let _t = crate::keys::TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let file = crate::keys::path();
-        assert!(std::env::var("HOME").is_ok_and(|h| h.contains("target") || h.contains("tmp")), "a fake HOME only");
+        assert!(std::env::var("HOME").is_ok_and(|h| crate::platform::user::real_home().is_none_or(|r| std::path::Path::new(&r) != std::path::Path::new(&h))), "a fake HOME only");
         let was = std::fs::read(&file).ok();
         let _ = std::fs::remove_file(&file);
         assert!(!status().key && status().service == "DuckDuckGo");

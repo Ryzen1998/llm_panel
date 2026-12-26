@@ -286,7 +286,7 @@ mod tests {
     #[test]
     fn a_home_somebody_changed_is_told() {
         let home = std::env::temp_dir().join(format!("lp-dsh-home-{}", std::process::id()));
-        let web = home.join("profiles/web");
+        let web = home.join("profiles").join("web");
         std::fs::create_dir_all(&web).unwrap();
         assert_eq!(check(&home), Ok(()));
         std::fs::write(web.join("cordis.patch.yml"), "[]\n").unwrap();

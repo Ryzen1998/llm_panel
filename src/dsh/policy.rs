@@ -414,12 +414,14 @@ mod tests {
         }
         // the API keys' file: never, whatever the mode or a rule says
         let keys = crate::keys::path().to_string_lossy().into_owned();
-        let cat = AlwaysRule::Command { command: format!("cat {keys}") };
+        let slashed = keys.replace('\\', "/");
+        let cat = AlwaysRule::Command { command: format!("cat {slashed}") };
         for m in ApprovalMode::ALL {
             for (tool, input) in [
                 ("read", json!({"file_path": keys})),
                 ("edit", json!({"file_path": keys})),
-                ("bash", json!({"command": format!("cat {keys}")})),
+                ("bash", json!({"command": format!("cat {slashed}")})),
+                ("pwsh", json!({"command": format!("Get-Content {keys}")})),
                 ("terminal_send", json!({"text": format!("cat {keys}\n")})),
                 ("mcp__files__read", json!({"path": keys})),
                 ("mcp__llm_panel__screenshot", json!({"path": keys})),
@@ -641,7 +643,9 @@ mod odd_calls {
             // once Enter ends it, a line is gone
             assert_eq!(v(&[("su", false), ("ms x", true)], "do it", true, m), Verdict::Allow);
             // keys that edit, complete or call back; history
-            for text in ["ls\u{15}x", "\u{1b}[A", "su\t", "ls\u{7f}", "!!", "^ls^sudo ls", "echo !su"] {
+            // (PowerShell has no `!`)
+            let history: &[&str] = if platform::WINDOWS { &["r", "Invoke-History 3"] } else { &["!!", "^ls^sudo ls", "echo !su"] };
+            for text in ["ls\u{15}x", "\u{1b}[A", "su\t", "ls\u{7f}"].iter().chain(history) {
                 assert!(asks(v(&[], text, true, m)), "{m:?} {text:?}");
             }
             // a line Enter didn't end

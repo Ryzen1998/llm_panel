@@ -226,6 +226,13 @@ fn a_gone_programs_pid_reaches_nobody() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    if counted && platform::proc::there(gone) {
+        // (another program, a virus scanner say, has the ended process open: its pid can't go to
+        // anybody else until it lets go, so its child is still known for its own)
+        println!("the ended process is still open somewhere: nothing to see");
+        platform::proc::signal_all(&[(kid, st)], Sig::Kill);
+        return;
+    }
     platform::proc::signal_group(gone, Sig::Kill);
     platform::proc::signal_group(kid, Sig::Term);
     platform::proc::signal_group(kid, Sig::Kill);

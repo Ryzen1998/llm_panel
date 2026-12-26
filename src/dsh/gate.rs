@@ -397,7 +397,7 @@ mod tests {
         assert!(patch.contains("        search: \"locallm\"\n") && patch.ends_with("\n- id: web\n  config:\n    searchProvider: \"locallm\"\n    fetchProvider: \"locallm\"\n"), "{patch}");
         assert!(patch.contains("        hide: [\"plugin_manager\", \"plugin_market\", \"cordis_inspect\", \"schedule_create\", \"schedule_edit\"]\n"), "{patch}");
         let connect = |n: &str| {
-            let c = Stream::connect(PathBuf::from(gate.address().as_str())).unwrap();
+            let c = Stream::connect(&gate.sock).unwrap();
             write_line(&c, &json!({"type": "hello", "nonce": n, "pid": 1}));
             c
         };

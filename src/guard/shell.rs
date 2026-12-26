@@ -197,6 +197,11 @@ fn parse(line: &str) -> Vec<Item> {
                             i += 1;
                             match c[i] {
                                 '\n' => {}
+                                // (before any other letter it stands for itself: Windows' paths)
+                                x if crate::platform::WINDOWS && !matches!(x, '$' | '`' | '"' | '\\') => {
+                                    p.word.push('\\');
+                                    p.word.push(x);
+                                }
                                 x => p.word.push(x),
                             }
                         }

@@ -51,7 +51,7 @@ const MOST: usize = 64;
 pub struct ShareView {
     /// The setting.
     pub on: bool,
-    /// "off", "windows" (not there yet), "elsewhere" (the profile in use is remote), "starting",
+    /// "off", "elsewhere" (the profile in use is remote), "starting",
     /// "on", "no-tailscale", "taken" (the port, by another program) or "failed".
     pub state: String,
     /// What's wrong, in words, for the last three.
@@ -184,7 +184,7 @@ impl Share {
     pub fn set_on(&self, on: bool, elsewhere: bool) {
         let mut s = self.state();
         (s.on, s.elsewhere) = (on, elsewhere);
-        let want = on && !elsewhere && !platform::WINDOWS;
+        let want = on && !elsewhere;
         if want == s.want {
             return;
         }
@@ -315,9 +315,7 @@ impl Share {
         if s.want {
             (v.model, v.context) = (s.model.id.clone(), s.model.ctx.unwrap_or(0));
         }
-        if platform::WINDOWS {
-            v.state = "windows".into();
-        } else if s.elsewhere {
+        if s.elsewhere {
             v.state = "elsewhere".into();
         } else if s.on && !s.key_error.is_empty() {
             (v.state, v.note) = ("failed".into(), s.key_error.clone());
@@ -501,7 +499,7 @@ fn listen(a: IpAddr, port: u16) -> std::io::Result<TcpListener> {
 /// Ends every connection.
 fn cut(s: &mut State) {
     for (_, c) in std::mem::take(&mut s.conns).into_values() {
-        let _ = c.shutdown(std::net::Shutdown::Both);
+        platform::net::end_connection(&c);
     }
 }
 

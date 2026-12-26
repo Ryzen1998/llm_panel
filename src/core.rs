@@ -2090,7 +2090,7 @@ mod audit_data {
 #[cfg(test)]
 mod saves {
     use super::*;
-    use crate::platform::fs::set_mode;
+    use crate::platform::fs::hold_still;
 
     fn one(id: &str) -> Chat {
         let c = Chat { id: id.into(), title: "Before".into(), messages: vec![Message::user("hello".into(), vec![]), Message { role: "assistant".into(), content: "hi".into(), ..Default::default() }], ..Default::default() };
@@ -2107,9 +2107,9 @@ mod saves {
         let mut core = Core::with(Settings::default(), Repaint::default());
         core.own_server_only();
         core.connected.insert(1);
-        set_mode(&store::chat_dir(), 0o500).unwrap();
+        let held = hold_still(&store::chat_dir(), &c.path());
         core.handle(1, Cmd::Rename { chat_id: c.id.clone(), title: "After".into() });
-        set_mode(&store::chat_dir(), 0o700).unwrap();
+        drop(held);
         assert_eq!(core.unsaved(), ["After"]);
         core.shutdown(false);
         assert!(core.unsaved().is_empty());
@@ -2132,9 +2132,9 @@ mod saves {
             core.handle(1, cmd);
             core.take_out().into_iter().filter_map(|(_, e)| if let Ev::Toast { err, .. } = e { Some(err) } else { None }).collect::<Vec<_>>()
         };
-        set_mode(&store::chat_dir(), 0o500).unwrap();
+        let held = hold_still(&store::chat_dir(), &c.path());
         let failed: Vec<_> = cmds().into_iter().map(&mut said).collect();
-        set_mode(&store::chat_dir(), 0o700).unwrap();
+        drop(held);
         let worked: Vec<_> = cmds().into_iter().map(&mut said).collect();
         c.delete().unwrap();
         assert_eq!((failed, worked), (vec![vec![true]; 3], vec![vec![false]; 3]));
@@ -2148,9 +2148,9 @@ mod saves {
         let mut core = Core::with(Settings::default(), Repaint::default());
         core.own_server_only();
         core.connected.insert(1);
-        set_mode(&store::chat_dir(), 0o500).unwrap();
+        let held = hold_still(&store::chat_dir(), &c.path());
         core.handle(1, Cmd::Delete { chat_id: c.id.clone() });
-        set_mode(&store::chat_dir(), 0o700).unwrap();
+        drop(held);
         let toasts = |core: &mut Core| -> Vec<(String, bool)> { core.take_out().into_iter().filter_map(|(_, e)| if let Ev::Toast { text, err } = e { Some((text, err)) } else { None }).collect() };
         // it's there still, on disk and in the list, and the reason is said
         assert!(c.path().exists() && core.idx(&c.id).is_some());

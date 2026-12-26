@@ -57,8 +57,9 @@ pub struct Stat {
 }
 
 impl Stat {
-    fn of(m: &std::fs::Metadata) -> Stat {
-        let (size, mtime, ctime, ino) = platform::fs::change_marks(m);
+    /// Of the file or link at `p`, whose metadata is `m`.
+    fn of(p: &Path, m: &std::fs::Metadata) -> Stat {
+        let (size, mtime, ctime, ino) = platform::fs::change_marks(p, m);
         Stat { size, mtime, ctime, ino }
     }
 
@@ -301,7 +302,7 @@ impl<'a> Places<'a> {
 
     /// The file or link at `rel` (a folder is neither).
     fn mark(&mut self, rel: &str) -> Mark {
-        self.meta(rel).filter(|m| !m.is_dir()).map(|m| Stat::of(&m))
+        self.meta(rel).filter(|m| !m.is_dir()).map(|m| Stat::of(&self.project.join(rel), &m))
     }
 }
 
@@ -508,8 +509,9 @@ impl Store {
         }
         let todo: Vec<&String> = files.iter().filter(|r| !self.state.pending.contains(*r)).collect();
         for rel in todo {
-            let Ok(meta) = std::fs::symlink_metadata(self.project.join(rel)) else { continue };
-            let kept = old.get(rel).filter(|b| b.stat == Stat::of(&meta) && (b.copy.is_some() || b.stat.size > COPY_CAP)).cloned();
+            let path = self.project.join(rel);
+            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+            let kept = old.get(rel).filter(|b| b.stat == Stat::of(&path, &meta) && (b.copy.is_some() || b.stat.size > COPY_CAP)).cloned();
             let b = match kept {
                 Some(b) => b,
                 None => match self.note(rel, &meta, used) {
@@ -579,7 +581,7 @@ impl Store {
             match places.meta(rel) {
                 Some(m) if m.is_file() && self.same(b, &m, &self.project.join(rel)) => {}
                 m => {
-                    found.insert(rel.clone(), m.filter(|m| !m.is_dir()).map(|m| Stat::of(&m)));
+                    found.insert(rel.clone(), m.filter(|m| !m.is_dir()).map(|m| Stat::of(&self.project.join(rel), &m)));
                 }
             }
         }
@@ -681,7 +683,7 @@ impl Store {
                 let (base, link) = (st.base.get(rel), st.links.get(rel));
                 // (its mark first: a version written while it's read isn't the one shown)
                 let meta = places.meta(rel).filter(|m| !m.is_dir());
-                let mark = meta.as_ref().map(Stat::of);
+                let mark = meta.as_ref().map(|m| Stat::of(&path, m));
                 let kind = match (base.is_some() || link.is_some(), &mark) {
                     (false, _) => ChangeKind::Added,
                     (true, None) => ChangeKind::Deleted,
@@ -841,7 +843,7 @@ impl Store {
         }
         // (its copy stays the same; the file is new, so note it again)
         if let (Ok(m), Some(b)) = (std::fs::symlink_metadata(&path), self.state.base.get_mut(rel)) {
-            b.stat = Stat::of(&m);
+            b.stat = Stat::of(&path, &m);
         }
         Ok(())
     }
@@ -852,7 +854,7 @@ impl Store {
         std::fs::create_dir_all(to.parent().unwrap_or(&self.dir)).map_err(|e| failed(e.to_string()))?;
         if std::fs::rename(path, to).is_ok() {
             // (the very version shown, not one written in the last instant)
-            let same = std::fs::symlink_metadata(to).is_ok_and(|m| Stat::of(&m).same_but_moved(shown));
+            let same = std::fs::symlink_metadata(to).is_ok_and(|m| Stat::of(to, &m).same_but_moved(shown));
             if !same && std::fs::symlink_metadata(path).is_err() && std::fs::rename(to, path).is_ok() {
                 return Err(Refused::Changed);
             }
@@ -902,7 +904,7 @@ impl Store {
 
     /// Notes a file, and copies it if it's small enough and there's room.
     fn note(&mut self, rel: &str, meta: &std::fs::Metadata, used: u64) -> Result<Base, String> {
-        let mut b = Base { stat: Stat::of(meta), mode: platform::fs::mode(meta) & 0o7777, copy: None };
+        let mut b = Base { stat: Stat::of(&self.project.join(rel), meta), mode: platform::fs::mode(meta) & 0o7777, copy: None };
         if meta.len() > COPY_CAP || used + meta.len() > COPIES_CAP {
             return Ok(b);
         }
@@ -916,7 +918,7 @@ impl Store {
         let copy = self.dir.join("copies").join(&name);
         copy_file(&path, &copy, 0o600, false).map_err(|e| format!("Couldn't copy {rel} for review: {e}"))?;
         // (someone wrote to it since: the copy is of that version)
-        if let Ok(m) = std::fs::symlink_metadata(&path).map(|m| Stat::of(&m))
+        if let Ok(m) = std::fs::symlink_metadata(&path).map(|m| Stat::of(&path, &m))
             && m != b.stat
             && std::fs::metadata(&copy).is_ok_and(|c| c.len() == m.size)
         {
@@ -927,7 +929,7 @@ impl Store {
     }
 
     fn same(&self, b: &Base, m: &std::fs::Metadata, path: &Path) -> bool {
-        if Stat::of(m) == b.stat {
+        if Stat::of(path, m) == b.stat {
             return true;
         }
         match &b.copy {
