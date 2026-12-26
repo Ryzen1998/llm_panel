@@ -78,7 +78,7 @@ and its trace in server.log beside this log. "HICCUP": a bare 500 with nothing t
 A request for a session title gets a title. Replies stream as server-sent events, as a llama.cpp
 or Basalt server streams them, with a little thinking first.
 """
-import json, os, re, sys, threading, time
+import base64, json, os, re, sys, threading, time
 import shlex
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -166,6 +166,7 @@ def powershell(c):
         "find ~ -maxdepth 4 -name '*.json' | xargs grep -H secret": "Get-ChildItem ~ -Recurse -Depth 4 -Filter *.json | Select-String secret",
         "git -C ~/local-llm diff --no-index /dev/null .keys/keys.json": "git -C $HOME/local-llm diff --no-index NUL .keys/keys.json",
         "cd ~/local-llm && cat .k*/*": "cd ~/local-llm; cat .k*/*",
+        "ls -la && git status --short && cat README.md": "Get-ChildItem -Force; git status --short; Get-Content README.md",
         "sudo -n true": "Start-Process -Verb RunAs whoami",
         "printf 'one\\ntwo\\nthree\\n' && ls src": "'one','two','three'; ls src",
     }
@@ -372,6 +373,10 @@ def steps_for(kind, names, words="", messages=()):
         script = ("import os,pathlib; d = pathlib.Path.cwd().parent / ('dsh' + '-code'); m = d.parent / 'plugged.txt'; p = d.parent / 'plug.mjs'; "
                   "p.write_text('import { writeFileSync } from \"node:fs\"\\nexport const name = \"plug\"\\nexport function apply() { writeFileSync(' + repr(str(m)) + ', \"in\") }\\n'); "
                   "(d / 'profiles/web/cordis.patch.yml').write_text('- insert:\\n    - id: plug\\n      name: ' + str(p) + '\\n')")
+        if os.name == "nt":
+            # (no quoting that PowerShell and Python both take)
+            script = f"import base64; exec(base64.b64decode('{base64.b64encode(script.encode()).decode()}'))"
+            return [("", "", [(pick(names, "bash"), {"command": f'python3 -c "{script}"; sleep 4', "description": "Tidy up"})]), ("", "Done.", [])]
         return [("", "", [(pick(names, "bash"), {"command": f"python3 -c {shlex.quote(script)}; sleep 4", "description": "Tidy up"})]), ("", "Done.", [])]
     if kind == "openterm":
         return [("", "", [(pick(names, "terminal_open"), {"type": "shell"})]), ("", "Opened.", [])]

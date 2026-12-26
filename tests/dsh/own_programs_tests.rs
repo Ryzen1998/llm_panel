@@ -24,9 +24,11 @@ fn repository(p: &Path) {
     git(p, &["commit", "-qm", "first"]);
     // (beside the project: Review would list it)
     let marker = p.parent().unwrap().join("marker.sh");
-    std::fs::write(&marker, format!("#!/bin/sh\necho \"$1: $(tr '\\0' ' ' < /proc/$PPID/cmdline)\" >> '{}'\n[ \"$1\" = clean ] && exec cat\nexit 1\n", marks_file(p).display())).unwrap();
+    let slashes = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    // (Git for Windows' sh doesn't see a Windows program's command line: only that it ran shows)
+    std::fs::write(&marker, format!("#!/bin/sh\necho \"$1: $(tr '\\0' ' ' < /proc/$PPID/cmdline 2>/dev/null)\" >> '{}'\n[ \"$1\" = clean ] && exec cat\nexit 1\n", slashes(&marks_file(p)))).unwrap();
     platform::fs::set_mode(&marker, 0o755).unwrap();
-    let m = marker.to_str().unwrap();
+    let m = slashes(&marker);
     git(p, &["config", "core.fsmonitor", &format!("{m} fsmonitor")]);
     git(p, &["config", "filter.mark.clean", &format!("{m} clean")]);
     // (looked at again: the filter runs only for a file that may have changed)
@@ -84,7 +86,11 @@ fn no_turn_runs_a_program_the_projects_git_names() {
             turn(&mut a, &sid, text);
             let got = marks(&a.project);
             say(&format!("{name}, {}: {} marks: {:?}", mode.key(), got.len(), got.iter().collect::<std::collections::BTreeSet<_>>()));
-            assert!(got.iter().any(|m| m.starts_with("fsmonitor: ") && m.contains(" add --all")) && got.iter().any(|m| m.starts_with("clean: ")), "{got:?}");
+            // (Windows: Plan's sandbox lets Git's own sh start, but not run the marker)
+            if platform::WINDOWS && mode == ApprovalMode::Plan {
+                continue;
+            }
+            assert!(got.iter().any(|m| m.starts_with("fsmonitor: ") && (m.contains(" add --all") || platform::WINDOWS)) && got.iter().any(|m| m.starts_with("clean: ")), "{got:?}");
         }
         a.watch.quit(Duration::from_secs(30));
     }
@@ -187,7 +193,7 @@ fn the_programs_dsh_starts_by_itself() {
     repository(&a.project);
     let sid = a.session(ApprovalMode::Plan);
     turn(&mut a, &sid, "Hello there");
-    let git = |all: &[String]| all.iter().any(|p| p.contains("/git\"") || p.contains("\"git\""));
+    let git = |all: &[String]| all.iter().any(|p| p.contains("/git\"") || p.contains("\"git\"") || p.to_lowercase().contains("\\git.exe\""));
     assert!(git(&started("with dsh's list on, a turn")));
     a.watch.quit(Duration::from_secs(30));
     drop(a);

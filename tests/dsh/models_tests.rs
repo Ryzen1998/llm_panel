@@ -330,7 +330,9 @@ fn the_agent_never_finds_the_keys() {
 /// terminal of its own, in Review (inside dsh's sandbox) and Turbo.
 #[test]
 fn the_keys_folder_is_empty_for_the_agent() {
-    if !enabled("the_keys_folder_is_empty_for_the_agent") {
+    // (left out on Windows: it has no such wall, which Settings says; what LocalLM does there is refuse
+    // the calls that name the file: `keys::named_by`, tested in the engine)
+    if !enabled("the_keys_folder_is_empty_for_the_agent") || llm_panel_engine::platform::WINDOWS {
         return;
     }
     let file = llm_panel_engine::keys::path();
@@ -389,7 +391,7 @@ fn a_change_of_tools_keeps_the_start_of_a_claude_5_6_request() {
         return;
     }
     let home = std::env::var("HOME").unwrap();
-    assert!(home.contains("/target/"), "this test writes LocalLM's MCP file: a fake HOME only");
+    assert!(crate::in_target(home.as_ref()), "this test writes LocalLM's MCP file: a fake HOME only");
     let file = llm_panel_engine::store::root().join("mcp.json");
     let _ = std::fs::remove_file(&file);
     let mut a = agent("models-tools", "claude", "claude");
@@ -989,5 +991,6 @@ fn a_key_saved_later_calls_for_a_new_start() {
     assert!(!v.walled && !v.exposed());
     let s = Settings { profiles: profiles(), ..Settings::load() };
     s.save().expect("saved");
-    assert!(a.watch.view().exposed());
+    // (on Windows no start would hide it: Settings says so, and dsh isn't started again for nothing)
+    assert_eq!(a.watch.view().exposed(), !llm_panel_engine::platform::WINDOWS);
 }

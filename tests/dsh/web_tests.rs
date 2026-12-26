@@ -28,7 +28,7 @@ fn services(from: usize) -> Vec<String> {
 
 /// Sets the services up as Settings does: `tavily`'s key, `sx` a path of the stand-in.
 fn set_up(tavily: Option<&str>, sx: Option<&str>) {
-    assert!(keys::path().to_string_lossy().contains("/target/"), "a fake HOME only");
+    assert!(crate::in_target(&keys::path()), "a fake HOME only");
     web_search::use_stand_in(PORT, Duration::from_millis(400));
     keys::set_one(keys::TAVILY, tavily).unwrap();
     match sx {
@@ -71,6 +71,8 @@ fn plan_searches_and_opens_pages_with_every_service_and_model() {
     }
     set_up(None, None);
     let mut a = start("web-services");
+    // (the tests before this one asked with a wrong key on purpose)
+    let first = asked().len();
     let words = "Please run scenario:lookup for tomato pests | balcony soil; url http://public.garden.example/tomatoes";
     for mode in [ApprovalMode::Plan, ApprovalMode::Turbo] {
         for route in ["local", "claude"] {
@@ -106,7 +108,7 @@ fn plan_searches_and_opens_pages_with_every_service_and_model() {
     }
     // the requests: basic searches, JSON, each secret to its own service only
     let all = asked();
-    let of = |s: &str| all.iter().filter(|v| v["service"] == s).cloned().collect::<Vec<_>>();
+    let of = |s: &str| all[first..].iter().filter(|v| v["service"] == s).cloned().collect::<Vec<_>>();
     assert!(of("tavily").iter().all(|v| v["key"] == "right" && v["depth"] == "basic"));
     assert!(of("searxng").iter().all(|v| v["password"] == "right" && v["format"] == "json" && v["language"].as_str().is_some_and(|l| l.len() >= 2)));
     assert!(of("duckduckgo").iter().all(|v| v["auth"] == false));
@@ -135,6 +137,9 @@ fn nothing_leaked(name: &str) {
     let mine = llm_panel_engine::platform::proc::descendants(std::process::id() as i32);
     assert!(!mine.is_empty());
     for (pid, _) in mine {
+        // (where there's no /proc, the command lines alone)
+        let line = llm_panel_engine::platform::proc::cmdline(pid).unwrap_or_default();
+        assert!(!String::from_utf8_lossy(&line).contains(TAVILY) && !String::from_utf8_lossy(&line).contains(PASSWORD), "command line of {pid}");
         for part in ["environ", "cmdline"] {
             let b = std::fs::read(format!("/proc/{pid}/{part}")).unwrap_or_default();
             assert!(!String::from_utf8_lossy(&b).contains(TAVILY) && !String::from_utf8_lossy(&b).contains(PASSWORD), "{part} of {pid}");

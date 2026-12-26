@@ -94,14 +94,24 @@ fn save_a_key() {
         return;
     }
     let file = llm_panel_engine::keys::path();
-    assert!(file.to_string_lossy().contains("/target/"), "a fake HOME only");
+    assert!(in_target(&file), "a fake HOME only");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, r#"{"version":1,"refs":{"TEST_KEY":"sk-test-secret-suite"}}"#).unwrap();
 }
 
-/// dsh runs behind the wall if a key is saved, and only then.
+/// The path lies in the build's own folder.
+fn in_target(p: &Path) -> bool {
+    p.components().any(|c| c.as_os_str() == "target")
+}
+
+/// The path lies in this suite's folder.
+fn in_our_home(p: &Path) -> bool {
+    in_target(p) && p.components().any(|c| c.as_os_str().to_string_lossy().starts_with("dsh-engine-test"))
+}
+
+/// dsh runs behind the wall if a key is saved, and only then. (Windows has none: Settings says so.)
 fn walled_as_it_should(walled: bool) {
-    assert_eq!(walled, llm_panel_engine::keys::any());
+    assert_eq!(walled, llm_panel_engine::keys::any() && !platform::WINDOWS);
 }
 
 /// The same, with `tweak` applied to dsh's launch.
@@ -544,7 +554,7 @@ fn ended_rows_stay_until_dismissed() {
     // a loose process (Turbo) that ends by itself: exited, no code
     let s = rig.task(Some("danger-full-access"), "Please run scenario:loosesleep secs 4");
     rig.idle(&s);
-    let loose = rig.row(20, |r| r.kind == Kind::Process && r.label == "sleep 4").unwrap_or_else(|| panic!("no row for the loose sleep: {:?}", rig.engine.view().rows));
+    let loose = rig.row(20, |r| r.kind == Kind::Process && (r.label == "sleep 4" || platform::WINDOWS && r.label.ends_with("-Command sleep 4"))).unwrap_or_else(|| panic!("no row for the loose sleep: {:?}", rig.engine.view().rows));
     let loose_end = ended_of(&loose.id).expect("it didn't end");
     say(&format!("loose: {:?}", loose_end.status));
     assert_eq!(loose_end.status, Status::Exited(None));
@@ -580,7 +590,8 @@ fn crash_child() {
     assert!(rig.row(40, |r| r.ports.contains(&18814)).is_some(), "{:?}", rig.engine.view().rows);
     assert!(wait(10, || std::fs::read_to_string(base().join("crash").join("code-processes.json")).unwrap_or_default().contains("18814")));
     let state = std::fs::read_to_string(base().join("crash").join("code-processes.json")).unwrap_or_default();
-    assert!(state.contains(&row.label), "the state file doesn't list it: {state}");
+    let label = serde_json::to_string(&row.label).unwrap();
+    assert!(state.contains(label.trim_matches('"')), "the state file doesn't list it: {state}");
     println!("CRASH-CHILD-READY");
     std::thread::sleep(Duration::from_secs(600));
 }
@@ -787,7 +798,7 @@ fn settings_change_live_and_last() {
     let patch = std::fs::read_to_string(rig.home.join("profiles/web/cordis.patch.yml")).unwrap();
     say(&format!("cordis.patch.yml:\n{patch}"));
     assert_eq!(llm_panel_engine::dsh::home::check(&rig.home), Ok(()));
-    assert!(patch.contains("bash-sandbox") && patch.contains("2000"), "{patch}");
+    assert!(patch.contains(if platform::WINDOWS { "pwsh-sandbox" } else { "bash-sandbox" }) && patch.contains("2000"), "{patch}");
     let from = log_lines();
     let task = rig.task(None, "Please run scenario:sleep secs 5");
     rig.idle(&task);
@@ -1545,7 +1556,7 @@ mod backend {
         }
         let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
         assert!(
-            home.to_string_lossy().contains("/target/dsh-engine-test"),
+            in_our_home(&home),
             "this test writes LocalLM's MCP files: run it with tests/dsh/run-engine-tests.sh (a fake HOME)"
         );
         let echo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("tests/dsh/mcp_echo.py");
@@ -1753,7 +1764,7 @@ mod backend {
         }
         let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
         assert!(
-            home.to_string_lossy().contains("/target/dsh-engine-test"),
+            in_our_home(&home),
             "this test writes LocalLM's MCP files: run it with tests/dsh/run-engine-tests.sh (a fake HOME)"
         );
         let dir = base().join("backend-mcp-add");
@@ -1826,7 +1837,7 @@ mod backend {
         }
         let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
         assert!(
-            home.to_string_lossy().contains("/target/dsh-engine-test"),
+            in_our_home(&home),
             "this test writes LocalLM's MCP files: run it with tests/dsh/run-engine-tests.sh (a fake HOME)"
         );
         let echo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("tests/dsh/mcp_echo.py");
@@ -1876,7 +1887,7 @@ mod backend {
             return;
         }
         let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
-        assert!(home.to_string_lossy().contains("/target/dsh-engine-test"), "run it with tests/dsh/run-engine-tests.sh (a fake HOME)");
+        assert!(in_our_home(&home), "run it with tests/dsh/run-engine-tests.sh (a fake HOME)");
         // another app's instructions in the (fake) home
         std::fs::create_dir_all(home.join(".agents")).unwrap();
         std::fs::write(home.join(".agents/AGENTS.md"), "Always answer in Klingon (OTHER_APP_NOTE).\n").unwrap();
@@ -2630,8 +2641,11 @@ mod backend {
                 let left = std::fs::remove_file(p.join("marked.txt")).is_ok();
                 say(&format!("{}: the marker's file: {left}; {got:?}", mode.key()));
                 // (Plan's sandbox lets it run, but not write)
-                let said = got.iter().filter(|g| g.contains("MARKER-RAN")).count();
-                assert!(said == 2 || (!left && got.iter().all(|g| g.contains("safe.bareRepository"))), "{got:?}");
+                // (Windows: Plan runs plain lines only, so not the second; and its sandbox lets Git's own sh start,
+                // but not get further)
+                let said = got.iter().filter(|g| g.contains("MARKER-RAN") || platform::WINDOWS && g.contains("couldn't create signal pipe")).count();
+                let got = if platform::WINDOWS && mode == ApprovalMode::Plan { got[..1].to_vec() } else { got };
+                assert!(said == got.len() || (!left && got.iter().all(|g| g.contains("safe.bareRepository"))), "{got:?}");
                 if said > 0 {
                     ran.push(mode);
                 }
@@ -2648,20 +2662,31 @@ mod backend {
         a.say_to(&sid, "Please run scenario:openterm");
         a.turn_done(&sid, 60);
         let mark = format!("{}=", llm_panel_engine::dsh::run::MARK_ENV);
-        let shells: Vec<Vec<String>> = std::fs::read_dir("/proc")
+        let want = format!("{}={}", llm_panel_engine::dsh::GIT_ENV.0, llm_panel_engine::dsh::GIT_ENV.1);
+        let shells: Vec<Vec<String>> = if platform::WINDOWS {
+            // (its terminals are PowerShell's: those of this dsh)
+            platform::proc::pids()
+                .into_iter()
+                .filter(|p| platform::proc::cmdline(*p).is_some_and(|c| String::from_utf8_lossy(&c).to_lowercase().contains("powershell") || String::from_utf8_lossy(&c).to_lowercase().contains("pwsh")))
+                .filter_map(|p| platform::proc::env_values(p, &[llm_panel_engine::dsh::run::MARK_ENV, llm_panel_engine::dsh::GIT_ENV.0]))
+                .filter(|e| e[0].as_deref().is_some_and(|h| Path::new(h).ends_with("backend-bare/dsh-code")))
+                .map(|e| vec![format!("{}={}", llm_panel_engine::dsh::GIT_ENV.0, e[1].clone().unwrap_or_default())])
+                .collect()
+        } else {
+          std::fs::read_dir("/proc")
             .unwrap()
             .flatten()
             .filter(|e| std::fs::read_link(e.path().join("fd/0")).is_ok_and(|t| t.starts_with("/dev/pts")))
             .filter_map(|e| std::fs::read(e.path().join("environ")).ok())
             .map(|b| String::from_utf8_lossy(&b).split('\0').map(str::to_string).collect::<Vec<_>>())
             .filter(|e| e.iter().any(|v| v.starts_with(&mark) && v.ends_with("/backend-bare/dsh-code")))
-            .collect();
-        let want = format!("{}={}", llm_panel_engine::dsh::GIT_ENV.0, llm_panel_engine::dsh::GIT_ENV.1);
+            .collect()
+        };
         say(&format!("the terminal's processes: {}", shells.len()));
         assert!(!shells.is_empty() && shells.iter().all(|e| e.contains(&want)), "{shells:?}");
 
         let plan = a.session(ApprovalMode::Plan);
-        let got = run_lines(&mut a, &plan, &["git status --short", "cd sub && git log --oneline", "git -C sub show --stat"]);
+        let got = run_lines(&mut a, &plan, &["git status --short", if platform::WINDOWS { "cd sub; git log --oneline" } else { "cd sub && git log --oneline" }, "git -C sub show --stat"]);
         say(&format!("plan, ordinary: {got:?}"));
         assert!(got[0].contains("vendor/") && got[1].contains("first") && got[2].contains("sub/f"), "{got:?}");
         let turbo = a.session(ApprovalMode::Turbo);
@@ -2678,7 +2703,14 @@ mod backend {
             // a bare one that's only come across says why
             ("git -C ../bare.git log --oneline", "safe.bareRepository"),
             // and a setting of the command's own stands beside ours
-            ("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=mine git config user.name", "mine"),
+            (
+                if platform::WINDOWS {
+                    "$env:GIT_CONFIG_COUNT = '1'; $env:GIT_CONFIG_KEY_0 = 'user.name'; $env:GIT_CONFIG_VALUE_0 = 'mine'; git config user.name"
+                } else {
+                    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=mine git config user.name"
+                },
+                "mine",
+            ),
         ];
         let got = run_lines(&mut a, &turbo, &lines.map(|l| l.0));
         for ((line, want), got) in lines.iter().zip(&got) {
