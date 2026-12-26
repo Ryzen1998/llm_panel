@@ -192,12 +192,7 @@ pub fn stand_in(l: &Launch) -> Result<Child, String> {
     let exe = std::env::current_exe().map_err(|e| format!("Couldn't start the stand-in: {e}"))?;
     let mut c = Command::new(exe);
     c.env("LLM_PANEL_QT_TOOL", &l.title).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        c.process_group(0);
-    }
-    c.spawn().map_err(|e| format!("Couldn't start the stand-in: {e}"))
+    platform::proc::spawn_group(&mut c).map_err(|e| format!("Couldn't start the stand-in: {e}"))
 }
 
 /// What quitting would leave running: the local model
@@ -356,18 +351,13 @@ mod tests {
         let mut opened = Vec::new();
         let mut c = Command::new("sleep");
         c.arg("30");
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            c.process_group(0);
-        }
-        opened.push(("OpenCode — proj".to_string(), c.spawn().unwrap()));
+        opened.push(("OpenCode — proj".to_string(), platform::proc::spawn_group(&mut c).unwrap()));
         assert_eq!(running(Some("Scripted model"), &mut opened, true), ["Local model (Scripted model)", "OpenCode — proj"]);
         let pid = opened[0].1.id() as i32;
         stop_all(&mut opened, true);
         assert!(opened.is_empty());
         // (dropped unwaited, it stays a zombie of this process: ended all the same)
-        let ended = || std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.rsplit(") ").next().is_some_and(|r| r.starts_with('Z') || r.starts_with('X')));
+        let ended = || !platform::proc::running(pid);
         let t0 = std::time::Instant::now();
         while !ended() {
             assert!(t0.elapsed() < std::time::Duration::from_secs(5), "the tool's group got the signal");

@@ -1799,8 +1799,7 @@ mod backend {
         may.sort();
         assert_eq!(held, may);
         for p in &held {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(p).unwrap().permissions().mode() & 0o077, 0, "{}", p.display());
+            assert_eq!(platform::fs::mode(&std::fs::metadata(p).unwrap()) & 0o077, 0, "{}", p.display());
         }
 
         // off again, in the same session
@@ -2046,7 +2045,7 @@ mod backend {
         std::fs::create_dir_all(log.parent().unwrap()).unwrap();
         let _ = std::fs::remove_file(&log);
         let theirs = PathBuf::from(std::env::var("LLM_PANEL_DSH_LLM_LOG").unwrap()).with_file_name("server.log");
-        std::os::unix::fs::symlink(theirs, &log).unwrap();
+        platform::fs::symlink(&theirs, &log).unwrap();
         let (from, evs) = (log_lines(), a.evs.len());
         a.send(Cmd::SendMessage { session_id: sid.clone(), content: "CARDFULL and this one?".into(), images: vec![picture(900, 900)] });
         a.turn_done(&sid, 60);

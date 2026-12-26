@@ -36,32 +36,13 @@ fn check() -> Result<(), String> {
 /// HOME is not the account's real home (a test's or a try-out's own).
 pub fn not_real_home() -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|_| "no HOME".to_string())?;
-    #[cfg(unix)]
-    if let Some(real) = real_home() {
+    if let Some(real) = llm_panel_engine::platform::user::real_home() {
         let same = |a: &str, b: &str| std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b);
         if same(&home, &real) || home.trim_end_matches('/') == real.trim_end_matches('/') {
             return Err(format!("refusing: HOME is your real home ({real}); use a fake one"));
         }
     }
-    #[cfg(not(unix))]
-    let _ = home;
     Ok(())
-}
-
-/// The account's home from the password database, whatever HOME says.
-#[cfg(unix)]
-fn real_home() -> Option<String> {
-    // SAFETY: getpwuid_r writes into our buffer; the strings are read before it goes away
-    unsafe {
-        let mut pw: libc::passwd = std::mem::zeroed();
-        let mut out: *mut libc::passwd = std::ptr::null_mut();
-        let mut buf = vec![0 as libc::c_char; 16384];
-        let r = libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut out);
-        if r != 0 || out.is_null() || pw.pw_dir.is_null() {
-            return None;
-        }
-        Some(std::ffi::CStr::from_ptr(pw.pw_dir).to_string_lossy().into_owned())
-    }
 }
 
 fn write() -> Result<usize, String> {

@@ -1710,6 +1710,7 @@ mod tests {
     use llm_panel_engine::daemon;
     use llm_panel_engine::store::Message;
     use std::path::PathBuf;
+    use llm_panel_engine::platform;
     use std::process::Command;
 
     /// Runs `body` in a child process with its own HOME and XDG_RUNTIME_DIR; the parent checks it
@@ -2241,8 +2242,10 @@ mod tests {
 
     /// What Start runs in a test's home: this test binary, as the scripted model server.
     fn install_test_launchers() {
+        // (Windows: the built window's program stands in, since a test's own main can't)
+        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/release/locallm-app.exe");
         let exe = fake_server::shell_word(&std::env::current_exe().unwrap().to_string_lossy());
-        fake_server::install_launchers(&format!("{exe} --exact session::tests::scripted_model_server --nocapture --test-threads=1 --")).unwrap();
+        fake_server::install_launchers(&format!("{exe} --exact session::tests::scripted_model_server --nocapture --test-threads=1 --"), &app).unwrap();
     }
 
     /// Not a test: the scripted model server, when a launcher runs this binary as one.
@@ -2261,7 +2264,7 @@ mod tests {
     }
 
     fn running(pid: u32) -> bool {
-        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| !r.trim_start().starts_with('Z')))
+        platform::proc::running(pid as i32)
     }
 
     #[test]
@@ -2558,8 +2561,7 @@ mod tests {
 
     /// A tool that opens as `sleep` in a process group of its own, as a terminal is started.
     fn sleeper(_: &tools::Launch) -> Result<Child, String> {
-        use std::os::unix::process::CommandExt;
-        Command::new("sleep").arg("30").process_group(0).spawn().map_err(|e| e.to_string())
+        platform::proc::spawn_group(Command::new("sleep").arg("30")).map_err(|e| e.to_string())
     }
 
     #[test]
@@ -2605,7 +2607,7 @@ mod tests {
             // "Stop them and quit": each tool's group is signalled, and the desktop is told
             t.s.shutdown(true);
             t.pump();
-            let ended = || std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.rsplit(") ").next().is_some_and(|r| r.starts_with('Z') || r.starts_with('X')));
+            let ended = || !platform::proc::running(pid);
             let t0 = Instant::now();
             while !ended() {
                 assert!(t0.elapsed() < Duration::from_secs(5), "OpenCode's stand-in was stopped");

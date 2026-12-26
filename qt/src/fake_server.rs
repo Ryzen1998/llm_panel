@@ -13,6 +13,7 @@
 //!
 //! It also stands in for a local model server, as a process of its own (`serve_as_model`): under
 //! test, Start runs it from launchers in the fake home (`install_launchers`), never a real server.
+use llm_panel_engine::platform;
 use llm_panel_engine::server;
 use llm_panel_engine::store::{self, ModelProfile};
 use serde_json::{Value, json};
@@ -69,8 +70,20 @@ pub fn free_port() -> u16 {
 /// Under test, what Start runs in the fake home: `start-server.sh` (a Basalt profile's launcher)
 /// and `llama.cpp/current/llama-server` (a llama.cpp profile's) both start the scripted model
 /// server, `exe` being the shell words that run it, so that no Start under test reaches a real one.
-pub fn install_launchers(exe: &str) -> io::Result<()> {
+///
+/// On Windows Start runs `basalt.exe` and `llama-server.exe` themselves: there they are copies of
+/// `program`, the window's program, which looks at its own name ([`named_as_engine`]).
+pub fn install_launchers(exe: &str, program: &Path) -> io::Result<()> {
     let root = store::root();
+    if platform::WINDOWS {
+        for to in ["basalt/bin/basalt.exe", "llama.cpp/current/llama-server.exe"] {
+            let to = root.join(to);
+            std::fs::create_dir_all(to.parent().unwrap_or(&root))?;
+            let _ = std::fs::remove_file(&to);
+            std::fs::hard_link(program, &to).or_else(|_| std::fs::copy(program, &to).map(|_| ()))?;
+        }
+        return Ok(());
+    }
     let start = format!(
         "#!/bin/sh\n# LocalLM under test: the scripted model server, never a real one\nexport LLM_PANEL_QT_SERVE=1\nexec {exe} -m serve.server --port \"$PORT\" --ctx \"$CTX\"\n"
     );
@@ -79,6 +92,44 @@ pub fn install_launchers(exe: &str) -> io::Result<()> {
                  PORT=; CTX=\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --port) PORT=$2; shift ;;\n    -c) CTX=$2; shift ;;\n  esac\n  shift\ndone\n\
                  export PORT CTX\nexec \"$(dirname \"$0\")/../../start-server.sh\"\n";
     write_launcher(&root.join("llama.cpp").join("current").join("llama-server"), llama)
+}
+
+/// This program under an engine's name ([`install_launchers`]): it's the scripted model server.
+pub fn named_as_engine() -> Option<i32> {
+    let me = std::env::current_exe().ok()?;
+    let name = me.file_stem()?.to_string_lossy().into_owned();
+    if !platform::WINDOWS || !matches!(name.as_str(), "basalt" | "llama-server") {
+        return None;
+    }
+    if crate::demo::not_real_home().is_err() {
+        return Some(2);
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if name == "llama-server" || args.first().is_some_and(|a| a == "-m") {
+        return Some(serve_as_model());
+    }
+    // (as Basalt's own program does: the server is a process under it)
+    let after = |flag: &str| args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone()).unwrap_or_default();
+    let mut c = platform::command(&me);
+    c.args(["-m", "serve.server", "--port", &after("--port"), "--ctx", &after("--max-context")]);
+    Some(c.status().ok().and_then(|s| s.code()).unwrap_or(1))
+}
+
+/// Waits until the process that started this one is gone.
+fn outlive_parent() {
+    #[cfg(unix)]
+    {
+        let parent = std::os::unix::process::parent_id();
+        while std::os::unix::process::parent_id() == parent {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    #[cfg(not(unix))]
+    if let Some((parent, _)) = platform::proc::stat(std::process::id() as i32) {
+        while platform::proc::running(parent) {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
 }
 
 fn write_launcher(path: &Path, text: &str) -> io::Result<()> {
@@ -112,7 +163,7 @@ pub fn serve_as_model() -> i32 {
     let args: Vec<String> = std::env::args().collect();
     let after = |flag: &str| args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone());
     let port: u16 = after("--port").and_then(|p| p.parse().ok()).unwrap_or(0);
-    let ctx: u64 = after("--ctx").and_then(|c| c.parse().ok()).unwrap_or(131_072);
+    let ctx: u64 = after("--ctx").or_else(|| after("-c")).and_then(|c| c.parse().ok()).unwrap_or(131_072);
     say(&format!("scripted model server (pid {}): a stand-in for tests, with no model and no GPU", std::process::id()));
     if port == 0 || port == server::PORT {
         say(&format!("error: refusing port {port}: under test, never the model server's"));
@@ -130,19 +181,11 @@ pub fn serve_as_model() -> i32 {
             return 1;
         }
     };
-    #[cfg(unix)]
-    {
-        let parent = std::os::unix::process::parent_id();
-        std::thread::spawn(move || {
-            loop {
-                std::thread::sleep(Duration::from_millis(250));
-                if std::os::unix::process::parent_id() != parent {
-                    std::thread::sleep(linger());
-                    std::process::exit(0);
-                }
-            }
-        });
-    }
+    std::thread::spawn(|| {
+        outlive_parent();
+        std::thread::sleep(linger());
+        std::process::exit(0);
+    });
     let load = Duration::from_millis(std::env::var("LLM_PANEL_QT_FAKE_LOAD_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1500));
     let started = Instant::now();
     std::thread::spawn(move || {
@@ -162,13 +205,7 @@ pub fn serve_as_model() -> i32 {
 /// window that opened it does, or on a signal (quitting's "Quit and stop them"). Returns the exit
 /// code.
 pub fn stand_in_tool() -> i32 {
-    #[cfg(unix)]
-    {
-        let parent = std::os::unix::process::parent_id();
-        while std::os::unix::process::parent_id() == parent {
-            std::thread::sleep(Duration::from_millis(250));
-        }
-    }
+    outlive_parent();
     std::thread::sleep(linger());
     0
 }

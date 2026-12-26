@@ -172,6 +172,7 @@ bool Tools::desktopDark()
     if (!m_asked) {
         m_asked = true;
         connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, &Tools::desktopDarkChanged);
+#ifndef Q_OS_WIN // (no portal there: Qt's answer is Windows' own setting)
         QDBusConnection bus = QDBusConnection::sessionBus();
         if (bus.isConnected()) {
             bus.connect(kPortal, kPortalPath, kPortalSettings, QStringLiteral("SettingChanged"), this, SLOT(portalSaid(QDBusMessage)));
@@ -189,6 +190,7 @@ bool Tools::desktopDark()
                 });
             }
         }
+#endif
     }
     if (m_scheme < 0)
         return QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;

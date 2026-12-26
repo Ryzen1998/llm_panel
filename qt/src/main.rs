@@ -1,6 +1,8 @@
 //! LocalLM's window in Qt Quick (CLAUDE.md, "Qt app"). The engine is `llm_panel_engine`; this crate adds the QML screens, the
 //! QObjects they use, the chat thread that runs the engine's core for them, and artifacts inside
 //! the window (Qt WebEngine, feature `webengine`).
+// (Windows: a windowed program, which gets no console of its own)
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 #![recursion_limit = "256"] // the Code screen's `json!` blocks
 mod app;
 mod app_window;
@@ -45,6 +47,8 @@ mod vendors;
 use llm_panel_engine::{daemon, platform};
 
 fn main() {
+    // the platform's own hidden helpers (Windows: the one that sends a Ctrl+C to a console)
+    platform::run_helper_if_asked(&std::env::args().skip(1).collect::<Vec<_>>());
     match std::env::args().nth(1).as_deref() {
         // LocalLM's own MCP server, as the Code screen's coding agent runs it
         Some(a) if a == llm_panel_engine::plan::MCP_ARG => llm_panel_engine::plan::mcp_main(),
@@ -53,6 +57,12 @@ fn main() {
             return;
         }
         Some("--demo-data") => std::process::exit(demo::run()),
+        // at login on Windows: the daemon with no console (`desktop::install_autostart`)
+        Some("daemon") if platform::WINDOWS => {
+            platform::user::init_home();
+            platform::direct::init();
+            std::process::exit(daemon::run().map_or(1, |_| 0));
+        }
         // an installed app's own window: the artifact alone, no chat, no model
         Some("--app") => std::process::exit(app_window::run(&std::env::args().nth(2).unwrap_or_default())),
         _ => {}
@@ -60,6 +70,9 @@ fn main() {
     // the data folder is `$HOME/local-llm` (on Windows `HOME` becomes `%USERPROFILE%` if unset)
     platform::user::init_home();
     platform::direct::init();
+    if let Some(code) = fake_server::named_as_engine() {
+        std::process::exit(code);
+    }
     // under test, Start runs this program as the scripted model server (`fake_server.rs`)
     if std::env::var_os("LLM_PANEL_QT_SERVE").is_some() {
         if std::env::var_os("LLM_PANEL_QT_FAKE").is_none() || demo::not_real_home().is_err() {
@@ -101,6 +114,8 @@ fn main() {
             start::ffi::raise_window();
         });
     }
+    // (Windows: the taskbar groups the window with the Start menu's shortcut)
+    let _ = platform::launcher::set_app_id("LocalLM");
     cxx_qt::init_crate!(cxx_qt_lib);
     cxx_qt::init_crate!(llm_panel_qt);
     cxx_qt::init_qml_module!("LlmPanel");

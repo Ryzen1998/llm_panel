@@ -899,6 +899,7 @@ mod tests {
 mod audit_data {
     use super::*;
 
+    #[cfg(unix)]
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("lp-store-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -906,6 +907,7 @@ mod audit_data {
         d
     }
 
+    #[cfg(unix)]
     const MINE: &str = r#"{"profiles":[{"name":"My remote","is_remote":true,"api_key":"sk-secret","model":"m"}],"system":"be brief"}"#;
 
     /// A file that can't be read is never replaced, and is used again once it can be.

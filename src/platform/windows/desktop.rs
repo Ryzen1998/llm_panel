@@ -3,7 +3,7 @@
 
 use super::win::wide;
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -83,46 +83,32 @@ fn ico_bytes() -> Vec<u8> {
     ico
 }
 
-/// `s` inside single quotes for PowerShell (a quote inside is doubled).
-fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
-}
+/// LocalLM's AppUserModelID: its window's and its shortcut's, so the taskbar shows them as one.
+pub const APP_ID: &str = "LocalLM";
 
-/// Puts LocalLM in the Start menu: a shortcut to `exe`, with an icon file written next to it.
-/// (`home` and the Linux icon aren't needed.)
+/// Puts LocalLM in the Start menu: a shortcut to the window's program beside `exe` (the command would
+/// open a console with it), with an icon file written next to it. (`home` and the Linux icon aren't
+/// needed.)
 pub fn install_launcher(_home: &Path, exe: &Path, _icon: &Path) {
     let Some(dir) = exe.parent() else { return };
-    let ico = dir.join("llm-panel.ico");
+    let ico = dir.join("locallm.ico");
     let _ = std::fs::write(&ico, ico_bytes());
-    let Some(appdata) = std::env::var_os("APPDATA") else { return };
-    let programs = PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs");
+    let Some(programs) = super::launcher::known_folders().0 else { return };
     let _ = std::fs::create_dir_all(&programs);
-    let lnk = programs.join("LLM Panel.lnk");
-    // WScript.Shell makes .lnk files; PowerShell is on every Windows 10 and 11
-    let script = format!(
-        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut({}); $s.TargetPath = {}; $s.WorkingDirectory = {}; $s.IconLocation = {}; $s.Description = 'Chat with a local model'; $s.Save()",
-        ps_quote(&lnk.to_string_lossy()),
-        ps_quote(&exe.to_string_lossy()),
-        ps_quote(&dir.to_string_lossy()),
-        ps_quote(&ico.to_string_lossy())
-    );
-    let _ = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let _ = super::launcher::shortcut(&programs.join("LocalLM.lnk"), &dir.join("locallm-app.exe"), "", dir, &ico, "Chat with a local model", APP_ID);
 }
 
 /// Starts `exe daemon` at every login: a value in the user's `Run` key (no administrator needed).
 /// Returns what to tell the user. (`locked_exit` is for systemd's restart rule; Windows doesn't
 /// restart it.)
 pub fn install_autostart(exe: &Path, _locked_exit: i32) -> Result<Vec<String>, String> {
+    // (the window's program: a windowed one, so no console stays open with it)
+    let app = exe.with_file_name("locallm-app.exe");
+    let exe = if app.is_file() { app } else { exe.to_path_buf() };
     let exe = exe.to_str().ok_or_else(|| format!("the binary's path isn't valid text: {}", exe.display()))?;
     let command = format!("\"{exe}\" daemon");
     let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
-    let name = wide("LLM Panel daemon");
+    let name = wide("LocalLM daemon");
     let data = wide(&command);
     // SAFETY: NUL-terminated strings; the data's size in bytes includes the NUL
     let r = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32) };
@@ -130,7 +116,7 @@ pub fn install_autostart(exe: &Path, _locked_exit: i32) -> Result<Vec<String>, S
         return Err(format!("couldn't write the Run entry: {}", std::io::Error::from_raw_os_error(r as i32)));
     }
     Ok(vec![
-        format!("added \"LLM Panel daemon\" to HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run (runs {command})"),
+        format!("added \"LocalLM daemon\" to HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run (runs {command})"),
         "it starts at your next login; to start it now:   locallm daemon".into(),
         "to undo: Task Manager → Startup apps, or delete that value with regedit".into(),
     ])
