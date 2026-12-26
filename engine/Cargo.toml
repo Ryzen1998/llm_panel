@@ -101,5 +101,10 @@ name = "setup_all"
 path = "../tests/setup_all.rs"
 
 [[test]]
+name = "setup_windows"
+path = "../tests/setup_windows.rs"
+harness = false
+
+[[test]]
 name = "vendors"
 path = "../tests/vendors.rs"

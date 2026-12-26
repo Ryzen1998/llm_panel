@@ -103,9 +103,17 @@ exec .venv/bin/python -B {STAND_IN} -m serve.server "$@"
 LOCK = 'version = 1\nrevision = 3\nrequires-python = "==3.12.*"\n\n[[package]]\nname = "basalt"\nversion = "0.8.0"\nsource = { virtual = "." }\n'
 PROJECT = '[project]\nname = "basalt"\nversion = "0.8.0"\nrequires-python = "==3.12.*"\ndependencies = []\n'
 b = tgz(web / "basalt-linux-x64.tar.gz", {"basalt/bin/basalt": (LAUNCH, 0o755), "basalt/pyproject.toml": (PROJECT, 0o644), "basalt/uv.lock": (LOCK, 0o644), "basalt/BUILD.json": ('{"version": "0.8.0"}', 0o644)})
+basalt_name = "basalt-linux-x64.tar.gz"
+if os.name == "nt":
+    # (tests/setup_windows.rs: its own program stands in for basalt.exe)
+    basalt_name = "basalt-windows-x64.zip"
+    with zipfile.ZipFile(web / basalt_name, "w") as z:
+        z.write(os.environ["STAND_IN_EXE"], "basalt/bin/basalt.exe")
+        for n, t in {"pyproject.toml": PROJECT, "uv.lock": LOCK, "BUILD.json": '{"version": "0.11.0"}'}.items(): z.writestr("basalt/" + n, t)
+    b = (web / basalt_name).read_bytes()
 basalt_sha = hashlib.sha256(b).hexdigest()
 with zipfile.ZipFile(web / "cublas.whl", "w") as z:
-    for n in ("libcublas.so.13", "libcublasLt.so.13"): z.writestr("nvidia/cublas/lib/" + n, b"made up")
+    for n in ("libcublas.so.13", "libcublasLt.so.13", "cublas64_13.dll", "cublasLt64_13.dll"): z.writestr("nvidia/cublas/lib/" + n, b"made up")
 (web / "qwen").mkdir(); (web / "qwen/Qwen4-35B-A3B-Unbound-NVFP4.basalt").write_bytes(os.urandom(4_000_000))
 
 # npm: dsh and two packages of its, one with an install script that must never run
@@ -115,7 +123,7 @@ if (process.argv[2] === "--version") { console.log("0.3.0-rc.2"); process.exit(0
 console.error("a stand-in"); process.exit(1);
 '''
 js = lambda **k: (json.dumps(k), 0o644)
-npm = {"@deepseek-ai/dsh": ("0.3.0-rc.2", {"package/bin/dsh.js": (DSH, 0o755), "package/package.json": js(name="@deepseek-ai/dsh", version="0.3.0-rc.2", bin={"dsh": "bin/dsh.js"}, dependencies={"small-one": "1.0.0", "small-two": "1.0.0"})}),
+npm = {"@deepseek-ai/dsh": ("0.3.0-rc.2", {"package/bin/dsh.js": (DSH, 0o755), "package/lib/bin.js": (DSH, 0o755), "package/package.json": js(name="@deepseek-ai/dsh", version="0.3.0-rc.2", bin={"dsh": "bin/dsh.js"}, dependencies={"small-one": "1.0.0", "small-two": "1.0.0"})}),
        "small-one": ("1.0.0", {"package/index.js": ("module.exports = 1\n", 0o644), "package/package.json": js(name="small-one", version="1.0.0")}),
        "small-two": ("1.0.0", {"package/index.js": ("module.exports = 2\n", 0o644), "package/package.json": js(name="small-two", version="1.0.0", scripts={"install": "touch \"$HOME/script-ran\""})})}
 lock = {"name": "locallm-dsh", "lockfileVersion": 3, "requires": True, "packages": {"": {"name": "locallm-dsh", "dependencies": {"@deepseek-ai/dsh": "0.3.0-rc.2"}}}}
@@ -167,8 +175,8 @@ class H(http.server.BaseHTTPRequestHandler):
 
 s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
 at = f"http://127.0.0.1:{s.server_port}"
-(web / "basalt.json").write_text(json.dumps({"assets": [{"name": "basalt-linux-x64.tar.gz", "browser_download_url": at + "/basalt-linux-x64.tar.gz", "digest": "sha256:" + basalt_sha}]}))
-(web / "cublas.json").write_text(json.dumps({"urls": [{"filename": "nvidia_cublas-13-py3-none-manylinux_2_27_x86_64.whl", "url": at + "/cublas.whl", "digests": {"sha256": hashlib.sha256((web / "cublas.whl").read_bytes()).hexdigest()}}]}))
+(web / "basalt.json").write_text(json.dumps({"assets": [{"name": basalt_name, "browser_download_url": at + "/" + basalt_name, "digest": "sha256:" + basalt_sha}]}))
+(web / "cublas.json").write_text(json.dumps({"urls": [{"filename": f"nvidia_cublas-13-py3-none-{o}.whl", "url": at + "/cublas.whl", "digests": {"sha256": hashlib.sha256((web / "cublas.whl").read_bytes()).hexdigest()}} for o in ("manylinux_2_27_x86_64", "win_amd64")]}))
 (home / "all.json").write_text(json.dumps({"web": at, "engine": str(repo), "commit": commit, **said, "dsh_package": json.dumps(package), "dsh_lock": json.dumps(lock)}))
 tmp = home / "sources.tmp"; tmp.write_text(json.dumps({"port": s.server_port, "commit": commit, **said})); tmp.rename(home / "sources.json")
 up = os.getppid()

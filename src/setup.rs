@@ -745,7 +745,7 @@ pub fn install_qwen(src: &Source, tx: &Sender<SetupEvent>, cancel: &Arc<AtomicBo
         })?;
     } else {
         let _ = tx.send(SetupEvent::Step("2/5 · Installing Basalt engine…".into()));
-        let _ = tx.send(SetupEvent::Progress(0.06, "Fetching latest Basalt Linux x64 release…".into()));
+        let _ = tx.send(SetupEvent::Progress(0.06, if platform::WINDOWS { "Fetching the latest Basalt release…" } else { "Fetching latest Basalt Linux x64 release…" }.into()));
         ctx.request_repaint();
         install_basalt(&src.basalt, tx, cancel, ctx, &uv_bin)?;
     }
