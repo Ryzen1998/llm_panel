@@ -85,7 +85,7 @@ const MCP_RESOURCES: &[&str] = &["list_mcp_resources", "list_mcp_resource_templa
 // instead, and not to try again.
 const PLAN_EDIT: &str = "Blocked: LocalLM is in Plan mode, which is read-only, so no file can be changed yet. Don't retry this or look for another way to change files. Keep exploring with read, grep and glob, ask the user with ask_user_question if something is unclear, and when your plan is ready, call exit_plan_mode with it. Once the user approves it, you can build.";
 const PLAN_CMD: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and this command isn't on its short list of commands that only read. Don't run it again or work around it. Plan mode runs simple commands such as ls, cat, head, tail, wc, grep, rg, find (without -exec or -delete) and git status, log, diff and show, with no redirection into files, no $ or backquotes, and wildcards only in quotes. Use read, grep and glob for the rest, web_search and web_fetch for the web, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
-const PLAN_CMD_WINDOWS: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and this command isn't on its short list of commands that only read. Don't run it again or work around it. Plan mode runs simple commands such as dir, type, findstr, where, tree and git status, log, diff and show, and PowerShell's Get-ChildItem, Get-Content and Select-String, with no redirection into files and no % or $ variables. Use read, grep and glob for the rest, web_search and web_fetch for the web, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
+const PLAN_CMD_WINDOWS: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and this command isn't on its short list of commands that only read. Don't run it again or work around it. Plan mode runs simple PowerShell commands such as Get-ChildItem, Get-Content, Select-String, Test-Path, Get-Location, Measure-Object, Select-Object (without script blocks), rg, findstr, and git status, log, diff and show, with no redirection into files, no $ variables, no parentheses or braces, and no aliases for programs. Use read, grep and glob for the rest, web_search and web_fetch for the web, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
 const PLAN_MCP: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and it can't tell whether this MCP tool changes anything, so MCP tools don't run while planning. Don't retry it. Say in your plan where you would use it, and call exit_plan_mode when your plan is ready.";
 const PLAN_OTHER: &str = "Blocked: LocalLM is in Plan mode, which is read-only, so this tool doesn't run while planning. Don't retry it. Explore with read, grep, glob and read-only commands, look things up with web_search and web_fetch, ask the user with ask_user_question if something is unclear, and call exit_plan_mode when your plan is ready.";
 const PLAN_TYPED: &str = "Blocked: LocalLM is in Plan mode, which is read-only, and it can't tell what this would run in the terminal: it presses keys that change the line, or adds to a line begun before. Don't retry it or type the command in parts. Use read, grep, glob and the bash tool to look around, and call exit_plan_mode when your plan is ready.";
@@ -102,11 +102,17 @@ pub const PLAN_ESCALATION: &str = "Blocked: LocalLM is in Plan mode, which is re
 pub fn in_guard_terms(tool: &str, input: &Value) -> (String, Value) {
     match tool {
         "str_replace_editor" => ("edit".into(), input.clone()),
-        "pwsh" => ("bash".into(), json!({"command": input["command"]})),
+        // (`shell` tells the guard whose rules to read it by)
+        "pwsh" => ("bash".into(), json!({"command": input["command"], "workdir": input["workdir"], "shell": "pwsh"})),
         // a line typed into one of the agent's terminals runs as a command does
-        "terminal_send" => ("bash".into(), json!({"command": input["text"]})),
+        "terminal_send" => ("bash".into(), typed_line(input["text"].as_str().unwrap_or_default())),
         _ => (tool.into(), input.clone()),
     }
+}
+
+/// A terminal's line in the guard's terms: PowerShell's on Windows, where that's what dsh opens.
+fn typed_line(text: &str) -> Value {
+    if platform::WINDOWS { json!({"command": text, "shell": "pwsh"}) } else { json!({"command": text}) }
 }
 
 /// What the gate does with a call of a session open on the Code screen.
@@ -190,7 +196,7 @@ pub fn verdict(c: &Call) -> Verdict {
     let edit = crate::agent::EDIT_TOOLS.contains(&tool);
     if mode == ApprovalMode::Plan {
         return match tool {
-            "bash" if crate::guard::read_only_command(input, c.project, c.cwd) => Verdict::Allow,
+            "bash" if crate::guard::read_only_command(input) => Verdict::Allow,
             "bash" => Verdict::Deny(if platform::WINDOWS { PLAN_CMD_WINDOWS } else { PLAN_CMD }.into()),
             _ if edit => Verdict::Deny(PLAN_EDIT.into()),
             // looking something up changes nothing; a page of this computer or its network might
@@ -259,7 +265,7 @@ fn typed(c: &Call, covered: bool) -> Verdict {
         Typed::Lines(l) => l,
     };
     if plan {
-        let reads = |l: &String| l.trim().is_empty() || crate::guard::read_only_command(&json!({"command": l}), c.project, c.cwd);
+        let reads = |l: &String| l.trim().is_empty() || crate::guard::read_only_command(&typed_line(l));
         return match lines.iter().position(|l| !reads(l)) {
             None => Verdict::Allow,
             Some(0) if submit => Verdict::Deny(if platform::WINDOWS { PLAN_CMD_WINDOWS } else { PLAN_CMD }.into()),
@@ -271,7 +277,7 @@ fn typed(c: &Call, covered: bool) -> Verdict {
         return if covered { Verdict::Allow } else { Verdict::Ask(None) };
     }
     let why = lines.iter().enumerate().find_map(|(i, l)| {
-        let why = crate::guard::still_asks("bash", &json!({"command": format!("{}{l}", c.line.moves())}), c.project, c.cwd)?;
+        let why = crate::guard::still_asks("bash", &typed_line(&format!("{}{l}", c.line.moves())), c.project, c.cwd)?;
         // (the card shows this call's text alone)
         let shown: String = l.chars().take(200).collect();
         Some(if i == 0 { why } else { format!("{why}; with what was typed before, the line is: {shown}") })
@@ -310,7 +316,7 @@ pub fn behind_wall(v: Verdict, c: &Call) -> Verdict {
 /// The keys' file in a line typed in parts, or from a folder the terminal was moved to.
 fn types_keys(c: &Call) -> bool {
     let Typed::Lines(lines) = c.line.with(c.input["text"].as_str().unwrap_or_default(), submits(c.input)) else { return false };
-    lines.iter().any(|l| crate::keys::named_by("bash", &json!({"command": format!("{}{l}", c.line.moves())}), c.project, c.cwd))
+    lines.iter().any(|l| crate::keys::named_by("bash", &typed_line(&format!("{}{l}", c.line.moves())), c.project, c.cwd))
 }
 
 /// A call that changes no file: Review mode's snapshot needn't come before it.

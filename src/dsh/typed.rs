@@ -7,6 +7,8 @@
 //! every line it may hold is kept, until the send's end says which it is. Too many lines only make
 //! the gate ask more.
 
+use crate::platform;
+
 /// The most lines, and bytes of them, kept for one terminal: past them nothing is readable.
 const MAX_LINES: usize = 32;
 const MAX_BYTES: usize = 64 << 10;
@@ -146,6 +148,9 @@ fn left(line: &str, submit: bool) -> Vec<String> {
 
 /// Enter after `line` doesn't end the command: a quote is open, or it ends in a `\`.
 fn unended(line: &str) -> bool {
+    if platform::WINDOWS {
+        return crate::guard::unended_in_powershell(line);
+    }
     let mut quote = None;
     let mut chars = line.chars().peekable();
     let mut before = ' ';
@@ -168,11 +173,18 @@ fn unended(line: &str) -> bool {
 
 /// The shell may put an earlier command in place of part of this line (`!!`, `!su`, `^a^b`).
 fn calls_history(line: &str) -> bool {
+    // (PowerShell has commands for it, which the guard knows)
+    if platform::WINDOWS {
+        return false;
+    }
     let c: Vec<char> = line.chars().collect();
     line.trim_start().starts_with('^') || c.windows(2).any(|w| w[0] == '!' && !w[1].is_whitespace() && !matches!(w[1], '=' | '(' | '"' | '\'' | ')' | ']'))
 }
 
 /// The line may leave the shell in another folder.
 fn moves(line: &str) -> bool {
-    line.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-')).any(|w| matches!(w, "cd" | "pushd" | "popd"))
+    line.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-')).any(|w| {
+        matches!(w, "cd" | "pushd" | "popd")
+            || platform::WINDOWS && ["cd", "chdir", "sl", "pushd", "set-location", "push-location"].iter().any(|n| w.eq_ignore_ascii_case(n))
+    })
 }

@@ -3,28 +3,15 @@
 //! from the line the way the shell will read it. Anything the reader can't be sure of is not
 //! read-only: a redirection into a file, a substitution or expansion, a background job, a shell
 //! keyword, a program given by path, an unquoted wildcard for a program whose options can write
-//! (a file named `--pre=…` in the folder would turn into an option). On Windows the line is read
-//! as cmd.exe reads it, with the PowerShell inside, and a program the project ships under the same
-//! name (cmd.exe runs `git.bat` from the current folder before the real git) makes it not
-//! read-only.
-use super::{is_switch, real, resolve, resolve_cmd};
-use crate::platform;
+//! (a file named `--pre=…` in the folder would turn into an option). On Windows the line is
+//! PowerShell's, whose own commands are on the list under their names and short names.
+use super::in_powershell;
 use serde_json::Value;
-use std::path::{Path, PathBuf};
 
-/// Whether this `bash` call (the agent's command tool) only reads. `project` is the session's folder,
-/// `cwd` the folder the call runs in (the project when not known).
-pub fn read_only_command(input: &Value, project: Option<&Path>, cwd: Option<&Path>) -> bool {
+/// Whether this `bash` call (the agent's command tool) only reads.
+pub fn read_only_command(input: &Value) -> bool {
     let Some(line) = input["command"].as_str() else { return false };
-    if !platform::WINDOWS {
-        return sh_read_only(line);
-    }
-    let cwd = cwd.map(Path::to_path_buf).or_else(|| project.map(real));
-    let cwd = match input["workdir"].as_str().or_else(|| input["cwd"].as_str()) {
-        Some(d) => resolve(d, cwd.as_deref()),
-        None => cwd,
-    };
-    cmd_read_only(line, cwd)
+    if in_powershell(input) { ps_reads(line) } else { sh_read_only(line) }
 }
 
 /// One simple command: its words, and whether one has an unquoted wildcard.
@@ -306,57 +293,7 @@ fn git_reads(args: &[String]) -> bool {
     }
 }
 
-// ------------------------------------------------------------------ Windows: `cmd.exe /D /S /C`
-
-fn cmd_boundary(n: char) -> bool {
-    matches!(n, ' ' | '\t' | '&' | '|')
-}
-
-/// The commands of a cmd.exe line, or `None` if it does anything else: `%` and `!` expansions,
-/// `^` escapes, input redirection, blocks, output into a file.
-fn cmd_split(line: &str) -> Option<Vec<Vec<String>>> {
-    // cmd.exe and the program it starts read `\"` and `""` differently: the program (git,
-    // PowerShell) can see a quote where cmd.exe saw the end of one, and split the words elsewhere
-    if line.contains("\\\"") || line.contains("\"\"") {
-        return None;
-    }
-    let c: Vec<char> = line.chars().collect();
-    let mut s = Split::default();
-    let mut i = 0;
-    while i < c.len() {
-        match c[i] {
-            '"' => {
-                s.in_word = true;
-                i += 1;
-                loop {
-                    match *c.get(i)? {
-                        '"' => break,
-                        '%' | '!' | '\n' | '\r' => return None,
-                        x => s.word.push(x),
-                    }
-                    i += 1;
-                }
-            }
-            ' ' | '\t' => s.end_word(),
-            // `&` runs the next command after this one, `&&` if it worked, `||` if it didn't
-            '&' | '|' => {
-                if c.get(i + 1) == Some(&c[i]) {
-                    i += 1;
-                }
-                s.end_cmd();
-            }
-            '>' => {
-                s.handle_or_end();
-                i = null_redirect(&c, i, "nul", &[], cmd_boundary)?;
-            }
-            '%' | '!' | '^' | '<' | '(' | ')' | '\n' | '\r' => return None,
-            x => s.push(x),
-        }
-        i += 1;
-    }
-    s.end_cmd();
-    Some(s.out.into_iter().map(|c| c.words).collect())
-}
+// ------------------------------------------------------------------ Windows: the line goes to PowerShell
 
 /// A path on another computer (`\\host\share`, `//host/share`, `\??\UNC\host\share`, also in
 /// a list or after `/d:` or `-Path:`): opening it connects there and signs in as the user.
@@ -365,175 +302,89 @@ fn unc(word: &str) -> bool {
     word.contains("\\\\") || word.replace('/', "\\").contains("\\??\\") || word.split([':', '=', ';', ',']).any(two_slashes)
 }
 
-/// `cd`'s folder: `Some(None)` for none (it shows the folder), `None` for what can't be followed:
-/// several words (cmd.exe takes the rest of the line, spaces and all) or a list.
-fn cd_target(args: &[String]) -> Option<Option<&str>> {
-    if args.iter().any(|a| is_switch(a) && !a.eq_ignore_ascii_case("/d")) {
-        return None;
-    }
-    let mut words = args.iter().filter(|a| !is_switch(a));
-    match (words.next(), words.next()) {
-        (None, _) => Some(None),
-        (Some(w), None) if !w.contains([',', ';', '=']) => Some(Some(w.as_str())),
-        _ => None,
-    }
-}
-
-fn cmd_read_only(line: &str, cwd: Option<PathBuf>) -> bool {
-    let Some(cmds) = cmd_split(line) else { return false };
-    if cmds.iter().flatten().any(|w| unc(w)) {
-        return false;
-    }
-    // every folder a command may run in: the first, and each one a `cd` goes to (a `cd` that
-    // fails leaves the folder as it was, and `&` goes on anyway); `None` when one isn't known
-    let mut dirs: Option<Vec<PathBuf>> = cwd.map(|d| vec![d]);
-    let mut any = false;
-    for words in cmds {
-        let Some((first, args)) = words.split_first() else { continue };
-        any = true;
-        let low = first.to_ascii_lowercase();
-        let (name, exe) = match low.strip_suffix(".exe") {
-            Some(n) => (n, true),
-            None => (low.as_str(), false),
-        };
-        // a bare name (cmd.exe's own commands only without `.exe`)
-        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            return false;
-        }
-        let reads = match name {
-            "dir" | "type" | "echo" if !exe => true,
-            "cd" | "chdir" if !exe => match cd_target(args) {
-                None => false,
-                Some(None) => true,
-                Some(Some(t)) => {
-                    // a folder that can't be worked out leaves the rest unknown
-                    dirs = dirs.take().and_then(|mut ds| {
-                        let to = ds.iter().map(|d| resolve_cmd(t, Some(d.as_path()))).collect::<Option<Vec<_>>>()?;
-                        for d in to {
-                            if d.is_dir() && !ds.contains(&d) {
-                                ds.push(d);
-                            }
-                        }
-                        Some(ds)
-                    });
-                    true
-                }
-            },
-            "findstr" | "where" | "tree" | "git" | "powershell" | "pwsh" => {
-                !shadowed(name, dirs.as_deref())
-                    && match name {
-                        "git" => git_reads(args),
-                        "powershell" | "pwsh" => ps_cli_reads(args, name == "pwsh"),
-                        _ => true,
-                    }
-            }
-            _ => false,
-        };
-        if !reads {
-            return false;
-        }
-    }
-    any
-}
-
-/// cmd.exe runs a program from the current folder before one on the PATH: whether one of the
-/// folders the command may run in has one by this name (or they aren't known).
-fn shadowed(name: &str, dirs: Option<&[PathBuf]>) -> bool {
-    let Some(dirs) = dirs else { return true };
-    let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC".into());
-    let exts: Vec<String> = exts.split(';').map(str::trim).filter(|e| !e.is_empty()).map(str::to_ascii_lowercase).collect();
-    dirs.iter().any(|dir| exts.iter().any(|e| dir.join(format!("{name}{e}")).exists()))
-}
-
-/// `powershell [-NoProfile …] [-Command] <script>` whose script only reads. (`pwsh` needs the
-/// `-Command`: without it, it runs a file.)
-fn ps_cli_reads(args: &[String], pwsh: bool) -> bool {
-    let mut i = 0;
-    while let Some(a) = args.get(i) {
-        let Some(opt) = a.strip_prefix('-').map(str::to_ascii_lowercase) else {
-            return !pwsh && ps_reads(&args[i..].join(" "));
-        };
-        match opt.as_str() {
-            "noprofile" | "nop" | "noninteractive" | "noni" | "nologo" => i += 1,
-            "command" | "c" => return i + 1 < args.len() && ps_reads(&args[i + 1..].join(" ")),
-            _ => return false,
-        }
-    }
-    false
+/// One command of a PowerShell script: its words, and whether one was part of a list (`a,b`) or
+/// glued to a quote (`'a'b`), which reach a program split up otherwise than they look.
+#[derive(Default)]
+struct PsCmd {
+    words: Vec<String>,
+    odd: bool,
 }
 
 /// The commands of a PowerShell script, or `None` if it does more than run commands with plain
 /// arguments: variables, subexpressions, script blocks, types, splatting, the call operator,
-/// redirection, comments.
-fn ps_split(script: &str) -> Option<Vec<Vec<String>>> {
+/// redirection (but to `$null`), comments.
+fn ps_split(script: &str) -> Option<Vec<PsCmd>> {
     // PowerShell also takes typographic quotes as quotes (and closes a '…' with a ’), and dashes
     // as `-` (`–Wait`)
     if script.contains(|c| ('\u{2013}'..='\u{201E}').contains(&c)) {
         return None;
     }
-    let c: Vec<char> = script.chars().collect();
+    let c: Vec<char> = script.trim_end().chars().collect();
     let mut s = Split::default();
+    let mut odd = vec![];
+    let mut this = false;
     let mut i = 0;
     while i < c.len() {
         match c[i] {
-            '\'' => {
+            q @ ('\'' | '"') => {
+                let starts = !s.in_word;
                 s.in_word = true;
                 i += 1;
                 loop {
                     match *c.get(i)? {
-                        '\'' if c.get(i + 1) == Some(&'\'') => {
+                        x if x == q && c.get(i + 1) == Some(&q) => {
                             i += 1;
-                            s.word.push('\'');
+                            s.word.push(q);
                         }
-                        '\'' => break,
+                        x if x == q => break,
+                        '$' | '`' if q == '"' => return None,
                         x => s.word.push(x),
                     }
                     i += 1;
                 }
-            }
-            '"' => {
-                s.in_word = true;
-                i += 1;
-                loop {
-                    match *c.get(i)? {
-                        '"' => break,
-                        '$' | '`' => return None,
-                        x => s.word.push(x),
-                    }
-                    i += 1;
-                }
+                // (`--grep='a b'` is one word; `'a'b` is two)
+                this |= starts && c.get(i + 1).is_some_and(|n| !n.is_whitespace() && !matches!(n, ';' | '|' | '&'));
             }
             ' ' | '\t' => s.end_word(),
-            ';' => s.end_cmd(),
-            '|' => {
-                if c.get(i + 1) == Some(&'|') {
+            ';' | '\n' | '|' | '&' => {
+                if c[i] == '&' && c.get(i + 1) != Some(&'&') {
+                    return None;
+                }
+                if matches!(c[i], '&' | '|') && c.get(i + 1) == Some(&c[i]) {
                     i += 1;
                 }
                 s.end_cmd();
+                odd.push(std::mem::take(&mut this));
             }
-            '&' if c.get(i + 1) == Some(&'&') => {
-                i += 1;
-                s.end_cmd();
+            '\r' if c.get(i + 1) == Some(&'\n') => {}
+            '>' => {
+                s.handle_or_end();
+                i = null_redirect(&c, i, "$null", &[], |n| matches!(n, ' ' | '\t' | ';' | '|' | '\n' | '\r'))?;
             }
-            '$' | '`' | '(' | ')' | '{' | '}' | '[' | ']' | '@' | '&' | '>' | '<' | '#' | '%' | '\n' | '\r' => return None,
-            x => s.push(x),
+            '$' | '`' | '(' | ')' | '{' | '}' | '[' | ']' | '@' | '<' | '#' | '%' | '\r' => return None,
+            x => {
+                this |= x == ',';
+                s.push(x);
+            }
         }
         i += 1;
     }
     s.end_cmd();
-    Some(s.out.into_iter().map(|c| c.words).collect())
+    odd.push(this);
+    Some(s.out.into_iter().zip(odd).map(|(c, odd)| PsCmd { words: c.words, odd }).collect())
 }
 
 fn ps_reads(script: &str) -> bool {
     let Some(cmds) = ps_split(script) else { return false };
-    if cmds.iter().flatten().any(|w| unc(w)) {
+    if cmds.iter().flat_map(|c| &c.words).any(|w| unc(w)) {
         return false;
     }
     let mut any = false;
-    for words in cmds {
+    for PsCmd { words, odd } in cmds {
         let Some((first, args)) = words.split_first() else { continue };
         any = true;
-        let reads = match first.to_ascii_lowercase().as_str() {
+        let low = first.to_ascii_lowercase();
+        let reads = match low.as_str() {
             // `-Wait` (or a start of it) follows the file and never ends
             "get-content" | "gc" | "cat" | "type" => !args.iter().any(|a| a.strip_prefix('-').is_some_and(|p| {
                 let p = p.split(':').next().unwrap_or(p).to_ascii_lowercase();
@@ -542,9 +393,24 @@ fn ps_reads(script: &str) -> bool {
             "get-childitem" | "gci" | "ls" | "dir" | "select-string" | "sls" | "get-location" | "gl" | "pwd"
             | "set-location" | "sl" | "cd" | "chdir" | "get-item" | "gi" | "test-path" | "resolve-path" | "rvpa" | "measure-object" | "measure"
             | "select-object" | "select" | "sort-object" | "sort" | "format-table" | "ft" | "format-list" | "fl" | "out-string" | "get-filehash"
-            | "write-output" | "write" | "echo" => true,
-            "git" => git_reads(args),
-            _ => false,
+            | "write-output" | "write" | "echo" | "get-date" | "split-path" => {
+                // (`-OutVariable x` sets a variable; `Get-Date` alone never sets the clock)
+                !args.iter().any(|a| a.to_ascii_lowercase().starts_with("-out") || a.to_ascii_lowercase().starts_with("-ov"))
+            }
+            // programs: PowerShell 5.1 hands a `"` on so that they split the words elsewhere
+            n => {
+                let n = n.strip_suffix(".exe").unwrap_or(n);
+                let plain = !odd && args.iter().all(|a| !a.is_empty() && !a.contains('"') && !a.ends_with('\\'));
+                plain
+                    && match n {
+                        "git" => git_reads(args),
+                        "rg" => sh_program_reads("rg", args, false),
+                        "findstr" | "whoami" | "hostname" => true,
+                        // (`where` alone is Where-Object)
+                        "where" => low == "where.exe",
+                        _ => false,
+                    }
+            }
         };
         if !reads {
             return false;
@@ -714,109 +580,95 @@ mod tests {
     }
 
     #[test]
-    fn windows_lines_are_read_as_cmd_reads_them() {
-        let dir = std::env::temp_dir().join(format!("lp-readonly-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        let ok = |l: &str| cmd_read_only(l, Some(dir.clone()));
+    fn powershell_lines_are_read_as_powershell_reads_them() {
         for l in [
-            "dir",
-            "dir /s /b *.rs",
-            "type Cargo.toml",
-            "findstr /s /n \"fn main\" *.rs",
-            "where git",
-            "tree /f",
+            "Get-ChildItem",
+            "dir -Recurse -Filter *.rs | Select-Object -First 5",
+            "ls src,tests",
+            "Get-Content 'a b.txt'",
+            "Get-Content \"it's.txt\" -Tail 20",
+            "gc 'it''s.txt'",
+            "Select-String -Path *.rs -Pattern 'TODO'",
+            "cd src; ls",
+            "cd src && git status",
+            "Get-Content a.txt\nGet-Content b.txt",
+            "Get-Content a.txt\r\nGet-Content b.txt",
             "git status",
             "git.exe log --oneline -5",
-            "cd sub && dir",
-            "dir 2>nul",
-            "dir >nul 2>&1",
-            "dir & type a.txt",
-            "powershell -NoProfile -Command \"Get-ChildItem -Recurse -Filter *.rs | Select-Object -First 5\"",
-            "powershell -Command \"Get-Content 'a b.txt'\"",
-            "pwsh -c \"Select-String -Path *.rs -Pattern 'TODO'\"",
-            "git log --grep=\"fix bug\"",
-            "powershell -c \"Get-Content x -Tail 20\"",
-            "cd /d sub & dir",
-            "cd missing & dir",
-            "dir *.rs,*.toml",
-            "powershell Get-ChildItem",
-            "pwsh -c Get-ChildItem",
+            "git log --grep='fix bug'",
+            "git diff 2>&1 | Select-Object -First 3",
+            "git diff 2>$null",
+            "rg -n TODO src",
+            "findstr /s /n main *.rs",
+            "where.exe git",
+            "Test-Path C:\\x\\y",
+            "Get-FileHash a.bin",
         ] {
-            assert!(ok(l), "{l:?} should run in Plan mode");
+            assert!(ps_reads(l), "{l:?} should run in Plan mode");
         }
         for l in [
+            "",
+            "Remove-Item x",
+            "ls | Remove-Item",
             "del x",
-            "rd /s /q x",
             "echo hi > f.txt",
-            "type a > b",
-            "dir %USERPROFILE%",
-            "echo !x!",
-            "dir ^& del x",
-            "(dir)",
-            "copy a b",
-            "move a b",
-            "mkdir x",
+            "echo hi >> f.txt",
+            "echo hi *> f.txt",
+            "ls > $nullx",
+            "Set-Content x y",
+            "Get-Content x | Set-Content y",
+            "ls | Tee-Object f",
+            "Get-Content $env:X",
+            "Get-Content \"$env:X\"",
+            "Get-Content (Remove-Item x)",
+            "ls | ForEach-Object { del x }",
+            "ls | % Delete",
+            "ls | where { del x }",
+            "where git",
+            "& del x",
+            "& git status",
+            "ls & del x",
+            ". .\\x.ps1",
+            ".\\git.exe status",
+            "[IO.File]::Delete('x')",
+            "git @x",
+            "git status # x",
+            "g`it push",
+            "iex 'ls'",
+            "cmd /c dir",
+            "powershell -c ls",
             "git push",
-            "findstr x < f",
-            "sort /o out in",
-            "dir.exe",
-            ".\\script.bat",
-            "C:\\Windows\\System32\\findstr.exe x",
-            "cmd /c del x",
-            "powershell -EncodedCommand ZABpAHIA",
-            "powershell -File x.ps1",
-            "powershell -Command \"Remove-Item x\"",
-            "powershell -Command \"Get-ChildItem | Remove-Item\"",
-            "powershell -Command \"Get-Content $env:X\"",
-            "powershell -Command \"[IO.File]::WriteAllText('x','y')\"",
-            "powershell -Command \"Get-Content x > y\"",
-            "powershell -Command \"& rm x\"",
-            "powershell -Command \"Get-Content 'a\u{2019}; Remove-Item x; \u{2018}b'\"",
-            "powershell -Command \\\"Get-Content x\\\"",
-            // PowerShell and git read `""` as a quote inside quotes, where cmd.exe saw two
-            "powershell -Command Get-Content \"\"\"'\"\"\" ; Remove-Item y ; Get-Content \"\"\"'\"\"\"",
+            "git diff --output=x",
+            "git log x, --output=y",
+            "git log 'x',--output=y",
+            "git log 'x'--output=y",
             "git log \"x\"\" --output=y\"",
-            // another computer's files: a connection, signed in as the user
-            "type \\\\host\\share\\x",
-            "dir \\\\host\\share",
-            "dir //host/share",
-            "findstr /f:\\\\host\\x y",
-            "powershell -c \"Get-Content \\\\host\\share\\x\"",
-            "powershell -c \"Get-Content -Path://host/x\"",
-            "cd \\\\host\\share & dir",
-            "powershell -c \"Get-Content //host/share/x\"",
-            "powershell -c \"Get-Content a,//host/x\"",
-            "powershell -c \"git -C //host/share log\"",
-            "findstr /d:a;//host/share x *.txt",
-            "dir a,//host/share",
-            "type \\??\\UNC\\host\\share\\x",
-            // pwsh runs a file unless told -Command
-            "pwsh Get-Content x",
-            // following a file never ends
-            "powershell -c \"Get-Content x -Wait\"",
-            "powershell -c \"gc x -wa\"",
-            "powershell -c \"Get-Content x -Wait:1\"",
-            "powershell -c \"Get-Content x \u{2013}Wait\"",
-            // cmd.exe's cd takes the rest of the line; and lists can't be followed
-            "cd tools x & git status",
-            "cd a;b & dir",
-            "cd /x sub & dir",
+            "git log 'x\" --output=y'",
+            "git log 'x\\' --oneline",
+            "git log --% --output=x",
+            "rg --pre cat x",
+            "rg 'x' --pre=cat",
+            "Get-Content 'a\u{2019}; Remove-Item x; \u{2018}b'",
+            "Get-Content x \u{2013}Wait",
+            "Get-Content x -Wait",
+            "gc x -wa",
+            "Get-Content x -Wait:1",
+            "ls -OutVariable x",
+            "ls -ov x",
+            "Get-Content \\\\host\\share\\x",
+            "Get-Content //host/share/x",
+            "Get-Content a,//host/x",
+            "Get-Content -Path://host/x",
+            "git -C //host/share log",
+            "gc \\??\\UNC\\host\\share\\x",
+            "ls\rdel x",
+            "x = 5",
+            "function ls { del x }",
+            "New-Item x",
+            "mkdir x",
+            "Start-Process calc",
         ] {
-            assert!(!ok(l), "{l:?} should be refused in Plan mode");
+            assert!(!ps_reads(l), "{l:?} should be refused in Plan mode");
         }
-        // a program of the project's own runs instead of the real one
-        std::fs::write(dir.join("sub").join("git.bat"), "@echo off").unwrap();
-        assert!(ok("git status"));
-        assert!(!ok("cd sub && git status"));
-        assert!(ok("cd sub && dir"), "cmd.exe's own commands can't be replaced");
-        // a cd that fails leaves cmd.exe where it was, where the project's git.bat is
-        assert!(!cmd_read_only("cd missing & git status", Some(dir.join("sub"))));
-        assert!(!cmd_read_only("cd .. & git status", Some(dir.join("sub"))));
-        assert!(!ok("cd sub & cd .. & git status"), "a cd that may have failed");
-        assert!(ok("cd missing & git status"));
-        // nor can a program be trusted where the folder isn't known
-        assert!(!cmd_read_only("git status", None));
-        assert!(cmd_read_only("dir", None));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
