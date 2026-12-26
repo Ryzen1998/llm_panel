@@ -201,17 +201,16 @@ jobs:
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0;" + (Split-Path (Get-Command python).Source) + ";" + (Split-Path (Get-Command git).Source)
           python -B qt/kit/win_drive.py target/LocalLM/locallm-app.exe target/shots (Get-ChildItem qt/kit/win/*.txt).FullName
           exit $LASTEXITCODE
-      - name: Test
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 25
-        run: ./packaging/windows/test.ps1 -Packages llm-panel-qt -Log target/logs/window.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: window-shots-and-logs
+          name: window-shots
           path: |
             target/shots
-            target/logs
+            target/logs/package.txt
+            target/logs/window-build.txt
+            target/logs/install.txt
+            target/logs/upgrade.txt
           if-no-files-found: warn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
@@ -219,3 +218,14 @@ jobs:
           name: LocalLM-windows-package
           path: target/package
           retention-days: 7
+      - name: Test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 25
+        run: ./packaging/windows/test.ps1 -Packages llm-panel-qt -Log target/logs/window.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: window-test-log
+          path: |
+            target/logs/window.txt
+          if-no-files-found: warn
