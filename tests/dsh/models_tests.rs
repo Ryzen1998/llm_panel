@@ -399,7 +399,7 @@ fn a_change_of_tools_keeps_the_start_of_a_claude_5_6_request() {
     std::thread::sleep(std::time::Duration::from_secs(1));
 
     let echo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("tests/dsh/mcp_echo.py");
-    let entry = serde_json::json!({"command": "/usr/bin/python3", "args": ["-I", echo, a.project.join("echo.jsonl")]});
+    let entry = serde_json::json!({"command": crate::PYTHON, "args": ["-I", echo, a.project.join("echo.jsonl")]});
     std::fs::write(&file, serde_json::json!({"mcpServers": {"echo": entry}}).to_string()).unwrap();
     a.send(Cmd::AttachSession { session_id: sid.clone() });
     let mine = sid.clone();
