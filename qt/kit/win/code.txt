@@ -1,0 +1,30 @@
+# The Code screen with the scripted agent (code_script.rs) and a real terminal.
+run --demo-data
+mkdir HOMEDIR/proj/long
+write HOMEDIR/proj/long/README.md|# A test project\n
+start LLM_PANEL_QT_CODE_SCRIPT=30 "LLM_PANEL_QT_CODE_SCRIPT_DIR=HOMEDIR/proj/long"
+app resize:1442x902
+app screen:code
+app wait:900
+do shot:SHOTS/code-01-projects.png
+app codeact:openProject:{"dir":"HOMEDIR/proj/long"}
+do codewait:ready
+app coderesume:0
+do codewait:steps=5
+app wait:800
+do shot:SHOTS/code-02-session.png
+app codesend:words 60 10
+app codewait:running
+do codewait:idle
+app codepane:changes
+app wait:900
+do shot:SHOTS/code-03-changes.png
+app codepane:terminal
+app wait:4000
+do termscreen
+do shot:SHOTS/code-04-terminal.png
+app codemenu:mode
+app wait:400
+do shot:SHOTS/code-05-modes.png
+app closeall
+quit

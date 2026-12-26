@@ -1,0 +1,40 @@
+# Chat: the demo chats, a reply that streams, thoughts, Stop, an error, menus, the palette.
+run --demo-data
+start
+app resize:1442x902
+app wait:900
+do shot:SHOTS/chat-01-first.png
+app open:Fix the borrow checker error
+app wait:600
+do shot:SHOTS/chat-02-open.png
+app send:[[think]] Why does it not compile?
+app waitreply
+app wait:400
+do shot:SHOTS/chat-03-done.png
+app send:[[slow]] Explain it again, slowly
+app wait:1500
+app stop
+app waitreply
+app send:[[error]] And now?
+app waitreply
+app wait:300
+do shot:SHOTS/chat-04-stopped-error.png
+app chatmenu
+app wait:400
+do shot:SHOTS/chat-05-menu.png
+app closeall
+app thinkmenu
+app wait:400
+do shot:SHOTS/chat-06-think.png
+app closeall
+app palette:borrow
+app wait:500
+do shot:SHOTS/chat-07-palette.png
+app closeall
+app newchat
+app wait:500
+do shot:SHOTS/chat-08-new.png
+app setting:theme="chalk"
+app wait:500
+do shot:SHOTS/chat-09-chalk.png
+quit

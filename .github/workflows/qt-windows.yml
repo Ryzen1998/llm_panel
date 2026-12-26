@@ -1,7 +1,7 @@
-# The Qt Quick app (qt/, llm-panel-qt) built on Windows with Qt for MSVC, its unit tests, and a
-# folder windeployqt fills with the Qt it needs. Started by hand only (Actions tab, "Run
-# workflow"): it is the plan in CLAUDE.md's "Qt app" section and has not run yet. The folder is a
-# workflow artifact only: nothing goes on a release.
+# LocalLM on Windows: the engine, the command and the window built with MSVC, all their tests, the
+# window opened with a picture of each screen, and the package. Started by hand only (Actions tab, "Run
+# workflow"). What it makes are the run's own files: nothing goes on a release. A step that fails
+# doesn't stop the ones after it that can still tell something; the job is red all the same.
 name: Qt app (Windows)
 
 on:
@@ -11,30 +11,72 @@ permissions:
   contents: read
 
 env:
-  CARGO_TERM_COLOR: always
+  CARGO_TERM_COLOR: never
+  # (aws-lc's assembly without an installed NASM)
   AWS_LC_SYS_PREBUILT_NASM: "1"
 
+defaults:
+  run:
+    shell: pwsh
+
 jobs:
-  qt-windows:
-    name: llm-panel-qt for Windows
-    runs-on: windows-latest
-    timeout-minutes: 120
+  # no Qt: quick, so what's wrong in the engine shows early
+  engine:
+    name: Engine and command
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Rust (latest stable)
-        shell: pwsh
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: engine-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: engine-${{ hashFiles('Cargo.lock') }}-
+      - name: What the machine has
         run: |
-          rustup update --no-self-update stable
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          rustup default stable
+          rustc -V; cargo -V; node -v; python -V; git --version
+          pwsh -v; powershell -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+          [Environment]::OSVersion.VersionString
+          Get-ChildItem 'C:\Program Files (x86)\Inno Setup*' -ErrorAction SilentlyContinue | Select-Object -Expand FullName
+      - name: Build
+        run: cargo build --release --locked -p llm-panel-engine -p locallm --all-targets
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: ./packaging/windows/test.ps1 -Packages llm-panel-engine,locallm -Log target/logs/engine.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: engine-logs
+          path: target/logs
+          if-no-files-found: warn
 
-      # Qt for MSVC from Qt's own mirrors (aqtinstall), with WebEngine and what it needs; the
-      # version is the one the Linux build uses (Arch's qt6-base)
+  window:
+    name: Window
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+          key: window-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: window-${{ hashFiles('Cargo.lock') }}-
+      # Qt for MSVC from Qt's own mirrors (aqtinstall), with WebEngine and what it needs; the version is
+      # the one the Linux build uses
       - name: Qt for MSVC
-        uses: jurplel/install-qt-action@v4
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
           version: "6.12.*"
           host: windows
@@ -42,38 +84,47 @@ jobs:
           arch: win64_msvc2022_64
           modules: qtwebengine qtwebchannel qtpositioning
           cache: true
-
-      # cxx-qt-build finds Qt through qmake (QMAKE, else the PATH the action set)
-      - name: Build (cargo build -p llm-panel-qt, artifacts through Qt WebEngine by default)
-        shell: pwsh
+      # (cxx-qt-build finds Qt through QMAKE)
+      - name: Build
+        id: build
         run: |
-          $env:QMAKE = (Get-Command qmake6 -ErrorAction SilentlyContinue)?.Source ?? (Get-Command qmake).Source
-          cargo build --release -p llm-panel-qt
+          New-Item -ItemType Directory -Force target/logs | Out-Null
+          $env:QMAKE = (Get-Command qmake6, qmake -ErrorAction SilentlyContinue)[0].Source
+          "QMAKE=$env:QMAKE" >> $env:GITHUB_ENV
+          & $env:QMAKE -query QT_VERSION
+          cargo build --release --locked -p llm-panel-qt -p locallm 2>&1 | Tee-Object target/logs/window-build.txt
           exit $LASTEXITCODE
-
-      - name: Test (cargo test -p llm-panel-qt)
-        shell: pwsh
+      # the programs and the Qt they load (QML modules from qt/qml's imports, WebEngine's process and
+      # resources), as they ship
+      - name: Deploy
+        id: deploy
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ./packaging/windows/deploy.ps1 -Out target/LocalLM
+      - name: Pictures of each screen
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
         run: |
-          $scratch = Join-Path $env:RUNNER_TEMP 'home'
-          New-Item -ItemType Directory -Force -Path $scratch | Out-Null
-          $env:HOME = $scratch
-          cargo test --release -p llm-panel-qt
+          # (no card: Direct3D's own software drawing)
+          $env:QSG_RHI_PREFER_SOFTWARE_RENDERER = '1'
+          $env:QSG_INFO = '1'
+          # only what was deployed: Qt's own folder isn't on the PATH for these
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0;" + (Split-Path (Get-Command python).Source) + ";" + (Split-Path (Get-Command git).Source)
+          Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH, Env:QT_ROOT_DIR -ErrorAction SilentlyContinue
+          python -B qt/kit/win_drive.py target/LocalLM/locallm-app.exe target/shots (Get-ChildItem qt/kit/win/*.txt).FullName
           exit $LASTEXITCODE
-
-      # the program and the Qt it loads (QML modules from qt/qml's imports, WebEngine's process
-      # and resources), the way it would ship
-      - name: Deploy (windeployqt)
-        shell: pwsh
-        run: |
-          $out = 'target\qt-windows'
-          New-Item -ItemType Directory -Force -Path $out | Out-Null
-          Copy-Item target\release\locallm-app.exe $out
-          windeployqt --release --qmldir qt\qml --no-translations --no-system-d3d-compiler --no-opengl-sw "$out\locallm-app.exe"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "{0:N1} MB" -f ((Get-ChildItem -Recurse $out | Measure-Object Length -Sum).Sum / 1MB)
-
-      - uses: actions/upload-artifact@v6
+      - name: Test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ./packaging/windows/test.ps1 -Packages llm-panel-qt -Log target/logs/window.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
-          name: llm-panel-qt-windows
-          path: target/qt-windows
-          if-no-files-found: error
+          name: window-shots-and-logs
+          path: |
+            target/shots
+            target/logs
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
+        with:
+          name: LocalLM-windows-folder
+          path: target/LocalLM
+          retention-days: 7

@@ -1,0 +1,28 @@
+# The artifact pane through Qt WebEngine: a page, a component, diagrams, a drawing, a document.
+run --demo-data
+start
+app resize:1442x902
+app open:Artifacts: one of each kind
+app wait:900
+app art:0
+app wait:4000
+app artbanners
+do shot:SHOTS/artifact-0.png
+app art:1
+app wait:4000
+do shot:SHOTS/artifact-1.png
+app art:2
+app wait:4000
+do shot:SHOTS/artifact-2.png
+app art:3
+app wait:2500
+do shot:SHOTS/artifact-3.png
+app art:4
+app wait:2500
+do shot:SHOTS/artifact-4.png
+app code:0
+app wait:700
+do shot:SHOTS/artifact-5-code.png
+app proxy
+do closeart
+quit

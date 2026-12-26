@@ -1,0 +1,17 @@
+# Setup on made-up computers (nothing is looked at, downloaded or installed).
+start LLM_PANEL_QT_FAKE_SETUP=ok LLM_PANEL_QT_FAKE_SETUP_SPEED=4
+app resize:1240x860
+do setupwait:start
+do setupstate
+app wait:300
+do shot:SHOTS/setup-01-start.png
+do setupbegin
+do setupfrac:20
+do shot:SHOTS/setup-02-running.png
+do setupwait:done
+app wait:300
+do shot:SHOTS/setup-03-done.png
+do setupfinish
+app wait:500
+do shot:SHOTS/setup-04-after.png
+quit
